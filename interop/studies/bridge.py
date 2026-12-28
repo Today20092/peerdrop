@@ -49,7 +49,7 @@ def local_send():
     print("LocalSend both ways verified, separate declines checked")
 
 
-def from_sendme():
+def both_sendme():
     import sendme
 
     asyncio.run(asyncio.wait_for(sendme.run(), timeout=15))
@@ -60,8 +60,18 @@ def from_sendme():
         assert trial(f"from-sendme-{number}", True, source, expected)
     print("sendme to PeerDrop verified, 3 files in separate offers")
 
+    # PeerDrop -> lab -> sendme. The native receipt ends at the adapter's inbox.
+    origin = Path("source")
+    origin.mkdir()
+    (origin / "sample.bin").write_bytes(sendme.SINGLE["sample.bin"])
+    staged = trial("to-sendme", True, origin / "sample.bin", sendme.SINGLE["sample.bin"])
+    assert staged
+    app = sendme.to_app({"sample.bin": staged.read_bytes()}, "from-peerdrop")
+    asyncio.run(asyncio.wait_for(app, timeout=60))
+    print("sendme both ways verified, separate offers checked")
+
 
 if __name__ == "__main__":
     mode = os.environ["BRIDGE"]
     check_lab(mode, bridge=True)
-    {"localsend": local_send, "sendme": from_sendme}[mode]()
+    {"localsend": local_send, "sendme": both_sendme}[mode]()
