@@ -71,6 +71,10 @@ def test_nothing_else_may(command):
     assert not found["ok"]
 
 
+def test_a_line_whose_message_is_text_is_passed_over():
+    assert trials.audit([json.dumps({"type": "system", "message": "a notice"}), SEND])["ok"]
+
+
 def test_the_other_tools_of_an_agent_count_too():
     assert not trials.audit([SEND, call("Read", file_path="/w/office.secret")])["ok"]
     assert not trials.audit([SEND, call("Grep", pattern="pdt", path="/w/office.secret")])["ok"]

@@ -115,7 +115,7 @@ pub struct SendArgs {
     /// Send nothing: say what would be sent, and check that the receiver can be
     /// reached. `retry` with the `id` of the reply then sends exactly that. Only
     /// the receiver can check the permission, when it gets the offer
-    #[arg(long, conflicts_with_all = ["stdin", "experimental_code"])]
+    #[arg(long, conflicts_with_all = ["stdin", "experimental_code", "trace_out"])]
     pub dry_run: bool,
     /// Files and folders to send
     #[arg(required_unless_present_any = ["text", "stdin"])]
@@ -172,7 +172,7 @@ pub struct FetchArgs {
     /// Save nothing: say what the share holds, and what would become of each
     /// file here. `retry` with the `id` of the reply then fetches exactly that.
     /// It uses up nothing of the link. Needs a link for PeerDrop 2
-    #[arg(long)]
+    #[arg(long, conflicts_with = "trace_out")]
     pub dry_run: bool,
     /// The file that holds the share's link, or `-` to read the link from stdin
     #[arg(long, value_name = "LINK_FILE")]

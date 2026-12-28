@@ -1812,6 +1812,12 @@ fn a_preview_changes_nothing_and_retry_does_just_that() {
     let (code, new) = b.run(&[&fetch[..], &["--into", "none/yet"]].concat());
     assert_eq!((code, &new["entries"][0]["will"]), (0, &"create".into()));
     assert!(!b.path("none").exists(), "a preview makes no folder");
+    let (code, no) = b.run(&[&fetch[..], &["--into", "got", "--trace-out", "t"]].concat());
+    assert_eq!(
+        (code, &no["reason"]),
+        (2, &"usage".into()),
+        "a preview has no trace"
+    );
     let (code, seen) = b.run(&[&fetch[..], &["--into", "got"]].concat());
     assert_eq!((code, &seen["state"]), (0, &"previewed".into()), "{seen}");
     assert_eq!((&seen["total"], &seen["bytes"]), (&2.into(), &6.into()));
