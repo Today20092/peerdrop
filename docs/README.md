@@ -42,6 +42,7 @@ To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SK
 - [External bridge targets](protocol/compatibility/bridges.md) and [independent pairing review index](protocol/pairing-review-index.md)
 - [Magic Wormhole adapter trials and remaining differences from Waft](protocol/compatibility/wormhole.md)
 - [Consent and proposed receive grants](protocol/extensions/receive-grants.md)
+- [Should PeerDrop import files that FreeHole shared over Freenet?](protocol/extensions/freehole-adapter.md)
 
 Measurements and trials, each with its date, machine and limits.
 
