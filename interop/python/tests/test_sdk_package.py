@@ -126,7 +126,7 @@ def test_node_consumer_stops_before_opening_the_home_on_rollback(tmp_path, node_
             capture_output=True,
             timeout=20,
         )
-        assert result.returncode == 1 and result.stderr.startswith(b"failed job-")
+        assert result.returncode == 1 and result.stderr.startswith(b"unsupported job-")
         assert not home.exists()
     check = node_package.parent / f"check-{runtime}.mjs"
     check.write_text(
@@ -135,5 +135,8 @@ def test_node_consumer_stops_before_opening_the_home_on_rollback(tmp_path, node_
         'console.log(await transfer({ executable, home, id: "existing", op: "check" }))\n',
         "utf-8",
     )
-    assert subprocess.check_output([runtime, check], env=env, timeout=20).strip() == b"failed"
+    assert subprocess.check_output([runtime, check], env=env, timeout=20).strip() == b"unsupported"
+    # If the executable vanishes we cannot tell whether it supports this delivery.
+    env["PEERDROP_CLI"] = str(tmp_path / "absent")
+    assert subprocess.check_output([runtime, check], env=env, timeout=20).strip() == b"unconfirmed"
     assert not home.exists()

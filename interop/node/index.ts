@@ -18,6 +18,7 @@ export type Outcome =
   | "declined"
   | "cancelled"
   | "link_damaged"
+  | "unsupported"
   | "failed"
   | "unconfirmed"
 
@@ -40,20 +41,25 @@ function run(executable: string, args: string[]): Promise<{ code: unknown; text:
 }
 
 // Both CLI releases use v1 JSON. Only 0.2 rejects a fetch link before offering a send.
-async function supported(executable: string): Promise<boolean> {
+async function support(
+  executable: string
+): Promise<"supported" | "unsupported" | "unconfirmed"> {
   const { code, text } = await run(executable, ["describe"])
-  if (code !== 0) return false
+  if (code !== 0) return "unconfirmed"
   try {
     const row: unknown = JSON.parse(text)
-    return (
-      isRecord(row) &&
-      row.v === 1 &&
-      row.ok === true &&
-      typeof row.version === "string" &&
-      /^0\.2\.(0|[1-9]\d*)$/.test(row.version)
+    if (
+      !isRecord(row) ||
+      row.ok !== true ||
+      typeof row.v !== "number" ||
+      typeof row.version !== "string"
     )
+      return "unconfirmed"
+    return row.v === 1 && /^0\.2\.(0|[1-9]\d*)$/.test(row.version)
+      ? "supported"
+      : "unsupported"
   } catch {
-    return false
+    return "unconfirmed"
   }
 }
 
@@ -115,7 +121,8 @@ export async function transfer(job: Job): Promise<Outcome> {
     else args.push("--from", job.link, "--into", job.into)
   }
   // Check each time. An upgrade or rollback can replace the command at the same path.
-  if (!(await supported(executable))) return "failed"
+  const status = await support(executable)
+  if (status !== "supported") return status
   const { code, text } = await run(executable, args)
   try {
     return receipt(text, code, job)

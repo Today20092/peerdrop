@@ -57,9 +57,10 @@ and version 1 of its JSON replies. Before every send, fetch or check it runs
 again even when the path is unchanged, because a rollback can replace the program.
 Use a trusted executable and change versions only **between** calls.
 
-If the check fails, the client returns `failed` without starting that operation.
-An earlier uncertain transfer is still uncertain. Restore a compatible command
-and check the same ID in the same home before doing anything else.
+If the command reports an incompatible version, the client returns `unsupported`.
+If it cannot read a valid reply from `describe`, it returns `unconfirmed`.
+Neither result starts the operation or settles an earlier transfer. Restore
+a compatible command and check the same ID in the same home before sending again.
 See the [upgrade and rollback results](../protocol/compatibility/local-programs.md#nodejs-and-bun-after-a-rollback).
 
 The client needs no native addon or JavaScript dependencies. Run this check
@@ -90,7 +91,9 @@ import { transfer } from "peerdrop-local"
 
 const job = { executable, home, id: "report-1" }
 const outcome = await transfer({ ...job, op: "send", source, link })
-if (outcome === "unconfirmed") {
+if (outcome === "unsupported") {
+  // Stop and restore a compatible command before checking this delivery.
+} else if (outcome === "unconfirmed") {
   const status = await transfer({ ...job, op: "check" })
   // Stop here and show the status to the person who started the transfer.
 }
