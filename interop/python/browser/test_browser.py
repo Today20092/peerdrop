@@ -1069,14 +1069,18 @@ def test_the_person_sends_a_file(kind, site, relay, tmp_path):
 
 
 @browsers()
-def test_page_and_native_library_exchange_one_file_each_way(kind, site, relay, tmp_path):
+@pytest.mark.parametrize("storage", ("durable", "downloads"))
+def test_page_and_native_library_exchange_one_file_each_way(kind, storage, site, relay, tmp_path):
     """These two peers both allow the test relay. The private-only CLI has its own refusal test."""
     tool = os.environ["PEERDROP_WEB_TOOL"]
     path = tmp_path / "payload.bin"
     path.write_bytes(os.urandom(MIB + 3))
 
     async def go():
-        async with opened(kind, site, relay, tmp_path) as (page, _):
+        async with opened(kind, site, relay, tmp_path, storage=storage) as (page, _):
+            if storage == "durable":
+                needs_storage(page)
+            assert page.ready["durable"] == (storage == "durable")
             with subprocess.Popen([tool, "send", relay, page.id, path], stdout=subprocess.PIPE) as sender:
                 try:
                     asked = await page.until(lambda e: e["event"] == "asked")
