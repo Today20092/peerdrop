@@ -3,9 +3,9 @@
 **Count blocking tasks per chunk on the existing receiver first.** On Linux under WSL 2,
 22% of the folder receiver's samples were in system calls directly under
 blocking task submission. UDP calls took 7.7% on that receiver and were the
-largest single-file sender cost. On Windows the kernel accounted for 71–72%
-of the two processes' combined CPU time. We need Windows stacks to find out
-which calls cost the most there.
+largest single-file sender cost. In a separate Windows guest the
+runtime was also the largest named cost overall, at 24.8%. UDP calls
+took 15.8% and file operations took 13.0%.
 
 On 28 December 2026 the command sent a generated 1 GiB file and then a folder
 of 1,000 files of 3 MiB each. Each transfer used a fresh sender and receiver,
@@ -94,8 +94,77 @@ The kernel shares were 71.3% for the file and 71.7% for the folder.
 
 In a separate run Very Sleepy 0.91 collected stacks for the two processes. Its
 elapsed-time samples include parked threads. They cannot supply the Linux
-table's CPU percentages. A Windows CPU-only stack profile is still missing.
-Compare costs within each run. The profilers add different overheads.
+table's CPU percentages.
+
+## Windows CPU samples
+
+On 29 December a separate release build (`d835a5f8` on the profiling
+branch, Rust 1.101.0 with line tables) ran in an offline Windows Sandbox.
+The Rust source and lockfile match the build above. Windows Performance
+Recorder sampled the running threads of the sender and receiver.
+The [counts and binary digests](processor-windows-2026-12-29.json)
+cover a single run of each workload. Both receivers verified all files.
+The file took 9.858 s and the folder took 46.735 s. Other tests ran on the
+host. Compare costs within this run.
+
+| Cost | File send | File receive | Folder send | Folder receive | Pooled |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Async runtime, wakeups and locks | 18.9 | 24.1 | 22.7 | 26.6 | 24.8 |
+| UDP send and receive calls | 27.8 | 13.2 | 25.2 | 10.6 | 15.8 |
+| Other named work | 5.3 | 16.8 | 6.1 | 19.8 | 15.0 |
+| File reads, writes and syncs | 5.9 | 12.5 | 5.9 | 17.1 | 13.0 |
+| Rest of QUIC | 17.7 | 11.6 | 16.4 | 8.0 | 11.2 |
+| User-space copies and allocation | 9.0 | 7.9 | 10.4 | 6.8 | 8.0 |
+| Clock reads | 2.9 | 5.0 | 3.9 | 3.1 | 3.5 |
+| Packet encryption and decryption | 6.3 | 3.7 | 4.7 | 2.1 | 3.3 |
+| Unattributed | 2.7 | 2.5 | 1.9 | 4.0 | 3.2 |
+| BLAKE3 and Bao | 3.5 | 2.8 | 2.8 | 1.7 | 2.2 |
+| **Samples** | **12,045** | **17,734** | **43,994** | **97,737** | **171,510** |
+
+The four process totals were within 9% of one sample per millisecond of
+process CPU time. The table shows percentages of samples. The longer
+folder run has more weight in the pooled column. The trace lost no events
+or buffers. In 298 samples the stack was missing. In another 1,466 the
+first frame differed from the sampled instruction. In both cases the
+reader put the sampled instruction first.
+
+A [second capture with the published reader](processor-windows-2026-12-29-repeat.json)
+used the same executable and both inputs. The file took 11.579 s and the
+folder took 57.393 s. It counted 209,649 samples with no events or buffers
+lost. Runtime work accounted for 23.9%, UDP 15.8%, other named work 14.8%
+and file operations 13.3%. These figures stand separately. The reader
+used 23 images and could not match one of the 25 supplied images to
+the trace. An unused image may never load.
+
+The reader matched debug information for 23 images, including the command,
+the C runtime, the kernel and the network and file drivers. A kernel copy
+under a UDP or file operation belongs to that operation. A user-space
+`memcpy` counts as a copy. Other named work includes file-system metadata
+checks such as free-space queries. Unattributed samples have no matching
+operation or named application frame. Inlining and the different Windows
+and Linux kernel interfaces limit comparisons between rows.
+On loopback a send can also do some of the local receive work. The
+sender and receiver columns therefore do not predict the split on a LAN.
+
+Other named work combines unrelated calls. Separate file creation, free-space
+queries and renames in a fresh private trace on both systems. The public
+counts omit frame names, so they cannot give those separate shares.
+
+On Windows, reducing each of the following costs by 10% in isolation
+would have these effects on total sampled CPU. None requires a wire change.
+
+| Cost | Experiment | Estimated CPU saved |
+| --- | --- | ---: |
+| Runtime | Count wakeups per chunk and group ready writes for each file | 2.5% |
+| UDP | Compare calls per delivered byte across batch sizes | 1.6% |
+| Other named work | Count free-space queries and test sharing a query within a reservation if the same space limits hold | 1.5% |
+| File operations | Combine adjacent writes while preserving the same sync points | 1.3% |
+
+Start with the existing receiver on both systems. Changing the transport
+alone leaves the folder writer in place. The Windows runtime group
+includes more than writing, so the first estimate is for the whole
+group. Likewise, 1.5% assumes a cut across other named work. Neither
+estimate predicts how much changing one function will save.
 
 ## Two computers on a LAN
 
@@ -204,3 +273,46 @@ append `--sleepy C:/Tools/VerySleepy/sleepy.exe` with the installed path to
 Append `--smoke` to test the setup with 64 MiB. The two full workloads each
 print one JSON record. The raw profiles can contain local paths and command
 arguments. Keep them private. Only share the numeric summaries.
+
+### Reproduce the Windows CPU table
+
+Use a disposable, offline x86-64 Windows VM with the Windows Performance
+Toolkit and LLVM on `PATH`. Run the capture from an elevated PowerShell
+session inside that VM. Recording is system-wide. Keep unrelated apps and
+data out of the VM. Use a short `--smoke` run before measuring both inputs.
+Start with fresh output paths for each capture.
+
+Prepare a private directory `../symbols` containing the measured
+`peerdrop.exe` with its PDB, and local copies of the matching Windows
+images and PDBs. Fetch the matching Windows PDBs from the Microsoft
+symbol server on a connected machine first, then copy them in. Use the
+files for the VM's build. This run resolved
+`ntoskrnl.exe`, `ntfs.sys`, `fltmgr.sys`, `afd.sys`, `tcpip.sys`,
+`netio.sys`, `ndis.sys`, `wdf01000.sys` and the DLLs for Ntdll, Kernel32,
+KernelBase, UCRTBase, MSVCRT, VCRuntime140, WS2_32, MSWSock, Win32u,
+Advapi32, Bcrypt, BcryptPrimitives, Rpcrt4 and Sechost. Missing images
+can change the shares. Use the same set for comparisons.
+
+```powershell
+wpr -start scripts/cpu.wprp!PeerCPU -filemode
+if ($LASTEXITCODE) { throw 'Could not start recording' }
+try {
+  uv run --frozen --offline --project interop/python python scripts/profile_transfer.py --peer target/release/peerdrop.exe --out ../cpu-samples
+  if ($LASTEXITCODE) { throw 'Transfer failed' }
+} finally {
+  wpr -stop ../cpu.etl
+  if ($LASTEXITCODE) { throw 'Could not save trace' }
+}
+uv run --frozen --offline --project interop/python python scripts/windows_samples.py --profiles ../cpu-samples --trace ../cpu.etl --symbols ../symbols
+```
+
+The reader uses Xperf's English output and LLVM's `llvm-readobj`,
+`llvm-pdbutil` and `llvm-symbolizer`. It matches the PDB identifier and
+age, checks for lost events and reused process IDs, then counts each
+sample once. `matched_images` counts images used by samples.
+`missing.unmatched_images`, when present, counts supplied images the
+reader could not match in the trace. Check those pairs before comparing
+runs. Add the source revision, Rust version and SHA-256 digests of the
+measured executable and PDB separately. Keep the private
+`processes.json` files, trace, binaries and symbols in the VM. Save the
+numeric report and build identifiers before discarding it.

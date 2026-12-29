@@ -179,7 +179,12 @@ def profile(peer, destination, name, sleepy):
                     text=True,
                 )
                 cpu[role] = cpu_ms(tree, peer)
-        return {"workload": name, "files": expected["items"], "elapsed_ms": elapsed, "cpu_ms": cpu}
+        result = {"workload": name, "files": expected["items"], "elapsed_ms": elapsed, "cpu_ms": cpu}
+        if os.name == "nt":
+            # Only the private trace reader needs process IDs.
+            pids = {role: proc.pid for role, proc in procs.items()}
+            (out / "processes.json").write_text(json.dumps({**result, "pids": pids}), encoding="utf-8")
+        return result
 
 
 def main():
