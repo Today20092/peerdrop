@@ -329,6 +329,10 @@ def main():
         ]
 
     verdict, numbers, why = confirmed(judge(runs, tolerance), measure_again, tolerance)
+    if control:
+        why = [*why, "one build served as both sides, so only the machine or --slowdown can make them differ"]
+        if verdict == "slower" and not args.slowdown:
+            verdict = "noisy"
     text = report(verdict, numbers, why, runs, base, args.slowdown)
     (out / "report.md").write_text(text, encoding="utf-8", newline="\n")
     recorded = {"verdict": verdict, "base": base, "slowdown_ms": args.slowdown, "runs": runs}

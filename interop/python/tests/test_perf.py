@@ -41,9 +41,11 @@ def edit(*names):
     return change
 
 
-def builds_for(tmp_path, monkeypatch, change, *, before=edit(), leftover=edit()):
+def builds_for(
+    tmp_path, monkeypatch, change, *, before=edit(), leftover=edit(), measured=CONTROLS[0], slowdown=100, exits=0
+):
     """How many `ttfb` builds `perf.py` makes when the base commits `before` and the candidate commits `change`
-    on top, with `leftover` uncommitted."""
+    on top, with `leftover` uncommitted. Its runs give `measured`, and it exits with `exits`."""
     repo = tmp_path / "repo"
     for key in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"):
         monkeypatch.setenv(key, os.devnull)
@@ -76,7 +78,7 @@ def builds_for(tmp_path, monkeypatch, change, *, before=edit(), leftover=edit())
         return str(into)
 
     waits = []
-    runs = iter(CONTROLS[0])
+    runs = iter(measured)
 
     def run(program, out, slowdown=0):
         waits.append(slowdown)
@@ -85,9 +87,10 @@ def builds_for(tmp_path, monkeypatch, change, *, before=edit(), leftover=edit())
     monkeypatch.setattr(perf, "ROOT", repo)
     monkeypatch.setattr(perf, "build", build)
     monkeypatch.setattr(perf, "run", run)
-    monkeypatch.setattr(sys, "argv", ["perf.py", "--base", "HEAD~1", "--out", str(repo / "out"), "--slowdown", "100"])
-    assert perf.main() == 0
-    assert waits == [0, 100, 0]
+    argv = ["perf.py", "--base", "HEAD~1", "--out", str(repo / "out"), "--slowdown", str(slowdown)]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert perf.main() == exits
+    assert waits == [0, slowdown, 0] * (len(measured) // 3)
     return len(built)
 
 
@@ -131,6 +134,18 @@ def test_anything_the_build_may_read_or_uncommitted_work_makes_two_builds(tmp_pa
     }
     for why, steps in cases.items():
         assert builds_for(tmp_path / why, monkeypatch, **steps) == 2, why
+
+
+def test_one_build_cannot_be_slower_than_itself(tmp_path, monkeypatch):
+    """#89: a slow stretch of the runner can cover the candidate's run in both measurements."""
+    slow = SLOWDOWN["runs"] * 2
+    doc, code = edit("docs/a.md"), edit("Cargo.toml")
+    assert builds_for(tmp_path / "docs", monkeypatch, doc, measured=slow, slowdown=0) == 1
+    text = (tmp_path / "docs/repo/out/report.md").read_text(encoding="utf-8")
+    assert "## Transfer speed: noisy" in text and "one build served as both sides" in text
+    # A real wait and a real change still fail.
+    assert builds_for(tmp_path / "wait", monkeypatch, doc, measured=slow, exits=1) == 1
+    assert builds_for(tmp_path / "code", monkeypatch, code, measured=slow, slowdown=0, exits=1) == 2
 
 
 def test_the_committed_tolerances_come_from_the_recorded_controls():
