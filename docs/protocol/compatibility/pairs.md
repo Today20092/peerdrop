@@ -147,6 +147,13 @@ The page's receive setting does not change how the command saves a file. The com
 refuses an uninvited sender, then requires a one-use grant for that page and an approval.
 The script answers that request for its generated file. The relay counts both legs together.
 
+In the [29 December 2026 run](pairs/2026-12-29-volunteer-browser-linux.json), Chromium 161
+and the command exchanged four files and refused all four disallowed routes.
+The Downloads receiver returned `received`. The other receivers returned `saved`.
+The [command and page](https://github.com/Today20092/peerdrop/commit/4f9a4e75c7d27bf97ba459a8c8508d5a66cf0d1f)
+ran on Ubuntu under WSL. The report identifies both study files by digest.
+This checks the two peers on one machine. It gives no public relay speed or uptime.
+
 ### Web page
 
 Build the page and its tool as [VERIFICATION.md](../../agents/VERIFICATION.md) says, then run
