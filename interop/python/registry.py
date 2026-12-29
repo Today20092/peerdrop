@@ -76,7 +76,7 @@ LIBRARIES: dict[str, dict] = {
     "peerdrop-local (Node.js and Bun)": {
         "language": "TypeScript",
         "manifest": "crates/peerdrop-cli/Cargo.toml",
-        "platforms": ["Windows"],
+        "platforms": ["Linux", "Windows"],
         "sides": ["initiator"],
         "storage": "durable",
         "limits": "Starts the installed command. Sends, fetches and checks, no inbox",

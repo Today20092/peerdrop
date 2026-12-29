@@ -181,7 +181,7 @@ The new one needs fresh consent and cannot promise a remote save. Removing
 the helper leaves the native command available.
 
 To repeat this study, follow the [isolated Linux setup](../protocol/compatibility/bridges.md)
-at revision `68e183f1`. Use the two pinned helper binaries and the verified
+at revision `68e183f1`, which `git fetch origin pull/311/head` brings. Use the two pinned helper binaries and the verified
 Linux x86-64 executables for [0.1.0](https://github.com/Today20092/peerdrop/releases/tag/v0.1.0)
 and [0.2.0](https://github.com/Today20092/peerdrop/releases/tag/v0.2.0).
 Set `CLI_010`, `CLI_020`, `LOCALSEND` and `SENDME` to their paths.

@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -104,6 +105,36 @@ def test_node_consumer_installs_only_compiled_code_types_and_licenses(node_packa
     manifest = json.loads((packed.parent / "node_modules/peerdrop-local/package.json").read_text("utf-8"))
     assert manifest["version"] == "0.0.0" and manifest["private"] is True
     assert not manifest.get("dependencies")
+
+
+CLI_VERSION = tomllib.loads((ROOT / "crates/peerdrop-cli/Cargo.toml").read_text("utf-8"))["package"]["version"]
+
+
+@pytest.mark.parametrize(
+    ("reply", "outcome"),
+    [
+        # Node stands in for the command. It passes the version check, then cannot run `check`.
+        ({"ok": True, "v": 1, "version": CLI_VERSION}, "unconfirmed"),
+        ({"ok": True, "v": 1, "version": "0.1.0"}, "unsupported"),
+        ({"ok": True, "v": 1, "version": "0.20.0"}, "unsupported"),
+        ({"ok": True, "v": 2, "version": CLI_VERSION}, "unsupported"),
+        ({"ok": True, "v": 1}, "unconfirmed"),
+    ],
+)
+def test_node_client_checks_the_version_of_the_command(tmp_path, reply, outcome):
+    node = shutil.which("node")
+    # Node 22.18 and later run TypeScript without a build.
+    if not node or subprocess.check_output([node, "-p", "process.features.typescript"]).strip() != b"strip":
+        pytest.skip("install Node.js 22.18 or later")
+    # `node describe` runs the file of that name.
+    (tmp_path / "describe").write_text(f"console.log({json.dumps(json.dumps(reply))})", "utf-8")
+    job = {"executable": str(Path(node).resolve()), "home": str(tmp_path / "home"), "id": "existing", "op": "check"}
+    client = (ROOT / "interop/node/index.ts").as_uri()
+    script = tmp_path / "check.mjs"
+    script.write_text(
+        f"import {{ transfer }} from {json.dumps(client)}\nconsole.log(await transfer({json.dumps(job)}))\n", "utf-8"
+    )
+    assert subprocess.check_output([node, script], cwd=tmp_path, timeout=20).decode().strip() == outcome
 
 
 @pytest.mark.parametrize("runtime", ["node", "bun"])
