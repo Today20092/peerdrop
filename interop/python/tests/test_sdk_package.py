@@ -116,13 +116,17 @@ CLI_VERSION = tomllib.loads((ROOT / "crates/peerdrop-cli/Cargo.toml").read_text(
         # Node stands in for the command. It passes the version check, then cannot run `check`.
         *(
             ({"ok": True, "v": 1, "version": version}, "unconfirmed")
-            for version in sorted({CLI_VERSION, "0.2.0", "0.2.12", "2.0.0", "2.0.1"})
+            for version in sorted({CLI_VERSION, "0.2.0", "0.2.12", "0.3.0", "0.3.1", "0.3.12"})
         ),
         ({"ok": True, "v": 1, "version": "0.1.0"}, "unsupported"),
         ({"ok": True, "v": 1, "version": "0.20.0"}, "unsupported"),
-        ({"ok": True, "v": 1, "version": "2.0.0-rc.1"}, "unsupported"),
-        ({"ok": True, "v": 1, "version": "2.0.01"}, "unsupported"),
-        ({"ok": True, "v": 1, "version": "2.1.0"}, "unsupported"),
+        ({"ok": True, "v": 1, "version": "0.30.0"}, "unsupported"),
+        ({"ok": True, "v": 1, "version": "0.3.1-rc.1"}, "unsupported"),
+        ({"ok": True, "v": 1, "version": "0.3.01"}, "unsupported"),
+        ({"ok": True, "v": 1, "version": "0.4.0"}, "unsupported"),
+        ({"ok": True, "v": 1, "version": "1.0.0"}, "unsupported"),
+        ({"ok": True, "v": 1, "version": "2.0.0"}, "unsupported"),
+        ({"ok": True, "v": 1, "version": "2.0.1"}, "unsupported"),
         ({"ok": True, "v": 2, "version": CLI_VERSION}, "unsupported"),
         ({"ok": True, "v": 1}, "unconfirmed"),
     ],

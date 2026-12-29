@@ -177,7 +177,7 @@ sh interop/studies/isolated.sh upgrade "$CLI" "$OTHER" "$OTHER_SHA256"
 
 To replace the command during an `installed` trial, append `"$OTHER" "$OTHER_SHA256" forward`.
 Use `reverse` to start with the second command. The trial expects the second
-executable to report 0.2.0. For the 2.0.0 command, add `2.0.0` after the direction.
+executable to report 0.2.0. For a 0.3.0 or 0.3.1 command, add its version after the direction.
 
 A successful install run prints the native verification and one helper record.
 The upgrade command prints eight outcomes and the build identifiers. Keep only
