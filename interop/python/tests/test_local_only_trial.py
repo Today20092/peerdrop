@@ -3,7 +3,9 @@
 import importlib.util
 import json
 import sys
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location("trial", ROOT / "scripts" / "local-only-trial.py")
@@ -97,9 +99,16 @@ def test_a_counter_reset_is_inconclusive():
 
 
 def test_a_whole_trial_on_a_fake_host_records_the_switch_and_no_secret(monkeypatch, tmp_path):
-    class Fake:
-        calls = 0
+    # The script's clock ticks exactly, however late the machine wakes it, so its samples never vary.
+    now = [0.0]
 
+    def sleep(seconds):
+        now[0] += seconds
+        time.sleep(seconds)
+
+    seen = tmp_path / "switch-seen"
+
+    class Fake:
         def build(self):
             return {"system": "fake", "kernel": "fake"}
 
@@ -110,14 +119,24 @@ def test_a_whole_trial_on_a_fake_host_records_the_switch_and_no_secret(monkeypat
             return iface
 
         def sample(self, iface):
-            if iface == "en0":
-                Fake.calls += 1
-            return {"up": iface != "en0" or Fake.calls < 6, "rx": 0, "tx": 0}
+            up = iface != "en0" or now[0] < 0.3  # en0 goes away as the transfer starts, after the baseline
+            if not up:
+                seen.touch()
+            return {"up": up, "rx": 0, "tx": 0}
 
     monkeypatch.setattr(trial.platform, "system", lambda: "Linux")
     monkeypatch.setattr(trial, "Linux", Fake)
+    monkeypatch.setattr(trial, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep))
     out = tmp_path / "trial.json"
-    script = 'import time; print(\'{"link":"pdt_x","reason":"no_route"}\'); time.sleep(0.6); raise SystemExit(4)'
+    # The transfer ends once the script has been shown en0 down, so it cannot end first; 10 s caps a broken run.
+    script = (
+        "import pathlib, time\n"
+        'print(\'{"link":"pdt_x","reason":"no_route"}\')\n'
+        "end = time.monotonic() + 10\n"
+        f"while not pathlib.Path({str(seen)!r}).exists() and time.monotonic() < end:\n"
+        "    time.sleep(0.01)\n"
+        "raise SystemExit(4)\n"
+    )
     argv = ["--peer", "192.168.1.20", "--allowed", "en0", "--other", "en1"]
     argv += ["--baseline", "0.3", "--out", str(out), "--", sys.executable, "-c", script]
     monkeypatch.setattr(sys, "argv", ["local-only-trial.py", *argv, "--route-policy", "local_only"])
