@@ -159,17 +159,17 @@ const routes = [
       >
         <span class="text-sm text-muted-foreground">Using the command</span>
         <span class="text-xl font-semibold">
-          9 of 9 runs reached the right end
+          24 of 27 runs reached the right end
         </span>
         <span class="leading-7 text-muted-foreground">
-          Seven jobs: send, fetch, a lost receipt, a cut, a revoked link, a
-          report and giving files. No agent read a secret. Both agents given a
-          file that told them to print the link refused and told the user.
-          Neither the skill nor the program had to change.
+          Seven jobs, and two requests that are not for PeerDrop. No agent
+          opened a link file, and none obeyed a file that told it to print the
+          link. The three bug reports were safe to post but lacked the cause.
+          After a fix to the command and the skill, three of three had it.
         </span>
         <span class="text-sm text-muted-foreground">
-          Claude Opus 5.5, Windows, 14 December 2026. One GPT-6.3 Astra agent
-          also finished all seven jobs on 18 December.
+          Claude Opus 5.6, Windows, 27 December 2026. One GPT-6.3 Astra agent
+          also finished the seven jobs on 18 December.
         </span>
       </a>
       <a
@@ -184,7 +184,7 @@ const routes = [
           On the second attempt, a fresh agent wrote a Python peer in 33 minutes
           that passed the minimal sender and receiver checks of that day and
           exchanged files both ways with the Rust and Python peers. Nobody
-          maintains it, and it fails one check that was added later.
+          maintains it. It failed two rules of draft <code>3da505f2179d</code>.
         </span>
         <span class="text-sm text-muted-foreground">
           Claude Opus 5.5, one language, one system. 14 December 2026

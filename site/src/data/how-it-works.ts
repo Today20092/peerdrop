@@ -22,7 +22,7 @@ export const layers = [
     job: "A networking library called iroh carries the encrypted file directly or through a relay.",
     now: "The apps use only routes their settings allow. A relay can pass the file along without reading it.",
     proposed:
-      "Direct QUIC or TLS over TCP on a local network, and WebRTC in a browser.",
+      "Direct QUIC or TLS over TCP on a local network, and WebRTC in a browser. Experiments exist, off by default.",
   },
 ]
 
@@ -122,8 +122,8 @@ export const speakers = [
   },
   {
     name: "Waft",
-    how: "Version 1 today. Version 2 is planned",
-    full: false,
+    how: "Versions 1 and 2, since Waft 0.16.0",
+    full: true,
     href: "https://github.com/Today20092/waft",
   },
   {

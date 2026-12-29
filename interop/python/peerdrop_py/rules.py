@@ -378,7 +378,8 @@ def token_mac(secret: bytes, challenge: str, issuer: str, holder: str, operation
 
 
 def same_mac(a: str, b: str) -> bool:
-    return hmac.compare_digest(a, b)
+    """`b` comes from the other peer, and `compare_digest` raises for text that is not ASCII."""
+    return b.isascii() and hmac.compare_digest(a, b)
 
 
 # --- Links (§4.3) ---

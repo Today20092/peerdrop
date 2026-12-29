@@ -76,7 +76,9 @@ class Control:
         if not all(self.has(name) for name in needs(message)):
             raise Malformed("nobody agreed on this")  # never read as if it were not there (§4.3)
         if self.negotiated and message["type"] in frames.LIST_TYPES:
-            if len(message.get("items", ())) > self.negotiated.limits["max_items_per_page"]:
+            whole = message["type"] in ("offer", "delivery_status") and "page_index" not in message
+            most = self.negotiated.limits["max_items_per_page"]
+            if len(message.get("items", ())) > (self.negotiated.most_in_one_frame() if whole else most):
                 raise Malformed("more items than this peer takes")
         return message
 

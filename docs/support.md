@@ -21,21 +21,21 @@ The [web page](../interop/web/README.md) always needs a relay.
 | Browser | State | Proof |
 | --- | --- | --- |
 | Chromium | Works, but its reports are incomplete | No check failed. Some rules can only be checked by hand, or the page has no support for them |
-| Firefox | Tried, not supported | A sample of the checks, on an older build |
+| Firefox | Tried, not supported | A sample of checks on an older build and [a file sent both ways with the Rust library](protocol/compatibility/pairs.md#native-rust-library-and-browser) on Linux and Windows, 28 December |
 | Safari | **Not supported** | Nobody has tried it |
 
 ## Other peers
 
 | Peer | State |
 | --- | --- |
-| Python peer | A second opinion on the protocol. It passes every check, but has no stable interface |
-| The client that an agent built from the documents | A trial, not for use. It fails two rules of the current contract |
+| Python peer | A second opinion on the protocol with no stable interface. It passed all 921 automated checks in the [report for draft `3da505f2179d`](protocol/compatibility/peerdrop-py.json) |
+| The client that an agent built from the documents | A trial, not for use. It failed two rules of draft `3da505f2179d`. See the [sender](protocol/compatibility/clean-room-sender.json) and [receiver](protocol/compatibility/clean-room-receiver.json) reports |
 | Programs that speak version 1 | Go on working. Version 1 is frozen |
 
 ## Not part of 2.0
 
 - **Experiments.** Every `x-` capability, `lan-tcp`, `lan-quic` and `rtc` are off unless somebody turns them on. A test in the Rust library and one in the Python peer check that no `hello` lists one by default. [Where each one is](extensions.md#where-the-experiments-are-now).
-- **Spoken codes and pairing.** Off by default until a cryptographer outside the project has reviewed them.
+- **Spoken codes and pairing.** Off by default, like every experiment with cryptography or a new way to get access, until several AI models from different companies have reviewed it. No person outside the project has reviewed their cryptography.
 
 ## Not tested
 

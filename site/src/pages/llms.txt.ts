@@ -23,6 +23,7 @@ Every page of this site is also Markdown: add .md to its address, or ask for it 
 - Install both skills: \`${install.skills}\`
 ${line("agent-skill")}
 ${line("commands")}
+${line("support")}
 
 ## Build it into an app
 

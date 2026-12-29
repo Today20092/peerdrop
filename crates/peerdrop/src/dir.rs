@@ -723,12 +723,11 @@ mod sys {
             .and_then(|mut stream| stream.write_all(b"[ZoneTransfer]\r\nZoneId=3\r\n"));
         match written {
             Ok(()) => Ok(true),
-            Err(_) if !has_streams(file) => Ok(false),
-            Err(e) => Err(e),
+            Err(error) => failed_mark(file, error),
         }
     }
 
-    fn has_streams(file: &File) -> bool {
+    fn failed_mark(file: &File, error: io::Error) -> io::Result<bool> {
         let mut flags = 0;
         // SAFETY: `flags` is writable, and null leaves the rest out.
         let known = unsafe {
@@ -743,7 +742,21 @@ mod sys {
                 0,
             )
         };
-        known != 0 && flags & FILE_NAMED_STREAMS != 0
+        if known != 0 && flags & FILE_NAMED_STREAMS == 0 {
+            Ok(false)
+        } else {
+            Err(error)
+        }
+    }
+
+    #[test]
+    fn an_unknown_volume_does_not_excuse_a_failed_mark() -> io::Result<()> {
+        // The null device has a valid file handle but no volume to query.
+        let file = File::open(r"\\.\NUL")?;
+        let denied = io::ErrorKind::PermissionDenied;
+        let result = failed_mark(&file, denied.into());
+        assert_eq!(result.map_err(|e| e.kind()), Err(denied));
+        Ok(())
     }
 }
 

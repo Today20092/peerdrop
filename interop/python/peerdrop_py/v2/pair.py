@@ -3,11 +3,11 @@ who they are, by spoken code (`meet`) or by a link that one person scanned from 
 Then each person says yes. Experimental, like the cryptography behind the code."""
 
 import asyncio
-import hmac
 from contextlib import asynccontextmanager, suppress
 
 from iroh import iroh_ffi as iroh
 
+from .. import rules
 from ..rules import Declined, Lost, Malformed
 from . import capability, frames, hello, identity, meet, pake, route, token
 from . import link as links
@@ -126,7 +126,7 @@ async def answer(peer, conn, control, number, theirs=None, challenge=None):
 
         def proves(link_token: str) -> bool:
             mine = token.auth(link_token, challenge, peer.id, from_id, True, 0, PROVEN)
-            return hmac.compare_digest(mine["mac"], auth["mac"])
+            return rules.same_mac(mine["mac"], auth["mac"])
 
         request["proves"] = proves
     who, said = await race(no=_hear(control), said=peer.confirm(request), late=asyncio.sleep(frames.ANSWER))

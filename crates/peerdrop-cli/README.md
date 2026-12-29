@@ -2,7 +2,7 @@
 
 Send files directly from one machine to another, from a script or an agent. No account required. Encrypted traffic may use a relay. Each command prints one JSON object, and exits only when it knows how the transfer ended.
 
-It speaks PeerDrop, an open protocol, in [version 1](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md) and the draft of [version 2](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v2.md). Links are of version 2 unless you add `--protocol 1`, which Waft needs.
+It speaks PeerDrop, an open protocol, in [version 1](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md) and the draft of [version 2](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v2.md). Links are of version 2 unless you add `--protocol 1`, for a program that knows only version 1.
 
 On Linux and macOS:
 

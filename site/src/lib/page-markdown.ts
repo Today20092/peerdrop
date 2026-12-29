@@ -212,14 +212,16 @@ ${quickStart}
 
 ## What has been tested
 
-The verification kit checks each peer against the same rules over loopback, offline. Kit 1.1.0 against rules 2.0-draft.1, Linux, 20 December 2026; the draft has changed since. [Compatibility reports](${conformance.source.href})
+The verification kit checks each peer against the same rules over loopback, offline. ${conformance.run} [Compatibility reports](${conformance.source.href})
 
-- Rust: ${conformance.rust.passed} checks pass, ${conformance.rust.failed} fail.
-- Python, written without reading the Rust code: ${conformance.python.passed} checks pass, ${conformance.python.failed} fail.
-- Web page: Chromium checks incomplete, Firefox sampled.
-- Waft: speaks version 1 today.
+- Rust: ${conformance.rust.passed} checks passed, ${conformance.rust.failed} failed.
+- Python, written without reading the Rust code: ${conformance.python.passed} checks passed, ${conformance.python.failed} failed.
+- Web page: no check failed in Chromium, but some need a person. Firefox sampled, Safari not supported.
+- Waft: speaks version 2 since 0.16.0, on the Rust library, and still answers version 1. The kit has not checked the app itself.
 
-Measured on one Windows PC, not on a real network:
+[What version 2.0 supports, and what is not tested](/docs/support.md)
+
+The first number comes from two computers on a home network, the others from one Windows PC without a network:
 
 ${headline.map((m) => `- ${m.value}${m.unit ? ` ${m.unit}` : ""} ${m.label}. ${m.detail} [Source](${m.source.href})`).join("\n")}
 
@@ -330,7 +332,7 @@ Some projects already share a protocol. [Compare PeerDrop with seven others](/co
 
 ## Origin
 
-PeerDrop came out of Waft, a file sharing app. Waft speaks version 1 today and moves to version 2 when it is released. You never need Waft to use PeerDrop.
+PeerDrop came out of Waft, a file sharing app. Waft has run on version 2 since its release 0.16.0. You never need Waft to use PeerDrop.
 `,
 
   compare: `# Compare PeerDrop with other projects
@@ -407,7 +409,7 @@ ${extensions.map((e) => `- **${e.name}**${e.code ? ` (\`${e.code}\`)` : ""}, ${s
 
   performance: `# Performance
 
-Every number comes from a benchmark in the repository. Most were taken on one Windows 11 PC (Ryzen 9 3950X, 40 GB), many over loopback. Others come from an older Linux PC, a phone, two computers on a LAN and hosted runners, so compare only rows from the same machine. All were taken before the speed changes of 24 December 2026, which no benchmark document covers yet. The full set of LAN, WAN, lossy and relay measurements is open work (#34) and blocks v2.0.
+Every number comes from a benchmark in the repository. Most were taken on one Windows 11 PC (Ryzen 9 3950X, 40 GB), many over loopback. Others come from an older Linux PC, a phone, two computers on a LAN and hosted runners, so compare only rows from the same machine. They come from different days and builds, so an old figure does not show today's speed. Only single runs have crossed the internet. Follow the [long-distance trials](https://github.com/Today20092/peerdrop/issues/293) for repeat runs.
 
 ## Throughput
 
@@ -440,7 +442,9 @@ ${guarantees.map((g) => `- **${g.title}.** ${g.body}`).join("\n")}
 
 ## Not reviewed from outside
 
-- Spoken codes and pairing (SPAKE2, RFC 9382): off by default until an outside review.
+These are built and tested. An experiment with cryptography or a new way to get access stays off by default until several AI models from different companies have reviewed it, each on its own. A person may review any of this at any time.
+
+- Spoken codes and pairing (SPAKE2, RFC 9382): off by default. No person outside the project has reviewed them.
 - Access tokens, and writing received files: tested and audited inside the project only.
 - The volunteer relay list: signing and merging tested, off by default.
 - Local-only during network changes: not verified on Linux and macOS.
@@ -495,8 +499,8 @@ ${usePrompt}
 - [Skill for the command](/docs/agent-skill.md)
 - [Skill to implement PeerDrop](/docs/implement.md)
 - [Message schema](${repo}/blob/main/docs/protocol/schema/peerdrop-v2.schema.json)
-- [Agent trials](/docs/agent-trials.md): 9 of 9 runs reached the right end; no agent read a secret. One later run set up a relay.
-- [Agent build trial](/docs/agent-build-trial.md): a fresh agent built a Python peer from the documents. It passed the checks of that day and fails one that was added later.
+- [Agent trials](/docs/agent-trials.md): 24 of 27 runs reached the right end on 27 December 2026, and no agent opened a link file. The other three wrote a safe bug report without its cause, which is fixed. One earlier run set up a relay.
+- [Agent build trial](/docs/agent-build-trial.md): a fresh agent built a Python peer from the documents. It passed the checks of that day and failed two rules of draft \`3da505f2179d\`.
 `,
 
   status: `# Status of PeerDrop v2
@@ -506,6 +510,8 @@ As of ${asOf}. Version 2 is a draft: a commit may change any rule while the wire
 ## Before version 2.0
 
 ${list(blockers)}
+
+Version 2.0 does not wait for tests on more devices. It does not support iPhone, iPad or Safari, and two Android phones with each other are not tested. [What is supported, and what is not tested](/docs/support.md)
 
 ${groups
   .map(
