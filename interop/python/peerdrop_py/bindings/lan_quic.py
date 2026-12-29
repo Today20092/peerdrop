@@ -342,11 +342,10 @@ class Endpoint:
                 conn.close(0)
                 transport.close()
                 raise
+            self._dialled.add(conn)  # race can still be closing the other attempts when this one ends
             return conn
 
-        conn = await race(dial, filter(is_local, addr.direct_addresses()))
-        self._dialled.add(conn)
-        return conn
+        return await race(dial, filter(is_local, addr.direct_addresses()))
 
     def _ended(self, conn):
         """A dialled connection is over, after its closing period: its socket goes with it."""

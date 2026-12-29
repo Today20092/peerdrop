@@ -162,6 +162,11 @@ def test_a_quic_dial_lets_its_socket_go_when_its_connection_ends(tmp_path, monke
         theirs.close(0)  # the other side ends it
         await released(6)
 
+        wrong = SimpleNamespace(id=b.endpoint.id, direct_addresses=a.endpoint.bound_sockets)
+        with pytest.raises(bindings.Gone, match="another peer"):
+            await b.endpoint.connect(wrong, frames.ALPN)
+        await released(7)
+
         loop = asyncio.get_running_loop()
         later, pings = loop.call_later, []
 
@@ -183,6 +188,36 @@ def test_a_quic_dial_lets_its_socket_go_when_its_connection_ends(tmp_path, monke
         assert not any(map(is_open, transports))
 
     asyncio.run(asyncio.wait_for(check(), 60))
+
+
+def test_quic_dials_are_owned_while_the_race_finishes(tmp_path, monkeypatch):
+    """A winner can already be gone, and a runner-up can still be closing."""
+
+    async def check():
+        a, b = await peer(tmp_path / "a", lan_quic), await peer(tmp_path / "b", lan_quic)
+        addr = SimpleNamespace(id=b.endpoint.id, direct_addresses=b.endpoint.bound_sockets)
+        late = []
+
+        async def finish(dial, addresses):
+            address = next(iter(addresses))
+            winner = await dial(address)
+            winner.close(0)
+            await winner.closed()
+            other = await dial(address)
+            other.close(0)
+            late.append(other)
+            return winner
+
+        monkeypatch.setattr(lan_quic, "race", finish)
+        try:
+            winner = await a.endpoint.connect(addr, frames.ALPN)
+            assert winner not in a.endpoint._dialled
+        finally:
+            await a.endpoint.close()
+            await b.endpoint.close()
+        assert late[0]._transport.is_closing()
+
+    asyncio.run(asyncio.wait_for(check(), 10))
 
 
 def test_attempts_are_limited_and_only_one_connection_stays(monkeypatch):
