@@ -4,7 +4,7 @@
     {
       "kind": "fixed",
       "title": "The Python receiver marks downloads on macOS",
-      "detail": "macOS can recognize a file as a download as soon as it gets its final name. On Windows and macOS, the receiver now warns you if the disk can't store the mark."
+      "detail": "The Python receiver now warns you when a disk can't store the mark. If writing the mark fails and Windows can't check the disk's support, both receivers leave the file unsaved."
     }
   ]
 }

@@ -473,6 +473,9 @@ def test_the_mark_of_macos():
     with pytest.raises(OSError) as failed:
         shared.quarantine(7, failing(errno.EIO))  # the disk has a place: the file is not saved
     assert failed.value.errno == errno.EIO
+    if errno.EOPNOTSUPP != errno.ENOTSUP:  # different on macOS
+        with pytest.raises(OSError):
+            shared.quarantine(7, failing(errno.EOPNOTSUPP))
     with pytest.warns(UserWarning):  # it has none: only the person here hears it
         shared.quarantine(7, failing(errno.ENOTSUP))
 

@@ -723,15 +723,15 @@ mod sys {
             .and_then(|mut stream| stream.write_all(b"[ZoneTransfer]\r\nZoneId=3\r\n"));
         match written {
             Ok(()) => Ok(true),
-            Err(_) if !has_streams(file) => Ok(false),
+            Err(_) if matches!(has_streams(file), Ok(false)) => Ok(false),
             Err(e) => Err(e),
         }
     }
 
-    fn has_streams(file: &File) -> bool {
+    fn has_streams(file: &File) -> io::Result<bool> {
         let mut flags = 0;
         // SAFETY: `flags` is writable, and null leaves the rest out.
-        let known = unsafe {
+        yes(unsafe {
             GetVolumeInformationByHandleW(
                 file.as_raw_handle(),
                 ptr::null_mut(),
@@ -742,8 +742,16 @@ mod sys {
                 ptr::null_mut(),
                 0,
             )
-        };
-        known != 0 && flags & FILE_NAMED_STREAMS != 0
+        })?;
+        Ok(flags & FILE_NAMED_STREAMS != 0)
+    }
+
+    #[test]
+    fn an_unknown_volume_does_not_excuse_a_failed_mark() -> io::Result<()> {
+        // The null device has a valid file handle but no volume to query.
+        let file = File::open(r"\\.\NUL")?;
+        assert!(mark(&file).is_err());
+        Ok(())
     }
 }
 

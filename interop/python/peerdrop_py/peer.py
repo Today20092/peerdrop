@@ -320,7 +320,7 @@ def quarantine(fd: int, fsetxattr):
     if fsetxattr(fd, b"com.apple.quarantine", value, len(value), 0, 0) == 0:
         return
     code = ctypes.get_errno()
-    if code not in (errno.ENOTSUP, errno.EOPNOTSUPP):
+    if code != errno.ENOTSUP:  # the documented macOS result for a disk without extended attributes
         raise OSError(code, os.strerror(code))
     unmarked()
 
