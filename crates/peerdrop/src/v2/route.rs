@@ -59,7 +59,6 @@ pub(crate) struct Strays(Arc<Mutex<Vec<(usize, WeakConnection)>>>);
 
 impl Strays {
     /// Call before closing `conn`.
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn mark(&self, conn: &Connection) {
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         all.retain(|(_, weak)| weak.upgrade().is_some());
@@ -296,7 +295,6 @@ pub(super) fn recheck_control(
     }
     let allowed = |path| routes.control_on(path);
     if strayed(kinds(conn, ours, needs_lan(allowed)), allowed) && conn.close_reason().is_none() {
-        #[cfg(not(target_family = "wasm"))]
         ours.strays.mark(conn);
         conn.close(Close::Done.into(), b"");
         return Err(LEFT);
@@ -326,6 +324,7 @@ pub(crate) async fn lost(
             if control {
                 return Error::Paused;
             }
+            ours.strays.mark(conn);
             conn.close(Close::Done.into(), b"");
             return LEFT;
         }
@@ -505,6 +504,8 @@ pub(crate) mod tests {
         );
         assert!(matches!(gone.await, Error::NoRoute(_)));
         assert!(accepted.open_uni().await.is_err());
+        let next = v2::client::greet(&accepted, Hello::ours(None), &ours).await;
+        assert!(matches!(next, Err(Error::NoRoute(_))), "the next one too");
         dialled.closed().await;
         let over = lost(&dialled, &ours, |_| false, None);
         let over = n0_future::time::timeout(Duration::from_millis(100), over).await;

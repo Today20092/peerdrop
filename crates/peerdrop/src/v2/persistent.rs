@@ -241,18 +241,22 @@ impl Hub {
         *self.ending.borrow()
     }
 
+    /// `error`, or [`Error::NoRoute`] if the session closed for its route.
+    fn why(&self, error: Error) -> Error {
+        super::route::why_closed(&self.conn, &self.ours, error)
+    }
+
     /// A control stream for something this side starts, once fewer than
     /// `max_concurrent_transfers` of them run.
     async fn open(&self) -> Result<Operation<'_>, Error> {
-        let why = |error| super::route::why_closed(&self.conn, &self.ours, error);
-        let over = || why(Error::Connection("the session is over".into()));
+        let over = || self.why(Error::Connection("the session is over".into()));
         let slot = self.slots.acquire().await.map_err(|_| over())?;
         if self.is_ending() {
             return Err(over());
         }
         super::route::recheck_control(&self.conn, &self.ours, self.negotiated.routes())?;
         self.slot.keep();
-        let mut control = Control::open(&self.conn).await.map_err(why)?;
+        let mut control = Control::open(&self.conn).await.map_err(|e| self.why(e))?;
         control.greeted(&self.negotiated);
         Ok(Operation {
             control,
@@ -267,7 +271,7 @@ impl Hub {
         let limits = self.negotiated.limits();
         let answer = found::ask(&mut operation.control, delivery_id, limits).await;
         operation.over(answer.as_ref().err()).await;
-        answer
+        answer.map_err(|e| self.why(e))
     }
 
     /// Runs what the other peer starts on one control stream. Whether the host
@@ -640,7 +644,7 @@ impl Persistent {
         let fetched = Box::pin(fetched).await;
         let error = fetched.as_ref().map_or_else(Some, |r| r.error.as_ref());
         operation.over(error).await;
-        fetched
+        fetched.map_err(|e| self.hub.why(e))
     }
 
     /// Asks what became of a delivery, as [`Session::check`](super::Session::check)
@@ -676,7 +680,7 @@ impl Persistent {
         };
         let answer = answer.await;
         operation.over(answer.as_ref().err()).await;
-        answer
+        answer.map_err(|e| self.hub.why(e))
     }
 
     /// Ends the session once every transfer is over. Nothing new starts on
