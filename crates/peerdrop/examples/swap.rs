@@ -56,8 +56,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         (report.arrived(), report.cancelled, report.error)
     };
     node.close().await;
-    if !arrived && error.is_some() {
-        return Err("the transfer ended without a final result".into());
+    if let Some(error) = error.filter(|_| !arrived) {
+        return Err(error.into());
     }
     if cancelled && !arrived {
         println!("cancelled");
