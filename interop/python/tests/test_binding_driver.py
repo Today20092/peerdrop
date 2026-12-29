@@ -1,6 +1,8 @@
 """Run the real v2 sender and the same kit script over loopback and socketless streams."""
 
 import asyncio
+import gc
+import weakref
 from contextlib import asynccontextmanager
 from itertools import count
 from types import SimpleNamespace
@@ -365,6 +367,18 @@ def test_cancelled_relay_setup_closes_endpoint(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(IrohDriver().bind(frames.ALPN, "https://relay.invalid"))
     endpoint.close.assert_awaited_once()
+
+
+def test_a_retained_question_releases_the_script_streams(tmp_path):
+    async def transfer():
+        run = Run(CASES["a_file_is_sent"], tmp_path, True, driver=Simulation())
+        await bounded(run.run())
+        return run.peer.ask, weakref.ref(run.connections["a"])
+
+    ask, connection = asyncio.run(transfer())
+    gc.collect()
+    assert connection() is None
+    assert asyncio.run(ask({})) is False
 
 
 def test_script_endpoint_closes_even_if_the_peer_teardown_fails(tmp_path):

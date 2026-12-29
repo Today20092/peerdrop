@@ -11,6 +11,7 @@ import secrets
 import shutil
 import struct
 import time
+import weakref
 from contextlib import AsyncExitStack, suppress
 from pathlib import Path
 
@@ -206,7 +207,14 @@ class Run:
         self.peer = await self.driver.peer(self.home, self.role == "acceptor")
         self.peer.attempts = 1
         self.peer.max_bytes = self.setup.get("max_bytes")
-        self.peer.ask = self.ask
+        # Sessions keep this callback. A bound method would keep the script's streams alive too.
+        owner = weakref.ref(self)
+
+        async def ask(offer):
+            run = owner()
+            return await run.ask(offer) if run is not None else False
+
+        self.peer.ask = ask
         if self.setup.get("unknown_peers") != "refuse":
             self.peer.inbox = self.inbox
         if self.role == "acceptor":
