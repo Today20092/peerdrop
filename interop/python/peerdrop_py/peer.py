@@ -99,8 +99,9 @@ def hash_start(file: Path, length: int, hashed=lambda n: None):
     return hasher
 
 
-def modified_ms(stat) -> int:
-    return max(0, stat.st_mtime_ns // 1_000_000)
+def modified_ms(stat) -> int | None:
+    ms = stat.st_mtime_ns // 1_000_000
+    return ms if 0 <= ms <= rules.MAX_INT else None
 
 
 def free_space(folder) -> int:
@@ -173,7 +174,9 @@ def collect(paths, text=None, most=rules.MAX_ITEMS, keep=(), left_out=None) -> t
             item |= {"kind": "x-symlink", "x-target": links[name]}
         if file:
             got = file.stat()
-            item |= {"size": got.st_size, "modified_ms": modified_ms(got)}
+            item["size"] = got.st_size
+            if (ms := modified_ms(got)) is not None:
+                item["modified_ms"] = ms
             if "x-exec-mode" in keep and got.st_mode & 0o111:
                 item["x-exec"] = True
             sources[item["id"]] = file
@@ -1414,7 +1417,7 @@ class Peer:
                 with open(source, "rb") as f:
                     still_there(source)
                     stat = os.fstat(f.fileno())
-                    if (stat.st_size, modified_ms(stat)) != (item["size"], item["modified_ms"]):
+                    if (stat.st_size, modified_ms(stat)) != (item["size"], item.get("modified_ms")):
                         raise OSError("the file changed")
                     hasher = blake3()
                     if offset:
