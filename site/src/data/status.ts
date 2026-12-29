@@ -8,7 +8,7 @@ export type Group = {
   name: string
   issue: number
   done: string[]
-  open: { title: string; issue: number; note: string; blocks: boolean }[]
+  open: { title: string; issue: number; note: string }[]
 }
 
 export const groups: Group[] = [
@@ -44,25 +44,21 @@ export const groups: Group[] = [
         title: "Discovery without a router",
         issue: 19,
         note: "Wi-Fi Direct, BLE or Multipeer on phones.",
-        blocks: false,
       },
       {
         title: "Run a volunteer relay",
         issue: 106,
         note: "The peerdrop relay command is built. Its own Let's Encrypt certificate and the router port mapping are not yet shown to work.",
-        blocks: false,
       },
       {
         title: "Use volunteer relays",
         issue: 108,
         note: "Built, off by default. A whole transfer between two networks through a listed relay is still to be shown.",
-        blocks: false,
       },
       {
         title: "Measure volunteer relays",
         issue: 109,
         note: "Measured from hosted runners through one home. A second home and a page from an HTTPS site are missing.",
-        blocks: false,
       },
     ],
   },
@@ -110,7 +106,6 @@ export const groups: Group[] = [
         title: "Repeat measurements over longer distances",
         issue: 293,
         note: "Only single runs have crossed the internet. Repeat them over real long-distance connections and compare them with the simulations.",
-        blocks: false,
       },
     ],
   },
@@ -138,7 +133,6 @@ export const groups: Group[] = [
         title: "Test on more devices",
         issue: 277,
         note: "Two Android phones together, a hotspot and an interrupted download on a phone remain untested.",
-        blocks: false,
       },
     ],
   },

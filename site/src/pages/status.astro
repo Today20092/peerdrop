@@ -1,5 +1,5 @@
 ---
-import { CheckIcon, CircleDashedIcon, TriangleAlertIcon } from "lucide-react"
+import { CheckIcon, CircleDashedIcon } from "lucide-react"
 
 import SectionHeading from "@/components/site/section-heading.astro"
 import { Badge } from "@/components/ui/badge"
@@ -10,19 +10,14 @@ import Page from "@/layouts/page.astro"
 
 const total = groups.reduce((n, g) => n + g.done.length + g.open.length, 0)
 const done = groups.reduce((n, g) => n + g.done.length, 0)
-const blocking = groups.reduce(
-  (n, g) => n + g.open.filter((o) => o.blocks).length,
-  0
-)
 const segments = [
   { label: "done", count: done, fill: "bg-primary" },
-  { label: "open, blocks 2.0", count: blocking, fill: "bg-warning" },
   {
     label: "open, after 2.0",
-    count: total - done - blocking,
+    count: total - done,
     fill: "bg-muted-foreground",
   },
-].filter((seg) => seg.count > 0)
+]
 ---
 
 <Page
@@ -123,17 +118,10 @@ const segments = [
               {g.open.map((o) => (
                 <li class="flex flex-col gap-1">
                   <span class="flex flex-wrap items-center gap-2 font-medium">
-                    {o.blocks ? (
-                      <TriangleAlertIcon
-                        className="size-4 text-warning"
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <CircleDashedIcon
-                        className="size-4 text-muted-foreground"
-                        aria-hidden="true"
-                      />
-                    )}
+                    <CircleDashedIcon
+                      className="size-4 text-muted-foreground"
+                      aria-hidden="true"
+                    />
                     {o.title}
                     <a
                       href={`${repo}/issues/${o.issue}`}
@@ -141,11 +129,7 @@ const segments = [
                     >
                       #{o.issue}
                     </a>
-                    {o.blocks ? (
-                      <Badge variant="outline">Blocks 2.0</Badge>
-                    ) : (
-                      <Badge variant="ghost">After 2.0</Badge>
-                    )}
+                    <Badge variant="ghost">After 2.0</Badge>
                   </span>
                   <span class="text-sm leading-6 text-muted-foreground">
                     {o.note}

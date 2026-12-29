@@ -521,8 +521,7 @@ ${groups
       `## ${g.name} (#${g.issue})\n\n` +
       [
         ...g.open.map(
-          (o) =>
-            `- [ ] ${o.title} (#${o.issue})${o.blocks ? ", blocks 2.0" : ", after 2.0"}: ${o.note}`
+          (o) => `- [ ] ${o.title} (#${o.issue}), after 2.0: ${o.note}`
         ),
         ...g.done.map((d) => `- [x] ${d}`),
       ].join("\n")
