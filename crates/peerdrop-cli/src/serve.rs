@@ -638,14 +638,16 @@ async fn wait_for_answer(
                 if let Some(offer) = offer {
                     // Record the local decision separately from waiting for the
                     // sender. A server stop can interrupt the wait after a refusal.
-                    home.declining(id).map_err(|_| DeclineReason::Internal)?;
+                    if home.declining(id).is_err() {
+                        continue;
+                    }
                     let (home, id, conn) = (home.clone(), id.to_owned(), offer.conn.clone());
                     tokio::spawn(async move {
                         let _ = tokio::time::timeout(DECLINE_GRACE, conn.closed()).await;
                         let _ = home.take_word("declining", &id);
                     });
-                } else {
-                    let _ = home.take_word("decline", id);
+                } else if !home.take_word("decline", id).unwrap_or(false) {
+                    continue;
                 }
                 return Err(DeclineReason::UserDeclined);
             }
@@ -824,7 +826,7 @@ pub async fn answer(home: &Home, id: &str, action: Action) -> Result<Reply> {
                     }
                 };
                 if tokio::time::timeout(DECLINE_GRACE, wait).await.is_err() {
-                    home.take_word("declining", id)?;
+                    let _ = home.take_word("declining", id);
                 }
             }
             return Ok(Reply::ok(json!({ "id": id, "answer": word })));

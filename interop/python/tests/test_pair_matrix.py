@@ -287,7 +287,7 @@ def test_mock_labels_and_contradictory_evidence_cannot_pass(result):
     assert not matrix.passed(result, matrix.kit.contract())
 
 
-@pytest.mark.parametrize("stop", ["sender", "server", "neither"])
+@pytest.mark.parametrize("stop", ["sender", "server", "neither", "retry"])
 def test_a_decline_is_acknowledged_once_its_sender_is_done(built_cli, tmp_path, stop):
     """A refusal already delivered stays acknowledged even if the server exits during the grace period."""
     source, inbox, home = tmp_path / "a.bin", tmp_path / "in", tmp_path / "rust"
@@ -303,12 +303,20 @@ def test_a_decline_is_acknowledged_once_its_sender_is_done(built_cli, tmp_path, 
                 try:
                     sending = asyncio.create_task(session.push(paths=[source]))
                     asked = await matrix.question(server.stdout)
+                    blocked = home / "say" / ("declining-" + asked["id"])
+                    if stop == "retry":
+                        blocked.mkdir()
                     async with matrix.cli(built_cli, home, "decline", "--", asked["id"]) as decision:
+                        if stop == "retry":
+                            # A temporarily busy destination must leave the refusal pending.
+                            with pytest.raises(TimeoutError):
+                                await asyncio.wait_for(asyncio.shield(sending), 0.6)
+                            blocked.rmdir()
                         assert (await sending)["declined"] == "user_declined"
                         # Keep the session open to separate receiving the refusal from closing.
                         with pytest.raises(TimeoutError):
                             await asyncio.wait_for(decision.wait(), 0.5)
-                        if stop == "sender":
+                        if stop in {"sender", "retry"}:
                             await session.end()
                         elif stop == "server":
                             server.kill()
