@@ -120,6 +120,7 @@ class Connection(QuicConnectionProtocol):
         self._opened = {0: 0, 2: 0}
         self._reason, self._peer, self._ready = None, None, asyncio.Event()
         self._ended = asyncio.Event()
+        self._next_ping: asyncio.TimerHandle | None = None
         self._ours = 0 if quic.configuration.is_client else 1
         if self._ours:
             start = quic._initialize
@@ -140,7 +141,7 @@ class Connection(QuicConnectionProtocol):
     def _keep_alive(self):
         if not self._reason:
             self.quic.send_ping(0)
-            self._loop.call_later(KEEP_ALIVE, self._keep_alive)
+            self._next_ping = self._loop.call_later(KEEP_ALIVE, self._keep_alive)
             self.transmit()
 
     def _changed(self):
@@ -173,6 +174,8 @@ class Connection(QuicConnectionProtocol):
                 if stream := self._stream(event.stream_id):
                     stream.sent, stream.stopped_with = True, event.error_code  # aioquic answers it
             case events.ConnectionTerminated():
+                if self._next_ping:
+                    self._next_ping.cancel()
                 by = "peer" if event.frame_type is None else "transport"
                 self._reason = self._reason or f"closed by {by}: {event.error_code}"
                 self._ready.set()
@@ -259,6 +262,8 @@ class Connection(QuicConnectionProtocol):
 
     def close(self, code=0, _reason=b""):  # ty: ignore[lost-keyword-for-regular-parameter]
         if not self._reason:
+            if self._next_ping:
+                self._next_ping.cancel()
             self._reason = f"closed by this peer: {code}"
             self.quic.close(error_code=code)
             self.transmit()

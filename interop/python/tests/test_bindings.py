@@ -162,11 +162,22 @@ def test_a_quic_dial_lets_its_socket_go_when_its_connection_ends(tmp_path, monke
         theirs.close(0)  # the other side ends it
         await released(6)
 
+        loop = asyncio.get_running_loop()
+        later, pings = loop.call_later, []
+
+        def schedule(delay, callback, *args, **kwargs):
+            timer = later(delay, callback, *args, **kwargs)
+            if getattr(callback, "__func__", None) is lan_quic.Connection._keep_alive:
+                pings.append(timer)
+            return timer
+
+        monkeypatch.setattr(loop, "call_later", schedule)
         live, theirs = await asyncio.gather(a.endpoint.connect(addr, frames.ALPN), LanTcp().accept(b.endpoint))
         await a.endpoint.close()
         async with asyncio.timeout(5):  # well before the idle timeout: it heard the close
             assert (await theirs.closed()).startswith("closed by peer")
         assert live.close_reason() and not any(map(is_open, dialled()))
+        assert len(pings) == 2 and all(timer.cancelled() for timer in pings)
         await b.endpoint.close()
         await asyncio.sleep(0.1)
         assert not any(map(is_open, transports))
