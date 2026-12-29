@@ -664,10 +664,17 @@ def test_a_download_that_the_browser_gives_up_is_not_received(kind, site, relay,
             await peer.page.evaluate(SLOW_BROWSER)
             await sender.hello()
             await sender.asks(file("big", 40 * GROUP + 5))
-            await sender.play(stream(BIG))
+            # Firefox can buffer the whole download before the page reads a byte.
+            half = 20 * GROUP
+            await sender.play(stream(BIG, send=half, end="open"))
             while not await peer.page.evaluate("Boolean(window.download)"):
                 await asyncio.sleep(0.05)
             await peer.page.evaluate("window.download.then((from) => from.cancel())")
+            data = content(BIG)
+            to = sender.connections["a"].open.pop()
+            with suppress(iroh.IrohError):  # The receiver may have stopped the stream.
+                await to.write_all(data[half:] + rules.blake3(data).digest())
+                await to.finish()
             await sender.play(hear("complete", items=[{"id": "1", "status": "failed", "reason": "not_saved"}]))
 
     asyncio.run(go())

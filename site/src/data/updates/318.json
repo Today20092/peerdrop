@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-29",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "The Python receiver marks downloads on macOS",
+      "detail": "The Python receiver now warns you when a disk can't store the mark. If writing the mark fails and Windows can't check the disk's support, both receivers leave the file unsaved."
+    }
+  ]
+}
