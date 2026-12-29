@@ -1352,6 +1352,8 @@ def test_the_kit_finds_nothing_wrong(storage, site, relay):
         only += [
             "scenario.a_receiver_cancels",
             "scenario.a_receiver_pauses_one",
+            "scenario.a_part_of_a_forgotten_delivery_is_not_used",
+            "scenario.a_forgotten_delivery_is_unknown",
             "scenario.a_cut_manifest_goes_on_after_a_restart",
             "scenario.a_cut_manifest_goes_on_in_other_pages",
         ]

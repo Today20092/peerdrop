@@ -23,6 +23,26 @@ from playwright.async_api import async_playwright
 
 SENT = "kit"  # the id of a transfer that the kit gives none
 FETCH = "kit-fetch"
+# Match delivery.rs prune and the CLI adapter. Leave the identity, tokens and partial files in place.
+# Only a dedicated worker can open the page's storage.
+FORGET = """async (opfs) => {
+  const code = `import { Opfs } from ${JSON.stringify(opfs)};
+    const store = await Opfs.start(() => {}, () => {});
+    const records = ["got-", "gave-", "will-"].flatMap(prefix => store.list(prefix));
+    for (const key of records) store.remove(key);
+    postMessage(records.length);`;
+  const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+  const worker = new Worker(url, { type: "module" });
+  try {
+    return await new Promise((resolve, reject) => {
+      worker.onmessage = ({ data }) => resolve(data);
+      worker.onerror = () => reject(new Error("could not forget the delivery"));
+    });
+  } finally {
+    worker.terminate(); // which lets go of the storage for the page
+    URL.revokeObjectURL(url);
+  }
+}"""
 
 
 class Adapter:
@@ -169,7 +189,18 @@ class Adapter:
         return await self.peer.call("unfinished")
 
     async def forget(self):
-        raise Unsupported("the page forgets a delivery only with time")
+        if self.downloads:
+            raise Unsupported("downloads have no durable delivery records")
+        # Leave the page to release its storage locks, staying on the same origin.
+        page, before = self.peer.page, self.peer.id
+        opfs = f"http://127.0.0.1:{self.peer.server.server_port}/opfs.js"
+        await page.goto(opfs)
+        if not await asyncio.wait_for(page.evaluate(FORGET, opfs), timeout=20):
+            raise RuntimeError("the page had no delivery records to forget")
+        self.peer.events.clear()
+        await page.goto(self.peer.url)
+        if not await self.peer.started() or not self.peer.ready["durable"] or self.peer.id != before:
+            raise RuntimeError("the page did not come back with the same durable identity")
 
     async def vector(self, kind, input):
         if not self.vectors or kind not in {
