@@ -2489,7 +2489,7 @@ dependencies = [
 
 [[package]]
 name = "peerdrop"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "acto",
  "bao-tree",
@@ -2536,7 +2536,7 @@ dependencies = [
 
 [[package]]
 name = "peerdrop-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "clap",

@@ -9,7 +9,7 @@ import {
   jobNotes,
   routes,
   rustDependency,
-  unpublished,
+  packageSources,
 } from "../data/build"
 import {
   behind,
@@ -57,7 +57,7 @@ import {
   testReferences,
 } from "../data/how-it-works"
 import { install, repo, repoBlob, site, usePrompt } from "../data/site"
-import { asOf, blockers, groups } from "../data/status"
+import { asOf, groups, stable } from "../data/status"
 import { longDate, updates } from "../data/updates"
 import { noteKinds } from "./updates"
 import sendJs from "../examples/send.mjs?raw"
@@ -171,7 +171,7 @@ export const pageMarkdown: Record<string, string> = {
 
 > ${site.description}
 
-PeerDrop is an open protocol (version 2 is a draft), a Rust library and the \`peerdrop\` command. A Python peer was written from the specification alone. Code under MIT or Apache 2.0; the specification also under CC0. Source: ${repo}
+PeerDrop is an open protocol, a Rust library and the \`peerdrop\` command. A Python peer was written from the specification alone. Code under MIT or Apache 2.0; the specification also under CC0. Source: ${repo}
 
 ## One language for sharing files
 
@@ -194,7 +194,7 @@ ${behind
   .map((b) => `- **${b.title}.** ${b.body}`)
   .join("\n")}
 
-${unpublished}
+${packageSources}
 
 ## How it works
 
@@ -232,7 +232,7 @@ ${headline.map((m) => `- ${m.value}${m.unit ? ` ${m.unit}` : ""} ${m.label}. ${m
 
   build: `# Build with PeerDrop
 
-Pick what you are building. If the app can start a program, take the command: it is the least work. ${unpublished}
+Pick what you are building. If the app can start a program, take the command: it is the least work. ${packageSources}
 
 | You are building | Take | Your work |
 | --- | --- | --- |
@@ -402,7 +402,7 @@ ${core.map((c) => `- **${c.name}** (\`${c.code}\`): ${c.summary} [Rule](/docs/sp
 
 ## Extensions and experiments
 
-The built ones are off until a person turns them on. "Design only" means a document with no code. None holds up version 2.0.
+The built ones are off until a person turns them on. "Design only" means a document with no code. None is on by default in version 2.0.
 
 ${extensions.map((e) => `- **${e.name}**${e.code ? ` (\`${e.code}\`)` : ""}, ${stateLabel[e.state].toLowerCase()}: ${e.summary}${e.spec ? ` [Rule](/docs/spec.md#${e.spec})` : ""}${e.more ? ` [${e.more.label}](${e.more.href.replace(/(#|$)/, ".md$1")})` : ""}`).join("\n")}
 `,
@@ -505,13 +505,15 @@ ${usePrompt}
 
   status: `# Status of PeerDrop v2
 
-As of ${asOf}. Version 2 is a draft: a commit may change any rule while the wire name stays \`/peerdrop/2\`.
+The rules of version 2 are frozen. The Rust and Python peers implement them independently. Updated ${asOf}.
 
-## Before version 2.0
+## What version 2.0 promises
 
-${list(blockers)}
+${list(stable)}
 
-Version 2.0 does not wait for tests on more devices. It does not support iPhone, iPad or Safari, and two Android phones with each other are not tested. [What is supported, and what is not tested](/docs/support.md)
+${packageSources} [How versions work](/docs/versioning.md)
+
+iPhone, iPad and Safari are unsupported. We have yet to test transfers between two Android phones. [What is supported, and what is not tested](/docs/support.md)
 
 ${groups
   .map(
@@ -520,7 +522,7 @@ ${groups
       [
         ...g.open.map(
           (o) =>
-            `- [ ] ${o.title} (#${o.issue})${o.blocks ? ", blocks 2.0" : ", post-v2"}: ${o.note}`
+            `- [ ] ${o.title} (#${o.issue})${o.blocks ? ", blocks 2.0" : ", after 2.0"}: ${o.note}`
         ),
         ...g.done.map((d) => `- [x] ${d}`),
       ].join("\n")

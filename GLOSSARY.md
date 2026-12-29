@@ -13,7 +13,7 @@ Canonical vocabulary for the PeerDrop protocol, Rust library, CLI, Python peer, 
 ## Protocol and identity
 
 **Protocol v1 / v2**:
-The two PeerDrop wire protocols: `/peerdrop/1` (frozen; still answered by Waft and PeerDrop) and `/peerdrop/2` (draft until v2.0; default in `peerdrop`, the Rust library, and the Python peer). See [peerdrop-v1.md](docs/protocol/peerdrop-v1.md), [peerdrop-v2.md](docs/protocol/peerdrop-v2.md), and [versioning.md](docs/versioning.md).
+The two PeerDrop wire protocols: `/peerdrop/1` (frozen; still answered by Waft and PeerDrop) and `/peerdrop/2` (frozen at 2.0, default in `peerdrop`, the Rust library, and the Python peer). See [peerdrop-v1.md](docs/protocol/peerdrop-v1.md), [peerdrop-v2.md](docs/protocol/peerdrop-v2.md), and [versioning.md](docs/versioning.md).
 _Avoid_: legacy protocol, new protocol
 
 **Peer**:
@@ -59,7 +59,7 @@ A feature string advertised in `hello` that takes effect only when both **Peers*
 _Avoid_: plugin, feature flag (for wire-negotiated capabilities)
 
 **Contract Digest (`contract_blake3`)**:
-The single BLAKE3 hash computed by the **Conformance Kit** over `peerdrop-v2.md`, `peerdrop-v2.schema.json`, `rules-v2.json`, and all `*-v2.json` fixtures; identifies the exact v2 draft a report tested. See [versioning.md](docs/versioning.md#the-protocol).
+The single BLAKE3 hash computed by the **Conformance Kit** over `peerdrop-v2.md`, `peerdrop-v2.schema.json`, `rules-v2.json`, and all `*-v2.json` fixtures; identifies the exact v2 contract a report tested. See [versioning.md](docs/versioning.md#the-protocol).
 _Avoid_: protocol hash, spec version
 
 **Conformance Kit (`kit.py`)**:

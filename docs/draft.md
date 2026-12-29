@@ -1,4 +1,4 @@
-# PeerDrop cross-app transfer specification · working draft (v2)
+# PeerDrop version 2 design goals
 
 ## Problem Statement
 

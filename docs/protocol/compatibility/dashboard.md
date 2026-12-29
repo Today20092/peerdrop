@@ -1,19 +1,19 @@
 # PeerDrop interoperability dashboard
 
-Current draft contract `04add69337b1800847b24200033839d6b591d1cd21f75d280e09f8627455a8af`. Each label covers one build and role or pair.
+Current contract `4bd5b7981a183a0663c3e8f174b80640c66789b5633cd430b8a9a821d5231f83`. Each label covers one build and role or pair.
 Read the [assessment rules](directory.md) or [try an example](../minimal-v2.md).
 A saved result means the peer committed the file. A handoff cannot confirm a final save.
 
 ## Libraries
 
-Nothing is on a package registry yet. [How each one was tested](../../bindings/packages.md).
+[Where to get each package and how it was tested](../../bindings/packages.md).
 
 | Library | Tested on | Sides | Storage | Limits |
 | --- | --- | --- | --- | --- |
-| [peerdrop (Rust crate)](../../../crates/peerdrop/examples/swap.rs) 0.2.0 | Linux, Windows, macOS | initiator and acceptor | durable, or what the app's own destination says | Mobile apps need their own binding |
+| [peerdrop (Rust crate)](../../../crates/peerdrop/examples/swap.rs) 0.3.0 | Linux, Windows, macOS | initiator and acceptor | durable, or what the app's own destination says | Mobile apps need their own binding |
 | [peerdrop-web (WebAssembly)](../../../interop/web/README.md) 0.1.0 | Chromium | initiator and acceptor | durable or handed_off | Needs a relay. Firefox was sampled. Safari is untested |
 | [peerdrop-py (Python wheel)](../../../interop/python/examples/packed_pair.py) 0.1.0 | Linux, Windows, macOS | initiator and acceptor | durable | Reference peer, no stable API |
-| [peerdrop-local (Node.js and Bun)](../../../interop/node/swap.mjs) 0.2.0 | Linux, Windows | initiator | durable | Starts the installed command. Sends, fetches and checks, no inbox |
+| [peerdrop-local (Node.js and Bun)](../../../interop/node/swap.mjs) 0.3.0 | Linux, Windows | initiator | durable | Starts the installed command. Sends, fetches and checks, no inbox |
 
 ## Role reports
 

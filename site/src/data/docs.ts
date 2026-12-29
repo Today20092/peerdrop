@@ -126,7 +126,8 @@ export const docSources: DocSource[] = [
     source: "docs/protocol/peerdrop-v2.md",
     group: "Specification",
     label: "Specification",
-    description: "Every rule on the wire for PeerDrop v2. A draft until v2.0.",
+    description:
+      "Version 2 freezes the baseline and seven capabilities. Experiments may change.",
   },
   {
     slug: "versioning",
@@ -209,7 +210,7 @@ export const docSources: DocSource[] = [
     source: "docs/roadmap.md",
     group: "Project",
     label: "Work map",
-    description: "Every v2 ticket, what it blocks and where it stands.",
+    description: "Every v2 ticket and where it stands.",
   },
   {
     slug: "transfer-performance",

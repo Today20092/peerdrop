@@ -12,14 +12,16 @@ set -eu
 main() {
   repo=https://github.com/Today20092/peerdrop
   into=${PEERDROP_INSTALL_DIR:-$HOME/.local/bin}
-  source="cargo install --locked --git $repo peerdrop-cli"
 
   case "$(uname -s) $(uname -m)" in
     "Linux x86_64") system=x86_64-unknown-linux-gnu ;;
     "Linux aarch64" | "Linux arm64") system=aarch64-unknown-linux-gnu ;;
     "Darwin arm64") system=aarch64-apple-darwin ;;
     "Darwin x86_64") system=x86_64-apple-darwin ;;
-    *) stop "there is no archive for $(uname -s) $(uname -m). Build it, with Rust and a C compiler: $source" ;;
+    *)
+      tag=${PEERDROP_VERSION:+v$PEERDROP_VERSION}
+      stop "there is no archive for $(uname -s) $(uname -m). Use a tag from $repo/releases and build with Rust and a C compiler: cargo install --locked --git $repo --tag ${tag:-TAG} peerdrop-cli"
+      ;;
   esac
 
   version=${PEERDROP_VERSION:-}

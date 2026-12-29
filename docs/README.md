@@ -28,7 +28,7 @@ To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SK
 
 ## The protocol
 
-- [Version 2](protocol/peerdrop-v2.md): every rule on the wire. A draft
+- [Version 2](protocol/peerdrop-v2.md): the wire rules frozen at 2.0
 - [Message schema of version 2](protocol/schema/peerdrop-v2.schema.json): every field, bound and code
 - [Version 1](protocol/peerdrop-v1.md): frozen. Older programs speak it
 - [Versions and releases](versioning.md): what may change, and how to publish

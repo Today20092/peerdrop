@@ -1,31 +1,40 @@
 # Versions and compatibility
 
-**The command is released as a preview.** [The releases](https://github.com/Today20092/peerdrop/releases) hold it for Windows, Linux and macOS. The Rust library is not on crates.io yet. The version number does not change with each commit, so name the commit if you built it yourself.
+The [GitHub releases](https://github.com/Today20092/peerdrop/releases) contain the command and checksums for Windows, Linux and macOS. When building from source, record the commit as well as the version.
 
 Three things have versions of their own. A new version of one does not mean a new version of the others.
 
 | What | Its version | Today |
 | --- | --- | --- |
-| The protocol between two peers | A whole number, in `/peerdrop/1` and `/peerdrop/2` | 1 is frozen. 2 is a draft |
-| The Rust library, `peerdrop` | [Cargo's rules](https://doc.rust-lang.org/cargo/reference/semver.html) | `0.2.0`, available by Git tag |
-| The command, `peerdrop-cli`, and its JSON output | `peerdrop --version` | `0.2.0`, a preview |
+| The protocol between two peers | A whole number, in `/peerdrop/1` and `/peerdrop/2` | 1 and 2 are frozen |
+| The Rust library, `peerdrop` | [Cargo's rules](https://doc.rust-lang.org/cargo/reference/semver.html) | `0.3.0` |
+| The command, `peerdrop-cli`, and its JSON output | `peerdrop --version` | `0.3.0` |
+
+PeerDrop 0.3.0 implements the frozen protocol v2.0. The Rust API and command are still on the 0.x release line. Their 1.0 milestone depends on [the public transfer API](https://github.com/Today20092/peerdrop/issues/164) and [the Waft integration](https://github.com/Today20092/waft/issues/843).
+
+## Move to version 2
+
+1. Keep the previous executable and lockfile. Stop the old process before switching. For the command, check `peerdrop --version` and `peerdrop describe` on the machine that will run it. For Rust, pin the library and run [the swap example](../crates/peerdrop/examples/swap.rs) with a disposable folder.
+2. A version 1 peer can stay on version 1. `peerdrop serve` answers both. Add `--protocol 1` when creating a link for a peer that only reads version 1. Use a new version 2 link for version 2. Keep the original link private and never edit its version by hand.
+3. A peer built from a draft should run the [verification kit](protocol/conformance.md#check-a-version-2-peer) against the frozen files. The wire name alone cannot identify a draft. Check [version 2 support](support.md) before relying on a particular device or browser.
+4. If a transfer stopped, run `peerdrop check ID` with its original delivery ID before retrying. Keep the transfer records and partial files. For a rollback, stop the new process and restore the previous executable and dependency lock. Version `0.1.0` ignores unknown requirements and uses the same `~/.peerdrop` folder by default. Before running it, set `PEERDROP_HOME` to a separate, empty folder. Version `0.2.0` speaks a draft of version 2. Roll back both peers together or create a fresh `--protocol 1` link for a mixed pair. To try `0.2.0` separately, give the [installer](commands.md#install-the-command) both `PEERDROP_VERSION=0.2.0` and `PEERDROP_INSTALL_DIR` set to a new folder. Run the executable in that folder by its full path. If `list` reports an unreadable ID or a check returns `io`, switch back to the newer program and check that ID. Starting a second delivery can duplicate a file.
 
 ## Publish a release
 
-A tag on GitHub publishes the command. Nothing goes to crates.io.
+An annotated tag on GitHub starts publication of the command archives. The two crates use the [registry checklist](#registry-release-checklist) below.
 
 1. Raise the command and library versions in their Cargo manifests by the rules below. Update the command's library requirement, the lockfile and this table, then merge.
-2. Tag that commit on `main`. The message of the tag becomes the notes: what changed, on the wire too, and what to do about it.
+2. Write the release notes in `../peerdrop-0.3.0.md`, including any changes on the wire and how to upgrade or roll back. Tag the merged commit on `main`. GitHub uses the tag message as the release notes. Use `--cleanup=verbatim` to preserve Markdown headings.
    ```sh
-   git tag -a v0.2.0 && git push origin v0.2.0
+   git tag -a --cleanup=verbatim -F ../peerdrop-0.3.0.md v0.3.0 && git push origin refs/tags/v0.3.0
    ```
-3. The `package` workflow builds and tries the archive of every system. Only if all pass does it publish them, with the two installers. Done when `gh release view v0.2.0` shows 12 files.
+3. The `package` workflow builds and tries the archive of every system. Only if all pass does it publish them, with the two installers. Done when `gh release view v0.3.0` shows 12 files.
 
-If a release is broken, delete it with `gh release delete`, so that the installers go back to the one before, and publish the fix under a new number.
+If a release is broken, withdraw the affected archives and follow the registry checklist below for any published crates. Removing the GitHub release makes the latest installer use the preceding release. For `0.3.0` that is `0.2.0`, which speaks a draft. Publish the fix under a new version and keep the old tag intact.
 
 ## Registry release checklist
 
-1. From the reviewed commit, run `python scripts/check.py --force` and
+1. From the reviewed commit, run `uv run --frozen --project interop/python scripts/check.py --force` and
    `cargo package --locked -p peerdrop -p peerdrop-cli`. Check the packaged
    discovery test on Windows, Linux and macOS and the archive exchange in
    the package workflow. Keep the release checksums with the support matrix.
@@ -42,11 +51,10 @@ If a release is broken, delete it with `gh release delete`, so that the installe
 
 **Version 1 is frozen.** A program that speaks it today will work with later programs. [What may still change](protocol/peerdrop-v1.md#7-version-1-and-later) is in its specification.
 
-**Version 2 is a draft until the release of 2.0.** A commit may change any rule, and the name `/peerdrop/2` stays the same. So two programs from different commits may fail together. To see which draft a program was checked against, compare `contract_blake3` in the [compatibility reports](protocol/compatibility/README.md). It is a digest of the specification, the schema, the rules and the test data.
+**Version 2 is frozen at 2.0.** The [specification](protocol/peerdrop-v2.md), [schema](protocol/schema/peerdrop-v2.schema.json), [rules](protocol/conformance/rules-v2.md) and [test vectors](protocol/fixtures) travel together. The freeze covers the baseline and the seven capabilities in §4.3. The [experiments](extensions.md) and their vectors may change. A [compatibility report](protocol/compatibility/README.md) identifies the inputs with `contract_blake3`. The kit hashes the specification, schema, rules and every `*-v2.json` vector file. Even an edit to experimental vectors changes that digest. Earlier drafts used the same `/peerdrop/2` name. A draft implementation may disagree with the release.
 
-After the release of 2.0:
+At the `v0.3.0` tag, `contract_blake3` is `4bd5b7981a183a0663c3e8f174b80640c66789b5633cd430b8a9a821d5231f83`.
 
-- Version 2 is frozen in the same way as version 1.
 - A new feature must be a new capability, which a peer without it ignores. [The way in](extensions.md) is the same for everybody.
 - A change that makes two version 2 peers fail together needs version 3, with a new name on the wire.
 
@@ -77,9 +85,9 @@ Before `1.0.0`, a change that removes or renames one of these raises the middle 
 
 **New fields, events and reasons may come at any time.** Your script must ignore a field or event that it does not know, and treat an unknown `reason` by the exit code.
 
-**A delivery outlives the program's version.** Each transfer has a record in `~/.peerdrop`. An older program keeps the fields it does not know when it saves the record. When it cannot read a record, it leaves the file as it is: `check`, `retry` and a send with that id stop with `io`, and `list` shows the id in `unreadable`. Go back to the newer version and run `peerdrop check ID`. Do not send the files again before that.
+**A delivery outlives the program's version.** Each transfer has a record in `~/.peerdrop`. From 0.2.0 on, the command keeps unknown fields when it saves a record. When it cannot read a record, it leaves the file as it is. Then `check`, `retry` and a send with that id stop with `io`, and `list` shows the id in `unreadable`. Go back to the newer version and run `peerdrop check ID`. Do not send the files again before that.
 
-**A new field that limits what a program may do with a transfer goes into `needs` too.** `"needs": ["allowed_until"]` in a record says that only a program that knows `allowed_until` may act on it. An older one treats the whole record as one that it cannot read. No version writes `needs` yet. Versions from before this rule keep `needs`, but do not obey it.
+**A new field that limits what a program may do with a transfer goes into `needs` too.** `"needs": ["allowed_until"]` in a record says that only a program that knows `allowed_until` may act on it. From 0.2.0 on, an unknown requirement makes the whole record unreadable. No version writes `needs` yet. Do not use 0.1.0 on a newer home. It ignores unknown fields, including `needs`, and drops them when it saves the record.
 
 These are for people, and may change at any time: the text in `message`, what goes to stderr, and `--help`. The options of an experiment, such as `--experimental-code`, may also change at any time.
 
