@@ -9,8 +9,8 @@
     },
     {
       "kind": "fixed",
-      "title": "Keep restricted lookups away from system proxies",
-      "detail": "Direct-only connections skip web lookups when a proxy is set. For a private lookup, add a directly reachable host to NO_PROXY or leave the lookup out.",
+      "title": "Keep restricted lookups away from proxies",
+      "detail": "Direct-only connections skip web lookups when HTTPS_PROXY or ALL_PROXY applies. For a private lookup, add a directly reachable host to NO_PROXY or leave the lookup out.",
       "href": "/docs/commands#use-only-your-own-servers"
     }
   ]
