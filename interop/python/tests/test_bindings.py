@@ -127,7 +127,8 @@ def test_a_quic_dial_lets_its_socket_go_when_its_connection_ends(tmp_path, monke
             async with asyncio.timeout(10):
                 while len(dialled()) < count or any(map(is_open, dialled())):
                     await asyncio.sleep(0.05)
-            assert not a.endpoint._dialled and all(map(is_open, listeners))
+            assert not a.endpoint._dialled and not b.endpoint._dialled
+            assert all(map(is_open, listeners))
 
         async def yes(_):
             return True
@@ -188,6 +189,32 @@ def test_a_quic_dial_lets_its_socket_go_when_its_connection_ends(tmp_path, monke
         assert not any(map(is_open, transports))
 
     asyncio.run(asyncio.wait_for(check(), 60))
+
+
+def test_closing_the_endpoint_stops_a_quic_handshake(tmp_path, monkeypatch):
+    async def check():
+        a = await peer(tmp_path / "a", lan_quic)
+        started = asyncio.get_running_loop().create_future()
+        ready = lan_quic.Connection.ready
+
+        async def waiting(conn):
+            started.set_result(conn)
+            await ready(conn)
+
+        monkeypatch.setattr(lan_quic.Connection, "ready", waiting)
+        with socket.socket(type=socket.SOCK_DGRAM) as silent:
+            silent.bind(("127.0.0.1", 0))
+            address = "127.0.0.1:%d" % silent.getsockname()[1]
+            addr = SimpleNamespace(id=a.endpoint.id, direct_addresses=lambda: [address])
+            attempt = asyncio.create_task(a.endpoint.connect(addr, frames.ALPN))
+            conn = await started
+            await a.endpoint.close()
+            assert conn._transport.is_closing()
+            with pytest.raises(bindings.Gone):
+                await attempt
+            assert not a.endpoint._dialled
+
+    asyncio.run(asyncio.wait_for(check(), 5))
 
 
 def test_quic_dials_are_owned_while_the_race_finishes(tmp_path, monkeypatch):

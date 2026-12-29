@@ -265,6 +265,7 @@ class Connection(QuicConnectionProtocol):
             if self._next_ping:
                 self._next_ping.cancel()
             self._reason = f"closed by this peer: {code}"
+            self._ready.set()
             self.quic.close(error_code=code)
             self.transmit()
             self._changed()
@@ -332,17 +333,20 @@ class Endpoint:
             transport, conn = await loop.create_datagram_endpoint(
                 lambda: Connection(quic, ends=self._ended), remote_addr=to
             )
+            if self._transport.is_closing():
+                transport.close()
+                raise Gone("endpoint closed")
             conn._address = to
-            conn.connect(to)
+            self._dialled.add(conn)  # closing the endpoint must also stop a handshake
             try:
+                conn.connect(to)
                 await conn.ready()
                 if conn.remote_id().to_bytes() != wanted:
                     raise Gone("another peer answers there")
             except BaseException:
                 conn.close(0)
-                transport.close()
+                self._ended(conn)
                 raise
-            self._dialled.add(conn)  # race can still be closing the other attempts when this one ends
             return conn
 
         return await race(dial, filter(is_local, addr.direct_addresses()))
@@ -371,7 +375,7 @@ class Endpoint:
         return await self._arrived.get()
 
     async def close(self):
-        for conn in self._dialled:
+        for conn in list(self._dialled):
             conn.close(0)  # its CONNECTION_CLOSE goes out before the socket closes, as QuicServer does
             conn._transport.close()
         self._dialled.clear()
