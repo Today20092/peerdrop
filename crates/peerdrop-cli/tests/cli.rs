@@ -1500,6 +1500,8 @@ fn only_this_user_can_read_what_holds_a_secret() {
     let mut serve = a.serve(&["--trace-out", "serve.trace"]);
     std::fs::write(b.path("a.txt"), "x").unwrap();
     std::fs::write(a.path("album"), "x").unwrap();
+    // A Unix umask of 077 makes even an ordinary file private.
+    let ordinary_is_private = cfg!(unix) && owner_only::is_private(&a.path("album")).unwrap();
     for protocol in ["1", "2"] {
         let once = ["--into", "inbox", "--uses", "1", "--first-peer"];
         link(&a, &b, &[&once[..], &["--protocol", protocol]].concat());
@@ -1560,11 +1562,9 @@ fn only_this_user_can_read_what_holds_a_secret() {
             "{kind}: {checked:?}"
         );
     }
-    // A umask of 077 makes ordinary files private too.
-    std::fs::write(a.path("inbox/ordinary"), "x").unwrap();
     assert_eq!(
         owner_only::is_private(&a.path("inbox/a.txt")).unwrap(),
-        owner_only::is_private(&a.path("inbox/ordinary")).unwrap()
+        ordinary_is_private
     );
 }
 
