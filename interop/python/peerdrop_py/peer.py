@@ -8,7 +8,9 @@ import os
 import secrets
 import shutil
 import stat
+import sys
 import time
+import warnings
 import weakref
 from collections import Counter
 from contextlib import contextmanager, suppress
@@ -268,10 +270,24 @@ def partials_in(root: Path) -> Path:
 
 
 def mark(file: Path):
-    """Marks a file from somebody else on Windows, before it has its name (v2 §9.2).
-
-    shortcut: not on macOS, where Python has no call for it; the Rust crate does that.
-    """
+    """Marks a file from somebody else, before it has its name (v2 §9.2.1)."""
+    if sys.platform == "darwin":
+        fsetxattr = ctypes.CDLL(None, use_errno=True).fsetxattr
+        fsetxattr.argtypes = [
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_char_p,
+            ctypes.c_size_t,
+            ctypes.c_uint32,
+            ctypes.c_int,
+        ]
+        fsetxattr.restype = ctypes.c_int
+        fd = os.open(file, os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC)  # through no link
+        try:
+            quarantine(fd, fsetxattr)
+        finally:
+            os.close(fd)
+        return
     if os.name != "nt":
         return
     try:
@@ -282,6 +298,18 @@ def mark(file: Path):
         ctypes.windll.kernel32.GetVolumeInformationW(file.anchor, None, 0, None, None, ctypes.byref(flags), None, 0)
         if flags.value & 0x40000:  # the disk has named streams, so this was something else
             raise
+
+
+def quarantine(fd: int, fsetxattr):
+    """Writes `com.apple.quarantine` on an open file. A disk with no place for it only tells the
+    person here, never the sender; any other failure keeps the file from its final name."""
+    value = f"0081;{int(time.time()):08x};PeerDrop;".encode()
+    if fsetxattr(fd, b"com.apple.quarantine", value, len(value), 0, 0) == 0:
+        return
+    code = ctypes.get_errno()
+    if code not in (errno.ENOTSUP, errno.EOPNOTSUPP):
+        raise OSError(code, os.strerror(code))
+    warnings.warn("saved without the mark of a download: this disk has no place for it", stacklevel=2)
 
 
 def named(items: list[dict], results: dict) -> list[dict]:

@@ -1,10 +1,13 @@
 """The v2 vectors of the baseline against the wire rules of `peerdrop_py.v2`."""
 
 import asyncio
+import ctypes
+import errno
 import json
 import os
 import struct
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -412,6 +415,35 @@ def test_a_file_is_marked(tmp_path):
     (tmp_path / "part").write_text("x")
     shared.Peer._move(tmp_path / "part", tmp_path, "setup.exe")
     assert "ZoneId=3" in open(f"{tmp_path / 'setup.exe'}:Zone.Identifier").read()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the mark of macOS")
+def test_a_file_is_quarantined(tmp_path):
+    (tmp_path / "part").write_text("x")
+    shared.Peer._move(tmp_path / "part", tmp_path, "setup.app")
+    read = subprocess.run(["xattr", "-p", "com.apple.quarantine", tmp_path / "setup.app"], capture_output=True)
+    assert read.stdout.startswith(b"0081;")
+
+
+def failing(code):
+    def fsetxattr(*_):
+        ctypes.set_errno(code)
+        return -1
+
+    return fsetxattr
+
+
+def test_the_mark_of_macos():
+    written = []
+    shared.quarantine(7, lambda *args: written.append(args) or 0)
+    [(fd, name, value, size, position, options)] = written
+    assert (fd, name, size, position, options) == (7, b"com.apple.quarantine", len(value), 0, 0)
+    assert value.startswith(b"0081;")
+    with pytest.raises(OSError) as failed:
+        shared.quarantine(7, failing(errno.EIO))  # the disk has a place: the file is not saved
+    assert failed.value.errno == errno.EIO
+    with pytest.warns(UserWarning):  # it has none: only the person here hears it
+        shared.quarantine(7, failing(errno.ENOTSUP))
 
 
 def test_token_proofs():
