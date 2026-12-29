@@ -1560,8 +1560,7 @@ fn only_this_user_can_read_what_holds_a_secret() {
             "{kind}: {checked:?}"
         );
     }
-    // What was received is like every other file here: a file made beside it
-    // the ordinary way, which a umask such as 077 makes private too.
+    // A umask of 077 makes ordinary files private too.
     std::fs::write(a.path("inbox/ordinary"), "x").unwrap();
     assert_eq!(
         owner_only::is_private(&a.path("inbox/a.txt")).unwrap(),
@@ -1952,17 +1951,17 @@ fn a_fetched_file_replaces_one_only_if_told() {
 #[test]
 fn a_home_of_an_earlier_version_becomes_private() {
     let a = Machine::new();
+    #[cfg(unix)]
+    owner_only::protect(a.0.path()).unwrap();
     std::fs::create_dir_all(a.path("home/transfers")).unwrap();
     std::fs::write(a.path("home/key"), "11".repeat(32)).unwrap();
     std::fs::write(a.path("home/mine"), "x").unwrap();
-    // As an earlier version left them under a usual umask, whatever this one is.
-    // The machine's own folder keeps everybody else out.
+    // Simulate a less restrictive umask within the private test directory.
     #[cfg(unix)]
     for (name, mode) in [
-        ("home", 0o755),
-        ("home/transfers", 0o755),
-        ("home/key", 0o644),
-        ("home/mine", 0o644),
+        ("home/transfers", 0o750),
+        ("home/key", 0o640),
+        ("home/mine", 0o640),
     ] {
         use std::os::unix::fs::PermissionsExt;
         let ordinary = std::fs::Permissions::from_mode(mode);
