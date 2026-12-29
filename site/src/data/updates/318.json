@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-29",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "The Python receiver marks downloads on macOS",
+      "detail": "macOS can recognize a file as a download as soon as it gets its final name. On Windows and macOS, the receiver now warns you if the disk can't store the mark."
+    }
+  ]
+}
