@@ -1372,6 +1372,8 @@ def test_firefox_stops_at_a_changed_file_and_remembers_a_crash(storage, site, re
             "scenario.a_cut_manifest_goes_on_in_other_pages",
             "scenario.what_a_crash_cut_short_is_unknown",
             "scenario.an_unknown_item_is_taken_again",
+            "scenario.a_part_of_a_forgotten_delivery_is_not_used",
+            "scenario.a_forgotten_delivery_is_unknown",
         ]
     assert check_kit(site, relay, storage, only, "--firefox") == set(only)
 

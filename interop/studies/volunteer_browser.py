@@ -129,6 +129,7 @@ async def cell(program, site, engine, folder, storage, route, direction):
                 assert len(json.loads(cached.read_bytes())["entries"]) == 1
             else:
                 assert not cached.exists()
+            assert peer.context and peer.context.browser
             return dict(
                 direction="cli-to-page" if direction == to_page else "page-to-cli",
                 chromium=peer.context.browser.version,

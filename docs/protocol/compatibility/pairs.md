@@ -119,7 +119,7 @@ sender, and `malformed.acceptor.progress_with_both_forms` as a receiver.
 
 This [separate Linux study](../../../interop/studies/volunteer_browser.py) runs the command,
 Chromium, an HTTPS page and an HTTPS relay in a network namespace with only loopback.
-It requires Bash, GNU coreutils, uv, util-linux, iproute2, OpenSSL 3, NSS `certutil`
+It requires Bash, GNU coreutils, awk, uv, util-linux, iproute2, OpenSSL 3, NSS `certutil`
 and the kit's Playwright Chromium. The host must allow a regular user to create
 user namespaces, mount a temporary filesystem there and set up loopback.
 Some Ubuntu AppArmor profiles restrict these operations. Use a test environment
@@ -164,7 +164,8 @@ each direction and records `unsupported` only if the route is refused and nothin
 It exits 0 then, and 1 on anything else, a delivery included.
 
 No file should pass in this control. The [volunteer study](#web-page-over-a-volunteer-relay)
-checks a route both peers allow. The role reports check the
+and [native library tests](#native-rust-library-and-browser) check routes both peers allow.
+The role reports check the
 page against the [scripted peer](README.md) with real bytes.
 
 ### Native Rust library and browser
