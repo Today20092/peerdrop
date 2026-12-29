@@ -1,0 +1,17 @@
+{
+  "date": "2026-12-28",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Check which files stopped",
+      "detail": "When you pause or cancel selected files, the first reply lists the files you asked to stop. The final transfer report tells you which ones still arrived.",
+      "href": "/docs/commands#pause-or-cancel"
+    },
+    {
+      "kind": "fixed",
+      "title": "See when a shared file may have arrived",
+      "detail": "If the other device cancels after you send the whole file and no receipt arrives, the sharing history now says unconfirmed. Check with the receiver before sending another copy.",
+      "href": "/docs/commands#pause-or-cancel"
+    }
+  ]
+}
