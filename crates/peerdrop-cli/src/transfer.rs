@@ -751,10 +751,11 @@ pub async fn cancel(home: &Home, id: &str) -> Result<Reply> {
     home.say("cancel", id)?;
     let deadline = Instant::now() + Duration::from_secs(10);
     let taken = || !home.has_word("cancel", id) && (!known || home.claim(id).is_ok());
-    if wait_for(deadline, || taken().then_some(())).await.is_some() {
+    let stopped = wait_for(deadline, || taken().then_some(())).await.is_some();
+    // It heard this, but can wait longer than that for the other peer's receipt.
+    if stopped || !home.take_word("cancel", id)? {
         return Ok(reply(true));
     }
-    home.take_word("cancel", id)?;
     Err(home.no_transfer(id))
 }
 
