@@ -315,7 +315,9 @@ peerdrop relay check
 peerdrop relay install
 ```
 
-`relay run` prints one `ready` line with the relay's `url`, then runs until you stop it. `--save` keeps the options, so that `relay run` without options and `relay install` use them. `relay install` runs the relay in the background, now and after every start: as a systemd user service on Linux, a launch agent on macOS and a scheduled task on Windows. It takes the place of a relay that you started by hand in the same home. `relay stop` stops the running relay, and `relay uninstall` takes it out of the start again.
+`relay run` prints one `ready` line with the relay's `url`, then runs until you stop it. `--save` keeps the options for `relay run` without options and for `relay install`. Use the same PeerDrop home each time. `relay status` reads the local record and makes no network request.
+
+`relay install` takes over from a relay started by hand in that home. It starts a systemd user service on Linux, a launch agent on macOS or a scheduled task at sign-in on Windows. Check for an existing installation first. Different PeerDrop homes share the same service name. `relay stop` stops this run and keeps automatic startup enabled. `relay uninstall` removes the service. On Linux, installation asks systemd to keep the user's services running after logout. Uninstall leaves that account setting (linger) alone because other services may use it.
 
 **What the relay needs.** One TCP port that the outside can reach, and a way for devices to trust it:
 

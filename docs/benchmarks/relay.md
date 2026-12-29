@@ -98,6 +98,8 @@ The total includes both legs. These are single runs on one computer, including s
 
 With a 512 KiB daily cap the first send ended `unconfirmed` and left no complete file. A new 4 KiB send timed out both before and after a clean relay restart. Both status readings showed 535,267 bytes, zero remaining and no forwarding. The [relay](../../crates/peerdrop-cli/src/relay/front.rs) counts a read of up to 16 KiB before it decides whether to forward it. The counter can therefore exceed the cap.
 
+In a separate run at `8e5e5285`, the relay reached 538,192 bytes against the same 512 KiB cap. A 4 KiB send timed out and saved nothing. The counter survived a clean restart and another 4 KiB send also timed out. At midnight UTC on 29 December 2026 the running relay returned to zero bytes used and 524,288 available. A new 32 KiB send arrived through the relay and matched the source. The clock ran normally throughout the test.
+
 For a separate test of the command choosing and changing volunteers, see [two volunteers](relay-candidates.md#the-command-with-two-volunteers-28-december-2026).
 
 ## What a volunteer can offer

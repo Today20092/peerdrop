@@ -112,6 +112,12 @@ All 17 command calls succeeded. After `relay stop`, the agent ran `relay run` wi
 
 This verified saved options and accounting. The probes carried no files. Rate enforcement, the cap, automatic startup and public reach were outside this trial.
 
+### Linux user service, 2026-12-28
+
+A fresh Claude Opus 5.5 agent used the command from `8ed5309d`, the skill from `c338a207`, command help and system tools. It had a temporary home and a test certificate. The job required loopback only and no port mapping. The account already kept user services running after logout. No relay service was installed.
+
+HTTPS worked on the first run, on restart with saved settings and under the installed systemd user service. The listeners stayed on loopback. After `relay stop`, systemd showed the service as inactive and still enabled. The first `relay uninstall` removed it. The second returned `uninstalled: false`. A separate check found no unit or startup link. The trial did not log out, reboot or test granting linger.
+
 ## Local CLI trial, 2026-12-18
 
 One fresh GPT-6.3 Astra agent used the packaged skill and a Windows CLI built from the changes based on `452775e`. All seven jobs used independent workspaces and homes. They shared one agent context and the brief explicitly required a local route and secret handling. The earlier independent-session trial below measures a different setup.

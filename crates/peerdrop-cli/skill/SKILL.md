@@ -116,6 +116,8 @@ Only when the user asks to host one. A relay carries other people's encrypted tr
 
 For a test on this computer alone, with the user's certificate for 127.0.0.1, run `peerdrop relay run --address 127.0.0.1 --bind 127.0.0.1 --cert CERT_FILE --cert-key KEY_FILE --no-port-mapping --save`. Pass the key file by name. Never read it. `--address` alone does not restrict the listener. Check `relay status` locally. Skip outside checks and announcements.
 
+Keep the same PeerDrop home for every relay command. `relay status` reads local state. Before `relay install`, check for an existing service. A separate home does not give it a separate service name. `relay stop` leaves automatic startup enabled. Use `relay uninstall` to remove it. On Linux, uninstall leaves the account's linger setting alone.
+
 To make a relay reachable from other networks, follow these steps.
 
 1. `peerdrop relay run --name NAME --save`, with a domain name that leads to this machine. Wait for the `ready` line. It runs until stopped.

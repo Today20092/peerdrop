@@ -87,6 +87,36 @@ All four recoveries used the other relay and resumed at 1,310,688 bytes. Each le
 
 With the same kind of invitation, `local_only`, `direct_only` and `private_only` each sent zero bytes from the sender to either volunteer. Each policy also refused the volunteer switch with `usage`. The positive control used `auto` with the switch, saved the file and recorded `volunteer_relay` on both sides.
 
+### Checking for another home when the first goes away
+
+With at least two distinct volunteers, a peer that loses its connection to
+its home relay asks iroh to measure the candidates again. It can ask once
+every 15 seconds. If the home goes away twice in that interval, the second
+check waits until the interval ends. A reconnection cancels that wait.
+The peer keeps the transfer open while the transport decides whether the
+connection is lost.
+
+We repeated the three-attempt transfer above with the command at
+`c12438c6` and with the same code plus the new check. Times start at
+the cut, or at the same byte count for the uninterrupted transfer.
+Each cell is one run on one Linux host.
+
+| Time to a matching file and receipt | Before | With the new check |
+| --- | ---: | ---: |
+| Uninterrupted | 4.020 s | 3.999 s |
+| Home relay stopped | 57.154 s | 36.028 s |
+| Home relay lost all packets | 56.991 s | 36.026 s |
+
+In both failures the other relay carried the rest of the file. The first
+new bytes arrived after 32.3 seconds. The interrupted connection still
+took about 30 seconds to time out. There is no live standby connection,
+and neither trial met the eight-second target.
+
+We also cut the sender off from both relays for 6.4 seconds. It finished
+without a retry. A 1.75-second interruption at the busy relay, a sender
+limited to 80 KiB/s and a 140 ms delay on each relay interface also
+finished without a retry. Each run left one file with the expected bytes.
+
 ## A list that is mostly dead or hostile
 
 The test `a_list_that_is_mostly_dead_or_hostile_costs_a_bounded_time` uses one past success and three names for a closed port on IPv4 loopback. Seven names in a different range point to a silent listener on IPv6 loopback. Exactly two connections reach that listener per round. The probes share a 3 second budget. The test allows 3.5 seconds to choose the working relay, then the same time to return an empty list without changing scores after it stops.
