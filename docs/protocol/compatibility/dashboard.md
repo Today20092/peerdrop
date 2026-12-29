@@ -1,6 +1,6 @@
 # PeerDrop interoperability dashboard
 
-Current draft contract `3da505f2179d1a480ed71509cf920e6496ad600c7e90df074c4203ebabbf3787`. Each label covers one build and role or pair.
+Current draft contract `04add69337b1800847b24200033839d6b591d1cd21f75d280e09f8627455a8af`. Each label covers one build and role or pair.
 Read the [assessment rules](directory.md) or [try an example](../minimal-v2.md).
 A saved result means the peer committed the file. A handoff cannot confirm a final save.
 
@@ -11,15 +11,15 @@ Nothing is on a package registry yet. [How each one was tested](../../bindings/p
 | Library | Tested on | Sides | Storage | Limits |
 | --- | --- | --- | --- | --- |
 | [peerdrop (Rust crate)](../../../crates/peerdrop/examples/swap.rs) 0.2.0 | Linux, Windows, macOS | initiator and acceptor | durable, or what the app's own destination says | Mobile apps need their own binding |
-| [peerdrop-web (WebAssembly)](../../../interop/web/README.md) 0.1.0 | Chromium | initiator and acceptor | durable or handed_off | Needs a relay. Firefox and Safari are not tested |
+| [peerdrop-web (WebAssembly)](../../../interop/web/README.md) 0.1.0 | Chromium | initiator and acceptor | durable or handed_off | Needs a relay. Firefox was sampled. Safari is untested |
 | [peerdrop-py (Python wheel)](../../../interop/python/examples/packed_pair.py) 0.1.0 | Linux, Windows, macOS | initiator and acceptor | durable | Reference peer, no stable API |
-| [peerdrop-local (Node.js and Bun)](../../../interop/node/swap.mjs) 0.2.0 | Windows | initiator | durable | Starts the installed command. Sends, fetches and checks, no inbox |
+| [peerdrop-local (Node.js and Bun)](../../../interop/node/swap.mjs) 0.2.0 | Linux, Windows | initiator | durable | Starts the installed command. Sends, fetches and checks, no inbox |
 
 ## Role reports
 
 ### peerdrop-cli 0.1.0
 
-[`manual-pending`](peerdrop-cli.json) · agent-cli · initiator and acceptor · durable
+[`historical`](peerdrop-cli.json) · agent-cli · initiator and acceptor · durable
 
 - Tested 2026-12-28 on Windows with iroh. The kit reported `pass`.
 - Build `5fa072613740`, kit 1.1.0, contract `3da505f2179d`.
@@ -29,7 +29,7 @@ Nothing is on a package registry yet. [How each one was tested](../../bindings/p
 
 ### peerdrop-py 0.1.0
 
-[`manual-pending`](peerdrop-py.json) · full-peer · initiator and acceptor · durable
+[`historical`](peerdrop-py.json) · full-peer · initiator and acceptor · durable
 
 - Tested 2026-12-28 on Windows with iroh. The kit reported `pass`.
 - Build `5fa072613740`, kit 1.1.0, contract `3da505f2179d`.

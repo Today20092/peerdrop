@@ -75,7 +75,7 @@ pub struct CreateArgs {
     #[arg(long)]
     pub first_peer: bool,
     /// The PeerDrop version of the link: 1 for a program that cannot read links
-    /// of version 2, such as Waft
+    /// of version 2
     #[arg(long, default_value = "2", value_parser = crate::transfer::protocol())]
     pub protocol: crate::transfer::Protocol,
     /// A note for yourself

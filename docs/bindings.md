@@ -10,7 +10,7 @@ There are two ways: bind the [Rust library](../crates/peerdrop), or write a peer
 | --- | --- |
 | A script, or an app that may start a program | The [`peerdrop` command](commands.md). It prints JSON, and you need no binding |
 | A web page | The Rust library as WebAssembly, with [`wasm-bindgen`](https://wasm-bindgen.github.io/wasm-bindgen/) |
-| An Android or iOS app, or a desktop app in Kotlin or Swift | The Rust library through [UniFFI](https://mozilla.github.io/uniffi-rs/) |
+| An Android app, or a desktop app in Kotlin or Swift. iOS is not supported: nobody has tried it | The Rust library through [UniFFI](https://mozilla.github.io/uniffi-rs/) |
 | C, C++, or a language without UniFFI bindings | The Rust library behind a C ABI. [cbindgen](https://github.com/mozilla/cbindgen) writes the header |
 | Node.js, Python, Kotlin or Swift without any Rust of your own | A peer from the [specification](protocol/peerdrop-v2.md), with the [skill](../skills/implement-peerdrop/SKILL.md), on the [iroh bindings](https://docs.iroh.computer/languages) |
 

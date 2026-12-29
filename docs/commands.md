@@ -1,11 +1,9 @@
 # PeerDrop commands
 
-
-
 - **Move files from a script or a terminal:** [the `peerdrop` command](#install-the-command).
 - **Let an AI agent do it:** [the skill](#give-it-to-an-ai-agent) that comes with the command.
 - **Build it into a Rust program:** [the library](https://github.com/Today20092/peerdrop/tree/main/crates/peerdrop).
-- **Write your own, in any language:** [the v2 draft](protocol/peerdrop-v2.md), [frozen v1](protocol/peerdrop-v1.md) and [the test cases](#write-your-own).
+- **Write your own, in any language:** [the version 2 draft](protocol/peerdrop-v2.md), [frozen v1](protocol/peerdrop-v1.md) and [the test cases](#write-your-own).
 - **Report a problem:** [the issue tracker](https://github.com/Today20092/peerdrop/issues).
 
 ## Install the command
@@ -118,7 +116,7 @@ peerdrop send ./report.pdf ./photos --to inbox.secret --id job-42 --route-policy
 peerdrop check job-42
 ```
 
-Use `check` if the first process died or reported `unconfirmed`. Stop at `arrived`. If the reply offers a retry, use the same ID. A request to allow another copy needs the owner's permission. `direct_only` rules out relayed payloads. For a strictly local transfer, [set the route on both devices](#stay-on-this-network). A repeated ID keeps the saved route. Conflicting route options return `id_in_use` before transmission.
+Use `check` if the first process died or reported `unconfirmed`. Stop at `arrived`. If the reply offers a retry, use the same ID. A request to allow another copy needs the owner's permission. `direct_only` rules out relayed payloads. Between two networks it can find no way at all: [it failed 6 of 6 times](support.md#known-limits) from a phone on mobile data to a home network. For a strictly local transfer, [set the route on both devices](#stay-on-this-network). A repeated ID keeps the saved route. Conflicting route options return `id_in_use` before transmission.
 
 To omit the optional app name, version, device name and kind from a v2 greeting, add `--no-labels` to `send` or `fetch`. Each side still knows the other's authenticated peer ID. This option does not hide file names or network addresses. A retry or a repeat of the same job ID keeps the omission. Version 1 refuses this option.
 
@@ -272,9 +270,11 @@ Some networks block this search, and some systems don't permit it. A link works 
 
 ## Get files from Waft
 
-Make a link to a folder of yours, as [above](#send-files-to-a-program), but add `--protocol 1`: Waft doesn't read links of version 2 yet. Give it to the person. They paste it into **Link or code** on Waft's Receive screen, and Waft asks what to send.
+Make a link to a folder of yours, as [above](#send-files-to-a-program), and give it to the person. They paste it into **Link or code** on Waft's Receive screen, and Waft asks what to send.
 
-A link to files you share goes in the same place, also with `--protocol 1`, and Waft fetches them.
+A link to files you share goes in the same place, and Waft fetches them.
+
+This needs Waft 0.16.0 or later. Waft 0.15.0 reads only links of version 1: add `--protocol 1` when you create the token.
 
 ## Stay on this network
 
@@ -344,7 +344,7 @@ The relay also holds at most 1,024 connections at once, and 64 from one address 
 
 `relay status` shows the limits, the bytes of this period, the connected devices and whether the relay carries traffic now. It prints numbers and fixed words only, so it is safe to pass on. Stopping with `relay stop` and restarting in the same home keeps the counter for the current period. A local HTTPS check also counts towards that total.
 
-**Whether it works.** `relay check URL` reaches any relay from the machine it runs on. `relay check` without a URL asks another relay to reach yours from outside and gives the reason if it cannot: `closed`, `certificate`, `not_relay`, `wrong_key` or `private`. Many routers do not lead a home's own public address back inside, so a check from the same network proves nothing. With no other relay to ask, the reason is `no_checker`: run `relay check URL` on a machine elsewhere.
+**Whether it works.** `relay check URL` reaches any relay from the machine it runs on. The URL starts with `https://`. `relay check` without a URL asks another relay to reach yours from outside and gives the reason if it cannot: `closed`, `certificate`, `not_relay`, `wrong_key` or `private`. Many routers do not lead a home's own public address back inside, so a check from the same network proves nothing. With no other relay to ask, the reason is `no_checker`: run `relay check URL` on a machine elsewhere.
 
 **Being found (experiment).** With `--announce`, the relay signs an entry with its key, address and limits, lists it, sends it to the relays it knows, and passes on theirs ([specification, §11.8](protocol/peerdrop-v2.md)). A relay that receives an entry first reaches that relay itself. It is off by default: nobody outside the project has reviewed the signing yet, and a device uses the list only when you ask it to (see below). `--seed FILE` names the first relays to ask.
 
@@ -496,18 +496,22 @@ On GitHub, the `package` workflow runs this on Windows (x86_64), Linux (x86_64, 
 
 ## Write your own
 
-[The spec](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md) is written to be implemented without Waft's code. It is free to use: CC0-1.0, or MIT OR Apache-2.0.
+[The specification of version 2](protocol/peerdrop-v2.md) is a draft, and [version 1](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md) is frozen. Both are written to be implemented without our code. It is free to use: CC0-1.0, or MIT OR Apache-2.0.
 
 - [The test cases](https://github.com/Today20092/peerdrop/tree/main/docs/protocol/fixtures) are plain JSON, and [this guide](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/conformance.md) shows how to run them against any program.
-- [A small Python version](https://github.com/Today20092/peerdrop/tree/main/interop/python) was written from the spec alone and exchanges files with Waft.
+- [A small Python version](https://github.com/Today20092/peerdrop/tree/main/interop/python) was written from the specification alone and exchanges files with the command.
 
 ## What works today
 
 - **The command and the Rust library:** Windows, macOS and Linux.
-- **Waft on a computer or Android:** sends and receives, by link or on the same network, and lets programs in through App access. The Android app has been tested on an emulator, not yet on a phone.
+- **Waft on a computer or Android:** sends and receives, by link or on the same network, and lets programs in through App access.
 - **Waft in a browser:** opens a program's link to send or receive. It has no App access and can't find programs on the network. Large files are slow, because a browser always goes through a relay.
-- **iPhone:** there is no app yet.
+- **iPhone and iPad:** not supported. Nobody has tried them.
+- **Two Android phones with each other:** not tested.
+- **Spoken codes and pairing:** off by default, because nobody outside the project has reviewed their cryptography. `--experimental-code` turns them on. Use a link for anything that matters.
 
-The command writes links of version 2, which is a draft, and reads both. For a program that knows only version 1, such as Waft, create the token with `--protocol 1`. `serve` answers both.
+[What version 2.0 supports](support.md) lists each system with its proof. No person outside the project has [reviewed the security](../SECURITY.md) yet.
+
+The command writes links of version 2, which is a draft, and reads both. For a program that knows only version 1, create the token with `--protocol 1`. `serve` answers both.
 
 Version 1 is frozen: what speaks it today will still work with later programs. Programs built on the draft (version 0) can't connect to it. [How to update one](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md#7-version-1-and-later).

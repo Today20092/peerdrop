@@ -84,17 +84,15 @@ uv run --frozen --project interop/python pytest -q interop/python/tests/test_v2_
 
 ## Constrained links
 
-Read [§3.4](peerdrop-v2.md#34-deadlines) as independent clocks. A real change in an item,
-including moving bytes of the **same** file, restarts the no-change clock. A peer's progress
-report alone cannot keep that clock alive. A 60 s data gap can end a receive earlier.
-A 30-minute transfer can complete if bytes keep moving. Keep the separate hashing, answer,
-cancel and pause deadlines. This is guidance for the existing rule.
+Under [§3.4](peerdrop-v2.md#34-deadlines), a single file can take 30 minutes
+if its bytes keep moving. A 60 s data gap can still end a receive earlier.
+The hashing, answer, cancel and pause deadlines stay separate.
 
 * The [Python clock tests](../../interop/python/tests/test_v2_deadlines.py) drive both sides
   past ten minutes with movement every 59 s. Sender and receiver stop after 600 s and
   60 s of subsequent silence respectively. Increasing remote counters alone still expire at
-  600 s. The [Rust tests](../../crates/peerdrop/src/v2/session.rs#L361-L390) model 30 moves
-  and a true stall. The [path loss trials](../../interop/python/tests/test_v2_receipt.py#L336-L398)
+  600 s. The [Rust tests](../../crates/peerdrop/src/v2/session.rs#L373-L402) model 30 moves
+  and a true stall. The [path loss trials](../../interop/python/tests/test_v2_receipt.py#L340-L388)
   exercise an interrupted item and recovery under other policies.
 * For a low-memory trial negotiate [§4.5](peerdrop-v2.md#45-limits) limits of one concurrent
   data stream, one transfer, 4,096 control bytes, 65,536 list bytes, one item per page,

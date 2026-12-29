@@ -81,10 +81,13 @@ pub(crate) enum Pages {
 
 pub(crate) fn pages(offer: &mut Offer, negotiated: &Negotiated) -> Result<Pages, Error> {
     let limits = negotiated.limits();
+    let paged = negotiated.has(capability::PAGED_MANIFEST);
+    // It binds an offer in one frame too (§4.5), and `paged` refuses the offer.
+    if paged && offer.items.len() as u64 > limits.max_total_items {
+        return manifest::paged(offer, limits).map(Pages::Manifest);
+    }
     match single_frame(offer, limits) {
-        Err(Error::Invalid(_)) if negotiated.has(capability::PAGED_MANIFEST) => {
-            manifest::paged(offer, limits).map(Pages::Manifest)
-        }
+        Err(Error::Invalid(_)) if paged => manifest::paged(offer, limits).map(Pages::Manifest),
         frame => frame.map(Pages::Single),
     }
 }

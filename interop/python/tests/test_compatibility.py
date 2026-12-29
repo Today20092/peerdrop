@@ -62,6 +62,23 @@ def test_a_failed_check_stays_without_what_the_peer_said():
     assert not PRIVATE.search(json.dumps(check)) and "alice" not in json.dumps(check)
 
 
+def test_a_wsl_kernel_build_is_published_without_an_address_shaped_number():
+    report = stored()["peerdrop-cli"]
+    report["environment"].update(system="Linux", release="6.18.58.1-microsoft-standard-WSL2")
+    made = published(report, ["adapter"], "0" * 40)
+    assert made["environment"]["release"] == "6.18.58 (WSL2 build 1)"
+    assert not PRIVATE.search(made["environment"]["release"])
+
+
+@pytest.mark.parametrize("release", ["203.0.113.7", "6.18.58.1-microsoft-standard-WSL2-203.0.113.7"])
+def test_an_unrecognized_address_in_the_kernel_release_is_still_refused(release):
+    report = stored()["peerdrop-cli"]
+    report["environment"].update(system="Linux", release=release)
+    with pytest.raises(ValueError, match="not published") as error:
+        published(report, ["adapter"], "0" * 40)
+    assert "203.0.113.7" not in str(error.value)
+
+
 @pytest.mark.parametrize(
     "text",
     ["C:\\Users\\alice", "/home/alice/x", "203.0.113.7:1", "pdt_abc", "6b1f" * 16],

@@ -53,6 +53,14 @@ export const docSources: DocSource[] = [
     description: "WebAssembly, UniFFI or a C ABI around the Rust library.",
   },
   {
+    slug: "support",
+    source: "docs/support.md",
+    group: "Start",
+    label: "What version 2.0 supports",
+    description:
+      "Systems, browsers and peers with their proof, what is not part of 2.0, and known limits.",
+  },
+  {
     slug: "implement",
     source: "skills/implement-peerdrop/SKILL.md",
     group: "Build a peer",

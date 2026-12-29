@@ -1,10 +1,14 @@
 """The v2 vectors of the baseline against the wire rules of `peerdrop_py.v2`."""
 
 import asyncio
+import ctypes
+import errno
 import json
 import os
 import struct
 import subprocess
+import sys
+import warnings
 from types import SimpleNamespace
 
 import pytest
@@ -407,11 +411,124 @@ def test_no_link_leads_outside(tmp_path):
     assert os.listdir(outside) == ["a"]
 
 
-@pytest.mark.skipif(os.name != "nt", reason="the mark of Windows")
+@pytest.mark.skipif(os.name != "nt" and sys.platform != "darwin", reason="no download mark")
 def test_a_file_is_marked(tmp_path):
-    (tmp_path / "part").write_text("x")
-    shared.Peer._move(tmp_path / "part", tmp_path, "setup.exe")
-    assert "ZoneId=3" in open(f"{tmp_path / 'setup.exe'}:Zone.Identifier").read()
+    def check(file):
+        if os.name == "nt":
+            with open(f"{file}:Zone.Identifier") as stream:
+                assert "ZoneId=3" in stream.read()
+        else:
+            mark = subprocess.check_output(["/usr/bin/xattr", "-p", "com.apple.quarantine", file])
+            assert mark.startswith(b"0081;")
+
+    part = tmp_path / "part"
+    part.write_text("x")
+    seen = []
+
+    def before(target):
+        assert not target.exists()
+        check(part)
+        seen.append(target)
+
+    shared.Peer._move(part, tmp_path, "setup.exe", before)
+    assert seen == [tmp_path / "setup.exe"]
+    check(seen[0])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the mark of Windows")
+def test_only_a_disk_without_streams_allows_an_unmarked_file(tmp_path, monkeypatch):
+    def denied(file, *args):
+        if str(file).endswith(":Zone.Identifier"):
+            raise PermissionError
+        return open(file, *args)
+
+    monkeypatch.setattr(shared, "open", denied, raising=False)
+    part = tmp_path / "part"
+    part.write_text("x")
+    with pytest.raises(PermissionError):  # this disk has streams
+        shared.Peer._move(part, tmp_path, "setup.exe")
+    monkeypatch.setattr(ctypes.windll.kernel32, "GetVolumeInformationByHandleW", lambda *_: False)
+    with pytest.raises(PermissionError):  # unknown disk
+        shared.Peer._move(part, tmp_path, "setup.exe")
+    assert not (tmp_path / "setup.exe").exists()
+    monkeypatch.setattr(ctypes.windll.kernel32, "GetVolumeInformationByHandleW", lambda *_: True)
+    with pytest.warns(UserWarning, match="setup.exe"):  # known disk with no streams
+        shared.Peer._move(part, tmp_path, "setup.exe")
+    assert (tmp_path / "setup.exe").read_text() == "x"
+
+
+@pytest.mark.parametrize("policy", ["default", "error"])
+def test_each_unmarked_file_is_told(tmp_path, monkeypatch, policy):
+    monkeypatch.setattr(shared, "mark", lambda file: False)
+    with warnings.catch_warnings(record=True) as told:
+        warnings.simplefilter(policy)
+        for value in ("x", "x", "y"):
+            if value == "y":
+                (tmp_path / "a.exe").unlink()
+            (tmp_path / "part").write_text(value)
+            shared.Peer._move(tmp_path / "part", tmp_path, "a.exe")
+    assert (tmp_path / "a.exe").read_text() == "y"
+    assert (tmp_path / "a (2).exe").read_text() == "x"
+    assert len(told) == 3
+    for notice, name in zip(told, ("a.exe", "a (2).exe", "a.exe"), strict=True):
+        assert name in str(notice.message)
+
+
+def test_a_message_that_is_not_saved_leaves_no_draft(tmp_path, monkeypatch):
+    def denied(file):
+        raise PermissionError
+
+    monkeypatch.setattr(shared, "mark", denied)
+    saved = shared.Peer.__new__(shared.Peer)._save_inline(tmp_path, {"kind": "text", "text": "secret"}, None)
+    assert saved == ("failed", "not_saved")
+    assert [file for file in tmp_path.rglob("*") if file.is_file()] == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows renames the file in one step")
+@pytest.mark.parametrize("operation", ["link", "unlink"])
+def test_a_message_is_saved_when_it_gets_its_final_name(tmp_path, monkeypatch, operation):
+    target = tmp_path / "message.txt"
+    original = getattr(os, operation)
+
+    def refuse_once(source, *args):
+        monkeypatch.setattr(os, operation, original)
+        if operation == "unlink":
+            assert target.samefile(source)
+        raise PermissionError
+
+    monkeypatch.setattr(os, operation, refuse_once)
+    saved = Peer.__new__(Peer)._save_inline(tmp_path, {"kind": "text", "text": "hello"}, None)
+    assert getattr(os, operation) is original
+    if operation == "link":
+        assert saved == ("failed", "not_saved")
+        assert not target.exists()
+    else:
+        assert saved == ("saved",)
+        assert target.read_text() == "hello"
+    assert not list((tmp_path / rules.PARTIALS).iterdir())
+
+
+def failing(code):
+    def fsetxattr(*_):
+        ctypes.set_errno(code)
+        return -1
+
+    return fsetxattr
+
+
+def test_the_mark_of_macos():
+    written = []
+    assert shared.quarantine(7, lambda *args: written.append(args) or 0)
+    [(fd, name, value, size, position, options)] = written
+    assert (fd, name, size, position, options) == (7, b"com.apple.quarantine", len(value), 0, 0)
+    assert value.startswith(b"0081;")
+    with pytest.raises(OSError) as failed:
+        shared.quarantine(7, failing(errno.EIO))  # the disk has a place: the file is not saved
+    assert failed.value.errno == errno.EIO
+    if errno.EOPNOTSUPP != errno.ENOTSUP:  # different on macOS
+        with pytest.raises(OSError):
+            shared.quarantine(7, failing(errno.EOPNOTSUPP))
+    assert not shared.quarantine(7, failing(errno.ENOTSUP))  # it has none
 
 
 def test_token_proofs():

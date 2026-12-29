@@ -1,0 +1,17 @@
+{
+  "date": "2026-12-28",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "See what works on your device",
+      "detail": "One page lists each system and browser with its proof. It also says what is not tested. iPhone and iPad are not supported.",
+      "href": "/docs/support"
+    },
+    {
+      "kind": "improved",
+      "title": "Exchange files with Waft without an extra option",
+      "detail": "The guide no longer tells you to add --protocol 1. Waft 0.16.0 and later read the links that peerdrop makes. Only Waft 0.15.0 still needs it.",
+      "href": "/docs/commands#get-files-from-waft"
+    }
+  ]
+}
