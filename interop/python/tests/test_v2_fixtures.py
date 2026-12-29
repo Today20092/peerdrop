@@ -484,6 +484,30 @@ def test_a_message_that_is_not_saved_leaves_no_draft(tmp_path, monkeypatch):
     assert [file for file in tmp_path.rglob("*") if file.is_file()] == []
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Windows renames the file in one step")
+@pytest.mark.parametrize("operation", ["link", "unlink"])
+def test_a_message_is_saved_when_it_gets_its_final_name(tmp_path, monkeypatch, operation):
+    target = tmp_path / "message.txt"
+    original = getattr(os, operation)
+
+    def refuse_once(source, *args):
+        monkeypatch.setattr(os, operation, original)
+        if operation == "unlink":
+            assert target.samefile(source)
+        raise PermissionError
+
+    monkeypatch.setattr(os, operation, refuse_once)
+    saved = Peer.__new__(Peer)._save_inline(tmp_path, {"kind": "text", "text": "hello"}, None)
+    assert getattr(os, operation) is original
+    if operation == "link":
+        assert saved == ("failed", "not_saved")
+        assert not target.exists()
+    else:
+        assert saved == ("saved",)
+        assert target.read_text() == "hello"
+    assert not list((tmp_path / rules.PARTIALS).iterdir())
+
+
 def failing(code):
     def fsetxattr(*_):
         ctypes.set_errno(code)

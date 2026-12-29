@@ -1248,7 +1248,9 @@ class Peer:
                     os.rename(source, target)  # fails if the name is taken, on Windows only
                 else:
                     os.link(source, target)
-                    os.unlink(source)
+                    # The final name commits the save. Cleanup can retry a leftover partial link.
+                    with suppress(OSError):
+                        os.unlink(source)
             except FileExistsError:
                 continue
             # The name, and that of each new folder on the way, must outlast a power cut before
