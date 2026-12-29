@@ -27,7 +27,7 @@ const segments = [
 <Page
   title="Status"
   heading="Version 2 is a draft. Here is what's left."
-  description={`Most of version 2 is built and checked in two independent implementations. What remains is review, measurement and release. As of ${asOf}.`}
+  description={`Most of version 2 is built and checked in two independent implementations. What remains is a last check and the release. As of ${asOf}.`}
   markdown="/status.md"
 >
   <section class="grid gap-x-16 gap-y-10 lg:grid-cols-[1.6fr_1fr]">
@@ -49,6 +49,14 @@ const segments = [
         the wire stays /peerdrop/2.{" "}
         <a href="/docs/versioning" class="text-link">
           How versions work
+        </a>
+      </p>
+      <p class="leading-7">
+        Version 2.0 does not wait for tests on more devices. It does not support
+        iPhone, iPad or Safari, and two Android phones with each other are not
+        tested.{" "}
+        <a href="/docs/support" class="text-link">
+          What is supported, and what is not tested
         </a>
       </p>
     </div>

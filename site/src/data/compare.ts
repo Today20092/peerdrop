@@ -6,7 +6,7 @@ import { repo } from "./site"
  * `checkedOn`. Where they say nothing, the answer is "Not stated", never "No".
  * Links to repositories name the commit that was read.
  */
-export const checkedOn = "25 December 2026"
+export const checkedOn = "27 December 2026"
 
 export type Source = { label: string; href: string }
 /** Shown as a symbol beside the answer, which says the same in words. */
@@ -720,19 +720,27 @@ export const behind: { title: string; body: string; sources: Source[] }[] = [
   {
     title: "No packages in a registry",
     body: "The command is a preview download on GitHub. The library comes from Git.",
-    sources: [{ label: "Registry packages, #41", href: `${repo}/issues/41` }],
+    sources: [{ label: "The release, #45", href: `${repo}/issues/45` }],
   },
   {
     title: "Browsers always use a relay",
-    body: "PairDrop goes direct from a web page. PeerDrop does not.",
+    body: "PairDrop goes direct from a web page. PeerDrop's page does not. A direct way is an experiment.",
     sources: [
       { label: "Route policy", href: "/docs/spec#51-the-four-policies" },
       pairdrop("docs/faq.md", "PairDrop FAQ"),
     ],
   },
   {
+    title: "Nothing for iPhone",
+    body: "LocalSend has an app for it. Nobody has tried PeerDrop on an iPhone or iPad.",
+    sources: [
+      { label: "What is supported", href: "/docs/support" },
+      localsend("README.md", "LocalSend"),
+    ],
+  },
+  {
     title: "Few apps speak it",
-    body: "Waft does, on version 1. Magic Wormhole lists more than a dozen programs.",
+    body: "Waft is the only one we know of. Magic Wormhole lists more than a dozen programs.",
     sources: [
       { label: "Waft", href: "https://github.com/Today20092/waft" },
       wormholeEcosystem,

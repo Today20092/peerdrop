@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="https://github.com/Today20092/peerdrop/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Today20092/peerdrop?include_prereleases&amp;style=for-the-badge&amp;label=Release&amp;color=B3CBFF&amp;labelColor=111827"></a>
-  <a href="docs/protocol/peerdrop-v1.md"><img alt="Protocol: version 1" src="https://img.shields.io/badge/Protocol-v1-B3CBFF?style=for-the-badge&amp;labelColor=111827"></a>
+  <a href="docs/protocol/peerdrop-v2.md"><img alt="Protocol: version 2, a draft" src="https://img.shields.io/badge/Protocol-v2%20draft-B3CBFF?style=for-the-badge&amp;labelColor=111827"></a>
   <a href="Cargo.toml"><img alt="Rust 1.92 or later" src="https://img.shields.io/badge/Rust-1.92%2B-B3CBFF?style=for-the-badge&amp;logo=rust&amp;labelColor=111827"></a>
   <a href="#licence"><img alt="License: MIT or Apache 2.0" src="https://img.shields.io/badge/License-MIT%20or%20Apache--2.0-DCE6FF?style=for-the-badge&amp;labelColor=111827"></a>
 </p>
@@ -19,7 +19,7 @@
   <a href="docs/commands.md">Commands</a> ·
   <a href="crates/peerdrop">Rust library</a> ·
   <a href="interop/python">Python example</a> ·
-  <a href="docs/protocol/peerdrop-v1.md">Specification</a> ·
+  <a href="docs/protocol/peerdrop-v2.md">Specification</a> ·
   <a href="docs/README.md">All documents</a>
 </p>
 
@@ -72,9 +72,9 @@ The reply says `"state": "arrived"` once the receiver has checked and saved ever
 | Try version 2 in a web page (draft) | [Web page](interop/web) |
 | Reduce setup time or bytes sent | [Transfer options and measurements](docs/benchmarks/transfer-performance.md) |
 | Exchange files with the Waft app | [Connect to Waft](docs/protocol/README.md) |
-| Write your own implementation | [v1 specification](docs/protocol/peerdrop-v1.md), [conformance cases](docs/protocol/conformance.md) and [JSON fixtures](docs/protocol/fixtures) |
+| Write your own implementation | [Implementation skill](skills/implement-peerdrop/SKILL.md), [v2 specification](docs/protocol/peerdrop-v2.md) and [verification kit](docs/protocol/conformance.md) |
 
-If you write your own, implement one role first. Check its exact messages against the fixtures, then exchange files with a separate program.
+If you write your own, implement one role first. Check its exact messages against the [fixtures](docs/protocol/fixtures), then exchange files with a separate program.
 
 ## Give it to an AI agent
 
@@ -88,7 +88,15 @@ To add both skills to your agent yourself, run `npx skills add Today20092/peerdr
 
 ## Version 2
 
-Version 2 is a draft. The command, the Rust library and the Python peer speak it, and the command writes version 2 links unless you add `--protocol 1`. The [v2 goals](docs/draft.md), [v2 wire specification](docs/protocol/peerdrop-v2.md) and [message schema](docs/protocol/schema/peerdrop-v2.schema.json) describe it. What they propose doesn't work in v1. See the [work map](docs/roadmap.md), or [every document by purpose](docs/README.md).
+Version 2 is a draft. The command, the Rust library and the Python peer speak it, and the command writes version 2 links unless you add `--protocol 1`. The [v2 goals](docs/draft.md), [v2 wire specification](docs/protocol/peerdrop-v2.md) and [message schema](docs/protocol/schema/peerdrop-v2.schema.json) describe it. [Version 1](docs/protocol/peerdrop-v1.md) is frozen and keeps working. See the [work map](docs/roadmap.md), or [every document by purpose](docs/README.md).
+
+Before you rely on it:
+
+- **No person outside the project has reviewed the security.** [What was reviewed](SECURITY.md#what-nobody-outside-the-project-has-reviewed).
+- **Spoken codes and pairing are off by default** until a last review by several AI models from different companies. Use a link.
+- **iPhone and iPad are not supported.** Nobody has tried them. Android has no app of ours, and two Android phones with each other are not tested.
+
+[What version 2.0 supports](docs/support.md) lists every system and browser with its proof.
 
 ## Contribute
 

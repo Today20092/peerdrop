@@ -1,6 +1,6 @@
 # Packages, and what each one was tested with
 
-Nothing is on a package registry yet. [#41](https://github.com/Today20092/peerdrop/issues/41) prepares the Rust crate, and [#45](https://github.com/Today20092/peerdrop/issues/45) decides when to publish. This page says which package works today outside this repository.
+Nothing is on a package registry yet. Both Rust crates [package and build](https://github.com/Today20092/peerdrop/issues/41), and [#45](https://github.com/Today20092/peerdrop/issues/45) decides when to publish. This page says which package works today outside this repository.
 
 | Target | Today | Remaining |
 | --- | --- | --- |
