@@ -50,8 +50,8 @@ pub(crate) struct Ours {
     pub(crate) strays: Strays,
 }
 
-/// Connections that `Node::stay_local` closed for leaving the local network.
-/// Its watcher and [`lost`] race on one path event: whichever closes, the
+/// Connections closed for leaving the permitted networks.
+/// A session check or `Node::stay_local` may race [`lost`]: whichever closes, the
 /// transfer still ends with [`Error::NoRoute`]. Each is forgotten with its
 /// connection.
 #[derive(Debug, Clone, Default)]
@@ -59,7 +59,6 @@ pub(crate) struct Strays(Arc<Mutex<Vec<(usize, WeakConnection)>>>);
 
 impl Strays {
     /// Call before closing `conn`.
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn mark(&self, conn: &Connection) {
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         all.retain(|(_, weak)| weak.upgrade().is_some());
@@ -285,6 +284,24 @@ fn strayed(now: Vec<PathKind>, allowed: impl Fn(PathKind) -> bool) -> bool {
     !now.is_empty() && !now.into_iter().any(allowed)
 }
 
+/// A kept session may have changed networks while idle or waiting for a slot.
+pub(super) fn recheck_control(
+    conn: &Connection,
+    ours: &Ours,
+    routes: Permissions,
+) -> Result<(), Error> {
+    if routes.direct_paths == Direct::Any && routes.signaling_relay == Services::All {
+        return Ok(());
+    }
+    let allowed = |path| routes.control_on(path);
+    if strayed(kinds(conn, ours, needs_lan(allowed)), allowed) && conn.close_reason().is_none() {
+        ours.strays.mark(conn);
+        conn.close(Close::Done.into(), b"");
+        return Err(LEFT);
+    }
+    Ok(())
+}
+
 /// Request a negotiated pause while control is allowed. Otherwise close.
 pub(crate) async fn lost(
     conn: &Connection,
@@ -307,6 +324,7 @@ pub(crate) async fn lost(
             if control {
                 return Error::Paused;
             }
+            ours.strays.mark(conn);
             conn.close(Close::Done.into(), b"");
             return LEFT;
         }
@@ -486,10 +504,30 @@ pub(crate) mod tests {
         );
         assert!(matches!(gone.await, Error::NoRoute(_)));
         assert!(accepted.open_uni().await.is_err());
+        let next = v2::client::greet(&accepted, Hello::ours(None), &ours).await;
+        assert!(matches!(next, Err(Error::NoRoute(_))), "the next one too");
         dialled.closed().await;
         let over = lost(&dialled, &ours, |_| false, None);
         let over = n0_future::time::timeout(Duration::from_millis(100), over).await;
         assert!(over.is_err(), "it ended for another reason");
+    }
+
+    #[tokio::test]
+    async fn a_route_lost_while_waiting_for_hello_is_not_a_failed_dial() {
+        let (dialled, accepted, _nodes) = pair().await;
+        let ours = Ours::default();
+        let greeting = v2::client::greet(&dialled, Hello::ours(None), &ours);
+        let leave = async {
+            let mut control = v2::session::Control::accept(&accepted).await.unwrap();
+            assert!(matches!(
+                control.reply().await.unwrap(),
+                v2::Message::Hello(_)
+            ));
+            ours.strays.mark(&dialled);
+            dialled.close(Close::Done.into(), b"");
+        };
+        let (result, ()) = tokio::join!(greeting, leave);
+        assert!(matches!(result, Err(Error::NoRoute(_))));
     }
 
     /// `Node::stay_local` may close first, on the same path event: the
@@ -501,6 +539,8 @@ pub(crate) mod tests {
         let read = Error::Connection("connection lost".into());
         ours.strays.mark(&accepted);
         accepted.close(Close::Done.into(), b"");
+        let greeting = v2::client::greet(&accepted, Hello::ours(None), &ours).await;
+        assert!(matches!(greeting, Err(Error::NoRoute(_))));
         assert!(matches!(
             lost(&accepted, &ours, |_| true, None).await,
             Error::NoRoute(_)
@@ -514,6 +554,8 @@ pub(crate) mod tests {
             Error::Timeout
         ));
         dialled.closed().await;
+        let other = v2::client::greet(&dialled, Hello::ours(None), &ours).await;
+        assert!(matches!(other, Err(Error::Connection(_))));
         assert!(matches!(
             why_closed(&dialled, &ours, read.clone()),
             Error::Connection(_)
