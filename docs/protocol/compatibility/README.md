@@ -18,7 +18,10 @@ All 12 selected [durable storage checks](browser-durable.json) and all 8 [downlo
 Only the durable run covers recovery after a crash. Neither run establishes full browser conformance.
 The selected checks are `BROWSER` in [compatibility.py](../../../interop/python/compatibility.py). The [browser tests](../../../interop/python/browser/test_browser.py) also check that a receiver with durable storage can pause and cancel a transfer.
 
-In Chromium and Firefox, the test adapter removes the delivery records from durable storage. The page must report an unknown outcome and ignore any remaining partial file. This simulates forgetting a delivery. It does not test when the page prunes old records. Downloads have no durable record to forget.
+In Chromium and Firefox, the test adapter removes delivery records from durable storage. The page must report an unknown outcome and ignore any remaining partial file. Downloads have no durable record to forget.
+
+A separate browser test exercises the page's own cleanup. It copies and dates records in a temporary profile so the next delivery finds 550 records. The sender checks which deliveries the page remembers after applying the 30-day and 500-record limits. When the sender retries an expired delivery, the page requests every group again. The test checks the saved bytes.
+
 A rule that a partial report did not observe is **incomplete** in a [comparison](#compare-a-change-with-its-base), never a pass.
 The default command refreshes only the four native reports. Check the browser reports against the same contract before publishing.
 
