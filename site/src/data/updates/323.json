@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-29",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Keep your decision when the receiver closes",
+      "detail": "Wait for peerdrop decline to return before stopping the receiver. Once it takes your answer, the command can report the refusal even if the program closes. The sender can miss it if the connection breaks.",
+      "href": "/docs/commands#accept-only-the-files-you-need"
+    }
+  ]
+}
