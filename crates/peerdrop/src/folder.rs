@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 use bytes::Bytes;
 use n0_future::boxed::BoxFuture;
 #[cfg(windows)]
-use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+use windows_sys::Win32::Foundation::{ERROR_DELETE_PENDING, ERROR_SHARING_VIOLATION};
 
 use crate::delivery::Intent;
 use crate::dir::{Dir, Unpublished, taken};
@@ -406,11 +406,15 @@ impl Delivery {
                 Err(e) if make || e.kind() != io::ErrorKind::NotFound => {
                     let retry = retries < 20;
                     // A Windows remover can be descheduled while it holds
-                    // DELETE access. Only a sharing conflict gets extra time.
+                    // DELETE access, before or after it marks the folder
+                    // deleted. Only these two errors get extra time.
                     #[cfg(windows)]
                     let retry = retry
                         || (retries < 100
-                            && e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32));
+                            && matches!(
+                                e.raw_os_error().map(|code| code as u32),
+                                Some(ERROR_SHARING_VIOLATION | ERROR_DELETE_PENDING)
+                            ));
                     if !retry {
                         return Err(e);
                     }
@@ -1615,27 +1619,37 @@ mod tests {
     #[tokio::test]
     async fn a_cleanup_that_holds_the_folder_open_does_not_lose_a_file() {
         use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_BACKUP_SEMANTICS};
+        use windows_sys::Win32::Storage::FileSystem::{
+            DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_DELETE_ON_CLOSE,
+        };
 
         let (root, folder) = folder(u64::MAX, None);
         let to = folder.delivery("peer", "delivery");
         let parts = root.path().join(PARTIALS);
         fs::create_dir(&parts).unwrap();
         // A second program is partway through removing the empty folder.
-        let held = fs::File::options()
-            .access_mode(DELETE)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-            .open(&parts)
-            .unwrap();
+        let open = move |flags| {
+            fs::File::options()
+                .access_mode(DELETE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | flags)
+                .open(&parts)
+                .unwrap()
+        };
+        let held = open(0);
         let error = to.0.dir.enter_temp(PARTIALS, true).unwrap_err();
         assert_eq!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION as i32));
 
-        // Release after the old 20 retries, independent of the scheduler.
+        // Mark it deleted after the usual 20 retries, and let it go 21 later,
+        // independent of the scheduler.
         let held = Mutex::new(Some(held));
         let retries = AtomicU64::new(0);
         let release = move |step: &str| {
-            if step == "retry folder" && retries.fetch_add(1, Ordering::Relaxed) == 20 {
-                lock(&held).take();
+            if step == "retry folder" {
+                match retries.fetch_add(1, Ordering::Relaxed) {
+                    20 => drop(open(FILE_FLAG_DELETE_ON_CLOSE)),
+                    41 => drop(lock(&held).take()),
+                    _ => {}
+                }
             }
             Ok(())
         };
