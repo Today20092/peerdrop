@@ -11,6 +11,7 @@ import os
 import shutil
 import sys
 from pathlib import Path
+from urllib.parse import urljoin
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -193,14 +194,15 @@ class Adapter:
             raise Unsupported("downloads have no durable delivery records")
         # Leave the page to release its storage locks, staying on the same origin.
         page, before = self.peer.page, self.peer.id
-        opfs = f"http://127.0.0.1:{self.peer.server.server_port}/opfs.js"
-        await page.goto(opfs)
-        if not await asyncio.wait_for(page.evaluate(FORGET, opfs), timeout=20):
-            raise RuntimeError("the page had no delivery records to forget")
-        self.peer.events.clear()
-        await page.goto(self.peer.url)
-        if not await self.peer.started() or not self.peer.ready["durable"] or self.peer.id != before:
-            raise RuntimeError("the page did not come back with the same durable identity")
+        opfs = urljoin(self.peer.url, "/opfs.js")
+        async with asyncio.timeout(30):
+            await page.goto(opfs)
+            if not await page.evaluate(FORGET, opfs):
+                raise RuntimeError("the page had no delivery records to forget")
+            self.peer.events.clear()
+            await page.goto(self.peer.url)
+            if not await self.peer.started() or not self.peer.ready["durable"] or self.peer.id != before:
+                raise RuntimeError("the page did not come back with the same durable identity")
 
     async def vector(self, kind, input):
         if not self.vectors or kind not in {

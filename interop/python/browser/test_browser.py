@@ -1345,6 +1345,8 @@ def test_the_kit_finds_nothing_wrong(storage, site, relay):
         "scenario.complete_is_lost_and_the_delivery_is_found",
         "scenario.two_attempts_at_once_save_one_copy",
         "scenario.each_transfer_has_its_own_receipt",
+        "scenario.a_part_of_a_forgotten_delivery_is_not_used",
+        "scenario.a_forgotten_delivery_is_unknown",
     ]
     if storage == "durable":
         # Exercise incoming controls through the adapter as well as the
@@ -1352,8 +1354,6 @@ def test_the_kit_finds_nothing_wrong(storage, site, relay):
         only += [
             "scenario.a_receiver_cancels",
             "scenario.a_receiver_pauses_one",
-            "scenario.a_part_of_a_forgotten_delivery_is_not_used",
-            "scenario.a_forgotten_delivery_is_unknown",
             "scenario.a_cut_manifest_goes_on_after_a_restart",
             "scenario.a_cut_manifest_goes_on_in_other_pages",
         ]
@@ -1388,10 +1388,14 @@ def check_kit(site, relay, storage, only, *flags):
     )
     report = json.loads(run.stdout)
     other = [c for c in report.get("checks", [report]) if c.get("status") != "pass"]
-    if storage == "handed_off" and run.returncode == 3:
+    if storage == "handed_off" and "scenario.each_transfer_has_its_own_receipt" in only:
         # The live receipt must match before this check restarts the browser.
-        assert [(c["test_id"], c["status"], c["reason"]) for c in other] == [
-            ("scenario.each_transfer_has_its_own_receipt", "unsupported", FORGETFUL)
+        assert run.returncode == 3, other
+        missing = "downloads have no durable delivery records"
+        assert sorted((c["test_id"], c["status"], c["reason"]) for c in other) == [
+            ("scenario.a_forgotten_delivery_is_unknown", "unsupported", missing),
+            ("scenario.a_part_of_a_forgotten_delivery_is_not_used", "unsupported", missing),
+            ("scenario.each_transfer_has_its_own_receipt", "unsupported", FORGETFUL),
         ]
     else:
         assert run.returncode == 0 and not other, other
