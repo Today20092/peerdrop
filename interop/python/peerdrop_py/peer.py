@@ -269,8 +269,9 @@ def partials_in(root: Path) -> Path:
     return folder
 
 
-def mark(file: Path):
-    """Marks a file from somebody else, before it has its name (v2 §9.2.1)."""
+def mark(file: Path) -> bool:
+    """Marks a file from somebody else, before it has its name (v2 §9.2.1). False if the disk has
+    no place for the mark; any other failure keeps the file from its final name."""
     if sys.platform == "darwin":
         fsetxattr = ctypes.CDLL(None, use_errno=True).fsetxattr
         fsetxattr.argtypes = [
@@ -284,13 +285,13 @@ def mark(file: Path):
         fsetxattr.restype = ctypes.c_int
         fd = os.open(file, os.O_WRONLY | os.O_NOFOLLOW)
         try:
-            quarantine(fd, fsetxattr)
+            marked = quarantine(fd, fsetxattr)
             os.fsync(fd)
         finally:
             os.close(fd)
-        return
+        return marked
     if os.name != "nt":
-        return
+        return True
     try:
         with open(f"{file}:Zone.Identifier", "wb") as stream:
             stream.write(b"[ZoneTransfer]\r\nZoneId=3\r\n")
@@ -306,23 +307,19 @@ def mark(file: Path):
             known = volume(handle, None, 0, None, None, ctypes.byref(flags), None, 0)
         if not known or flags.value & 0x40000:  # FILE_NAMED_STREAMS
             raise
-        unmarked()
+        return False
+    return True
 
 
-def unmarked():
-    warnings.warn("This disk cannot store a download mark. The file will be saved without it.", stacklevel=2)
-
-
-def quarantine(fd: int, fsetxattr):
-    """Writes `com.apple.quarantine` on an open file. A disk with no place for it only tells the
-    person here, never the sender; any other failure keeps the file from its final name."""
+def quarantine(fd: int, fsetxattr) -> bool:
+    """Writes `com.apple.quarantine` on an open file, for `mark`."""
     value = f"0081;{int(time.time()):08x};PeerDrop;".encode()
     if fsetxattr(fd, b"com.apple.quarantine", value, len(value), 0, 0) == 0:
-        return
+        return True
     code = ctypes.get_errno()
     if code != errno.ENOTSUP:  # the documented macOS result for a disk without extended attributes
         raise OSError(code, os.strerror(code))
-    unmarked()
+    return False
 
 
 def named(items: list[dict], results: dict) -> list[dict]:
@@ -1236,7 +1233,7 @@ class Peer:
         each name before it is tried."""
         *folders, name = name.split("/")
         folder = folder_below(root, folders)
-        mark(source)
+        marked = mark(source)
         # shortcut: reads the folder for every file, quick up to some thousand files in one
         taken = set() if os.name == "nt" else {rules.fold(n) for n in os.listdir(folder)}
         n = 1
@@ -1265,6 +1262,11 @@ class Peer:
                             os.fsync(fd)
                         finally:
                             os.close(fd)
+            if not marked:  # tells the person here, never the sender
+                # With its name in the text, Python shows the warning for every file, not only the first.
+                warnings.warn(
+                    f"Saved without a download mark, which this disk cannot store: {str(target)!r}", stacklevel=2
+                )
             return
 
     @staticmethod
@@ -1293,11 +1295,15 @@ class Peer:
                 folder_below(root, name.split("/"))
             else:
                 draft = partials_in(root) / f"{secrets.token_hex(16)}.txt"
-                with open(draft, "wb") as f:
-                    f.write(item["text"].encode())
-                    f.flush()
-                    os.fsync(f.fileno())
-                self._move(draft, root, "message.txt")
+                try:
+                    with open(draft, "wb") as f:
+                        f.write(item["text"].encode())
+                        f.flush()
+                        os.fsync(f.fileno())
+                    self._move(draft, root, "message.txt")
+                finally:
+                    with suppress(OSError):  # it has its final name, unless that failed
+                        draft.unlink()
             return ("saved",)
         except OSError as e:
             return "failed", "storage_full" if e.errno == errno.ENOSPC else "not_saved"

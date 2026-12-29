@@ -8,6 +8,7 @@ import os
 import struct
 import subprocess
 import sys
+import warnings
 from types import SimpleNamespace
 
 import pytest
@@ -451,9 +452,29 @@ def test_only_a_disk_without_streams_allows_an_unmarked_file(tmp_path, monkeypat
         shared.Peer._move(part, tmp_path, "setup.exe")
     assert not (tmp_path / "setup.exe").exists()
     monkeypatch.setattr(ctypes.windll.kernel32, "GetVolumeInformationByHandleW", lambda *_: True)
-    with pytest.warns(UserWarning, match="download"):  # known disk with no streams
+    with pytest.warns(UserWarning, match="setup.exe"):  # known disk with no streams
         shared.Peer._move(part, tmp_path, "setup.exe")
     assert (tmp_path / "setup.exe").read_text() == "x"
+
+
+def test_each_unmarked_file_is_told(tmp_path, monkeypatch):
+    monkeypatch.setattr(shared, "mark", lambda file: False)
+    with warnings.catch_warnings(record=True) as told:
+        warnings.simplefilter("default")  # what a program has: the same text only once
+        for _ in range(2):
+            (tmp_path / "part").write_text("x")
+            shared.Peer._move(tmp_path / "part", tmp_path, "a.exe")
+    assert ["a.exe" in str(told[0].message), "a (2).exe" in str(told[1].message)] == [True, True]
+
+
+def test_a_message_that_is_not_saved_leaves_no_draft(tmp_path, monkeypatch):
+    def denied(file):
+        raise PermissionError
+
+    monkeypatch.setattr(shared, "mark", denied)
+    saved = shared.Peer.__new__(shared.Peer)._save_inline(tmp_path, {"kind": "text", "text": "secret"}, None)
+    assert saved == ("failed", "not_saved")
+    assert [file for file in tmp_path.rglob("*") if file.is_file()] == []
 
 
 def failing(code):
@@ -466,7 +487,7 @@ def failing(code):
 
 def test_the_mark_of_macos():
     written = []
-    shared.quarantine(7, lambda *args: written.append(args) or 0)
+    assert shared.quarantine(7, lambda *args: written.append(args) or 0)
     [(fd, name, value, size, position, options)] = written
     assert (fd, name, size, position, options) == (7, b"com.apple.quarantine", len(value), 0, 0)
     assert value.startswith(b"0081;")
@@ -476,8 +497,7 @@ def test_the_mark_of_macos():
     if errno.EOPNOTSUPP != errno.ENOTSUP:  # different on macOS
         with pytest.raises(OSError):
             shared.quarantine(7, failing(errno.EOPNOTSUPP))
-    with pytest.warns(UserWarning):  # it has none: only the person here hears it
-        shared.quarantine(7, failing(errno.ENOTSUP))
+    assert not shared.quarantine(7, failing(errno.ENOTSUP))  # it has none
 
 
 def test_token_proofs():
