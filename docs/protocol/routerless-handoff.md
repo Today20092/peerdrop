@@ -91,8 +91,8 @@ The hashing, answer, cancel and pause deadlines stay separate.
 * The [Python clock tests](../../interop/python/tests/test_v2_deadlines.py) drive both sides
   past ten minutes with movement every 59 s. Sender and receiver stop after 600 s and
   60 s of subsequent silence respectively. Increasing remote counters alone still expire at
-  600 s. The [Rust tests](../../crates/peerdrop/src/v2/session.rs#L361-L390) model 30 moves
-  and a true stall. The [path loss trials](../../interop/python/tests/test_v2_receipt.py#L336-L398)
+  600 s. The [Rust tests](../../crates/peerdrop/src/v2/session.rs#L373-L402) model 30 moves
+  and a true stall. The [path loss trials](../../interop/python/tests/test_v2_receipt.py#L340-L388)
   exercise an interrupted item and recovery under other policies.
 * For a low-memory trial negotiate [§4.5](peerdrop-v2.md#45-limits) limits of one concurrent
   data stream, one transfer, 4,096 control bytes, 65,536 list bytes, one item per page,

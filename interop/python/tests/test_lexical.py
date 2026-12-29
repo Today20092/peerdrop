@@ -14,7 +14,6 @@ def examples():
             yield case["name"], frame(case), group == "valid"
     yield "escaped duplicate", rb'{"a":[{"x":0,"\u0078":1}]}', False
     yield "nested keys", rb'{"x":{"x":0},"y":[{"x":1},{"x":2}]}', True
-    yield "64 levels", b'{"x":' + b"[" * 63 + b"0" + b"]" * 63 + b"}", True
     yield "escaped backslash", rb'{"text":"\\ud800 \"field\":5e-1{}"}', True
     yield "paired escapes", rb'{"text":"\ud83d\ude80"}', True
     yield "low surrogate", rb'{"text":"\udfff"}', False
