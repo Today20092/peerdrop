@@ -4,8 +4,8 @@
 22% of the folder receiver's samples were in system calls directly under
 blocking task submission. UDP calls took 7.7% on that receiver and were the
 largest single-file sender cost. In a separate Windows guest the
-runtime was also the largest named cost overall, at 24.8%. UDP calls
-took 15.8% and file operations took 13.0%.
+runtime was also the largest named cost overall, at 23.9%. UDP calls
+took 15.8% and file operations took 13.3%.
 
 On 28 December 2026 the command sent a generated 1 GiB file and then a folder
 of 1,000 files of 3 MiB each. Each transfer used a fresh sender and receiver,
@@ -102,42 +102,45 @@ On 29 December a separate release build (`d835a5f8` on the profiling
 branch, Rust 1.101.0 with line tables) ran in an offline Windows Sandbox.
 The Rust source and lockfile match the build above. Windows Performance
 Recorder sampled the running threads of the sender and receiver.
-The [counts and binary digests](processor-windows-2026-12-29.json)
-cover a single run of each workload. Both receivers verified all files.
-The file took 9.858 s and the folder took 46.735 s. Other tests ran on the
-host. Compare costs within this run.
+The [repeat run](processor-windows-2026-12-29-repeat.json) used the
+[reader in this repository](../../scripts/windows_samples.py). It took
+11.579 s for the file and 57.393 s for the folder. Both receivers verified
+every file. Other tests ran on the host. Compare costs within this run.
 
 | Cost | File send | File receive | Folder send | Folder receive | Pooled |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Async runtime, wakeups and locks | 18.9 | 24.1 | 22.7 | 26.6 | 24.8 |
-| UDP send and receive calls | 27.8 | 13.2 | 25.2 | 10.6 | 15.8 |
-| Other named work | 5.3 | 16.8 | 6.1 | 19.8 | 15.0 |
-| File reads, writes and syncs | 5.9 | 12.5 | 5.9 | 17.1 | 13.0 |
-| Rest of QUIC | 17.7 | 11.6 | 16.4 | 8.0 | 11.2 |
-| User-space copies and allocation | 9.0 | 7.9 | 10.4 | 6.8 | 8.0 |
-| Clock reads | 2.9 | 5.0 | 3.9 | 3.1 | 3.5 |
-| Packet encryption and decryption | 6.3 | 3.7 | 4.7 | 2.1 | 3.3 |
-| Unattributed | 2.7 | 2.5 | 1.9 | 4.0 | 3.2 |
-| BLAKE3 and Bao | 3.5 | 2.8 | 2.8 | 1.7 | 2.2 |
-| **Samples** | **12,045** | **17,734** | **43,994** | **97,737** | **171,510** |
+| Async runtime, wakeups and locks | 20.1 | 23.0 | 21.7 | 25.6 | 23.9 |
+| UDP send and receive calls | 26.9 | 14.1 | 24.6 | 10.6 | 15.8 |
+| Other named work | 5.4 | 16.8 | 6.2 | 19.6 | 14.8 |
+| File reads, writes and syncs | 6.5 | 12.0 | 7.1 | 17.3 | 13.3 |
+| Rest of QUIC | 16.3 | 11.9 | 15.7 | 8.3 | 11.2 |
+| User-space copies and allocation | 10.6 | 9.1 | 12.1 | 8.0 | 9.4 |
+| Clock reads | 3.3 | 4.6 | 3.8 | 2.9 | 3.3 |
+| Packet encryption and decryption | 5.2 | 3.5 | 4.3 | 2.1 | 3.0 |
+| Unattributed | 2.5 | 2.5 | 2.0 | 3.8 | 3.1 |
+| BLAKE3 and Bao | 3.2 | 2.5 | 2.4 | 1.8 | 2.1 |
+| **Samples** | **14,751** | **22,027** | **54,709** | **118,162** | **209,649** |
 
-The four process totals were within 9% of one sample per millisecond of
-process CPU time. The table shows percentages of samples. The longer
-folder run has more weight in the pooled column. The trace lost no events
-or buffers. In 298 samples the stack was missing. In another 1,466 the
-first frame differed from the sampled instruction. In both cases the
-reader put the sampled instruction first.
+Each percentage is a share of samples. The longer folder run has more
+weight in the pooled column. For each process the sample count was within
+7% of its CPU time in milliseconds. The trace lost no events or buffers.
+In 474 samples the stack was missing. In another 1,606 the first frame
+differed from the sampled instruction. The reader put the sampled
+instruction first in both cases.
 
-A [second capture with the published reader](processor-windows-2026-12-29-repeat.json)
-used the same executable and both inputs. The file took 11.579 s and the
-folder took 57.393 s. It counted 209,649 samples with no events or buffers
-lost. Runtime work accounted for 23.9%, UDP 15.8%, other named work 14.8%
-and file operations 13.3%. These figures stand separately. The reader
-used 23 images and could not match one of the 25 supplied images to
-the trace. An unused image may never load.
+The [first capture](processor-windows-2026-12-29.json) used the same
+executable and inputs. It counted 171,510 samples across both runs. The
+file took 9.858 s and the folder took 46.735 s. Runtime work accounted
+for 24.8%, UDP 15.8%, other named work 15.0% and file operations 13.0%.
+That record does not establish which reader produced it. Keep those
+figures separate.
 
-The reader matched debug information for 23 images, including the command,
-the C runtime, the kernel and the network and file drivers. A kernel copy
+In the repeat, samples fell in 23 matched images. The reader could not
+match one of the 25 supplied images to the trace. The public counts do
+not identify it. If the stack contains an unmatched frame, the reader
+may attribute its work to another frame.
+
+A kernel copy
 under a UDP or file operation belongs to that operation. A user-space
 `memcpy` counts as a copy. Other named work includes file-system metadata
 checks such as free-space queries. Unattributed samples have no matching
@@ -155,7 +158,7 @@ would have these effects on total sampled CPU. None requires a wire change.
 
 | Cost | Experiment | Estimated CPU saved |
 | --- | --- | ---: |
-| Runtime | Count wakeups per chunk and group ready writes for each file | 2.5% |
+| Runtime | Count wakeups per chunk and group ready writes for each file | 2.4% |
 | UDP | Compare calls per delivered byte across batch sizes | 1.6% |
 | Other named work | Count free-space queries and test sharing a query within a reservation if the same space limits hold | 1.5% |
 | File operations | Combine adjacent writes while preserving the same sync points | 1.3% |
@@ -286,7 +289,7 @@ Prepare a private directory `../symbols` containing the measured
 `peerdrop.exe` with its PDB, and local copies of the matching Windows
 images and PDBs. Fetch the matching Windows PDBs from the Microsoft
 symbol server on a connected machine first, then copy them in. Use the
-files for the VM's build. This run resolved
+files for the VM's build. Suggested inputs include
 `ntoskrnl.exe`, `ntfs.sys`, `fltmgr.sys`, `afd.sys`, `tcpip.sys`,
 `netio.sys`, `ndis.sys`, `wdf01000.sys` and the DLLs for Ntdll, Kernel32,
 KernelBase, UCRTBase, MSVCRT, VCRuntime140, WS2_32, MSWSock, Win32u,
