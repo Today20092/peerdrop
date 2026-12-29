@@ -1537,6 +1537,7 @@ mod tests {
 
     /// Saves `ids` at once below `sub/`, logging each answer.
     async fn save_all(to: &FolderDelivery, ids: &[usize], log: &Arc<Mutex<Vec<String>>>) {
+        let _guard = IN_FLIGHT_TEST.lock().await;
         let running = ids.iter().map(|&n| {
             let (to, log) = (to.clone(), log.clone());
             tokio::spawn(async move {
@@ -1656,7 +1657,7 @@ mod tests {
         }
     }
 
-    /// Serializes tests that saturate the process-wide `IN_FLIGHT` semaphore.
+    /// Keeps the batch tests apart from tests that fill all the slots in `IN_FLIGHT`.
     static IN_FLIGHT_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[tokio::test(flavor = "multi_thread")]
