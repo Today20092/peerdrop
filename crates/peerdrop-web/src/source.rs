@@ -4,14 +4,14 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 
-use n0_future::boxed::BoxFuture;
+use bytes::Bytes;
+use n0_future::Stream;
 use peerdrop::wire::{Item, ItemKind};
 use peerdrop::{Outgoing, Source, SourceReader};
 use send_wrapper::SendWrapper;
 use tokio::io::{AsyncRead, ReadBuf};
 use wasm_bindgen::prelude::*;
-
-const CHUNK: f64 = 262_144.0;
+use wasm_streams::readable::{IntoStream, ReadableStream, sys};
 
 #[wasm_bindgen]
 extern "C" {
@@ -21,7 +21,6 @@ extern "C" {
     #[wasm_bindgen(method, getter)]
     fn file(this: &Chosen) -> File;
 
-    #[derive(Clone)]
     type File;
     #[wasm_bindgen(method, getter)]
     fn size(this: &File) -> f64;
@@ -29,10 +28,8 @@ extern "C" {
     fn mime(this: &File) -> String;
     #[wasm_bindgen(method, getter, js_name = lastModified)]
     fn modified(this: &File) -> f64;
-    #[wasm_bindgen(method)]
-    fn slice(this: &File, from: f64, to: f64) -> File;
-    #[wasm_bindgen(method, catch, js_name = arrayBuffer)]
-    async fn bytes(this: &File) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn stream(this: &File) -> Result<sys::ReadableStream, JsValue>;
 }
 
 /// An item for `{path, file}`. Its id comes from its path, so a retry gives the
@@ -55,14 +52,15 @@ pub fn outgoing(chosen: JsValue) -> Result<Outgoing, JsError> {
     };
     let file = Arc::new(SendWrapper::new(file));
     let source = Source::new(move || {
-        let reader: SourceReader = Box::pin(Reading(SendWrapper::new(Pieces {
-            file: (**file).clone(),
-            at: 0.0,
-            coming: None,
-            ready: Vec::new(),
-            given: 0,
-        })));
-        Box::pin(async { Ok(reader) })
+        // Firefox clips slices at the original size, hiding growth from the sender's EOF check.
+        let reader = file.stream().map_err(unreadable).map(|stream| {
+            let pieces = Pieces {
+                chunks: ReadableStream::from_raw(stream).into_stream(),
+                ready: Bytes::new(),
+            };
+            Box::pin(Reading(SendWrapper::new(pieces))) as SourceReader
+        });
+        Box::pin(async { reader })
     });
     Ok(Outgoing {
         item,
@@ -70,13 +68,14 @@ pub fn outgoing(chosen: JsValue) -> Result<Outgoing, JsError> {
     })
 }
 
-/// Reads a file in pieces, so that a large one is never in memory.
+fn unreadable(error: JsValue) -> std::io::Error {
+    std::io::Error::other(format!("{error:?}"))
+}
+
+/// Holds at most one chunk from the browser.
 struct Pieces {
-    file: File,
-    at: f64,
-    coming: Option<BoxFuture<Result<JsValue, JsValue>>>,
-    ready: Vec<u8>,
-    given: usize,
+    chunks: IntoStream<'static>,
+    ready: Bytes,
 }
 
 /// The engine asks for a reader that may go to another thread. A worker has one.
@@ -89,25 +88,15 @@ impl AsyncRead for Reading {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
         let this = &mut *self.0;
-        if this.given == this.ready.len() {
-            if this.at >= this.file.size() {
+        while this.ready.is_empty() {
+            let Some(chunk) = ready!(Pin::new(&mut this.chunks).poll_next(cx)) else {
                 return Poll::Ready(Ok(()));
-            }
-            let coming = this.coming.get_or_insert_with(|| {
-                let piece = this.file.slice(this.at, this.at + CHUNK);
-                Box::pin(async move { piece.bytes().await })
-            });
-            let read = ready!(coming.as_mut().poll(cx));
-            this.coming = None;
-            // The file changed or is gone.
-            let read = read.map_err(|e| std::io::Error::other(format!("{e:?}")))?;
-            this.ready = js_sys::Uint8Array::new(&read).to_vec();
-            this.given = 0;
-            this.at += this.ready.len() as f64;
+            };
+            let bytes: js_sys::Uint8Array = chunk.map_err(unreadable)?.unchecked_into();
+            this.ready = bytes.to_vec().into();
         }
-        let len = buf.remaining().min(this.ready.len() - this.given);
-        buf.put_slice(&this.ready[this.given..this.given + len]);
-        this.given += len;
+        let len = buf.remaining().min(this.ready.len());
+        buf.put_slice(&this.ready.split_to(len));
         Poll::Ready(Ok(()))
     }
 }

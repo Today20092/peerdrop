@@ -243,6 +243,26 @@ async def connection(driver):
         await asyncio.gather(a.close(), b.close())
 
 
+@pytest.mark.parametrize("code,late", [(0, True), (1, True), (0, False)])
+def test_only_the_expired_stream_may_find_a_normal_close(tmp_path, code, late):
+    async def check():
+        case = CASES["a_sender_that_tells_nothing_new_gets_none"]
+        last = next(step for step in case["steps"] if step.get("stream", {}).get("offset") == "$offset")
+        run = Run(case if late else CASES["a_sender_that_tells_how_far_it_is_gets_time"], tmp_path, True)
+        run.names["offset"] = 1
+        async with connection(IrohDriver()) as (a, b):
+            run.connections[last["on"]] = Connection("a", a, await a.open_bi())
+            b.close(code, b"")
+            await a.closed()
+            if late and code == 0:
+                await run.step(last)
+            else:
+                with pytest.raises(iroh.IrohError):
+                    await run.step(last)
+
+    asyncio.run(bounded(check()))
+
+
 @pytest.mark.parametrize("driver", [Simulation, IrohDriver])
 def test_independent_control_streams_from_both_sides(driver):
     async def check():

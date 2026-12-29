@@ -21,7 +21,7 @@ The [web page](../interop/web/README.md) always needs a relay.
 | Browser | State | Proof |
 | --- | --- | --- |
 | Chromium | Works, but its reports are incomplete | No check failed. Some rules can only be checked by hand, or the page has no support for them |
-| Firefox | Tried, not supported | A sample of the checks, on an older build |
+| Firefox | Tried, not supported | A sample of checks on an older build and [a file sent both ways with the Rust library](protocol/compatibility/pairs.md#native-rust-library-and-browser) on Linux and Windows, 28 December |
 | Safari | **Not supported** | Nobody has tried it |
 
 ## Other peers

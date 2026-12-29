@@ -215,7 +215,9 @@ async fn guesses_of_many_peers_at_once_share_three_tries() {
 async fn wrong_old_and_unknown_codes_are_refused() {
     let receiver = listening().await;
     let link = receiver.link(Mode::Push, None).await;
-    let code = open_code(&receiver, MINUTE);
+    // The two wrong guesses and restart test the attempt budget. Test expiry
+    // separately below, so a slow runner cannot spend the valid code's minute.
+    let code = open_code(&receiver, 60 * MINUTE);
     for _ in 0..2 {
         assert!(refused(&join(&link, &wrong(&code)).await));
     }
@@ -223,7 +225,7 @@ async fn wrong_old_and_unknown_codes_are_refused() {
     let receiver = receiver.restart().await;
     receiver.host.short_code.store(true, Ordering::Relaxed);
     let link = receiver.link(Mode::Push, None).await;
-    assert!(join(&link, &code).await.is_ok());
+    join(&link, &code).await.expect("last try after restart");
     let expired = open_code(&receiver, Duration::ZERO);
     assert!(refused(&join(&link, &expired).await));
     let slot = (1..).find(|s| *s != code.slot() && *s != expired.slot());

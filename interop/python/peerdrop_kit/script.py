@@ -188,6 +188,7 @@ class Run:
         self.driver = driver or IrohDriver()
         self.v2 = v2
         self.role, self.steps = scenario["role"], scenario["steps"]
+        self.expires = scenario.get("name") == "a_sender_that_tells_nothing_new_gets_none"
         self.setup = scenario["setup"]
         self.folder, self.inbox, self.home = folder, folder / "inbox", folder / "home"
         self.names = {}  # what "$name" stands for
@@ -382,7 +383,13 @@ class Run:
         out += data[offset:][: s.get("send")]
         if "send" not in s:
             out += bytes(32) if s.get("trailer") == "wrong" else blake3(data).digest()
-        stream = await connection.conn.open_uni()
+        try:
+            stream = await connection.conn.open_uni()
+        except iroh.IrohError:
+            # At 80 s the receiver may have closed. The next step still checks not_received.
+            if self.expires and s.get("offset") == "$offset" and connection.conn.close_reason() == "closed by peer: 0":
+                return
+            raise
         connection.streams.append(stream)
         with suppress(iroh.IrohError):  # the receiver may stop it
             if not s.get("before_header"):
