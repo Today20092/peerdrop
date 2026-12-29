@@ -291,11 +291,11 @@ On an IPv6-only network, ask for a link with a reachable IPv6 address.
 An IPv4 address alone can time out even when a gateway translates between
 IPv6 and IPv4. See the [NAT64 trial](benchmarks/real-network.md#ipv6-and-an-ipv4-receiver).
 
-With `--route-policy direct_only`, a nonempty `HTTP_PROXY`, `HTTPS_PROXY` or
-`ALL_PROXY` (including lowercase spellings) turns off HTTPS address lookup
-and fallback DNS servers for that peer. The command still uses the addresses
-in the link and the system's DNS servers. This restriction also applies if
-`NO_PROXY` lists an exception. If the only address was available through
+With `--route-policy direct_only`, a proxy in `HTTPS_PROXY` or `ALL_PROXY`
+(including lowercase spellings) turns off HTTPS address lookup and fallback
+DNS servers for that peer. The command still uses the addresses in the link
+and the system's DNS servers. This restriction also applies if `NO_PROXY`
+lists an exception, unless that is `*`. If the only address was available through
 HTTPS, a direct transfer may now report `no_route`. Ask for a new link
 with a reachable address.
 

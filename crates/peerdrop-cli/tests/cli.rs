@@ -2440,6 +2440,36 @@ fn a_private_lookup_refuses_an_unlisted_proxy_but_respects_no_proxy() {
     );
 }
 
+#[test]
+fn a_direct_lookup_never_contacts_a_proxy() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let _serve = a.serve(&[]);
+    std::fs::write(b.path("a.txt"), "x").unwrap();
+    link(&a, &b, &["--into", "inbox"]);
+    let full = std::fs::read_to_string(b.path("peer.link")).unwrap();
+    // Without an address, so that it has to look one up.
+    let bare = format!("{}?m=push", full.split('?').next().unwrap());
+    std::fs::write(b.path("bare.link"), bare).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let send = ["send", "a.txt", "--route-policy", "direct_only"];
+    let output = b
+        .command(&[&send[..], &["--to", "bare.link", "--timeout", "5s"]].concat())
+        .env("https_proxy", &proxy)
+        .env("HTTPS_PROXY", &proxy)
+        .env("no_proxy", "")
+        .env("NO_PROXY", "")
+        .output()
+        .unwrap();
+    let (code, reply) = ended(&output);
+    assert_eq!(code, 6, "{reply}");
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_private_network_is_enough_and_no_other_is_used() {
     let here = std::net::IpAddr::from([127, 0, 0, 1]);

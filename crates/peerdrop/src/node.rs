@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::connection::Connection;
+use hyper_util::client::proxy::matcher::Matcher;
 use iroh::address_lookup::{DnsAddressLookup, PkarrResolver};
 use iroh::endpoint::{
     BindOpts, Builder, ConnectError, ConnectOptions, ConnectWithOptsError, ConnectingError,
@@ -37,8 +38,10 @@ pub struct NodeOptions {
     /// each other. Without it only the addresses in a link are tried. The
     /// route policy limits it: `direct_only` leaves the lookup of addresses,
     /// `local_only` leaves nothing, and `private_only` what is in `private`.
-    /// With a proxy in the environment, `direct_only` uses only the system
-    /// DNS servers for lookup, without HTTP or fallback servers.
+    /// With a proxy for HTTPS, `direct_only` uses only the system DNS servers
+    /// for lookup, without HTTP or fallback servers. The proxy can come from the
+    /// environment, and from the settings of Windows or macOS in an app that
+    /// turns on `system-proxy` of `reqwest`.
     pub internet: bool,
     /// Which paths this peer allows, over v1 too. It holds before the endpoint
     /// exists, so another policy takes another node (v2 §5.1).
@@ -145,17 +148,12 @@ pub struct Node {
     pinned: Option<Arc<n0_future::task::AbortOnDropHandle<()>>>,
 }
 
-fn proxy_in_environment() -> bool {
-    [
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-    ]
-    .iter()
-    .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+/// Whether HTTPS requests to public servers would go through a proxy.
+fn https_proxy_is_set() -> bool {
+    // An exception names some hosts, but the lookups ask several. Only `*` exempts this one.
+    "https://any.invalid/"
+        .parse()
+        .is_ok_and(|any| Matcher::from_system().intercept(&any).is_some())
 }
 
 impl Node {
@@ -200,7 +198,7 @@ impl Node {
         } else if policy == RoutePolicy::DirectOnly {
             // Both pkarr and fallback DNS can make HTTPS requests through
             // an ambient proxy. Keep the host's DNS without changing its env.
-            if proxy_in_environment() {
+            if https_proxy_is_set() {
                 let dns = iroh::dns::DnsResolver::builder()
                     .with_system_defaults()
                     .disable_fallback()
