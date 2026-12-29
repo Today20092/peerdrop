@@ -30,7 +30,7 @@ pub(super) fn install(service: Service, program: &Path, home: &Path) -> Result<(
                 "schtasks",
                 &["/Create", "/F", "/TN", RELAY, "/SC", "ONLOGON", "/TR", &run],
             )?;
-            tool("schtasks", &["/Run", "/TN", RELAY])
+            tool("schtasks", &["/Run", "/TN", RELAY]).map_err(|e| service.after_install(e))
         }
         Service::Serve => {
             receiver(Some(receiver_xml(program, home)?))?;

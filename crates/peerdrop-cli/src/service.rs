@@ -202,6 +202,8 @@ impl Service {
                 "the service needs absolute paths that can be written as a single line of text",
             ));
         }
+        // The registration can outlive a failed start, so the reply says how to remove it.
+        let tool = |name, args: &[&str]| tool(name, args).map_err(|e| self.after_install(e));
         match std::env::consts::OS {
             "linux" => {
                 // systemd rejects these in the executable even inside a quoted string.

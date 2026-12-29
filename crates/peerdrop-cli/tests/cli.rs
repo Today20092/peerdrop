@@ -317,6 +317,11 @@ fn the_background_receiver_is_removed_only_after_the_manager_stops_it() {
     }
     assert_eq!(run("serve", "status").1["serving"], false);
     std::fs::write(a.path("refuse"), "").unwrap();
+    // The file is still there after a failed start, so the reply names the way back.
+    let (_, failed) = run("serve", "install");
+    assert_eq!(failed["reason"], "service_failed");
+    assert_eq!(failed["next"][1], "peerdrop serve uninstall");
+    assert_eq!(failed["next_steps"][1]["ready"], false);
     assert_eq!(run("serve", "uninstall").1["reason"], "service_failed");
     assert_eq!(std::fs::read(a.path(file)).unwrap(), unit);
     // The pre-existing relay command also permits manual cleanup without a manager.
