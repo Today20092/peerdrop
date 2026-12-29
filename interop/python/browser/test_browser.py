@@ -1319,7 +1319,12 @@ def test_the_kit_finds_nothing_wrong(storage, site, relay):
     if storage == "durable":
         # Exercise incoming controls through the adapter as well as the
         # scenarios in the published sample. Each needs the local operation.
-        only = [*only, "scenario.a_receiver_cancels", "scenario.a_receiver_pauses_one"]
+        only += [
+            "scenario.a_receiver_cancels",
+            "scenario.a_receiver_pauses_one",
+            "scenario.a_cut_manifest_goes_on_after_a_restart",
+            "scenario.a_cut_manifest_goes_on_in_other_pages",
+        ]
     check_kit(site, relay, storage, only)
 
 
