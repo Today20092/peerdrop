@@ -5,7 +5,7 @@
 blocking task submission. UDP calls took 7.7% on that receiver and were the
 largest single-file sender cost. In a separate Windows guest the
 runtime was also the largest named cost overall, at 23.9%. UDP calls
-took 15.8% and file operations took 13.3%.
+took 15.8%, other named work took 14.8% and file operations took 13.3%.
 
 On 28 December 2026 the command sent a generated 1 GiB file and then a folder
 of 1,000 files of 3 MiB each. Each transfer used a fresh sender and receiver,
@@ -315,7 +315,7 @@ age, checks for lost events and reused process IDs, then counts each
 sample once. `matched_images` counts images used by samples.
 `missing.unmatched_images`, when present, counts supplied images the
 reader could not match in the trace. Check those pairs before comparing
-runs. Add the source revision, Rust version and SHA-256 digests of the
-measured executable and PDB separately. Keep the private
+runs. Record the source revision, Rust version, number of supplied images
+and SHA-256 digests of the executable, PDB and reader. Keep the private
 `processes.json` files, trace, binaries and symbols in the VM. Save the
 numeric report and build identifiers before discarding it.
