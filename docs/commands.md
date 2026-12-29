@@ -161,7 +161,10 @@ Use one argument per path. A directory selects only the directory entry.
 An unknown or ambiguous name leaves the question open and returns
 `not_found`. If the question has expired, check `pending` again.
 Without `--item`, approval takes the whole offer. Use `peerdrop decline
-QUESTION` to take nothing.
+QUESTION` to take nothing. Before stopping a temporary server, wait for
+`decline` to return. The server gives the sender two seconds to close the
+connection after a refusal. The command can take a little longer to report
+the local decision. If the connection broke, the sender may still be unsure.
 
 An intentional subset gives the sender a `partial` result. Check
 `items.counts.saved` and `items.counts.skipped`. Skipped files stay on
