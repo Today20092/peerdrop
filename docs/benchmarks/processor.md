@@ -175,7 +175,8 @@ for its CPU too and keep the same receipt and integrity checks.
 The command below profiles two local processes. Separate one-off scripts
 produced the runtime breakdown and the LAN rows. The repository includes
 the measurements and method for both. The JSON records the SHA-256 of
-each LAN executable and both shared measurement scripts. The Ubuntu
+each LAN executable and of both shared measurement scripts as they were at
+[d835a5f](https://github.com/Today20092/peerdrop/tree/d835a5f81d6ed11bc0404e1bb9b0a8de7c9b1cc2). The Ubuntu
 receiver's binary matched the one used in WSL, including its line tables.
 
 Build the command first with `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only`

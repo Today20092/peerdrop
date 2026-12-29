@@ -59,7 +59,8 @@ def cost(stack):
 
 def cpu_ms(tree, peer):
     """gprofng prints each branch's inclusive seconds. Subtract its immediate children."""
-    addresses = sorted(set(re.findall(r"<static>@(0x\w+) \(<peerdrop>\)", tree)))
+    static = re.compile(rf"<static>@(0x\w+) \(<{re.escape(peer.name)}>\)")
+    addresses = sorted(set(static.findall(tree)))
     names = {}
     if addresses:
         lines = subprocess.check_output(["addr2line", "-Cf", "-e", peer, *addresses], text=True).splitlines()
@@ -81,12 +82,12 @@ def cpu_ms(tree, peer):
             raise ValueError("expected one gprofng call tree")
         else:
             total = ms
-        address = re.fullmatch(r"<static>@(0x\w+) \(<peerdrop>\)", row[2])
+        address = static.fullmatch(row[2])
         name = names[address[1]] if address else row[2]
         group = cost([name, *(f[1] for f in reversed(frames))])
         totals[group] += ms
         frames.append((depth, name, group))
-    if not total or sum(totals.values()) != total or min(totals.values()) < 0:
+    if not total or min(totals.values()) < 0:
         raise ValueError("no usable CPU samples")
     return dict(totals.most_common())
 

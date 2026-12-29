@@ -22,7 +22,7 @@ def test_exclusive_costs(profiler):
 0.015  15.00     |    +-ring::aead::seal
 0.010  10.00     +-fsync
 """
-    assert profiler.cpu_ms(tree, None) == {
+    assert profiler.cpu_ms(tree, Path("peerdrop")) == {
         "runtime": 20,
         "quic": 35,
         "packet_cipher": 15,
@@ -48,9 +48,23 @@ def test_exclusive_costs(profiler):
     assert profiler.cost(["read", "tokio::runtime::blocking::pool::Inner::run"]) == "file_io"
 
 
+def test_static_addresses_resolve_in_a_renamed_program(profiler, monkeypatch):
+    tree = """0.010 100.00   +-<Total>
+0.010 100.00     +-<static>@0x20 (<peerdrop-new>)
+0.008  80.00       +-<static>@0x10 (<peerdrop-new>)
+"""
+
+    def addr2line(command, **_):
+        assert command[-2:] == ["0x10", "0x20"]
+        return "blake3::compress\n??:0\ntokio::runtime::poll\n??:0\n"
+
+    monkeypatch.setattr(profiler.subprocess, "check_output", addr2line)
+    assert profiler.cpu_ms(tree, Path("bin/peerdrop-new")) == {"hash": 8, "runtime": 2, "other": 0}
+
+
 @pytest.mark.parametrize(
     "tree", ["no samples", "0.005 100.00   +-sendmsg", "0.001 100.00   +-<Total>\n0.100 100.00     +-read"]
 )
 def test_broken_profile_fails_instead_of_reporting_zeroes(profiler, tree):
     with pytest.raises(ValueError):
-        profiler.cpu_ms(tree, None)
+        profiler.cpu_ms(tree, Path("peerdrop"))
