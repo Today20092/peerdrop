@@ -56,7 +56,8 @@ function header(transfer, item, size) {
  */
 export async function send(mux, files, { labels = {}, report = () => {} } = {}) {
   const items = files.map(({ path, file, modified }, i) => ({
-    id: String(i + 1), kind: "file", path, size: file.size, ...(modified && { modified_ms: modified }),
+    id: String(i + 1), kind: "file", path, size: file.size,
+    ...(Number.isSafeInteger(modified) && modified >= 0 && { modified_ms: modified }),
   }));
   const transfer = crypto.randomUUID();
   const whole = new Set(); // ids that left in full

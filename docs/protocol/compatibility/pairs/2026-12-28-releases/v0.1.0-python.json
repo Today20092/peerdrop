@@ -1,0 +1,159 @@
+{
+  "version": 2,
+  "profile": "peerdrop-profiles/1",
+  "kit": "1.1.0",
+  "network": "loopback",
+  "binding": "iroh",
+  "storage": "durable",
+  "protocol": "/peerdrop/2",
+  "contract_blake3": "3da505f2179d1a480ed71509cf920e6496ad600c7e90df074c4203ebabbf3787",
+  "builds": {
+    "python": {
+      "version": "0.1.0",
+      "revision": "6fca02ed8cd27cda635cd72ac574fe189b403561",
+      "blake3": "c3584fafefc60912d003744fc58d81fbd9e26165c483c182c54676f315e413a2"
+    },
+    "rust": {
+      "version": "0.1.0",
+      "revision": "8023a16546877561512c69cc53a4f350a2128723",
+      "blake3": "aa77538d3f3125d732b94af55e222aa24f7c2c4fe7a83eff3f2679043ae9685d"
+    }
+  },
+  "os": "Windows",
+  "tested": "2026-12-28",
+  "outside_focus": {
+    "browser-durable": "untested",
+    "browser-handed_off": "untested",
+    "previous-to-current": "untested",
+    "independent-minimal": "unsupported-by-runner",
+    "android-ios": "hardware-unavailable",
+    "upstream-apps": "untested",
+    "network-change": "manual-required",
+    "interrupted-write": "untested",
+    "restart": "untested",
+    "lost-receipt": "untested"
+  },
+  "cells": [
+    {
+      "direction": "python-to-rust",
+      "sender": "full-peer",
+      "receiver": "agent-cli",
+      "rerun": "uv run --frozen --project interop/python python interop/python/pair_matrix.py --peer target/debug/peerdrop --only python-to-rust",
+      "id": "python-to-rust",
+      "case": "file",
+      "status": "pass",
+      "bytes_match": true,
+      "saved_receipt": true,
+      "negotiated": [
+        "bao_ranges",
+        "delivery",
+        "fetch",
+        "multi_transfer",
+        "paged_manifest",
+        "pause",
+        "token"
+      ]
+    },
+    {
+      "direction": "rust-to-python",
+      "sender": "agent-cli",
+      "receiver": "full-peer",
+      "rerun": "uv run --frozen --project interop/python python interop/python/pair_matrix.py --peer target/debug/peerdrop --only rust-to-python",
+      "id": "rust-to-python",
+      "case": "file",
+      "status": "pass",
+      "bytes_match": true,
+      "saved_receipt": true,
+      "negotiated": [
+        "bao_ranges",
+        "delivery",
+        "fetch",
+        "multi_transfer",
+        "paged_manifest",
+        "pause",
+        "token"
+      ]
+    },
+    {
+      "direction": "python-to-rust",
+      "sender": "full-peer",
+      "receiver": "agent-cli",
+      "rerun": "uv run --frozen --project interop/python python interop/python/pair_matrix.py --peer target/debug/peerdrop --only python-to-rust-refuse",
+      "id": "python-to-rust-refuse",
+      "case": "refuse",
+      "status": "pass",
+      "inbox_empty": true,
+      "outcome": "user_declined",
+      "negotiated": [
+        "bao_ranges",
+        "delivery",
+        "fetch",
+        "multi_transfer",
+        "paged_manifest",
+        "pause",
+        "token"
+      ]
+    },
+    {
+      "direction": "rust-to-python",
+      "sender": "agent-cli",
+      "receiver": "full-peer",
+      "rerun": "uv run --frozen --project interop/python python interop/python/pair_matrix.py --peer target/debug/peerdrop --only rust-to-python-refuse",
+      "id": "rust-to-python-refuse",
+      "case": "refuse",
+      "status": "pass",
+      "inbox_empty": true,
+      "outcome": "user_declined",
+      "negotiated": [
+        "bao_ranges",
+        "delivery",
+        "fetch",
+        "multi_transfer",
+        "paged_manifest",
+        "pause",
+        "token"
+      ]
+    },
+    {
+      "direction": "rust-to-python",
+      "sender": "agent-cli",
+      "receiver": "full-peer",
+      "rerun": "uv run --frozen --project interop/python python interop/python/pair_matrix.py --peer target/debug/peerdrop --only rust-to-python-cancel",
+      "id": "rust-to-python-cancel",
+      "case": "cancel",
+      "status": "pass",
+      "inbox_empty": true,
+      "outcome": "cancelled",
+      "negotiated": [
+        "bao_ranges",
+        "delivery",
+        "fetch",
+        "multi_transfer",
+        "paged_manifest",
+        "pause",
+        "token"
+      ]
+    },
+    {
+      "direction": "rust-to-python",
+      "sender": "agent-cli",
+      "receiver": "full-peer",
+      "rerun": "uv run --frozen --project interop/python python interop/python/pair_matrix.py --peer target/debug/peerdrop --only rust-to-python-folder",
+      "id": "rust-to-python-folder",
+      "case": "folder",
+      "status": "pass",
+      "bytes_match": true,
+      "saved_receipt": true,
+      "negotiated": [
+        "bao_ranges",
+        "delivery",
+        "fetch",
+        "multi_transfer",
+        "paged_manifest",
+        "pause",
+        "token"
+      ]
+    }
+  ],
+  "verdict": "pass"
+}

@@ -277,7 +277,7 @@ fn a_fetch_is_paused_stopped_in_part_and_goes_on_later() {
     let mut serve = a.serve(&[]);
     std::fs::create_dir(a.path("album")).unwrap();
     std::fs::write(a.path("album/small"), "x").unwrap();
-    // Leave time to stop both files, but keep the retry's hashing well
+    // Leave time to stop a file, but keep the retry's hashing well
     // within SOON. The share can spend that whole minute on digests alone.
     for name in ["big", "other"] {
         let big = std::fs::File::create(a.path("album").join(name)).unwrap();
@@ -335,17 +335,36 @@ fn a_fetch_is_paused_stopped_in_part_and_goes_on_later() {
     assert_eq!((code, &reply["reason"]), (1, &"not_found".into()));
     let both = ["--item", "album/big", "--item", "album/other"];
     let (code, reply) = b.run(&[&["cancel", "album"][..], &both].concat());
-    assert_eq!(code, 0, "{reply}");
+    assert_eq!((code, &reply["cancelled"]), (0, &true.into()), "{reply}");
     let (code, reply) = ended(&fetching.wait_with_output().unwrap());
     assert_eq!(
         (code, &reply["state"]),
         (7, &"partial".into()),
         "what is there stays: {reply}"
     );
-    assert_eq!(names(&b.path("got/album")), ["small"]);
-    // Which an earlier attempt brought.
+    // A file saved before the cancel stays saved (§6.7). The final report
+    // must account for all three paths, including the earlier attempt's small.
+    let mut files = names(&b.path("got/album"));
+    assert!(files.iter().any(|name| name == "small"), "{reply}");
     let saved = reply["saved"].as_array().unwrap();
-    assert!(saved.len() == 1 && saved[0].as_str().unwrap().ends_with("small"));
+    assert_eq!(saved.len(), files.len(), "{reply}");
+    for name in &files {
+        assert!(
+            saved
+                .iter()
+                .any(|p| Path::new(p.as_str().unwrap()).ends_with(name)),
+            "{reply}"
+        );
+    }
+    let stopped = reply["items"]["not_arrived"].as_array().unwrap();
+    assert!(!stopped.is_empty(), "{reply}");
+    for item in stopped {
+        assert_eq!(item["status"], "cancelled", "{reply}");
+        let path = item["path"].as_str().unwrap();
+        files.push(path.strip_prefix("album/").unwrap().to_owned());
+    }
+    files.sort();
+    assert_eq!(files, ["big", "other", "small"], "{reply}");
     assert_eq!(a.run(&["token", "list"]).1["tokens"][0]["used"], 1);
 }
 

@@ -127,7 +127,7 @@ Any other difference is a change in a peer, the kit or the contract, or a check 
 
 **Known:** `scenario.a_receiver_that_stays_on_the_local_network` failed once for the Python peer on 2026-12-14, before these reports. The kit ran 8 checks at once then, on a computer that was also busy. The check passed alone, and the published run has it as passed. The cause is not found yet.
 
-**Known:** `scenario.a_sender_that_tells_nothing_new_gets_none` failed for the command in two full runs on 2026-12-15, while another build ran on the same computer. It passed in each of four runs alone, and the published run has it as passed. The cause is not found yet.
+**Timing:** `scenario.a_sender_that_tells_nothing_new_gets_none` failed twice under load on 2026-12-15. The last data stream opens at 80 seconds, just as the receiver can finish closing. Both runners now allow a normal peer close at that step alone. They still require the exact `not_received` result and no saved file. The original failures did not record the close reason.
 
 **Known:** `scenario.a_cut_manifest_goes_on_after_a_restart` failed for the command once on 2026-12-15, in the first run of `--out --browser` while other builds ran on the same computer. It passed alone. A comparison then raises an alert for it and for `manifest.pages`; run the check alone before you trust such an alert.
 

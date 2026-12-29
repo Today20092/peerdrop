@@ -110,6 +110,44 @@ new network namespace, and the harness then stops with `RuntimeError`, as it acc
 loopback. Set `sysctl net.core.fb_tunnels_only_for_init_net=1` as root for the run, then
 set it back to `0`.
 
+## Switch between two published commands
+
+On 28 December 2026 the same editor ran against the Linux x86-64 archives for
+[0.1.0](https://github.com/Today20092/peerdrop/releases/tag/v0.1.0) and
+[0.2.0](https://github.com/Today20092/peerdrop/releases/tag/v0.2.0) on Ubuntu 26.04.1.
+The [eight observations and build digests](trials/cli-upgrade-2026-12-28.json)
+come from the [loopback driver at 47bab0d](https://github.com/Today20092/peerdrop/blob/47bab0d433c480369859ab32a8761844559bcb25/interop/studies/upgrade.py).
+The app file retained its original digest in every run.
+
+| First command → replacement | Accept | Decline | Cancel | Final reply lost |
+| --- | --- | --- | --- | --- |
+| 0.1.0 → 0.2.0 (`release-to-local`) | Saved | Empty inbox | Empty inbox | One verified file |
+| 0.2.0 → 0.1.0 (`local-to-release`) | Saved | Empty inbox | Empty inbox | One verified file |
+
+Each offer prompted once. In the last column the receiver saved the bytes before
+the reply was dropped. The replacement ran `check` with the same home and delivery
+ID. Neither run sent a second copy. These are two versions of the command using
+the draft editor interface. There are still no three released app builds to compare.
+
+To repeat just this part, verify both release archives first. In the upgrade command
+below, use the 0.1.0 executable for `CLI`, the 0.2.0 executable for `OTHER` and
+its unpacked SHA-256 from the observations for `OTHER_SHA256`.
+
+### Host tests with each command
+
+The [stdio host tests](../../../interop/python/tests/test_sidecar.py)
+ran at `8ed5309d` with each Linux release. Each passed 47 tests and skipped
+the two that need another build. With both releases supplied, all five
+`test_inspected_selection` cases passed, including 0.1.0 sending to 0.2.0
+and 0.2.0 sending to 0.1.0. The chosen file arrived and the other stayed out.
+
+To repeat the mixed run, set `PEERDROP_CLI` to the 0.2.0 executable and
+`PEERDROP_PREVIOUS_CLI` to 0.1.0, then run
+
+```sh
+uv run --frozen --project interop/python python -m pytest -q interop/python/tests/test_sidecar.py -k test_inspected_selection
+```
+
 ## Reproduce
 
 For an exact match to the recorded editor, driver and helper digests, use the

@@ -76,7 +76,7 @@ export const routes: Route[] = [
       "Every connection goes through a relay, which cannot read the files. A direct-only or local-only transfer is refused.",
       "Speed depends on the relay. Through one on the same PC, a page received about 6 MB/s (15 December 2026). n0's public relay carried 0.12 MB/s between two native peers, and a page did not finish 64 MiB through it in 600 s (20 December 2026). Run your own relay.",
       "There is no npm package.",
-      "Chromium has partial test reports and Firefox a sample. Nobody has tried Safari or a phone browser yet.",
+      "In Chromium no check failed, but some need a person to judge. Firefox had only a sample of the checks. Safari is not supported, and nobody has tried a phone browser.",
     ],
     links: [
       { label: "Web page peer", href: `${repoTree}/interop/web` },
@@ -93,7 +93,8 @@ export const routes: Route[] = [
     work: "Write and maintain the wrapper crate, and build it for each platform you ship.",
     limits: [
       "No wrapper, Maven package or Swift package is published.",
-      "The command was tested on one Android phone and an emulator. Nothing has been tested on iOS.",
+      "Not supported on iPhone and iPad: nobody has tried it there.",
+      "On Android the command was tested on one phone and an emulator. Two phones with each other are not tested.",
       "On Android, set up the app context before the first connection.",
     ],
     links: [
@@ -101,6 +102,7 @@ export const routes: Route[] = [
         label: "UniFFI notes",
         href: "/docs/other-languages#mobile-and-desktop-with-uniffi",
       },
+      { label: "What is supported", href: "/docs/support" },
     ],
   },
   {

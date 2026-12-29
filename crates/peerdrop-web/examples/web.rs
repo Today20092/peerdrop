@@ -5,6 +5,7 @@
 //! cargo run -p peerdrop-web --example web -- bundle target/wasm32-unknown-unknown/release/peerdrop_web.wasm OUT
 //! cargo run -p peerdrop-web --example web -- relay
 //! cargo run -p peerdrop-web --example web -- send RELAY PEER FILE
+//! cargo run -p peerdrop-web --example web -- receive LOCAL_RELAY PEER NEW_FOLDER
 //! cargo run -p peerdrop-web --example web -- relay-speed RELAY MIB
 //! ```
 //!
@@ -15,18 +16,25 @@
 //! native peer of the library, and prints how long each step took as JSON
 //! (`interop/python/browser/bench_relay.py`). `relay-speed` is its control:
 //! `MIB` on one QUIC stream between two native endpoints that have only that
-//! relay, no peerdrop and no browser.
+//! relay, no peerdrop and no browser. `receive` is the return trip in the
+//! browser test. It takes one small file from the named page on loopback.
 
 #![allow(clippy::unwrap_used, clippy::print_stdout)]
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use iroh::endpoint::{RelayMode, presets};
 use iroh::{Endpoint, EndpointAddr, RelayUrl};
 use iroh_relay::server::{RelayConfig, Server, ServerConfig};
-use peerdrop::SendOptions;
+use n0_future::boxed::BoxFuture;
+use peerdrop::state::{Files, State};
 use peerdrop::v2::{self, Session};
+use peerdrop::wire::{DeclineReason, Profile, Status};
+use peerdrop::{
+    Accepted, Cancel, Folder, FolderOptions, Host, Incoming, ReceiveReport, SendOptions,
+};
 use tokio::io::AsyncReadExt;
 
 #[tokio::main]
@@ -38,9 +46,10 @@ async fn main() {
         ["relay"] => relay("127.0.0.1:0").await,
         ["relay", at] => relay(at).await,
         ["send", relay, peer, file] => send(relay, peer, file).await,
+        ["receive", relay, peer, folder] => receive(relay, peer, Path::new(folder)).await,
         ["relay-speed", relay, mib] => relay_speed(relay, mib.parse().unwrap()).await,
         _ => panic!(
-            "needs `bundle [--strip] WASM OUT`, `relay`, `send RELAY PEER FILE` or `relay-speed RELAY MIB`"
+            "needs `bundle [--strip] WASM OUT`, `relay`, `send RELAY PEER FILE`, `receive LOCAL_RELAY PEER NEW_FOLDER` or `relay-speed RELAY MIB`"
         ),
     }
 }
@@ -157,5 +166,58 @@ async fn send(relay: &str, peer: &str, file: &str) {
         "send_s": seconds(start.elapsed() - greeted),
     });
     println!("{said}");
+    endpoint.close().await;
+}
+
+struct Inbox {
+    state: Arc<State>,
+    folder: Folder,
+    page: String,
+}
+
+impl Host for Inbox {
+    fn state(&self) -> &Arc<State> {
+        &self.state
+    }
+
+    fn profile(&self, _: &str, _: bool) -> Option<Profile> {
+        None
+    }
+
+    fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>> {
+        let small =
+            matches!(offer.items.as_slice(), [item] if item.size.is_some_and(|n| n <= 2 << 20));
+        if offer.peer != self.page || !small {
+            return Box::pin(async { Err(DeclineReason::Unauthorized) });
+        }
+        let delivery = self.folder.delivery(&offer.peer, &offer.delivery_id);
+        Box::pin(async move { Ok(Accepted::new(Box::new(delivery), Cancel::never())) })
+    }
+
+    fn received(&self, report: ReceiveReport) {
+        let saved =
+            matches!(report.items.as_slice(), [item] if item.result.status == Status::Saved);
+        println!("{}", serde_json::json!({"saved": saved}));
+    }
+}
+
+async fn receive(relay: &str, page: &str, root: &Path) {
+    let relay: RelayUrl = relay.parse().unwrap();
+    assert_eq!(relay.host_str(), Some("127.0.0.1"));
+    std::fs::create_dir(root).unwrap();
+    let inbox = Inbox {
+        state: Arc::new(State::new(Files::open(root.join("state")).unwrap())),
+        folder: Folder::open(root.join("inbox"), FolderOptions::default()).unwrap(),
+        page: page.to_owned(),
+    };
+    let endpoint = relayed(&relay, vec![v2::ALPN.to_vec()]).await;
+    let me = endpoint.id().to_string();
+    println!("{me}");
+    let connection = endpoint.accept().await.unwrap().await.unwrap();
+    assert_eq!(connection.remote_id().to_string(), page);
+    peerdrop::Server::default()
+        .serve(connection, &me, &inbox)
+        .await
+        .unwrap();
     endpoint.close().await;
 }

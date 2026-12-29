@@ -61,7 +61,7 @@ LIBRARIES: dict[str, dict] = {
         "platforms": ["Chromium"],
         "sides": ["initiator", "acceptor"],
         "storage": "durable or handed_off",
-        "limits": "Needs a relay. Firefox and Safari are not tested",
+        "limits": "Needs a relay. Firefox was sampled. Safari is untested",
         "example": "../../../interop/web/README.md",
     },
     "peerdrop-py (Python wheel)": {

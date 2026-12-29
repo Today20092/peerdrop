@@ -84,6 +84,23 @@ def test_a_silent_address_does_not_hold_the_others_up(tmp_path, binding):
     asyncio.run(asyncio.wait_for(check(), 60))
 
 
+def test_a_quiet_quic_connection_stays_until_the_other_peer_is_gone(tmp_path, monkeypatch):
+    monkeypatch.setattr(lan_quic, "IDLE", 1)
+    monkeypatch.setattr(lan_quic, "KEEP_ALIVE", 0.2)
+
+    async def check():
+        a, b = await peer(tmp_path / "a", lan_quic), await peer(tmp_path / "b", lan_quic)
+        addr = SimpleNamespace(id=b.endpoint.id, direct_addresses=b.endpoint.bound_sockets)
+        conn = await a.endpoint.connect(addr, frames.ALPN)
+        await asyncio.sleep(3)
+        assert conn.close_reason() is None
+        b.endpoint._transport.abort()  # it goes without a word
+        await conn.closed()
+        await a.endpoint.close()
+
+    asyncio.run(asyncio.wait_for(check(), 15))
+
+
 def test_attempts_are_limited_and_only_one_connection_stays(monkeypatch):
     monkeypatch.setattr(bindings, "HEAD_START", 0.001)
     now, most, closed = 0, 0, []

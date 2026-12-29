@@ -1,6 +1,8 @@
 # PeerDrop v2 work map
 
-The [draft](draft.md) sets the product goals, and [peerdrop-v2.md](protocol/peerdrop-v2.md) is the sole source of truth for wire rules. [Waft #634](https://github.com/Today20092/waft/issues/634) tracks verification and shipping of the v2 integration.
+The [draft](draft.md) sets the product goals, and [peerdrop-v2.md](protocol/peerdrop-v2.md) is the sole source of truth for wire rules. [Waft #634](https://github.com/Today20092/waft/issues/634) tracks the move of Waft to the released version 2. Waft has run on the draft since 0.16.0.
+
+**What still holds up 2.0:** a correct specification, documentation and website, the last full check of the exact version (`#44`), and the owner's yes to publish (`#45`). The owner decided on 27 December 2026 that tests on more devices (`#277`) do not hold it up. [What version 2.0 supports](support.md) lists them as not tested.
 
 Each heading below is a GitHub tracking parent (`#1`–`#7`), and each row uses its real GitHub issue number. Tickets marked **Post-v2** are experiments or optional extensions that do **not** block v2.0 release (`#44`/`#45`). Tickets `#33` (merged into `#47`) and `#39` (merged into `#38`) were closed to keep the protocol lean.
 
@@ -38,7 +40,7 @@ Each heading below is a GitHub tracking parent (`#1`–`#7`), and each row uses 
 | `#19` | Test discovery without a router | `#11`, `#12` | Post-v2 · Hardware | Physical mobile offline discovery (Wi-Fi Direct / BLE / MultipeerConnectivity) vs. QR + hotspot fallback report and ship/defer decision. |
 | `#106` | Run a volunteer relay | `#14` | Post-v2 · Agent | `peerdrop relay run`, `check`, `status`, `install` and `uninstall`: iroh's relay in the command, with a rate for each device, a rate for all traffic, a data cap for a day or a month, a router port mapping and a background service. [Guide](commands.md#run-a-relay-for-others). Not yet shown: a certificate from Let's Encrypt on a real name, and a router that answers the mapping. |
 | `#107` | List volunteer relays | `#106` | Post-v2 · Agent | The experiment `x-relay-list` (§11.8): entries that each relay signs, a merge that gives every peer the same list, and a reach check before a relay passes an entry on. Off by default: nobody outside the project has reviewed the signing. |
-| `#108` | Use volunteer relays | `#106`, `#107` | Post-v2 · Agent | A peer that opts in takes a few relays from the list, probes them and lets the transport choose. |
+| `#108` | Use volunteer relays | `#106`, `#107` | Post-v2 · Agent | A peer that opts in takes a few relays from the list, probes them and lets the transport choose. Built, off by default. Not yet shown: a whole transfer between two networks through a listed relay. |
 | `#109` | Measure volunteer relays | `#106` | Post-v2 · Hardware | A repeatable comparison of a home relay, a loopback relay and the public relay, from more than one place and day, and the web page through a relay with a trusted certificate. [Procedure and results](benchmarks/relay.md). |
 
 ## Recovery (`#3`)
@@ -69,7 +71,8 @@ Each heading below is a GitHub tracking parent (`#1`–`#7`), and each row uses 
 
 | Issue | Ticket | Blocked by | Track / Gate | Outcome |
 |---|---|---|---|---|
-| `#34` | Measure direct transfer performance | `#8`, `#22`, `#28` | v2.0 · Hardware | Reproducible LAN/WAN/lossy/relay benchmarks covering 50 GB recovery state, 25k/250k metadata, 10k tiny files, concurrent transfers, and QUIC `send_window` vs. `stream_receive_window` tuning. [Two computers on a real network](benchmarks/real-network.md) has the results and the budgets. A direct internet connection is not measured yet. |
+| `#34` | Measure direct transfer performance | `#8`, `#22`, `#28` | v2.0 · Hardware | Reproducible LAN/WAN/lossy/relay benchmarks covering 50 GB recovery state, 25k/250k metadata, 10k tiny files, concurrent transfers, and QUIC `send_window` vs. `stream_receive_window` tuning. [Two computers on a real network](benchmarks/real-network.md) has the results and the budgets. Only single runs have crossed the internet. What is left does not hold up 2.0. |
+| [`#293`](https://github.com/Today20092/peerdrop/issues/293) | Measure real long-distance links, relays, phones and slow disks | `#34` | Post-v2 · Hardware | Let volunteers share results without identifying either device. Report real links separately from simulations and check the choice of eight streams and BBR3. |
 | `#35` | Batch small files and disk syncs | `#34` | Post-v2 · Agent | Measure grouped `fsync` + post-publish directory sync over existing streams FIRST; prototype `x-small-batch` wire batching only if stream overhead stays material. Step 1 built. Step 2 is built too, off by default; whether it goes on waits for `#34`. [Results](benchmarks/many.md). |
 | `#36` | Adapt concurrency, scheduling and rate limits | `#34` | Post-v2 · Agent | Preserve existing `accept.items` order, benchmark small-item slot reservation against 4-large-file starvation, test optional `--max-rate` without timeouts, and evaluate adaptive concurrency. [Results](benchmarks/scheduling.md). |
 | `#37` | Evaluate bounded compression | `#34` | Post-v2 · Agent | Experiment with per-item `x-compress-zstd` (never cross-item), entropy skip, zip-bomb output/memory caps, and ship/defer decision. Opt in on both peers in Rust, Python or the CLI. The LAN results depend on the data. Keep the default off pending WAN, relay and low-end device testing. [Results](benchmarks/compression.md). |
@@ -92,5 +95,6 @@ Each heading below is a GitHub tracking parent (`#1`–`#7`), and each row uses 
 
 | Issue | Ticket | Blocked by | Track / Gate | Outcome |
 |---|---|---|---|---|
-| `#44` | Validate the candidate | `#10`, `#11`, `#12`, `#14`, `#15`, `#16`, `#17`, `#22`, `#23`, `#24`, `#25`, `#26`, `#27`, `#28`, `#31`, `#34`, `#40`, `#41`, `#42`, `#47`, `#48` | v2.0 · Hardware, Human review | Run bounded v2.0 test matrix (explicitly excluding untested platforms like iOS if absent), triage two independent AI security reviews (tokens, Bao, containment/quarantine, redaction; done 27 December 2026; spoken codes and pairing stay off until an outside cryptography review), and verify zero post-v2 leaks into stable claims. |
+| `#44` | Validate the candidate | `#10`, `#11`, `#12`, `#14`, `#15`, `#16`, `#17`, `#22`, `#23`, `#24`, `#25`, `#26`, `#27`, `#28`, `#31`, `#34`, `#40`, `#41`, `#42`, `#47`, `#48` | v2.0 · Hardware, Human review | Run bounded v2.0 test matrix (explicitly excluding untested platforms like iOS if absent), triage two independent AI security reviews (tokens, Bao, containment/quarantine, redaction; done 27 December 2026; spoken codes and pairing stay off until a last review by several AI models, `#169`), and verify zero post-v2 leaks into stable claims. |
 | `#45` | Publish the stable contract | `#43`, `#44` | v2.0 · Human review | Freeze `peerdrop-v2.md`, hex/JSON fixtures, prebuilt binaries, crates.io packages, support matrix, and migration notes; unblock [Waft #634](https://github.com/Today20092/waft/issues/634). |
+| `#277` | Test on more devices | – | Post-v2 · Hardware | Two Android phones together, a phone hotspot with no router, a receive that stops on a phone and goes on, direct Wi-Fi beside a VPN, and Waft before and after version 2. |
