@@ -101,6 +101,79 @@ def test_a_quiet_quic_connection_stays_until_the_other_peer_is_gone(tmp_path, mo
     asyncio.run(asyncio.wait_for(check(), 15))
 
 
+def test_a_quic_dial_lets_its_socket_go_when_its_connection_ends(tmp_path, monkeypatch):
+    """Each dial has a UDP socket of its own, and the listener that incoming connections share stays."""
+    monkeypatch.setattr(lan_quic, "HANDSHAKE", 0.5)
+    transports = []
+    made = lan_quic.Connection.connection_made
+
+    def connection_made(self, transport):
+        transports.append(transport)
+        made(self, transport)
+
+    monkeypatch.setattr(lan_quic.Connection, "connection_made", connection_made)
+
+    def is_open(transport):
+        return transport.get_extra_info("socket").fileno() != -1
+
+    async def check():
+        a, b = await peer(tmp_path / "a", lan_quic), await peer(tmp_path / "b", lan_quic)
+        listeners = [p.endpoint._transport for p in (a, b)]
+
+        def dialled():
+            return [t for t in dict.fromkeys(transports) if t not in listeners]
+
+        async def released(count):
+            async with asyncio.timeout(10):
+                while len(dialled()) < count or any(map(is_open, dialled())):
+                    await asyncio.sleep(0.05)
+            assert not a.endpoint._dialled and all(map(is_open, listeners))
+
+        async def yes(_):
+            return True
+
+        for p in (a, b):
+            p.inbox, p.ask = p.store.home / "in", yes
+        serving = [asyncio.create_task(p.serve()) for p in (a, b)]
+        source = tmp_path / "src"
+        source.mkdir()
+        (source / "large").write_bytes(os.urandom(2_000_000))
+        for _ in range(3):
+            out = await push(a, invitation(b), [source])
+            assert {i["status"] for i in out["items"]} == {"saved"}, out
+        await released(3)
+        out = await push(b, invitation(a), [source])  # to a's listener, after a's dials let go
+        assert {i["status"] for i in out["items"]} == {"saved"}, out
+        for task in serving:
+            task.cancel()
+        await released(4)
+
+        with socket.socket(type=socket.SOCK_DGRAM) as silent:
+            silent.bind(("127.0.0.1", 0))
+            dead = "127.0.0.1:%d" % silent.getsockname()[1]
+            with pytest.raises(bindings.Gone):
+                await a.endpoint.connect(
+                    SimpleNamespace(id=b.endpoint.id, direct_addresses=lambda: [dead]), frames.ALPN
+                )
+        await released(5)
+
+        addr = SimpleNamespace(id=b.endpoint.id, direct_addresses=b.endpoint.bound_sockets)
+        _, theirs = await asyncio.gather(a.endpoint.connect(addr, frames.ALPN), LanTcp().accept(b.endpoint))
+        theirs.close(0)  # the other side ends it
+        await released(6)
+
+        live, theirs = await asyncio.gather(a.endpoint.connect(addr, frames.ALPN), LanTcp().accept(b.endpoint))
+        await a.endpoint.close()
+        async with asyncio.timeout(5):  # well before the idle timeout: it heard the close
+            assert (await theirs.closed()).startswith("closed by peer")
+        assert live.close_reason() and not any(map(is_open, dialled()))
+        await b.endpoint.close()
+        await asyncio.sleep(0.1)
+        assert not any(map(is_open, transports))
+
+    asyncio.run(asyncio.wait_for(check(), 60))
+
+
 def test_attempts_are_limited_and_only_one_connection_stays(monkeypatch):
     monkeypatch.setattr(bindings, "HEAD_START", 0.001)
     now, most, closed = 0, 0, []

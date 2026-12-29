@@ -112,9 +112,9 @@ class Stream:
 class Connection(QuicConnectionProtocol):
     """With the calls of iroh's `Connection` that sessions use."""
 
-    def __init__(self, quic: QuicConnection, stream_handler=None, *, arrives=None):
+    def __init__(self, quic: QuicConnection, stream_handler=None, *, arrives=None, ends=None):
         super().__init__(quic, stream_handler)
-        self.quic, self._arrives = quic, arrives
+        self.quic, self._arrives, self._ends = quic, arrives, ends
         self._streams, self._moved = {}, asyncio.Event()
         self._new = {0: asyncio.Queue(), 2: asyncio.Queue()}
         self._opened = {0: 0, 2: 0}
@@ -179,6 +179,8 @@ class Connection(QuicConnectionProtocol):
                 self._ended.set()
                 for queue in self._new.values():
                     queue.put_nowait(None)
+                if self._ends:
+                    self._ends(self)
         self._changed()
 
     def _stream(self, id):
@@ -280,7 +282,7 @@ class Endpoint:
         self._server: QuicServer
         self._transport: asyncio.DatagramTransport
         self._arrived = asyncio.Queue(WAITING)
-        self._dialled = []
+        self._dialled = set()  # connections this endpoint dialled, each on a socket of its own
 
     def _configuration(self, client: bool) -> QuicConfiguration:
         return QuicConfiguration(
@@ -322,7 +324,9 @@ class Endpoint:
             quic = QuicConnection(configuration=self._configuration(True))
             to = (host.strip("[]"), int(port))
             loop = asyncio.get_running_loop()
-            transport, conn = await loop.create_datagram_endpoint(lambda: Connection(quic), remote_addr=to)
+            transport, conn = await loop.create_datagram_endpoint(
+                lambda: Connection(quic, ends=self._ended), remote_addr=to
+            )
             conn._address = to
             conn.connect(to)
             try:
@@ -336,8 +340,13 @@ class Endpoint:
             return conn
 
         conn = await race(dial, filter(is_local, addr.direct_addresses()))
-        self._dialled.append(conn)
+        self._dialled.add(conn)
         return conn
+
+    def _ended(self, conn):
+        """A dialled connection is over, after its closing period: its socket goes with it."""
+        conn._transport.close()
+        self._dialled.discard(conn)
 
     def _arrives(self, conn):
         if not is_local(_named(conn._address)) or self._arrived.full():
@@ -359,7 +368,9 @@ class Endpoint:
 
     async def close(self):
         for conn in self._dialled:
-            conn.close(0)
+            conn.close(0)  # its CONNECTION_CLOSE goes out before the socket closes, as QuicServer does
+            conn._transport.close()
+        self._dialled.clear()
         self._server.close()
         self._arrived = asyncio.Queue(1)
         self._arrived.put_nowait(None)
