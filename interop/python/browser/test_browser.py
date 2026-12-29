@@ -549,7 +549,8 @@ SEED = """(store, { kept, aged, fill }) => {
 @browsers("chromium", "firefox")
 def test_the_page_forgets_old_deliveries_by_age_and_by_count(kind, site, relay, tmp_path):
     saved = [{"id": "1", "status": "saved"}]
-    day_ms = 24 * 60 * 60 * 1000
+    hour_ms = 60 * 60 * 1000
+    limit = 30 * 24 * hour_ms
 
     async def go():
         async with opened(kind, site, relay, tmp_path) as (peer, sender):
@@ -586,7 +587,7 @@ def test_the_page_forgets_old_deliveries_by_age_and_by_count(kind, site, relay, 
             await peer.until(lambda e: e["event"] == "progress" and e.get("done", 0) > GROUP + 5)
 
             # Fewer than 500 fresh records. A count limit alone would keep stale-0.
-            fill = copies("fresh", 448, day_ms // 24) + copies("stale", 100, 31 * day_ms)
+            fill = copies("fresh", 448, hour_ms) + copies("stale", 100, limit + hour_ms)
             assert await peer.edit_storage(SEED, {"kept": key("kept"), "aged": key("old"), "fill": fill}) == [2, 550]
             assert (await peer.call("unfinished"))["bytes"] > GROUP
             await check("a3", ended=["stale-0"])
@@ -602,7 +603,7 @@ def test_the_page_forgets_old_deliveries_by_age_and_by_count(kind, site, relay, 
             assert (await peer.files())["old.bin"] == content(BIG)
 
             # 448 fresh copies plus kept, new and old. Only 49 more fit before the cutoff.
-            more = copies("more", 99, 2 * day_ms)
+            more = copies("more", 99, limit - hour_ms)
             assert await peer.edit_storage(SEED, {"kept": key("kept"), "fill": more}) == [451, 550]
             await sender.hello("a5")
             await sender.asks(file("newer.txt"), on="a5", t="t5", delivery_id="newer")
