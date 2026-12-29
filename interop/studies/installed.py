@@ -3,6 +3,7 @@
 sh interop/studies/isolated.sh installed localsend "$LOCALSEND" "$CLI"
 sh interop/studies/isolated.sh installed sendme "$SENDME" "$CLI"
 Append "$OTHER" "$OTHER_SHA256" forward (or reverse) to replace the CLI mid-trial.
+For a 2.0.0 second executable, append 2.0.0 after the direction. The default is 0.2.0.
 """
 
 import sys
@@ -32,7 +33,7 @@ if "OTHER_SHA256" in os.environ:
     other = os.environ["OTHER_SHA256"]
     assert other != first[1]
     check_binary("/other", other)
-    second = ("/other", other, "0.2.0")
+    second = ("/other", other, os.environ["OTHER_VERSION"])
     if os.environ["DIRECTION"] == "reverse":
         first, second = second, first
 

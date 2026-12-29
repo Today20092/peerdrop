@@ -25,9 +25,12 @@ case "$name" in
         app=$(realpath "$3")
         cli=$(realpath "$4")
         if [ "$name" = installed ] && [ "$#" -ne 4 ]; then
-            [ "$#" -eq 7 ] || exit 2
+            [ "$#" -eq 7 ] || [ "$#" -eq 8 ] || exit 2
             case "$7" in forward|reverse) ;; *) exit 2 ;; esac
-            set -- --ro-bind "$(realpath "$5")" /other --setenv OTHER_SHA256 "$6" --setenv DIRECTION "$7"
+            version=${8-0.2.0}
+            case "$version" in 0.2.0|2.0.0) ;; *) exit 2 ;; esac
+            set -- --ro-bind "$(realpath "$5")" /other --setenv OTHER_SHA256 "$6" --setenv DIRECTION "$7" \
+                --setenv OTHER_VERSION "$version"
         else
             set --
         fi

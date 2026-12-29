@@ -60,8 +60,7 @@ async function support(
       typeof row.version !== "string"
     )
       return "unconfirmed"
-    return row.v === 1 &&
-      (row.version === "2.0.0" || /^0\.2\.(0|[1-9]\d*)$/.test(row.version))
+    return row.v === 1 && /^(0\.2|2\.0)\.(0|[1-9]\d*)$/.test(row.version)
       ? "supported"
       : "unsupported"
   } catch {

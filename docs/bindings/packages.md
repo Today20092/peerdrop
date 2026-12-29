@@ -52,7 +52,8 @@ alone cannot establish support for another OS or CPU.
 ## Use the command from Node.js or Bun
 
 The [TypeScript client](../../interop/node/index.ts) accepts command versions
-0.2.x and 2.0.0 with version 1 of the JSON replies. Before every send, fetch or check it runs
+0.2.x and 2.0.x with version 1 of the JSON replies. It rejects prereleases.
+Before every send, fetch or check it runs
 `peerdrop describe`, with a 10-second timeout and a 1 MiB output limit. It checks
 again even when the path is unchanged, because a rollback can replace the program.
 Use a trusted executable and change versions only **between** calls.
