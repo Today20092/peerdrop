@@ -287,8 +287,9 @@ def test_mock_labels_and_contradictory_evidence_cannot_pass(result):
     assert not matrix.passed(result, matrix.kit.contract())
 
 
-def test_a_decline_is_acknowledged_once_its_sender_is_done(built_cli, tmp_path):
-    """The host may stop serve as soon as the decline command returns."""
+@pytest.mark.parametrize("stop", ["sender", "server", "neither"])
+def test_a_decline_is_acknowledged_once_its_sender_is_done(built_cli, tmp_path, stop):
+    """A refusal already delivered stays acknowledged even if the server exits during the grace period."""
     source, inbox, home = tmp_path / "a.bin", tmp_path / "in", tmp_path / "rust"
     source.write_bytes(bytes(100))
 
@@ -307,7 +308,12 @@ def test_a_decline_is_acknowledged_once_its_sender_is_done(built_cli, tmp_path):
                         # Keep the session open to separate receiving the refusal from closing.
                         with pytest.raises(TimeoutError):
                             await asyncio.wait_for(decision.wait(), 0.5)
-                        await session.end()
+                        if stop == "sender":
+                            await session.end()
+                        elif stop == "server":
+                            server.kill()
+                            await server.wait()
+                            session.conn.close(0, b"")
                         output, _ = await decision.communicate()
                     reply = json.loads(output)
                     assert decision.returncode == 0 and reply["ok"] is True, reply
@@ -316,11 +322,14 @@ def test_a_decline_is_acknowledged_once_its_sender_is_done(built_cli, tmp_path):
                     await session.end()
                 async with matrix.cli(built_cli, home, "pending") as listed:
                     output, _ = await listed.communicate()
-                assert json.loads(output)["pending"] == []
+                if stop == "server":
+                    assert json.loads(output)["reason"] == "not_serving"
+                else:
+                    assert json.loads(output)["pending"] == []
         finally:
             await peer.endpoint.close()
 
     asyncio.run(run())
-    words = ("decline-", "pending-", "answering-", "request-")
+    words = ("decline-", "declining-", "pending-", "answering-", "request-")
     assert not [p.name for p in (home / "say").iterdir() if p.name.startswith(words)]
     assert not inbox.exists() or not list(inbox.iterdir())

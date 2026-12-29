@@ -636,12 +636,13 @@ async fn wait_for_answer(
             }
             if home.has_word("decline", id) {
                 if let Some(offer) = offer {
-                    // A host can stop serve as soon as decline returns. Let the
-                    // library send the refusal before acknowledging the command.
+                    // Record the local decision separately from waiting for the
+                    // sender. A server stop can interrupt the wait after a refusal.
+                    home.declining(id).map_err(|_| DeclineReason::Internal)?;
                     let (home, id, conn) = (home.clone(), id.to_owned(), offer.conn.clone());
                     tokio::spawn(async move {
                         let _ = tokio::time::timeout(DECLINE_GRACE, conn.closed()).await;
-                        let _ = home.take_word("decline", &id);
+                        let _ = home.take_word("declining", &id);
                     });
                 } else {
                     let _ = home.take_word("decline", id);
@@ -815,6 +816,17 @@ pub async fn answer(home: &Home, id: &str, action: Action) -> Result<Reply> {
     for _ in 0..25 {
         poll(&mut delay).await;
         if !home.has_word(word, id) {
+            if word == "decline" && home.has_word("declining", id) {
+                // A temporary host can stop serve as soon as this command returns.
+                let wait = async {
+                    while home.has_word("declining", id) {
+                        poll(&mut delay).await;
+                    }
+                };
+                if tokio::time::timeout(DECLINE_GRACE, wait).await.is_err() {
+                    home.take_word("declining", id)?;
+                }
+            }
             return Ok(Reply::ok(json!({ "id": id, "answer": word })));
         }
     }
