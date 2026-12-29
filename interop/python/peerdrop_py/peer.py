@@ -1262,11 +1262,13 @@ class Peer:
                             os.fsync(fd)
                         finally:
                             os.close(fd)
-            if not marked:  # tells the person here, never the sender
-                # With its name in the text, Python shows the warning for every file, not only the first.
-                warnings.warn(
-                    f"Saved without a download mark, which this disk cannot store: {str(target)!r}", stacklevel=2
-                )
+            if not marked:
+                # Tell the receiver every time. Even under -W error the file is already saved.
+                with warnings.catch_warnings(action="always", category=UserWarning):
+                    warnings.warn(
+                        f"Saved without a download mark, which this disk cannot store: {str(target)!r}",
+                        stacklevel=2,
+                    )
             return
 
     @staticmethod

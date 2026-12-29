@@ -457,14 +457,21 @@ def test_only_a_disk_without_streams_allows_an_unmarked_file(tmp_path, monkeypat
     assert (tmp_path / "setup.exe").read_text() == "x"
 
 
-def test_each_unmarked_file_is_told(tmp_path, monkeypatch):
+@pytest.mark.parametrize("policy", ["default", "error"])
+def test_each_unmarked_file_is_told(tmp_path, monkeypatch, policy):
     monkeypatch.setattr(shared, "mark", lambda file: False)
     with warnings.catch_warnings(record=True) as told:
-        warnings.simplefilter("default")  # what a program has: the same text only once
-        for _ in range(2):
-            (tmp_path / "part").write_text("x")
+        warnings.simplefilter(policy)
+        for value in ("x", "x", "y"):
+            if value == "y":
+                (tmp_path / "a.exe").unlink()
+            (tmp_path / "part").write_text(value)
             shared.Peer._move(tmp_path / "part", tmp_path, "a.exe")
-    assert ["a.exe" in str(told[0].message), "a (2).exe" in str(told[1].message)] == [True, True]
+    assert (tmp_path / "a.exe").read_text() == "y"
+    assert (tmp_path / "a (2).exe").read_text() == "x"
+    assert len(told) == 3
+    for notice, name in zip(told, ("a.exe", "a (2).exe", "a.exe"), strict=True):
+        assert name in str(notice.message)
 
 
 def test_a_message_that_is_not_saved_leaves_no_draft(tmp_path, monkeypatch):
