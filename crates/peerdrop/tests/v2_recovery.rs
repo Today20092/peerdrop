@@ -195,6 +195,11 @@ async fn a_cut_file_resumes_on_tcp_fallback_and_a_lost_answer_is_settled() {
     link.addrs = vec![silent.local_addr().unwrap()];
     assert!(!link.lan_tcp.is_empty());
     let report = sender.send(&link, None).await;
+    {
+        let offers = receiver.host.offers.lock().unwrap();
+        assert_eq!(offers.len(), 1);
+        assert!(offers[0].conn.iroh().is_none(), "expected a TCP retry");
+    }
     assert_eq!(sender.resumed.load(Relaxed) as usize, PART - 32);
     assert_eq!(report.items[0].end, SendEnd::Unconfirmed);
 

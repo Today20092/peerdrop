@@ -4,8 +4,8 @@
     {
       "kind": "fixed",
       "title": "Recheck the network before reusing a connection",
-      "detail": "Apps that keep a session open now check the network again before each operation. If the session closes because the path is no longer allowed, later attempts report no_route. You can still check a receipt when both peers allow it.",
-      "href": "/docs/other-languages/"
+      "detail": "Before reusing a session, PeerDrop checks whether both peers still allow the network path. If the session closes because the path is no longer allowed, later attempts report no_route. You can still check a receipt when both peers allow it.",
+      "href": "/docs/other-languages"
     }
   ]
 }
