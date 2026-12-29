@@ -3,6 +3,7 @@
 import asyncio
 import json
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -284,3 +285,42 @@ def test_mock_labels_and_contradictory_evidence_cannot_pass(result):
     assert not matrix.passed(result | {"mock": True}, matrix.kit.contract())
     result["cells"][0]["outcome"] = "cancelled"
     assert not matrix.passed(result, matrix.kit.contract())
+
+
+def test_a_decline_is_acknowledged_once_its_sender_is_done(built_cli, tmp_path):
+    """The host may stop serve as soon as the decline command returns."""
+    source, inbox, home = tmp_path / "a.bin", tmp_path / "in", tmp_path / "rust"
+    source.write_bytes(bytes(100))
+
+    async def run():
+        peer = await matrix.Peer.open(tmp_path / "python")
+        try:
+            async with asyncio.timeout(30), matrix.cli(built_cli, home, "serve", "--local", "--inbox", inbox) as server:
+                target = matrix.link.parse(json.loads(await server.stdout.readline())["link"])
+                local = replace(target, addrs=matrix.loopback(target.addrs), relays=[], hosts=[])
+                session = await matrix.connect(peer, local, takes=False)
+                try:
+                    sending = asyncio.create_task(session.push(paths=[source]))
+                    asked = await matrix.question(server.stdout)
+                    async with matrix.cli(built_cli, home, "decline", "--", asked["id"]) as decision:
+                        assert (await sending)["declined"] == "user_declined"
+                        # Keep the session open to separate receiving the refusal from closing.
+                        with pytest.raises(TimeoutError):
+                            await asyncio.wait_for(decision.wait(), 0.5)
+                        await session.end()
+                        output, _ = await decision.communicate()
+                    reply = json.loads(output)
+                    assert decision.returncode == 0 and reply["ok"] is True, reply
+                    assert (reply["id"], reply["answer"]) == (asked["id"], "decline")
+                finally:
+                    await session.end()
+                async with matrix.cli(built_cli, home, "pending") as listed:
+                    output, _ = await listed.communicate()
+                assert json.loads(output)["pending"] == []
+        finally:
+            await peer.endpoint.close()
+
+    asyncio.run(run())
+    words = ("decline-", "pending-", "answering-", "request-")
+    assert not [p.name for p in (home / "say").iterdir() if p.name.startswith(words)]
+    assert not inbox.exists() or not list(inbox.iterdir())
