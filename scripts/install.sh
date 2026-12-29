@@ -44,7 +44,7 @@ main() {
   fi || stop "the archive does not match its checksum"
   tar -xzf "$name.tar.gz"
   "$name/peerdrop" --version >/dev/null ||
-    stop "the program does not run here. On Linux it needs glibc 2.35 or later. Build it, with Rust and a C compiler: $source"
+    stop "the program does not run here. On Linux it needs glibc 2.35 or later. Build it with Rust and a C compiler: cargo install --locked --git $repo --tag v$version peerdrop-cli"
 
   mkdir -p "$into"
   # A new file under the name, as a running program cannot be written over.

@@ -24,11 +24,11 @@ PeerDrop 0.3.0 implements the frozen protocol v2.0. The Rust API and command are
 An annotated tag on GitHub starts publication of the command archives. The two crates use the [registry checklist](#registry-release-checklist) below.
 
 1. Raise the command and library versions in their Cargo manifests by the rules below. Update the command's library requirement, the lockfile and this table, then merge.
-2. Write the release notes in `../peerdrop-0.3.0.md`, including any changes on the wire and how to upgrade or roll back. Tag the merged commit on `main`. GitHub uses the tag message as the release notes. Use `--cleanup=verbatim` to preserve Markdown headings.
+2. Replace `VERSION` with the new package version. Write the release notes in `../peerdrop-VERSION.md`, including any changes on the wire and how to upgrade or roll back. Tag the merged commit on `main`. GitHub uses the tag message as the release notes. Use `--cleanup=verbatim` to preserve Markdown headings.
    ```sh
-   git tag -a --cleanup=verbatim -F ../peerdrop-0.3.0.md v0.3.0 && git push origin refs/tags/v0.3.0
+   git tag -a --cleanup=verbatim -F ../peerdrop-VERSION.md vVERSION && git push origin refs/tags/vVERSION
    ```
-3. The `package` workflow builds and tries the archive of every system. Only if all pass does it publish them, with the two installers. Done when `gh release view v0.3.0` shows 12 files.
+3. The `package` workflow builds and tries the archive of every system. Only if all pass does it publish them, with the two installers. Done when `gh release view vVERSION` shows 12 files.
 
 If a release is broken, withdraw the affected archives and follow the registry checklist below for any published crates. Removing the GitHub release makes the latest installer use the preceding release. For `0.3.0` that is `0.2.0`, which speaks a draft. Publish the fix under a new version and keep the old tag intact.
 

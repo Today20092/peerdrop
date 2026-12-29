@@ -4,8 +4,8 @@ The Rust library and command have [release and rollback instructions](../version
 
 | Target | What you can use | Registry or remaining work |
 | --- | --- | --- |
-| Rust library | `scripts/sdk_package.py` builds a separate program on the packed crate | [Registry version](https://crates.io/crates/peerdrop/0.3.0) |
-| `peerdrop` command | Archives for Windows, Linux and macOS from `scripts/package.py`. A separate program exchanges files with it in `scripts/peerdrop-clean-room.sh` | [Registry version](https://crates.io/crates/peerdrop-cli/0.3.0) |
+| Rust library | `scripts/sdk_package.py` builds a separate program on the packed crate | [Registry version](https://crates.io/crates/peerdrop/0.3.0) once published |
+| `peerdrop` command | Archives for Windows, Linux and macOS from `scripts/package.py`. A separate program exchanges files with it in `scripts/peerdrop-clean-room.sh` | [Registry version](https://crates.io/crates/peerdrop-cli/0.3.0) once published |
 | Browser (WebAssembly) | The [web page](../../interop/web/README.md) of this repository | An npm package |
 | Node.js, Bun | Private `peerdrop-local` package with TypeScript types for send, fetch and check | Stable host API, support on other platforms and npm release |
 | Python | A local `peerdrop-py` wheel. The independent peer exchanges files with the packed Rust crate | Stable SDK interface and PyPI release |
