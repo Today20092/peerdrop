@@ -1560,8 +1560,13 @@ fn only_this_user_can_read_what_holds_a_secret() {
             "{kind}: {checked:?}"
         );
     }
-    // What was received is like every other file here.
-    assert!(!owner_only::is_private(&a.path("inbox/a.txt")).unwrap());
+    // What was received is like every other file here: a file made beside it
+    // the ordinary way, which a umask such as 077 makes private too.
+    std::fs::write(a.path("inbox/ordinary"), "x").unwrap();
+    assert_eq!(
+        owner_only::is_private(&a.path("inbox/a.txt")).unwrap(),
+        owner_only::is_private(&a.path("inbox/ordinary")).unwrap()
+    );
 }
 
 /// Every string in `value`, names of fields included.
@@ -1950,7 +1955,23 @@ fn a_home_of_an_earlier_version_becomes_private() {
     std::fs::create_dir_all(a.path("home/transfers")).unwrap();
     std::fs::write(a.path("home/key"), "11".repeat(32)).unwrap();
     std::fs::write(a.path("home/mine"), "x").unwrap();
-    assert!(!owner_only::is_private(&a.path("home/key")).unwrap());
+    // As an earlier version left them under a usual umask, whatever this one is.
+    // The machine's own folder keeps everybody else out.
+    #[cfg(unix)]
+    for (name, mode) in [
+        ("home", 0o755),
+        ("home/transfers", 0o755),
+        ("home/key", 0o644),
+        ("home/mine", 0o644),
+    ] {
+        use std::os::unix::fs::PermissionsExt;
+        let ordinary = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(a.path(name), ordinary).unwrap();
+    }
+    for before in ["key", "transfers", "mine"] {
+        let path = a.path("home").join(before);
+        assert!(!owner_only::is_private(&path).unwrap(), "{before}");
+    }
     assert_eq!(a.run(&["token", "list"]).0, 0);
     for ours in ["key", "transfers", "state"] {
         let path = a.path("home").join(ours);
