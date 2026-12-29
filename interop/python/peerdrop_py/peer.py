@@ -8,7 +8,9 @@ import os
 import secrets
 import shutil
 import stat
+import sys
 import time
+import warnings
 import weakref
 from collections import Counter
 from contextlib import contextmanager, suppress
@@ -267,21 +269,57 @@ def partials_in(root: Path) -> Path:
     return folder
 
 
-def mark(file: Path):
-    """Marks a file from somebody else on Windows, before it has its name (v2 §9.2).
-
-    shortcut: not on macOS, where Python has no call for it; the Rust crate does that.
-    """
+def mark(file: Path) -> bool:
+    """Marks a file from somebody else, before it has its name (v2 §9.2.1). False if the disk has
+    no place for the mark; any other failure keeps the file from its final name."""
+    if sys.platform == "darwin":
+        fsetxattr = ctypes.CDLL(None, use_errno=True).fsetxattr
+        fsetxattr.argtypes = [
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_char_p,
+            ctypes.c_size_t,
+            ctypes.c_uint32,
+            ctypes.c_int,
+        ]
+        fsetxattr.restype = ctypes.c_int
+        fd = os.open(file, os.O_WRONLY | os.O_NOFOLLOW)
+        try:
+            marked = quarantine(fd, fsetxattr)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return marked
     if os.name != "nt":
-        return
+        return True
     try:
         with open(f"{file}:Zone.Identifier", "wb") as stream:
             stream.write(b"[ZoneTransfer]\r\nZoneId=3\r\n")
+            stream.flush()
+            os.fsync(stream.fileno())
     except OSError:
+        import msvcrt
+
         flags = ctypes.c_ulong()
-        ctypes.windll.kernel32.GetVolumeInformationW(file.anchor, None, 0, None, None, ctypes.byref(flags), None, 0)
-        if flags.value & 0x40000:  # the disk has named streams, so this was something else
+        with file.open("rb") as source:
+            handle = ctypes.c_void_p(msvcrt.get_osfhandle(source.fileno()))
+            volume = ctypes.windll.kernel32.GetVolumeInformationByHandleW
+            known = volume(handle, None, 0, None, None, ctypes.byref(flags), None, 0)
+        if not known or flags.value & 0x40000:  # FILE_NAMED_STREAMS
             raise
+        return False
+    return True
+
+
+def quarantine(fd: int, fsetxattr) -> bool:
+    """Writes `com.apple.quarantine` on an open file, for `mark`."""
+    value = f"0081;{int(time.time()):08x};PeerDrop;".encode()
+    if fsetxattr(fd, b"com.apple.quarantine", value, len(value), 0, 0) == 0:
+        return True
+    code = ctypes.get_errno()
+    if code != errno.ENOTSUP:  # the documented macOS result for a disk without extended attributes
+        raise OSError(code, os.strerror(code))
+    return False
 
 
 def named(items: list[dict], results: dict) -> list[dict]:
@@ -1195,7 +1233,7 @@ class Peer:
         each name before it is tried."""
         *folders, name = name.split("/")
         folder = folder_below(root, folders)
-        mark(source)
+        marked = mark(source)
         # shortcut: reads the folder for every file, quick up to some thousand files in one
         taken = set() if os.name == "nt" else {rules.fold(n) for n in os.listdir(folder)}
         n = 1
@@ -1210,7 +1248,9 @@ class Peer:
                     os.rename(source, target)  # fails if the name is taken, on Windows only
                 else:
                     os.link(source, target)
-                    os.unlink(source)
+                    # The final name commits the save. Cleanup can retry a leftover partial link.
+                    with suppress(OSError):
+                        os.unlink(source)
             except FileExistsError:
                 continue
             # The name, and that of each new folder on the way, must outlast a power cut before
@@ -1224,6 +1264,13 @@ class Peer:
                             os.fsync(fd)
                         finally:
                             os.close(fd)
+            if not marked:
+                # Tell the receiver every time. Even under -W error the file is already saved.
+                with warnings.catch_warnings(action="always", category=UserWarning):
+                    warnings.warn(
+                        f"Saved without a download mark, which this disk cannot store: {str(target)!r}",
+                        stacklevel=2,
+                    )
             return
 
     @staticmethod
@@ -1252,11 +1299,15 @@ class Peer:
                 folder_below(root, name.split("/"))
             else:
                 draft = partials_in(root) / f"{secrets.token_hex(16)}.txt"
-                with open(draft, "wb") as f:
-                    f.write(item["text"].encode())
-                    f.flush()
-                    os.fsync(f.fileno())
-                self._move(draft, root, "message.txt")
+                try:
+                    with open(draft, "wb") as f:
+                        f.write(item["text"].encode())
+                        f.flush()
+                        os.fsync(f.fileno())
+                    self._move(draft, root, "message.txt")
+                finally:
+                    with suppress(OSError):  # it has its final name, unless that failed
+                        draft.unlink()
             return ("saved",)
         except OSError as e:
             return "failed", "storage_full" if e.errno == errno.ENOSPC else "not_saved"

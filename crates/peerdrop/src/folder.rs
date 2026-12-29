@@ -2122,36 +2122,62 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "no half path");
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[tokio::test]
     async fn a_file_is_marked_before_it_has_its_name() {
+        #[cfg(windows)]
+        fn marked(path: &Path) -> bool {
+            fs::read_to_string(format!("{}:Zone.Identifier", path.display()))
+                .unwrap()
+                .contains("ZoneId=3")
+        }
+
+        #[cfg(target_os = "macos")]
+        fn marked(path: &Path) -> bool {
+            let mark = std::process::Command::new("/usr/bin/xattr")
+                .args(["-p", "com.apple.quarantine"])
+                .arg(path)
+                .output()
+                .unwrap();
+            mark.status.success() && mark.stdout.starts_with(b"0081;")
+        }
+
         let (dir, folder) = folder(1 << 20, None);
         let to = folder.delivery("p", "d");
         let item = file("1", "setup.exe", Some(1));
-        let file = to.0.open_partial(&item, 0).unwrap();
-        assert!(file.mark().unwrap());
-        let mark = |path: &Path| fs::read_to_string(format!("{}:Zone.Identifier", path.display()));
         let partial = dir
             .path()
             .join(PARTIALS)
             .join(&to.0.key)
             .join(partial_name(&item));
-        assert!(mark(&partial).unwrap().contains("ZoneId=3"));
-        drop(file);
+        let (before, check) = std::sync::mpsc::channel();
+        let hook = move |step: &str| {
+            if step == "publish 1" {
+                before.send(marked(&partial)).unwrap();
+            }
+            Ok(())
+        };
+        assert!(to.0.watch.set(Box::new(hook)).is_ok());
 
         let saved = save(&to, &item, b"x").await;
         assert_eq!(saved.status, Status::Saved);
-        assert!(
-            mark(&dir.path().join("setup.exe"))
-                .unwrap()
-                .contains("ZoneId=3")
-        );
+        assert!(check.try_recv().unwrap());
+        assert!(marked(&dir.path().join("setup.exe")));
         assert!(!to.unmarked());
+    }
 
-        // Nothing gets a name without it.
-        let item = self::file("2", "two.exe", Some(1));
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_file_that_cannot_be_marked_never_gets_a_name() {
+        let (dir, folder) = folder(1 << 20, None);
+        let to = folder.delivery("p", "d");
+        let item = file("2", "two.exe", Some(1));
         let writer = to.open(&item, 0).await.unwrap();
-        let partial = partial.with_file_name(partial_name(&item));
+        let partial = dir
+            .path()
+            .join(PARTIALS)
+            .join(&to.0.key)
+            .join(partial_name(&item));
         let stream = format!("{}:Zone.Identifier", partial.display());
         use std::os::windows::fs::OpenOptionsExt;
         let mut held = fs::File::options();
