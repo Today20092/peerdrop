@@ -214,18 +214,14 @@ impl World {
 
     /// The reach check of §11.8 for the relay at `url`: its own entry, which
     /// names `key` if one is given, and its answer as a relay. Gives the entry,
-    /// and the address that answered. Reserve that address before connecting.
+    /// and the address that answered.
     pub async fn reach_at(
         &self,
         url: &str,
         key: Option<&str>,
         now: u64,
-        reserve: impl FnOnce(IpAddr) -> bool,
     ) -> Result<(Entry, SocketAddr), &'static str> {
         let probe = self.resolve_probe(url).await?;
-        if !reserve(probe.ip()) {
-            return Err("busy");
-        }
         self.check_probe(probe, key, now).await
     }
 
@@ -268,7 +264,7 @@ impl World {
         key: Option<&str>,
         now: u64,
     ) -> Result<Entry, &'static str> {
-        Ok(self.reach_at(url, key, now, |_| true).await?.0)
+        Ok(self.reach_at(url, key, now).await?.0)
     }
 
     /// Sends a message of §11.8 to the relay at `url` and reads its answer.
@@ -429,10 +425,7 @@ impl Book {
     /// Reaches the relay of `body` and remembers it, unless its network has
     /// its share of the list already.
     async fn reach(&self, body: &Body, now: u64) -> Result<(), &'static str> {
-        let (_, at) = self
-            .world
-            .reach_at(&body.url, Some(&body.key), now, |_| true)
-            .await?;
+        let (_, at) = self.world.reach_at(&body.url, Some(&body.key), now).await?;
         let network = network(at.ip());
         let mut reached = self.reached.lock().unwrap_or_else(|e| e.into_inner());
         reached.retain(|_, r| now < r.at + REACH_EVERY);
