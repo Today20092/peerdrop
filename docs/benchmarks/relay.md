@@ -100,7 +100,7 @@ With a 512 KiB daily cap the first send ended `unconfirmed` and left no complete
 
 In a separate run at `8e5e5285`, the relay reached 538,192 bytes against the same 512 KiB cap. A 4 KiB send timed out and saved nothing. The counter survived a clean restart and another 4 KiB send also timed out. At midnight UTC on 29 December 2026 the running relay returned to zero bytes used and 524,288 available. A new 32 KiB send arrived through the relay and matched the source. The clock ran normally throughout the test.
 
-For a separate test of the command choosing and changing volunteers, see [two volunteers](relay-candidates.md#the-command-with-two-volunteers-28-december-2026).
+For a separate test of the command choosing and changing volunteers, see [two volunteers](relay-candidates.md#the-command-with-two-volunteers-28-december-2026). That test used a local seed and a temporary certificate authority. A public trial between two networks remains open.
 
 ## What a volunteer can offer
 
@@ -117,7 +117,7 @@ For a separate test of the command choosing and changing volunteers, see [two vo
 
 - **The page from an HTTPS site through a volunteer relay.** The page has used `wss://` to a relay with a trusted certificate, but was itself loaded from `localhost`.
 - **The relay's own Let's Encrypt (`--name` alone).** It needs port 443 of the home's address, which the home that was measured gives to another machine.
-- **A whole transfer through a volunteer from the list on the public internet.** The isolated test used a local seed and a temporary certificate authority.
+- **A whole transfer from the command through a relay it found in the list**, between two networks.
 - **Let's Encrypt for an IP address.** Whether iroh's ACME client can get one is not tested.
 - **A second place.** Hosted runners and one home so far, on two days.
 - **A second router** for the finding that a home's public address does not lead back inside.
