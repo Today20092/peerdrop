@@ -4,7 +4,7 @@
     {
       "kind": "fixed",
       "title": "Recheck the network before reusing a connection",
-      "detail": "Before reusing a session, PeerDrop checks whether both peers still allow the network path. If the session closes because the path is no longer allowed, later attempts report no_route. You can still check a receipt when both peers allow it.",
+      "detail": "Before reusing a session, PeerDrop checks whether both peers still allow the network path. The side that notices a lost route reports no_route. If the route disappears while you wait for a share, the command can reconnect and try again.",
       "href": "/docs/other-languages"
     }
   ]
