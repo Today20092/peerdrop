@@ -26,9 +26,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-function run(executable: string, args: string[]): Promise<{ code: unknown; text: string }> {
+function run(
+  executable: string,
+  args: string[]
+): Promise<{ code: unknown; text: string }> {
   const limits =
-    args[0] === "describe" ? { timeout: 10000, maxBuffer: 1048576 } : { maxBuffer: 65536 }
+    args[0] === "describe"
+      ? { timeout: 10000, maxBuffer: 1048576 }
+      : { maxBuffer: 65536 }
   return new Promise((resolve) => {
     const child = execFile(
       executable,
@@ -40,7 +45,7 @@ function run(executable: string, args: string[]): Promise<{ code: unknown; text:
   })
 }
 
-// Both CLI releases use v1 JSON. Only 0.2 rejects a fetch link before offering a send.
+// Version 0.1 also speaks v1 JSON but can offer a send on a fetch link.
 async function support(
   executable: string
 ): Promise<"supported" | "unsupported" | "unconfirmed"> {
@@ -55,7 +60,8 @@ async function support(
       typeof row.version !== "string"
     )
       return "unconfirmed"
-    return row.v === 1 && /^0\.2\.(0|[1-9]\d*)$/.test(row.version)
+    return row.v === 1 &&
+      (row.version === "2.0.0" || /^0\.2\.(0|[1-9]\d*)$/.test(row.version))
       ? "supported"
       : "unsupported"
   } catch {
