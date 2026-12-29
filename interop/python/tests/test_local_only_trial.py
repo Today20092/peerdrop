@@ -104,7 +104,7 @@ def test_a_whole_trial_on_a_fake_host_records_the_switch_and_no_secret(monkeypat
 
     def sleep(seconds):
         now[0] += seconds
-        time.sleep(seconds)
+        time.sleep(0.01)  # real time only for the child to run
 
     seen = tmp_path / "switch-seen"
 
