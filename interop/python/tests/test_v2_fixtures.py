@@ -410,19 +410,50 @@ def test_no_link_leads_outside(tmp_path):
     assert os.listdir(outside) == ["a"]
 
 
-@pytest.mark.skipif(os.name != "nt", reason="the mark of Windows")
+@pytest.mark.skipif(os.name != "nt" and sys.platform != "darwin", reason="no download mark")
 def test_a_file_is_marked(tmp_path):
-    (tmp_path / "part").write_text("x")
-    shared.Peer._move(tmp_path / "part", tmp_path, "setup.exe")
-    assert "ZoneId=3" in open(f"{tmp_path / 'setup.exe'}:Zone.Identifier").read()
+    def check(file):
+        if os.name == "nt":
+            with open(f"{file}:Zone.Identifier") as stream:
+                assert "ZoneId=3" in stream.read()
+        else:
+            mark = subprocess.check_output(["/usr/bin/xattr", "-p", "com.apple.quarantine", file])
+            assert mark.startswith(b"0081;")
+
+    part = tmp_path / "part"
+    part.write_text("x")
+    seen = []
+
+    def before(target):
+        assert not target.exists()
+        check(part)
+        seen.append(target)
+
+    shared.Peer._move(part, tmp_path, "setup.exe", before)
+    assert seen == [tmp_path / "setup.exe"]
+    check(seen[0])
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="the mark of macOS")
-def test_a_file_is_quarantined(tmp_path):
-    (tmp_path / "part").write_text("x")
-    shared.Peer._move(tmp_path / "part", tmp_path, "setup.app")
-    read = subprocess.run(["xattr", "-p", "com.apple.quarantine", tmp_path / "setup.app"], capture_output=True)
-    assert read.stdout.startswith(b"0081;")
+@pytest.mark.skipif(os.name != "nt", reason="the mark of Windows")
+def test_only_a_disk_without_streams_allows_an_unmarked_file(tmp_path, monkeypatch):
+    def denied(file, *args):
+        if str(file).endswith(":Zone.Identifier"):
+            raise PermissionError
+        return open(file, *args)
+
+    monkeypatch.setattr(shared, "open", denied, raising=False)
+    part = tmp_path / "part"
+    part.write_text("x")
+    with pytest.raises(PermissionError):  # this disk has streams
+        shared.Peer._move(part, tmp_path, "setup.exe")
+    monkeypatch.setattr(ctypes.windll.kernel32, "GetVolumeInformationByHandleW", lambda *_: False)
+    with pytest.raises(PermissionError):  # unknown disk
+        shared.Peer._move(part, tmp_path, "setup.exe")
+    assert not (tmp_path / "setup.exe").exists()
+    monkeypatch.setattr(ctypes.windll.kernel32, "GetVolumeInformationByHandleW", lambda *_: True)
+    with pytest.warns(UserWarning, match="download"):  # known disk with no streams
+        shared.Peer._move(part, tmp_path, "setup.exe")
+    assert (tmp_path / "setup.exe").read_text() == "x"
 
 
 def failing(code):

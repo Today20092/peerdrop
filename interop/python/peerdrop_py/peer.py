@@ -282,9 +282,10 @@ def mark(file: Path):
             ctypes.c_int,
         ]
         fsetxattr.restype = ctypes.c_int
-        fd = os.open(file, os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC)  # through no link
+        fd = os.open(file, os.O_WRONLY | os.O_NOFOLLOW)
         try:
             quarantine(fd, fsetxattr)
+            os.fsync(fd)
         finally:
             os.close(fd)
         return
@@ -293,11 +294,23 @@ def mark(file: Path):
     try:
         with open(f"{file}:Zone.Identifier", "wb") as stream:
             stream.write(b"[ZoneTransfer]\r\nZoneId=3\r\n")
+            stream.flush()
+            os.fsync(stream.fileno())
     except OSError:
+        import msvcrt
+
         flags = ctypes.c_ulong()
-        ctypes.windll.kernel32.GetVolumeInformationW(file.anchor, None, 0, None, None, ctypes.byref(flags), None, 0)
-        if flags.value & 0x40000:  # the disk has named streams, so this was something else
+        with file.open("rb") as source:
+            handle = ctypes.c_void_p(msvcrt.get_osfhandle(source.fileno()))
+            volume = ctypes.windll.kernel32.GetVolumeInformationByHandleW
+            known = volume(handle, None, 0, None, None, ctypes.byref(flags), None, 0)
+        if not known or flags.value & 0x40000:  # FILE_NAMED_STREAMS
             raise
+        unmarked()
+
+
+def unmarked():
+    warnings.warn("This disk cannot store a download mark. The file will be saved without it.", stacklevel=2)
 
 
 def quarantine(fd: int, fsetxattr):
@@ -309,7 +322,7 @@ def quarantine(fd: int, fsetxattr):
     code = ctypes.get_errno()
     if code not in (errno.ENOTSUP, errno.EOPNOTSUPP):
         raise OSError(code, os.strerror(code))
-    warnings.warn("saved without the mark of a download: this disk has no place for it", stacklevel=2)
+    unmarked()
 
 
 def named(items: list[dict], results: dict) -> list[dict]:
