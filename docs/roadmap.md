@@ -1,8 +1,8 @@
 # PeerDrop v2 work map
 
-The [draft](draft.md) sets the product goals, and [peerdrop-v2.md](protocol/peerdrop-v2.md) is the sole source of truth for wire rules. [Waft #634](https://github.com/Today20092/waft/issues/634) tracks the move of Waft to the released version 2. Waft has run on the draft since 0.16.0.
+The [design notes](draft.md) set the product goals, and [peerdrop-v2.md](protocol/peerdrop-v2.md) is the sole source of truth for wire rules. [Waft #634](https://github.com/Today20092/waft/issues/634) tracks the move of Waft to the released version 2. Waft has run on the draft since 0.16.0.
 
-**What still holds up 2.0:** a correct specification, documentation and website, the last full check of the exact version (`#44`), and the owner's yes to publish (`#45`). The owner decided on 27 December 2026 that tests on more devices (`#277`) do not hold it up. [What version 2.0 supports](support.md) lists them as not tested.
+**Version 2.0** freezes the protocol and its test vectors. [The final checks](https://github.com/Today20092/peerdrop/issues/44) and [release record](https://github.com/Today20092/peerdrop/issues/45) track the evidence and packages. [What version 2.0 supports](support.md) lists the device tests that remain open in [#277](https://github.com/Today20092/peerdrop/issues/277).
 
 Each heading below is a GitHub tracking parent (`#1`–`#7`), and each row uses its real GitHub issue number. Tickets marked **Post-v2** are experiments or optional extensions that do **not** block v2.0 release (`#44`/`#45`). Tickets `#33` (merged into `#47`) and `#39` (merged into `#38`) were closed to keep the protocol lean.
 

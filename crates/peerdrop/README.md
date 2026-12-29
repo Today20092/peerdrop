@@ -1,8 +1,8 @@
 # peerdrop
 
-A Rust library for [PeerDrop](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md), an open protocol that sends files directly between two programs. It needs no account and no service of ours, and it has no part of the Waft app in it.
+A Rust library for [PeerDrop](https://github.com/Today20092/peerdrop/blob/v0.3.0/docs/protocol/peerdrop-v1.md), an open protocol that sends files directly between two programs. It needs no account and no service of ours, and it has no part of the Waft app in it.
 
-It speaks version 1 of the protocol, `/peerdrop/1`, and [version 2](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v2.md), a draft, with all seven of its capabilities: files and folders to a receiver whose person says yes or who gave a token. A cut-off file goes on where it stopped, and a file that was saved is not saved again.
+It speaks version 1 of the protocol, `/peerdrop/1`, and [version 2](https://github.com/Today20092/peerdrop/blob/v0.3.0/docs/protocol/peerdrop-v2.md), with all seven of its capabilities: files and folders to a receiver whose person says yes or who gave a token. A cut-off file goes on where it stopped, and a file that was saved is not saved again.
 
 | Module             | What it does                                                                       |
 | ------------------ | ---------------------------------------------------------------------------------- |
@@ -17,7 +17,7 @@ It speaks version 1 of the protocol, `/peerdrop/1`, and [version 2](https://gith
 
 ## Add it to your program
 
-It is not on crates.io yet, so take it from this repository. Put the commit that you tested in place of `COMMIT`:
+For [crates.io](https://crates.io/crates/peerdrop/0.3.0), replace the Git line below with `peerdrop = "0.3.0"`. Keep the lockfile to reproduce the exact version you tested. To build from source, put the commit you tested in place of `COMMIT`.
 
 ```toml
 [dependencies]

@@ -3,10 +3,12 @@
 - **Move files from a script or a terminal:** [the `peerdrop` command](#install-the-command).
 - **Let an AI agent do it:** [the skill](#give-it-to-an-ai-agent) that comes with the command.
 - **Build it into a Rust program:** [the library](https://github.com/Today20092/peerdrop/tree/main/crates/peerdrop).
-- **Write your own, in any language:** [the version 2 draft](protocol/peerdrop-v2.md), [frozen v1](protocol/peerdrop-v1.md) and [the test cases](#write-your-own).
+- **Write your own, in any language:** [version 2](protocol/peerdrop-v2.md), [frozen v1](protocol/peerdrop-v1.md) and [the test cases](#write-your-own).
 - **Report a problem:** [the issue tracker](https://github.com/Today20092/peerdrop/issues).
 
 ## Install the command
+
+The installers use the latest published release. For protocol v2.0, use [v0.3.0](https://github.com/Today20092/peerdrop/releases/tag/v0.3.0) and confirm the result with `peerdrop --version`.
 
 On Linux and macOS:
 
@@ -25,10 +27,10 @@ This puts the program for your system into `~/.local/bin`, after it compared the
 There are archives for Windows (x86_64), Linux (x86_64, aarch64) and macOS (arm64, x86_64). For another system, build it with [Rust](https://rustup.rs) and a C compiler:
 
 ```sh
-cargo install --locked --git https://github.com/Today20092/peerdrop peerdrop-cli
+cargo install --locked --git https://github.com/Today20092/peerdrop --tag v0.3.0 peerdrop-cli
 ```
 
-If an app or a job depends on it, add `--rev COMMIT` to keep the version you tested. `git ls-remote https://github.com/Today20092/peerdrop HEAD` prints the newest commit.
+For a registry install, use `cargo install --locked --version '=0.3.0' peerdrop-cli` once [the crate](https://crates.io/crates/peerdrop-cli/0.3.0) is available. Check `peerdrop --version` before switching an app or a job. To build a different revision, replace `--tag v0.3.0` with `--rev COMMIT`. See [upgrading and rolling back](versioning.md#move-to-version-2).
 
 To do it by hand, take an archive and its checksum from [the releases](https://github.com/Today20092/peerdrop/releases). Compare them, unpack the archive, and put the folder on your `PATH`:
 
@@ -482,7 +484,7 @@ On GitHub, the `package` workflow runs this on Windows (x86_64), Linux (x86_64, 
 
 ## Write your own
 
-[The specification of version 2](protocol/peerdrop-v2.md) is a draft, and [version 1](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md) is frozen. Both are written to be implemented without our code. It is free to use: CC0-1.0, or MIT OR Apache-2.0.
+[Version 2](protocol/peerdrop-v2.md) and [version 1](protocol/peerdrop-v1.md) are frozen. You can implement either without our code. Use the specifications under CC0-1.0 or MIT OR Apache-2.0.
 
 - [The test cases](https://github.com/Today20092/peerdrop/tree/main/docs/protocol/fixtures) are plain JSON, and [this guide](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/conformance.md) shows how to run them against any program.
 - [A small Python version](https://github.com/Today20092/peerdrop/tree/main/interop/python) was written from the specification alone and exchanges files with the command.
@@ -498,6 +500,6 @@ On GitHub, the `package` workflow runs this on Windows (x86_64), Linux (x86_64, 
 
 [What version 2.0 supports](support.md) lists each system with its proof. No person outside the project has [reviewed the security](../SECURITY.md) yet.
 
-The command writes links of version 2, which is a draft, and reads both. For a program that knows only version 1, create the token with `--protocol 1`. `serve` answers both.
+The command writes version 2 links and reads both versions. For a program that knows only version 1, create the token with `--protocol 1`. `serve` answers both.
 
 Version 1 is frozen: what speaks it today will still work with later programs. Programs built on the draft (version 0) can't connect to it. [How to update one](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md#7-version-1-and-later).
