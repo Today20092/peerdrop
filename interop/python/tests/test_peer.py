@@ -103,6 +103,8 @@ def test_wrong_tokens(tmp_path, album):
         async with Pair(tmp_path) as p:
             push, pull = p.a.issue("push", tmp_path / "in"), p.a.issue("pull", album)
             assert (await p.b.push(pull, [album]))["declined"] == "token_invalid"
+            restricted = p.a.issue("push", tmp_path / "in", peer=p.a.id, expires_at=1)
+            assert (await p.b.push(restricted, [album]))["declined"] == "token_invalid"
             with pytest.raises(Declined, match="token_invalid"):
                 await p.b.fetch(push, tmp_path / "x")
             push.token = rules.new_token()

@@ -299,7 +299,7 @@ class Run:
             transfer = await self.value(want["transfer_id"], "a")
             number = want["stream"] if "stream" in want else await connection.number()
             fields = (direction, want["operation"], number, transfer)
-            mac = v2_token.mac(secret, challenge, issuer, holder, *fields)
+            mac = want.get("mac") or v2_token.mac(secret, challenge, issuer, holder, *fields)
             return {"token_id": v2_token.token_id(secret), "mac": mac}
         mac = rules.token_mac(secret, challenge, issuer, holder, want["operation"])
         return {"token_id": rules.token_id(secret), "mac": mac}

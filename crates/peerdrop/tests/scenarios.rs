@@ -924,7 +924,11 @@ impl Script {
                     .unwrap_or(self.wires[on].send.id().into()),
                 transfer_id: transfer.as_str().unwrap(),
             };
-            return serde_json::to_value(proof.auth(&token.secret).unwrap()).unwrap();
+            let mut auth = serde_json::to_value(proof.auth(&token.secret).unwrap()).unwrap();
+            if how["mac"].is_string() {
+                auth["mac"] = how["mac"].clone();
+            }
+            return auth;
         }
         let auth = token.secret.prove(&challenge, &issuer, &holder, operation);
         serde_json::to_value(auth).unwrap()
