@@ -114,8 +114,15 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
-          tool: nextest
+          tool: nextest,cargo-semver-checks@0.52.0
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang llvm
+      - name: Check the public Rust API against the latest published library
+        # Update this toolchain with cargo-semver-checks. It reads rustdoc's unstable JSON.
+        env:
+          RUSTUP_TOOLCHAIN: "1.101.0"
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo semver-checks --package peerdrop
       - run: uv run --frozen playwright install --with-deps chromium
         working-directory: interop/python
       - run: uv run --no-project python scripts/check.py --real-timeouts --no-site
