@@ -189,6 +189,7 @@ Call it every few seconds from one program at a time, with the same `seen_file`.
 The first call also gives the deliveries already in the history.
 
 - **What you get:** `counts.saved` is how many items were saved. `saved` holds their paths, at most 50 for each attempt. If it has fewer than `counts.saved`, look in the folder.
+- **A partial delivery is not given,** for example when you approved only some of its files. Its row in `list --served` has `"state":"partial"` and names what was saved.
 - **After a crash:** a delivery is marked as seen after `act` returns, so `act` can get the same one again.
 - **The sender chose the file names.** Never put them in a shell command or in the arguments of a batch file. To start a program, give it the paths on standard input: `subprocess.run([program], input=json.dumps(row["saved"]).encode())`.
 - **The history is limited to 1 MiB.** Then its older half goes. Ask often enough that a busy receiver does not get there between two calls.
