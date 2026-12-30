@@ -205,13 +205,21 @@ impl Nearby {
 /// Connects to `addr` over the local network that it is on, and by no other
 /// way. A VPN can bring a route to the same addresses, such as one of Tailscale
 /// to the network behind a router, and the system may prefer that route. An
-/// address on no local network of this device is an error.
+/// address on no local network of this device is an error, and so is a link-local
+/// IPv6 address without the number of its interface.
+///
+/// Of two networks with the same addresses, such as two routers that both use
+/// `192.168.1.0/24`, it tries only the one that the system prefers.
 pub async fn dial(addr: SocketAddr) -> std::io::Result<TcpStream> {
     // An IPv4 address can come written as an IPv6 one.
     let addr = match addr.ip().to_canonical() {
         ip @ IpAddr::V4(_) => SocketAddr::new(ip, addr.port()),
         IpAddr::V6(_) => addr,
     };
+    if matches!(addr, SocketAddr::V6(v6) if v6.ip().is_unicast_link_local() && v6.scope_id() == 0) {
+        let which = "a link-local address has to say on which interface it is";
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, which));
+    }
     let lan = Lan::now();
     if addr.ip().is_loopback() || lan.networks().any(|net| net.addr() == addr.ip()) {
         return TcpStream::connect(addr).await;
@@ -244,18 +252,36 @@ fn kept(own: IpAddr, addr: SocketAddr) -> std::io::Result<Socket> {
     socket.set_nonblocking(true)?;
     // The number in a link-local address says already where it goes, and two
     // interfaces can have the same address of that kind.
-    if matches!(addr, SocketAddr::V6(v6) if v6.ip().is_unicast_link_local() && v6.scope_id() != 0) {
+    if matches!(addr, SocketAddr::V6(v6) if v6.ip().is_unicast_link_local()) {
         return Ok(socket);
     }
     // Windows sends only by the interface that has the socket's address. The
     // others would still take any route that leads there.
     #[cfg(unix)]
-    keep_on(&socket, own)?;
-    // Without that number the system takes no link-local address to bind.
-    if !matches!(own, IpAddr::V6(ip) if ip.is_unicast_link_local()) {
-        socket.bind(&SocketAddr::new(own, 0).into())?;
+    match keep_on(&socket, own) {
+        // Before Linux 5.7 only root may.
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            unkept(own, usual(addr).ok())?;
+        }
+        done => done?,
     }
+    socket.bind(&SocketAddr::new(own, 0).into())?;
     Ok(socket)
+}
+
+/// Whether a socket that nothing keeps to its interface goes by the one of `own`
+/// anyway, as the system's `usual` way is that one. Its address alone does not
+/// choose the way on Linux.
+#[cfg(any(unix, test))]
+fn unkept(own: IpAddr, usual: Option<IpAddr>) -> std::io::Result<()> {
+    if usual == Some(own) {
+        return Ok(());
+    }
+    let other = "the system would leave the local network, and does not let this program choose";
+    Err(std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        other,
+    ))
 }
 
 /// Keeps `socket` to the interface that has the address `own`.
@@ -268,11 +294,7 @@ fn keep_on(socket: &Socket, own: IpAddr) -> std::io::Result<()> {
     let on = all.iter().find(|i| i.ip_addrs().contains(&own));
     let on = on.ok_or(std::io::ErrorKind::NetworkUnreachable)?;
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    return match socket.bind_device(Some(on.name.as_bytes())) {
-        // Before Linux 5.7 only root may. The address alone is the next best.
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Ok(()),
-        done => done,
-    };
+    return socket.bind_device(Some(on.name.as_bytes()));
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         let index = std::num::NonZeroU32::new(on.index);
@@ -370,6 +392,18 @@ mod tests {
         // RFC 5737 keeps this one for documents, so no network has it.
         let away = dial("192.0.2.1:9".parse().unwrap()).await.unwrap_err();
         assert_eq!(away.kind(), std::io::ErrorKind::NetworkUnreachable);
+        let which = dial("[fe80::9]:9".parse().unwrap()).await.unwrap_err();
+        assert_eq!(which.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn a_refused_interface_is_fine_only_if_the_system_goes_there_anyway() {
+        let own = IpAddr::from([192, 168, 1, 2]);
+        unkept(own, Some(own)).unwrap();
+        for vpn in [Some(IpAddr::from([100, 64, 0, 1])), None] {
+            let refused = unkept(own, vpn).unwrap_err();
+            assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
+        }
     }
 
     #[test]

@@ -114,7 +114,9 @@ impl LanTcp {
         addrs: &[SocketAddr],
     ) -> Result<Connection, Error> {
         let wanted: EndpointId = peer.parse().map_err(Error::connection)?;
-        let conn = race(addrs, |addr| self.dial(wanted, addr)).await?;
+        let networks = Networks::now();
+        let addrs: Vec<_> = addrs.iter().flat_map(|a| networks.dialled(*a)).collect();
+        let conn = race(&addrs, |addr| self.dial(wanted, addr)).await?;
         Ok(conn.into())
     }
 

@@ -4,7 +4,7 @@
     {
       "kind": "fixed",
       "title": "Stay on your local network beside a VPN",
-      "detail": "With --experimental-lan-tcp, a connection to a nearby device now uses your local network even if a VPN such as Tailscale has a route to the same addresses.",
+      "detail": "With --experimental-lan-tcp, a connection that this device opens to a nearby one now uses your local network even if a VPN such as Tailscale has a route to the same addresses.",
       "href": "/docs/commands"
     }
   ]
