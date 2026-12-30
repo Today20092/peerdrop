@@ -612,7 +612,7 @@ async fn cancel_in_the_middle(from_sender: bool) {
     assert_eq!(there, Some(Error::GaveUp), "{sent:?} {received:?}");
     assert!(sent.cancelled && received.cancelled);
     assert_eq!(sent.items[0].end, SendEnd::Cancelled);
-    assert!(!received.items[0].result.arrived());
+    assert_eq!(received.items[0].result.status, Status::Cancelled);
     assert_eq!(saved(inbox.dir.path()), []);
 }
 
@@ -840,7 +840,7 @@ async fn more_or_fewer_bytes_than_offered_save_nothing() {
         let inbox = Inbox::new();
         let (received, answer) = from_hand(a_file("a.bin", 10), vec![vec![1; sent]], &inbox).await;
         let received = received.unwrap();
-        assert!(!received.arrived(), "{sent}: {received:?}");
+        assert_eq!(received.items[0].result.status, Status::Failed);
         assert!(matches!(
             received.error,
             Some(Error::Protocol(_) | Error::Connection(_) | Error::GaveUp)
@@ -848,6 +848,22 @@ async fn more_or_fewer_bytes_than_offered_save_nothing() {
         assert!(answer.is_none_or(|a| a["ack"] != "ok"));
         assert_eq!(saved(inbox.dir.path()), []);
     }
+}
+
+/// A receiver's answer is one short line, and more than that is not read.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_overlong_acknowledgement_is_refused() {
+    let servers = Servers::start().await;
+    let (_keep, items) = files(&[("a.bin", b"a")]);
+    let pending = offered(items, servers.relayed()).await;
+    let code = pending.code.clone();
+    let ack = json!({ "ack": "ok", "more": "x".repeat(5000) });
+    let (sent, ()) = tokio::join!(
+        pending.send(Events::default()),
+        receiver_by_hand(&servers, &code, 1, Some(ack))
+    );
+    assert!(matches!(sent.error, Some(Error::Protocol(_))), "{sent:?}");
+    assert_eq!(sent.items[0].end, SendEnd::Unconfirmed);
 }
 
 /// A server that welcomes, then says something bigger than any Wormhole
@@ -1321,6 +1337,24 @@ async fn a_folder_without_room_is_declined_before_its_bytes_move() {
         assert_eq!(script.log(), ["discard_partials", "finish false"]);
         assert!(room.is_empty() && saved(inbox.dir.path()).is_empty());
     }
+}
+
+/// A folder of empty files is done from the start, which is said once and not
+/// with every record.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_end_is_said_once() {
+    let zip = zip_of(&[("one", b""), ("two", b"")]);
+    let records = zip.iter().map(|byte| vec![*byte]).collect();
+    let (inbox, room) = (Inbox::new(), Room::new());
+    let offer = a_folder(zip.len(), 2, 0);
+    let (received, _) = from_hand_staged(offer, records, &inbox, room.staging()).await;
+    assert!(received.unwrap().arrived());
+    let events = inbox.events.lock().unwrap();
+    let said = events
+        .iter()
+        .filter(|e| matches!(e, Event::Progress { .. }));
+    // More only if it takes longer than PROGRESS_EVERY.
+    assert!((1..zip.len() / 4).contains(&said.count()), "{events:?}");
 }
 
 /// The app takes what it chose, and the sender is not told that all arrived.

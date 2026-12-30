@@ -270,6 +270,15 @@ impl Incoming {
             error = Some(Error::NotSaved(reason));
         }
 
+        let cancelled = matches!(error, Some(Error::Cancelled | Error::GaveUp));
+        if cancelled {
+            for Received { result, .. } in &mut receiving.items {
+                if result.reason == Some(FailReason::NotReceived) {
+                    *result = ItemResult::new(&result.id, Status::Cancelled);
+                }
+            }
+        }
+
         let Receiving {
             items,
             path,
@@ -297,7 +306,7 @@ impl Incoming {
         }
         ReceiveReport {
             items,
-            cancelled: matches!(error, Some(Error::Cancelled | Error::GaveUp)),
+            cancelled,
             error,
             path,
         }
@@ -325,10 +334,11 @@ async fn stopped([one, other]: &[Cancel; 2]) {
     }
 }
 
-/// Progress, at most every [`PROGRESS_EVERY`] and at the end.
+/// Progress, at most every [`PROGRESS_EVERY`] and once at the end.
 struct Meter {
     total: u64,
     shown: Instant,
+    ended: bool,
 }
 
 impl Meter {
@@ -336,12 +346,15 @@ impl Meter {
         Self {
             total,
             shown: Instant::now(),
+            ended: false,
         }
     }
 
     fn say(&mut self, events: &Events, done: u64) {
-        if self.shown.elapsed() >= PROGRESS_EVERY || done == self.total {
+        let ends = done == self.total && !self.ended;
+        if self.shown.elapsed() >= PROGRESS_EVERY || ends {
             self.shown = Instant::now();
+            self.ended |= ends;
             events.emit(Event::Progress {
                 done,
                 total: Some(self.total),
@@ -374,6 +387,10 @@ impl Receiving<'_> {
             .collect();
         let mut take = items;
         self.accepted.select(&mut take);
+        // Only what the app left out counts as skipped. An id is its item's place.
+        for at in take.iter().filter_map(|item| item.id.parse().ok()) {
+            self.failed(at, FailReason::NotReceived);
+        }
         if !take.is_empty() {
             self.destination
                 .prepare(&take)

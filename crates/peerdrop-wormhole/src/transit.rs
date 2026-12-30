@@ -41,6 +41,10 @@ const NONCE: usize = 24;
 const TAG: usize = 16;
 /// The biggest record this side reads; the spec's suggested default.
 const MAX_RECORD: usize = 64 << 20;
+/// The same for the receiver's acknowledgement, a line of JSON.
+const MAX_ACK: usize = 4 << 10;
+/// The wait after a failed accept: one connection's error, or no room for more.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
 /// How long one record (or the receiver's ack) may take to cross before the
 /// other side counts as gone.
 const IDLE: Duration = Duration::from_secs(120);
@@ -268,7 +272,12 @@ pub(crate) async fn connect(
             let mut accepting = JoinSet::new();
             // The connections still handshaking, oldest first.
             let mut waiting = VecDeque::new();
-            while let Ok((stream, from)) = listener.accept().await {
+            // Ends with `tries`, after CONNECT_WAIT at the latest.
+            loop {
+                let Ok((stream, from)) = listener.accept().await else {
+                    tokio::time::sleep(ACCEPT_PAUSE).await;
+                    continue;
+                };
                 let _ = stream.set_nodelay(true);
                 while accepting.try_join_next().is_some() {}
                 waiting.retain(|(task, _): &(AbortHandle, Arc<AtomicBool>)| !task.is_finished());
@@ -476,21 +485,24 @@ impl Pipe {
     }
 
     pub(crate) async fn read(&mut self) -> Result<Bytes> {
-        self.read_within(IDLE).await
-    }
-
-    pub(crate) async fn read_within(&mut self, wait: Duration) -> Result<Bytes> {
-        timeout(wait, self.read_now())
+        timeout(IDLE, self.read_now(MAX_RECORD))
             .await
             .map_err(|_| stalled())?
     }
 
-    async fn read_now(&mut self) -> Result<Bytes> {
+    pub(crate) async fn read_ack(&mut self, wait: Duration) -> Result<Bytes> {
+        timeout(wait, self.read_now(MAX_ACK))
+            .await
+            .map_err(|_| stalled())?
+    }
+
+    /// The next record, of at most `most` bytes.
+    async fn read_now(&mut self, most: usize) -> Result<Bytes> {
         let gone = |_| Error::Connection("the other side hung up");
         let mut len = [0; 4];
         self.stream.read_exact(&mut len).await.map_err(gone)?;
         let len = u32::from_be_bytes(len) as usize;
-        if !(NONCE + TAG..=MAX_RECORD).contains(&len) {
+        if !(NONCE + TAG..=most).contains(&len) {
             return Err(Error::Protocol("a bad record"));
         }
         let mut record = vec![0; len];
@@ -592,6 +604,27 @@ mod tests {
         let mut real = TcpStream::connect(addr).await.unwrap();
         let dropped = timeout(Duration::from_secs(2), silent[0].read(&mut [0])).await;
         assert!(matches!(dropped, Ok(Ok(0) | Err(_))), "{dropped:?}");
+        let hello = keys(Role::Sender).handshake(Role::Sender);
+        real.write_all(&hello).await.unwrap();
+        real.write_all(b"go\n").await.unwrap();
+        assert!(waiting.await.unwrap(), "the other side was kept out");
+    }
+
+    /// A connection that is gone before it is accepted keeps nobody else out.
+    #[tokio::test]
+    async fn a_connection_reset_early_does_not_stop_the_listener() {
+        let (ours, addr) = on_loopback().await;
+        let gone = TcpStream::connect(addr).await.unwrap();
+        gone.set_zero_linger().unwrap();
+        drop(gone);
+        let waiting = tokio::spawn(async move {
+            let (none, mode) = (Hints::default(), Transit::DirectOnly);
+            connect([0; 32], Role::Receiver, ours, &none, &mode)
+                .await
+                .is_ok()
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut real = TcpStream::connect(addr).await.unwrap();
         let hello = keys(Role::Sender).handshake(Role::Sender);
         real.write_all(&hello).await.unwrap();
         real.write_all(b"go\n").await.unwrap();

@@ -417,7 +417,7 @@ async fn stream(
     });
     events.emit(Event::AllSent);
     let sent = HEXLOWER.encode(&out.hash.finalize());
-    let ack = out.pipe.read_within(ACK_WAIT).await?;
+    let ack = out.pipe.read_ack(ACK_WAIT).await?;
     out.pipe.shutdown().await;
     let ack: Value =
         serde_json::from_slice(&ack).map_err(|_| Error::Protocol("a malformed acknowledgement"))?;

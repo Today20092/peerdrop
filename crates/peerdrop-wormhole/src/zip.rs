@@ -41,12 +41,12 @@ struct Entry {
 }
 
 impl Plan {
-    // shortcut: no zip64, so a folder stays under 4 GB and 65 535 files; add
-    // zip64 records if people need more.
+    // shortcut: no zip64, so a folder stays under 4 GB and 65 535 files (that
+    // count itself means "see zip64"); add its records if people need more.
     pub(crate) fn new(files: Vec<(String, u64)>) -> Result<Self> {
         let too_big = || Error::Unsupported("sending a folder of 4 GB or more");
-        if files.len() > usize::from(u16::MAX) {
-            return Err(Error::Unsupported("sending more than 65 535 files"));
+        if files.len() >= usize::from(u16::MAX) {
+            return Err(Error::Unsupported("sending more than 65 534 files"));
         }
         let mut entries = Vec::new();
         let mut offset = 0u64;
@@ -770,6 +770,13 @@ mod tests {
 
     /// A stored entry full of descriptor signatures comes out in few large
     /// pieces, no more than [`FEED_MAX`] in one go.
+    #[test]
+    fn a_folder_with_a_count_that_means_zip64_is_refused() {
+        let files = |n| vec![("x".to_owned(), 0); n];
+        assert!(Plan::new(files(65_534)).is_ok());
+        assert!(Plan::new(files(65_535)).is_err());
+    }
+
     #[test]
     fn signatures_inside_a_stored_entry_make_no_small_pieces() -> Result<()> {
         let data = DESCRIPTOR.to_le_bytes().repeat(FEED_MAX / 2 + 3);
