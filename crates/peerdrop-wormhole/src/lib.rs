@@ -11,9 +11,10 @@
 //! The cryptography is RustCrypto's `spake2`, `crypto_secretbox`, `hkdf` and
 //! `sha2`.
 //!
-//! Tested against the Python program 0.25.0, both ways, on one Windows computer
-//! (`docs/protocol/compatibility/wormhole.md`). **Not yet tested** with other
-//! Magic Wormhole programs, across a real network, or on other systems.
+//! Tested against the Python program 0.25.0 and wormhole-william 1.0.8, both
+//! ways, on one Windows computer (`docs/protocol/compatibility/wormhole.md`).
+//! **Not yet tested** with other Magic Wormhole programs, between two
+//! computers, or on other systems.
 //!
 //! What it does not do: text messages, Dilation, receiving a code by sending
 //! (`role=leader`), servers that ask for proof of work, resuming, and
