@@ -2,6 +2,7 @@
 //! endpoint (`docs/protocol/extensions/lan-bindings.md`). An experiment, for a
 //! network that blocks UDP.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
@@ -13,6 +14,7 @@ use socket2::{Domain, Socket, Type};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
+use tokio::time::Instant;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use crate::connection::Connection;
@@ -71,11 +73,7 @@ impl LanTcp {
             }
         }
         let (server, client) = tls(key)?;
-        let mut listeners = Listeners {
-            addr,
-            sockets: Vec::new(),
-            has_lan: false,
-        };
+        let mut listeners = Listeners::new(addr);
         listeners
             .follow(&Networks::now())
             .map_err(Error::connection)?;
@@ -253,27 +251,48 @@ impl LanTcp {
     }
 }
 
+type Interface = (IpAddr, u32);
+
 #[derive(Debug)]
 struct Listeners {
     /// An explicit binding, or an unspecified address for a node. All share a port.
     addr: SocketAddr,
     sockets: Vec<Listener>,
     has_lan: bool,
+    /// A LAN address and the card that refused it (possibly loopback).
+    denied: HashMap<(Interface, Interface), Instant>,
 }
 
 #[derive(Debug)]
 struct Listener {
-    own: (IpAddr, u32),
+    own: Interface,
     socket: TcpListener,
 }
 
 impl Listeners {
-    /// Retire only listeners whose interface went away. A failed bind is
-    /// retried on the next look and never gets into a link.
+    fn new(addr: SocketAddr) -> Self {
+        Self {
+            addr,
+            sockets: Vec::new(),
+            has_lan: false,
+            denied: HashMap::new(),
+        }
+    }
+
+    /// Retire only listeners whose interface went away. Failed binds never
+    /// get into a link.
     fn follow(&mut self, networks: &Networks) -> std::io::Result<()> {
+        self.follow_with(networks, listen)
+    }
+
+    fn follow_with(
+        &mut self,
+        networks: &Networks,
+        mut bind: impl FnMut(SocketAddr, Interface) -> std::io::Result<TcpListener>,
+    ) -> std::io::Result<()> {
         let addr = self.addr;
         let ip = addr.ip().to_canonical();
-        let wanted = |&(own, index): &(IpAddr, u32)| {
+        let wanted = |&(own, index): &Interface| {
             if ip.is_unspecified() {
                 return own.is_ipv4();
             }
@@ -295,9 +314,28 @@ impl Listeners {
         self.has_lan = targets.iter().any(|(ip, _)| !ip.is_loopback());
         self.sockets
             .retain(|listener| targets.contains(&listener.own));
+        let now = Instant::now();
+        self.denied.retain(|(target, via), until| {
+            now < *until
+                && targets.contains(target)
+                && (target == via || networks.interfaces().any(|card| card == *via))
+        });
         if targets.is_empty() && ip.is_unspecified() {
             return Ok(());
         }
+        // A phone may forbid binding to a card for as long as the app runs.
+        // Avoid enumerating every card again each second on a refusal.
+        let mut open = |addr, target, via| {
+            if self.denied.contains_key(&(target, via)) {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            bind(addr, via).inspect_err(|error| {
+                if cfg!(unix) && error.kind() == std::io::ErrorKind::PermissionDenied {
+                    self.denied
+                        .insert((target, via), now + Duration::from_secs(15));
+                }
+            })
+        };
         let mut last = std::io::Error::from(std::io::ErrorKind::AddrNotAvailable);
         for own in targets {
             let mut here = self.addr;
@@ -306,7 +344,7 @@ impl Listeners {
             }
             let bound = self.sockets.iter().filter(|l| l.own == own).count();
             if bound == 0 {
-                let socket = match listen(here, own) {
+                let socket = match open(here, own, own) {
                     Ok(socket) => socket,
                     Err(error) => {
                         if last.kind() != std::io::ErrorKind::AddrInUse {
@@ -328,7 +366,7 @@ impl Listeners {
                 && local.1 != own.1
             {
                 here.set_port(self.addr.port());
-                if let Ok(socket) = listen(here, local) {
+                if let Ok(socket) = open(here, own, local) {
                     self.sockets.push(Listener { own, socket });
                 }
             }
@@ -408,11 +446,7 @@ mod tests {
     #[tokio::test]
     #[cfg(windows)]
     async fn two_cards_with_one_address_share_a_windows_listener() {
-        let mut listeners = Listeners {
-            addr: "0.0.0.0:0".parse().unwrap(),
-            sockets: Vec::new(),
-            has_lan: false,
-        };
+        let mut listeners = Listeners::new("0.0.0.0:0".parse().unwrap());
         let both = lan(&[("127.0.0.1/8", 1), ("127.0.0.1/8", 2)]);
         listeners.follow(&both).unwrap();
         let [addr] = listeners.reachable()[..] else {
@@ -431,11 +465,7 @@ mod tests {
 
     #[tokio::test]
     async fn listeners_come_and_go_on_one_port() {
-        let mut listeners = Listeners {
-            addr: "0.0.0.0:0".parse().unwrap(),
-            sockets: Vec::new(),
-            has_lan: false,
-        };
+        let mut listeners = Listeners::new("0.0.0.0:0".parse().unwrap());
         let here = lan(&[("127.0.0.1/8", 0)]);
         let away = lan(&[("::1/128", 0)]);
         listeners.follow(&here).unwrap();
@@ -474,6 +504,66 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(peer, client.local_addr().unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_permission_refusal_on_the_same_card_delays_retry() {
+        use std::io::ErrorKind::{AddrInUse, PermissionDenied};
+
+        let mut listeners = Listeners::new("0.0.0.0:0".parse().unwrap());
+        let here = lan(&[("192.0.2.1/24", 2)]);
+        let mut attempts = |networks: &Networks, reason: std::io::ErrorKind| {
+            let mut seen = Vec::new();
+            let result = listeners.follow_with(networks, |_, (_, index)| {
+                seen.push(index);
+                Err(reason.into())
+            });
+            if networks.interfaces().next().is_some() {
+                assert_eq!(result.unwrap_err().kind(), reason);
+            }
+            assert!(listeners.reachable().is_empty());
+            seen
+        };
+        assert_eq!(attempts(&here, AddrInUse).len(), 1);
+        assert_eq!(attempts(&here, PermissionDenied).len(), 1);
+        tokio::time::advance(Duration::from_secs(14)).await;
+        if cfg!(unix) {
+            assert!(attempts(&here, PermissionDenied).is_empty());
+            let both = lan(&[("192.0.2.1/24", 2), ("192.0.2.1/24", 3)]);
+            assert_eq!(attempts(&both, PermissionDenied), [3]);
+        } else {
+            assert_eq!(attempts(&here, PermissionDenied).len(), 1);
+        }
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(attempts(&here, PermissionDenied).len(), 1);
+        assert!(attempts(&lan(&[]), PermissionDenied).is_empty());
+        assert_eq!(attempts(&here, AddrInUse).len(), 1);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_loopback_companion_leaves_the_lan_listener_up() {
+        let mut listeners = Listeners::new("192.0.2.1:0".parse().unwrap());
+        let here = lan(&[("192.0.2.1/24", 2), ("127.0.0.1/8", 1)]);
+        let mut socket = Some(TcpListener::bind("127.0.0.1:0").await.unwrap());
+        let mut refresh = || {
+            let mut attempts = Vec::new();
+            listeners
+                .follow_with(&here, |_, (_, via)| {
+                    attempts.push(via);
+                    if via == 2 {
+                        return Ok(socket.take().unwrap());
+                    }
+                    Err(std::io::ErrorKind::PermissionDenied.into())
+                })
+                .unwrap();
+            assert_eq!(listeners.reachable().len(), 1);
+            attempts
+        };
+        assert_eq!(refresh(), [2, 1]);
+        assert!(refresh().is_empty());
+        tokio::time::advance(Duration::from_secs(15)).await;
+        assert_eq!(refresh(), [1]);
     }
 
     #[tokio::test]
@@ -573,11 +663,7 @@ mod tests {
         let busy = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
         let addr = busy.local_addr().unwrap();
         // The per-card binds alone would all succeed on this Mac.
-        let mut cards = Listeners {
-            addr,
-            sockets: Vec::new(),
-            has_lan: false,
-        };
+        let mut cards = Listeners::new(addr);
         cards.follow(&Networks::now()).unwrap();
         assert!(!cards.sockets.is_empty());
         drop(cards);

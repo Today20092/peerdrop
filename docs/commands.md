@@ -180,7 +180,7 @@ The TCP listener binds each local address separately. If the saved port is busy 
 
 If a network appears or disappears, use the link from the latest `ready` event. When the TCP port is busy on a new address, the other listeners stay up. The link gains the new address once the port is free.
 
-On systems that deny binding a socket to its network card, including some older Linux and Android systems, a local address may be missing from the link. The listener skips that address instead of risking a reply through a VPN.
+On systems that deny binding a socket to its network card, including some older Linux and Android systems, a local address may be missing from the link. The listener skips that address to avoid a reply through a VPN. After a permission refusal on Unix, it waits 15 seconds before trying the same address and card again. A new card gets an immediate attempt.
 
 For example, a share owner can run `peerdrop serve --experimental-ranges`. After the owner grants access, run `peerdrop fetch --from album.secret --into ./photos --experimental-reuse` for each new version, with a **new** delivery ID. Keep the same destination and authenticated share owner. A new unpaired CLI `send` normally has a fresh identity, so repeated fetches from a stable host are a better fit. The receiver keeps the old file unless you explicitly request `--replace`.
 

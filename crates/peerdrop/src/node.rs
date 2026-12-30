@@ -353,6 +353,8 @@ impl Node {
     /// to finish and drop other clones first. This consumes the old endpoint
     /// even if the port is no longer available. Other policies follow the
     /// network themselves and return the same node.
+    ///
+    /// This method requires the `lan-tcp` feature, even for a UDP-only node.
     #[cfg(feature = "lan-tcp")]
     pub async fn rebind_local(mut self) -> Result<Self, Error> {
         let Some((_, requested)) = self.lan.as_ref() else {
