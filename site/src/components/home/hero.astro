@@ -41,10 +41,10 @@ import { cn } from "cn"
       </a>
       <a
         href={repo}
-        class="inline-flex h-11 items-center gap-1.5 px-2 text-sm font-medium text-primary underline-offset-4 hover:underline"
+        class={cn(buttonVariants({ variant: "link", size: "lg" }), "h-11 px-2")}
       >
-        <StarIcon className="size-4" aria-hidden="true" />
-        Star on GitHub
+        <StarIcon aria-hidden="true" />
+        Star on GitHub ↗
       </a>
     </div>
     <p class="text-sm leading-6 text-muted-foreground">
