@@ -5,11 +5,13 @@
 
 mod swarm;
 
+use crate::state::lock;
+
 use std::{
     collections::{BTreeSet, HashMap},
     net::{IpAddr, SocketAddr},
     str::FromStr,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use self::swarm::{Discoverer, DropGuard, IpClass, Peer};
@@ -56,9 +58,9 @@ pub struct MdnsAddressLookup {
     #[allow(dead_code)]
     handle: Arc<AbortOnDropHandle<()>>,
     sender: mpsc::Sender<Message>,
-    advertise: bool,
+    advertise: Arc<Mutex<bool>>,
     /// When `local_addrs` changes, we re-publish our info.
-    local_addrs: Watchable<Option<EndpointData>>,
+    pub(crate) local_addrs: Watchable<Option<EndpointData>>,
 }
 
 enum Message {
@@ -297,9 +299,11 @@ impl MdnsAddressLookup {
                     msg = recv.recv() => {
                         msg
                     }
-                    Ok(Some(data)) = addrs_change.updated() => {
+                    Ok(data) = addrs_change.updated() => {
                         tracing::trace!(?data, "Mdns address changed");
                         address_lookup.remove_all();
+                        // None: advertising was turned off.
+                        let Some(data) = data else { continue };
 
                         // apply user-supplied filter
                         let data = data.apply_filter(&filter).into_owned();
@@ -433,9 +437,19 @@ impl MdnsAddressLookup {
         Ok(Self {
             handle: Arc::new(AbortOnDropHandle::new(handle)),
             sender: send,
-            advertise,
+            advertise: Arc::new(Mutex::new(advertise)),
             local_addrs,
         })
+    }
+
+    /// Added by PeerDrop: starts or stops advertising. Off forgets what was
+    /// published, so publish again after turning it on.
+    pub(crate) fn set_advertise(&self, advertise: bool) {
+        let mut on = lock(&self.advertise);
+        *on = advertise;
+        if !advertise {
+            self.local_addrs.set(None).ok();
+        }
     }
 
     /// Subscribe to discovered endpoints.
@@ -619,7 +633,9 @@ impl AddressLookup for MdnsAddressLookup {
     }
 
     fn publish(&self, data: &EndpointData) {
-        if self.advertise {
+        // Held over the set, so a publish can't undo `set_advertise(false)`.
+        let on = lock(&self.advertise);
+        if *on {
             self.local_addrs.set(Some(data.clone())).ok();
         }
     }

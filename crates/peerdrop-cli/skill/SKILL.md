@@ -118,13 +118,19 @@ Spoken codes and pairing (`peerdrop pair --help`) need `--experimental-code`, as
 
 Only when the user asks to host one. A relay carries other people's encrypted traffic on the user's line, so the limits are the user's choice: ask for them, or keep the defaults and say what they are.
 
+For a test on this computer alone, with the user's certificate for 127.0.0.1, run `peerdrop relay run --address 127.0.0.1 --bind 127.0.0.1 --cert CERT_FILE --cert-key KEY_FILE --no-port-mapping --save`. Pass the key file by name. Never read it. `--address` alone does not restrict the listener. Check `relay status` locally. Skip outside checks and announcements.
+
+Keep the same PeerDrop home for every relay command. `relay status` reads local state. Before `relay install`, check for an existing service. A separate home does not give it a separate service name. `relay stop` leaves automatic startup enabled. Use `relay uninstall` to remove it. On Linux, uninstall leaves the account's linger setting alone.
+
+To make a relay reachable from other networks, follow these steps.
+
 1. `peerdrop relay run --name NAME --save`, with a domain name that leads to this machine. Wait for the `ready` line. It runs until stopped.
 2. `no_port_mapping`: the router did not open the port. The message names the port to forward; a person does that in the router. Then add `--no-port-mapping`. `carrier_nat`: this line cannot hold a relay. Stop and say so.
 3. `peerdrop relay check` asks another relay to reach this one. `no_checker`: none is known. Run `peerdrop relay check URL` on a machine in another network, or say that it is unchecked.
 4. `peerdrop relay install` keeps it running after a restart, and takes over from the one you started. For that, the program, the home and the certificate files must be in folders that last. `peerdrop relay status` shows limits and use, as numbers and fixed words. `peerdrop relay stop` stops it.
 
-`peerdrop describe relay run` lists the options: `--device-rate`, `--total-rate`, `--cap` (`500K`, `2M` and `20G` count in steps of 1024; a plain number is bytes), own certificates, an address in place of a name. `--announce` is an experiment: use it only if the user asks. The file `relay/key` in the home is a secret.
+`peerdrop describe relay run` lists the options. Use plain bytes for decimal limits. For example, `--total-rate 1000000 --cap 5000000000 --cap-period day` sets 1 MB/s and 5 GB per UTC day. `K`, `M` and `G` count in steps of 1024. After `relay stop`, `relay run` in the same home uses the saved options and keeps this period's usage. `--announce` is an experiment. Use it only if the user asks. The file `relay/key` in the home is a secret.
 
 If two devices on one local network cannot connect, the network may block UDP. With the user's approval, add `--experimental-lan-tcp` to `serve` and to `send` or `fetch`, and make a new link: old links do not have the TCP address. It is an experiment without an outside review.
 
-`--experimental-volunteer-relays` on `send`, `fetch` or `serve` uses relays that volunteers run. Turn it on only if the user asks: such a relay sees the device's IP address, its id and how much it sends, never file content. It needs `--relay-seed FILE` and the default route policy. `"volunteer_relay": true` in the reply says that one was used.
+`--experimental-volunteer-relays` on `send`, `fetch` or `serve` uses relays that volunteers run. Turn it on only if the user asks. A relay sees the device's IP address, its id and how much it sends, never file content. A full link may name two volunteers and the other device may contact both. A QR code names at most one. The switch needs `--relay-seed FILE` and the default route policy. `"volunteer_relay": true` in the reply says that one was used.

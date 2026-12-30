@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -99,6 +100,184 @@ def test_a_quiet_quic_connection_stays_until_the_other_peer_is_gone(tmp_path, mo
         await a.endpoint.close()
 
     asyncio.run(asyncio.wait_for(check(), 15))
+
+
+def test_a_quic_dial_lets_its_socket_go_when_its_connection_ends(tmp_path, monkeypatch):
+    """Each dial has a UDP socket of its own, and the listener that incoming connections share stays."""
+    monkeypatch.setattr(lan_quic, "HANDSHAKE", 0.5)
+    transports = []
+    made = lan_quic.Connection.connection_made
+
+    def connection_made(self, transport):
+        transports.append(transport)
+        made(self, transport)
+
+    monkeypatch.setattr(lan_quic.Connection, "connection_made", connection_made)
+
+    def is_open(transport):
+        return transport.get_extra_info("socket").fileno() != -1
+
+    async def check():
+        a, b = await peer(tmp_path / "a", lan_quic), await peer(tmp_path / "b", lan_quic)
+        listeners = [p.endpoint._transport for p in (a, b)]
+
+        def dialled():
+            return [t for t in dict.fromkeys(transports) if t not in listeners]
+
+        async def released(count):
+            async with asyncio.timeout(10):
+                while len(dialled()) < count or any(map(is_open, dialled())):
+                    await asyncio.sleep(0.05)
+            assert not a.endpoint._dialled and not b.endpoint._dialled
+            assert all(map(is_open, listeners))
+
+        async def yes(_):
+            return True
+
+        for p in (a, b):
+            p.inbox, p.ask = p.store.home / "in", yes
+        serving = [asyncio.create_task(p.serve()) for p in (a, b)]
+        source = tmp_path / "src"
+        source.mkdir()
+        (source / "large").write_bytes(os.urandom(2_000_000))
+        for _ in range(3):
+            out = await push(a, invitation(b), [source])
+            assert {i["status"] for i in out["items"]} == {"saved"}, out
+        await released(3)
+        out = await push(b, invitation(a), [source])  # to a's listener, after a's dials let go
+        assert {i["status"] for i in out["items"]} == {"saved"}, out
+        for task in serving:
+            task.cancel()
+        await released(4)
+
+        with socket.socket(type=socket.SOCK_DGRAM) as silent:
+            silent.bind(("127.0.0.1", 0))
+            dead = "127.0.0.1:%d" % silent.getsockname()[1]
+            with pytest.raises(bindings.Gone):
+                await a.endpoint.connect(
+                    SimpleNamespace(id=b.endpoint.id, direct_addresses=lambda: [dead]), frames.ALPN
+                )
+        await released(5)
+
+        addr = SimpleNamespace(id=b.endpoint.id, direct_addresses=b.endpoint.bound_sockets)
+        _, theirs = await asyncio.gather(a.endpoint.connect(addr, frames.ALPN), LanTcp().accept(b.endpoint))
+        theirs.close(0)  # the other side ends it
+        await released(6)
+
+        wrong = SimpleNamespace(id=b.endpoint.id, direct_addresses=a.endpoint.bound_sockets)
+        with pytest.raises(bindings.Gone, match="another peer"):
+            await b.endpoint.connect(wrong, frames.ALPN)
+        await released(7)
+
+        loop = asyncio.get_running_loop()
+        later, pings = loop.call_later, []
+
+        def schedule(delay, callback, *args, **kwargs):
+            timer = later(delay, callback, *args, **kwargs)
+            if getattr(callback, "__func__", None) is lan_quic.Connection._keep_alive:
+                pings.append(timer)
+            return timer
+
+        monkeypatch.setattr(loop, "call_later", schedule)
+        live, theirs = await asyncio.gather(a.endpoint.connect(addr, frames.ALPN), LanTcp().accept(b.endpoint))
+        await a.endpoint.close()
+        async with asyncio.timeout(5):  # well before the idle timeout: it heard the close
+            assert (await theirs.closed()).startswith("closed by peer")
+        assert live.close_reason() and not any(map(is_open, dialled()))
+        assert len(pings) == 2 and all(timer.cancelled() for timer in pings)
+        await b.endpoint.close()
+        await asyncio.sleep(0.1)
+        assert not any(map(is_open, transports))
+
+    asyncio.run(asyncio.wait_for(check(), 60))
+
+
+def test_closing_the_endpoint_stops_a_quic_handshake(tmp_path, monkeypatch):
+    async def check():
+        a = await peer(tmp_path / "a", lan_quic)
+        started = asyncio.get_running_loop().create_future()
+        ready = lan_quic.Connection.ready
+
+        async def waiting(conn):
+            started.set_result(conn)
+            await ready(conn)
+
+        monkeypatch.setattr(lan_quic.Connection, "ready", waiting)
+        with socket.socket(type=socket.SOCK_DGRAM) as silent:
+            silent.bind(("127.0.0.1", 0))
+            address = "127.0.0.1:%d" % silent.getsockname()[1]
+            # Twice: the second attempt starts after the close, and must not make a connection.
+            addr = SimpleNamespace(id=a.endpoint.id, direct_addresses=lambda: [address] * 2)
+            attempt = asyncio.create_task(a.endpoint.connect(addr, frames.ALPN))
+            conn = await started
+            await a.endpoint.close()
+            assert conn._transport.is_closing()
+            with pytest.raises(bindings.Gone):
+                await attempt
+            assert not a.endpoint._dialled
+
+    asyncio.run(asyncio.wait_for(check(), 5))
+
+
+def test_quic_dials_are_owned_while_the_race_finishes(tmp_path, monkeypatch):
+    """A winner can already be gone, and a runner-up can still be closing."""
+
+    async def check():
+        a, b = await peer(tmp_path / "a", lan_quic), await peer(tmp_path / "b", lan_quic)
+        addr = SimpleNamespace(id=b.endpoint.id, direct_addresses=b.endpoint.bound_sockets)
+        late = []
+
+        async def finish(dial, addresses):
+            address = next(iter(addresses))
+            winner = await dial(address)
+            winner.close(0)
+            await winner.closed()
+            other = await dial(address)
+            other.close(0)
+            late.append(other)
+            return winner
+
+        monkeypatch.setattr(lan_quic, "race", finish)
+        try:
+            winner = await a.endpoint.connect(addr, frames.ALPN)
+            assert winner not in a.endpoint._dialled
+        finally:
+            await a.endpoint.close()
+            await b.endpoint.close()
+        assert late[0]._transport.is_closing()
+
+    asyncio.run(asyncio.wait_for(check(), 10))
+
+
+def test_cancelling_while_other_dials_stop_closes_both_connections(monkeypatch):
+    monkeypatch.setattr(bindings, "HEAD_START", 0)
+
+    async def check():
+        started, stopping = asyncio.Event(), asyncio.Event()
+        closed = []
+
+        async def dial(address):
+            if address == "winner":
+                await started.wait()
+            else:
+                started.set()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    stopping.set()
+                    # The other connection becomes ready as its cancellation arrives.
+                    with suppress(asyncio.CancelledError):
+                        await asyncio.Event().wait()
+            return SimpleNamespace(close=lambda _: closed.append(address))
+
+        race = asyncio.create_task(bindings.race(dial, ["winner", "late"]))
+        await stopping.wait()
+        race.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await race
+        assert sorted(closed) == ["late", "winner"]
+
+    asyncio.run(asyncio.wait_for(check(), 5))
 
 
 def test_attempts_are_limited_and_only_one_connection_stays(monkeypatch):
