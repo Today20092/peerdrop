@@ -60,6 +60,15 @@ impl LanTcp {
             listener_socket(addr)
                 .and_then(|socket| socket.bind(&addr.into()))
                 .map_err(Error::connection)?;
+            // Winsock permits an IPv4 bind over a dual-stack server that answers IPv4.
+            #[cfg(windows)]
+            if let Ok(dual) = Socket::new(Domain::IPV6, Type::STREAM, None)
+                && dual.set_only_v6(false).is_ok()
+                && let Err(error) = dual.bind(&SocketAddr::from(([0; 8], addr.port())).into())
+                && error.kind() == std::io::ErrorKind::AddrInUse
+            {
+                return Err(Error::connection(error));
+            }
         }
         let (server, client) = tls(key)?;
         let mut listeners = Listeners {
@@ -534,6 +543,31 @@ mod tests {
         let _client = TcpStream::connect(bound).await.unwrap();
         assert_eq!(here.accept().await.unwrap().0.local_addr().unwrap(), bound);
         assert_eq!(here.reachable(), [bound]);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_dual_stack_server_already_answers_ipv4() {
+        if !Networks::now().holds(&"[::1]:0".parse().unwrap()) {
+            return;
+        }
+        let busy = Socket::new(Domain::IPV6, Type::STREAM, None).unwrap();
+        busy.set_only_v6(false).unwrap();
+        busy.bind(&SocketAddr::from(([0; 8], 0)).into()).unwrap();
+        busy.listen(1).unwrap();
+        let held = busy.local_addr().unwrap();
+        let port = held.as_socket().unwrap().port();
+        let addr = SocketAddr::from(([0, 0, 0, 0], port));
+        assert!(matches!(
+            LanTcp::listen(&[1; 32], addr),
+            Err(Error::Connection(_))
+        ));
+        drop(busy);
+        let v6 = Socket::new(Domain::IPV6, Type::STREAM, None).unwrap();
+        v6.set_only_v6(true).unwrap();
+        v6.bind(&held).unwrap();
+        v6.listen(1).unwrap();
+        LanTcp::listen(&[1; 32], addr).unwrap();
     }
 
     #[cfg(target_os = "macos")]
