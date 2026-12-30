@@ -15,7 +15,11 @@ use peerdrop::v2::relays::{self, Body, Entry, Limits, Message, Seed};
 use rustls::pki_types::CertificateDer;
 use tokio::sync::Semaphore;
 
-use super::limits::Clock;
+pub type Clock = std::sync::Arc<dyn Fn() -> u64 + Send + Sync>;
+
+pub fn system_clock() -> Clock {
+    std::sync::Arc::new(|| crate::home::now_ms() / 1000)
+}
 
 /// How long one check of another relay may take.
 const DEADLINE: Duration = Duration::from_secs(10);
@@ -261,6 +265,27 @@ fn why(error: &reqwest::Error) -> &'static str {
         source = error.source();
     }
     "closed"
+}
+
+impl peerdrop::relay_server::Directory for Book {
+    fn own(&self) -> Option<Entry> {
+        self.own()
+    }
+
+    fn list(&self) -> Vec<Entry> {
+        self.list()
+    }
+
+    fn announces(&self) -> bool {
+        self.announces
+    }
+
+    fn answer<'a>(
+        &'a self,
+        body: &'a [u8],
+    ) -> std::pin::Pin<Box<dyn Future<Output = Option<Message>> + Send + 'a>> {
+        Box::pin(self.answer(body))
+    }
 }
 
 impl Book {

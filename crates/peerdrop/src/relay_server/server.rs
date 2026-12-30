@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::v2::relays;
 use bytes::Bytes;
 use http::header::{ACCESS_CONTROL_ALLOW_ORIGIN, CONTENT_TYPE};
 use http::{HeaderMap, Method, Request, Response, StatusCode};
@@ -16,16 +17,13 @@ use hyper::service::{Service as _, service_fn};
 use hyper_util::rt::TokioIo;
 use iroh_relay::server::http_server::{BytesBody, RelayService, RelayServiceWithNotify};
 use iroh_relay::server::streams::MaybeTlsStream;
-use iroh_relay::tls::{CaTlsConfig, default_provider};
-use n0_future::StreamExt;
-use peerdrop::v2::relays;
+use iroh_relay::tls::default_provider;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Notify, watch};
-use tokio_rustls_acme::caches::DirCache;
+use tokio::net::TcpStream;
+use tokio::sync::Notify;
 
-use super::list::Book;
+use super::Directory;
 
 /// A connection that is no relay client yet ends after this long.
 const ESTABLISH: Duration = Duration::from_secs(30);
@@ -33,9 +31,9 @@ const CHALLENGE: &str = "X-Iroh-Challenge";
 const CHALLENGE_ANSWER: &str = "X-Iroh-Response";
 
 /// How the server shows who it is.
-#[derive(Clone)]
+#[non_exhaustive]
 pub enum Tls {
-    /// Plain HTTP.
+    /// Plain HTTP for isolated tests. Exposes endpoint metadata and relay control traffic.
     None,
     /// With the certificate that the owner gave.
     Files(tokio_rustls::TlsAcceptor),
@@ -73,31 +71,6 @@ impl Tls {
         ))))
     }
 
-    /// Asks Let's Encrypt for a certificate of `name` by TLS-ALPN-01, which
-    /// comes in on the name's port 443. Account and certificate are kept in
-    /// `cache`.
-    pub fn acme(name: &str, cache: &Path, staging: bool) -> std::io::Result<Self> {
-        let client = CaTlsConfig::default().client_config(default_provider())?;
-        let config =
-            tokio_rustls_acme::AcmeConfig::new_with_client_tls_config([name], Arc::new(client))
-                .directory_lets_encrypt(!staging)
-                .cache(DirCache::new(cache.to_owned()));
-        let mut state = config.state();
-        let server = server_config()
-            .with_no_client_auth()
-            .with_cert_resolver(state.resolver());
-        let acceptor = state.acceptor();
-        tokio::spawn(async move {
-            // Orders and renews the certificate for as long as the relay runs.
-            while let Some(event) = state.next().await {
-                if let Err(error) = event {
-                    eprintln!("certificate: {error}");
-                }
-            }
-        });
-        Ok(Self::Acme(acceptor, Arc::new(server)))
-    }
-
     async fn accept(&self, stream: TcpStream) -> Option<MaybeTlsStream> {
         match self {
             Self::None => Some(MaybeTlsStream::Plain(stream)),
@@ -117,7 +90,7 @@ impl Tls {
 
 pub struct Server {
     pub relay: RelayService,
-    pub book: Arc<Book>,
+    pub book: Option<Arc<dyn Directory>>,
     pub tls: Tls,
 }
 
@@ -143,32 +116,17 @@ fn empty(status: StatusCode) -> Response<BytesBody> {
 const JSON: &str = "application/json";
 
 impl Server {
-    /// Serves the connections of `listener` until `stop` says so.
-    pub async fn run(self: Arc<Self>, listener: TcpListener, mut stop: watch::Receiver<bool>) {
-        loop {
-            let accepted = tokio::select! {
-                accepted = listener.accept() => accepted,
-                _ = stop.changed() => return,
-            };
-            let Ok((stream, _)) = accepted else {
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                continue;
-            };
-            let server = self.clone();
-            tokio::spawn(async move {
-                let _ = stream.set_nodelay(true);
-                let established = Arc::new(Notify::new());
-                let serve = server.clone().serve(stream, established.clone());
-                tokio::pin!(serve);
-                // The deadline ends once a relay client is established.
-                tokio::select! {
-                    _ = &mut serve => return,
-                    _ = established.notified() => {}
-                    _ = tokio::time::sleep(ESTABLISH) => return,
-                }
-                serve.await;
-            });
+    pub async fn handle(self: Arc<Self>, stream: TcpStream) {
+        let _ = stream.set_nodelay(true);
+        let established = Arc::new(Notify::new());
+        let serve = self.serve(stream, established.clone());
+        tokio::pin!(serve);
+        tokio::select! {
+            _ = &mut serve => return,
+            _ = established.notified() => {}
+            _ = tokio::time::sleep(ESTABLISH) => return,
         }
+        serve.await;
     }
 
     async fn serve(self: Arc<Self>, stream: TcpStream, established: Arc<Notify>) {
@@ -189,8 +147,9 @@ impl Server {
         established: Arc<Notify>,
     ) -> Response<BytesBody> {
         let path = request.uri().path().to_owned();
-        match (request.method().clone(), path.as_str()) {
-            (Method::GET, "/relay") => {
+        let book = self.book.as_deref();
+        match (request.method().clone(), path.as_str(), book) {
+            (Method::GET, "/relay", _) => {
                 let relay = RelayServiceWithNotify::with_timeout(
                     self.relay.clone(),
                     established,
@@ -199,22 +158,22 @@ impl Server {
                 let answered = relay.call(request).await;
                 answered.unwrap_or_else(|_| empty(StatusCode::INTERNAL_SERVER_ERROR))
             }
-            (Method::GET, "/ping") => empty(StatusCode::OK),
-            (Method::GET, "/generate_204") => no_content(request.headers()),
-            (Method::GET, relays::ENTRY_PATH) => match self.book.own() {
+            (Method::GET, "/ping", _) => empty(StatusCode::OK),
+            (Method::GET, "/generate_204", _) => no_content(request.headers()),
+            (Method::GET, relays::ENTRY_PATH, Some(book)) => match book.own() {
                 Some(entry) => full(StatusCode::OK, JSON, serde_json::json!(entry).to_string()),
                 None => empty(StatusCode::NOT_FOUND),
             },
-            (Method::GET, relays::LIST_PATH) => {
-                full(StatusCode::OK, JSON, relays::write_copy(&self.book.list()))
+            (Method::GET, relays::LIST_PATH, Some(book)) => {
+                full(StatusCode::OK, JSON, relays::write_copy(&book.list()))
             }
             // One that is not on the list checks no relays for strangers.
-            (Method::POST, relays::LIST_PATH) if self.book.announces => {
+            (Method::POST, relays::LIST_PATH, Some(book)) if book.announces() => {
                 let body = Limited::new(request.into_body(), relays::MAX_COPY_BYTES);
                 let Ok(body) = body.collect().await else {
                     return empty(StatusCode::PAYLOAD_TOO_LARGE);
                 };
-                match self.book.answer(&body.to_bytes()).await {
+                match book.answer(&body.to_bytes()).await {
                     Some(message) => {
                         let text = serde_json::to_vec(&message).unwrap_or_default();
                         full(StatusCode::OK, JSON, text)
@@ -222,7 +181,7 @@ impl Server {
                     None => empty(StatusCode::BAD_REQUEST),
                 }
             }
-            (Method::OPTIONS, relays::LIST_PATH) => {
+            (Method::OPTIONS, relays::LIST_PATH, Some(_)) => {
                 let mut response = empty(StatusCode::NO_CONTENT);
                 let headers = response.headers_mut();
                 let allow = http::HeaderValue::from_static("GET, POST");
@@ -231,11 +190,15 @@ impl Server {
                 headers.insert(http::header::ACCESS_CONTROL_ALLOW_HEADERS, allow);
                 response
             }
-            (Method::GET, "/") => {
-                let page = "A PeerDrop volunteer relay. https://github.com/Today20092/peerdrop\n";
+            (Method::GET, "/", _) => {
+                let page = if book.is_some() {
+                    "A PeerDrop volunteer relay. https://github.com/Today20092/peerdrop\n"
+                } else {
+                    "A PeerDrop relay.\n"
+                };
                 full(StatusCode::OK, "text/plain; charset=utf-8", page)
             }
-            (Method::GET, "/robots.txt") => {
+            (Method::GET, "/robots.txt", _) => {
                 full(StatusCode::OK, "text/plain", "User-agent: *\nDisallow: /\n")
             }
             _ => empty(StatusCode::NOT_FOUND),

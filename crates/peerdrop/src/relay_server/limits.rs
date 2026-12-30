@@ -13,11 +13,11 @@ use tokio::time::Instant;
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 pub fn system_clock() -> Clock {
-    Arc::new(|| crate::home::now_ms() / 1000)
+    Arc::new(|| crate::now_ms() / 1000)
 }
 
 /// How long a data cap counts before it starts again, in UTC.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Period {
     Day,
@@ -42,7 +42,7 @@ fn first_day(year: i64, month: i64) -> i64 {
 
 impl Period {
     /// A number for the period that `now` is in, and the second it ends.
-    pub fn at(self, now: u64) -> (u64, u64) {
+    fn at(self, now: u64) -> (u64, u64) {
         let days = now / 86_400;
         match self {
             Self::Day => (days, (days + 1) * 86_400),
@@ -121,7 +121,7 @@ pub struct Usage {
 }
 
 impl Usage {
-    pub fn new(cap: Option<u64>, period: Period, clock: Clock) -> Self {
+    pub(super) fn new(cap: Option<u64>, period: Period, clock: Clock) -> Self {
         let counted = Counted {
             period: period.at(clock()).0,
             bytes: 0,
@@ -153,7 +153,7 @@ impl Usage {
 
     /// Counts bytes that pass. `false`: the cap is reached with them, and
     /// every connection ends.
-    pub fn add(&self, bytes: usize) -> bool {
+    pub(super) fn add(&self, bytes: usize) -> bool {
         let mut counted = self.now();
         let before = counted.bytes;
         counted.bytes = before.saturating_add(bytes as u64);
@@ -167,7 +167,7 @@ impl Usage {
     }
 
     /// Changes each time the cap is reached.
-    pub fn full(&self) -> watch::Receiver<u64> {
+    pub(super) fn full(&self) -> watch::Receiver<u64> {
         self.full.subscribe()
     }
 
@@ -179,15 +179,16 @@ impl Usage {
     }
 
     /// Takes up the count that an earlier run kept, if it is of this period.
-    pub fn load(&self, file: &Path) {
-        let kept = std::fs::read(file).ok();
-        let kept = kept.and_then(|bytes| serde_json::from_slice::<Counted>(&bytes).ok());
+    pub fn load(&self, file: &Path) -> std::io::Result<()> {
+        let kept: Counted = serde_json::from_slice(&std::fs::read(file)?)?;
         let mut counted = self.now();
-        if let Some(kept) = kept.filter(|kept| kept.period == counted.period) {
+        if kept.period == counted.period {
             counted.bytes = counted.bytes.max(kept.bytes);
         }
+        Ok(())
     }
 
+    /// Save to a dedicated file in a private directory. Replaces its .tmp sibling.
     pub fn save(&self, file: &Path) -> std::io::Result<()> {
         let counted = *self.now();
         let text = serde_json::to_vec(&counted).map_err(std::io::Error::from)?;
@@ -282,10 +283,10 @@ mod tests {
         usage.add(700);
         usage.save(&file).unwrap();
         let again = Usage::new(Some(1000), Period::Month, clock);
-        again.load(&file);
+        again.load(&file).unwrap();
         assert_eq!(again.state().0, 700);
         let later = Usage::new(Some(1000), Period::Month, Arc::new(|| DEC_2026));
-        later.load(&file);
+        later.load(&file).unwrap();
         assert_eq!(later.state().0, 0);
     }
 }
