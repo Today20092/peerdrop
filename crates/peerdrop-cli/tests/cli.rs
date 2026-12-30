@@ -731,7 +731,7 @@ fn a_send_whose_receiver_dies_goes_on_later() {
 }
 
 #[test]
-fn a_send_killed_with_its_receiver_part_way_says_it_is_unsure() {
+fn stopping_both_programs_mid_send_leaves_delivery_unconfirmed() {
     let (a, b) = (Machine::new(), Machine::new());
     let serve = a.serve(&[]);
     let bytes = noise(4_000_000);
@@ -773,6 +773,8 @@ fn a_send_killed_with_its_receiver_part_way_says_it_is_unsure() {
         assert_eq!(code, 4, "{word}: {reply}");
         assert_eq!(reply["recovery"], "confirm_copy", "{word}: {reply}");
         assert_eq!(reply["next"][0], "peerdrop retry big --accept-copy");
+        assert_eq!(reply["next_steps"][0]["ready"], false);
+        assert_eq!(reply["next_steps"][0]["needs"][0], "approval");
         let message = reply["message"].as_str().unwrap();
         assert!(
             message.contains("cannot confirm how much arrived"),
@@ -1794,7 +1796,7 @@ fn version_2_sends_with_a_token_and_without_one() {
     drop(serve);
     let saved = names(&a.path("inbox"));
     std::fs::rename(a.path("home/state"), a.path("old-state")).unwrap();
-    let _serve = a.serve(&[]);
+    let serve = a.serve(&[]);
     forget();
     let (code, reply) = b.run(&["check", "job"]);
     assert_eq!(code, 4, "{reply}");
@@ -1812,6 +1814,17 @@ fn version_2_sends_with_a_token_and_without_one() {
     assert_eq!(reply["recovery"], "confirm_copy");
     assert_eq!(b.direct_attempts(), before + 1);
     assert_eq!(names(&a.path("inbox")), saved);
+
+    // A retry that never connects cannot prove the receiver took nothing.
+    drop(serve);
+    let (code, reply) = b.run(&["retry", "job", "--accept-copy", "--timeout", "1s"]);
+    assert_eq!(code, 6, "{reply}");
+    let _serve = a.serve(&[]);
+    let (code, reply) = b.run(&["check", "job"]);
+    assert_eq!(code, 4, "{reply}");
+    assert_eq!(reply["state"], "unknown");
+    let message = reply["message"].as_str().unwrap();
+    assert!(message.contains("cannot confirm"), "{message}");
 }
 
 #[test]

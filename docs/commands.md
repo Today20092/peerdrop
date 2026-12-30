@@ -537,7 +537,7 @@ An app moving to the background can run `peerdrop pause ID --backgrounded` for e
 
 ## When it did not arrive
 
-The reply's `reason` has a stable name. Keep the same transfer `id` when you retry. PeerDrop skips files the receiver confirms it already has.
+The reply's `reason` has a stable name. Keep the same transfer `id` when you retry. PeerDrop skips files the receiver confirms it already has and can resume a partial file.
 
 If both programs stop mid-transfer, run `peerdrop check ID` once the receiver is back. If `recovery` is `confirm_copy`, the receiver may have part of a file or a complete copy. Check with the recipient first. Use `peerdrop retry ID --accept-copy` only if the owner agrees to risk a second copy.
 

@@ -739,7 +739,7 @@ async fn check_once(home: &Home, id: &str) -> Result<Reply> {
         }
         // Unknown, or an answer of a later version.
         _ => reply(Exit::Unconfirmed, "unknown")
-            .with("message", "the receiver never took this transfer")
+            .with("message", "the receiver cannot confirm what arrived")
             .recover(id, Recovery::Retry),
     })
 }
@@ -1652,7 +1652,7 @@ pub fn sent_reply(report: SendReport) -> Reply {
 }
 
 fn unconfirmed() -> Reply {
-    let message = "the sender cannot confirm what the receiver saved";
+    let message = "the sender cannot confirm that the receiver saved everything";
     Reply::fail(Exit::Unconfirmed, "unconfirmed", message)
 }
 
