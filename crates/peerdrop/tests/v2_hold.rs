@@ -103,6 +103,11 @@ fn it_signs_what_the_python_peer_signs() {
         let signed = permission.sign(&secret).unwrap();
         assert_eq!(json!(signed), case["statement"]);
         assert_eq!(permission.sign(&SecretKey::generate()), Err(Invalid));
+        let unclear = Permission {
+            holder: Holder::Named("any".into()),
+            ..permission.clone()
+        };
+        assert_eq!(unclear.sign(&secret), Err(Invalid));
         let endless = Permission {
             expires_at_ms: permission.signed_ms,
             ..permission

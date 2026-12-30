@@ -1767,7 +1767,7 @@ A sender checks this before it connects to a holder, and the holder before it re
 | `outcome` | `saved`: verified and durably saved. `declined`: its person, or a rule that they set, doesn't want this file. `withdrawn`: it takes no more copies under this permission, which says nothing about the file |
 | `signed_ms` | When it was signed. For display only: no reader refuses a result by its time |
 
-Every field is required. An unknown `outcome` is invalid, and not a fallback, because only these three are final. A reader takes a result only if `hold_id`, `recipient`, `sender` and `sealed_blake3` all equal its own record. Then it doesn't matter who brought it. **Without a valid result a send stays open**, whatever a holder says about it. A recipient stores a result before it sends it, and never signs two for one `hold_id`.
+Every field is required. An unknown `outcome` is invalid, and has no fallback. **Only `saved` and `declined` end the send.** After `withdrawn` it stays open, for a direct delivery or another holder that the recipient permits. A reader takes a result only if `hold_id`, `recipient`, `sender` and `sealed_blake3` all equal its own record. Then it doesn't matter who brought it. **Without a valid result a send stays open**, whatever a holder says about it. A recipient stores a result before it sends it, and never signs two for one `hold_id`.
 
 **What a signature doesn't hide.** A permission shows any reader that this recipient lets this sender use a holder. A result shows how a file ended. Both can be shown to others, who can check them too.
 

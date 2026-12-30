@@ -3025,6 +3025,7 @@ FILES["hold-v2.json"] = {
         permission_case("one bit of the signature changed", flip),
         permission_case("a signature in capitals", dict(usual, sig=usual["sig"].upper())),
         permission_case("a short signature", dict(usual, sig=usual["sig"][:-2])),
+        permission_case("a statement as a list", [usual["body"], usual["sig"]]),
         permission_case("no signature", {"body": usual["body"]}),
         permission_case("no body", {"sig": usual["sig"]}),
         permission_case("an empty body", hold_statement(b"")),

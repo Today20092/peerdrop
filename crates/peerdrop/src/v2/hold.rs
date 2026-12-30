@@ -7,16 +7,16 @@
 //!
 //! An app that carries its own messages through a holder can use it now: ask
 //! [`Permission::allows`] before a file goes to a holder, and end a send only
-//! on an [`Outcome`] that [`Outcome::read`] gave.
+//! on a `Saved` or `Declined` that [`Outcome::read`] gave.
 
 use std::fmt;
 
 use data_encoding::{BASE64URL_NOPAD, HEXLOWER};
 use iroh::{PublicKey, SecretKey, Signature};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use super::frame::Fields;
+use super::frame::{Fields, object};
 
 /// What a recipient signs before the bytes of a permission.
 pub const PERMISSION_PREFIX: &[u8] = b"peerdrop x-peerdrop-hold permission v1\0";
@@ -46,10 +46,23 @@ impl std::error::Error for Invalid {}
 
 /// A signed statement as it travels. Pass both fields on as they came: the
 /// signature is over the exact bytes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Statement {
     pub body: String,
     pub sig: String,
+}
+
+/// By hand, because the derived one also reads a list of the two values.
+impl<'de> Deserialize<'de> for Statement {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Both {
+            body: String,
+            sig: String,
+        }
+        let Both { body, sig } = object(from)?;
+        Ok(Self { body, sig })
+    }
 }
 
 impl Statement {
@@ -177,7 +190,9 @@ impl Permission {
     pub fn sign(&self, recipient: &SecretKey) -> Result<Statement, Invalid> {
         let signed = Statement::sign(recipient, PERMISSION_PREFIX, self)?;
         let signer = recipient.public().to_string();
-        Self::read(&signed, &signer).map(|_| signed)
+        // Equal, because `Named("any")` would read as `Any`.
+        let same = Self::read(&signed, &signer)? == *self;
+        same.then_some(signed).ok_or(Invalid)
     }
 
     /// The permission in `statement`, if `recipient` signed it. This says
