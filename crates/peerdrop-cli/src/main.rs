@@ -12,6 +12,7 @@ mod network;
 mod pair;
 mod relay;
 mod reply;
+mod sendme;
 mod serve;
 mod service;
 mod tokens;
@@ -64,8 +65,9 @@ enum Command {
     ///
     /// Example: peerdrop fetch --from album.secret --into ./album
     Fetch(FetchArgs),
-    /// Ask the receiver whether a transfer arrived. Sends no files. Uses the
-    /// original link and route settings, including `--local`
+    /// Ask the receiver whether a transfer arrived. Sends no files
+    ///
+    /// Uses the original link and route settings, including `--local`.
     ///
     /// Example: peerdrop check nightly-report-3
     Check {
@@ -76,8 +78,9 @@ enum Command {
         #[arg(long, value_parser = duration, value_name = "TIME")]
         wait: Option<Duration>,
     },
-    /// Go on with a transfer that did not finish. What arrived is not sent
-    /// again. Uses the original link and route settings, including `--local`
+    /// Go on with a transfer that did not finish. What arrived is not sent again
+    ///
+    /// Uses the original link and route settings, including `--local`.
     ///
     /// Example: peerdrop retry nightly-report-3
     Retry {
@@ -209,6 +212,10 @@ enum Command {
     /// outside the project has reviewed its security
     #[command(subcommand)]
     Wormhole(wormhole::WormholeCommand),
+    /// Receive files from the sendme program, by its ticket. It is not PeerDrop,
+    /// and nobody outside the project has reviewed its security
+    #[command(subcommand)]
+    Sendme(sendme::SendmeCommand),
     /// Check this machine and its network, and print facts that are safe to pass
     /// on: counts and fixed words, but no name, id, address, link or token
     ///
@@ -276,7 +283,9 @@ async fn command() -> ExitCode {
             let clean = |text: &str| {
                 let wormhole = std::env::args().any(|arg| arg == "wormhole");
                 let codes = std::env::args().filter(|arg| {
-                    Code::parse(arg).is_ok() || (wormhole && links::is_wormhole_code(arg))
+                    Code::parse(arg).is_ok()
+                        || links::is_ticket(arg)
+                        || (wormhole && links::is_wormhole_code(arg))
                 });
                 codes.fold(reply::redact(text), |text, code| text.replace(&code, "***"))
             };
@@ -322,6 +331,10 @@ fn usage(error: &clap::Error, message: String, clean: impl Fn(&str) -> String) -
     ] {
         let words = match error.get(kind) {
             Some(ContextValue::String(word)) => vec![clean(word)],
+            // clap puts the closest one last.
+            Some(ContextValue::Strings(words)) if field == "suggestion" => {
+                words.iter().rev().map(|w| clean(w)).collect()
+            }
             Some(ContextValue::Strings(words)) => words.iter().map(|w| clean(w)).collect(),
             _ => continue,
         };
@@ -419,6 +432,7 @@ async fn dispatch(home: &Home, command: Command) -> Result<Reply> {
         Command::Discover { time } => transfer::discover(&home, time).await,
         Command::Localsend(command) => localsend::run(&home, command).await,
         Command::Wormhole(command) => wormhole::run(&home, command).await,
+        Command::Sendme(command) => sendme::run(command).await,
         Command::Relay(command) => relay::run(&home, command).await,
         Command::Id => {
             let peer = peer_id(&home.key()?);

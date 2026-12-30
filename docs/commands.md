@@ -376,6 +376,20 @@ It uses the public servers of the Magic Wormhole project. The mailbox server see
 
 There is no `check` or `retry`: a transfer that broke starts again with a new code. Empty folders and the times of files do not go over. A folder to send has to be under 4 GB.
 
+## Receive from sendme
+
+[sendme](https://github.com/n0-computer/sendme) is another program, and speaks another protocol. `sendme send` prints a ticket. Whoever has it can fetch the files while that program runs, so it is a secret. Put it in a file, or type it after `--ticket -`:
+
+```sh
+peerdrop sendme receive --ticket ticket.txt --into ./inbox
+```
+
+Nobody is asked again: the ticket is the yes. `--max-bytes` refuses more than that. `"state":"arrived"` means that every file is checked and in the folder. The sender does not hear that. There is no `check` or `retry`, and a transfer that broke starts again from the beginning.
+
+The two devices connect directly if they can. If not, the encrypted bytes go over the relay that the ticket names. The public relays that `fetch` uses are allowed. A ticket that names another one ends with `relay_not_allowed` before anybody is contacted. `relay` in the reply is its address, written by whoever made the ticket. Allow it with `--relay`, or use none with `--direct`.
+
+The command does not send to sendme. No person outside the project has reviewed its security.
+
 ## Stay on this network
 
 `--local` alone skips public address lookup, router port mapping and relays. It can still dial public or VPN addresses in the link. Use the route policy below to limit which addresses PeerDrop may contact.

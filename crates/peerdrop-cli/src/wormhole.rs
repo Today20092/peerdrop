@@ -73,12 +73,19 @@ pub struct How {
     /// Use no relay, also not one that the other side names
     #[arg(long, conflicts_with = "relay")]
     direct: bool,
+    #[command(flatten)]
+    bounds: Bounds,
+}
+
+/// How long a transfer over another protocol may take, and what it shows.
+#[derive(Debug, clap::Args)]
+pub struct Bounds {
     /// Stop after this long, for example 10m
     #[arg(long, value_parser = crate::duration, value_name = "TIME")]
-    timeout: Option<Duration>,
+    pub timeout: Option<Duration>,
     /// Print no progress on stderr
     #[arg(long)]
-    quiet: bool,
+    pub quiet: bool,
 }
 
 impl How {
@@ -91,8 +98,10 @@ impl How {
         };
         options
     }
+}
 
-    fn events(&self) -> Events {
+impl Bounds {
+    pub fn events(&self) -> Events {
         let (quiet, last) = (self.quiet, Mutex::new(None));
         Events::new(move |event: Event| {
             if !quiet {
@@ -102,7 +111,7 @@ impl How {
     }
 
     /// Runs `work` to its end, which Ctrl+C and the timeout bring about early.
-    async fn run(&self, work: impl AsyncFnOnce(Cancel) -> Result<Reply>) -> Result<Reply> {
+    pub async fn run(&self, work: impl AsyncFnOnce(Cancel) -> Result<Reply>) -> Result<Reply> {
         let stop = Canceller::default();
         let work = work(stop.token());
         tokio::pin!(work);
@@ -140,7 +149,10 @@ impl How {
 pub async fn run(home: &Home, command: WormholeCommand) -> Result<Reply> {
     match command {
         WormholeCommand::Send { paths, how } => {
-            let ended = how.run(async |stop| send(&paths, &how, stop).await).await;
+            let ended = how
+                .bounds
+                .run(async |stop| send(&paths, &how, stop).await)
+                .await;
             Ok(ended.unwrap_or_else(|reply| reply).with("event", "ended"))
         }
         WormholeCommand::Receive {
@@ -157,7 +169,8 @@ pub async fn run(home: &Home, command: WormholeCommand) -> Result<Reply> {
             let folder = Folder::open(std::path::absolute(into)?, options)?;
             let most = max_bytes.unwrap_or(u64::MAX);
             let staging = Staging::new(home.wormhole()?, most, MAX_FILES);
-            how.run(async |stop| receive(code, folder, staging, &how, stop).await)
+            how.bounds
+                .run(async |stop| receive(code, folder, staging, &how, stop).await)
                 .await
         }
     }
@@ -167,7 +180,7 @@ async fn send(paths: &[PathBuf], how: &How, stop: Cancel) -> Result<Reply> {
     let (files, left_out) = files_alone(paths)?;
     let pending = allocate(files, how.options(), stop).await?;
     say("code", &Reply::ok(json!({ "code": pending.code.expose() })));
-    let report = pending.send(how.events()).await;
+    let report = pending.send(how.bounds.events()).await;
     Ok(with_left_out(sent_reply(report), left_out))
 }
 
@@ -205,7 +218,7 @@ async fn receive(
     stop: Cancel,
 ) -> Result<Reply> {
     let incoming = peerdrop_wormhole::receive(code, how.options(), stop.clone()).await?;
-    if !how.quiet {
+    if !how.bounds.quiet {
         match &incoming.listing {
             Listing::File { name, size } => {
                 eprintln!("offered: {}, {size} bytes", peerdrop::path::visible(name));
@@ -222,7 +235,7 @@ async fn receive(
     // Nothing names the sender, so no delivery of another run is this one.
     let delivery = folder.delivery("wormhole", &incoming.id);
     let mut accepted = Accepted::new(Box::new(delivery.clone()), stop);
-    accepted.events = how.events();
+    accepted.events = how.bounds.events();
     let report = incoming.accept(accepted, Some(staging)).await;
     let reply = match report.error {
         Some(error) if !report.items.iter().any(|item| item.result.arrived()) => error.into(),
@@ -274,10 +287,7 @@ impl From<Error> for Reply {
 
 #[tokio::test]
 async fn a_timeout_still_says_what_was_saved() {
-    let how = How {
-        server: String::new(),
-        relay: String::new(),
-        direct: true,
+    let bounds = Bounds {
         timeout: Some(Duration::ZERO),
         quiet: true,
     };
@@ -285,7 +295,7 @@ async fn a_timeout_still_says_what_was_saved() {
         stop.cancelled().await;
         Ok(Reply::from(Error::Cancelled).with("saved", vec!["a.txt"]))
     };
-    let reply = how.run(work).await.expect_err("it was cut off");
+    let reply = bounds.run(work).await.expect_err("it was cut off");
     assert_eq!(
         (reply.exit, reply.reason()),
         (Exit::Unreachable, Some("timeout"))

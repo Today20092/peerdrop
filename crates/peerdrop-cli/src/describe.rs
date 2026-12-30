@@ -367,6 +367,20 @@ const FACTS: &[Facts] = &[
         ],
     },
     Facts {
+        command: "peerdrop sendme receive",
+        effect: "write",
+        careful: &[],
+        undo: "delete the files in `saved`",
+        returns: &[
+            ("state", "arrived or partial"),
+            ("items", ITEMS),
+            ("saved", "where the files are"),
+            ("unmarked", "a file has no mark as a download"),
+            ("path", WAY),
+            ("relay", "the relay in the ticket that nobody allowed"),
+        ],
+    },
+    Facts {
         command: "peerdrop doctor",
         effect: "read",
         careful: &[],

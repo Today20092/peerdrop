@@ -58,7 +58,7 @@ pub const EXITS: [(Exit, &str); 9] = [
 
 /// The reasons this program gives itself. Those a peer gives when it declines
 /// come on top, named as in the protocol.
-pub const REASONS: [(&str, &str); 44] = [
+pub const REASONS: [(&str, &str); 46] = [
     (
         "already_serving",
         "a `serve`, `pair open` or `localsend receive` runs in this home",
@@ -138,18 +138,23 @@ pub const REASONS: [(&str, &str); 44] = [
         "a relay's name leads to an address that is not public",
     ),
     ("protocol", "the other peer broke the protocol"),
+    (
+        "relay_not_allowed",
+        "a sendme ticket needs a relay that was not allowed",
+    ),
     ("relay_not_running", "no relay runs in this home"),
     ("relay_running", "a relay runs in this home already"),
     ("relay_not_set_up", "this home has no saved relay settings"),
     (
         "secret_on_command_line",
-        "a link with a token, or a code, was passed as an argument, where others can read it",
+        "a link with a token, a code or a ticket was passed as an argument, where others can read it",
     ),
     (
         "service_failed",
         "the system did not start or stop the background relay or receiver",
     ),
     ("source_changed", "a file changed since the first attempt"),
+    ("ticket_damaged", "the text is not a sendme ticket"),
     ("timeout", "the time given was up"),
     (
         "too_many_tries",
