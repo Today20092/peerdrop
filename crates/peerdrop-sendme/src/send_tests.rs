@@ -222,6 +222,28 @@ async fn a_list_that_was_cut_short_is_no_doubt_about_the_files() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_receiver_that_vanishes_after_the_last_byte_has_all_of_it() {
+    let sending = sending(vec![file("a", &held(noise(100_000)))], Cancel::never()).await;
+    let (ticket, root) = (sending.ticket.clone(), sending.root());
+    let there = tokio::runtime::Runtime::new().unwrap();
+    let got = there.spawn(async move {
+        let from = device().await;
+        let to = from.connect(ticket.0.addr().clone(), iroh_blobs::ALPN);
+        let conn = to.await.unwrap();
+        let got = get(&conn, root, ChunkRangesSeq::all()).await;
+        (got, from, conn)
+    });
+    let (got, from, conn) = got.await.unwrap();
+    assert!(got > 100_000);
+    // Time for the last acknowledgement, then it is gone without a word.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    there.shutdown_background();
+    std::mem::forget((from, conn));
+    let report = timeout(SILENCE * 2, sending.ended).await.unwrap().unwrap();
+    assert!(report.sent(), "{report:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn one_device_at_a_time_and_none_that_is_silent_keeps_the_place() {
     let sending = sending(vec![file("a", &held(noise(40 << 20)))], Cancel::never()).await;
     let from = device().await;
