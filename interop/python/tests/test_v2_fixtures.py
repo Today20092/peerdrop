@@ -233,12 +233,14 @@ def test_where_a_path_runs():
     assert route.kind("https://relay.example/", False) == "public_relay"
 
 
-def test_a_session_waits_only_so_long_for_a_path():
+@pytest.mark.parametrize("policy", route.POLICIES)
+def test_a_session_waits_only_for_a_path_that_a_policy_can_refuse(policy):
     class Conn:
         def paths(self):
             return []
 
-    assert not asyncio.run(route.reached(Conn(), 0.05, lambda _: True))
+    routes = negotiated({"route_policy": policy}, {"route_policy": "auto"}).routes
+    assert asyncio.run(route.reached(Conn(), 0.05, routes.payload_on)) == (policy == "auto")
 
 
 def test_a_connection_without_an_allowed_path_is_closed_at_once():
