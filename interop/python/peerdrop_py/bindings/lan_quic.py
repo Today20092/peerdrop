@@ -361,7 +361,7 @@ class Endpoint:
         asyncio.get_running_loop().call_later(FLUSH, conn._transport.abort)
 
     def _arrives(self, conn):
-        if not is_local(_named(conn._address)) or self._arrived.full():
+        if self._closing or not is_local(_named(conn._address)) or self._arrived.full():
             return conn.close(0)
 
         async def refuse():
@@ -383,11 +383,14 @@ class Endpoint:
         dialled = set(self._dialled)
         for conn in dialled.union(self._server._protocols.values()):
             conn.close(0)
-        await asyncio.sleep(FLUSH)  # each CONNECTION_CLOSE goes out before its socket closes
-        for conn in dialled:
-            conn._transport.abort()
-        self._dialled.clear()
-        self._server.close()
+        try:
+            await asyncio.sleep(FLUSH)  # each CONNECTION_CLOSE goes out before its socket closes
+        finally:
+            for conn in dialled:
+                conn._transport.abort()
+            self._dialled.clear()
+            self._server.close()
+            self._transport.abort()  # a send that failed can leave others waiting, and `close` waits for them
         await asyncio.sleep(0)  # the loop closes them on its next turn
         self._arrived = asyncio.Queue(1)
         self._arrived.put_nowait(None)
