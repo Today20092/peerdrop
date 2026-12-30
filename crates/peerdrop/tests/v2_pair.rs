@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{Receiver, SOON, files_in, until};
-use iroh::endpoint::{Connection, RelayMode, presets};
+use iroh::endpoint::{Connection, QuicTransportConfig, RelayMode, presets};
 use iroh::{Endpoint, EndpointAddr, RelayUrl, SecretKey};
 use iroh_relay::server::{RelayConfig, ServerConfig};
 use n0_future::boxed::BoxFuture;
@@ -1019,12 +1019,24 @@ async fn join(guest: &Endpoint, host: &Endpoint, relay: Option<&RelayUrl>) -> [C
 }
 
 /// Sends a text over `conn`, whose other end `server` serves for `host`.
-async fn say_hi([dialled, accepted]: [Connection; 2], server: &Server, host: &dyn Host) {
+async fn say_hi(conn: [Connection; 2], server: &Server, host: &dyn Host) {
+    say_hi_after(Duration::ZERO, conn, server, host).await;
+}
+
+/// The same, on a connection that was open for `open` before that.
+async fn say_hi_after(
+    open: Duration,
+    [dialled, accepted]: [Connection; 2],
+    server: &Server,
+    host: &dyn Host,
+) {
     let (me, them) = (accepted.remote_id(), dialled.remote_id().to_string());
     let sending = async {
         let session = v2::Session::open(dialled, me.to_string(), Some(&common::profile())).await;
+        let session = session.unwrap();
+        tokio::time::sleep(open).await;
         let items = vec![v2::from_text("hi")];
-        let sent = session.unwrap().send(items, None, SendOptions::default());
+        let sent = session.send(items, None, SendOptions::default());
         assert!(sent.await.unwrap().arrived());
     };
     let (served, ()) = tokio::join!(server.serve(accepted, &them, host), sending);
@@ -1146,6 +1158,88 @@ async fn a_peer_that_was_here_a_moment_ago_is_nearby_at_once_and_no_other_is() {
     for endpoint in [home, guest, home_far, guest_far, other] {
         endpoint.close().await;
     }
+}
+
+/// It counts from when the peer was last here. Counted from the start, a person
+/// whose first files took longer than the 6 s would wait again.
+#[tokio::test]
+async fn a_peer_whose_long_transfer_just_ended_is_still_nearby() {
+    let receiver = Receiver::start(true).await;
+    let host = &receiver.host;
+    let (_relay, url) = relay().await;
+    let (key, server) = (fresh_key(), Server::default());
+    let (home, guest, home_far, guest_far) = tokio::join!(
+        endpoint(fresh_key(), None),
+        endpoint(key, None),
+        endpoint(fresh_key(), Some(&url)),
+        endpoint(key, Some(&url)),
+    );
+    let relayed = join(&guest_far, &home_far, Some(&url)).await;
+    let local = join(&guest, &home, None).await;
+    say_hi_after(Duration::from_secs(7), local, &server, &**host).await;
+    let again = say_hi(relayed, &server, &**host);
+    tokio::time::timeout(PROMPTLY, again)
+        .await
+        .expect("no wait");
+    assert!(host.offers.lock().unwrap()[1].is_nearby());
+    for endpoint in [home, guest, home_far, guest_far] {
+        endpoint.close().await;
+    }
+}
+
+/// One that fell silent left some time before its connection timed out, also
+/// where the session itself ended well.
+#[tokio::test]
+async fn a_peer_whose_connection_timed_out_is_no_longer_nearby() {
+    let receiver = Receiver::start(true).await;
+    let host = &receiver.host;
+    let (_relay, url) = relay().await;
+    let (key, server) = (fresh_key(), Server::default());
+    let (home, home_far, guest_far) = tokio::join!(
+        endpoint(fresh_key(), None),
+        endpoint(fresh_key(), Some(&url)),
+        endpoint(key, Some(&url)),
+    );
+    let relayed = join(&guest_far, &home_far, Some(&url)).await;
+
+    // Its own runtime, which stops without a goodbye, as a device that leaves.
+    let device = tokio::runtime::Runtime::new().unwrap();
+    let port = home
+        .bound_sockets()
+        .iter()
+        .find(|s| s.is_ipv4())
+        .unwrap()
+        .port();
+    let to = EndpointAddr::new(home.id()).with_ip_addr(([127, 0, 0, 1], port).into());
+    let me = home.id().to_string();
+    let dialling = device.spawn(async move {
+        let idle = Duration::from_secs(8).try_into().unwrap();
+        let transport = QuicTransportConfig::builder().max_idle_timeout(Some(idle));
+        let guest = Endpoint::builder(presets::Minimal)
+            .secret_key(SecretKey::from_bytes(&key))
+            .relay_mode(RelayMode::Disabled)
+            .transport_config(transport.build())
+            .bind()
+            .await
+            .unwrap();
+        let conn = guest.connect(to, v2::ALPN).await.unwrap();
+        let session = v2::Session::open(conn, me, Some(&common::profile())).await;
+        (guest, session.unwrap())
+    });
+    let accepted = home.accept().await.unwrap().await.unwrap();
+    let them = home.id().to_string();
+    let leaving = async {
+        let here = dialling.await.unwrap();
+        device.shutdown_background();
+        here
+    };
+    let (served, _here) = tokio::join!(server.serve(accepted, &them, &**host), leaving);
+    served.unwrap();
+
+    let again = say_hi(relayed, &server, &**host);
+    assert!(tokio::time::timeout(PROMPTLY, again).await.is_err());
+    assert!(host.offers.lock().unwrap().is_empty());
+    tokio::join!(home.close(), home_far.close(), guest_far.close());
 }
 
 /// `guest` pairs with the peer behind `link` over a connection of its own
