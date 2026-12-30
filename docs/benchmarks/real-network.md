@@ -80,7 +80,24 @@ One run on 27 December 2026: a Galaxy S25 Ultra on a mobile network, and the Ubu
 
 - **The default finds a direct way.** Each transfer that arrived ended on a direct IPv4 path. The reply names only the last path, so the first bytes may have gone over a relay.
 - **`direct_only` did not work between these two networks.** That is what the policy costs: it runs without any relay, and only a relay can help two peers behind routers to find each other ([§5.1](../protocol/peerdrop-v2.md)).
-- **About half of the slow retry is a wait.** The receiver does not notice that a killed program is gone, and takes no second attempt until the old connection times out after 30 s. That is the rule of [§9.4](../protocol/peerdrop-v2.md), which lets one attempt of a delivery run at a time, and not a fault. A copy of this case in a container, with 20 Mbit/s and 50 ms, took 53.0 s when the retry came at once: 29.7 s until the offer was accepted, then the rest of the file. After a pause of 40 s it took 23.5 s. A killed `fetch` in the same container waited 30.1 s too, and then went on from what it had.
+- **About half of the slow retry is a wait.** [Section 9.4](../protocol/peerdrop-v2.md) allows one attempt of a delivery at a time. The Rust peer waited about 30 s for the old connection to time out. The protocol sets no 30 s timer. In a container at 20 Mbit/s with a 50 ms round trip, an immediate retry took 53.0 s, including 29.7 s before acceptance. Retrying after 40 s took another 23.5 s. A killed `fetch` waited 30.1 s for acceptance.
+
+## Retrying after a process dies
+
+**An immediate retry finished sooner.** Waiting 40 s made acceptance look faster but delayed the file. The first two times below start when the retry command starts. The last two include the wait and start when the original process died.
+
+| Release | Retry | Send accepted | Fetch accepted | Send finished | Fetch finished |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 0.3.0 | At once | 29.905 s | 30.067 s | 36.307 s | 38.574 s |
+| 0.3.0 | After 40 s | 0.242 s | 0.201 s | 46.742 s | 46.266 s |
+| 0.3.1 | At once | 29.911 s | 30.078 s | 37.077 s | 39.545 s |
+| 0.3.1 | After 40 s | 0.289 s | 0.269 s | 46.424 s | 46.652 s |
+
+The test used the published Linux commands, a generated 16 MiB file and an isolated loopback network in Ubuntu on WSL 2. The link allowed 20 Mbit/s with a 50 ms round trip and no configured loss. Each row covers one send and one fetch. Only the initiating process was killed. The immediate retries resumed at 4,210,688 bytes. Every retry saved one file with the original SHA-256. This test used no phone.
+
+A live process can also go quiet. With a 200 ms round trip and 0.2% configured loss, pausing the initiator for seven seconds and then resuming it worked both ways on both releases. A second command using the same home during the pause returned `busy` in 6 to 10 ms. That tests the local lock. Two independent apps do not share it.
+
+[Issue #326](https://github.com/Today20092/peerdrop/issues/326) asks for acceptance within five seconds. Silence for five seconds alone would have cut off the live process. The Rust peer waits up to [40 seconds](../../crates/peerdrop/src/serve.rs) to take the turn and can then decline with `busy`. That limit does not guarantee acceptance.
 
 ## Simulated slower networks
 
