@@ -31,6 +31,15 @@ You need Rust 1.92 and a C compiler. The library includes the Windows discovery 
 
 A program that already has an iroh endpoint needs no `Node`: accept connections on `peerdrop::ALPN` and `peerdrop::v2::ALPN`, pass them to `serve`, and start a `Session` on its own connections.
 
+## Find peers on the local network
+
+`Node::nearby`, or `nearby::Nearby::attach` on your own endpoint, is all the mDNS an app needs.
+
+- `set_advertise` shows this peer or hides it while finding goes on. A hidden or dropped peer says no goodbye: others report `Sighting::Gone` after about 3 s with one or two peers on the network, and about a second more for each further one. Programs with another mDNS library may list it for up to two minutes.
+- Dropping `Nearby` stops its sockets and tasks, so keep it while the app needs it. After a network change, call `refresh`: a hidden peer stays hidden, and the streams of `watch` end, so watch again.
+- `watch_detailed` adds each peer's `rev`. Ask a peer for its labels again only when `rev` changes, and call `details_changed` when your own change.
+- `attach_with` and `NearbyOptions::service` run a private service beside `peerdrop`, with your own `user_data`. Everyone on the network reads it, so put no names in it. Don't use it on the endpoint of a `private_only` `Node`: the relays that peers name are not checked against its list.
+
 ## Send several jobs to the same peer
 
 Set `NodeOptions::route_policy` before connecting. Use one offer for files that belong together. For independent jobs over v2, call `session.negotiated().has(v2::capability::MULTI_TRANSFER)` after `Node::connect_v2`. With that capability, `session.keep_outbound()?` gives you a cloneable client for `send`, `fetch` and `check`. It declines transfers initiated by the other peer. Use `keep(host)` to accept incoming work, or a single `Session::send` or `Session::fetch` if the capability is absent. Call `end().await` when finished. [The API example](src/v2/client.rs) shows both branches.

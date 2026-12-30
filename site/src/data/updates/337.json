@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-30",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Keep sending without running out of sockets",
+      "detail": "The Python peer now closes the socket after each outgoing connection ends or fails. This fix applies to LAN QUIC, an experimental way to send over a local network. It stays off by default."
+    }
+  ]
+}
