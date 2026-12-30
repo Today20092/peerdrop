@@ -43,6 +43,8 @@ endpoint.close().await;
 
 A peer can have an address whose answers get lost, for example on a phone with a VPN. The endpoint alone then never connects, although another address works.
 
+`Dialer` then tries each address alone from new sockets. It leaves that out for an endpoint that keeps off a network on purpose: one that only uses relays, or is bound to one address.
+
 ## Find peers on the local network
 
 `Node::nearby`, or `nearby::Nearby::attach` on your own endpoint, is all the mDNS an app needs.

@@ -17,6 +17,12 @@ pub(crate) use alone::unanswered;
 /// seconds, this also tries each address alone, from an endpoint with the same
 /// key that has nothing else. The first connection wins.
 ///
+/// Those tries have new sockets on all networks, so they are left out where the
+/// endpoint has none, such as one that only uses relays or is bound to one
+/// network. They have the [transport settings](crate::v2::transport) of
+/// PeerDrop, unless the options of the dial have others, and no other setting
+/// of the endpoint.
+///
 /// Keep one for as long as the endpoint, and [`close`](Self::close) it with it.
 /// In a browser, which only has relays, it dials like the endpoint.
 #[derive(Debug, Clone)]
@@ -99,6 +105,7 @@ impl Dialer {
 #[cfg(not(target_family = "wasm"))]
 mod alone {
     use std::collections::BTreeSet;
+    use std::net::SocketAddr;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -307,7 +314,10 @@ mod alone {
             Some(relay) => private?.apply(minimal, std::slice::from_ref(relay)).ok()?,
             None => minimal
                 .relay_mode(RelayMode::Disabled)
-                .dns_resolver(iroh::dns::DnsResolver::builder().disable_fallback().build()),
+                .dns_resolver(iroh::dns::DnsResolver::builder().disable_fallback().build())
+                .clear_ip_transports()
+                .bind_addr(everywhere(endpoint, &to)?)
+                .ok()?,
         };
         let builder = builder
             .portmapper_config(PortmapperConfig::Disabled)
@@ -316,6 +326,16 @@ mod alone {
         let own = Own(builder.bind().await.ok()?);
         let conn = connect(&own.0, to, alpn, options).await.ok()?;
         Some((conn, own))
+    }
+
+    /// Where to bind a socket for the address in `to`. `None` if `endpoint` has
+    /// none on all networks for that: an app that keeps off a network, such as
+    /// one that shows its peers only a relay, does so on purpose.
+    fn everywhere(endpoint: &Endpoint, to: &EndpointAddr) -> Option<SocketAddr> {
+        let to = to.ip_addrs().next()?;
+        let mut bound = endpoint.bound_sockets().into_iter();
+        let bound = bound.find(|own| own.ip().is_unspecified() && own.is_ipv4() == to.is_ipv4())?;
+        Some(SocketAddr::new(bound.ip(), 0))
     }
 
     /// An endpoint for one connection. Dropped, it closes in order.
@@ -520,6 +540,38 @@ pub(crate) mod tests {
             }
             dialer.close().await;
             assert!(conn.close_reason().is_some());
+            here.close().await;
+        }
+        there.close().await;
+        accepted.await.unwrap();
+    }
+
+    /// An endpoint can keep off a network on purpose. The tries keep off it too.
+    #[tokio::test]
+    async fn nothing_is_tried_from_a_network_that_the_endpoint_is_not_on() {
+        let there = endpoint(MemoryLookup::new()).await;
+        let accepted = accept(&there);
+        let dead = way_to(&there, Duration::ZERO, false).await;
+        let slow = way_to(&there, Duration::from_millis(50), true).await;
+        let addr = EndpointAddr::from_parts(there.id(), [dead, slow].map(TransportAddr::Ip));
+
+        let relay: iroh::RelayUrl = "https://relay.invalid".parse().unwrap();
+        let relay_only = Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::custom([relay]))
+            .clear_ip_transports();
+        let one_network = Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .clear_ip_transports()
+            .bind_addr("127.0.0.1:0")
+            .unwrap();
+        for builder in [relay_only, one_network] {
+            let here = builder.bind().await.unwrap();
+            let dialer = Dialer::new(here.clone());
+            let options = ConnectOptions::new();
+            let conn = dialer.connect(addr.clone(), v2::ALPN, options);
+            let conn = tokio::time::timeout(Duration::from_secs(5), conn).await;
+            assert!(!matches!(conn, Ok(Ok(_))), "{:?}", here.bound_sockets());
+            assert!(dialer.alone.extra().is_empty());
             here.close().await;
         }
         there.close().await;
