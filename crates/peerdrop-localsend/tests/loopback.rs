@@ -1,0 +1,1176 @@
+//! Loopback only, through the public API: the crate against itself, and against
+//! a client and a device written by hand after the protocol. No multicast, no
+//! fixed port, and nothing that asks a firewall.
+#![allow(clippy::unwrap_used)]
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper_util::rt::TokioIo;
+use n0_future::boxed::BoxFuture;
+use peerdrop::token::new_id;
+use peerdrop::wire::{DeclineReason, DeviceKind, FailReason, Item, ItemKind, ItemResult, Status};
+use peerdrop::{
+    Accepted, Cancel, Canceller, Destination, Event, Events, Folder, FolderOptions, Intent,
+    ItemWriter, Outgoing, SendEnd, Source, SourceReader,
+};
+use peerdrop_localsend::{
+    Error, Host, Identity, LocalSend, Offer, Peer, Profile, ReceiveReport, Seen, SendReport,
+};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::timeout;
+
+const WAIT: Duration = Duration::from_secs(30);
+const IDLE: Duration = Duration::from_secs(3);
+
+type Answer = oneshot::Sender<Result<Accepted, DeclineReason>>;
+
+struct TestHost {
+    alias: String,
+    offers: mpsc::UnboundedSender<(Offer, Cancel, Answer)>,
+    finished: mpsc::UnboundedSender<ReceiveReport>,
+    seen: mpsc::UnboundedSender<Seen>,
+}
+
+impl Host for TestHost {
+    fn profile(&self) -> Profile {
+        profile(&self.alias)
+    }
+    fn interfaces(&self) -> Vec<Ipv4Addr> {
+        Vec::new()
+    }
+    fn seen(&self, seen: Seen) {
+        let _ = self.seen.send(seen);
+    }
+    fn incoming(&self, offer: Offer, gone: Cancel) -> BoxFuture<Result<Accepted, DeclineReason>> {
+        let (answer, answered) = oneshot::channel();
+        let _ = self.offers.send((offer, gone, answer));
+        Box::pin(async { answered.await.unwrap_or(Err(DeclineReason::UserDeclined)) })
+    }
+    fn finished(&self, _: String, report: ReceiveReport) {
+        let _ = self.finished.send(report);
+    }
+}
+
+fn profile(alias: &str) -> Profile {
+    Profile {
+        alias: alias.into(),
+        model: Some("Test".into()),
+        kind: DeviceKind::Desktop,
+    }
+}
+
+/// A device that runs, and the folder it saves into.
+struct Device {
+    local: LocalSend,
+    identity: Identity,
+    stop: Canceller,
+    running: tokio::task::JoinHandle<Result<(), Error>>,
+    offers: mpsc::UnboundedReceiver<(Offer, Cancel, Answer)>,
+    finished: mpsc::UnboundedReceiver<ReceiveReport>,
+    seen: mpsc::UnboundedReceiver<Seen>,
+    inbox: tempfile::TempDir,
+}
+
+fn device(identity: Identity) -> LocalSend {
+    LocalSend::new(identity)
+        .listen_on((Ipv4Addr::LOCALHOST, 0).into())
+        .idle_timeout(IDLE)
+}
+
+async fn start(alias: &str) -> Device {
+    let identity = Identity::generate().unwrap();
+    let local = device(identity.clone());
+    let (offers_tx, offers) = mpsc::unbounded_channel();
+    let (finished_tx, finished) = mpsc::unbounded_channel();
+    let (seen_tx, seen) = mpsc::unbounded_channel();
+    let host = Arc::new(TestHost {
+        alias: alias.into(),
+        offers: offers_tx,
+        finished: finished_tx,
+        seen: seen_tx,
+    });
+    let stop = Canceller::default();
+    let (run, token) = (local.clone(), stop.token());
+    let running = tokio::spawn(async move { run.run(host, token).await });
+    timeout(WAIT, async {
+        while local.port().is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    Device {
+        local,
+        identity,
+        stop,
+        running,
+        offers,
+        finished,
+        seen,
+        inbox: tempfile::tempdir().unwrap(),
+    }
+}
+
+impl Device {
+    fn port(&self) -> u16 {
+        self.local.port().unwrap()
+    }
+
+    fn peer(&self) -> Peer {
+        Peer {
+            addr: (Ipv4Addr::LOCALHOST, self.port()).into(),
+            fingerprint: self.identity.fingerprint().into(),
+        }
+    }
+
+    async fn offer(&mut self) -> (Offer, Cancel, Answer) {
+        timeout(WAIT, self.offers.recv()).await.unwrap().unwrap()
+    }
+
+    /// A yes that saves into the inbox.
+    fn yes(&self, cancel: Cancel) -> Accepted {
+        let folder = Folder::open(self.inbox.path(), FolderOptions::default()).unwrap();
+        Accepted::new(Box::new(folder.delivery("peer", &new_id())), cancel)
+    }
+
+    async fn accept(&mut self) -> Offer {
+        let (offer, _, answer) = self.offer().await;
+        let _ = answer.send(Ok(self.yes(Cancel::never())));
+        offer
+    }
+
+    async fn report(&mut self) -> ReceiveReport {
+        timeout(WAIT, self.finished.recv()).await.unwrap().unwrap()
+    }
+
+    /// Every file under the inbox, unfinished ones too.
+    fn files(&self) -> Vec<String> {
+        fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(root, &path, out);
+                } else {
+                    let name = path.strip_prefix(root).unwrap();
+                    out.push(name.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(self.inbox.path(), self.inbox.path(), &mut out);
+        out.sort();
+        out
+    }
+}
+
+fn outgoing(path: &str, size: u64, source: Source) -> Outgoing {
+    Outgoing {
+        item: Item {
+            id: path.into(),
+            kind: ItemKind::File,
+            path: Some(path.into()),
+            size: Some(size),
+            ..Item::default()
+        },
+        source: Some(source),
+    }
+}
+
+fn bytes(data: Vec<u8>) -> Source {
+    Source::new(move || {
+        let data = data.clone();
+        Box::pin(async move { Ok(Box::pin(std::io::Cursor::new(data)) as _) })
+    })
+}
+
+fn file(path: &str, data: &[u8]) -> Outgoing {
+    outgoing(path, data.len() as u64, bytes(data.to_vec()))
+}
+
+/// A file whose first bytes come, and then nothing more.
+fn endless(path: &str) -> Outgoing {
+    let source = Source::new(|| {
+        Box::pin(async {
+            let (mut tx, rx) = tokio::io::duplex(64 * 1024);
+            tokio::spawn(async move {
+                let _ = tx.write_all(&[7; 1000]).await;
+                std::future::pending::<()>().await;
+                drop(tx);
+            });
+            Ok(Box::pin(rx) as _)
+        })
+    });
+    outgoing(path, 1 << 20, source)
+}
+
+type Sending = tokio::task::JoinHandle<SendReport>;
+
+fn send(
+    from: &LocalSend,
+    to: Peer,
+    items: Vec<Outgoing>,
+    cancel: Cancel,
+    events: Events,
+) -> Sending {
+    let from = from.clone();
+    tokio::spawn(async move {
+        from.send(&profile("Sender"), &to, items, cancel, events)
+            .await
+    })
+}
+
+async fn done(sending: Sending) -> SendReport {
+    timeout(WAIT, sending).await.unwrap().unwrap()
+}
+
+fn ends(report: &SendReport) -> Vec<SendEnd> {
+    report.items.iter().map(|s| s.end).collect()
+}
+
+fn statuses(report: &ReceiveReport) -> Vec<(Status, Option<FailReason>)> {
+    report
+        .items
+        .iter()
+        .map(|i| (i.result.status, i.result.reason))
+        .collect()
+}
+
+/// Events that say when `wanted` happened.
+fn when(wanted: fn(&Event) -> bool) -> (Events, mpsc::UnboundedReceiver<()>) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let events = Events::new(move |event| {
+        if wanted(&event) {
+            let _ = tx.send(());
+        }
+    });
+    (events, rx)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn several_files_arrive_and_end_as_received_not_saved() {
+    let mut b = start("Bravo").await;
+    let a = device(Identity::generate().unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let paths: Vec<PathBuf> = ["one.txt", "empty", "big.bin"]
+        .iter()
+        .map(|name| dir.path().join(name))
+        .collect();
+    std::fs::write(&paths[0], b"one").unwrap();
+    std::fs::write(&paths[1], b"").unwrap();
+    let big: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&paths[2], &big).unwrap();
+    let mut items = peerdrop::from_paths(&paths).unwrap().items;
+    items.push(file("pics/sub/two.txt", b"two"));
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let events = Events::new({
+        let seen = seen.clone();
+        move |event| seen.lock().unwrap().push(event)
+    });
+    let sending = send(&a, b.peer(), items, Cancel::never(), events);
+    let offer = b.accept().await;
+    assert_eq!(offer.items.len(), 4);
+    // Named by its certificate.
+    assert!(offer.sender.proven);
+    assert_eq!(offer.sender.info.alias, "Sender");
+    let report = done(sending).await;
+    assert_eq!(ends(&report), vec![SendEnd::Received; 4]);
+    assert_eq!((report.declined, report.error), (None, None));
+    assert_eq!(statuses(&b.report().await), vec![(Status::Saved, None); 4]);
+    assert_eq!(
+        b.files(),
+        ["big.bin", "empty", "one.txt", "pics/sub/two.txt"]
+    );
+    let saved = std::fs::read(b.inbox.path().join("big.bin")).unwrap();
+    assert_eq!(saved, big);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0], Event::Offered);
+    assert!(seen.contains(&Event::Accepted) && seen.contains(&Event::AllSent));
+    let total = Some(big.len() as u64 + 6);
+    assert!(seen.contains(&Event::Progress {
+        done: big.len() as u64 + 6,
+        total
+    }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_of_two_files_is_taken_and_a_declined_offer_writes_nothing() {
+    let mut b = start("Bravo").await;
+    let a = device(Identity::generate().unwrap());
+    let items = vec![file("a.txt", b"a"), file("b.txt", b"b")];
+
+    let sending = send(
+        &a,
+        b.peer(),
+        items.clone(),
+        Cancel::never(),
+        Events::default(),
+    );
+    let (offer, _, answer) = b.offer().await;
+    let mut accepted = b.yes(Cancel::never());
+    let second = offer
+        .items
+        .iter()
+        .find(|i| i.path.as_deref() == Some("b.txt"));
+    accepted.items = Some(vec![second.unwrap().id.clone()]);
+    let _ = answer.send(Ok(accepted));
+    let report = done(sending).await;
+    assert_eq!(ends(&report), [SendEnd::Skipped, SendEnd::Received]);
+    b.report().await;
+    assert_eq!(b.files(), ["b.txt"]);
+
+    let sending = send(&a, b.peer(), items, Cancel::never(), Events::default());
+    let (_, _, answer) = b.offer().await;
+    let _ = answer.send(Err(DeclineReason::UserDeclined));
+    let report = done(sending).await;
+    assert_eq!(report.declined, Some(DeclineReason::UserDeclined));
+    assert_eq!(ends(&report), [SendEnd::NotDelivered; 2]);
+    assert_eq!(b.files(), ["b.txt"]);
+    assert!(b.finished.try_recv().is_err(), "nothing was accepted");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_is_not_what_it_said_never_arrives_whole() {
+    let mut b = start("Bravo").await;
+    let a = device(Identity::generate().unwrap());
+    let mut wrong_digest = file("digest.txt", b"hello");
+    wrong_digest.item.blake3 = Some("0".repeat(64));
+    let cases = [
+        (wrong_digest, FailReason::HashMismatch),
+        (
+            outgoing("longer", 4, bytes(b"hello".to_vec())),
+            FailReason::NotReceived,
+        ),
+        (
+            outgoing("shorter", 6, bytes(b"hello".to_vec())),
+            FailReason::NotReceived,
+        ),
+    ];
+    for (item, reason) in cases {
+        let sending = send(&a, b.peer(), vec![item], Cancel::never(), Events::default());
+        b.accept().await;
+        let report = done(sending).await;
+        assert_eq!(ends(&report), [SendEnd::Failed(reason)]);
+        assert_eq!(report.error, Some(Error::Source));
+        assert!(!b.report().await.items[0].result.arrived());
+        assert_eq!(b.files(), Vec::<String>::new());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_from_either_side_leaves_no_unfinished_file() {
+    let mut b = start("Bravo").await;
+    let a = device(Identity::generate().unwrap());
+
+    // The sender stops while the file is on its way.
+    let cancel = Canceller::default();
+    let items = vec![file("first", b"kept"), endless("big")];
+    let sending = send(&a, b.peer(), items, cancel.token(), Events::default());
+    let (_, _, answer) = b.offer().await;
+    let (events, mut moving) = when(|e| matches!(e, Event::Progress { done, .. } if *done >= 1004));
+    let mut accepted = b.yes(Cancel::never());
+    accepted.events = events;
+    let _ = answer.send(Ok(accepted));
+    timeout(WAIT, moving.recv()).await.unwrap();
+    cancel.cancel();
+    let report = done(sending).await;
+    assert!(report.cancelled);
+    assert_eq!(report.items[1].end, SendEnd::Cancelled);
+    let received = b.report().await;
+    assert!(received.cancelled);
+    assert!(
+        statuses(&received).contains(&(Status::Cancelled, None)),
+        "{received:?}"
+    );
+    // What was saved stays.
+    assert_eq!(b.files(), ["first"]);
+
+    // The receiver stops it.
+    let cancel = Canceller::default();
+    let sending = send(
+        &a,
+        b.peer(),
+        vec![endless("big")],
+        Cancel::never(),
+        Events::default(),
+    );
+    let (_, _, answer) = b.offer().await;
+    let (events, mut moving) = when(|e| matches!(e, Event::Progress { .. }));
+    let mut accepted = b.yes(cancel.token());
+    accepted.events = events;
+    let _ = answer.send(Ok(accepted));
+    timeout(WAIT, moving.recv()).await.unwrap();
+    cancel.cancel();
+    let report = done(sending).await;
+    assert!(report.cancelled, "{report:?}");
+    assert_eq!(ends(&report), [SendEnd::Cancelled]);
+    assert!(b.report().await.cancelled);
+    assert_eq!(b.files(), ["first"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_while_the_person_chooses_still_reaches_them() {
+    let mut b = start("Bravo").await;
+    let a = device(Identity::generate().unwrap());
+    let cancel = Canceller::default();
+    let items = vec![file("a.txt", b"a")];
+    let sending = send(&a, b.peer(), items, cancel.token(), Events::default());
+    let (_, _, answer) = b.offer().await;
+    cancel.cancel();
+    let report = done(sending).await;
+    assert!(report.cancelled);
+    assert_eq!(ends(&report), [SendEnd::Cancelled]);
+    // The yes comes late: the `/cancel` follows it at once.
+    let _ = answer.send(Ok(b.yes(Cancel::never())));
+    let received = b.report().await;
+    assert!(received.cancelled);
+    assert_eq!(statuses(&received), [(Status::Cancelled, None)]);
+    assert_eq!(b.files(), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_offer_hears_busy_while_the_first_is_asked() {
+    let mut b = start("Bravo").await;
+    let a = device(Identity::generate().unwrap());
+    let items = vec![file("a.txt", b"a")];
+    let first = send(
+        &a,
+        b.peer(),
+        items.clone(),
+        Cancel::never(),
+        Events::default(),
+    );
+    let (_, _, answer) = b.offer().await;
+    let second = send(&a, b.peer(), items, Cancel::never(), Events::default());
+    let report = done(second).await;
+    assert_eq!(report.error, Some(Error::Busy));
+    assert_eq!(ends(&report), [SendEnd::NotDelivered]);
+    let _ = answer.send(Ok(b.yes(Cancel::never())));
+    assert_eq!(ends(&done(first).await), [SendEnd::Received]);
+    assert!(b.offers.try_recv().is_err(), "the second was never asked");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_ends_the_transfer_and_the_listener() {
+    let mut b = start("Bravo").await;
+    let a = device(Identity::generate().unwrap());
+    let port = b.port();
+    let sending = send(
+        &a,
+        b.peer(),
+        vec![endless("big")],
+        Cancel::never(),
+        Events::default(),
+    );
+    let (_, _, answer) = b.offer().await;
+    let (events, mut moving) = when(|e| matches!(e, Event::Progress { .. }));
+    let mut accepted = b.yes(Cancel::never());
+    accepted.events = events;
+    let _ = answer.send(Ok(accepted));
+    timeout(WAIT, moving.recv()).await.unwrap();
+    b.stop.cancel();
+    timeout(WAIT, &mut b.running)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    // Cleaned up and reported before `run` returned.
+    assert!(b.finished.try_recv().unwrap().cancelled);
+    assert_eq!(b.files(), Vec::<String>::new());
+    assert_eq!(b.local.port(), None);
+    assert!(
+        TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            .await
+            .is_err()
+    );
+    let report = done(sending).await;
+    assert!(
+        matches!(
+            report.items[0].end,
+            SendEnd::Cancelled | SendEnd::NotDelivered
+        ),
+        "{report:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_drops_a_question_that_is_open() {
+    let mut b = start("Bravo").await;
+    let a = device(Identity::generate().unwrap());
+    let items = vec![file("a.txt", b"a")];
+    let sending = send(&a, b.peer(), items, Cancel::never(), Events::default());
+    let (_, gone, _answer) = b.offer().await;
+    b.stop.cancel();
+    timeout(WAIT, gone.cancelled()).await.unwrap();
+    timeout(WAIT, &mut b.running)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_ne!(ends(&done(sending).await), [SendEnd::Received]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_certificate_than_the_expected_one_gets_nothing() {
+    let mut b = start("Bravo").await;
+    let a = device(Identity::generate().unwrap());
+    let mut wrong = b.peer();
+    wrong.fingerprint = "AB".repeat(32);
+    let items = vec![file("a.txt", b"a")];
+    let report = done(send(
+        &a,
+        wrong.clone(),
+        items,
+        Cancel::never(),
+        Events::default(),
+    ))
+    .await;
+    assert_eq!(report.error, Some(Error::WrongDevice));
+    assert_eq!(ends(&report), [SendEnd::NotDelivered]);
+    assert_eq!(a.info(&wrong).await, Err(Error::WrongDevice));
+    assert!(b.offers.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn register_info_and_probe_say_who_answered() {
+    let mut b = start("Bravo").await;
+    let a = device(Identity::generate().unwrap());
+    let registered = a.register(&profile("Alpha"), &b.peer()).await.unwrap();
+    assert!(registered.proven);
+    assert_eq!(registered.info.alias, "Bravo");
+    assert_eq!(registered.peer, b.peer());
+    let caller = b.seen.try_recv().unwrap();
+    assert!(caller.proven);
+    assert_eq!(caller.info.alias, "Alpha");
+    assert_eq!(a.info(&b.peer()).await.unwrap(), registered);
+    assert_eq!(a.probe(b.peer().addr).await.unwrap(), registered);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_localsend_cannot_carry_is_refused_before_anybody_is_asked() {
+    let a = device(Identity::generate().unwrap());
+    // Nothing listens here: a refusal comes without a connection.
+    let nobody = Peer {
+        addr: (Ipv4Addr::LOCALHOST, 9).into(),
+        fingerprint: "AB".repeat(32),
+    };
+    let mut unknown = file("a", b"a");
+    unknown.item.size = None;
+    let text = peerdrop::from_text("hi").unwrap();
+    for items in [
+        Vec::new(),
+        vec![unknown],
+        vec![text],
+        vec![file("../a", b"a")],
+        vec![file("a", b"a"), file("a", b"b")],
+    ] {
+        let report = a
+            .send(
+                &profile("Alpha"),
+                &nobody,
+                items,
+                Cancel::never(),
+                Events::default(),
+            )
+            .await;
+        assert!(
+            matches!(report.error, Some(Error::Unsupported(_))),
+            "{report:?}"
+        );
+    }
+}
+
+// A client written by hand, as a LocalSend app talks.
+
+#[derive(Debug)]
+struct Trusting;
+
+impl ServerCertVerifier for Trusting {
+    fn verify_server_cert(
+        &self,
+        _: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+    fn verify_tls12_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+    fn verify_tls13_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        provider()
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+#[expect(deprecated, reason = "as the crate does")]
+fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
+type Tls = tokio_rustls::client::TlsStream<TcpStream>;
+
+/// Sends a request head that claims `length` body bytes, then `body`.
+async fn open(port: u16, path: &str, length: usize, body: &[u8]) -> Tls {
+    let config = rustls::ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(Trusting))
+        .with_no_client_auth();
+    let tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+        .await
+        .unwrap();
+    let name = ServerName::IpAddress(std::net::IpAddr::from(Ipv4Addr::LOCALHOST).into());
+    let mut tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect(name, tcp)
+        .await
+        .unwrap();
+    let mut request = format!(
+        "POST /api/localsend/v2/{path} HTTP/1.1\r\nHost: localhost\r\n\
+         Content-Length: {length}\r\nConnection: close\r\n\r\n"
+    )
+    .into_bytes();
+    request.extend_from_slice(body);
+    // The server may answer, and close, before all of a bad body is out.
+    let _ = tls.write_all(&request).await;
+    let _ = tls.flush().await;
+    tls
+}
+
+async fn answer(mut tls: Tls) -> (u16, Value) {
+    let mut answer = Vec::new();
+    let _ = timeout(WAIT, tls.read_to_end(&mut answer)).await.unwrap();
+    let text = String::from_utf8_lossy(&answer);
+    let status = text
+        .get(9..12)
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(0);
+    let body = text.split_once("\r\n\r\n").map_or("", |(_, body)| body);
+    (status, serde_json::from_str(body).unwrap_or(Value::Null))
+}
+
+async fn post(port: u16, path: &str, body: &[u8]) -> (u16, Value) {
+    answer(open(port, path, body.len(), body).await).await
+}
+
+fn info(fingerprint: &str) -> Value {
+    json!({
+        "alias": "Phone\u{202e}", "version": "2.1", "deviceModel": "Pixel",
+        "deviceType": "mobile", "fingerprint": fingerprint, "port": 53317,
+        "protocol": "https", "download": false
+    })
+}
+
+fn offer(files: Value) -> Vec<u8> {
+    json!({ "info": info(&"CD".repeat(32)), "files": files })
+        .to_string()
+        .into_bytes()
+}
+
+fn meta(id: &str, name: &str, size: u64) -> Value {
+    json!({ "id": id, "fileName": name, "size": size, "fileType": "text/plain" })
+}
+
+/// Offers `files`, which the device takes. Returns the upload paths by id.
+async fn accepted(b: &mut Device, files: Value) -> impl Fn(&str) -> String + use<> {
+    let port = b.port();
+    let body = offer(files);
+    let asked = tokio::spawn(async move { post(port, "prepare-upload", &body).await });
+    let received = b.accept().await;
+    assert!(!received.sender.proven, "no certificate: only its word");
+    assert_eq!(received.sender.info.alias, "Phone");
+    let (status, session) = asked.await.unwrap();
+    assert_eq!(status, 200);
+    move |id| {
+        format!(
+            "upload?sessionId={}&fileId={id}&token={}",
+            session["sessionId"].as_str().unwrap(),
+            session["files"][id].as_str().unwrap()
+        )
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bad_offers_are_refused_without_a_question() {
+    let mut b = start("Bravo").await;
+    let port = b.port();
+    let one = |name: &str| offer(json!({ "f": meta("f", name, 1) }));
+    let many: serde_json::Map<String, Value> = (0..=32 * 1024)
+        .map(|i| (i.to_string(), meta(&i.to_string(), &format!("{i}"), 1)))
+        .collect();
+    let bad = [
+        one("../evil.txt"),
+        one("/etc/passwd"),
+        one("C:/evil"),
+        one("a\\b"),
+        one(&"x".repeat(1025)),
+        offer(json!({})),
+        offer(Value::Object(many)),
+        offer(json!({ "f": meta("other", "a", 1) })),
+        offer(json!({ "a": meta("a", "same", 1), "b": meta("b", "same", 1) })),
+        offer(json!({ "a": meta("a", "a", u64::MAX), "b": meta("b", "b", 1) })),
+        json!({ "info": info("short"), "files": { "f": meta("f", "a", 1) } })
+            .to_string()
+            .into_bytes(),
+        b"not json".to_vec(),
+    ];
+    for body in bad {
+        let (status, _) = post(port, "prepare-upload", &body).await;
+        assert_eq!(
+            status,
+            400,
+            "{}",
+            String::from_utf8_lossy(&body[..body.len().min(200)])
+        );
+    }
+    // A body over the limit: cut off, whatever it says.
+    let huge = vec![b' '; (4 << 20) + 1];
+    let (status, _) = post(port, "prepare-upload", &huge).await;
+    assert!(matches!(status, 400 | 0), "{status}");
+    for fingerprint in ["x".repeat(64), "A".repeat(4096), String::new()] {
+        let body = info(&fingerprint).to_string();
+        assert_eq!(post(port, "register", body.as_bytes()).await.0, 400);
+    }
+    assert!(b.offers.try_recv().is_err());
+    assert!(b.seen.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_file_ends_on_its_own_by_hand() {
+    let mut b = start("Bravo").await;
+    let mut files = json!({
+        "good": meta("good", "good.txt", 5),
+        "sum": meta("sum", "sum.txt", 5),
+        "more": meta("more", "more.txt", 5),
+        "less": meta("less", "less.txt", 5),
+    });
+    // SHA-256 of "hello".
+    files["good"]["sha256"] =
+        "2CF24DBA5FB0A30E26E83B2AC5B9E29E1B161E5C1FA7425E73043362938B9824".into();
+    files["sum"]["sha256"] = "0".repeat(64).into();
+    let upload = accepted(&mut b, files).await;
+    let port = b.port();
+    let wrong = format!("{}x", upload("good"));
+    assert_eq!(post(port, &wrong, b"hello").await.0, 403);
+    assert_eq!(post(port, &upload("sum"), b"hello").await.0, 422);
+    assert_eq!(post(port, &upload("more"), b"hello world").await.0, 400);
+    assert_eq!(post(port, &upload("less"), b"hell").await.0, 400);
+    assert_eq!(post(port, &upload("good"), b"hello").await.0, 200);
+    let report = b.report().await;
+    let of = |id: &str| {
+        let item = report.items.iter().find(|i| i.id == id).unwrap();
+        (item.result.status, item.result.reason)
+    };
+    assert_eq!(of("good"), (Status::Saved, None));
+    assert_eq!(of("sum"), (Status::Failed, Some(FailReason::HashMismatch)));
+    assert_eq!(of("more"), (Status::Failed, Some(FailReason::NotReceived)));
+    assert_eq!(of("less"), (Status::Failed, Some(FailReason::NotReceived)));
+    assert_eq!(b.files(), ["good.txt"]);
+    // The session is over.
+    assert_eq!(post(port, &upload("good"), b"hello").await.0, 409);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sender_that_vanishes_leaves_nothing() {
+    let mut b = start("Bravo").await;
+    let port = b.port();
+
+    // It hangs up while the person chooses.
+    let body = offer(json!({ "f": meta("f", "a.txt", 5) }));
+    let asking = open(port, "prepare-upload", body.len(), &body).await;
+    let (_, gone, _answer) = b.offer().await;
+    drop(asking);
+    timeout(WAIT, gone.cancelled()).await.unwrap();
+
+    // It hangs up in the middle of a file.
+    let upload = accepted(&mut b, json!({ "f": meta("f", "a.txt", 5) })).await;
+    drop(open(port, &upload("f"), 5, b"he").await);
+    let report = b.report().await;
+    assert_eq!(
+        statuses(&report),
+        [(Status::Failed, Some(FailReason::NotReceived))]
+    );
+    assert_eq!(b.files(), Vec::<String>::new());
+
+    // It never uploads: the session does not stay.
+    let _ = accepted(&mut b, json!({ "f": meta("f", "a.txt", 5) })).await;
+    let report = b.report().await;
+    assert_eq!(
+        statuses(&report),
+        [(Status::Failed, Some(FailReason::NotReceived))]
+    );
+}
+
+// A device written by hand.
+
+struct Fake {
+    peer: Peer,
+    listener: TcpListener,
+    acceptor: tokio_rustls::TlsAcceptor,
+}
+
+async fn fake() -> Fake {
+    let identity = Identity::generate().unwrap();
+    let config = rustls::ServerConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from(identity.certificate().to_vec())],
+            PrivatePkcs8KeyDer::from(identity.private_key().to_vec()).into(),
+        )
+        .unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    Fake {
+        peer: Peer {
+            addr: listener.local_addr().unwrap(),
+            fingerprint: identity.fingerprint().into(),
+        },
+        listener,
+        acceptor: tokio_rustls::TlsAcceptor::from(Arc::new(config)),
+    }
+}
+
+/// How the fake device answers.
+#[derive(Clone, Copy)]
+struct Script {
+    prepare: u16,
+    /// `None` reads the file and hangs up without an answer.
+    upload: Option<u16>,
+}
+
+#[derive(Default)]
+struct Counts {
+    connections: AtomicUsize,
+    now: AtomicUsize,
+    most: AtomicUsize,
+}
+
+fn serve(fake: Fake, script: Script) -> (Peer, Arc<Counts>) {
+    let counts = Arc::new(Counts::default());
+    let peer = fake.peer.clone();
+    let shared = counts.clone();
+    tokio::spawn(async move {
+        loop {
+            let tcp = fake.listener.accept().await.unwrap().0;
+            shared.connections.fetch_add(1, Ordering::SeqCst);
+            let Ok(stream) = fake.acceptor.accept(tcp).await else {
+                continue;
+            };
+            let counts = shared.clone();
+            let service = hyper::service::service_fn(
+                move |request: hyper::Request<hyper::body::Incoming>| {
+                    let counts = counts.clone();
+                    async move {
+                        let prepare = request.uri().path().ends_with("prepare-upload");
+                        let (status, reply) = if prepare {
+                            let body = request.into_body().collect().await.unwrap().to_bytes();
+                            let asked: Value = serde_json::from_slice(&body).unwrap();
+                            let tokens: serde_json::Map<String, Value> = asked["files"]
+                                .as_object()
+                                .unwrap()
+                                .keys()
+                                .map(|id| (id.clone(), "t".into()))
+                                .collect();
+                            let reply = json!({ "sessionId": "s", "files": tokens });
+                            (script.prepare, reply.to_string())
+                        } else {
+                            let at_once = counts.now.fetch_add(1, Ordering::SeqCst) + 1;
+                            counts.most.fetch_max(at_once, Ordering::SeqCst);
+                            // Held long enough for the others to arrive.
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                            request.into_body().collect().await.unwrap();
+                            counts.now.fetch_sub(1, Ordering::SeqCst);
+                            let Some(status) = script.upload else {
+                                return Err(std::io::Error::other("hang up"));
+                            };
+                            (status, String::new())
+                        };
+                        let mut response = hyper::Response::new(Full::new(Bytes::from(reply)));
+                        *response.status_mut() = hyper::StatusCode::from_u16(status).unwrap();
+                        Ok(response)
+                    }
+                },
+            );
+            tokio::spawn(
+                hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service),
+            );
+        }
+    });
+    (peer, counts)
+}
+
+async fn send_to(script: Script, items: Vec<Outgoing>) -> (SendReport, Arc<Counts>) {
+    let (peer, counts) = serve(fake().await, script);
+    let a = device(Identity::generate().unwrap());
+    let sending = send(&a, peer, items, Cancel::never(), Events::default());
+    (done(sending).await, counts)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_answer_to_an_offer_has_its_own_outcome() {
+    for (status, error) in [
+        (401, Some(Error::PinRequired)),
+        (409, Some(Error::Busy)),
+        (429, Some(Error::RateLimited)),
+        (500, Some(Error::Status(500))),
+        (403, None),
+        (204, None),
+    ] {
+        let script = Script {
+            prepare: status,
+            upload: Some(200),
+        };
+        let (report, _) = send_to(script, vec![file("a", b"a")]).await;
+        assert_eq!(report.error, error, "{status}");
+        assert_eq!(report.declined.is_some(), status == 403);
+        let end = if status == 204 {
+            SendEnd::Skipped
+        } else {
+            SendEnd::NotDelivered
+        };
+        assert_eq!(ends(&report), [end], "{status}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bytes_that_got_no_answer_are_unconfirmed() {
+    let script = Script {
+        prepare: 200,
+        upload: None,
+    };
+    let (report, _) = send_to(script, vec![file("a", b"hello")]).await;
+    assert_eq!(ends(&report), [SendEnd::Unconfirmed]);
+    assert_eq!(report.error, Some(Error::Network));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_go_four_at_once_over_connections_that_are_kept() {
+    let script = Script {
+        prepare: 200,
+        upload: Some(200),
+    };
+    let items = (0..6)
+        .map(|i| file(&format!("{i}"), &vec![i; 10_000 * usize::from(i) + 1]))
+        .collect();
+    let (report, counts) = send_to(script, items).await;
+    assert_eq!(ends(&report), [SendEnd::Received; 6]);
+    assert_eq!(counts.most.load(Ordering::SeqCst), 4, "uploads at once");
+    assert_eq!(counts.connections.load(Ordering::SeqCst), 4, "connections");
+}
+
+/// The device accepts, then stops reading: far more than the socket buffers
+/// hold, so the sender must wait on reads.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receiver_that_stops_reading_ends_the_send() {
+    let fake = fake().await;
+    let peer = fake.peer.clone();
+    let device_side = tokio::spawn(async move {
+        let mut held = Vec::new();
+        loop {
+            let tcp = fake.listener.accept().await.unwrap().0;
+            let mut tls = fake.acceptor.accept(tcp).await.unwrap();
+            if held.is_empty() {
+                let mut request = Vec::new();
+                while !String::from_utf8_lossy(&request).ends_with(r#""2.1"}}"#) {
+                    let mut buf = [0; 4096];
+                    let n = tls.read(&mut buf).await.unwrap();
+                    request.extend_from_slice(&buf[..n]);
+                }
+                let reply = r#"{"sessionId":"s","files":{"0":"t"}}"#;
+                // One request per connection, as some servers do: the upload
+                // must come on a new one.
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                tls.write_all(answer.as_bytes()).await.unwrap();
+                tls.flush().await.unwrap();
+            }
+            held.push(tls);
+        }
+    });
+    let a = device(Identity::generate().unwrap());
+    let items = vec![file("big", &vec![7; 64 << 20])];
+    let report = done(send(&a, peer, items, Cancel::never(), Events::default())).await;
+    assert_eq!(report.error, Some(Error::Timeout));
+    assert_eq!(ends(&report), [SendEnd::NotDelivered]);
+    device_side.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_run_is_refused_and_a_taken_port_is_said() {
+    let b = start("Bravo").await;
+    let (offers, _) = mpsc::unbounded_channel();
+    let (finished, _) = mpsc::unbounded_channel();
+    let (seen, _) = mpsc::unbounded_channel();
+    let host = Arc::new(TestHost {
+        alias: "B".into(),
+        offers,
+        finished,
+        seen,
+    });
+    assert_eq!(
+        b.local.run(host.clone(), Cancel::never()).await,
+        Err(Error::Running)
+    );
+    let taken: SocketAddr = b.peer().addr;
+    let other = LocalSend::new(Identity::generate().unwrap()).listen_on(taken);
+    assert!(matches!(
+        other.run(host, Cancel::never()).await,
+        Err(Error::Listen(_))
+    ));
+}
+
+/// Records what the crate asks of it; its writes take a while and its `finish`
+/// fails.
+#[derive(Clone)]
+struct Recording {
+    log: Arc<Mutex<Vec<&'static str>>>,
+    writing: mpsc::UnboundedSender<()>,
+}
+
+impl Recording {
+    fn note(&self, what: &'static str) {
+        self.log.lock().unwrap().push(what);
+    }
+}
+
+impl Destination for Recording {
+    fn prepare(&self, _: &[Item]) -> BoxFuture<Result<(), DeclineReason>> {
+        self.note("prepare");
+        Box::pin(async { Ok(()) })
+    }
+    fn partial(&self, _: &Item) -> BoxFuture<Option<(u64, SourceReader)>> {
+        Box::pin(async { None })
+    }
+    fn open(&self, _: &Item, _: u64) -> BoxFuture<Result<Box<dyn ItemWriter>, FailReason>> {
+        let writer: Box<dyn ItemWriter> = Box::new(self.clone());
+        Box::pin(async { Ok(writer) })
+    }
+    fn dir(&self, item: &Item) -> BoxFuture<ItemResult> {
+        self.text(item)
+    }
+    fn text(&self, item: &Item) -> BoxFuture<ItemResult> {
+        let failed = ItemResult::failed(&item.id, FailReason::NotSaved);
+        Box::pin(async { failed })
+    }
+    fn discard_partials(&self) -> BoxFuture<()> {
+        self.note("discard_partials");
+        Box::pin(async {})
+    }
+    fn finish(&self, whole: bool) -> BoxFuture<Result<(), FailReason>> {
+        self.note(if whole { "finish whole" } else { "finish" });
+        Box::pin(async { Err(FailReason::NotSaved) })
+    }
+}
+
+impl ItemWriter for Recording {
+    fn write(&mut self, _: Bytes) -> BoxFuture<Result<(), FailReason>> {
+        let this = self.clone();
+        Box::pin(async move {
+            let _ = this.writing.send(());
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            this.note("written");
+            Ok(())
+        })
+    }
+    fn commit(self: Box<Self>, _: Intent) -> BoxFuture<ItemResult> {
+        self.note("commit");
+        Box::pin(async { ItemResult::new("", Status::Saved) })
+    }
+    fn keep(self: Box<Self>) -> BoxFuture<()> {
+        Box::pin(async {})
+    }
+    fn discard(self: Box<Self>) -> BoxFuture<()> {
+        self.note("discard");
+        Box::pin(async {})
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receive_ends_once_after_its_writes_and_finish_has_the_last_word() {
+    let mut b = start("Bravo").await;
+    let a = device(Identity::generate().unwrap());
+    let (writing_tx, mut writing) = mpsc::unbounded_channel();
+    let recording = Recording {
+        log: Arc::default(),
+        writing: writing_tx,
+    };
+    let log = recording.log.clone();
+    let yes = || Accepted::new(Box::new(recording.clone()), Cancel::never());
+
+    // Saved here until `finish` says otherwise; the sender heard 200 by then.
+    let items = vec![file("a.txt", b"a")];
+    let sending = send(&a, b.peer(), items, Cancel::never(), Events::default());
+    let (_, _, answer) = b.offer().await;
+    let _ = answer.send(Ok(yes()));
+    assert_eq!(ends(&done(sending).await), [SendEnd::Received]);
+    let report = b.report().await;
+    assert_eq!(
+        statuses(&report),
+        [(Status::Failed, Some(FailReason::NotSaved))]
+    );
+    let all = [
+        "prepare",
+        "written",
+        "commit",
+        "discard_partials",
+        "finish whole",
+    ];
+    assert_eq!(std::mem::take(&mut *log.lock().unwrap()), all);
+    writing.try_recv().unwrap();
+
+    // Stopped while a write runs: it ends before anything is cleaned up.
+    let items = vec![endless("big")];
+    let sending = send(&a, b.peer(), items, Cancel::never(), Events::default());
+    let (_, _, answer) = b.offer().await;
+    let _ = answer.send(Ok(yes()));
+    timeout(WAIT, writing.recv()).await.unwrap();
+    b.stop.cancel();
+    timeout(WAIT, &mut b.running)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let all = [
+        "prepare",
+        "written",
+        "discard",
+        "discard_partials",
+        "finish",
+    ];
+    assert_eq!(*log.lock().unwrap(), all);
+    assert!(b.finished.try_recv().unwrap().cancelled);
+    assert!(b.finished.try_recv().is_err(), "once");
+    done(sending).await;
+}
