@@ -270,6 +270,18 @@ def test_nothing_is_dialled_outside_the_local_network(monkeypatch):
     run(check())
 
 
+def test_only_networks_of_this_device_are_local(monkeypatch):
+    def card(ip, prefix):
+        return SimpleNamespace(ips=[SimpleNamespace(ip=ip, network_prefix=prefix)])
+
+    cards = [card("192.168.8.2", 24), card(("fd00:1::2", 0, 4), 64), card("192.0.2.1", 24)]
+    monkeypatch.setattr(lan_tcp.ifaddr, "get_adapters", lambda: cards)
+    for address in ("127.0.0.1:1", "192.168.8.9:1", "[::ffff:192.168.8.9]:1", "[fd00:1::9]:1"):
+        assert lan_tcp.is_local(address), address
+    for address in ("192.168.9.9:1", "10.0.0.1:1", "[fd00:2::9]:1", "192.0.2.7:1", "8.8.8.8:1"):
+        assert not lan_tcp.is_local(address), address
+
+
 def test_another_peer_at_the_address_is_refused():
     async def check():
         a, b = [await lan_tcp.Endpoint.bind(secrets.token_bytes(32)) for _ in range(2)]

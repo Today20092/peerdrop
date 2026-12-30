@@ -79,6 +79,7 @@ VECTORS = {
     "pairing": {
         "valid": [
             pair("two addresses", ["192.0.2.7:4000", "[2001:db8::1]:4000"]),
+            pair("it listens nowhere now", []),
             pair("16 addresses", [f"192.0.2.{n}:4000" for n in range(16)]),
         ],
         "malformed": [

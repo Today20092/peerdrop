@@ -1,9 +1,11 @@
 """`lan-tcp`: TLS 1.3 over TCP on the local network, with the streams of `mux`."""
 
 import asyncio
+import ipaddress
 import socket
 from types import SimpleNamespace
 
+import ifaddr
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from OpenSSL import SSL
 
@@ -114,8 +116,21 @@ class Channel:
         self._writer.transport.abort()
 
 
+def attached(ip) -> bool:
+    """Whether `ip` is on a network of this device.
+
+    shortcut: ifaddr does not say what is a tunnel, so a VPN with private addresses looks local.
+    """
+    own = [a for adapter in ifaddr.get_adapters() for a in adapter.ips]
+    nets = (f"{a.ip if isinstance(a.ip, str) else a.ip[0]}/{a.network_prefix}" for a in own)
+    return ip.is_loopback or any(ip in ipaddress.ip_interface(net).network for net in nets)
+
+
 def is_local(address) -> bool:
-    return route.kind(address, True) == "lan_direct"
+    if route.kind(address, True) != "lan_direct":
+        return False
+    ip = ipaddress.ip_address(address.rpartition(":")[0].strip("[]").partition("%")[0])
+    return attached(getattr(ip, "ipv4_mapped", None) or ip)
 
 
 def _named(address) -> str:

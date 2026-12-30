@@ -67,7 +67,8 @@ def _yes(peer) -> dict:
 
 def _where(peer, theirs: dict, seen) -> list[str]:
     """Where to dial the other device from now on: an address means something to one binding alone."""
-    return _over_tcp(peer) and theirs.get("x-lan-tcp") or list(seen)
+    said = theirs.get("x-lan-tcp") if _over_tcp(peer) else None
+    return list(seen) if said is None else said  # it may say that it listens nowhere
 
 
 async def _hear(control) -> dict | None:

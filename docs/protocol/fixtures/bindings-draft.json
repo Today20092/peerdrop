@@ -20,6 +20,13 @@
     }
    },
    {
+    "name": "it listens nowhere now",
+    "message": {
+     "type": "x-pair",
+     "x-lan-tcp": []
+    }
+   },
+   {
     "name": "16 addresses",
     "message": {
      "type": "x-pair",

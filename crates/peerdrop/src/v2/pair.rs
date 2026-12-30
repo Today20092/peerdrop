@@ -4,7 +4,6 @@
 //!
 //! Experimental, like the cryptography behind the code.
 
-use std::net::SocketAddr;
 use std::time::Duration;
 
 use crate::connection::Connection;
@@ -67,12 +66,10 @@ impl Pair {
     }
 
     /// `link`, with where the other device says that it listens. That is newer
-    /// than what a link said.
+    /// than what a link said, also if it is nowhere.
     fn placed(&self, mut link: Link) -> Link {
-        let named = self.lan_tcp.iter().flatten();
-        let addrs: Vec<SocketAddr> = named.filter_map(|text| address(text)).collect();
-        if !addrs.is_empty() {
-            link.lan_tcp = addrs;
+        if let Some(named) = &self.lan_tcp {
+            link.lan_tcp = named.iter().filter_map(|text| address(text)).collect();
         }
         link
     }
@@ -96,7 +93,7 @@ fn listens(route: &Ours) -> Option<Vec<String>> {
     #[cfg(feature = "lan-tcp")]
     let addrs = route.lan_tcp.addrs();
     #[cfg(not(feature = "lan-tcp"))]
-    let (addrs, _) = (Vec::<SocketAddr>::new(), route);
+    let (addrs, _) = (Vec::<std::net::SocketAddr>::new(), route);
     let named = addrs.iter().map(ToString::to_string).take(MOST_ADDRS);
     (!addrs.is_empty()).then(|| named.collect())
 }
@@ -421,4 +418,33 @@ fn here(conn: &Connection, peer: String) -> Link {
         }
     }
     link
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::net::SocketAddr;
+
+    use super::*;
+    use crate::link::Mode;
+
+    #[test]
+    fn what_the_other_device_says_replaces_the_addresses_of_a_link() {
+        let at = |addrs: &[&str]| -> Vec<SocketAddr> {
+            addrs.iter().map(|addr| addr.parse().unwrap()).collect()
+        };
+        let mut link = Link::new("a".into(), Mode::Push);
+        link.lan_tcp = at(&["192.0.2.7:4000"]);
+        for (said, kept) in [
+            (serde_json::json!({}), at(&["192.0.2.7:4000"])),
+            (serde_json::json!({"x-lan-tcp": []}), at(&[])),
+            (
+                serde_json::json!({"x-lan-tcp": ["192.0.2.8:4001"]}),
+                at(&["192.0.2.8:4001"]),
+            ),
+        ] {
+            let pair: Pair = serde_json::from_value(said).unwrap();
+            assert_eq!(pair.placed(link.clone()).lan_tcp, kept);
+        }
+    }
 }

@@ -395,13 +395,22 @@ async fn a_paired_device_that_names_others_gets_nothing_said_to_them() {
     let other_program = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut addrs = vec!["192.0.2.1:9".to_owned()];
     addrs.push(other_program.local_addr().unwrap().to_string());
-    addrs.extend(other.node.lan_tcp_addresses().iter().map(ToString::to_string));
+    addrs.extend(
+        other
+            .node
+            .lan_tcp_addresses()
+            .iter()
+            .map(ToString::to_string),
+    );
     let first = tokio::spawn(async move {
         use tokio::io::AsyncReadExt;
         let (mut stream, _) = other_program.accept().await.unwrap();
-        let mut said = vec![0; 1 << 12];
-        let read = stream.read(&mut said).await.unwrap();
-        said.truncate(read);
+        // One TLS record, whose head ends in its length.
+        let mut said = vec![0; 5];
+        stream.read_exact(&mut said).await.unwrap();
+        let len = u16::from_be_bytes([said[3], said[4]]);
+        said.resize(5 + usize::from(len), 0);
+        stream.read_exact(&mut said[5..]).await.unwrap();
         said
     });
 
@@ -422,13 +431,15 @@ async fn a_paired_device_that_names_others_gets_nothing_said_to_them() {
     let within = Duration::from_secs(5);
     let reached = host.node.probe_paired(host.state(), &id, within);
     assert!(!matches!(reached.await, Ok(Some(_))));
-    // The start of a TLS handshake, which names neither device.
+    // The start of a TLS handshake, which names neither device. The library
+    // checks the wanted id as a name in two parts, which must not go out.
     let said = tokio::time::timeout(SOON, first).await.unwrap().unwrap();
     assert_eq!(said[..2], [22, 3]);
     let has = |what: &[u8]| said.windows(what.len()).any(|part| part == what);
     for id in [&id, &host.node.id()] {
         let key: iroh::EndpointId = id.parse().unwrap();
-        assert!(!has(id.as_bytes()) && !has(key.as_bytes()));
+        assert!(!has(key.as_bytes()) && !has(b"invalid"));
+        assert!(!has(&id.as_bytes()[..32]) && !has(&id.as_bytes()[32..]));
     }
     assert_eq!(other.person.greeted.load(Ordering::Relaxed), 0);
     // The same address does work for who listens there.
