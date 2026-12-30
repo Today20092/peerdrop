@@ -40,8 +40,10 @@
 //! - Text messages: one received is a file, and none can be sent. Folders travel
 //!   as their files' paths, so an empty folder cannot be sent.
 //! - Sending a SHA-256 (a received one is checked), and resuming.
-//! - A device that is not on a private, link-local or loopback address, such as
-//!   one reached over a VPN in `100.64.0.0/10`: the listener drops it.
+//! - A device that is not on a local network of this one, such as one reached over
+//!   a VPN in `100.64.0.0/10`: the listener drops it, and a call to it ends with
+//!   [`Error::Network`]. Connections go out over the local network also when a VPN
+//!   has a route to the same addresses.
 //! - Scanning a subnet. Multicast discovery is IPv4.
 //! - Forgetting a device that went quiet: [`Host::seen`] reports sightings, and
 //!   the app expires them (LocalSend devices answer every announcement, 30 s apart).
