@@ -31,8 +31,8 @@ const WAIT: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 24 * 60 *
 const REQUESTS: usize = 64;
 /// The most connections that may be about to say what they want.
 const ARRIVING: usize = 8;
-/// A send ends when it read or sent this many times the size of its files, and
-/// [`SPARE`], so that nobody who has the ticket can use the line without end.
+/// A send ends when it read or sent this many times the size of its files and
+/// their names, and [`SPARE`], so that nobody who has the ticket can use the line without end.
 const TIMES: u64 = 4;
 const SPARE: u64 = 16 << 20;
 /// The most that QUIC may still hold when the last byte was written, and the
@@ -67,7 +67,7 @@ pub struct SendReport {
 }
 
 impl SendReport {
-    /// Whether every byte reached the other side: QUIC there acknowledged them.
+    /// Whether every byte of the files reached the other side: QUIC there acknowledged them.
     /// **This is no word that anything was saved.** Bytes count over all
     /// connections, as sendme has a new identity each time it starts.
     #[must_use]
@@ -239,8 +239,8 @@ struct Shared {
     /// How many bytes of the files went out, each counted once.
     out: u64,
     total: u64,
-    /// The blob whose source was wrong.
-    bad: Option<usize>,
+    /// The blob whose source was wrong, and how.
+    bad: Option<(usize, FailReason)>,
     path: Option<ActivePath>,
     /// The last answer was acknowledged. sendme cuts the one before it short,
     /// once it has the sizes.
@@ -297,6 +297,7 @@ impl Shared {
         if meta.len() as u64 > MAX_NAMES {
             return Err(Error::Unsupported("names this long"));
         }
+        let all = total.saturating_add((list.len() + meta.len()) as u64);
         let list = Blob::memory(list);
         let root = Hash::from(list.tree.root);
         blobs.splice(0..0, [list, Blob::memory(meta)]);
@@ -304,7 +305,7 @@ impl Shared {
             blobs,
             names,
             relays: relays.to_vec(),
-            left: AtomicU64::new(total.saturating_mul(TIMES).saturating_add(SPARE)),
+            left: AtomicU64::new(all.saturating_mul(TIMES).saturating_add(SPARE)),
             out: 0,
             total,
             bad: None,
@@ -315,8 +316,8 @@ impl Shared {
     }
 
     async fn run(&mut self, endpoint: &Endpoint, root: Hash, events: &Events) -> Result<(), Error> {
-        let until = Instant::now() + WAIT;
         loop {
+            let until = Instant::now() + WAIT;
             let visitor = timeout_at(until, visitor(endpoint, root)).await;
             let visitor = visitor.map_err(|_| Error::NobodyCame)?;
             let Visitor { conn, asked } = visitor.ok_or(Error::NoNetwork)?;
@@ -331,11 +332,17 @@ impl Shared {
                 () = others => Err(Error::NoNetwork),
             };
             conn.close(0u32.into(), b"");
-            if self.blobs.iter().all(|blob| blob.whole(&blob.acknowledged)) {
+            // First, as a source can fail after all of it arrived once.
+            served?;
+            // A receiver may cut the answer with the list and the names short
+            // once it read them, so for those it is enough that they went out.
+            let (lists, files) = self.blobs.split_at(FIRST_FILE);
+            if files.iter().all(|blob| blob.whole(&blob.acknowledged))
+                && lists.iter().all(|blob| blob.whole(&blob.written))
+            {
                 events.emit(Event::AllSent);
                 return Ok(());
             }
-            served?;
             // The receiver went on after a broken connection and asked for the
             // rest, so it is done. What the broken one brought has no proof.
             if self.clean && self.blobs.iter().all(|blob| blob.whole(&blob.written)) {
@@ -408,19 +415,18 @@ impl Shared {
                 stream: &mut *stream,
                 relays: &self.relays,
                 left: &self.left,
-                progress: (at >= FIRST_FILE).then_some(&mut progress),
                 conn,
-                before: self.out,
                 written: 0,
                 error: None,
             };
-            let (sent, new) = blob.write(ranges, &self.left, &mut writer).await;
+            let shown = (at >= FIRST_FILE).then_some(&mut progress);
+            let (sent, new) = blob.write(ranges, &self.left, shown, &mut writer).await;
             let (error, written) = (writer.error, writer.written);
-            let before = blob.bytes(&blob.written);
-            blob.written |= new.clone();
             if at >= FIRST_FILE {
-                self.out += blob.bytes(&blob.written) - before;
+                self.out += bytes(&(&new - &blob.written), blob.size());
+                progress.done = self.out;
             }
+            blob.written |= new.clone();
             if let Err(wrong) = sent {
                 let spent = self.left.load(Ordering::Relaxed) == 0;
                 return Err(match error {
@@ -428,7 +434,11 @@ impl Shared {
                     None if spent => Error::TooMuch,
                     None => {
                         debug_assert!(at >= FIRST_FILE, "{wrong}");
-                        self.bad = Some(at);
+                        let reason = match wrong {
+                            EncodeError::LeafHashMismatch(_) => FailReason::HashMismatch,
+                            _ => FailReason::NotReceived,
+                        };
+                        self.bad = Some((at, reason));
                         Error::Source
                     }
                 });
@@ -436,7 +446,6 @@ impl Shared {
             unsent += written;
             answered.push((at, new));
         }
-        progress.done = self.out;
         progress.say();
         _ = stream.finish();
         let time = SILENCE + Duration::from_secs(unsent.min(UNSENT) / SLOWEST);
@@ -458,8 +467,8 @@ impl Shared {
             .map(|((id, path), (at, blob))| Sent {
                 id,
                 path: Some(path),
-                end: if self.bad == Some(at) {
-                    SendEnd::Failed(FailReason::HashMismatch)
+                end: if let Some((_, reason)) = self.bad.filter(|(bad, _)| *bad == at) {
+                    SendEnd::Failed(reason)
                 } else if blob.whole(&blob.written) {
                     SendEnd::Unconfirmed
                 } else if error == Some(Error::Cancelled) {
@@ -486,6 +495,15 @@ fn spend(left: &AtomicU64, bytes: u64) -> io::Result<()> {
     } else {
         Err(io::ErrorKind::QuotaExceeded.into())
     }
+}
+
+/// How many bytes are in `ranges` of something with `size` bytes. They are
+/// clipped.
+fn bytes(ranges: &ChunkRanges, size: u64) -> u64 {
+    let ends = ranges.boundaries().chunks(2);
+    let at = |chunk: &ChunkNum| (chunk.0 * CHUNK).min(size);
+    ends.map(|pair| pair.last().map_or(0, at) - at(&pair[0]))
+        .sum()
 }
 
 /// Something with a hash, and which of its chunks went where.
@@ -524,16 +542,12 @@ impl Blob {
             open: Some((0, source.open().await?)),
             last: (0, Bytes::new()),
             left: &no_limit,
+            progress: None,
         };
         let tree = BaoTree::new(size, BLOCK);
         // It grows as the file is read, so a false size costs no memory.
         let mut data = Vec::new();
         let root = outboard_post_order(Cursor::new(&mut reader), tree, &mut data).await?;
-        if let Some((_, rest)) = &mut reader.open
-            && rest.read(&mut [0]).await? != 0
-        {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
         let held = if size >= LONG {
             Bytes::copy_from_slice(&reader.last.1)
         } else {
@@ -568,14 +582,6 @@ impl Blob {
         *ranges == ChunkRanges::from(..ChunkNum(self.chunks()))
     }
 
-    /// How many bytes are in `ranges`, which are clipped.
-    fn bytes(&self, ranges: &ChunkRanges) -> u64 {
-        let ends = ranges.boundaries().chunks(2);
-        let at = |chunk: &ChunkNum| (chunk.0 * CHUNK).min(self.size());
-        ends.map(|pair| pair.last().map_or(0, at) - at(&pair[0]))
-            .sum()
-    }
-
     /// Its size, then `ranges` of it with their proof. Each block is checked
     /// before it goes out, so a source that changed sends nothing false. Also
     /// gives the chunks that went out.
@@ -583,8 +589,10 @@ impl Blob {
         &mut self,
         ranges: &ChunkRanges,
         left: &AtomicU64,
-        writer: &mut Writer<'_, '_>,
+        progress: Option<&mut Progress<'_>>,
+        writer: &mut Writer<'_>,
     ) -> (Result<(), EncodeError>, ChunkRanges) {
+        let mut went = self.clip(ranges);
         let mut reader = Reader {
             size: self.size(),
             held: self.held.clone(),
@@ -592,6 +600,10 @@ impl Blob {
             open: None,
             last: (0, Bytes::new()),
             left,
+            progress: progress.map(|progress| {
+                let before = progress.done;
+                (progress, &went - &self.written, before)
+            }),
         };
         let size = self.size().to_le_bytes();
         let sent = async {
@@ -599,7 +611,6 @@ impl Blob {
             encode_ranges_validated(&mut reader, &mut self.tree, ranges, writer).await
         };
         let sent = sent.await;
-        let mut went = self.clip(ranges);
         if sent.is_err() {
             // The block that was read last did not go out, those before it did.
             went &= ChunkRanges::from(..ChunkNum(reader.last.0 / CHUNK));
@@ -609,7 +620,7 @@ impl Blob {
 }
 
 /// Reads a source in order.
-struct Reader<'a> {
+struct Reader<'a, 'b> {
     size: u64,
     held: Bytes,
     source: Option<&'a Source>,
@@ -618,12 +629,26 @@ struct Reader<'a> {
     /// Where the last read began, and what it gave.
     last: (u64, Bytes),
     left: &'a AtomicU64,
+    /// The chunks that go out for the first time, and what was done before them.
+    progress: Option<(&'a mut Progress<'b>, ChunkRanges, u64)>,
 }
 
-impl AsyncSliceReader for Reader<'_> {
+impl AsyncSliceReader for Reader<'_, '_> {
+    /// An error too when the source goes on after its last byte.
     async fn read_at(&mut self, offset: u64, len: usize) -> io::Result<Bytes> {
+        if let Some((progress, new, before)) = &mut self.progress
+            && progress.shown.elapsed() >= PROGRESS_EVERY
+        {
+            // What comes before this block went out.
+            let out = &*new & &ChunkRanges::from(..ChunkNum(offset / CHUNK));
+            progress.to(*before + bytes(&out, self.size));
+        }
         let from = self.size - self.held.len() as u64;
-        if let Some(start) = offset.checked_sub(from) {
+        // A source that is there already gives its end itself, and an empty one
+        // is always opened, so that one that grew is seen.
+        let there = self.open.as_ref().is_some_and(|open| open.0 == offset);
+        let read = self.source.is_some() && (there || self.held.is_empty());
+        if !read && let Some(start) = offset.checked_sub(from) {
             let start = (start as usize).min(self.held.len());
             let end = start.saturating_add(len).min(self.held.len());
             self.last = (offset, self.held.slice(start..end));
@@ -645,8 +670,12 @@ impl AsyncSliceReader for Reader<'_> {
             *at += step;
         }
         let mut bytes = Vec::with_capacity(len);
-        reader.take(len as u64).read_to_end(&mut bytes).await?;
+        let mut part = (&mut *reader).take(len as u64);
+        part.read_to_end(&mut bytes).await?;
         *at += bytes.len() as u64;
+        if *at == self.size && reader.read(&mut [0]).await? != 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         self.last = (offset, bytes.into());
         Ok(self.last.1.clone())
     }
@@ -657,20 +686,16 @@ impl AsyncSliceReader for Reader<'_> {
 }
 
 /// Writes an answer, and says why it could not.
-struct Writer<'a, 'b> {
+struct Writer<'a> {
     stream: &'a mut SendStream,
     conn: &'a Connection,
     relays: &'a [RelayUrl],
     left: &'a AtomicU64,
-    /// For a file only.
-    progress: Option<&'a mut Progress<'b>>,
-    /// How many bytes of the files went out before this one.
-    before: u64,
     written: u64,
     error: Option<Error>,
 }
 
-impl AsyncStreamWriter for Writer<'_, '_> {
+impl AsyncStreamWriter for Writer<'_> {
     async fn write(&mut self, data: &[u8]) -> io::Result<()> {
         self.write_bytes(Bytes::copy_from_slice(data)).await
     }
@@ -693,9 +718,6 @@ impl AsyncStreamWriter for Writer<'_, '_> {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
         self.written += bytes;
-        if let Some(progress) = &mut self.progress {
-            progress.to(self.before + self.written);
-        }
         Ok(())
     }
 

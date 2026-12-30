@@ -183,6 +183,23 @@ async fn what_a_broken_connection_brought_has_no_proof() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_list_that_was_cut_short_is_no_doubt_about_the_files() {
+    let sending = sending(vec![file("a", &held(noise(40 << 20)))], Cancel::never()).await;
+    let from = device().await;
+    let conn = sending.connect(&from).await;
+    // It has the list and the names, and ends that answer inside the file.
+    let mut cut = write(&conn, GetRequest::all(sending.root()).into()).await;
+    cut.read_exact(&mut [0; 1_000]).await.unwrap();
+    cut.stop(VarInt::from_u32(0)).unwrap();
+    let none = ChunkRanges::empty;
+    let ranges = ChunkRangesSeq::from_ranges([none(), none(), ChunkRanges::all()]);
+    get(&conn, sending.root(), ranges).await;
+    leave(conn).await;
+    let report = sending.ended.await.unwrap();
+    assert!(report.sent(), "{report:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn one_device_at_a_time_and_none_that_is_silent_keeps_the_place() {
     let sending = sending(vec![file("a", &held(noise(40 << 20)))], Cancel::never()).await;
     let from = device().await;
@@ -305,6 +322,103 @@ async fn a_file_that_changed_sends_nothing_false() {
     assert_eq!(report.error, Some(Error::Source));
     let changed = SendEnd::Failed(FailReason::HashMismatch);
     assert_eq!(ends(&report), [SendEnd::Unconfirmed, changed]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_changed_after_it_arrived_is_no_success() {
+    let bytes = held(b"a".to_vec());
+    let sending = sending(vec![file("a", &bytes)], Cancel::never()).await;
+    let from = device().await;
+    let conn = sending.connect(&from).await;
+    get(&conn, sending.root(), ChunkRangesSeq::all()).await;
+    bytes.lock().unwrap()[0] = b'b';
+    let mut answer = write(&conn, GetRequest::all(sending.root()).into()).await;
+    assert!(answer.read_to_end(1_000).await.is_err());
+    let report = sending.ended.await.unwrap();
+    assert_eq!(report.error, Some(Error::Source));
+    assert!(!report.sent());
+    let changed = SendEnd::Failed(FailReason::HashMismatch);
+    assert_eq!(ends(&report), [changed]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_with_another_length_ends_the_send() {
+    for (before, after) in [(0, 1), (3_000, 3_001), (9_000_001, 9_000_002), (3_000, 0)] {
+        let bytes = held(noise(before));
+        let sending = sending(vec![file("a", &bytes)], Cancel::never()).await;
+        *bytes.lock().unwrap() = noise(after);
+        let from = device().await;
+        let conn = sending.connect(&from).await;
+        let mut answer = write(&conn, GetRequest::all(sending.root()).into()).await;
+        assert!(answer.read_to_end(1 << 30).await.is_err(), "{before}");
+        let report = sending.ended.await.unwrap();
+        assert_eq!(report.error, Some(Error::Source));
+        // Its bytes were not compared with the hash, so they do not differ.
+        let unread = SendEnd::Failed(FailReason::NotReceived);
+        assert_eq!(ends(&report), [unread], "{before}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn long_names_do_not_use_up_the_limit() {
+    let empty = held(Vec::new());
+    // 4.5 MB of names, so that four answers are more than 16 MiB.
+    let files = (0..4_500).map(|i| file(&format!("{i:01000}"), &empty));
+    let sending = sending(files.collect(), Cancel::never()).await;
+    let from = device().await;
+    let conn = sending.connect(&from).await;
+    let all = ChunkRanges::all;
+    for _ in 0..4 {
+        let names = ChunkRangesSeq::from_ranges([all(), all()]);
+        assert!(get(&conn, sending.root(), names).await > 4_500_000);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn progress_counts_each_byte_once() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let events = Events::new({
+        let seen = seen.clone();
+        move |event| {
+            if let Event::Progress { done, .. } = event {
+                seen.lock().unwrap().push(done);
+            }
+        }
+    });
+    let files = vec![file("a", &held(noise(2_048)))];
+    let offer = offer(files, builder(), &[], Cancel::never()).await.unwrap();
+    let ticket = offer.ticket().expose().parse().unwrap();
+    let ended = tokio::spawn(offer.send(events));
+    let sending = Sending { ticket, ended };
+    let from = device().await;
+    let conn = sending.connect(&from).await;
+    let none = ChunkRanges::empty;
+    let half = ChunkRanges::from(..bao_tree::ChunkNum(1));
+    for file in [half.clone(), half, ChunkRanges::all()] {
+        let ranges = ChunkRangesSeq::from_ranges([none(), none(), file]);
+        get(&conn, sending.root(), ranges).await;
+    }
+    leave(conn).await;
+    // Before and after each answer.
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [0, 1_024, 1_024, 1_024, 1_024, 2_048]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_waits_again_after_each_visit() {
+    let sending = sending(vec![file("a", &held(b"a".to_vec()))], Cancel::never()).await;
+    // The ticket waits for 10 seconds here.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let from = device().await;
+    let conn = sending.connect(&from).await;
+    get(&conn, sending.root(), ChunkRangesSeq::root()).await;
+    leave(conn).await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    sending.receive().await;
+    let report = sending.ended.await.unwrap();
+    assert!(report.sent(), "{report:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

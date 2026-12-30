@@ -32,7 +32,7 @@ let report = offer.send(events).await;
 - One device at a time. One that is silent or takes nothing for 30 seconds loses its place, so a receiver that crashed can
   come back after about that time. `sendme receive` then goes on with what it has. Such a send ends with `Error::Unproven`.
 - It ends when every byte arrived and the receiver left, by your `cancel`, when a file changed, or after a day without anybody.
-  It also ends once it read or sent about four times the size of the files (and 16 MiB), so that nobody can use the
+  It also ends once it read or sent about four times the size of the files and their names (and 16 MiB), so that nobody can use the
   line without end. Going on far into a big file counts what has to be read again. The ticket is dead afterwards.
 - Someone with the ticket can still keep the place by reading slowly, until you cancel.
 - The hashes stay in memory: about 4 MB for each GB.
