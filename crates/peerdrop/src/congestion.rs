@@ -27,7 +27,8 @@ impl ControllerFactory for IdleAware {
 #[derive(Debug)]
 struct IdleBbr {
     inner: Box<dyn Controller>,
-    pending: Option<(Instant, u64)>,
+    /// The last app-limited ACK: its time, the bytes still in flight, its packet.
+    pending: Option<(Instant, u64, u64)>,
 }
 
 impl Controller for IdleBbr {
@@ -41,13 +42,13 @@ impl Controller for IdleBbr {
         self.inner.on_end_acks(now, in_flight, app_limited, largest);
         // In noq-proto 1.6 and 1.7, expiring an old app-limited mark skips its renewal.
         self.pending = largest
-            .filter(|_| app_limited && in_flight == 0)
-            .map(|pn| (now, pn));
+            .filter(|_| app_limited)
+            .map(|pn| (now, in_flight, pn));
     }
 
     fn on_packet_sent(&mut self, now: Instant, bytes: u16, pn: u64) {
         // Renew only after loss and ECN processing have used the ACK's packet record.
-        if let Some((acked, last)) = self.pending.take() {
+        if let Some((acked, 0, last)) = self.pending.take() {
             self.inner.on_end_acks(acked, 0, true, Some(last));
         }
         self.inner.on_packet_sent(now, bytes, pn);
@@ -82,21 +83,19 @@ impl Controller for IdleBbr {
         lost: u64,
         largest: u64,
     ) {
-        self.pending = None;
         self.inner
             .on_congestion_event(now, sent, persistent, ecn, lost, largest);
     }
 
     fn on_packet_lost(&mut self, bytes: u16, pn: u64, now: Instant) {
-        // An ACK-only packet has no entry in BBR's send history.
-        if bytes != 0 {
-            self.pending = None;
+        // A lost keep-alive leaves the path as idle as an acknowledged one.
+        if let Some((_, in_flight, _)) = &mut self.pending {
+            *in_flight = in_flight.saturating_sub(bytes.into());
         }
         self.inner.on_packet_lost(bytes, pn, now);
     }
 
     fn on_spurious_congestion_event(&mut self) {
-        self.pending = None;
         self.inner.on_spurious_congestion_event();
     }
 

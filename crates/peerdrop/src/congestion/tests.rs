@@ -60,7 +60,35 @@ fn idle_pings_leave_startup_pacing_for_the_file() {
 }
 
 #[test]
-fn renew_only_after_a_drained_ack_and_after_loss_processing() {
+fn lost_pings_leave_startup_pacing_for_the_file() {
+    let mut now = Instant::now();
+    let rtt = initial_rtt(now);
+    let mut cc = crate::v2::congestion().build(now, MTU);
+    let startup = cc.metrics().pacing_rate.unwrap();
+    let mut pn = 0;
+    for ping in 0..100 {
+        // One in ten is lost. The ACK of its probe arrives before QUIC says so.
+        let lost = (ping % 10 == 0).then(|| {
+            pn += 1;
+            cc.on_packet_sent(now, 40, pn);
+            now += RTT * 3;
+            pn
+        });
+        pn += 1;
+        cc.on_packet_sent(now, 40, pn);
+        cc.on_ack(now + RTT, now, 40, pn, true, &rtt);
+        cc.on_end_acks(now + RTT, lost.map_or(0, |_| 40), true, Some(pn));
+        if let Some(lost) = lost {
+            cc.on_packet_lost(40, lost, now + RTT);
+            cc.on_congestion_event(now + RTT, now - RTT * 3, false, false, 40, lost);
+        }
+        now += Duration::from_millis(200);
+    }
+    assert_eq!(cc.metrics().pacing_rate.unwrap(), startup);
+}
+
+#[test]
+fn renew_only_once_the_path_has_drained() {
     let now = Instant::now();
     let replay = |in_flight, limited, largest, signal: fn(&mut dyn Controller, Instant)| {
         let capture = Capture::default();
@@ -82,10 +110,11 @@ fn renew_only_after_a_drained_ack_and_after_loss_processing() {
     assert_eq!(replay(1, true, Some(1), none), 0);
     assert_eq!(replay(0, false, Some(1), none), 0);
     assert_eq!(replay(0, true, None, none), 0);
-    let after_loss = |signal| replay(0, true, Some(1), signal);
-    assert_eq!(after_loss(|cc, now| cc.on_packet_lost(0, 0, now)), 1);
-    assert_eq!(after_loss(|cc, now| cc.on_packet_lost(MTU, 1, now)), 0);
-    assert_eq!(after_loss(|cc, _| cc.on_spurious_congestion_event()), 0);
+    // Bytes that are lost have left the path too. An ACK-only packet has none.
+    let after_loss = |signal| replay(MTU.into(), true, Some(1), signal);
+    assert_eq!(after_loss(|cc, now| cc.on_packet_lost(0, 0, now)), 0);
+    assert_eq!(after_loss(|cc, now| cc.on_packet_lost(MTU - 1, 0, now)), 0);
+    assert_eq!(after_loss(|cc, now| cc.on_packet_lost(MTU, 0, now)), 1);
 }
 
 #[test]
@@ -100,8 +129,9 @@ fn ecn_reaches_the_controller_before_its_packet_record_expires() {
     cc.on_end_acks(now + RTT, 0, true, Some(7));
     cc.on_congestion_event(now + RTT, now, false, true, 0, 7);
     cc.on_packet_sent(now + RTT * 2, MTU, 8);
+    // BBR saw the mark after one batch of ACKs, before the renewal made it two.
     assert_eq!(capture.ecn.get(), Some(&(1, 7)));
-    assert_eq!(capture.batches.load(Ordering::Relaxed), 1);
+    assert_eq!(capture.batches.load(Ordering::Relaxed), 2);
 }
 
 #[test]
