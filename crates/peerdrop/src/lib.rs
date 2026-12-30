@@ -41,6 +41,8 @@ pub mod path;
 #[cfg(not(target_family = "wasm"))]
 mod private;
 mod receive;
+#[cfg(all(feature = "relay-server", not(target_family = "wasm")))]
+pub mod relay_server;
 mod send;
 mod serve;
 #[cfg(not(target_family = "wasm"))]
