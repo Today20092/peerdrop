@@ -91,7 +91,7 @@ can't use it without S's key.
 
 **How H checks it, with R offline.** All of these hold, else `denied`:
 
-1. The statement is valid, and `recipient` signed it.
+1. The statement is valid. The `recipient` that `reserve` names signed it, and it names the same one.
 2. `sender` is the peer at the other end of this session.
 3. `holder` is H's own peer ID, or `any`.
 4. `sealed_bytes` is at most `max_sealed_bytes`.
@@ -124,7 +124,8 @@ narrow. A live permission that names H lets in H alone. Only a live one for `any
 lets in peers that R doesn't know. Either may send `present`, and after `ready` the one offer that
 fits it, nothing else. R goes on only if all of these hold:
 
-1. R's own signature is on the permission, and R's records still list its ID as live.
+1. R's own signature is on the permission, and R's records still list its ID as live. It names S as
+   `sender`, names the peer at the other end or `any` as `holder`, and allows this size.
 2. S's proof is valid. It names this permission, the peer at the other end as holder, R,
    the size, the digest of the sealed file and the deadline.
 3. Neither S nor H is blocked or unpaired, R's route policy allows this path, and the
@@ -134,8 +135,9 @@ fits it, nothing else. R goes on only if all of these hold:
 Only then does R read the envelope, ask its person if its settings say so, or take a
 byte. The proof keeps a permission for `any` safe: only a holder that S signed for can
 use it. If R's signature and S's proof are valid and only the ID is no longer live, R answers
-with a signed `withdrawn` (rule 2). Over a limit of check 4 it answers `later`. Any other
-failure ends the session without a reason.
+with a signed `withdrawn` (rule 2), or repeats the result that it already has for this
+`hold_id`. Over a limit of check 4 it answers `later`. Any other failure ends the session
+without a reason.
 
 **What R counts against S.** S can make as many holder keys as it likes and sign for each, so
 a limit for each holder stops nobody. Once the proof is valid, R counts for the S that
@@ -144,11 +146,11 @@ signed it, over all holders and permissions together. Recommended:
 | For one S | Limit | Over it |
 | --- | --- | --- |
 | Open prompts | 1 | `later`, without asking |
-| Placements that R said `ready` to, without a result and before their deadline | 8 | `later` |
+| Placements that R said `ready` to, without a result. One stops counting after 15 minutes without verified progress, so that a silent holder doesn't block the others | 8 | `later` |
 | Checked `present`, also refused ones | 60 in an hour | `later`, without reading the envelope |
 | `declined` by R's person | 3 in 24 hours | No prompt for the next 24 hours. Stored, so a restart doesn't clear it |
 
-A `present` for the same `hold_id` counts for S once a minute at most. Otherwise a holder
+A `present` for the same `hold_id` counts for S once an hour at most. Otherwise a holder
 could use up S's limits by repeating itself. Its repeats, and every `present` with a bad proof,
 count for the session and its address under the limits of §9.1 for strangers, which hold as well.
 
@@ -243,7 +245,7 @@ the room meanwhile, the answer is `full`. The app has 10 seconds, because this i
 and not a question to a person. After that nothing is reserved and H gives no answer.
 
 **Strangers.** A holder that takes unknown senders says so in its app, off by default. It lets
-a stranger open a session for `reserve`, `commit`, `status`, `stop` and the one reserved upload.
+a stranger open a session for `reserve`, `commit`, `activate`, `status`, `stop` and the one reserved upload.
 Its ordinary inbox stays closed to them. A permission doesn't protect H from abuse:
 anybody can make two keys and sign one. H is protected by its limits in all, by
 address and for each sender, which hold before anything is stored. Limits for each
@@ -260,7 +262,7 @@ reports bytes in and out for each placement, which is what a data limit counts.
 | No upload starts, or it stands still | The reservation ends after 15 minutes without verified progress |
 | The app changes its mind | It drops the placement: H deletes the file, stores `dropped` and tells S at the next `status` |
 | H restarts | It counts records and files again, and removes what expired, before it answers anybody |
-| The same `reserve` comes again | The stored answer, without asking the app or counting twice. Other values under the same `hold_id` are `denied` and change nothing |
+| The same `reserve` comes again | For a placement that H has a record of, its current state, without asking the app or counting twice. Other values under that `hold_id` are `denied` and change nothing. H stores nothing after `full` or `denied`, so it decides again |
 
 ### 4. Full, denied and unreachable
 
@@ -297,8 +299,9 @@ answers or the deadline is over.
 | `reserving`, `reserved`, `uploading` | S has to stay reachable |
 | `held` | H has all it needs. S may go offline |
 | `stopping` | Stop is stored, and H hasn't confirmed. The copy may still arrive |
-| `stopped`, `dropped`, `expired` | H confirmed that it has no copy, or its deadline is over. The send is S's again |
-| `unconfirmed` | H lost the placement or the deadline is over, and nobody could say what R did |
+| `stopped`, `dropped` | H confirmed that it has no copy. The send is S's again |
+| `expired` | The deadline is over, and S never sent `commit`. The send is S's again |
+| `unconfirmed` | S sent `commit`. Then H lost the placement or the deadline passed, and nobody could say what R did |
 | `saved`, `declined`, `withdrawn` | R's signed result |
 
 Each state comes with the time when H last confirmed it, and whether H can be reached now.
@@ -346,10 +349,10 @@ peers, generated files and a temporary `PEERDROP_HOME`.
 | --- | --- | --- |
 | **1**, built | **Permission and signed result.** Sign and check both statements. No message, storage or cryptography beyond Ed25519 | Shared vectors to take and refuse: wrong signer, wrong label, swapped IDs, `holder` missing, too long, too large, expired, signed in the future, a field twice, unknown outcome. The edges of Ed25519, such as an `S` that isn't reduced and a key of small order: both peers take and refuse the same. The largest permission, with an ID of 64 characters and the later key for sealing, fits 512 bytes. Rust checks what Python signed, and the other way round. The functions are marked experimental, outside the promise of a stable API |
 | 2 | **Give and take back.** `allow` and `revoke` between R and S, with their records | Two peers in both roles. Restart each before and after every write. Loss of either answer. Two live permissions for one S: each row of [taking it back](#taking-it-back) ends the right ones. No `any` under a policy other than `auto`. A peer without the experiment sees none of it |
-| 3 | **Ask a holder.** `reserve`, `status` and `stop`, the app's decision, its limits, and the answers of rule 4. No file bytes | S and H: full, denied, unsupported, not permitted, unreachable, a silent app. Two requests for the last room. Restart, repeated and conflicting requests |
+| 3 | **Ask a holder.** `reserve`, `status` and `stop`, the app's decision, its limits, and the answers of rule 4. No file bytes | S and H: full, denied, unsupported, not permitted, unreachable, a silent app. Two requests for the last room. Restart, repeated and conflicting requests, and one that comes again after `full`. A permission of another recipient |
 | 4 | **Seal and open.** The key for sealing in the permission, the segments, the proof and the envelope, as functions without network. Several AI models review it, each on its own | Vectors for both peers. Empty, one segment, exact edges. Start again at a segment without reading the ones before it. Changed source, moved, missing and cut segments, wrong recipient |
 | 5 | **Hand off.** Upload, resume, `commit`, speed limit and cleanup, up to `held` | Cut at 50 %, restart H, lose the answer to `commit`. A changed file is refused. No second full copy at S |
-| 6 | **Pick up.** `present` from a holder that R doesn't know, resume, save, result, deadline and stop during a pickup | S is off after hand-off. All five rules end to end, each table row above. One S with many holder keys gets no more prompts. No unknown holder gets in after the last `any` has ended. One saved file and its digest. Both peers in all three roles |
+| 6 | **Pick up.** `present` from a holder that R doesn't know, resume, save, result, deadline and stop during a pickup | S is off after hand-off. All five rules end to end, each table row above. One S with many holder keys gets no more prompts. No unknown holder gets in after the last `any` has ended. A permission for another holder, sender or size is refused, also while `any` is on for another S. A save whose reply was lost stays `saved` after R takes the permission back. One saved file and its digest. Both peers in all three roles |
 | 7 | **Direct delivery first.** Standby, `activate`, and one record for both ways | Accept directly at 50 % and just after `commit`. Direct failure. Never two saved files |
 | 8 | **Show it outside.** An example program that uses only the public library, and the measured 10 GB run on a phone and a desktop | [The trial below](#how-to-decide-whether-to-build-it) |
 
@@ -424,10 +427,10 @@ names are proposed extension fields and states only. They add no v2 result codes
 | Ordinary upload | S to H on a separate v2 operation | Bind the authorized peer and `upload_id` to the offer's `delivery_id`. Accept exactly one opaque file named `0` of the reserved size. H rechecks space and authority, verifies and durably stages it. |
 | `commit` | S to H with `upload_id`, `sealed_blake3`, `envelope`, `proof` and `standby` | Check stored file, sender evidence and deadline. Persist the file and recovery record before answering `held` or `standby`. Incomplete data stays `partial`. |
 | `activate` | S to H | Move a complete standby to `held`. Only an active holder can offer pickup. |
-| `present` | H to R with `pickup_id`, `permission`, `proof` and `envelope` | R makes [its checks](#1-the-recipients-permission), then reads its delivery record. Return `ready`, `later`, or `ended` with a signed `result`. Silence never means refusal. |
+| `present` | H to R with `pickup_id`, `permission`, `proof` and `envelope` | R makes [its checks](#1-the-recipients-permission), then reads its delivery record. H sends it again to ask for a lost result. Return `ready`, `later`, or `ended` with a signed `result`. Silence never means refusal. |
 | Ordinary pickup | H to R on a separate v2 operation | Bind `pickup_id` as above. R reserves working and final space, asks for consent as needed and accepts the matching offer only. Verify, decrypt and commit under [storage rules](../../bindings/storage.md). |
 | `result` | R to H, then H to S with unchanged `result` | Persist before acknowledging `recorded`. Retry a lost reply. S verifies R's signed result even when H forwards it. |
-| `status` | S to H, S to R, or H to R for a known presentation | Read only. Return the current placement or matching `result`, otherwise `unknown`. R answers S only with a result. Never initiate a transfer or extend expiry. |
+| `status` | S to H, or S to R | Read only. Return the current placement or matching `result`, otherwise `unknown`. R answers S only with a result. Never initiate a transfer or extend expiry. |
 | `stop` | S to H, including before an uncertain commit | Block new work, cancel pending work, remove staged data and persist a terminal record. Reply `stopped` only after local cleanup, otherwise `pending`. An existing `result` wins. Reply `unknown` for a placement that H doesn't have. |
 
 For example, the phone can send this request on an already authorized session
