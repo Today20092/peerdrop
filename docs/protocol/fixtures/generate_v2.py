@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["blake3==1.0.8", "pynacl==1.6.2"]
+# dependencies = ["blake3==1.0.12", "pynacl==1.6.2"]
 # ///
 """Writes the PeerDrop v2 test vectors, the `*-v2.json` files next to this one.
 

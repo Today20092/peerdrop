@@ -9,7 +9,7 @@ use std::time::Duration;
 use iroh::{EndpointId, SecretKey};
 use rustls::pki_types::{CertificateDer, ServerName};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
@@ -114,13 +114,15 @@ impl LanTcp {
         addrs: &[SocketAddr],
     ) -> Result<Connection, Error> {
         let wanted: EndpointId = peer.parse().map_err(Error::connection)?;
-        let conn = race(addrs, |addr| self.dial(wanted, addr)).await?;
+        let networks = Networks::now();
+        let addrs: Vec<_> = addrs.iter().flat_map(|a| networks.dialled(*a)).collect();
+        let conn = race(&addrs, |addr| self.dial(wanted, addr)).await?;
         Ok(conn.into())
     }
 
     async fn dial(&self, wanted: EndpointId, addr: SocketAddr) -> Result<Mux, Error> {
         let shake = async {
-            let stream = TcpStream::connect(addr).await?;
+            let stream = crate::nearby::dial(addr).await?;
             stream.set_nodelay(true)?;
             // The name is not sent: nobody on the network needs to see it.
             let name = ServerName::try_from("peerdrop.invalid").map_err(std::io::Error::other)?;
@@ -243,7 +245,9 @@ mod tests {
             let mut client = tls(&[2; 32]).unwrap().1;
             client.alpn_protocols = alpn;
             let dial = async {
-                let stream = TcpStream::connect(there.addr().unwrap()).await.unwrap();
+                let stream = tokio::net::TcpStream::connect(there.addr().unwrap())
+                    .await
+                    .unwrap();
                 let name = ServerName::try_from("x").unwrap();
                 let connector = TlsConnector::from(Arc::new(client));
                 connector.connect(name, stream).await
