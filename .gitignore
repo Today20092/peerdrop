@@ -1,6 +1,5 @@
 /target/
 /dist/
-/.cargo/config.toml
 .venv/
 __pycache__/
 .pytest_cache/

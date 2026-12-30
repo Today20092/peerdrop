@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Gives this checkout its own debug build of the workspace crates in a shared CARGO_TARGET_DIR.
+# Gives this checkout its own debug build of the workspace crates in a shared build directory.
 # Cargo names those crates by their path inside the workspace and compares only file times, so
 # without this one worktree's tests can pass with another worktree's build. A distinct
 # codegen-units value changes only these crates' names; dependencies stay shared. Release builds
@@ -11,20 +11,18 @@ root="$(git rev-parse --show-toplevel)"
 file="$root/.cargo/config.toml"
 [ -e "$file" ] && exit 0
 
-# One grep for every worktree: starting programs is slow on Windows.
-used="$(git worktree list --porcelain | sed -n 's|^worktree \(.*\)$|\1/.cargo/config.toml|p' | tr '\n' '\0' |
-  xargs -0 grep -hs '^codegen-units = ' | sed 's/.*= //' || true)"
-# 300 to 999: above Cargo's default of 256, so it never matches a checkout without this file.
-units=$(($(printf %s "$root" | cksum | cut -d ' ' -f 1) % 700 + 300))
-while printf '%s\n' "$used" | grep -qx "$units"; do
-  units=$(((units - 299) % 700 + 300))
-done
+# The whole 32-bit checksum of the path, so that separate clones differ too. Kept above Cargo's
+# default of 256, so it never matches a checkout without this file.
+units=$(($(printf %s "$root" | cksum | cut -d ' ' -f 1) % 4294967039 + 257))
 
 mkdir -p "$root/.cargo"
-{
-  echo "# Written by .githooks/post-checkout for $root; not tracked."
-  for manifest in "$root"/crates/*/Cargo.toml; do
-    crate="$(sed -n 's/^name = "\(.*\)"$/\1/p' "$manifest" | head -n 1)"
-    printf '[profile.dev.package.%s]\ncodegen-units = %s\n' "$crate" "$units"
-  done
-} >"$file"
+# Ignored from here, not from the root, so a config.toml that somebody wrote is never ignored.
+printf '%s\n' /.gitignore /config.toml >>"$root/.cargo/.gitignore"
+cat >"$file" <<END
+# Written by .githooks/post-checkout for $root; not tracked.
+[profile.dev]
+codegen-units = $units
+# Dependencies only: what rustc uses for them by default.
+[profile.dev.package."*"]
+codegen-units = 16
+END

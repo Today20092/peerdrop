@@ -18,11 +18,14 @@ Then configure hooks and dependencies once per worktree/clone:
 
 ```sh
 git config core.hooksPath .githooks
+sh .githooks/post-checkout
 uv sync --frozen --project interop/python
 pnpm --dir site install --frozen-lockfile
 ```
 
-Worktrees may share one `CARGO_TARGET_DIR`. `git worktree add` runs `.githooks/post-checkout`, which writes an untracked `.cargo/config.toml` so each checkout gets its own debug build of the workspace crates. Without it, one worktree's tests can pass with another's build. In a checkout made some other way, such as a clone, run `sh .githooks/post-checkout` once. Release builds are not covered: give each checkout its own `CARGO_TARGET_DIR` for those.
+Worktrees may share build files: set one `CARGO_BUILD_BUILD_DIR` for all of them. Each checkout keeps its finished programs in its own `target/`. Don't share `CARGO_TARGET_DIR` between checks that run at the same time: its `debug/peerdrop` is whichever checkout built last.
+
+`.githooks/post-checkout` writes an untracked `.cargo/config.toml`, so each checkout gets its own debug build of the workspace crates. Without it, one worktree's tests can pass with another's build. `git worktree add` runs the hook only when the checkout you start it from already has it, so the setup above runs it again, which is harmless. Release builds, such as the web page in the full check, are not covered: share neither directory for those.
 
 Branch names use a short prefix matching the change (`fix/...`, `feat/...`, `docs/...`, `perf/...`, `test/...`, `chore/...`).
 

@@ -18,19 +18,15 @@ def git(tree, *args):
 
 
 def units(tree):
-    packages = tomllib.loads((tree / ".cargo/config.toml").read_text(encoding="utf-8"))["profile"]["dev"]["package"]
-    assert set(packages) == {"one", "two"}
-    (value,) = {package["codegen-units"] for package in packages.values()}
-    return value
+    dev = tomllib.loads((tree / ".cargo/config.toml").read_text(encoding="utf-8"))["profile"]["dev"]
+    assert dev["package"] == {"*": {"codegen-units": 16}}
+    return dev["codegen-units"]
 
 
 def test_each_worktree_gets_its_own_build(tmp_path):
     main = tmp_path / "main"
     (main / ".githooks").mkdir(parents=True)
     shutil.copy(ROOT / ".githooks/post-checkout", main / ".githooks")
-    for crate in ("one", "two"):
-        (main / "crates" / crate).mkdir(parents=True)
-        (main / "crates" / crate / "Cargo.toml").write_text(f'[package]\nname = "{crate}"\n', encoding="utf-8")
     git(main, "init", "-q")
     git(main, "add", "--chmod=+x", ".githooks/post-checkout")
     git(main, "add", ".")
@@ -42,7 +38,10 @@ def test_each_worktree_gets_its_own_build(tmp_path):
         git(main, "worktree", "add", "--detach", str(tree))
     first, second = map(units, trees)
     assert first != second
-    assert min(first, second) > 256
+    # From all 32 bits, not a small range: separate clones cannot see each other's number.
+    assert min(first, second) > 999
 
     git(trees[0], "checkout", "--detach", "HEAD")
     assert units(trees[0]) == first
+    git(trees[0], "add", ".")
+    git(trees[0], "diff", "--cached", "--exit-code")
