@@ -97,7 +97,7 @@ The first run of the workflow, and the first with a relay that anyone could use:
 
 ## Not done yet
 
-- **The page from an HTTPS site through a volunteer relay.** The page has used `wss://` to a relay with a trusted certificate, but was itself loaded from `localhost`.
+- **The page from an HTTPS site through a public volunteer relay.** An [isolated test on one machine](../protocol/compatibility/pairs.md#web-page-over-a-volunteer-relay) passed in both directions. On a public relay with a trusted certificate, the page itself was loaded from `localhost`.
 - **The relay's own Let's Encrypt (`--name` alone).** It needs port 443 of the home's address, which the home that was measured gives to another machine.
 - **A whole transfer from the command through a relay it found in the list**, between two networks.
 - **Let's Encrypt for an IP address.** Whether iroh's ACME client can get one is not tested.
