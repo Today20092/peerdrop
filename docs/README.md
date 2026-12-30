@@ -12,6 +12,7 @@ Take the one that fits your job. The website shows the first three groups at [/d
 
 - [First verified transfer](protocol/minimal-v2.md) and [host application examples](bindings/application.md)
 - [Try a host and child process](bindings/stdio.md) with a generated file
+- [Bundle LocalSend, Magic Wormhole or sendme in a Rust app](bindings/adapter-crates.md)
 - [Install a local transfer helper](bindings/local-adapters.md) and [check upgrades and rollbacks](protocol/compatibility/local-programs.md)
 - [Use it from another language](bindings.md): WebAssembly, UniFFI or a C ABI around the Rust library
 - [Sources and storage of your own](bindings/storage.md): what a provider must do, and what the sender hears
@@ -80,3 +81,4 @@ For human contributors and coding agents opening fixes or `repro-only` draft PRs
 - [Domain docs](agents/domain.md) and [ADRs](adr/README.md): vocabulary rules (`GLOSSARY.md`) and decision index
 - [Shared transfers and the public application API](adr/0001-public-transfer-api.md) explains which changes belong upstream.
 - [What the command tells an agent](adr/0002-command-output-for-agents.md) explains the fields of its JSON output.
+- [Adapter crates](adr/0005-rust-adapter-crates.md) explains why each foreign program gets its own Rust crate.

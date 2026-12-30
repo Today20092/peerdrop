@@ -397,7 +397,9 @@ impl Events {
         Self(Arc::new(f))
     }
 
-    pub(crate) fn emit(&self, event: Event) {
+    /// Tells the app. For an adapter of another protocol, which reports with
+    /// the events that a native transfer has.
+    pub fn emit(&self, event: Event) {
         (self.0)(event);
     }
 }
