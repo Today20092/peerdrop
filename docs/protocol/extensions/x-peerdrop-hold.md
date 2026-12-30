@@ -58,7 +58,7 @@ gives it. "The app" is the program that uses the PeerDrop library.
 | --- | --- | --- | --- |
 | Use this holder for this send | S, by choosing H | No holder | S sends `stop`. New sends stop at once |
 | Use my space | H, by its app's answer to each `reserve` | `denied` | H answers `denied`, and may drop what it has. S reads `dropped` |
-| Reach me through this holder, or through any that this sender picks | R, for one S at a time | None | R forgets the permission. From then on R refuses every copy that comes under it, also from an H that never heard of it |
+| Reach me through this holder, or through any that this sender picks | R, for one S at a time | None | R [ends its live permissions](#taking-it-back). From then on R refuses every copy that comes under them, also from an H that never heard of it |
 
 ### Signed statements
 
@@ -133,31 +133,88 @@ S runs the same checks first, so that a stale permission costs no connection. H
 can't learn that R took a permission back. That costs only H's space, because
 **R decides again when H comes**.
 
+**How H finds R.** By R's peer ID, with a lookup that both route policies allow
+([§5.1](../peerdrop-v2.md#51-the-four-policies)), or on the local network. No message carries R's
+address: it would be old by the time H needs it, and it doesn't fit beside the key for
+sealing. A named holder may also use what it knows from its own contact with R.
+
+| R's route policy | A named holder | A holder that R never met (`any`) |
+| --- | --- | --- |
+| `auto` | Finds R in the public lookup, where the Rust library publishes R's relay | The same |
+| `direct_only` | Only at an address that it knows, or on the local network. The library looks others up under this policy but doesn't publish R | **Not possible.** R's library refuses to sign `any` |
+| `private_only` | Only if it uses the same private lookup or relay, or finds R on the local network | **Not possible.** R's library refuses to sign `any` |
+| `local_only` | Only on the same local network | **Not possible.** R's library refuses to sign `any` |
+
+So `any` works only under `auto`. If R changes its policy later, it lets no unknown holder in while
+that holds. An app that turned publishing off can't offer `any` either. An H that can't find R sees
+"unreachable", tries again with growing waits, and frees its space at the deadline.
+
 **How R checks it.** H may be a stranger to R. [§9.1](../peerdrop-v2.md#91-who-may-offer) makes
 R refuse strangers from other networks, so this is a new way to reach R, and it stays
-narrow. While R has a live permission, a stranger may open a session and send one
-`present`, nothing else. R goes on only if all of these hold:
+narrow. A live permission that names H lets in H alone. Only a live one for `any`
+lets in peers that R doesn't know. Either may send `present`, and after `ready` the one offer that
+fits it, nothing else. R goes on only if all of these hold:
 
 1. R's own signature is on the permission, and R's records still list its ID as live.
 2. S's proof is valid. It names this permission, the peer at the other end as holder, R,
    the size, the digest of the sealed file and the deadline.
 3. Neither S nor H is blocked or unpaired, R's route policy allows this path, and the
    deadline isn't over.
+4. S is within its limits below.
 
 Only then does R read the envelope, ask its person if its settings say so, or take a
 byte. The proof keeps a permission for `any` safe: only a holder that S signed for can
-use it. The limits of §9.1 for strangers bound the sessions and the prompts. If R's signature and
-S's proof are valid and only the ID is no longer live, R answers with a signed `withdrawn`
-(rule 2). Any other failure ends the session without a reason.
+use it. If R's signature and S's proof are valid and only the ID is no longer live, R answers
+with a signed `withdrawn` (rule 2). Over a limit of check 4 it answers `later`. Any other
+failure ends the session without a reason.
+
+**What R counts against S.** S can make as many holder keys as it likes and sign for each, so
+a limit for each holder stops nobody. Once the proof is valid, R counts for the S that
+signed it, over all holders and permissions together. Recommended:
+
+| For one S | Limit | Over it |
+| --- | --- | --- |
+| Open prompts | 1 | `later`, without asking |
+| Placements that R said `ready` to, without a result and before their deadline | 8 | `later` |
+| Checked `present`, also refused ones | 60 in an hour | `later`, without reading the envelope |
+| `declined` by R's person | 3 in 24 hours | No prompt for the next 24 hours. Stored, so a restart doesn't clear it |
+
+A `present` for the same `hold_id` counts for S once a minute at most. Otherwise a holder
+could use up S's limits by repeating itself. Its repeats, and every `present` with a bad proof,
+count for the session and its address under the limits of §9.1 for strangers, which hold as well.
 
 | When | What happens |
 | --- | --- |
 | S loses the permission | No holder is used. R gives another when they meet |
 | R loses its records | Every earlier permission counts as taken back |
 | It expires | No new `reserve`. A placement never outlives its permission |
-| R takes it back | R marks the ID before the switch shows off, then tells S with `revoke`. S stops using it and stops its placements under it. R repeats `revoke` until S answers or the permission has expired |
-| Unpairing or blocking S | Takes back all of R's permissions for S |
+| R takes it back | See below |
 | S, H or R restarts | R's live and revoked IDs, and S's permission, are on disk before anyone is told |
+
+#### Taking it back
+
+A renewal leaves the older permission valid until it expires, so R can have several live ones for
+one S. R stores for each ID its S, its holder or `any`, its size and its end. Each act ends **every** live
+ID in its row, not only the newest:
+
+| R's person | Ends these live permissions |
+| --- | --- |
+| Turns off the switch for S | All for S |
+| Turns off only `any` for S | All for S that say `any`. Those that name a holder stay |
+| Takes one named holder away from S | All for S that name this holder |
+| Unpairs or blocks S | All for S |
+| Unpairs or blocks H | All that name H, for every S. R also refuses H under `any` |
+| Lowers the size, or sets an earlier end date | All for S that allow more than the new choice. R signs a new one |
+
+R marks them all as ended in one stored step, before the switch shows off. A pickup that runs under
+one of them stops. Then R sends S one `revoke` for each, and repeats it until S answers
+or that permission has expired. S stops using it, and stops its placements under it.
+
+**The door shuts with the last one.** After R's last live permission for `any` has ended, R lets in no
+unknown holder, also not to tell it so. Such a holder sees "unreachable" and frees its space at the
+deadline, or earlier if S stops it. S learns it from `revoke`. So `withdrawn` reaches a holder only
+if R still lets it in: R knows it, or another live permission does. Keeping the door open for old
+permissions was the other design. It is refused because "off" then wouldn't mean off.
 
 A permission that S alone could write, for "any holder", was the other design. It is
 refused because R's address and presence are R's to give.
@@ -175,7 +232,7 @@ refused because R's address and presence are R's to give.
 | --- | --- | --- |
 | `saved` | The file is verified and durably saved | Ends the send as saved |
 | `declined` | R's person, or a rule that they set, doesn't want this file | Ends the send as declined. A new try needs S's person |
-| `withdrawn` | R no longer takes copies this way. It says nothing about the file | Keeps the send, for a direct delivery or another permitted holder |
+| `withdrawn` | R no longer takes copies under this permission. It says nothing about the file. Not every holder [can still get it](#taking-it-back) | Keeps the send, for a direct delivery or another permitted holder |
 
 Nothing else is signed. No answer, no room, busy and a failed write are not final:
 R says `later` and H tries again until the deadline. An unknown `outcome` is no result.
@@ -305,13 +362,13 @@ This assumes that H changed its software. An honest H shows less.
 
 | | Holder H | Stranger |
 | --- | --- | --- |
-| **Learns** | The peer IDs of S and R, and that R allows S to do this. Their addresses on a direct path. The sealed size, so nearly the real size. When it was sent, when R is online, and when and how it ended | A device that takes unknown senders does so, and whether it is full. That a device R has the experiment on, while R has a live permission |
-| **Can do** | Refuse, slow, drop or delay a file. Lie about its space, about `held` and about having deleted. Keep the sealed bytes for good and open them if R's key ever leaks. Show others R's signed permission and result | Ask a volunteer for space with keys made for it, up to its limits. Open a session to R within the limits of §9.1 |
+| **Learns** | The peer IDs of S and R, and that R allows S to do this. Their addresses on a direct path. The sealed size, so nearly the real size. When it was sent, when R is online, and when and how it ended | A device that takes unknown senders does so, and whether it is full. That a device R has the experiment on, while R has a live permission for `any` |
+| **Can do** | Refuse, slow, drop or delay a file. Lie about its space, about `held` and about having deleted. Keep the sealed bytes for good and open them if R's key ever leaks. Show others R's signed permission and result | Ask a volunteer for space with keys made for it, up to its limits. Open a session to R within the limits of §9.1, while R has a live permission for `any` |
 | **Can't do** | Read or change the file, its name, type or time. Make a `saved` or `declined`. Pass the copy to another holder that R would take it from. Use the permission for another sender, recipient or file. Offer R anything else | Use a permission or proof that it found. Learn whether a `hold_id` exists. Reach R's prompt by this way, or S's file. Stop or query somebody else's placement |
 
 - **S** learns R's result and which holder has the file, but not where R saved it.
 - **H and S together** learn no more than S knows, plus R's address and when it is online. This is
-  the cost of `any`.
+  the cost of `any`. S can't get more prompts out of R by making more holders.
 - **Many holders of one S** can link the same S and R, by their peer IDs.
 - **Nobody** can make H delete. S and R can only make the copy useless to deliver.
 
@@ -323,12 +380,12 @@ peers, generated files and a temporary `PEERDROP_HOME`.
 
 | | Slice | Proof |
 | --- | --- | --- |
-| **1** | **Permission and signed result.** Sign and check both statements. No message, storage or cryptography beyond Ed25519 | Shared vectors to take and refuse: wrong signer, wrong label, swapped IDs, `holder` missing, too long, too large, expired, signed in the future, a field twice, unknown outcome. Rust checks what Python signed, and the other way round |
-| 2 | **Give and take back.** `allow` and `revoke` between R and S, with their records | Two peers in both roles. Restart each before and after every write. Loss of either answer. A peer without the experiment sees none of it |
+| **1** | **Permission and signed result.** Sign and check both statements. No message, storage or cryptography beyond Ed25519 | Shared vectors to take and refuse: wrong signer, wrong label, swapped IDs, `holder` missing, too long, too large, expired, signed in the future, a field twice, unknown outcome. The edges of Ed25519, such as an `S` that isn't reduced and a key of small order: both peers take and refuse the same. The largest permission, with an ID of 64 characters and the later key for sealing, fits 512 bytes. Rust checks what Python signed, and the other way round. The functions are marked experimental, outside the promise of a stable API |
+| 2 | **Give and take back.** `allow` and `revoke` between R and S, with their records | Two peers in both roles. Restart each before and after every write. Loss of either answer. Two live permissions for one S: each row of [taking it back](#taking-it-back) ends the right ones. No `any` under a policy other than `auto`. A peer without the experiment sees none of it |
 | 3 | **Ask a holder.** `reserve`, `status` and `stop`, the app's decision, its limits, and the answers of rule 4. No file bytes | S and H: full, denied, unsupported, not permitted, unreachable, a silent app. Two requests for the last room. Restart, repeated and conflicting requests |
 | 4 | **Seal and open.** The key for sealing in the permission, the segments, the proof and the envelope, as functions without network. Several AI models review it, each on its own | Vectors for both peers. Empty, one segment, exact edges. Start again at a segment without reading the ones before it. Changed source, moved, missing and cut segments, wrong recipient |
 | 5 | **Hand off.** Upload, resume, `commit`, speed limit and cleanup, up to `held` | Cut at 50 %, restart H, lose the answer to `commit`. A changed file is refused. No second full copy at S |
-| 6 | **Pick up.** `present` from a holder that R doesn't know, resume, save, result, deadline and stop during a pickup | S is off after hand-off. All five rules end to end, each table row above. One saved file and its digest. Both peers in all three roles |
+| 6 | **Pick up.** `present` from a holder that R doesn't know, resume, save, result, deadline and stop during a pickup | S is off after hand-off. All five rules end to end, each table row above. One S with many holder keys gets no more prompts. No unknown holder gets in after the last `any` has ended. One saved file and its digest. Both peers in all three roles |
 | 7 | **Direct delivery first.** Standby, `activate`, and one record for both ways | Accept directly at 50 % and just after `commit`. Direct failure. Never two saved files |
 | 8 | **Show it outside.** An example program that uses only the public library, and the measured 10 GB run on a phone and a desktop | [The trial below](#how-to-decide-whether-to-build-it) |
 
