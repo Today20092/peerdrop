@@ -13,8 +13,9 @@ tokio::spawn({
     let localsend = localsend.clone();
     async move { localsend.run(host, stop).await }
 });
-let report = localsend.send(&me, &seen.peer, items, cancel, events).await;
+let report = localsend.send(&me, &seen.peer, pin, items, cancel, events).await;
 ```
 
-What is not supported is listed in the crate's documentation (`cargo doc -p peerdrop-localsend
+For a PIN, the receiving app returns it from `Host::pin`, and the sending app passes it to `send`
+after `Error::PinRequired`. What is not supported is listed in the crate's documentation (`cargo doc -p peerdrop-localsend
 --open`). The rules the crate keeps: [write or use an adapter crate](../../docs/bindings/adapter-crates.md).

@@ -232,8 +232,15 @@ enum Answer {
     Declined,
 }
 
-async fn prepare(client: Arc<Client>, offer: Vec<u8>) -> Result<Answer, Error> {
-    let path = format!("{API}/prepare-upload");
+async fn prepare(
+    client: Arc<Client>,
+    offer: Vec<u8>,
+    pin: Option<String>,
+) -> Result<Answer, Error> {
+    let mut path = format!("{API}/prepare-upload");
+    if let Some(pin) = &pin {
+        path = format!("{path}?pin={}", encode(pin));
+    }
     let (status, body) = client.ask(Method::POST, &path, offer, CHOOSE_WAIT).await?;
     match status {
         StatusCode::OK => serde_json::from_slice(&body)
@@ -241,9 +248,10 @@ async fn prepare(client: Arc<Client>, offer: Vec<u8>) -> Result<Answer, Error> {
             .map_err(|_| Error::Unreadable),
         StatusCode::NO_CONTENT => Ok(Answer::Nothing),
         StatusCode::FORBIDDEN => Ok(Answer::Declined),
+        StatusCode::UNAUTHORIZED if pin.is_some() => Err(Error::PinWrong),
         StatusCode::UNAUTHORIZED => Err(Error::PinRequired),
         StatusCode::CONFLICT => Err(Error::Busy),
-        StatusCode::TOO_MANY_REQUESTS => Err(Error::RateLimited),
+        StatusCode::TOO_MANY_REQUESTS => Err(Error::TooManyPins),
         other => Err(Error::Status(other.as_u16())),
     }
 }
@@ -450,12 +458,14 @@ impl LocalSend {
         seen(&client, answer)
     }
 
-    /// Sends `items` to `peer`, showing itself as `me`. Events: `Offered`, then
-    /// `Path`, `Accepted`, `Progress` and `AllSent`.
+    /// Sends `items` to `peer`, showing itself as `me`, with the `pin` that
+    /// `peer` asks for. Events: `Offered`, then `Path`, `Accepted`, `Progress`
+    /// and `AllSent`.
     pub async fn send(
         &self,
         me: &Profile,
         peer: &Peer,
+        pin: Option<&str>,
         items: Vec<Outgoing>,
         cancel: Cancel,
         events: Events,
@@ -474,7 +484,7 @@ impl LocalSend {
             error: None,
         };
         if let Err(error) = self
-            .try_send(me, peer, &items, cancel, events, &mut report)
+            .try_send(me, peer, pin, &items, cancel, events, &mut report)
             .await
         {
             report.error = Some(error);
@@ -482,10 +492,12 @@ impl LocalSend {
         report
     }
 
+    #[expect(clippy::too_many_arguments, reason = "those of `send`, and its report")]
     async fn try_send(
         &self,
         me: &Profile,
         peer: &Peer,
+        pin: Option<&str>,
         items: &[Outgoing],
         cancel: Cancel,
         events: Events,
@@ -521,7 +533,7 @@ impl LocalSend {
             .map_err(|_| Error::Unreadable)?;
         events.emit(Event::Offered);
         let cancel_wait = self.idle.min(CANCEL_WAIT);
-        let mut asking = tokio::spawn(prepare(client.clone(), offer));
+        let mut asking = tokio::spawn(prepare(client.clone(), offer, pin.map(str::to_owned)));
         let answer = tokio::select! {
             biased;
             () = cancel.cancelled() => {

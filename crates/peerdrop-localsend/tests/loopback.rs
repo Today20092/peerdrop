@@ -37,6 +37,7 @@ type Answer = oneshot::Sender<Result<Accepted, DeclineReason>>;
 
 struct TestHost {
     alias: String,
+    pin: Option<String>,
     offers: mpsc::UnboundedSender<(Offer, Cancel, Answer)>,
     finished: mpsc::UnboundedSender<ReceiveReport>,
     seen: mpsc::UnboundedSender<Seen>,
@@ -48,6 +49,9 @@ impl Host for TestHost {
     }
     fn interfaces(&self) -> Vec<Ipv4Addr> {
         Vec::new()
+    }
+    fn pin(&self) -> Option<String> {
+        self.pin.clone()
     }
     fn seen(&self, seen: Seen) {
         let _ = self.seen.send(seen);
@@ -89,6 +93,10 @@ fn device(identity: Identity) -> LocalSend {
 }
 
 async fn start(alias: &str) -> Device {
+    start_with(alias, None).await
+}
+
+async fn start_with(alias: &str, pin: Option<&str>) -> Device {
     let identity = Identity::generate().unwrap();
     let local = device(identity.clone());
     let (offers_tx, offers) = mpsc::unbounded_channel();
@@ -96,6 +104,7 @@ async fn start(alias: &str) -> Device {
     let (seen_tx, seen) = mpsc::unbounded_channel();
     let host = Arc::new(TestHost {
         alias: alias.into(),
+        pin: pin.map(str::to_owned),
         offers: offers_tx,
         finished: finished_tx,
         seen: seen_tx,
@@ -225,7 +234,7 @@ fn send(
 ) -> Sending {
     let from = from.clone();
     tokio::spawn(async move {
-        from.send(&profile("Sender"), &to, items, cancel, events)
+        from.send(&profile("Sender"), &to, None, items, cancel, events)
             .await
     })
 }
@@ -579,6 +588,7 @@ async fn what_localsend_cannot_carry_is_refused_before_anybody_is_asked() {
             .send(
                 &profile("Alpha"),
                 &nobody,
+                None,
                 items,
                 Cancel::never(),
                 Events::default(),
@@ -954,7 +964,7 @@ async fn each_answer_to_an_offer_has_its_own_outcome() {
     for (status, error) in [
         (401, Some(Error::PinRequired)),
         (409, Some(Error::Busy)),
-        (429, Some(Error::RateLimited)),
+        (429, Some(Error::TooManyPins)),
         (500, Some(Error::Status(500))),
         (403, None),
         (204, None),
@@ -1078,6 +1088,7 @@ async fn a_second_run_is_refused_and_a_taken_port_is_said() {
     let (seen, _) = mpsc::unbounded_channel();
     let host = Arc::new(TestHost {
         alias: "B".into(),
+        pin: None,
         offers,
         finished,
         seen,
@@ -1289,4 +1300,52 @@ async fn an_early_refusal_of_a_large_file_is_told_apart() {
     let _ = answer.send(Ok(Accepted::new(Box::new(NoRoom), Cancel::never())));
     let report = done(sending).await;
     assert_eq!(ends(&report), [SendEnd::Failed(FailReason::NotSaved)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pin_comes_before_the_question_and_does_not_replace_it() {
+    // A PIN that has to be encoded in a query.
+    let secret = "a &b";
+    let mut b = start_with("Bravo", Some(secret)).await;
+    let a = device(Identity::generate().unwrap());
+    let peer = b.peer();
+    let with = |pin: Option<&'static str>| {
+        let (a, peer) = (a.clone(), peer.clone());
+        async move {
+            let items = vec![file("a.txt", b"a")];
+            let me = profile("Alpha");
+            let cancel = Cancel::never();
+            a.send(&me, &peer, pin, items, cancel, Events::default())
+                .await
+        }
+    };
+    let refused = |report: SendReport, error| {
+        assert_eq!(report.error, Some(error), "{report:?}");
+        assert_eq!(ends(&report), [SendEnd::NotDelivered]);
+        assert!(!format!("{report:?}").contains("a &b"));
+    };
+
+    refused(with(None).await, Error::PinRequired);
+    refused(with(Some("0000")).await, Error::PinWrong);
+    assert!(b.offers.try_recv().is_err(), "nobody was asked");
+
+    // The right one: asked all the same, and a no is a no.
+    let sending = tokio::spawn(with(Some("a &b")));
+    let (_, _, answer) = b.offer().await;
+    let _ = answer.send(Err(DeclineReason::UserDeclined));
+    let report = done(sending).await;
+    assert_eq!(report.declined, Some(DeclineReason::UserDeclined));
+    assert_eq!(b.files(), Vec::<String>::new());
+
+    // It also forgot the wrong one before it.
+    for _ in 0..3 {
+        refused(with(Some("0000")).await, Error::PinWrong);
+    }
+    refused(with(Some("a &b")).await, Error::TooManyPins);
+    refused(with(None).await, Error::TooManyPins);
+    assert!(b.offers.try_recv().is_err());
+
+    // By hand: refused before the offer is even read, whatever it is.
+    let (status, _) = post(b.port(), "prepare-upload?pin=a%20%26b", b"not json").await;
+    assert_eq!(status, 429);
 }

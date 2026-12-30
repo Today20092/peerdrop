@@ -11,11 +11,17 @@
 //! [`LocalSend::register`], [`LocalSend::info`] or [`LocalSend::probe`] is
 //! called. Every connection is HTTPS and direct.
 //!
+//! # PIN
+//!
+//! An app that wants one says it in [`Host::pin`], and [`LocalSend::send`] takes
+//! the receiver's. A sender hears [`Error::PinRequired`], [`Error::PinWrong`] or
+//! [`Error::TooManyPins`]. Three wrong PINs from one address, or twenty from all
+//! together, lock offers for up to 10 minutes. A right PIN only lets the offer
+//! be asked: the person still says yes or no.
+//!
 //! # Not supported
 //!
 //! - Protocol version 1 and 3, plain HTTP, and the browser "download" direction.
-//! - A PIN, in either direction: a send to a device that asks for one ends with
-//!   [`Error::PinRequired`].
 //! - Text messages: one received is a file, and none can be sent. Folders travel
 //!   as their files' paths, so an empty folder cannot be sent.
 //! - Sending a SHA-256 (a received one is checked), and resuming.
@@ -30,14 +36,15 @@
 
 mod client;
 mod discovery;
+mod pin;
 mod receive;
 mod server;
 mod tls;
 mod wire;
 
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use n0_future::boxed::BoxFuture;
@@ -97,12 +104,15 @@ pub struct Offer {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    #[error("the device asks for a PIN, which is not supported")]
+    #[error("the device asks for a PIN")]
     PinRequired,
+    #[error("the PIN is wrong")]
+    PinWrong,
+    /// The protocol's "too many requests", which LocalSend says after wrong PINs.
+    #[error("too many wrong PINs: the device takes no offer for now")]
+    TooManyPins,
     #[error("the device is busy with another transfer")]
     Busy,
-    #[error("the device refuses more requests for now")]
-    RateLimited,
     #[error("the device could not be reached, or the connection was lost")]
     Network,
     #[error("the device's certificate does not have the expected fingerprint")]
@@ -137,6 +147,12 @@ pub trait Host: Send + Sync + 'static {
     /// every 30 s and on [`LocalSend::announce_now`].
     fn interfaces(&self) -> Vec<Ipv4Addr>;
 
+    /// The PIN that a sender has to give before this device asks about its
+    /// offer. `None` or empty: none. Asked for every offer.
+    fn pin(&self) -> Option<String> {
+        None
+    }
+
     /// A device announced itself or introduced itself.
     fn seen(&self, seen: Seen);
 
@@ -168,6 +184,8 @@ struct Shared {
     closing: AtomicBool,
     /// The one incoming session that LocalSend allows at a time.
     session: watch::Sender<Option<Arc<receive::Session>>>,
+    /// Kept over a stop and a new run.
+    tries: Mutex<pin::Tries>,
 }
 
 impl LocalSend {
@@ -181,6 +199,7 @@ impl LocalSend {
                 running: AtomicBool::new(false),
                 closing: AtomicBool::new(false),
                 session: watch::Sender::new(None),
+                tries: Mutex::default(),
             }),
             listen: None,
             idle: IDLE,

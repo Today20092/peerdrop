@@ -465,7 +465,7 @@ pub(crate) async fn upload(
 
 /// Reads on after a refusal, so that a sender which is still writing gets the
 /// status and not a reset connection. Bounded in bytes and in time.
-async fn drain(mut body: Incoming, within: Duration) {
+pub(crate) async fn drain(mut body: Incoming, within: Duration) {
     let reading = async {
         let mut left = DRAIN;
         while let Some(Ok(frame)) = body.frame().await {
