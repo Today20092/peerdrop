@@ -2,8 +2,11 @@
 
 **Count blocking tasks per chunk on the existing receiver first.** On Linux under WSL 2,
 22% of the folder receiver's samples were in system calls directly under
-blocking task submission. UDP calls took 7.7% on that receiver and were the
-largest single-file sender cost. In a separate Windows guest the
+blocking task submission. Runtime work as a whole accounted for 49.2% of that
+receiver's samples. On the Ubuntu desktop receiving the same folder over the
+LAN, the runtime share was 25.4%. The hardware, filesystem and network differed.
+UDP calls took 7.7% on the WSL 2 folder receiver and were the largest
+single-file sender cost. In a separate Windows guest the
 runtime was also the largest named cost overall, at 23.9%. UDP calls
 took 15.8%, other named work took 14.8% and file operations took 13.3%.
 
@@ -18,19 +21,21 @@ uses a Windows sender and an Ubuntu receiver.
 
 The [numbers from these runs](processor-2026-12-28.json) cover one pass per
 system, large file first. Elapsed time runs from starting the sender until both
-commands exit. CPU time adds the sender and receiver. A GiB is 1,024 MiB.
+commands exit. Each CPU figure adds the sender and receiver. A GiB is 1,024 MiB.
 
-| System | Input | Elapsed | CPU time | CPU seconds per GiB |
-| --- | --- | ---: | ---: | ---: |
-| Linux, WSL 2, sampled | 1 GiB | 10.967 s | 5.554 s | 5.55 |
-| Linux, WSL 2, sampled | 3,000 MiB | 50.162 s | 22.854 s | 7.80 |
-| Windows | 1 GiB | 9.463 s | 27.264 s | 27.26 |
-| Windows | 3,000 MiB | 45.966 s | 115.529 s | 39.43 |
+| System | Input | Elapsed | CPU measure | Seconds | Seconds per GiB |
+| --- | --- | ---: | --- | ---: | ---: |
+| Linux, WSL 2 | 1 GiB | 10.967 s | Profiler samples | 5.554 | 5.55 |
+| Linux, WSL 2 | 3,000 MiB | 50.162 s | Profiler samples | 22.854 | 7.80 |
+| Windows | 1 GiB | 9.463 s | Process total | 27.264 | 27.26 |
+| Windows | 3,000 MiB | 45.966 s | Process total | 115.529 | 39.43 |
 
-The Windows totals were 4.9 and 5.1 times the Linux samples. The runs use
-different CPU accounting, profiling overhead and filesystems. Cache state,
-background activity and power settings were uncontrolled. These ratios
-describe the runs only.
+Windows counted user and kernel time for both processes. On Linux, `gprofng`
+estimated time from the samples it collected. We did not record the Linux
+process totals separately, so we cannot say how much CPU time the profiler
+missed or compare CPU costs across systems. Use the samples to find where
+time went within each run. Profiling overhead and filesystems differed.
+Cache state, background activity and power settings were uncontrolled.
 
 ## Linux CPU samples
 
