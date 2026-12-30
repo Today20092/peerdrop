@@ -192,7 +192,7 @@ refused because R's address and presence are R's to give.
 
 ### 2. The recipient's signed result
 
-**Rule.** Only a result that R signed ends a send. What H says by itself never does.
+**Rule.** Only a result that R signed can end a send. What H says by itself never does.
 
 | `outcome` | R says | S then |
 | --- | --- | --- |

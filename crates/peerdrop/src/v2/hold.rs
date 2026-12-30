@@ -7,7 +7,8 @@
 //!
 //! An app that carries its own messages through a holder can use it now: ask
 //! [`Permission::allows`] before a file goes to a holder, and end a send only
-//! on a `Saved` or `Declined` that [`Outcome::read`] gave.
+//! on a `Saved` or `Declined` that [`Outcome::read`] gave. `Withdrawn` ends
+//! only that placement.
 
 use std::fmt;
 
