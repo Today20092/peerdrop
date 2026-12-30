@@ -432,6 +432,15 @@ impl Home {
         }
     }
 
+    /// Take a decline and leave the command waiting for the sender in one step.
+    pub fn declining(&self, id: &str) -> Result<()> {
+        check_id(id)?;
+        Ok(std::fs::rename(
+            self.word("decline", id),
+            self.word("declining", id),
+        )?)
+    }
+
     /// Leaves a word that holds something.
     pub fn say_this(&self, word: &str, id: &str, what: &impl Serialize) -> Result<()> {
         check_id(id)?;

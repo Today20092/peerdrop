@@ -69,7 +69,9 @@ impl Source {
         self
     }
 
-    pub(crate) async fn open(&self) -> std::io::Result<SourceReader> {
+    /// Its bytes from the start. For an adapter of another protocol: a native
+    /// send opens its sources by itself.
+    pub async fn open(&self) -> std::io::Result<SourceReader> {
         (self.open)().await
     }
 

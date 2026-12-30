@@ -18,7 +18,7 @@ const latest = `${repo}/releases/latest/download`
 export const install = {
   unix: `curl -fsSL ${latest}/install.sh | sh`,
   windows: `irm ${latest}/install.ps1 | iex`,
-  source: `cargo install --locked --git ${repo} peerdrop-cli`,
+  source: "cargo install --locked peerdrop-cli",
   skills: "npx skills add Today20092/peerdrop",
 }
 

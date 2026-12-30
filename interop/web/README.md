@@ -113,4 +113,10 @@ and WebKit. The test checks the bytes at each destination and the receipt
 seen by each sender. A browser download counts as `received`. Only durable
 storage can report `saved`.
 
+The Firefox kit checks a file that grows between the offer and the answer.
+Firefox can leave `File.size` unchanged and clip every slice at that old
+size. Reading `File.stream()` lets the sender check for an extra byte.
+An edit that keeps the same length can still go unnoticed. For restart
+checks the adapter ends the Firefox worker before the other peer hangs up.
+
 `python scripts/check.py` builds the page and runs `interop/python/browser` in Chromium, and also in Firefox and WebKit if Playwright has them (`uv run playwright install firefox webkit` in `interop/python`). Nobody has tried it in Safari itself or on a phone yet. [The kit](../../docs/protocol/conformance.md#check-a-version-2-peer) checks it as `browser-peer`.

@@ -404,11 +404,16 @@ fn id_of(name: &str) -> String {
 
 /// When a file last changed, as an item says it.
 pub(crate) fn modified_ms(meta: &std::fs::Metadata) -> Option<u64> {
-    let modified = meta.modified().ok();
-    let modified = modified.and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok());
-    modified
-        .and_then(|d| u64::try_from(d.as_millis()).ok())
-        .filter(|ms| *ms <= MAX_INTEGER)
+    let elapsed = meta
+        .modified()
+        .ok()?
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()?;
+    bounded_ms(elapsed.as_millis())
+}
+
+fn bounded_ms(ms: u128) -> Option<u64> {
+    u64::try_from(ms).ok().filter(|ms| *ms <= MAX_INTEGER)
 }
 
 fn file(here: &Here, cache: &Arc<DirCache>, meta: &std::fs::Metadata) -> Outgoing {
@@ -815,5 +820,27 @@ mod tests {
         let mut grown = Vec::new();
         reader.read_to_end(&mut grown).await.unwrap();
         assert_eq!(grown, b"hello world!");
+    }
+
+    #[test]
+    fn modified_ms_omits_pre_1970_and_out_of_range_times() {
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("archive.txt");
+        let file = std::fs::File::create(&path).unwrap();
+
+        file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        assert_eq!(modified_ms(&file.metadata().unwrap()), Some(0));
+
+        let pre_1970 = SystemTime::UNIX_EPOCH - Duration::from_secs(1);
+        file.set_modified(pre_1970).unwrap();
+        assert_eq!(modified_ms(&file.metadata().unwrap()), None);
+
+        // A filesystem may silently clamp dates long before the wire limit.
+        let last = u128::from(MAX_INTEGER);
+        assert_eq!(bounded_ms(last), Some(MAX_INTEGER));
+        assert_eq!(bounded_ms(last + 1), None);
+        assert_eq!(bounded_ms(u128::MAX), None);
     }
 }

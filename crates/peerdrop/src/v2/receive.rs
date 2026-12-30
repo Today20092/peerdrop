@@ -14,7 +14,7 @@ use super::fetch::{Fetches, Next, work};
 use super::frame::{HASHING, data_deadline};
 use super::progress::{Board, Told};
 use super::ranges::GROUP;
-use super::route::{Ours, lost};
+use super::route::{Ours, lost, why_closed};
 use super::send::CROSSING;
 use super::session::{Control, Quiet, Stall};
 use super::streams::{Arrived, Streams};
@@ -151,7 +151,7 @@ impl<'a> Run<'a> {
             }
         };
         let mut lost = match stop {
-            Some(Stop::Lost(error)) => Some(error),
+            Some(Stop::Lost(error)) => Some(why_closed(self.conn, self.ours, error)),
             Some(Stop::Left) => Some(Error::Paused),
             _ => None,
         };

@@ -195,7 +195,8 @@ impl Pages {
                     == items.len()
             }
         };
-        if !follows || !once || seen > limits.max_total_items {
+        // Control checks the single-frame limit, even without paged_manifest (§4.5).
+        if !follows || !once || (paging.is_some() && seen > limits.max_total_items) {
             return Err(Error::Unexpected);
         }
         if let Some(item) = items.last() {
@@ -266,6 +267,23 @@ mod tests {
     use super::*;
     use crate::state::Memory;
     use crate::wire::{Item, Status};
+
+    #[test]
+    fn a_status_without_paging_can_fill_a_frame() {
+        let limits = Limits {
+            max_items_per_page: 2,
+            max_total_items: 1,
+            ..Limits::OURS
+        };
+        let status = serde_json::from_value(serde_json::json!({
+            "delivery_id": "d", "state": "ended",
+            "items": [{"id": "1", "status": "saved"}, {"id": "2", "status": "saved"}],
+        }))
+        .unwrap();
+        let mut answer = Pages::default();
+        assert!(answer.add(status, &limits).unwrap());
+        assert_eq!(answer.known.len(), 2);
+    }
 
     /// Every item has one state, and one without a result is `unknown`.
     #[test]

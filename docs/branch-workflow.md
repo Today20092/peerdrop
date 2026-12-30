@@ -56,7 +56,7 @@ Branch protection on `main` requires `ci-ok` and `pr-title` and keeps **Require 
 
 ## 7. Releases
 
-Nothing is published to crates.io yet. Releases follow the [Registry release checklist](versioning.md#registry-release-checklist) and archive verification via [.github/workflows/package.yml](../.github/workflows/package.yml) (triggered on `v*` tags, `workflow_dispatch`, and archive/crate path changes, running `scripts/package.py --twice` and `scripts/peerdrop-clean-room.sh`).
+The [package workflow](../.github/workflows/package.yml) builds the command archives twice and tests them with `scripts/peerdrop-clean-room.sh`. A `v*` tag publishes them on GitHub. Follow the [registry release checklist](versioning.md#registry-release-checklist) to publish the library and then the command on crates.io.
 
 ## 8. Post-merge cleanup
 

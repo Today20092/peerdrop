@@ -55,9 +55,9 @@
  ],
  "role": "minimal-receiver",
  "summary": {
-  "pass": 366,
+  "pass": 368,
   "fail": 1,
-  "unsupported": 310
+  "unsupported": 313
  },
  "peer": {
   "name": "peerdrop-lite",
@@ -73,18 +73,18 @@
    "python",
    "interop/clean-room/app/adapter.py"
   ],
-  "commit": "5fa072613740a514b1902d95d7773a12c1013370"
+  "commit": "1072094d8a6bbb4ad940ceddf95eb1e26998f1c0"
  },
  "kit": {
   "version": "1.1.0",
-  "matrix": "2.0-draft.1",
-  "contract_blake3": "3da505f2179d1a480ed71509cf920e6496ad600c7e90df074c4203ebabbf3787"
+  "matrix": "2.0",
+  "contract_blake3": "4bd5b7981a183a0663c3e8f174b80640c66789b5633cd430b8a9a821d5231f83"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-28T01:14:15Z"
+  "started": "2026-12-29T19:09:32Z"
  },
  "tools": {
   "python": "3.15.3",
@@ -973,6 +973,12 @@
    "reason": "the peer does not announce the capability that this is about"
   },
   {
+   "test_id": "scenario.a_proof_of_the_wrong_form",
+   "status": "unsupported",
+   "spec_section": "§3.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
    "test_id": "scenario.a_proof_is_not_good_twice",
    "status": "unsupported",
    "spec_section": "§8.3",
@@ -1066,6 +1072,12 @@
    "test_id": "scenario.a_manifest_of_too_many_items",
    "status": "unsupported",
    "spec_section": "§6.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.more_items_than_the_total",
+   "status": "unsupported",
+   "spec_section": "§4.5",
    "reason": "the peer does not announce the capability that this is about"
   },
   {
@@ -1472,6 +1484,12 @@
   },
   {
    "test_id": "tokens.only_its_peer",
+   "status": "unsupported",
+   "spec_section": "§8.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "tokens.another_peer_after_its_expiry",
    "status": "unsupported",
    "spec_section": "§8.4",
    "reason": "the peer does not announce the capability that this is about"
@@ -2727,6 +2745,11 @@
    "spec_section": "§4.5"
   },
   {
+   "test_id": "scenario.the_total_binds_only_with_pages",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
    "test_id": "scenario.a_transfer_id_used_twice",
    "status": "pass",
    "spec_section": "§4.2"
@@ -3453,6 +3476,11 @@
   },
   {
    "test_id": "offer.acceptor.unknown_fields_are_ignored",
+   "status": "pass",
+   "spec_section": "§6.1"
+  },
+  {
+   "test_id": "offer.acceptor.unknown_fields_nested_64_levels_deep",
    "status": "pass",
    "spec_section": "§6.1"
   },

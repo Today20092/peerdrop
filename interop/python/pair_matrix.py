@@ -50,6 +50,7 @@ BROWSER = {
 }
 # The other peers have their own reports, so that the six-job reports keep their meaning.
 SCOPES = {"clean-room": MINIMAL, "browser": BROWSER}
+EVIDENCE = {"clean-room": ("bytes_match", "saved_receipt"), "browser": ("inbox_empty", "refused_route")}
 NOT_RUN = {
     "clean-room": {
         "python-both-ways": "untested",
@@ -442,11 +443,20 @@ def valid_build(build, version):
     return isinstance(digest, str) and bool(re.fullmatch("[a-f0-9]{64}", digest))
 
 
-def context_valid(report):
+def context(scope):
+    if scope == "browser":
+        return CONTEXT | {"scope": scope, "network": "loopback-relay", "storage": "per-cell"}
+    if scope == "clean-room":
+        return CONTEXT | {"scope": scope, "network": "loopback-invitation"}
+    return CONTEXT
+
+
+def context_valid(report, scope=None):
     if not isinstance(report, dict) or type(report.get("version")) is not int:
         return False
     version = report["version"]
-    fields = CONTEXT.keys() | {"os", "builds", "contract_blake3", "verdict", "cells"}
+    expected = context(scope)
+    fields = expected.keys() | {"os", "builds", "contract_blake3", "verdict", "cells"}
     if version == 2:
         fields |= {"tested", "outside_focus"}
     if report.keys() - fields:
@@ -454,7 +464,9 @@ def context_valid(report):
     label = report.get("kit")
     if not isinstance(label, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", label):
         return False
-    if version not in (1, 2) or not (CONTEXT | {"version": version, "kit": label}).items() <= report.items():
+    if version not in (1, 2) or (scope and version != 2):
+        return False
+    if not (expected | {"version": version, "kit": label}).items() <= report.items():
         return False
     if version == 2:
         try:
@@ -463,21 +475,33 @@ def context_valid(report):
         except (TypeError, KeyError, ValueError):
             return False
         outside = report.get("outside_focus")
-        if not isinstance(outside, dict) or not outside or not outside.items() <= COVERAGE.items():
+        coverage = NOT_RUN[scope] if scope else COVERAGE
+        if not isinstance(outside, dict) or not outside or not outside.items() <= coverage.items():
             return False
     digest = report.get("contract_blake3")
     if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
         return False
     builds = report.get("builds")
-    return (
-        report.get("os") in ("Windows", "Linux", "Darwin", "FreeBSD")
-        and isinstance(builds, dict)
-        and builds.keys() == {"python", "rust"}
-        and all(valid_build(build, version) for build in builds.values())
-    )
+    if report.get("os") not in ("Windows", "Linux", "Darwin", "FreeBSD") or not isinstance(builds, dict):
+        return False
+    if scope == "browser":
+        web = builds.get("web")
+        return (
+            builds.keys() == {"web", "rust"}
+            and valid_build(builds["rust"], version)
+            and isinstance(web, dict)
+            and web.keys() == {"blake3"}
+            and isinstance(web["blake3"], str)
+            and bool(re.fullmatch("[a-f0-9]{64}", web["blake3"]))
+        )
+    return builds.keys() == {scope or "python", "rust"} and all(valid_build(b, version) for b in builds.values())
 
 
-def identity(job, version):
+def identity(job, version, scope=None):
+    if scope:
+        sender, receiver = SCOPES[scope][job]
+        rerun = f"{COMMAND} --{scope}{' WEB --web-tool TOOL' if scope == 'browser' else ''} --only {job}"
+        return dict(id=job, direction=job, case="file", sender=sender, receiver=receiver, rerun=rerun)
     direction, case = JOBS[job]
     sender, receiver = DIRECTIONS[direction]
     fields = {"direction": direction, "sender": sender, "receiver": receiver, "rerun": f"{COMMAND} --only {job}"}
@@ -486,15 +510,19 @@ def identity(job, version):
     return fields
 
 
-def observations(report):
+def outcome(scope):
+    return "unsupported" if scope == "browser" else "pass"
+
+
+def observations(report, scope=None):
     """Only return known job IDs and checked observations, never raw adapter output."""
-    if not context_valid(report):
+    if not context_valid(report, scope):
         return {}
     version = report["version"]
     cells = report.get("cells")
     if not isinstance(cells, list) or not all(isinstance(c, dict) for c in cells):
         return {}
-    jobs = DIRECTIONS if version == 1 else JOBS
+    jobs = DIRECTIONS if version == 1 else SCOPES.get(scope, JOBS)
     key = "direction" if version == 1 else "id"
     if any(not isinstance(c.get(key), str) or c[key] not in jobs for c in cells):
         return {}
@@ -502,10 +530,16 @@ def observations(report):
     for cell in cells:
         job = cell[key]
         status = cell.get("status")
-        if job in result or not identity(job, version).items() <= cell.items():
+        fields = identity(job, version, scope)
+        if job in result or not fields.items() <= cell.items():
             status = "invalid"
+        elif scope and status == outcome(scope):
+            if cell.keys() != fields.keys() | {"status", *EVIDENCE[scope]} or not all(
+                cell[k] is True for k in EVIDENCE[scope]
+            ):
+                status = "invalid"
         elif status == "pass":
-            fields = identity(job, version).keys() | {
+            allowed = fields.keys() | {
                 "status",
                 "negotiated",
                 "bytes_match",
@@ -513,11 +547,14 @@ def observations(report):
                 "outcome",
                 "inbox_empty",
             }
-            if cell.keys() - fields or not delivered(cell, JOBS[job][1]):
+            if scope or cell.keys() - allowed or not delivered(cell, JOBS[job][1]):
                 status = "invalid"
         elif status not in ("skipped", "fail", "timeout", "error"):
             status = "invalid"
-        result[job] = {"status": status, "negotiated": sorted(cell["negotiated"]) if status == "pass" else []}
+        result[job] = {
+            "status": status,
+            "negotiated": sorted(cell["negotiated"]) if not scope and status == "pass" else [],
+        }
     return result
 
 
@@ -531,8 +568,10 @@ def complete(report, expected):
     )
 
 
-def current_scope(report):
-    return report["kit"] == kit.VERSION and (report["version"] == 1 or report["outside_focus"] == COVERAGE)
+def current_scope(report, scope=None):
+    return report["kit"] == kit.VERSION and (
+        report["version"] == 1 or report["outside_focus"] == NOT_RUN.get(scope, COVERAGE)
+    )
 
 
 def passed(report, expected):
@@ -542,21 +581,26 @@ def passed(report, expected):
 
 def compare(base, candidate, explanations=None):
     current = kit.contract()
-    before, after = observations(base), observations(candidate)
+    scope = base.get("scope") if isinstance(base, dict) else None
+    if not isinstance(scope, str) or scope not in SCOPES:
+        scope = None
+    jobs = SCOPES.get(scope, JOBS)
+    want = outcome(scope)
+    before, after = observations(base, scope), observations(candidate, scope)
     comparable = bool(
         before
         and after
-        and current_scope(base)
-        and current_scope(candidate)
+        and current_scope(base, scope)
+        and current_scope(candidate, scope)
         and base["os"] == candidate["os"]
         and base["contract_blake3"] == candidate["contract_blake3"] == current
     )
     rows = []
     missing = {"status": "missing", "negotiated": []}
-    for job in JOBS:
+    for job in jobs:
         old, new = before.get(job, missing), after.get(job, missing)
         lost = sorted(set(old["negotiated"]) - set(new["negotiated"]))
-        loss = old["status"] == "pass" and (new["status"] != "pass" or bool(lost))
+        loss = old["status"] == want and (new["status"] != want or bool(lost))
         note = explanations.get(job) if isinstance(explanations, dict) else None
         rows.append(
             {
@@ -566,23 +610,27 @@ def compare(base, candidate, explanations=None):
                 "lost_features": lost,
                 "lost_claim": loss,
                 "needs_explanation": loss and not (isinstance(note, str) and note.strip()),
-                "rerun": identity(job, 2)["rerun"],
+                "rerun": identity(job, 2, scope)["rerun"],
             }
         )
-    ok = (
-        comparable
-        and passed(base, current)
-        and passed(candidate, current)
-        and candidate["version"] == 2
-        and not any(row["lost_claim"] for row in rows)
-    )
+
+    def verified(report, observed):
+        if not scope:
+            return passed(report, current)
+        return (
+            report.get("verdict") == want
+            and observed.keys() == jobs.keys()
+            and all(item["status"] == want for item in observed.values())
+        )
+
+    ok = comparable and verified(base, before) and verified(candidate, after) and candidate["version"] == 2
     return {
         "comparison_version": 1,
         "comparable": comparable,
         "base_blake3": fingerprint(base),
         "candidate_blake3": fingerprint(candidate),
         "cells": rows,
-        "verdict": "pass" if ok else "alert",
+        "verdict": want if ok and not any(row["lost_claim"] for row in rows) else "alert",
     }
 
 
@@ -653,31 +701,20 @@ async def run(program, revision=None, only=None, *, scope=None, web=None, accept
     """`web`: the folder of the page and what `web_relay` gave. `accept`: False for the control."""
     digest = kit.contract()
     report = {
-        **CONTEXT,
+        **context(scope),
         "contract_blake3": digest,
         "builds": build_ids(program, revision, scope),
         "os": platform.system(),
         "tested": datetime.now(UTC).date().isoformat(),
-        "outside_focus": COVERAGE.copy(),
+        "outside_focus": NOT_RUN.get(scope, COVERAGE).copy(),
         "cells": [],
     }
-    if scope:
-        # What the invitation or the relay says. The runner does not watch the path.
-        report["network"] = "loopback-relay" if scope == "browser" else "loopback-invitation"
-        report["scope"] = scope
-        report["outside_focus"] = NOT_RUN[scope].copy()
     if scope == "browser":
         assert web
         del report["builds"]["python"]
         report["builds"]["web"] = {"blake3": web_digest(web[0])}
-        report["storage"] = "per-cell"
-    for job in SCOPES[scope] if scope else JOBS:
-        if scope:
-            sender, receiver = SCOPES[scope][job]
-            rerun = f"{COMMAND} --{scope}{' WEB --web-tool TOOL' if scope == 'browser' else ''} --only {job}"
-            cell = dict(id=job, direction=job, case="file", sender=sender, receiver=receiver, rerun=rerun)
-        else:
-            cell = identity(job, 2)
+    for job in SCOPES.get(scope, JOBS):
+        cell = identity(job, 2, scope)
         cell["status"] = "skipped"
         report["cells"].append(cell)
         if only and only != job:
@@ -685,15 +722,8 @@ async def run(program, revision=None, only=None, *, scope=None, web=None, accept
         try:
             async with asyncio.timeout(90 if scope == "browser" else 45):
                 cell.update(await exchange(program, job, **({"web": web, "accept": accept} if scope else {})))
-            if scope == "browser":
-                refused = cell.get("inbox_empty") is True and cell.get("refused_route") is True
-                cell["status"] = "unsupported" if refused else "fail"
-            else:
-                if scope:
-                    good = cell.get("bytes_match") is True and cell.get("saved_receipt") is True
-                else:
-                    good = delivered(cell, cell["case"])
-                cell["status"] = "pass" if good else "fail"
+            good = all(cell.get(k) is True for k in EVIDENCE[scope]) if scope else delivered(cell, cell["case"])
+            cell["status"] = outcome(scope) if good else "fail"
         except TimeoutError:
             cell["status"] = "timeout"
         except Exception:
@@ -701,7 +731,7 @@ async def run(program, revision=None, only=None, *, scope=None, web=None, accept
             cell["status"] = "error"
         if executable_digest(program) != report["builds"]["rust"]["blake3"]:
             raise OSError("peer executable changed during the run")
-    want = "unsupported" if scope == "browser" else "pass"
+    want = outcome(scope)
     good = all(c["status"] == want for c in report["cells"]) if scope else complete(report, digest)
     report["verdict"] = "partial" if only else want if good else "fail"
     return report
@@ -827,7 +857,7 @@ def main():
             parser.error("cannot read comparison inputs")
         result = compare(base, candidate, notes)
         print(json.dumps(result, indent=2))
-        return int(result["verdict"] != "pass")
+        return int(result["verdict"] == "alert")
     if args.explanations:
         parser.error("--explanations requires --compare")
     scope = "clean-room" if args.clean_room else "browser" if args.browser else None

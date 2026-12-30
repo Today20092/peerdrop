@@ -1,0 +1,80 @@
+{
+  "observed": "2026-12-28",
+  "platform": "linux-x86_64",
+  "python": "3.15.3",
+  "revision": "47bab0d433c480369859ab32a8761844559bcb25",
+  "native": {
+    "version": 1,
+    "scope": "loopback",
+    "app": "peerdrop-app/1",
+    "host_sha256": "654ea948afb7c179ed0590a4615326955f4a6de9d8d50358cddaad09e0b6abd5",
+    "driver_sha256": "1177d5cd3a0060b079b4672320d825c4d8d6ab2a87ec0a7997552ea86ba029d3",
+    "cli_v": 1,
+    "wire": "/peerdrop/2",
+    "contract_blake3": "3da505f2179d1a480ed71509cf920e6496ad600c7e90df074c4203ebabbf3787",
+    "release_sha256": "262eb68766881c72c745715c17dd6b017c826251b16dd8bb6a325c737e6ff5b2",
+    "other_sha256": "f4589a4584df1f1117e980c9980ba4e9b7355db81d43e6cc5935107d9d0edf80",
+    "release": "0.1.0",
+    "other": "0.2.0",
+    "other_revision": "73760065fc43a94ec7184b0e61357efa0ab34f10",
+    "release_revision": "8023a16546877561512c69cc53a4f350a2128723",
+    "observations": [
+      {
+        "case": "accept",
+        "outcome": "saved",
+        "prompts": 1,
+        "checked": false,
+        "direction": "release-to-local"
+      },
+      {
+        "case": "decline",
+        "outcome": "declined",
+        "prompts": 1,
+        "checked": false,
+        "direction": "release-to-local"
+      },
+      {
+        "case": "cancel",
+        "outcome": "cancelled",
+        "prompts": 1,
+        "checked": false,
+        "direction": "release-to-local"
+      },
+      {
+        "case": "lose",
+        "outcome": "saved",
+        "prompts": 1,
+        "checked": true,
+        "direction": "release-to-local"
+      },
+      {
+        "case": "accept",
+        "outcome": "saved",
+        "prompts": 1,
+        "checked": false,
+        "direction": "local-to-release"
+      },
+      {
+        "case": "decline",
+        "outcome": "declined",
+        "prompts": 1,
+        "checked": false,
+        "direction": "local-to-release"
+      },
+      {
+        "case": "cancel",
+        "outcome": "cancelled",
+        "prompts": 1,
+        "checked": false,
+        "direction": "local-to-release"
+      },
+      {
+        "case": "lose",
+        "outcome": "saved",
+        "prompts": 1,
+        "checked": true,
+        "direction": "local-to-release"
+      }
+    ]
+  }
+}
