@@ -274,11 +274,6 @@ impl Home {
     /// A network change can leave other addresses in earlier links reachable.
     /// Keep their TCP listeners while replacing the UDP endpoint.
     pub async fn reopen(&self, node: Node, network: &Network, port: Option<u16>) -> Result<Node> {
-        if !network.experimental_lan_tcp {
-            let _ = tokio::time::timeout(Duration::from_secs(5), node.close()).await;
-            drop(node);
-            return self.start_as_me(network, port).await;
-        }
         let next = match node.rebind_local().await {
             Ok(next) => next,
             Err(_) if port.unwrap_or(0) == 0 => return self.start_as_me(network, None).await,

@@ -144,8 +144,8 @@ pub struct Node {
     route: Ours,
     volunteers: Arc<[iroh::RelayUrl]>,
     follow: Option<Arc<n0_future::task::AbortOnDropHandle<()>>>,
-    /// The only networks that its sockets are on, under `local_only`.
-    lan: Option<Lan>,
+    /// Local networks and the requested port, even while IPv4 is absent.
+    lan: Option<(Lan, Option<u16>)>,
     #[cfg(feature = "lan-tcp")]
     tcp: Option<crate::lan_tcp::LanTcp>,
     /// Ends with the last clone of this node.
@@ -271,7 +271,7 @@ impl Node {
         Ok(Self {
             #[cfg(target_os = "linux")]
             pinned: lan.is_some().then(|| keep_pinned(&endpoint)).transpose()?,
-            lan,
+            lan: lan.map(|networks| (networks, options.port)),
             #[cfg(feature = "lan-tcp")]
             tcp: None,
             follow: backup.map(|map| follow_home(&endpoint, map)),
@@ -305,8 +305,9 @@ impl Node {
     /// any other node follows by itself.
     #[must_use]
     pub fn has_moved(&self) -> bool {
-        let lan = self.lan.as_ref();
-        lan.is_some_and(|lan| Lan::now().bindable() != *lan)
+        self.lan
+            .as_ref()
+            .is_some_and(|(lan, _)| Lan::now().bindable() != *lan)
     }
 
     /// Resolves once this node [has moved](Self::has_moved). Give a new one the
@@ -325,18 +326,18 @@ impl Node {
     /// network themselves and return the same node.
     #[cfg(feature = "lan-tcp")]
     pub async fn rebind_local(mut self) -> Result<Self, Error> {
-        if self.lan.is_none() {
+        let Some((_, requested)) = self.lan.as_ref() else {
             return Ok(self);
-        }
+        };
         let tcp = self.tcp.take();
+        let bound = self.endpoint.bound_sockets();
         let port = match &tcp {
             Some(tcp) => Some(tcp.addr()?.port()),
-            None => self
-                .endpoint
-                .bound_sockets()
+            None => bound
                 .iter()
                 .find(|s| s.is_ipv4())
-                .map(SocketAddr::port),
+                .map(SocketAddr::port)
+                .or(*requested),
         };
         let options = NodeOptions {
             key: Some(self.endpoint.secret_key().to_bytes()),
@@ -348,11 +349,23 @@ impl Node {
             lan_tcp: tcp.is_some(),
             ..NodeOptions::default()
         };
-        let _ = tokio::time::timeout(Duration::from_secs(5), self.close()).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let _ = tokio::time::timeout_at(deadline, self.close()).await;
         drop(self);
         // With no IPv4 address at first startup there may be no port yet.
         if options.port.is_none() {
             return Self::start(options).await;
+        }
+        // The last handle can close on a worker after the endpoint shuts down.
+        // A busy optional bind would silently leave that address out.
+        for addr in bound {
+            while Some(addr.port()) == options.port
+                && tokio::time::Instant::now() < deadline
+                && std::net::UdpSocket::bind(addr)
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::AddrInUse)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
         }
         let mut next = Self::start_udp(&options).await?;
         if let Some(tcp) = &tcp {
@@ -925,21 +938,41 @@ fn keep_pinned(endpoint: &Endpoint) -> Result<Arc<n0_future::task::AbortOnDropHa
 
 #[cfg(target_os = "linux")]
 fn pin(endpoint: &Endpoint) -> std::io::Result<()> {
-    use std::mem::{ManuallyDrop, size_of};
-    use std::net::UdpSocket;
-    use std::os::fd::FromRawFd;
+    use std::mem::size_of;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::fs::FileTypeExt;
 
     let interfaces = netdev::get_interfaces();
     let mut bound = endpoint.bound_sockets();
     bound.retain(|at| !at.ip().is_loopback());
     for entry in std::fs::read_dir("/proc/self/fd")?.flatten() {
+        if bound.is_empty() {
+            break;
+        }
         let name = entry.file_name();
-        let Some(fd) = name.to_str().and_then(|fd| fd.parse().ok()) else {
+        let Some(fd) = name.to_str().and_then(|fd| fd.parse::<i32>().ok()) else {
             continue;
         };
-        // SAFETY: it is only asked for its address, and never closed here.
-        let socket = ManuallyDrop::new(unsafe { UdpSocket::from_raw_fd(fd) });
-        let Ok(at) = socket.local_addr() else {
+        if !entry
+            .path()
+            .metadata()
+            .is_ok_and(|m| m.file_type().is_socket())
+        {
+            continue;
+        }
+        // Keep the same socket from the address check through setsockopt.
+        // SAFETY: fcntl returns an error if the descriptor disappeared.
+        let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+        if copy < 0 {
+            continue;
+        }
+        // SAFETY: the successful duplication gives us ownership of this copy.
+        let socket = socket2::Socket::from(unsafe { OwnedFd::from_raw_fd(copy) });
+        // A TCP listener can have exactly the same address and port.
+        if socket.r#type().ok() != Some(socket2::Type::DGRAM) {
+            continue;
+        }
+        let Some(at) = socket.local_addr().ok().and_then(|a| a.as_socket()) else {
             continue;
         };
         let Some(found) = bound.iter().position(|bound| *bound == at) else {
@@ -961,7 +994,7 @@ fn pin(endpoint: &Endpoint) -> std::io::Result<()> {
             let set = unsafe {
                 let value = std::ptr::from_ref(&value).cast();
                 let len = size_of::<u32>() as libc::socklen_t;
-                libc::setsockopt(fd, level, option, value, len)
+                libc::setsockopt(socket.as_raw_fd(), level, option, value, len)
             };
             if set != 0 {
                 return Err(std::io::Error::last_os_error());
@@ -1084,28 +1117,37 @@ mod tests {
     #[tokio::test]
     #[cfg(feature = "lan-tcp")]
     async fn rebinding_waits_for_the_last_udp_handle_without_losing_tcp() {
-        let node = Node::start(NodeOptions {
-            route_policy: RoutePolicy::LocalOnly,
-            lan_tcp: true,
-            ..NodeOptions::default()
-        })
-        .await
-        .unwrap();
-        let before = node.lan_tcp_addresses();
-        let port = before.first().unwrap().port();
-        // A background task can keep the old sockets alive past close().
-        let old = node.endpoint().clone();
-        let release = tokio::spawn(async move {
-            old.closed().await;
-            tokio::time::sleep(Duration::from_millis(150)).await;
-            drop(old);
-        });
-        let next = node.rebind_local().await.unwrap();
-        release.await.unwrap();
-        assert_eq!(next.lan_tcp_addresses(), before);
-        let local = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        assert!(next.endpoint().bound_sockets().contains(&local));
-        next.close().await;
+        for lan_tcp in [false, true] {
+            let node = Node::start(NodeOptions {
+                route_policy: RoutePolicy::LocalOnly,
+                lan_tcp,
+                ..NodeOptions::default()
+            })
+            .await
+            .unwrap();
+            let before = node.lan_tcp_addresses();
+            assert_eq!(!before.is_empty(), lan_tcp);
+            let port = node
+                .endpoint()
+                .bound_sockets()
+                .iter()
+                .find(|s| s.is_ipv4())
+                .unwrap()
+                .port();
+            // A background task can keep the old sockets alive past close().
+            let old = node.endpoint().clone();
+            let release = tokio::spawn(async move {
+                old.closed().await;
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                drop(old);
+            });
+            let next = node.rebind_local().await.unwrap();
+            release.await.unwrap();
+            assert_eq!(next.lan_tcp_addresses(), before);
+            let local = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+            assert!(next.endpoint().bound_sockets().contains(&local));
+            next.close().await;
+        }
     }
 
     #[tokio::test]

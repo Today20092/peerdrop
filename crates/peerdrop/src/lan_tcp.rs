@@ -264,6 +264,11 @@ impl Listeners {
             own == ip && !other
         };
         let mut targets: Vec<_> = networks.interfaces().filter(wanted).collect();
+        // Windows binds only the address. A second card can share it.
+        #[cfg(not(unix))]
+        for (_, index) in &mut targets {
+            *index = 0;
+        }
         // A loopback alias such as 127.0.0.2 need not be listed separately.
         if ip.is_loopback() && targets.is_empty() && networks.holds(&addr) {
             targets.push((ip, 0));
