@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-29",
+  "notes": [
+    {
+      "kind": "improved",
+      "title": "Keep a second relay in a link",
+      "detail": "If you opt in to volunteer relays, a full link can now include a backup. Both operators may see your device connect. A QR code still holds at most one relay.",
+      "href": "/docs/commands#run-a-relay-for-others"
+    }
+  ]
+}
