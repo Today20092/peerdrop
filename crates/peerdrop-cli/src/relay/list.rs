@@ -47,6 +47,20 @@ pub struct World {
     pub private: bool,
 }
 
+/// The address checked by this reach probe. Keep the name and address together
+/// so the network limit and the connection use the same DNS answer.
+pub(crate) struct Probe {
+    url: String,
+    name: String,
+    at: SocketAddr,
+}
+
+impl Probe {
+    pub(crate) fn ip(&self) -> IpAddr {
+        self.at.ip()
+    }
+}
+
 /// What this relay says of its limits, for its entry.
 pub type Claims = Box<dyn Fn() -> Limits + Send + Sync>;
 
@@ -80,7 +94,7 @@ struct Reached {
 
 /// The first address of the network that `ip` is in, as large as one party
 /// easily has.
-fn network(ip: IpAddr) -> IpAddr {
+pub(crate) fn network(ip: IpAddr) -> IpAddr {
     match ip.to_canonical() {
         IpAddr::V4(ip) => IpAddr::V4((ip.to_bits() & !0xff).into()),
         IpAddr::V6(ip) => IpAddr::V6((ip.to_bits() >> 80 << 80).into()),
@@ -207,7 +221,26 @@ impl World {
         key: Option<&str>,
         now: u64,
     ) -> Result<(Entry, SocketAddr), &'static str> {
+        let probe = self.resolve_probe(url).await?;
+        self.check_probe(probe, key, now).await
+    }
+
+    pub(crate) async fn resolve_probe(&self, url: &str) -> Result<Probe, &'static str> {
         let (name, at) = self.find(url).await?;
+        Ok(Probe {
+            url: url.to_owned(),
+            name,
+            at,
+        })
+    }
+
+    pub(crate) async fn check_probe(
+        &self,
+        probe: Probe,
+        key: Option<&str>,
+        now: u64,
+    ) -> Result<(Entry, SocketAddr), &'static str> {
+        let Probe { url, name, at } = probe;
         let client = self.client(&name, at)?;
         let get = |path: &str| client.get(format!("{url}{}", &path[1..])).send();
         let answer = get(relays::ENTRY_PATH).await.map_err(|error| why(&error))?;

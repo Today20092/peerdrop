@@ -175,6 +175,10 @@ On the same day one generated 6 MB file went each way between the crate and the 
 Windows, by hand, on one computer. They met on the public mailbox server and connected directly.
 Both files matched.
 
+The crate also received a generated folder of 6.8 GB from the unchanged Python program, by a direct
+connection on one Windows computer. It held one file of 2.2 GB, one of 4.3 GB and three small ones, and
+every SHA-256 matched. The example program's own limit of 1 GB was raised for that run.
+
 Someone on the same network can keep a direct connection from working. They cannot read the files.
 
 Not tried: the Rust program, Linux, macOS, two computers and the public transit relay.

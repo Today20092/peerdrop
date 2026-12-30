@@ -137,8 +137,8 @@ def test_changed_maps_protocol_docs_cli_docs_and_core_dependents(monkeypatch):
     assert "rust" in ran and crates == [["peerdrop-cli"]]
 
     # Every changed crate is checked, not only some of them.
-    _, crates = stub_run(["crates/peerdrop-cli/src/main.rs", "crates/peerdrop-sendme/src/lib.rs"])
-    assert crates == [["peerdrop-cli", "peerdrop-sendme"]]
+    _, crates = stub_run(["crates/peerdrop-cli/src/main.rs", "crates/peerdrop-wormhole/src/lib.rs"])
+    assert crates == [["peerdrop-cli", "peerdrop-wormhole"]]
 
     # Core crate and clippy config changes check the whole workspace.
     ran, crates = stub_run(["crates/peerdrop/src/lib.rs"])
@@ -155,3 +155,13 @@ def test_changed_maps_protocol_docs_cli_docs_and_core_dependents(monkeypatch):
     # --lint-only skips tests (so pre-push allows repro-only draft PRs).
     ran, crates = stub_run(["interop/python/tests/test_x.py"], lint_only=True)
     assert "python format" in ran and "python tests" not in ran
+
+
+def test_a_changed_crate_brings_the_crates_that_use_it(tmp_path):
+    (tmp_path / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/a", "crates/a-b", "crates/c"]\n')
+    for name, uses in (("a", ""), ("a-b", ""), ("c", 'a-b = { path = "../a-b" }\n')):
+        (tmp_path / "crates" / name).mkdir(parents=True)
+        (tmp_path / "crates" / name / "Cargo.toml").write_text(f'[package]\nname = "{name}"\n\n[dependencies]\n{uses}')
+    assert check.changed_crates(["crates/a-b/src/lib.rs"], tmp_path) == ["a-b", "c"]
+    assert check.changed_crates(["crates/a/src/lib.rs"], tmp_path) == ["a"]
+    assert check.changed_crates(["docs/x.md"], tmp_path) == []
