@@ -18,6 +18,16 @@ use tokio::time::timeout;
 
 const SOON: Duration = Duration::from_secs(5);
 
+async fn wait_for_devices(relay: &Relay, count: u64) {
+    timeout(SOON, async {
+        while relay.devices() != count {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("registered connections changed");
+}
+
 async fn closed(mut client: Client) {
     timeout(SOON, async {
         while let Some(Ok(_)) = client.next().await {}
@@ -33,8 +43,14 @@ async fn denied(client: ClientBuilder) {
     }) if reason == "not authorized"));
 }
 
-#[tokio::test]
-async fn only_allowed_devices_can_relay_and_revocation_cuts_off_duplicates() {
+async fn tls_relay(
+    access: Access,
+    limits: Limits,
+) -> (
+    Relay,
+    std::net::SocketAddr,
+    impl Fn(SecretKey) -> ClientBuilder,
+) {
     let dir = tempfile::tempdir().unwrap();
     let made = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
     let cert = dir.path().join("cert.pem");
@@ -45,12 +61,7 @@ async fn only_allowed_devices_can_relay_and_revocation_cuts_off_duplicates() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let url: RelayUrl = format!("https://{addr}/").parse().unwrap();
-    let a = SecretKey::generate();
-    let b = SecretKey::generate();
-    let allowed = Arc::new(RwLock::new(HashSet::from([a.public(), b.public()])));
-    let ids = allowed.clone();
-    let access = Access::Check(Arc::new(move |id| ids.read().unwrap().contains(&id)));
-    let relay = Config::new(url.clone(), tls, access, Limits::default())
+    let relay = Config::new(url.clone(), tls, access, limits)
         .start(listener)
         .unwrap();
     let trust = CaTlsConfig::embedded()
@@ -58,8 +69,38 @@ async fn only_allowed_devices_can_relay_and_revocation_cuts_off_duplicates() {
         .client_config(default_provider())
         .unwrap();
     let dns = DnsResolver::builder().disable_fallback().build();
-    let client =
-        |key| ClientBuilder::new(url.clone(), key, dns.clone()).tls_client_config(trust.clone());
+    let client = move |key| {
+        ClientBuilder::new(url.clone(), key, dns.clone()).tls_client_config(trust.clone())
+    };
+    (relay, addr, client)
+}
+
+#[tokio::test]
+async fn a_small_device_rate_does_not_delay_tls_admission() {
+    let mut limits = Limits::default();
+    limits.device_rate = Some(10);
+    let (relay, _, client) = tls_relay(Access::Open, limits).await;
+    let key = SecretKey::generate();
+    for _ in 0..2 {
+        let connection = timeout(SOON, client(key.clone()).connect())
+            .await
+            .expect("admission cannot wait for the TLS bytes")
+            .unwrap();
+        wait_for_devices(&relay, 1).await;
+        drop(connection);
+        wait_for_devices(&relay, 0).await;
+    }
+    relay.stop().await;
+}
+
+#[tokio::test]
+async fn only_allowed_devices_can_relay_and_revocation_cuts_off_duplicates() {
+    let a = SecretKey::generate();
+    let b = SecretKey::generate();
+    let allowed = Arc::new(RwLock::new(HashSet::from([a.public(), b.public()])));
+    let ids = allowed.clone();
+    let access = Access::Check(Arc::new(move |id| ids.read().unwrap().contains(&id)));
+    let (relay, addr, client) = tls_relay(access, Limits::default()).await;
 
     let mut sender = client(a.clone()).connect().await.unwrap();
     let mut receiver = client(b.clone()).connect().await.unwrap();
@@ -84,17 +125,80 @@ async fn only_allowed_devices_can_relay_and_revocation_cuts_off_duplicates() {
     );
 
     let duplicate = client(a.clone()).connect().await.unwrap();
+    wait_for_devices(&relay, 3).await;
+    drop(sender);
+    wait_for_devices(&relay, 2).await;
+    let sender = client(a.clone()).connect().await.unwrap();
+    wait_for_devices(&relay, 3).await;
     allowed.write().unwrap().remove(&a.public());
     assert!(relay.disconnect(a.public()));
     tokio::join!(closed(sender), closed(duplicate));
+    wait_for_devices(&relay, 1).await;
     denied(client(a)).await;
 
     // Even if a disconnect missed registration, the policy alone ends access.
     allowed.write().unwrap().clear();
     closed(receiver).await;
+    wait_for_devices(&relay, 0).await;
     denied(client(b)).await;
     relay.stop().await;
     assert!(TcpStream::connect(addr).await.is_err());
+}
+
+#[tokio::test]
+async fn two_connections_of_one_device_share_its_rate() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url: RelayUrl = format!("http://{}/", listener.local_addr().unwrap())
+        .parse()
+        .unwrap();
+    let mut limits = Limits::default();
+    limits.device_rate = Some(64 * 1024);
+    limits.total_rate = None;
+    let relay = Config::new(url.clone(), Tls::None, Access::Open, limits)
+        .start(listener)
+        .unwrap();
+    let dns = DnsResolver::builder().disable_fallback().build();
+    let tls = CaTlsConfig::embedded()
+        .client_config(default_provider())
+        .unwrap();
+    let client =
+        |key| ClientBuilder::new(url.clone(), key, dns.clone()).tls_client_config(tls.clone());
+    let device = SecretKey::generate();
+    let to = SecretKey::generate();
+    let mut receiver = client(to.clone()).connect().await.unwrap();
+    let mut first = client(device.clone()).connect().await.unwrap();
+    let mut second = client(device).connect().await.unwrap();
+    wait_for_devices(&relay, 3).await;
+    let send = async |client: &mut Client| {
+        for _ in 0..24 {
+            client
+                .send(ClientToRelayMsg::Datagrams {
+                    dst_endpoint_id: to.public(),
+                    datagrams: Datagrams::from([7; 4096]),
+                })
+                .await
+                .unwrap();
+        }
+    };
+    let receive = async {
+        for _ in 0..48 {
+            let packet = receiver.next().await.unwrap().unwrap();
+            assert!(matches!(packet, RelayToClientMsg::Datagrams { .. }));
+        }
+    };
+    let start = std::time::Instant::now();
+    timeout(Duration::from_secs(12), async {
+        tokio::join!(send(&mut first), send(&mut second), receive);
+    })
+    .await
+    .unwrap();
+    // 192 KiB at 64 KiB/s takes three seconds, less one short burst.
+    assert!(
+        start.elapsed() >= Duration::from_millis(2700),
+        "{:?}",
+        start.elapsed()
+    );
+    relay.stop().await;
 }
 
 #[tokio::test]

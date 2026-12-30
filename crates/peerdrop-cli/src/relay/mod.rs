@@ -129,7 +129,7 @@ pub struct Settings {
     #[arg(long)]
     pub no_port_mapping: bool,
     /// The most one device may send through the relay, in bytes per second,
-    /// such as 500K, 2M or 2000000, or `none` [default: 2M]
+    /// at least 10, such as 500K, 2M or 2000000, or `none` [default: 2M]
     #[arg(long, value_name = "RATE", value_parser = limit)]
     pub device_rate: Option<u64>,
     /// The most all traffic together may take, counted in and out as your
@@ -270,6 +270,10 @@ fn usage(message: impl Into<String>) -> Reply {
 
 /// How the settings say the relay is reached, or what is wrong with them.
 fn reach(settings: &Settings) -> Result<Reach> {
+    settings
+        .limits()
+        .validate()
+        .map_err(|error| usage(error.to_string()))?;
     let address = match &settings.address {
         // iroh 1.6 cannot connect to a relay URL with an IPv6 address in it.
         Some(text) if text.contains(':') => {
@@ -1456,6 +1460,23 @@ mod tests {
             s.announce = true;
         });
         assert_eq!(loud.unwrap_err().as_deref(), Some("usage"));
+    }
+
+    #[test]
+    fn device_rate_is_checked_after_loading_saved_settings() {
+        let saved = Settings {
+            name: Some("relay.example.org".into()),
+            device_rate: Some(9),
+            ..Settings::default()
+        };
+        assert!(reach(&saved).is_err());
+        for text in ["10", "none"] {
+            let given = Settings {
+                device_rate: Some(limit(text).unwrap()),
+                ..Settings::default()
+            };
+            assert!(reach(&given.over(saved.clone())).is_ok());
+        }
     }
 
     #[test]

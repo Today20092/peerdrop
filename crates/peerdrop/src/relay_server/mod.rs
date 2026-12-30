@@ -26,8 +26,11 @@
 //! [`Limits::default`] allows 1024 sockets, including pending TLS and HTTP
 //! requests, with at most 64 per non-loopback IPv4 address or IPv6 /64.
 //! HTTP setup and the upgraded handshake each have a 30 second deadline.
-//! Iroh meters incoming bytes per client connection (2 MiB/s). Duplicate
-//! connections have separate allowances. A shared 4 MiB/s bucket counts both
+//! After admission, a device shares one incoming allowance (2 MiB/s) across
+//! connections, with a tenth of a second of burst credit. Reconnecting does
+//! not reset it. The relay remembers at most 1024 IDs beyond its connection
+//! limit and refuses new IDs if all those allowances are still in use.
+//! A shared 4 MiB/s bucket counts both
 //! directions, with a one-second burst. It includes probes and failed attempts.
 //! At 100 GiB the relay ends connections until the next UTC month.
 //! For restart continuity, [save](Usage::save) the count periodically and on
@@ -97,7 +100,8 @@ pub enum Access {
 }
 
 struct Admissions {
-    check: Arc<dyn Fn(EndpointId) -> bool + Send + Sync>,
+    access: Access,
+    rates: Option<Mutex<limits::DeviceRates>>,
     active: Mutex<HashMap<ConnectionId, EndpointId>>,
 }
 
@@ -110,13 +114,26 @@ impl std::fmt::Debug for Admissions {
 impl AccessControl for Admissions {
     async fn on_connect(&self, request: &ClientRequest) -> Decision {
         let id = request.endpoint_id();
-        if !(self.check)(id) {
+        if let Access::Check(check) = &self.access
+            && !check(id)
+        {
             return Decision::Deny { reason: None };
         }
-        self.active
-            .lock()
-            .expect("admissions")
-            .insert(request.connection_id(), id);
+        if let Some(rates) = &self.rates
+            && rates
+                .lock()
+                .expect("device rates")
+                .admit(request.headers(), id)
+                .is_none()
+        {
+            return Decision::Deny { reason: None };
+        }
+        if matches!(self.access, Access::Check(_)) {
+            self.active
+                .lock()
+                .expect("admissions")
+                .insert(request.connection_id(), id);
+        }
         Decision::Allow
     }
 
@@ -127,13 +144,16 @@ impl AccessControl for Admissions {
 
 impl Admissions {
     async fn recheck(&self, service: &RelayService) {
+        let Access::Check(check) = &self.access else {
+            return std::future::pending().await;
+        };
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
             // Admission precedes registration. Retry until iroh drops the guard,
             // including when an earlier disconnect missed a pending handshake.
             let active = self.active.lock().expect("admissions").clone();
             for (connection, id) in active {
-                if !(self.check)(id) {
+                if !check(id) {
                     service.clients().disconnect(id, Some(connection));
                 }
             }
@@ -145,7 +165,7 @@ impl Admissions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Limits {
-    /// Incoming bytes/s per iroh client connection, at least 10 and
+    /// Incoming bytes/s per authenticated endpoint, at least 10 and
     /// clamped to u32::MAX. Defaults to 2 MiB/s.
     pub device_rate: Option<u64>,
     /// Combined bytes/s in both directions. Defaults to 4 MiB/s.
@@ -167,6 +187,27 @@ impl Default for Limits {
             period: Period::Month,
             connections: front::CONNECTIONS,
         }
+    }
+}
+
+impl Limits {
+    /// Check these settings before saving them or replacing a running relay.
+    pub fn validate(&self) -> std::io::Result<()> {
+        let invalid = std::io::ErrorKind::InvalidInput;
+        // Iroh refills the receive allowance in tenths of a second.
+        if self.device_rate.is_some_and(|rate| rate < 10) {
+            return Err(std::io::Error::new(
+                invalid,
+                "the device rate must be at least 10 bytes per second or none",
+            ));
+        }
+        if self.connections == 0 || self.total_rate == Some(0) {
+            return Err(std::io::Error::new(
+                invalid,
+                "the total rate and connection limit must be positive",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -222,37 +263,34 @@ impl Config {
     /// Start serving on the supplied listener in the current Tokio runtime.
     pub fn start(self, listener: TcpListener) -> std::io::Result<Relay> {
         let limits = self.limits;
-        if limits.connections == 0
-            || limits.device_rate.is_some_and(|n| n < 10)
-            || limits.total_rate == Some(0)
-        {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "invalid relay rate or connection limit",
-            ));
-        }
+        limits.validate()?;
         let urls = RelayUrls::new([self.url]).map_err(std::io::Error::other)?;
         let metrics = Arc::new(Metrics::default());
         let mut builder = RelayService::builder()
             .metrics(metrics.clone())
             .relay_urls(urls);
-        if let Some(rate) = limits.device_rate {
+        let rates = if let Some(rate) = limits.device_rate {
+            // Limit each socket before iroh knows its authenticated device.
             let rate = NonZeroU32::new(rate.min(u32::MAX.into()) as u32).expect("positive rate");
             builder = builder.client_rx_ratelimit(ClientRateLimit::new(rate));
-        }
-        let admissions = match self.access {
-            Access::Open => None,
-            Access::Check(check) => {
-                let admissions = Arc::new(Admissions {
-                    check,
-                    active: Mutex::default(),
-                });
-                builder = builder.access(admissions.clone());
-                Some(admissions)
-            }
+            Some(Mutex::new(limits::DeviceRates::new(
+                rate.get().into(),
+                limits.connections,
+            )))
+        } else {
+            None
         };
-        let service = builder.build().map_err(std::io::Error::other)?;
+        let admissions = Arc::new(Admissions {
+            access: self.access,
+            rates,
+            active: Mutex::default(),
+        });
+        let service = builder
+            .access(admissions.clone())
+            .build()
+            .map_err(std::io::Error::other)?;
         let front = Arc::new(Front {
+            loopback: front::loopback()?,
             usage: self.usage,
             bucket: limits::Bucket::new(limits.total_rate),
             connections: limits.connections,
@@ -260,6 +298,7 @@ impl Config {
         });
         let server = Arc::new(server::Server {
             relay: service.clone(),
+            admissions: admissions.clone(),
             book: self.directory,
             tls: self.tls,
         });
@@ -272,17 +311,10 @@ impl Config {
         };
         tokio::spawn(async move {
             let mut tasks = JoinSet::new();
-            let recheck = async {
-                if let Some(admissions) = admissions {
-                    admissions.recheck(&service).await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            };
             tokio::select! {
                 _ = stopped.changed() => {}
-                _ = front.run(listener, &mut tasks, move |stream| server.clone().handle(stream)) => {}
-                _ = recheck => {}
+                _ = front.run(listener, &mut tasks, move |stream, incoming| server.clone().handle(stream, incoming)) => {}
+                _ = admissions.recheck(&service) => {}
             }
             let _ = tokio::time::timeout(Duration::from_secs(5), service.shutdown()).await;
             tasks.shutdown().await;

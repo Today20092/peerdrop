@@ -1,13 +1,16 @@
 //! The limits of a relay that iroh does not have: a rate for all traffic
 //! together, and a cap on the bytes of a day or a month.
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio::time::Instant;
+
+use super::EndpointId;
 
 /// Seconds since 1970. Tests give their own.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -71,6 +74,7 @@ impl Period {
 #[derive(Debug)]
 pub struct Bucket {
     rate: Option<f64>,
+    burst: f64,
     /// The bytes that may go now, which is less than nothing while the last
     /// ones are still paid for, and when that was counted.
     state: Mutex<(f64, Instant)>,
@@ -79,14 +83,24 @@ pub struct Bucket {
 impl Bucket {
     /// `rate` is bytes per second; `None` is no limit.
     pub fn new(rate: Option<u64>) -> Self {
-        let rate = rate.map(|rate| rate.max(1) as f64);
+        Self::with_burst(rate, rate.unwrap_or(0))
+    }
+
+    fn with_burst(rate: Option<u64>, burst: u64) -> Self {
+        let burst = burst as f64;
         Self {
-            rate,
-            state: Mutex::new((rate.unwrap_or(0.0), Instant::now())),
+            rate: rate.map(|rate| rate.max(1) as f64),
+            burst,
+            state: Mutex::new((burst, Instant::now())),
         }
     }
 
-    /// Returns once `bytes` may go. One second of the rate may go at once.
+    fn replenished(&self) -> bool {
+        let (bytes, last) = *self.state.lock().unwrap_or_else(|e| e.into_inner());
+        bytes + last.elapsed().as_secs_f64() * self.rate.unwrap_or_default() >= self.burst
+    }
+
+    /// Returns once `bytes` may go.
     pub async fn take(&self, bytes: usize) {
         let Some(rate) = self.rate else {
             return;
@@ -95,12 +109,65 @@ impl Bucket {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let now = Instant::now();
             let filled = state.0 + now.duration_since(state.1).as_secs_f64() * rate;
-            *state = (filled.min(rate) - bytes as f64, now);
+            *state = (filled.min(self.burst) - bytes as f64, now);
             (state.0 < 0.0).then(|| Duration::from_secs_f64(-state.0 / rate))
         };
         if let Some(wait) = wait {
             tokio::time::sleep(wait).await;
         }
+    }
+}
+
+/// TLS and HTTP setup use the aggregate allowance. Only an admitted socket has an ID.
+pub(super) type Incoming = OnceLock<Arc<Bucket>>;
+
+/// Only headers survive iroh's HTTP upgrade. Always replace the client's value.
+pub(super) const SOCKET: &str = "x-peerdrop-internal-socket";
+
+pub(super) struct DeviceRates {
+    rate: u64,
+    limit: usize,
+    serial: u64,
+    pending: HashMap<http::HeaderValue, Weak<Incoming>>,
+    devices: HashMap<EndpointId, Arc<Bucket>>,
+}
+
+impl DeviceRates {
+    pub(super) fn new(rate: u64, connections: usize) -> Self {
+        Self {
+            rate,
+            limit: connections.saturating_add(super::front::CONNECTIONS),
+            serial: 0,
+            pending: HashMap::new(),
+            devices: HashMap::new(),
+        }
+    }
+
+    pub(super) fn identify(&mut self, incoming: &Arc<Incoming>) -> http::HeaderValue {
+        if self.pending.len() >= self.limit {
+            self.pending.retain(|_, socket| socket.strong_count() > 0);
+        }
+        self.serial += 1;
+        let key = http::HeaderValue::from(self.serial);
+        self.pending.insert(key.clone(), Arc::downgrade(incoming));
+        key
+    }
+
+    pub(super) fn admit(&mut self, headers: &http::HeaderMap, id: EndpointId) -> Option<()> {
+        let socket = self.pending.remove(headers.get(SOCKET)?)?.upgrade()?;
+        if self.devices.len() >= self.limit && !self.devices.contains_key(&id) {
+            // Keep rate debt across reconnects, but never accumulate unbounded IDs.
+            self.devices
+                .retain(|_, bucket| Arc::strong_count(bucket) > 1 || !bucket.replenished());
+            if self.devices.len() >= self.limit {
+                return None;
+            }
+        }
+        let bucket = self
+            .devices
+            .entry(id)
+            .or_insert_with(|| Arc::new(Bucket::with_burst(Some(self.rate), self.rate / 10)));
+        socket.set(bucket.clone()).ok()
     }
 }
 
@@ -230,6 +297,35 @@ mod tests {
             Period::Day.at(JAN_2026 + 5),
             (JAN_2026 / 86_400, JAN_2026 + 86_400)
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reconnecting_does_not_grant_a_new_burst() {
+        let mut rates = DeviceRates::new(1000, 1);
+        rates.limit = 1;
+        let id = iroh::SecretKey::generate().public();
+        let first = Arc::new(Incoming::default());
+        let mut headers = http::HeaderMap::new();
+        headers.insert(SOCKET, rates.identify(&first));
+        rates.admit(&headers, id).unwrap();
+        first.get().unwrap().take(100).await;
+        drop(first);
+
+        let second = Arc::new(Incoming::default());
+        headers.insert(SOCKET, rates.identify(&second));
+        let other = iroh::SecretKey::generate().public();
+        assert!(rates.admit(&headers, other).is_none());
+        headers.insert(SOCKET, rates.identify(&second));
+        rates.admit(&headers, id).unwrap();
+        let start = Instant::now();
+        second.get().unwrap().take(100).await;
+        assert!(start.elapsed() >= Duration::from_millis(100));
+        drop(second);
+
+        tokio::time::advance(Duration::from_millis(101)).await;
+        let replacement = Arc::new(Incoming::default());
+        headers.insert(SOCKET, rates.identify(&replacement));
+        assert!(rates.admit(&headers, other).is_some());
     }
 
     #[tokio::test(start_paused = true)]

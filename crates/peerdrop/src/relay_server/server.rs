@@ -23,7 +23,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
-use super::Directory;
+use super::{Admissions, Directory, limits};
 
 /// A connection that is no relay client yet ends after this long.
 const ESTABLISH: Duration = Duration::from_secs(30);
@@ -90,6 +90,7 @@ impl Tls {
 
 pub struct Server {
     pub relay: RelayService,
+    pub(super) admissions: Arc<Admissions>,
     pub book: Option<Arc<dyn Directory>>,
     pub tls: Tls,
 }
@@ -116,10 +117,10 @@ fn empty(status: StatusCode) -> Response<BytesBody> {
 const JSON: &str = "application/json";
 
 impl Server {
-    pub async fn handle(self: Arc<Self>, stream: TcpStream) {
+    pub async fn handle(self: Arc<Self>, stream: TcpStream, incoming: Arc<limits::Incoming>) {
         let _ = stream.set_nodelay(true);
         let established = Arc::new(Notify::new());
-        let serve = self.serve(stream, established.clone());
+        let serve = self.serve(stream, established.clone(), incoming);
         tokio::pin!(serve);
         tokio::select! {
             _ = &mut serve => return,
@@ -129,11 +130,24 @@ impl Server {
         serve.await;
     }
 
-    async fn serve(self: Arc<Self>, stream: TcpStream, established: Arc<Notify>) {
+    async fn serve(
+        self: Arc<Self>,
+        stream: TcpStream,
+        established: Arc<Notify>,
+        incoming: Arc<limits::Incoming>,
+    ) {
         let Some(stream) = self.tls.accept(stream).await else {
             return;
         };
-        let service = service_fn(move |request: Request<Incoming>| {
+        let socket = self
+            .admissions
+            .rates
+            .as_ref()
+            .map(|rates| rates.lock().expect("device rates").identify(&incoming));
+        let service = service_fn(move |mut request: Request<Incoming>| {
+            if let Some(key) = &socket {
+                request.headers_mut().insert(limits::SOCKET, key.clone());
+            }
             let (server, established) = (self.clone(), established.clone());
             async move { Ok::<_, Infallible>(server.answer(request, established).await) }
         });

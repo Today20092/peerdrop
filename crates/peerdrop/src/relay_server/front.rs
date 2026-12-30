@@ -13,7 +13,7 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 
-use super::limits::{Bucket, Usage};
+use super::limits::{Bucket, Incoming, Usage};
 
 /// The bytes that are copied in one step.
 const STEP: usize = 16 * 1024;
@@ -44,7 +44,9 @@ impl Places {
     fn take(self: &Arc<Self>, from: IpAddr, limit: usize) -> Option<Place> {
         let from = match from.to_canonical() {
             // One device can have every address of its network.
-            IpAddr::V6(ip) => Ipv6Addr::from_bits(ip.to_bits() >> 64 << 64).into(),
+            IpAddr::V6(ip) if !ip.is_loopback() => {
+                Ipv6Addr::from_bits(ip.to_bits() >> 64 << 64).into()
+            }
             ip => ip,
         };
         let mut open = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -73,7 +75,17 @@ impl Drop for Place {
     }
 }
 
+/// The inner server needs a loopback pair. Fail before reporting readiness.
+pub(super) fn loopback() -> std::io::Result<IpAddr> {
+    let local = [
+        (Ipv4Addr::LOCALHOST, 0).into(),
+        (Ipv6Addr::LOCALHOST, 0).into(),
+    ];
+    Ok(std::net::TcpListener::bind(&local[..])?.local_addr()?.ip())
+}
+
 pub struct Front {
+    pub loopback: IpAddr,
     pub usage: Arc<Usage>,
     pub bucket: Bucket,
     pub connections: usize,
@@ -86,7 +98,7 @@ impl Front {
         self: Arc<Self>,
         listener: TcpListener,
         tasks: &mut JoinSet<()>,
-        serve: impl Fn(TcpStream) -> F + Clone + Send + 'static,
+        serve: impl Fn(TcpStream, Arc<Incoming>) -> F + Clone + Send + 'static,
     ) {
         loop {
             let accepted = tokio::select! {
@@ -120,10 +132,10 @@ impl Front {
     async fn carry<F: Future<Output = ()>>(
         &self,
         outside: TcpStream,
-        serve: impl FnOnce(TcpStream) -> F,
+        serve: impl FnOnce(TcpStream, Arc<Incoming>) -> F,
     ) -> std::io::Result<()> {
         // Only our metered socket may reach the inner server, even on a shared host.
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let listener = TcpListener::bind((self.loopback, 0)).await?;
         let inside = TcpStream::connect(listener.local_addr()?).await?;
         let (stream, peer) = listener.accept().await?;
         if peer != inside.local_addr()? {
@@ -133,10 +145,11 @@ impl Front {
         let _ = (outside.set_nodelay(true), inside.set_nodelay(true));
         let (from_outside, to_outside) = outside.into_split();
         let (from_inside, to_inside) = inside.into_split();
+        let incoming = Arc::new(Incoming::default());
         let both = async {
-            let up = self.copy(from_outside, to_inside);
+            let up = self.copy(from_outside, to_inside, Some(&incoming));
             tokio::pin!(up);
-            let down = self.copy(from_inside, to_outside);
+            let down = self.copy(from_inside, to_outside, None);
             tokio::pin!(down);
             // The relay server ends a silent connection. The other side may
             // never end its own.
@@ -147,18 +160,26 @@ impl Front {
                 }
             }
         };
-        tokio::join!(both, serve(stream));
+        tokio::join!(both, serve(stream, incoming.clone()));
         Ok(())
     }
 
     /// Copies one direction until it ends, then ends the other side's reading.
-    async fn copy(&self, mut from: OwnedReadHalf, mut to: OwnedWriteHalf) {
+    async fn copy(
+        &self,
+        mut from: OwnedReadHalf,
+        mut to: OwnedWriteHalf,
+        incoming: Option<&Incoming>,
+    ) {
         let mut buffer = vec![0; STEP];
         loop {
             let read = match from.read(&mut buffer).await {
                 Ok(0) | Err(_) => break,
                 Ok(read) => read,
             };
+            if let Some(meter) = incoming.and_then(Incoming::get) {
+                meter.take(read).await;
+            }
             self.bucket.take(read).await;
             if !self.usage.add(read) || to.write_all(&buffer[..read]).await.is_err() {
                 break;
@@ -178,13 +199,14 @@ mod tests {
     use super::*;
 
     /// A server that sends back what it gets.
-    async fn echo(mut stream: TcpStream) {
+    async fn echo(mut stream: TcpStream, _: Arc<Incoming>) {
         let (mut read, mut write) = stream.split();
         let _ = tokio::io::copy(&mut read, &mut write).await;
     }
 
     async fn front(rate: Option<u64>, cap: Option<u64>, clock: Clock) -> (SocketAddr, Arc<Front>) {
         let front = Arc::new(Front {
+            loopback: loopback().unwrap(),
             usage: Arc::new(Usage::new(cap, Period::Day, clock)),
             bucket: Bucket::new(rate),
             connections: CONNECTIONS,
@@ -238,6 +260,7 @@ mod tests {
     async fn a_silent_connection_goes_when_the_relay_server_ends_it() {
         let clock: Clock = Arc::new(|| 0);
         let front = Front {
+            loopback: loopback().unwrap(),
             usage: Arc::new(Usage::new(None, Period::Day, clock)),
             bucket: Bucket::new(None),
             connections: CONNECTIONS,
@@ -252,7 +275,7 @@ mod tests {
         let within = LINGER + Duration::from_secs(5);
         let carried = tokio::time::timeout(
             within,
-            front.carry(outside, |stream| async move { drop(stream) }),
+            front.carry(outside, |stream, _| async move { drop(stream) }),
         )
         .await;
         carried.expect("it stays open").unwrap();
@@ -284,12 +307,16 @@ mod tests {
             .collect();
         assert_eq!(same.len(), FROM_ONE_PLACE);
         drop(same);
-        let here = IpAddr::from([127, 0, 0, 1]);
-        let all: Vec<_> = (0..2000)
-            .filter_map(|_| places.take(here, CONNECTIONS))
-            .collect();
-        assert_eq!(all.len(), CONNECTIONS);
-        assert!(places.take(one(3), CONNECTIONS).is_none());
+        for here in [
+            IpAddr::from(Ipv4Addr::LOCALHOST),
+            Ipv6Addr::LOCALHOST.into(),
+        ] {
+            let all: Vec<_> = (0..2000)
+                .filter_map(|_| places.take(here, CONNECTIONS))
+                .collect();
+            assert_eq!(all.len(), CONNECTIONS);
+            assert!(places.take(one(3), CONNECTIONS).is_none());
+        }
     }
 
     #[tokio::test]

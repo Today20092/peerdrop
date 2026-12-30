@@ -359,7 +359,7 @@ The relay listens on port 7443 (`--port`). At start it asks the router to open t
 
 | Option | Default | What it bounds |
 | --- | --- | --- |
-| `--device-rate` | `2M` | What one device may send through the relay |
+| `--device-rate` | `2M` | What one device may send across all its connections. Use at least 10 bytes per second or `none` |
 | `--total-rate` | `4M` | All traffic together, counted in and out as your line counts it |
 | `--cap` and `--cap-period day` or `month` | `100G` a month | The bytes of one period, in UTC. Once reached, the relay carries nothing until the next period |
 
