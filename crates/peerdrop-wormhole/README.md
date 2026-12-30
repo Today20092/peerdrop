@@ -19,6 +19,7 @@ show(pending.code.expose());
 let report = pending.send(events).await;
 
 // Receive: a folder also needs a private staging folder, with its limits.
+// An app with a store of its own can use Staging::in_destination, which needs the room only once.
 let code = peerdrop_wormhole::parse_code(typed).ok_or(NotACode)??;
 let incoming = peerdrop_wormhole::receive(code, Options::default(), cancel).await?;
 let staging = Staging::new(private_folder, max_bytes, max_files);

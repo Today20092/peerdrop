@@ -46,6 +46,9 @@ receive with a fresh `token::new_id()`, as nothing resumes.
    archive, after consent. The app gives a private staging folder with a limit in bytes and in files.
    The adapter unpacks there, checks the whole archive, then calls `prepare` once with the real names
    and publishes. It says beforehand that both copies need room, and leaves nothing in staging.
+   A destination that is private itself, such as an app's store, may take the files directly by their
+   numbers instead, so they need room once: it hears the names in that one `prepare`, and shows
+   nothing before the receive has ended. Then it keeps only the files reported as arrived.
 8. **Keep secrets out of errors and logs:** codes, tickets, tokens, file names and addresses.
 9. **Leave out what the crate does not support** in its own documentation: protocol versions,
    platforms (none of them builds for a browser) and directions.
