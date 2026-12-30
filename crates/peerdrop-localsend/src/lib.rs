@@ -15,9 +15,20 @@
 //!
 //! An app that wants one says it in [`Host::pin`], and [`LocalSend::send`] takes
 //! the receiver's. A sender hears [`Error::PinRequired`], [`Error::PinWrong`] or
-//! [`Error::TooManyPins`]. Three wrong PINs from one address, or twenty from all
-//! together, lock offers for up to 10 minutes. A right PIN only lets the offer
-//! be asked: the person still says yes or no.
+//! [`Error::RateLimited`]. A right PIN only lets the offer be asked: the person
+//! still says yes or no.
+//!
+//! # Limits on strangers
+//!
+//! - Three wrong PINs from one address, or twenty from all together, lock offers
+//!   for up to 10 minutes. So do as many offers that end without a yes.
+//! - A question stays open for 3 minutes at most ([`Host::answer_within`]).
+//! - An accepted sender moves 16 KiB in each idle period, or the rest of a file.
+//! - A connection of an address without the open session lasts two idle periods
+//!   at most.
+//!
+//! `Debug` of offers, reports and sightings prints names and addresses: keep it
+//! out of logs that leave the device.
 //!
 //! # Not supported
 //!
@@ -109,9 +120,10 @@ pub enum Error {
     PinRequired,
     #[error("the PIN is wrong")]
     PinWrong,
-    /// The protocol's "too many requests", which LocalSend says after wrong PINs.
-    #[error("too many wrong PINs: the device takes no offer for now")]
-    TooManyPins,
+    /// The protocol's "too many requests": LocalSend after wrong PINs, this
+    /// crate also after offers that ended without a yes.
+    #[error("too many wrong PINs or refused offers: the device takes none for now")]
+    RateLimited,
     #[error("the device is busy with another transfer")]
     Busy,
     #[error("the device could not be reached, or the connection was lost")]
@@ -157,6 +169,11 @@ pub trait Host: Send + Sync + 'static {
         None
     }
 
+    /// How long the person has to answer, 3 minutes at most and by default.
+    fn answer_within(&self) -> Duration {
+        receive::PROMPT
+    }
+
     /// A device announced itself or introduced itself.
     fn seen(&self, seen: Seen);
 
@@ -188,8 +205,11 @@ struct Shared {
     closing: AtomicBool,
     /// The one incoming session that LocalSend allows at a time.
     session: watch::Sender<Option<Arc<receive::Session>>>,
-    /// Kept over a stop and a new run.
+    /// Wrong PINs, and offers that ended without a yes. Kept over a stop and a
+    /// new run.
     tries: Mutex<pin::Tries>,
+    noes: Mutex<pin::Tries>,
+    heard: Mutex<discovery::Heard>,
 }
 
 impl LocalSend {
@@ -204,6 +224,8 @@ impl LocalSend {
                 closing: AtomicBool::new(false),
                 session: watch::Sender::new(None),
                 tries: Mutex::default(),
+                noes: Mutex::default(),
+                heard: Mutex::default(),
             }),
             listen: None,
             idle: IDLE,
@@ -278,6 +300,19 @@ impl LocalSend {
             // Announcements carry the port.
             Err(_) => TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await,
         }
+    }
+
+    /// Whether an unproven sighting of `peer` is passed on now.
+    fn news(&self, peer: &Peer) -> bool {
+        let heard = self.shared.heard.lock();
+        let mut heard = heard.unwrap_or_else(std::sync::PoisonError::into_inner);
+        heard.news(peer, std::time::Instant::now())
+    }
+
+    /// Whether the open or accepted offer is from `ip`.
+    fn in_session(&self, ip: std::net::IpAddr) -> bool {
+        let session = self.shared.session.borrow();
+        session.as_ref().is_some_and(|session| session.ip == ip)
     }
 
     fn close(&self) {

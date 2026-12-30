@@ -38,6 +38,7 @@ type Answer = oneshot::Sender<Result<Accepted, DeclineReason>>;
 struct TestHost {
     alias: String,
     pin: Option<String>,
+    answer_within: Duration,
     offers: mpsc::UnboundedSender<(Offer, Cancel, Answer)>,
     finished: mpsc::UnboundedSender<ReceiveReport>,
     seen: mpsc::UnboundedSender<Seen>,
@@ -52,6 +53,9 @@ impl Host for TestHost {
     }
     fn pin(&self) -> Option<String> {
         self.pin.clone()
+    }
+    fn answer_within(&self) -> Duration {
+        self.answer_within
     }
     fn seen(&self, seen: Seen) {
         let _ = self.seen.send(seen);
@@ -97,6 +101,10 @@ async fn start(alias: &str) -> Device {
 }
 
 async fn start_with(alias: &str, pin: Option<&str>) -> Device {
+    start_as(alias, pin, Duration::from_secs(60)).await
+}
+
+async fn start_as(alias: &str, pin: Option<&str>, answer_within: Duration) -> Device {
     let identity = Identity::generate().unwrap();
     let local = device(identity.clone());
     let (offers_tx, offers) = mpsc::unbounded_channel();
@@ -105,6 +113,7 @@ async fn start_with(alias: &str, pin: Option<&str>) -> Device {
     let host = Arc::new(TestHost {
         alias: alias.into(),
         pin: pin.map(str::to_owned),
+        answer_within,
         offers: offers_tx,
         finished: finished_tx,
         seen: seen_tx,
@@ -429,23 +438,37 @@ async fn a_cancel_from_either_side_leaves_no_unfinished_file() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_cancel_while_the_person_chooses_still_reaches_them() {
+async fn a_cancel_while_the_person_chooses_ends_the_question() {
     let mut b = start("Bravo").await;
     let a = device(Identity::generate().unwrap());
     let cancel = Canceller::default();
     let items = vec![file("a.txt", b"a")];
     let sending = send(&a, b.peer(), items, cancel.token(), Events::default());
-    let (_, _, answer) = b.offer().await;
+    let (_, gone, _answer) = b.offer().await;
     cancel.cancel();
     let report = done(sending).await;
     assert!(report.cancelled);
     assert_eq!(ends(&report), [SendEnd::Cancelled]);
-    // The yes comes late: the `/cancel` follows it at once.
-    let _ = answer.send(Ok(b.yes(Cancel::never())));
-    let received = b.report().await;
-    assert!(received.cancelled);
-    assert_eq!(statuses(&received), [(Status::Cancelled, None)]);
-    assert_eq!(b.files(), Vec::<String>::new());
+    timeout(WAIT, gone.cancelled()).await.unwrap();
+    assert!(b.finished.try_recv().is_err(), "nothing was accepted");
+}
+
+/// `/cancel` without a session id, as LocalSend sends it, counts until the yes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_without_a_session_ends_only_an_open_question() {
+    let mut b = start("Bravo").await;
+    let port = b.port();
+    let body = offer(json!({ "f": meta("f", "a.txt", 5) }));
+    let asked = tokio::spawn(async move { post(port, "prepare-upload", &body).await });
+    let (_, gone, _answer) = b.offer().await;
+    assert_eq!(post(port, "cancel", b"").await.0, 200);
+    timeout(WAIT, gone.cancelled()).await.unwrap();
+    assert_eq!(asked.await.unwrap().0, 403);
+
+    let upload = accepted(&mut b, json!({ "f": meta("f", "a.txt", 5) })).await;
+    assert_eq!(post(port, "cancel", b"").await.0, 200);
+    assert_eq!(post(port, &upload("f"), b"hello").await.0, 200);
+    assert!(!b.report().await.cancelled);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -792,6 +815,7 @@ async fn each_file_ends_on_its_own_by_hand() {
         "sum": meta("sum", "sum.txt", 5),
         "more": meta("more", "more.txt", 5),
         "less": meta("less", "less.txt", 5),
+        "no id {}": meta("no id {}", "odd.txt", 5),
     });
     // SHA-256 of "hello".
     files["good"]["sha256"] =
@@ -807,16 +831,24 @@ async fn each_file_ends_on_its_own_by_hand() {
     assert_eq!(post(port, &upload("more"), b"hello world").await.0, 400);
     assert_eq!(post(port, &upload("less"), b"hell").await.0, 400);
     assert_eq!(post(port, &upload("good"), b"hello").await.0, 200);
+    let odd = upload("no id {}").replace("no id {}", "no%20id%20%7B%7D");
+    assert_eq!(post(port, &odd, b"hello").await.0, 200);
     let report = b.report().await;
+    assert!(report.items.iter().all(|i| peerdrop::wire::valid_id(&i.id)));
     let of = |id: &str| {
-        let item = report.items.iter().find(|i| i.id == id).unwrap();
+        let path = format!("{id}.txt");
+        let item = report
+            .items
+            .iter()
+            .find(|i| i.path.as_deref() == Some(&path));
+        let item = item.unwrap();
         (item.result.status, item.result.reason)
     };
     assert_eq!(of("good"), (Status::Saved, None));
     assert_eq!(of("sum"), (Status::Failed, Some(FailReason::HashMismatch)));
     assert_eq!(of("more"), (Status::Failed, Some(FailReason::NotReceived)));
     assert_eq!(of("less"), (Status::Failed, Some(FailReason::NotReceived)));
-    assert_eq!(b.files(), ["good.txt"]);
+    assert_eq!(b.files(), ["good.txt", "odd.txt"]);
     // The session is over.
     assert_eq!(post(port, &upload("good"), b"hello").await.0, 409);
 }
@@ -886,6 +918,8 @@ async fn fake() -> Fake {
 #[derive(Clone, Copy)]
 struct Script {
     prepare: u16,
+    /// The length of the session id it names.
+    session: usize,
     /// `None` reads the file and hangs up without an answer.
     upload: Option<u16>,
 }
@@ -923,7 +957,8 @@ fn serve(fake: Fake, script: Script) -> (Peer, Arc<Counts>) {
                                 .keys()
                                 .map(|id| (id.clone(), "t".into()))
                                 .collect();
-                            let reply = json!({ "sessionId": "s", "files": tokens });
+                            let session = "s".repeat(script.session);
+                            let reply = json!({ "sessionId": session, "files": tokens });
                             (script.prepare, reply.to_string())
                         } else {
                             let at_once = counts.now.fetch_add(1, Ordering::SeqCst) + 1;
@@ -964,13 +999,14 @@ async fn each_answer_to_an_offer_has_its_own_outcome() {
     for (status, error) in [
         (401, Some(Error::PinRequired)),
         (409, Some(Error::Busy)),
-        (429, Some(Error::TooManyPins)),
+        (429, Some(Error::RateLimited)),
         (500, Some(Error::Status(500))),
         (403, None),
         (204, None),
     ] {
         let script = Script {
             prepare: status,
+            session: 1,
             upload: Some(200),
         };
         let (report, _) = send_to(script, vec![file("a", b"a")]).await;
@@ -986,9 +1022,38 @@ async fn each_answer_to_an_offer_has_its_own_outcome() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_answer_with_an_overlong_session_is_unreadable() {
+    for (session, error) in [(256, None), (257, Some(Error::Unreadable))] {
+        let script = Script {
+            prepare: 200,
+            session,
+            upload: Some(200),
+        };
+        let (report, _) = send_to(script, vec![file("a", b"a")]).await;
+        assert_eq!(report.error, error, "{session}");
+    }
+}
+
+/// An OK counts only once every offered byte went out of a source that was
+/// what it said.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_early_ok_is_not_received() {
+    let short = outgoing("short", BIG as u64, bytes(vec![7; BIG - 1]));
+    for item in [file("big", &vec![7; BIG]), short] {
+        let (peer, device_side) = not_reading(Some(200)).await;
+        let a = device(Identity::generate().unwrap());
+        let sending = send(&a, peer, vec![item], Cancel::never(), Events::default());
+        let report = done(sending).await;
+        assert_eq!(ends(&report), [SendEnd::Failed(FailReason::NotReceived)]);
+        device_side.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn bytes_that_got_no_answer_are_unconfirmed() {
     let script = Script {
         prepare: 200,
+        session: 1,
         upload: None,
     };
     let (report, _) = send_to(script, vec![file("a", b"hello")]).await;
@@ -1000,6 +1065,7 @@ async fn bytes_that_got_no_answer_are_unconfirmed() {
 async fn files_go_four_at_once_over_connections_that_are_kept() {
     let script = Script {
         prepare: 200,
+        session: 1,
         upload: Some(200),
     };
     let items = (0..6)
@@ -1089,6 +1155,7 @@ async fn a_second_run_is_refused_and_a_taken_port_is_said() {
     let host = Arc::new(TestHost {
         alias: "B".into(),
         pin: None,
+        answer_within: WAIT,
         offers,
         finished,
         seen,
@@ -1231,6 +1298,96 @@ async fn a_receive_ends_once_after_its_writes_and_finish_has_the_last_word() {
 
 const BIG: usize = 64 << 20;
 
+#[tokio::test(flavor = "multi_thread")]
+async fn offers_that_end_without_a_yes_are_soon_refused() {
+    let mut b = start_as("Bravo", None, Duration::from_secs(1)).await;
+    let port = b.port();
+    let body = offer(json!({ "f": meta("f", "a.txt", 5) }));
+    // A no, a sender that gave up, and a person who never answers.
+    for turn in 0..3 {
+        let asking = open(port, "prepare-upload", body.len(), &body).await;
+        let (_, gone, answer) = b.offer().await;
+        match turn {
+            0 => {
+                let _ = answer.send(Err(DeclineReason::UserDeclined));
+                assert_eq!(self::answer(asking).await.0, 403);
+            }
+            1 => {
+                drop(asking);
+                timeout(WAIT, gone.cancelled()).await.unwrap();
+            }
+            _ => {
+                timeout(WAIT, gone.cancelled()).await.unwrap();
+                assert_eq!(self::answer(asking).await.0, 403);
+            }
+        }
+    }
+    // The session is freed a moment after `gone`.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(post(port, "prepare-upload", &body).await.0, 429);
+    assert!(b.offers.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sender_that_trickles_is_cut_off() {
+    let mut b = start("Bravo").await;
+    let upload = accepted(&mut b, json!({ "f": meta("f", "a", 1 << 20) })).await;
+    let tls = open(b.port(), &upload("f"), 1 << 20, b"x").await;
+    let (read, mut write) = tokio::io::split(tls);
+    let trickling = tokio::spawn(async move {
+        // Never silent for a whole idle period.
+        while write.write_all(b"x").await.is_ok() && write.flush().await.is_ok() {
+            tokio::time::sleep(IDLE / 6).await;
+        }
+    });
+    let mut status = [0; 12];
+    let mut read = read;
+    timeout(IDLE * 3, read.read_exact(&mut status))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&status[9..], b"408");
+    trickling.abort();
+    assert!(!b.report().await.items[0].result.arrived());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stranger_cannot_keep_a_connection_for_good() {
+    let b = start("Bravo").await;
+    let mut tls = connect(b.port(), client_config()).await;
+    let asking = async {
+        let request = b"GET /api/localsend/v2/info HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        while tls.write_all(request).await.is_ok() {
+            if !matches!(tls.read(&mut [0; 4096]).await, Ok(n) if n > 0) {
+                break;
+            }
+            tokio::time::sleep(IDLE / 6).await;
+        }
+    };
+    timeout(IDLE * 3, asking).await.unwrap();
+}
+
+/// macOS has only one loopback address.
+#[cfg(not(target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_accepted_sender_gets_in_when_others_hold_every_connection() {
+    let mut b = start("Bravo").await;
+    let upload = accepted(&mut b, json!({ "f": meta("f", "a.txt", 5) })).await;
+    let port = b.port();
+    let mut held = Vec::new();
+    for n in 2..6 {
+        for _ in 0..8 {
+            let socket = tokio::net::TcpSocket::new_v4().unwrap();
+            socket
+                .bind((Ipv4Addr::new(127, 0, 0, n), 0).into())
+                .unwrap();
+            let to = (Ipv4Addr::LOCALHOST, port).into();
+            held.push(socket.connect(to).await.unwrap());
+        }
+    }
+    assert_eq!(post(port, &upload("f"), b"hello").await.0, 200);
+}
+
 /// A destination that can open no file.
 struct NoRoom;
 
@@ -1341,8 +1498,8 @@ async fn a_pin_comes_before_the_question_and_does_not_replace_it() {
     for _ in 0..3 {
         refused(with(Some("0000")).await, Error::PinWrong);
     }
-    refused(with(Some("a &b")).await, Error::TooManyPins);
-    refused(with(None).await, Error::TooManyPins);
+    refused(with(Some("a &b")).await, Error::RateLimited);
+    refused(with(None).await, Error::RateLimited);
     assert!(b.offers.try_recv().is_err());
 
     // By hand: refused before the offer is even read, whatever it is.

@@ -54,9 +54,12 @@ pub(crate) async fn serve(
         let Some(from_ip) = IpSlot::take(&per_ip, ip) else {
             continue;
         };
-        let Ok(permit) = slots.clone().try_acquire_owned() else {
+        // The device whose offer is open or accepted gets in also when
+        // strangers hold every connection; its own cap still counts.
+        let permit = slots.clone().try_acquire_owned().ok();
+        if permit.is_none() && !local.in_session(ip) {
             continue;
-        };
+        }
         let (acceptor, local, host) = (acceptor.clone(), local.clone(), host.clone());
         connections.spawn(async move {
             let _slots = (permit, from_ip);
@@ -70,19 +73,37 @@ pub(crate) async fn serve(
                 .peer_certificates()
                 .and_then(|certs| certs.first())
                 .map(|cert| tls::fingerprint_of(cert));
+            let ours = local.clone();
             let service = hyper::service::service_fn(move |request| {
-                let (local, host, client) = (local.clone(), host.clone(), client.clone());
+                let (local, host, client) = (ours.clone(), host.clone(), client.clone());
                 async move {
                     let reply = handle(local, host, ip, client, request).await;
                     Ok::<_, std::convert::Infallible>(reply)
                 }
             });
             // Kept open between requests: a sender reuses it for the next file.
-            let _ = hyper::server::conn::http1::Builder::new()
+            let serving = hyper::server::conn::http1::Builder::new()
                 .timer(TokioTimer::new())
                 .header_read_timeout(HEADER_TIMEOUT)
-                .serve_connection(TokioIo::new(stream), service)
-                .await;
+                .serve_connection(TokioIo::new(stream), service);
+            // Unless the session is this address's, a connection lasts one idle
+            // period, and one more to finish what it is at. That also ends one
+            // whose answers are never read.
+            let mut serving = std::pin::pin!(serving);
+            let mut closing = false;
+            loop {
+                tokio::select! {
+                    _ = &mut serving => break,
+                    () = tokio::time::sleep(local.idle) => {}
+                }
+                if !local.in_session(ip) {
+                    if closing {
+                        break;
+                    }
+                    closing = true;
+                    serving.as_mut().graceful_shutdown();
+                }
+            }
         });
     }
 }
@@ -149,7 +170,10 @@ async fn handle(
                 return status(StatusCode::BAD_REQUEST);
             };
             // Nothing can be sent to one that takes plain HTTP only.
-            if !http && seen.peer.fingerprint != local.shared.identity.fingerprint() {
+            if !http
+                && seen.peer.fingerprint != local.shared.identity.fingerprint()
+                && (seen.proven || local.news(&seen.peer))
+            {
                 host.seen(seen);
             }
             json(&me())

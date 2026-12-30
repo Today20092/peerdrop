@@ -24,8 +24,10 @@ use crate::{Error, Host, LocalSend, Offer, Seen};
 /// The most files in one offer.
 const MAX_FILES: usize = 32 * 1024;
 const MAX_ID: usize = 128;
-/// A person's time to answer.
-const PROMPT: Duration = Duration::from_secs(10 * 60);
+/// The longest a question stays open. Only one is open at a time.
+pub(crate) const PROMPT: Duration = Duration::from_secs(3 * 60);
+/// What a sender must move in each idle period, but for the rest of a file.
+const LEAST: u64 = 16 * 1024;
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 /// The most of a refused upload that is still read.
 const DRAIN: usize = 16 << 20;
@@ -37,6 +39,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// How one file of a receive ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Received {
+    /// The id it had in the [`Offer`].
     pub id: String,
     /// The path as offered. Untrusted.
     pub path: Option<String>,
@@ -82,7 +85,7 @@ pub(crate) struct Answer {
 /// The one incoming session.
 pub(crate) struct Session {
     id: String,
-    ip: IpAddr,
+    pub(crate) ip: IpAddr,
     /// A `/cancel` or a stop.
     pub(crate) stop: Canceller,
     /// Once the app said yes.
@@ -141,13 +144,17 @@ impl Progress {
     }
 }
 
-/// The offer's files as items, and their checksums. `None` breaks a rule.
-fn items(files: BTreeMap<String, FileMeta>) -> Option<(Vec<Item>, HashMap<String, String>)> {
+/// For each item's id: the sender's id of the file, and its checksum.
+type Theirs = HashMap<String, (String, Option<String>)>;
+
+/// The offer's files as items, with ids of our own: the sender's need not be
+/// valid ones. `None` breaks a rule.
+fn items(files: BTreeMap<String, FileMeta>) -> Option<(Vec<Item>, Theirs)> {
     if files.is_empty() || files.len() > MAX_FILES {
         return None;
     }
     let mut names = HashSet::new();
-    let mut hashes = HashMap::new();
+    let mut theirs = HashMap::new();
     let mut items = Vec::new();
     let mut total = 0u64;
     for (key, file) in files {
@@ -161,11 +168,10 @@ fn items(files: BTreeMap<String, FileMeta>) -> Option<(Vec<Item>, HashMap<String
         }
         // The sizes are the sender's word: their sum must fit.
         total = total.checked_add(file.size)?;
-        if let Some(sha256) = file.sha256.filter(|s| !s.is_empty()) {
-            hashes.insert(key.clone(), sha256);
-        }
+        let id = items.len().to_string();
+        theirs.insert(id.clone(), (key, file.sha256.filter(|s| !s.is_empty())));
         items.push(Item {
-            id: key,
+            id,
             kind: ItemKind::File,
             path: Some(file.file_name),
             size: Some(file.size),
@@ -175,7 +181,7 @@ fn items(files: BTreeMap<String, FileMeta>) -> Option<(Vec<Item>, HashMap<String
             ..Item::default()
         });
     }
-    Some((items, hashes))
+    Some((items, theirs))
 }
 
 /// `/prepare-upload`: reserves the session, then asks the app. Dropped when the
@@ -191,7 +197,7 @@ pub(crate) async fn prepare(
         .info
         .seen(ip, client)
         .ok_or(StatusCode::BAD_REQUEST)?;
-    let (items, hashes) = items(prepare.files).ok_or(StatusCode::BAD_REQUEST)?;
+    let (items, theirs) = items(prepare.files).ok_or(StatusCode::BAD_REQUEST)?;
     let session = Arc::new(Session {
         id: new_id(),
         ip,
@@ -208,6 +214,8 @@ pub(crate) async fn prepare(
             busy = Some(StatusCode::FORBIDDEN);
         } else if slot.is_some() {
             busy = Some(StatusCode::CONFLICT);
+        } else if lock(&local.shared.noes).locked(ip, Instant::now()) {
+            busy = Some(StatusCode::TOO_MANY_REQUESTS);
         } else {
             *slot = Some(session.clone());
         }
@@ -222,7 +230,7 @@ pub(crate) async fn prepare(
         items,
     };
     let (reply, answer) = oneshot::channel();
-    tokio::spawn(run(local, host, session, offer, hashes, reply));
+    tokio::spawn(run(local, host, session, offer, theirs, reply));
     answer
         .await
         .unwrap_or(Err(StatusCode::INTERNAL_SERVER_ERROR))
@@ -244,25 +252,36 @@ async fn run(
     host: Arc<dyn Host>,
     session: Arc<Session>,
     offer: Offer,
-    hashes: HashMap<String, String>,
+    theirs: Theirs,
     mut reply: Replying,
 ) {
     let reserved = Reserved(local.clone());
     let stopped = session.stop.token();
     let gone = Canceller::default();
+    let within = host.answer_within().min(PROMPT);
     let answer = tokio::select! {
         biased;
         () = stopped.cancelled() => Err(None),
         () = reply.closed() => Err(None),
-        answer = tokio::time::timeout(PROMPT, host.incoming(offer.clone(), gone.token())) => {
+        answer = tokio::time::timeout(within, host.incoming(offer.clone(), gone.token())) => {
             answer.unwrap_or(Err(DeclineReason::NoAnswer)).map_err(Some)
         }
     };
     let accepted = match answer {
         Ok(accepted) => accepted,
         Err(declined) => {
-            if declined.is_none() {
+            if matches!(declined, None | Some(DeclineReason::NoAnswer)) {
                 gone.cancel();
+            }
+            // A no, or nobody waited for the yes: it counts, unless the
+            // reason is ours.
+            let ours = declined == Some(DeclineReason::Busy)
+                || local
+                    .shared
+                    .closing
+                    .load(std::sync::atomic::Ordering::SeqCst);
+            if !ours {
+                lock(&local.shared.noes).add(session.ip, Instant::now());
             }
             drop(reserved);
             let _ = reply.send(Err(match declined {
@@ -272,7 +291,7 @@ async fn run(
             return;
         }
     };
-    let (report, late) = receive(&local, &session, &offer, hashes, accepted, reply).await;
+    let (report, late) = receive(&local, &session, &offer, theirs, accepted, reply).await;
     // Before the session is free, so a stop returns only after it.
     host.finished(offer.id, report);
     drop(reserved);
@@ -289,7 +308,7 @@ async fn receive(
     local: &LocalSend,
     session: &Arc<Session>,
     offer: &Offer,
-    mut hashes: HashMap<String, String>,
+    mut theirs: Theirs,
     accepted: Accepted,
     reply: Replying,
 ) -> (ReceiveReport, Late) {
@@ -343,16 +362,18 @@ async fn receive(
         return (report(&results, false, Some(Error::Refused(reason))), late);
     }
 
+    // By the sender's ids, as its uploads name them.
     let files: HashMap<String, Expected> = take
         .iter()
-        .map(|item| {
+        .filter_map(|item| {
+            let (id, sha256) = theirs.remove(&item.id)?;
             let expected = Expected {
                 token: new_id(),
                 item: item.clone(),
-                sha256: hashes.remove(&item.id),
+                sha256,
                 started: false,
             };
-            (item.id.clone(), expected)
+            Some((id, expected))
         })
         .collect();
     let tokens = files
@@ -419,11 +440,12 @@ async fn receive(
     (report(&results, cancelled, None), None)
 }
 
-/// `/cancel`, from the sender of the session only.
+/// `/cancel`, from the sender of the session only. Until the yes it has no
+/// session id to name, and LocalSend sends none.
 pub(crate) fn cancel(local: &LocalSend, ip: IpAddr, id: Option<&str>) {
     if let Some(session) = local.shared.session.borrow().as_ref()
         && session.ip == ip
-        && Some(session.id.as_str()) == id
+        && id.map_or_else(|| lock(&session.live).is_none(), |id| id == session.id)
     {
         session.stop.cancel();
     }
@@ -542,6 +564,8 @@ async fn take(
     };
     let mut hasher = sha256.map(|_| Sha256::new());
     let mut got = 0u64;
+    let mut owed = LEAST.min(size);
+    let mut until = tokio::time::Instant::now() + idle;
     let wrong = loop {
         let frame = tokio::select! {
             biased;
@@ -549,7 +573,7 @@ async fn take(
                 writer.discard().await;
                 return (StatusCode::CONFLICT, None);
             }
-            frame = tokio::time::timeout(idle, body.frame()) => frame,
+            frame = tokio::time::timeout_at(until, body.frame()) => frame,
         };
         let frame = match frame {
             Ok(Some(Ok(frame))) => frame,
@@ -568,10 +592,18 @@ async fn take(
         if let Some(hasher) = hasher.as_mut() {
             hasher.update(&data);
         }
+        let writing = tokio::time::Instant::now();
         if let Err(reason) = writer.write(data).await {
             break Some((StatusCode::INTERNAL_SERVER_ERROR, reason));
         }
         live.progress.add(len);
+        // Time that the destination took is not the sender's.
+        until += writing.elapsed();
+        owed = owed.saturating_sub(len);
+        if owed == 0 {
+            owed = LEAST.min(size - got);
+            until = tokio::time::Instant::now() + idle;
+        }
     };
     let differs = || match (sha256, hasher) {
         (Some(want), Some(hasher)) => {

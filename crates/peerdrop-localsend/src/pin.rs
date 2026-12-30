@@ -1,22 +1,34 @@
-//! Wrong PINs, counted so that nobody can try them all.
+//! What a stranger may try only so often: wrong PINs, and offers that end
+//! without a yes.
 
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
 use hyper::StatusCode;
 
-/// Wrong PINs from one address, as many as LocalSend allows.
+/// From one address, as many wrong PINs as LocalSend allows.
 const PER_ADDRESS: usize = 3;
-/// Wrong PINs from all addresses together: an address is cheap to change.
+/// From all addresses together: an address is cheap to change.
 const IN_ALL: usize = 20;
-/// How long a wrong PIN counts.
+/// How long one counts.
 const LOCK: Duration = Duration::from_secs(10 * 60);
 
-/// The wrong PINs that still count, at most [`IN_ALL`].
+/// What still counts, at most [`IN_ALL`] while [`Tries::locked`] is asked first.
 #[derive(Default)]
 pub(crate) struct Tries(Vec<(IpAddr, Instant)>);
 
 impl Tries {
+    /// Whether `ip` is shut out for now.
+    pub(crate) fn locked(&mut self, ip: IpAddr, now: Instant) -> bool {
+        self.0.retain(|(_, at)| now.duration_since(*at) < LOCK);
+        let here = self.0.iter().filter(|(from, _)| *from == ip).count();
+        here >= PER_ADDRESS || self.0.len() >= IN_ALL
+    }
+
+    pub(crate) fn add(&mut self, ip: IpAddr, now: Instant) {
+        self.0.push((ip, now));
+    }
+
     /// Whether `ip` may offer something with what it `given`. Nothing is counted
     /// while it is locked, so the lock ends.
     pub(crate) fn check(
@@ -26,9 +38,7 @@ impl Tries {
         given: Option<&str>,
         now: Instant,
     ) -> Result<(), StatusCode> {
-        self.0.retain(|(_, at)| now.duration_since(*at) < LOCK);
-        let here = self.0.iter().filter(|(from, _)| *from == ip).count();
-        if here >= PER_ADDRESS || self.0.len() >= IN_ALL {
+        if self.locked(ip, now) {
             return Err(StatusCode::TOO_MANY_REQUESTS);
         }
         // A sender asks without one first, which is no try.
@@ -38,7 +48,7 @@ impl Tries {
             self.0.retain(|(from, _)| *from != ip);
             Ok(())
         } else {
-            self.0.push((ip, now));
+            self.add(ip, now);
             Err(StatusCode::UNAUTHORIZED)
         }
     }

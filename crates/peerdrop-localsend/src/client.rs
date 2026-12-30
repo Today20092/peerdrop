@@ -26,7 +26,7 @@ use crate::{Error, LocalSend, Peer, Profile, Seen};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the person on the other device may take to choose: a little longer
-/// than a receiver built from this crate gives them.
+/// than any receiver built from this crate gives them (3 minutes).
 const CHOOSE_WAIT: Duration = Duration::from_secs(11 * 60);
 /// How long a cancel may take to reach the device.
 const CANCEL_WAIT: Duration = Duration::from_secs(5);
@@ -36,6 +36,9 @@ const UPLOADS_AT_ONCE: usize = 4;
 const MAX_ANSWER: usize = 4 << 20;
 const MAX_FILES: usize = 32 * 1024;
 const CHUNK: usize = 256 * 1024;
+/// The longest session id or token that a receiver may hand out: they go into
+/// the path of every upload.
+const MAX_SECRET: usize = 256;
 
 /// How one file of a send ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,8 +215,12 @@ impl Client {
         timeout(wait, exchange).await.map_err(|_| Error::Timeout)?
     }
 
-    async fn cancel(&self, session: &str, wait: Duration) {
-        let path = format!("{API}/cancel?sessionId={}", encode(session));
+    /// Without a `session`: while the person is still asked.
+    async fn cancel(&self, session: Option<&str>, wait: Duration) {
+        let mut path = format!("{API}/cancel");
+        if let Some(session) = session {
+            path = format!("{path}?sessionId={}", encode(session));
+        }
         let _ = self.ask(Method::POST, &path, Vec::new(), wait).await;
     }
 }
@@ -245,15 +252,20 @@ async fn prepare(
     }
     let (status, body) = client.ask(Method::POST, &path, offer, CHOOSE_WAIT).await?;
     match status {
-        StatusCode::OK => serde_json::from_slice(&body)
+        StatusCode::OK => serde_json::from_slice::<Accept>(&body)
+            .ok()
+            .filter(|accept| {
+                let tokens = accept.files.values().map(String::len);
+                tokens.chain([accept.session_id.len()]).max() <= Some(MAX_SECRET)
+            })
             .map(Answer::Accepted)
-            .map_err(|_| Error::Unreadable),
+            .ok_or(Error::Unreadable),
         StatusCode::NO_CONTENT => Ok(Answer::Nothing),
         StatusCode::FORBIDDEN => Ok(Answer::Declined),
         StatusCode::UNAUTHORIZED if pin.is_some() => Err(Error::PinWrong),
         StatusCode::UNAUTHORIZED => Err(Error::PinRequired),
         StatusCode::CONFLICT => Err(Error::Busy),
-        StatusCode::TOO_MANY_REQUESTS => Err(Error::TooManyPins),
+        StatusCode::TOO_MANY_REQUESTS => Err(Error::RateLimited),
         other => Err(Error::Status(other.as_u16())),
     }
 }
@@ -308,6 +320,8 @@ struct Meter {
     out: AtomicBool,
     /// Whether the file was not what it said.
     wrong: Mutex<Option<FailReason>>,
+    /// Whether every offered byte was read, and the source proved to be that.
+    whole: AtomicBool,
 }
 
 struct Reading {
@@ -342,6 +356,9 @@ impl Reading {
             };
             *lock(&self.meter.wrong) = Some(reason);
             return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        if self.left == 0 {
+            self.meter.whole.store(true, Ordering::SeqCst);
         }
         Ok(chunk.into())
     }
@@ -401,7 +418,8 @@ async fn upload(
     }
     match response {
         Ok(response) => match response.status() {
-            StatusCode::OK => (SendEnd::Received, None),
+            // An OK before the last byte proves nothing.
+            StatusCode::OK if meter.whole.load(Ordering::SeqCst) => (SendEnd::Received, None),
             StatusCode::UNPROCESSABLE_ENTITY => (SendEnd::Failed(FailReason::HashMismatch), None),
             StatusCode::FORBIDDEN | StatusCode::CONFLICT => (SendEnd::Cancelled, None),
             StatusCode::INTERNAL_SERVER_ERROR => (SendEnd::Failed(FailReason::NotSaved), None),
@@ -539,12 +557,17 @@ impl LocalSend {
         let answer = tokio::select! {
             biased;
             () = cancel.cancelled() => {
-                // The device learns of it once it names the session.
-                tokio::spawn(async move {
-                    if let Ok(Ok(Answer::Accepted(accept))) = asking.await {
-                        client.cancel(&accept.session_id, cancel_wait).await;
-                    }
-                });
+                // It ends its question on this, before any session has a name.
+                if !asking.is_finished() {
+                    client.cancel(None, cancel_wait).await;
+                }
+                // A yes that crossed it is cancelled by name. Otherwise the
+                // connection closes with the client.
+                if !asking.is_finished() {
+                    asking.abort();
+                } else if let Ok(Ok(Answer::Accepted(accept))) = asking.await {
+                    client.cancel(Some(&accept.session_id), cancel_wait).await;
+                }
                 cancelled(report);
                 return Ok(());
             }
@@ -569,24 +592,28 @@ impl LocalSend {
         // The receiver may take only some files.
         let mut waiting = HashMap::new();
         let mut uploads = Vec::new();
+        let session: Arc<str> = encode(&accept.session_id).into();
         for (i, file) in files.iter().enumerate() {
             let Some(token) = accept.files.get(&i.to_string()) else {
                 report.items[i].end = SendEnd::Skipped;
                 continue;
             };
-            let path = format!(
-                "{API}/upload?sessionId={}&fileId={i}&token={}",
-                encode(&accept.session_id),
-                encode(token)
-            );
             let meter = Arc::new(Meter {
                 sent: AtomicU64::new(0),
                 out: AtomicBool::new(false),
                 wrong: Mutex::default(),
+                whole: AtomicBool::new(false),
             });
             waiting.insert(i, (meter.clone(), file.size));
-            let (client, file) = (client.clone(), file.clone());
-            uploads.push(async move { (i, upload(client, path, file, meter).await) });
+            let (client, file, session) = (client.clone(), file.clone(), session.clone());
+            // The path is built when its turn comes, so only a few exist.
+            uploads.push(async move {
+                let path = format!(
+                    "{API}/upload?sessionId={session}&fileId={i}&token={}",
+                    encode(token)
+                );
+                (i, upload(client, path, file, meter).await)
+            });
         }
         let meters: Vec<_> = waiting.values().map(|(meter, _)| meter.clone()).collect();
         let total: u64 = waiting.values().map(|(_, size)| *size).sum();
@@ -656,7 +683,7 @@ impl LocalSend {
         }
         // Said before the connections close, so it hears of it first.
         if abandon {
-            client.cancel(&accept.session_id, cancel_wait).await;
+            client.cancel(Some(&accept.session_id), cancel_wait).await;
         }
         for (i, (meter, size)) in &waiting {
             let otherwise = if report.cancelled {

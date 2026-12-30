@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::net::UdpSocket;
 use tokio::task::JoinSet;
@@ -18,12 +18,38 @@ const ANNOUNCE_EVERY: Duration = Duration::from_secs(30);
 const REGISTER_TIMEOUT: Duration = Duration::from_secs(15);
 /// Answers at once. A device left out is answered at its next announcement.
 const LOOKUPS: usize = 8;
+/// Anyone can multicast anything. Within this time a device is listed once, one
+/// address as `PER_ADDRESS` devices at most, and `HEARD` in all.
+const QUIET: Duration = Duration::from_secs(5);
+const PER_ADDRESS: usize = 4;
+const HEARD: usize = 256;
 
 /// The answers that run, one per device and address. Dropping it ends them.
 #[derive(Default)]
 struct Lookups {
     tasks: JoinSet<Peer>,
     asking: HashSet<String>,
+}
+
+/// Who was listed lately without proving who it is.
+#[derive(Default)]
+pub(crate) struct Heard(Vec<(String, IpAddr, Instant)>);
+
+impl Heard {
+    /// Whether a sighting of `peer` is worth passing on now.
+    pub(crate) fn news(&mut self, peer: &Peer, now: Instant) -> bool {
+        let (key, ip) = (key(peer), peer.addr.ip());
+        self.0.retain(|(.., at)| now.duration_since(*at) < QUIET);
+        let here = self.0.iter().filter(|(_, from, _)| *from == ip);
+        if self.0.len() >= HEARD
+            || here.count() >= PER_ADDRESS
+            || self.0.iter().any(|(known, ..)| *known == key)
+        {
+            return false;
+        }
+        self.0.push((key, ip, now));
+        true
+    }
 }
 
 /// Runs until dropped.
@@ -76,7 +102,7 @@ pub(crate) async fn run(local: LocalSend, host: Arc<dyn Host>) {
 }
 
 fn key(peer: &Peer) -> String {
-    format!("{}@{}", peer.fingerprint, peer.addr.ip())
+    format!("{}@{}", peer.fingerprint, peer.addr)
 }
 
 /// Takes a multicast message from `from`: tells the app, and if the device
@@ -103,6 +129,9 @@ fn heard(
         return;
     }
     let peer = seen.peer.clone();
+    if !local.news(&peer) {
+        return;
+    }
     host.seen(seen);
     if !announced || lookups.tasks.len() >= LOOKUPS || !lookups.asking.insert(key(&peer)) {
         return;
@@ -132,7 +161,7 @@ fn multicast() -> std::io::Result<UdpSocket> {
     UdpSocket::from_std(socket.into())
 }
 
-/// Sends on every network, then once on the default route.
+/// Sends on each of the app's networks, and no other.
 async fn announce(socket: &UdpSocket, ours: &[Ipv4Addr], message: &[u8]) {
     let group = SocketAddr::from((GROUP, PORT));
     let sock = socket2::SockRef::from(socket);
@@ -141,8 +170,6 @@ async fn announce(socket: &UdpSocket, ours: &[Ipv4Addr], message: &[u8]) {
             let _ = socket.send_to(message, group).await;
         }
     }
-    let _ = sock.set_multicast_if_v4(&Ipv4Addr::UNSPECIFIED);
-    let _ = socket.send_to(message, group).await;
 }
 
 #[cfg(test)]
@@ -177,6 +204,26 @@ mod tests {
             Box::pin(async { Err(DeclineReason::UserDeclined) })
         }
         fn finished(&self, _: String, _: ReceiveReport) {}
+    }
+
+    #[test]
+    fn sightings_are_bounded_and_the_port_tells_devices_apart() {
+        let peer = |n: u16, port: u16| Peer {
+            addr: SocketAddr::from(([10, 0, (n >> 8) as u8, n as u8], port)),
+            fingerprint: "a".into(),
+        };
+        let now = Instant::now();
+        let mut heard = Heard::default();
+        for port in 0..PER_ADDRESS as u16 {
+            assert!(heard.news(&peer(1, port), now));
+        }
+        assert!(!heard.news(&peer(1, 0), now), "heard lately");
+        assert!(!heard.news(&peer(1, 9), now), "address full");
+        for n in 0..HEARD as u16 {
+            heard.news(&peer(n + 2, 1), now);
+        }
+        assert_eq!(heard.0.len(), HEARD);
+        assert!(heard.news(&peer(1, 9), now + QUIET));
     }
 
     /// An announcement is only a claim, and is answered with `/register` over
@@ -214,9 +261,8 @@ mod tests {
 
         heard(&local, &host, &mut lookups, &message, from);
         heard(&local, &host, &mut lookups, &message, from);
-        for _ in 0..2 {
-            assert!(!seen.recv().await.unwrap().proven);
-        }
+        assert!(!seen.recv().await.unwrap().proven);
+        assert!(seen.try_recv().is_err(), "once for now");
         assert_eq!(lookups.tasks.len(), 1, "one answer at a time");
 
         let acceptor = tokio_rustls::TlsAcceptor::from(phone.server_config().unwrap());
