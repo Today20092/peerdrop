@@ -281,8 +281,8 @@ choose the next holder: that is the app's.
 H gives `denied` no reason, and its app may keep one for its own user. A lost answer
 to `reserve` is harmless: no file bytes went, and the room frees itself. **A lost answer to `commit`
 is not.** H may have the whole file. S asks `status` or sends `stop` until H answers. If the app
-moves on before that, two copies can be out, and the library says so. R saves only one, because
-both name the same original item.
+moves on before that, two copies can be out, and the library says so. R saves only one while it
+has its record of the original item, see [below](#sending-again-after-unconfirmed).
 
 ### 5. Stop one placement, and ask for its state
 
@@ -322,6 +322,12 @@ be asked.
 
 H keeps no record of a stop for an unknown ID. An earlier draft did, but strangers could fill
 a volunteer's disk with those.
+
+#### Sending again after `unconfirmed`
+
+S may send the same original item again. R saves only one copy as long as it still has its record of
+that item, which it keeps until 30 days after the deadline. After that, or if R lost its records,
+a second copy is possible. So the app asks S's person before it sends again.
 
 ## What a holder and a stranger can learn or do
 
