@@ -52,6 +52,7 @@
 //! | `relays` | §11.8 the list of volunteer relays: entries, copies and their merge |
 //! | `batch` | §11.9 small-file batching (`x-small-batch`, `mode = 2`) |
 //! | `text_intent` | §11.10 what to do with a saved text, a hint |
+//! | `hold` | §11.11 what a recipient signs for a holder, with the feature `unstable-hold` |
 //!
 //! **To add a capability:** say `true` in its line of `capability::REGISTRY`,
 //! put what it needs in the `hello` in `Hello::ours`, and ask
@@ -84,6 +85,8 @@ mod data;
 mod fetch;
 mod frame;
 mod hello;
+#[cfg(feature = "unstable-hold")]
+pub mod hold;
 mod identity;
 mod limits;
 pub mod link;

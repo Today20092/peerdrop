@@ -21,6 +21,7 @@ import zlib
 from urllib.parse import quote
 
 from blake3 import blake3
+from nacl.bindings import crypto_core_ed25519_add, crypto_scalarmult_ed25519_base_noclamp
 from nacl.signing import SigningKey
 
 HERE = pathlib.Path(__file__).parent
@@ -48,6 +49,7 @@ FILES["experiments-v2.json"] = {
         "x-pake-confirm",
         "x-pake-pair",
         "x-pake-share",
+        "x-peerdrop-hold",
         "x-preview",
         "x-preview_data",
         "x-preview_request",
@@ -2797,6 +2799,289 @@ FILES["text-intent-v2.json"] = {
         {"name": "a later hint", "item": HINTED | {"x-text-intent": "later"}},
         {"name": "a hint of null on a folder, as if left out", "item": HINTED | {"kind": "dir", "x-text-intent": None}},
     ],
+}  # fmt: skip
+
+
+# --- §11.11 x-peerdrop-hold ---------------------------------------------------
+
+HOLD_NOW = 1798736400000
+DAY_MS = 86_400_000
+PERMISSION_LABEL = b"peerdrop x-peerdrop-hold permission v1\0"
+RESULT_LABEL = b"peerdrop x-peerdrop-hold result v1\0"
+HR, HS, HH, HO = (SigningKey(hashlib.sha256(f"peerdrop hold {n}".encode()).digest()) for n in ("r", "s", "h", "other"))
+ORDER = 2**252 + 27742317777372353535851937790883648493
+IDENTITY = b"\x01" + bytes(31)
+# A point of order 8, as libsodium lists it among those of small order.
+EIGHTH = bytes.fromhex("c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a")
+
+
+def permission_body(**fields):
+    body = {
+        "permission_id": "7Qm2xV9sKfLr4TzB1nWc8A",
+        "recipient": key_of(HR),
+        "sender": key_of(HS),
+        "holder": "any",
+        "max_sealed_bytes": 21474836480,
+        "signed_ms": HOLD_NOW - DAY_MS,
+        "expires_at_ms": HOLD_NOW + 29 * DAY_MS,
+    }
+    body.update(fields)
+    return {k: v for k, v in body.items() if v is not ...}
+
+
+def result_body(**fields):
+    body = {
+        "hold_id": "trial-01",
+        "recipient": key_of(HR),
+        "sender": key_of(HS),
+        "sealed_blake3": DIGEST,
+        "outcome": "saved",
+        "signed_ms": HOLD_NOW,
+    }
+    body.update(fields)
+    return {k: v for k, v in body.items() if v is not ...}
+
+
+def hold_statement(body, signer=HR, label=PERMISSION_LABEL):
+    raw = body if isinstance(body, bytes) else compact(body)
+    return {"body": b64u(raw), "sig": signer.sign(label + raw).signature.hex()}
+
+
+def scalar(n):
+    return (n % ORDER).to_bytes(32, "little")
+
+
+def odd_statement(key, secret, point, nonce, raw, label=PERMISSION_LABEL):
+    """A signature with `point` as its R and S = nonce + k * secret, and k, the hash that ties them."""
+    k = int.from_bytes(hashlib.sha512(point + key + label + raw).digest(), "little") % ORDER
+    return {"body": b64u(raw), "sig": (point + scalar(nonce + k * secret)).hex()}, k
+
+
+def multiple(nonce):
+    return crypto_scalarmult_ed25519_base_noclamp(scalar(nonce))
+
+
+def hr_secret():
+    half = bytearray(hashlib.sha512(HR.encode()).digest()[:32])
+    half[0] &= 248
+    half[31] = half[31] & 127 | 64
+    return int.from_bytes(half, "little")
+
+
+def mixed_key(divisible):
+    """HR's key plus a point of order 8. Its signature fits without the cofactor only if 8 divides k."""
+    key = crypto_core_ed25519_add(HR.verify_key.encode(), EIGHTH)
+    for n in itertools.count():
+        raw = compact(permission_body(permission_id=f"mixed-{n}", recipient=key.hex()))
+        made, k = odd_statement(key, hr_secret(), multiple(7), 7, raw)
+        if (k % 8 == 0) == divisible:
+            return key.hex(), raw, made
+
+
+def small_key(key, nonce=7):
+    """Under a key of small order, a signature that anybody can make: 8 divides k, so the key drops out."""
+    for n in itertools.count():
+        raw = compact(permission_body(permission_id=f"small-{n}", recipient=key.hex()))
+        made, k = odd_statement(key, 0, multiple(nonce), nonce, raw)
+        if k % 8 == 0:
+            return key.hex(), made
+
+
+def permission_case(name, statement, reads=None, recipient=None):
+    case = {"name": name, "recipient": recipient or key_of(HR), "statement": statement, "valid": reads is not None}
+    return case | ({"reads": reads} if reads else {})
+
+
+def good_permission(name, **fields):
+    body = permission_body(**fields)
+    return permission_case(name, hold_statement(body), body)
+
+
+def bad_permission(name, **fields):
+    return permission_case(name, hold_statement(permission_body(**fields)))
+
+
+def allows_case(name, allows, body=None, **placement):
+    asked = {"sender": key_of(HS), "holder": key_of(HH), "sealed_bytes": 1000, "now_ms": HOLD_NOW} | placement
+    statement = hold_statement(body or permission_body())
+    return {"name": name, "recipient": key_of(HR), "statement": statement, "placement": asked, "allows": allows}
+
+
+HELD = {k: v for k, v in result_body().items() if k in ("hold_id", "recipient", "sender", "sealed_blake3")}
+
+
+def result_case(name, statement, outcome=None, **held):
+    return {"name": name, "held": HELD | held, "statement": statement, "outcome": outcome}
+
+
+def bad_result(name, **fields):
+    return result_case(name, hold_statement(result_body(**fields), label=RESULT_LABEL))
+
+
+named = permission_body(holder=key_of(HH))
+usual = hold_statement(permission_body())
+usual_raw = compact(permission_body())
+usual_result = hold_statement(result_body(), label=RESULT_LABEL)
+flip = dict(usual, sig=usual["sig"][:-1] + ("0" if usual["sig"][-1] != "0" else "1"))
+signature = bytes.fromhex(usual["sig"])
+unreduced = signature[:32] + (int.from_bytes(signature[32:], "little") + ORDER).to_bytes(32, "little")
+largest = {
+    "permission_id": "i" * 64,
+    "holder": key_of(HH),
+    "max_sealed_bytes": MAX_INT,
+    "signed_ms": MAX_INT - 90 * DAY_MS,
+    "expires_at_ms": MAX_INT,
+}
+later_key = largest | {"seal_key": DIGEST}
+filled = 512 - len(compact(permission_body(**later_key, pad="")))
+mixed_yes, mixed_no = mixed_key(True), mixed_key(False)
+# The usual body, with R as the point of nothing: S alone carries the secret.
+no_nonce, _ = odd_statement(HR.verify_key.encode(), hr_secret(), IDENTITY, 0, usual_raw)
+MINUS_ONE = (2**255 - 20).to_bytes(32, "little")
+LONG_IDENTITY = (2**255 - 18).to_bytes(32, "little")
+
+
+# A length that leaves base64url with bits to spare.
+spaced = hold_statement(usual_raw + b" " * (1 if len(usual_raw) % 3 == 0 else 0))
+LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+spare_bit = LETTERS[LETTERS.index(spaced["body"][-1]) + 1]
+slashed = hold_statement(permission_body(later="\u07ff" * 3))
+assert "_" in slashed["body"]
+
+
+def under_small(name, key):
+    peer, statement = small_key(key)
+    return permission_case(name, statement, recipient=peer)
+
+
+FILES["hold-v2.json"] = {
+    "about": "The signed statements of x-peerdrop-hold (§11.11), an experiment that is off unless a person turns it on. `keys` are test peers with the secret seeds of their Ed25519 keys. `permissions` are statements with whether each is a valid permission of `recipient`, and, if so, the object that its body `reads` as. `placements` are valid permissions with whether each `allows` one placement. `results` are statements with the `outcome` that each gives for the file `held`, or null for no result. In `signs` are bodies that a peer signs itself: with the fields in this order and no spaces it gets exactly this statement.",
+    "permission_label_hex": PERMISSION_LABEL.hex(),
+    "result_label_hex": RESULT_LABEL.hex(),
+    "keys": {
+        n: {"secret_seed": k.encode().hex(), "peer_id": key_of(k)}
+        for n, k in (("recipient", HR), ("sender", HS), ("holder", HH))
+    },
+    "permissions": [
+        good_permission("for any holder"),
+        good_permission("for one named holder", holder=key_of(HH)),
+        good_permission("for 90 days", signed_ms=HOLD_NOW, expires_at_ms=HOLD_NOW + 90 * DAY_MS),
+        good_permission("for a millisecond and a byte", expires_at_ms=HOLD_NOW - DAY_MS + 1, max_sealed_bytes=1),
+        good_permission("the largest values", **largest),
+        good_permission("the largest values and a later key for sealing", **later_key),
+        good_permission("exactly 512 bytes", **later_key, pad="p" * filled),
+        good_permission("a field that this version does not know", later="x"),
+        good_permission("a later field that is null", later=None),
+        permission_case("fields in another order, with spaces", hold_statement(json.dumps(dict(reversed(permission_body().items()))).encode()), permission_body()),
+        permission_case("more fields in the statement", usual | {"note": [1]}, permission_body()),
+        permission_case("a key with a part of order 8, where the part drops out", mixed_yes[2], json.loads(mixed_yes[1]), mixed_yes[0]),
+        bad_permission("513 bytes", **later_key, pad="p" * (filled + 1)),
+        bad_permission("no holder", holder=...),
+        bad_permission("a holder that is null", holder=None),
+        bad_permission("Any in capitals", holder="Any"),
+        bad_permission("an empty holder", holder=""),
+        bad_permission("a list of holders", holder=[key_of(HH)]),
+        bad_permission("a holder in capitals", holder=key_of(HH).upper()),
+        bad_permission("the sender as holder", holder=key_of(HS)),
+        bad_permission("the recipient as holder", holder=key_of(HR)),
+        bad_permission("the recipient as sender", sender=key_of(HR)),
+        bad_permission("the sender's and the recipient's ids swapped", sender=key_of(HR), recipient=key_of(HS)),
+        bad_permission("another recipient in the body", recipient=key_of(HO)),
+        bad_permission("no permission_id", permission_id=...),
+        bad_permission("an empty permission_id", permission_id=""),
+        bad_permission("a permission_id of 65 characters", permission_id="i" * 65),
+        bad_permission("a permission_id with a space", permission_id="a b"),
+        bad_permission("a permission_id with a line break", permission_id="a\n"),
+        bad_permission("no sender", sender=...),
+        bad_permission("no size", max_sealed_bytes=...),
+        bad_permission("a size of 0", max_sealed_bytes=0),
+        bad_permission("a size above 2^53 - 1", max_sealed_bytes=MAX_INT + 1),
+        bad_permission("a size below 0", max_sealed_bytes=-1),
+        bad_permission("a size as text", max_sealed_bytes="1000"),
+        bad_permission("a size that is true", max_sealed_bytes=True),
+        permission_case("a size written 5.0", hold_statement(usual_raw.replace(b"21474836480", b"5.0"))),
+        permission_case("a time written -0", hold_statement(usual_raw.replace(str(HOLD_NOW - DAY_MS).encode(), b"-0"))),
+        bad_permission("no signed_ms", signed_ms=...),
+        bad_permission("no expires_at_ms", expires_at_ms=...),
+        bad_permission("90 days and a millisecond", signed_ms=HOLD_NOW, expires_at_ms=HOLD_NOW + 90 * DAY_MS + 1),
+        bad_permission("it ends when it starts", expires_at_ms=HOLD_NOW - DAY_MS),
+        bad_permission("it ends before it starts", expires_at_ms=HOLD_NOW - 2 * DAY_MS),
+        bad_permission("a later field that is an object", later={}),
+        bad_permission("a later field that is a list", later=[]),
+        bad_permission("a later field that is true", later=True),
+        bad_permission("a later field that is a fraction", later=0.5),
+        permission_case("holder twice", hold_statement(b'{"holder":"any",' + compact(named)[1:])),
+        permission_case("an unknown field twice", hold_statement(b'{"later":"x","later":"x",' + usual_raw[1:])),
+        permission_case("a byte order mark", hold_statement(b"\xef\xbb\xbf" + usual_raw)),
+        permission_case("half a surrogate pair", hold_statement(b'{"later":"\\ud800",' + usual_raw[1:])),
+        permission_case("bytes that are not UTF-8", hold_statement(b'{"later":"\xff",' + usual_raw[1:])),
+        permission_case("a list of the values", hold_statement(compact(list(permission_body().values())))),
+        permission_case("two objects", hold_statement(usual_raw + b"{}")),
+        permission_case("signed by the sender", hold_statement(permission_body(), HS)),
+        permission_case("signed under the label of a result", hold_statement(permission_body(), label=RESULT_LABEL)),
+        permission_case("signed without a label", hold_statement(permission_body(), label=b"")),
+        permission_case("a valid result", usual_result),
+        permission_case("the signature of another permission", dict(usual, sig=hold_statement(named)["sig"])),
+        permission_case("one bit of the signature changed", flip),
+        permission_case("a signature in capitals", dict(usual, sig=usual["sig"].upper())),
+        permission_case("a short signature", dict(usual, sig=usual["sig"][:-2])),
+        permission_case("no signature", {"body": usual["body"]}),
+        permission_case("no body", {"sig": usual["sig"]}),
+        permission_case("an empty body", hold_statement(b"")),
+        permission_case("a body with padding", dict(spaced, body=spaced["body"] + "=" * (-len(spaced["body"]) % 4))),
+        permission_case("a body in the other base64 alphabet", dict(slashed, body=slashed["body"].replace("_", "/"))),
+        permission_case("a body with bits after its bytes", dict(spaced, body=spaced["body"][:-1] + spare_bit)),
+        permission_case("an S that is not reduced", dict(usual, sig=unreduced.hex())),
+        permission_case("an R of small order", no_nonce),
+        under_small("a key of order 1", IDENTITY),
+        under_small("a key of order 1, written too long", LONG_IDENTITY),
+        under_small("a key of order 2", MINUS_ONE),
+        under_small("a key of order 4", bytes(32)),
+        under_small("a key of order 8", EIGHTH),
+        permission_case("a key with a part of order 8, which only the cofactor hides", mixed_no[2], recipient=mixed_no[0]),
+        permission_case("a recipient that is no point", usual, recipient="02" + "00" * 31),
+    ],
+    "placements": [
+        allows_case("any holder", True),
+        allows_case("the named holder", True, named),
+        allows_case("another holder than the named one", False, named, holder=key_of(HO)),
+        allows_case("the sender as holder", False, holder=key_of(HS)),
+        allows_case("the recipient as holder", False, holder=key_of(HR)),
+        allows_case("another sender", False, sender=key_of(HO)),
+        allows_case("the whole size", True, sealed_bytes=21474836480),
+        allows_case("one byte too many", False, sealed_bytes=21474836481),
+        allows_case("the last millisecond", True, now_ms=HOLD_NOW + 29 * DAY_MS - 1),
+        allows_case("at its end", False, now_ms=HOLD_NOW + 29 * DAY_MS),
+        allows_case("signed 10 minutes ahead of this clock", True, now_ms=HOLD_NOW - DAY_MS - 600_000),
+        allows_case("signed more than 10 minutes ahead", False, now_ms=HOLD_NOW - DAY_MS - 600_001),
+    ],
+    "results": [
+        *(result_case(o, hold_statement(result_body(outcome=o), label=RESULT_LABEL), o) for o in ("saved", "declined", "withdrawn")),
+        result_case("a field that this version does not know", hold_statement(result_body(later="x"), label=RESULT_LABEL), "saved"),
+        result_case("the largest values", hold_statement(result_body(hold_id="h" * 64, outcome="withdrawn", signed_ms=MAX_INT), label=RESULT_LABEL), "withdrawn", hold_id="h" * 64),
+        bad_result("an outcome of a later version", outcome="received"),
+        bad_result("an outcome in capitals", outcome="Saved"),
+        bad_result("no outcome", outcome=...),
+        bad_result("an outcome that is null", outcome=None),
+        bad_result("no signed_ms", signed_ms=...),
+        bad_result("no hold_id", hold_id=...),
+        bad_result("another hold_id", hold_id="trial-02"),
+        bad_result("another sender", sender=key_of(HO)),
+        bad_result("another recipient in the body", recipient=key_of(HO)),
+        bad_result("another file", sealed_blake3="0" * 64),
+        bad_result("a digest in capitals", sealed_blake3=DIGEST.upper()),
+        bad_result("more than 512 bytes", later="x" * 512),
+        result_case("signed by the holder", hold_statement(result_body(), HH, RESULT_LABEL)),
+        result_case("signed by the sender", hold_statement(result_body(), HS, RESULT_LABEL)),
+        result_case("signed under the label of a permission", hold_statement(result_body())),
+        result_case("a valid permission", usual),
+        result_case("declined, changed to saved after signing", {"body": usual_result["body"], "sig": hold_statement(result_body(outcome="declined"), label=RESULT_LABEL)["sig"]}),
+        result_case("for another recipient than the one asked", usual_result, recipient=key_of(HO)),
+    ],
+    "signs": {
+        "permissions": [{"body": b, "statement": hold_statement(b)} for b in (permission_body(), named, permission_body(**largest))],
+        "results": [{"body": b, "statement": hold_statement(b, label=RESULT_LABEL)} for b in (result_body(outcome=o) for o in ("saved", "declined", "withdrawn"))],
+    },
 }  # fmt: skip
 
 

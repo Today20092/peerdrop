@@ -70,6 +70,8 @@ const RESERVED: &[&str] = &[
     "x-pake-share",
     "x-pake-confirm",
     "x-pair",
+    // §11.11: no session speaks it yet, so nothing lists it.
+    "x-peerdrop-hold",
     "x-preview_request",
     "x-preview_data",
     "x-relay-list",

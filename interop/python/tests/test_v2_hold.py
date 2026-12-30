@@ -1,0 +1,95 @@
+"""What a recipient signs for a holder (§11.11): the vectors of hold-v2.json, and the schema beside them."""
+
+import base64
+import json
+from pathlib import Path
+
+import pytest
+from jsonschema import Draft202012Validator
+
+from peerdrop_py.v2 import hold
+
+FOLDER = Path(__file__).parents[3] / "docs/protocol/fixtures"
+ALL = json.loads((FOLDER / "hold-v2.json").read_text("utf-8"))
+SCHEMA = json.loads((FOLDER / "../schema/x-peerdrop-hold.schema.json").read_text("utf-8"))
+SEED = bytes.fromhex(ALL["keys"]["recipient"]["secret_seed"])
+STATEMENT, PERMISSION, RESULT = (
+    Draft202012Validator({"$schema": SCHEMA["$schema"], "$ref": f"#/$defs/{name}", "$defs": SCHEMA["$defs"]})
+    for name in ("statement", "permission", "result")
+)
+
+
+def named(cases):
+    return [pytest.param(case, id=case["name"]) for case in cases]
+
+
+def body_of(statement):
+    text = statement["body"]
+    return json.loads(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)))
+
+
+def test_the_schema_is_one_and_the_labels_differ():
+    Draft202012Validator.check_schema(SCHEMA)
+    assert bytes.fromhex(ALL["permission_label_hex"]) == hold.PERMISSION
+    assert bytes.fromhex(ALL["result_label_hex"]) == hold.RESULT
+    assert hold.PERMISSION != hold.RESULT
+
+
+@pytest.mark.parametrize("case", named(ALL["permissions"]))
+def test_permissions(case):
+    if case["valid"]:
+        got = hold.read_permission(case["statement"], case["recipient"])
+        assert got._asdict() == {k: case["reads"][k] for k in got._fields}
+        STATEMENT.validate(case["statement"])
+        PERMISSION.validate(body_of(case["statement"]))
+    else:
+        with pytest.raises(hold.Invalid):
+            hold.read_permission(case["statement"], case["recipient"])
+
+
+@pytest.mark.parametrize("case", named(ALL["placements"]))
+def test_placements(case):
+    permission = hold.read_permission(case["statement"], case["recipient"])
+    assert permission.allows(**case["placement"]) == case["allows"]
+
+
+@pytest.mark.parametrize("case", named(ALL["results"]))
+def test_results(case):
+    if case["outcome"]:
+        assert hold.read_result(case["statement"], **case["held"]) == case["outcome"]
+        STATEMENT.validate(case["statement"])
+        RESULT.validate(body_of(case["statement"]))
+    else:
+        with pytest.raises(hold.Invalid):
+            hold.read_result(case["statement"], **case["held"])
+
+
+def test_the_schema_refuses_only_what_the_rules_refuse():
+    """It cannot see a signature, a repeated field or a comparison, so the reverse is not so."""
+    refused = 0
+    for case in ALL["permissions"]:
+        try:
+            fits = STATEMENT.is_valid(case["statement"]) and PERMISSION.is_valid(body_of(case["statement"]))
+        except ValueError:
+            continue
+        refused += not fits
+        assert fits or not case["valid"], case["name"]
+    assert refused > 20
+
+
+def test_it_signs_what_the_rust_peer_signs():
+    for case in ALL["signs"]["permissions"]:
+        permission = hold.Permission(**case["body"])
+        assert hold.sign_permission(SEED, permission) == case["statement"]
+        with pytest.raises(hold.Invalid):
+            hold.sign_permission(bytes(32), permission)
+        with pytest.raises(hold.Invalid):
+            hold.sign_permission(SEED, permission._replace(expires_at_ms=permission.signed_ms))
+    for case in ALL["signs"]["results"]:
+        held = {k: v for k, v in case["body"].items() if k not in ("outcome", "signed_ms")}
+        outcome, now = case["body"]["outcome"], case["body"]["signed_ms"]
+        assert hold.sign_result(SEED, outcome, now, **held) == case["statement"]
+        with pytest.raises(hold.Invalid):
+            hold.sign_result(bytes(32), outcome, now, **held)
+        with pytest.raises(hold.Invalid):
+            hold.sign_result(SEED, "received", now, **held)

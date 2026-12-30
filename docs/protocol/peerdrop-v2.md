@@ -1171,7 +1171,7 @@ Reservation prevents reuse by an app (§11.7). It confers no support or permissi
 In particular, `x-relay-list` and the names of its documents never go into a session
 greeting (§11.8). See [how to choose an app name](../extensions.md#choose-an-app-name).
 
-`x-exec-mode` and `x-symlink` are specified in §11.4, `x-preview` in §11.5, `x-compress-zstd` in §11.6, `x-relay-list` in §11.8, `x-small-batch` in §11.9 and `x-text-intent` in §11.10. Draft extension RFCs outside this document reserve `x-webrtc` ([`extensions/x-webrtc.md`](extensions/x-webrtc.md)), `x-striped` ([`extensions/x-striped.md`](extensions/x-striped.md)) and `x-content-reuse` ([`extensions/x-content-reuse.md`](extensions/x-content-reuse.md)); `x-content-reuse` needs no wire format for what §9.6 allows today. An experiment becomes part of a later version when it has measurements, two independent implementations and bad-input vectors.
+`x-exec-mode` and `x-symlink` are specified in §11.4, `x-preview` in §11.5, `x-compress-zstd` in §11.6, `x-relay-list` in §11.8, `x-small-batch` in §11.9, `x-text-intent` in §11.10 and the signed statements of `x-peerdrop-hold` in §11.11. Draft extension RFCs outside this document reserve `x-webrtc` ([`extensions/x-webrtc.md`](extensions/x-webrtc.md)), `x-striped` ([`extensions/x-striped.md`](extensions/x-striped.md)) and `x-content-reuse` ([`extensions/x-content-reuse.md`](extensions/x-content-reuse.md)); `x-content-reuse` needs no wire format for what §9.6 allows today. An experiment becomes part of a later version when it has measurements, two independent implementations and bad-input vectors.
 
 ### 11.2 Meeting by code: `x-short-code` and `x-pake-pair`
 
@@ -1696,6 +1696,83 @@ A text that does not fit is saved as any file, and gets no button. It is no erro
 
 **Schema and vectors.** [`x-text-intent.schema.json`](schema/x-text-intent.schema.json) holds the field. [`text-intent-v2.json`](fixtures/text-intent-v2.json) holds texts with the button each may get, among them addresses to refuse, and malformed items.
 
+### 11.11 Holding on a chosen device: `x-peerdrop-hold`
+
+A sender may hand a sealed file to a **holder**, a third device, and go offline before the recipient collects it. [The design](extensions/x-peerdrop-hold.md) has the whole experiment. This section has the part that is settled in bytes: the two statements that a recipient signs and a holder passes on. A **permission** lets one sender use a holder. A **result** says how one held file ended.
+
+Off by default: a peer signs a permission only for a sender that its person chose, and takes one only where its person turned holding on. **No session speaks this experiment yet, so no peer lists `x-peerdrop-hold` in its `hello`.** An app may carry the statements in messages of its own (§11.7).
+
+**A statement.**
+
+```text
+{ "body": "eyJwZXJtaXNz...", "sig": "5f3a..." }
+```
+
+`body` is the base64url, without padding, of a JSON object in UTF-8 of at most 512 bytes. The bits that the last character leaves over are 0. `sig` is the Ed25519 signature (RFC 8032) by the recipient's peer key, 128 lowercase hex characters, over these bytes:
+
+```text
+label | 0x00 | the bytes that `body` decodes to
+```
+
+| Statement | `label` |
+| --- | --- |
+| Permission | `peerdrop x-peerdrop-hold permission v1` |
+| Result | `peerdrop x-peerdrop-hold result v1` |
+
+The object follows §3.2, and three rules are stricter, so that no two readers take it differently:
+
+- No field appears twice, also none that the reader doesn't know.
+- Every value is text, an integer by §3.2 rule 5, or `null`. An object, a list, `true`, `false` or another number makes the statement invalid, also in a field that the reader doesn't know.
+- A reader ignores a field that it doesn't know. So a new field can never narrow what a statement allows: that needs a new label.
+
+A reader passes `body` and `sig` on as it got them, and never writes the object anew.
+
+**Checking the signature.** The reader knows whose statement it expects, and uses that `peer_id` as the key. It never takes the key from the body. Libraries differ at the edges of Ed25519, so all of these hold:
+
+1. The second half of `sig`, the number S, is less than the group order 2^252 + 27742317777372353535851937790883648493.
+2. The key, and the first half of `sig`, the point R, are each a point in its shortest form, and neither is one of the eight points of small order.
+3. `[S]B = R + [k]A` holds as it is, **without** multiplying by the cofactor 8. Here A is the key, B the base point, and k the SHA-512 of R, A and the signed bytes, modulo the group order.
+
+A statement that breaks a rule of this section is invalid, and counts as none.
+
+**A permission.**
+
+| Field | Rule |
+| --- | --- |
+| `permission_id` | An id (§3.2). The signer takes at least 128 random bits. It gives no access |
+| `recipient` | The `peer_id` that signed |
+| `sender` | The `peer_id` that may use it |
+| `holder` | The `peer_id` of the one holder that may be used, or exactly `any`: any holder that this sender picks. There is no default |
+| `max_sealed_bytes` | The largest sealed file of one placement, at least 1 |
+| `signed_ms` | When it was signed, in Unix milliseconds |
+| `expires_at_ms` | When it ends: later than `signed_ms`, by at most 7,776,000,000 (90 days) |
+
+Every field is required, and no two of the three peers are the same. A permission **covers a placement** when all of these hold:
+
+1. `sender` is the peer that asks, as the transport proved it (§2.1).
+2. `holder` is the peer that would hold the file, or `any`. The holder is never the sender or the recipient.
+3. The sealed file has at most `max_sealed_bytes`.
+4. By the reader's clock, `signed_ms` is at most 600,000 (10 minutes) ahead, and `expires_at_ms` is later than now. A reader that doesn't know the time refuses.
+
+A sender checks this before it connects to a holder, and the holder before it reserves room. Both can do so while the recipient is offline. Neither can see that the recipient took the permission back, so **the recipient looks in its own records again before it takes a file**.
+
+**A result.**
+
+| Field | Rule |
+| --- | --- |
+| `hold_id` | The id (§3.2) of this placement |
+| `recipient` | The `peer_id` that signed |
+| `sender` | The `peer_id` of the file's sender |
+| `sealed_blake3` | The digest of the sealed file |
+| `outcome` | `saved`: verified and durably saved. `declined`: its person, or a rule that they set, doesn't want this file. `withdrawn`: it takes no more copies under this permission, which says nothing about the file |
+| `signed_ms` | When it was signed. For display only: no reader refuses a result by its time |
+
+Every field is required. An unknown `outcome` is invalid, and not a fallback, because only these three are final. A reader takes a result only if `hold_id`, `recipient`, `sender` and `sealed_blake3` all equal its own record. Then it doesn't matter who brought it. **Without a valid result a send stays open**, whatever a holder says about it. A recipient stores a result before it sends it, and never signs two for one `hold_id`.
+
+**What a signature doesn't hide.** A permission shows any reader that this recipient lets this sender use a holder. A result shows how a file ended. Both can be shown to others, who can check them too.
+
+**Schema and vectors.** [`x-peerdrop-hold.schema.json`](schema/x-peerdrop-hold.schema.json) holds the statement and both bodies. [`hold-v2.json`](fixtures/hold-v2.json) holds statements to take and to refuse, among them signatures that some libraries take and others refuse, placements that a permission covers or not, and statements that a peer signs itself.
+
 ## 12. Vectors
 
 | File | Proves |
@@ -1721,6 +1798,7 @@ A text that does not fit is saved as any file, and gets no button. It is no erro
 | [`relay-list-v2.json`](fixtures/relay-list-v2.json) | The experiment of §11.8: entries to take and to refuse, and merges in every order. Not part of v2.0 |
 | [`small-batch-v2.json`](fixtures/small-batch-v2.json) | The experiment of §11.9: mode 2 batch headers, multi-file streams, per-item failures, fail-closed rejections and framing errors. Not part of v2.0 |
 | [`text-intent-v2.json`](fixtures/text-intent-v2.json) | The experiment of §11.10: saved texts and the button each may get, and malformed items. Not part of v2.0 |
+| [`hold-v2.json`](fixtures/hold-v2.json) | The experiment of §11.11: permissions and results to take and to refuse, and the edges of Ed25519. Not part of v2.0 |
 
 [`rules-v2.json`](conformance/rules-v2.json) says which rules bind which kind of peer, and [the verification kit](conformance.md#check-a-version-2-peer) checks a peer with these files.
 
