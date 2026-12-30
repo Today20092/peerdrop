@@ -71,6 +71,10 @@ a relay, and every file was the same afterwards:
 | A folder with a 500 MiB and an empty file, stopped with Ctrl-C after 60 MiB and started again 0.2 seconds later | `Unproven` |
 | The same, but killed, and started again 32 seconds later | `Unproven` |
 
+On one PC, `peerdrop sendme send`, built from the source, sent a folder with a 60 MB file, an empty one and a name
+with `ö` and `&` to the same `sendme receive`: once by a ticket with a public relay, and once with `--direct`. Both
+ended as `sent`, over a direct connection, and the bytes were the same.
+
 Not checked: files that go over a relay, and macOS.
 
 ## The LocalSend crate and the command

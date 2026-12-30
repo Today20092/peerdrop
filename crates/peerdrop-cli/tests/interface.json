@@ -762,6 +762,34 @@
     },
     {
       "careful_with": null,
+      "command": "peerdrop sendme send",
+      "effect": "write",
+      "events": [
+        "ready",
+        "ended"
+      ],
+      "options": {
+        "--direct": {},
+        "--quiet": {},
+        "--relay URL": {},
+        "--ticket-out TICKET_FILE": {
+          "required": true
+        },
+        "--timeout TIME": {},
+        "PATHS": {
+          "required": true
+        }
+      },
+      "returns": [
+        "items",
+        "left_out",
+        "path",
+        "state",
+        "ticket_file"
+      ]
+    },
+    {
+      "careful_with": null,
       "command": "peerdrop sendme receive",
       "effect": "write",
       "events": null,

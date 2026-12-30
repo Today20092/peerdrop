@@ -373,6 +373,28 @@ const FACTS: &[Facts] = &[
         ],
     },
     Facts {
+        command: "peerdrop sendme send",
+        effect: "write",
+        careful: &[],
+        undo: "stop it before the ticket is used. After that the other person has a copy",
+        returns: &[
+            (
+                "ticket_file",
+                "ready: the file with the ticket, which is a secret",
+            ),
+            (
+                "state",
+                "ended: sent, the other device has every byte, and nothing says that it saved them",
+            ),
+            (
+                "items",
+                "ended: total, counts by how they ended, and `not_arrived`. At best unconfirmed",
+            ),
+            ("path", WAY),
+            ("left_out", "ended: what was named and is not sent, and why"),
+        ],
+    },
+    Facts {
         command: "peerdrop sendme receive",
         effect: "write",
         careful: &[],
@@ -651,7 +673,7 @@ pub fn explain(reason: &str) -> Result<Reply> {
 
 /// The commands that print a line for each event, and the `event`s of theirs.
 /// Every other command prints one line.
-const STREAMS: [(&str, &[&str]); 6] = [
+const STREAMS: [(&str, &[&str]); 7] = [
     (
         "peerdrop serve",
         &[
@@ -674,6 +696,7 @@ const STREAMS: [(&str, &[&str]); 6] = [
         &["ready", "asked", "received", "stopped"],
     ),
     ("peerdrop wormhole send", &["code", "ended"]),
+    ("peerdrop sendme send", &["ready", "ended"]),
     ("peerdrop relay run", &["ready", "stopped"]),
 ];
 

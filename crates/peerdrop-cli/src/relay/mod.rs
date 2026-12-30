@@ -57,7 +57,9 @@ pub enum RelayCommand {
         via: Option<String>,
     },
     /// Show the limits, what the relay carried in this period, and how many
-    /// devices are connected: numbers and fixed words only
+    /// devices are connected
+    ///
+    /// These are numbers and fixed words only.
     ///
     /// Example: peerdrop relay status
     Status,

@@ -442,9 +442,23 @@ It uses the public servers of the Magic Wormhole project. The mailbox server see
 
 There is no `check` or `retry`: a transfer that broke starts again with a new code. Empty folders and the times of files do not go over. A folder to send has to be under 4 GB.
 
-## Receive from sendme
+## Exchange files with sendme
 
-[sendme](https://github.com/n0-computer/sendme) is another program, and speaks another protocol. `sendme send` prints a ticket. Whoever has it can fetch the files while that program runs, so it is a secret. Put it in a file, or type it after `--ticket -`:
+[sendme](https://github.com/n0-computer/sendme) is another program, and speaks another protocol. The sender makes a ticket, and the receiver fetches by it. Whoever has the ticket can fetch the files while the sender runs, so it is a secret. No person outside the project has reviewed the security of these commands.
+
+```sh
+peerdrop sendme send ./report.pdf --ticket-out ticket.txt --timeout 1h
+```
+
+The first line, `ready`, says that the ticket is in that new file, which only you can read. Send its text only to the person who should get the files. They run `sendme receive` with it. sendme takes a ticket only on its command line, where other programs on that device can read it. The ticket also shows the addresses of this device, local ones too.
+
+One device at a time can fetch these files and nothing else. The ticket ends with the command: when all of it was sent, after `--timeout`, with Ctrl+C, or when a file changed. Without `--timeout` it waits a day for somebody. It also ends after sending about four times the size of the files. The file with the ticket stays, and you can delete it.
+
+The last line, `ended`, tells how it went. `"state":"sent"` means that the other device has every byte. sendme never says that it saved them, so each item stays `unconfirmed`: ask the person there before you delete the originals. When a connection broke on the way, the command ends with the reason `unconfirmed` and exit code 4, even if sendme went on and got the rest.
+
+It uses one of the public relays that `serve` uses, or the one in `--relay`, for when the devices cannot connect directly. A relay sees addresses, time and volume, but no file. `--direct` uses none. Empty folders and the times of files do not go over.
+
+To receive, put the ticket that `sendme send` printed in a file, or type it after `--ticket -`:
 
 ```sh
 peerdrop sendme receive --ticket ticket.txt --into ./inbox
@@ -453,8 +467,6 @@ peerdrop sendme receive --ticket ticket.txt --into ./inbox
 Nobody is asked again: the ticket is the yes. `--max-bytes` refuses more than that. `"state":"arrived"` means that every file is checked and in the folder. The sender does not hear that. There is no `check` or `retry`, and a transfer that broke starts again from the beginning.
 
 The two devices connect directly if they can. If not, the encrypted bytes go over the relay that the ticket names. The public relays that `fetch` uses are allowed. A ticket that names another one ends with `relay_not_allowed` before anybody is contacted. `relay` in the reply is its address, written by whoever made the ticket. Allow it with `--relay`, or use none with `--direct`.
-
-The command does not send to sendme. No person outside the project has reviewed its security.
 
 ## Stay on this network
 

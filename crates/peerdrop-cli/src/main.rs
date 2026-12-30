@@ -212,13 +212,13 @@ enum Command {
     /// outside the project has reviewed its security
     #[command(subcommand)]
     Wormhole(wormhole::WormholeCommand),
-    /// Receive files from the sendme program, by its ticket. It is not PeerDrop,
+    /// Exchange files with the sendme program, by its ticket. It is not PeerDrop,
     /// and nobody outside the project has reviewed its security
     #[command(subcommand)]
     Sendme(sendme::SendmeCommand),
-    /// Check this machine and its network, and print facts that are safe to pass
-    /// on: counts and fixed words, but no name, id, address, link or token
+    /// Check this machine and its network, and print facts that are safe to pass on
     ///
+    /// These are counts and fixed words, but no name, id, address, link or token.
     /// For one transfer, give `--trace-out` to the command that runs it.
     ///
     /// Example: peerdrop doctor
