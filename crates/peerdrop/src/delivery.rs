@@ -2,6 +2,7 @@
 //! spent (§3.4): one attempt at a time, saved once, and no names kept.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::convert::Infallible;
 use std::path::Path;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -10,8 +11,10 @@ use n0_future::time::Instant;
 use serde::{Deserialize, Serialize};
 use tokio::sync::OwnedMutexGuard;
 
+use crate::connection::{Connection, WeakConnection};
 use crate::state::{Result, State, StateError, lock};
 use crate::token::Token;
+use crate::v2::Close;
 use crate::wire::{DeclineReason, DeliveryState, Item, ItemKind, ItemResult, Status};
 
 /// How many ended deliveries are kept, and for how long. One that spent a
@@ -24,6 +27,12 @@ const WRITE_EACH: usize = 200;
 /// Results already backed by a durable [`Intent`] in a multi-item delivery are
 /// batched up to this interval, and always flushed in [`Journal::finish`].
 const NOTE_BATCH: Duration = Duration::from_millis(250);
+/// How often a retry that waits looks for a sign of life from the attempt
+/// before it, and how long that one is silent before it counts as dead. Far
+/// away, that takes [`ROUND_TRIPS`].
+const PROBE: Duration = Duration::from_millis(500);
+const DEAD: Duration = Duration::from_secs(4);
+const ROUND_TRIPS: u32 = 8;
 /// How much a file of unknown length books ahead of what arrived.
 const STEP: u64 = 16 << 20;
 
@@ -229,6 +238,8 @@ impl Record {
 pub(crate) struct Attempt {
     state: Arc<State>,
     key: Key,
+    /// What it runs on. Weak, as a file on its way keeps the attempt.
+    conn: Option<WeakConnection>,
     guard: Option<OwnedMutexGuard<()>>,
 }
 
@@ -669,10 +680,15 @@ fn size(item: &Item) -> Option<u64> {
 impl State {
     /// Takes the delivery's turn, waiting up to `wait` for a running attempt
     /// to end. `None`: still running, or what it did can't be found out.
+    ///
+    /// `conn` is what the new attempt came on. The peer behind it is the one
+    /// whose delivery this is, so if its earlier connection is dead, that one
+    /// is ended, and its attempt with it.
     pub(crate) async fn attempt(
         self: &Arc<Self>,
         key: &Key,
         wait: Duration,
+        conn: Option<&Connection>,
     ) -> Option<Arc<Attempt>> {
         let turn = lock(&self.running)
             .entry(key.0.clone())
@@ -682,14 +698,64 @@ impl State {
         let mut attempt = Attempt {
             state: self.clone(),
             key: key.clone(),
+            conn: conn.map(Connection::weak_handle),
             guard: None,
         };
-        let guard = n0_future::time::timeout(wait, turn.lock_owned()).await;
+        // Only the end of the earlier attempt gives the turn, so by then it
+        // has stopped writing.
+        let turn = async {
+            let turn = turn.lock_owned();
+            let Some(conn) = conn else {
+                return turn.await;
+            };
+            tokio::select! {
+                biased;
+                guard = turn => guard,
+                never = self.end_the_dead(key, conn) => match never {},
+            }
+        };
+        let guard = n0_future::time::timeout(wait, turn).await;
         attempt.guard = Some(guard.ok()?);
         let attempt = Arc::new(attempt);
         lock(&self.attempts).insert(key.0.clone(), Arc::downgrade(&attempt));
         self.reconcile(key).await.ok()?;
         Some(attempt)
+    }
+
+    /// Ends the connection of the attempt that has the turn, once its peer is
+    /// silent although the same peer answers on `ours`. Time in which that one
+    /// is silent too does not count: then the network is at fault.
+    async fn end_the_dead(&self, key: &Key, ours: &Connection) -> Infallible {
+        let mut before = None;
+        let mut silent = Duration::ZERO;
+        loop {
+            // In two steps: the end of an attempt takes this lock.
+            let holder = lock(&self.attempts).get(&key.0).and_then(Weak::upgrade);
+            let old = holder.and_then(|holder| holder.conn.as_ref()?.upgrade());
+            let old = old.filter(|old| {
+                old.remote_id() == ours.remote_id() && old.stable_id() != ours.stable_id()
+            });
+            let now = old
+                .as_ref()
+                .and_then(|old| Some(((old.stable_id(), old.probe()?), ours.probe()?)));
+            match (before, now) {
+                (Some((theirs, mine)), Some((still, more))) if theirs == still => {
+                    if mine != more {
+                        silent += PROBE;
+                    }
+                }
+                _ => silent = Duration::ZERO,
+            }
+            if let Some(old) = old {
+                let paths = old.paths().into_iter();
+                let far = paths.map(|path| path.rtt).max().unwrap_or_default();
+                if silent >= DEAD.max(far * ROUND_TRIPS) {
+                    old.close(Close::Done.into(), b"");
+                }
+            }
+            before = now;
+            n0_future::time::sleep(PROBE).await;
+        }
     }
 
     /// Finds out which files an attempt that broke off did save (v2 §9.3).
@@ -739,7 +805,7 @@ impl State {
     /// Before a delivery is asked about. One that runs needs nothing.
     pub(crate) async fn recover_one(self: &Arc<Self>, key: &Key) {
         if let Ok(Some(_)) = self.storage().load(&key.intents()) {
-            drop(self.attempt(key, Duration::ZERO).await);
+            drop(self.attempt(key, Duration::ZERO, None).await);
         }
     }
 
@@ -1325,7 +1391,7 @@ mod tests {
         journal.drop_item("4").unwrap();
         std::fs::write(dir.path().join("4"), "new").unwrap();
         drop(journal);
-        drop(state.attempt(&key, Duration::ZERO).await.unwrap());
+        drop(state.attempt(&key, Duration::ZERO, None).await.unwrap());
         let record = state.record(&key).unwrap().unwrap();
         assert_eq!(record.result("1").unwrap().status, Status::Saved);
         let digest = blake3::hash(b"new").to_hex();
@@ -1344,15 +1410,15 @@ mod tests {
         let state = Arc::new(State::new(Memory::default()));
         let key = Key::new(Side::Receiver, "p", "d");
         let items = [file("1", "1")];
-        let turn = state.attempt(&key, Duration::ZERO).await.unwrap();
+        let turn = state.attempt(&key, Duration::ZERO, None).await.unwrap();
         let journal = state.journal(&key, "p", "d", &items, None).unwrap();
         let intent = journal.intents.of("1", blake3::hash(b"new"));
         intent.publish_as(&dir.path().join("1")).unwrap();
         drop((journal, turn));
-        assert!(state.attempt(&key, Duration::ZERO).await.is_none());
+        assert!(state.attempt(&key, Duration::ZERO, None).await.is_none());
         std::fs::write(dir.path().join("1"), "new").unwrap();
         drop(intent);
-        drop(state.attempt(&key, Duration::ZERO).await.unwrap());
+        drop(state.attempt(&key, Duration::ZERO, None).await.unwrap());
         let record = state.record(&key).unwrap().unwrap();
         assert_eq!(record.result("1").unwrap().status, Status::Saved);
     }
@@ -1368,7 +1434,7 @@ mod tests {
             .journal(&key, "p", "asked about", &items, None)
             .unwrap();
         first.note(&ItemResult::new("1", Status::Saved)).unwrap();
-        let turn = state.attempt(&key, Duration::ZERO).await.unwrap();
+        let turn = state.attempt(&key, Duration::ZERO, None).await.unwrap();
         for n in 0..KEEP + 60 {
             let id = format!("d{n}");
             let key = Key::new(Side::Receiver, "p", &id);

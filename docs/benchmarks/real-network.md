@@ -115,6 +115,21 @@ Both programs in one container on the Ubuntu PC, with `tc netem` on loopback. Th
 
 All samples passed. The line is the limit in each, not the QUIC windows. [One large file over a long way](long-distance.md) measures the windows and the number of streams at 100 and 200 ms.
 
+## A retry right after a kill
+
+A retry no longer waits for the old connection to time out ([#326](https://github.com/Today20092/peerdrop/issues/326)). Measured on 30 December 2026 with a 16 MiB file: the program that sent or fetched was killed after 4 MiB, and `peerdrop retry` started at once. Both programs in one container on the Ubuntu PC, with `tc netem` on loopback at 20 Mbit/s. Two samples of each, from the start of the retry:
+
+| Network | Direction | 0.3.1: accepted | 0.3.1: file saved | After #353: accepted | After #353: file saved |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 50 ms, no loss | `send` | 30.1, 30.1 s | 36.3, 36.2 s | 4.3, 4.5 s | 10.5, 10.6 s |
+| 50 ms, no loss | `fetch` | 30.1, 30.1 s | 36.6, 36.6 s | 4.3, 4.4 s | 11.3, 14.3 s |
+| 200 ms, 1% loss | `send` | 31.1, 31.3 s | 38.7, 38.7 s | 5.4, 5.8 s | 14.2, 13.4 s |
+| 200 ms, 1% loss | `fetch` | 30.7, 30.8 s | 67.6, 67.2 s | 9.4, 11.6 s | 66.7, 47.7 s |
+
+Every retry went on from what had arrived, and saved one file with the right SHA-256. The other side waits for 4 s of silence, or 8 round trips if that is longer, so a slow link takes longer. A sender and a fetching program that were stopped for 7 s and then went on (200 ms, 0.2% loss) both finished. **Not tested with a phone.**
+
+**On the lossy link a `fetch` that goes on is slow, with 0.3.1 too.** After it was accepted it needed about 36 to 57 s, where the whole file without a kill took 12 to 13 s (four samples, 0.3.1). There the shorter wait does not show that the file is saved sooner. With a queue of 100,000 packets on the same link, four more samples took 39 to 71 s with 0.3.1 and 49 to 71 s after #353.
+
 ## Relay on the LAN
 
 `peerdrop relay run` without limits on the Ubuntu PC. Both peers ran on the Windows PC, so its Wi-Fi carried every byte up and down again. One stream, not a saved file ([`web relay-speed`](relay.md)):

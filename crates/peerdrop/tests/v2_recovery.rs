@@ -8,19 +8,17 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::time::{Duration, Instant};
 
 use common::*;
 use peerdrop::link::{Link, Mode};
+use peerdrop::state::{Files, State};
 use peerdrop::token::Grant;
 use peerdrop::wire::{DeclineReason, FailReason, Status};
 use peerdrop::{
-    Answer, Canceller, Event, Events, Node, SendEnd, SendOptions, SendReport, Source, SourceReader,
+    Answer, Canceller, Event, Events, FetchOptions, Node, SendEnd, SendOptions, SendReport, Source,
     v2,
 };
-use tokio::io::AsyncReadExt;
-
-/// Two whole chunks: the sender holds back a small one until more follows.
-const PART: usize = 512 * 1024;
 
 struct Sender {
     node: Node,
@@ -90,18 +88,7 @@ impl Sender {
 
     /// The first bytes of the file, and no more.
     fn stuck(&self) -> Source {
-        let path = self.path();
-        Source::new(move || {
-            let path = path.clone();
-            Box::pin(async move {
-                let part = tokio::fs::File::open(path).await?.take(PART as u64);
-                let (more, never) = tokio::io::duplex(1);
-                // Dropped, it would end the source.
-                std::mem::forget(more);
-                let reader: SourceReader = Box::pin(part.chain(never));
-                Ok(reader)
-            })
-        })
+        stuck(self.path())
     }
 
     /// Sends a part of the file and no more, until `receiver` has it on disk
@@ -530,4 +517,111 @@ async fn a_lost_answer_is_settled_on_other_ports_and_only_for_the_same_peer() {
     receiver.host.answer.send_replace(Some(Ok(())));
     assert!(sender.send(&link, None).await.arrived());
     assert_eq!(receiver.names().len(), 2, "the person said yes to a copy");
+}
+
+/// Who dies in the tests below, and comes back.
+const MORTAL: [u8; 32] = [26; 32];
+/// Set for a process that is started to be killed: what it does, the link and
+/// its folder.
+const DOOMED: &str = "PEERDROP_TEST_DOOMED";
+/// Far below the 30 s after which the transport gives a silent peer up, with
+/// room for a busy machine.
+const QUICK: Duration = Duration::from_secs(15);
+
+fn carry_on() -> FetchOptions {
+    FetchOptions {
+        carry_on: true,
+        ..FetchOptions::default()
+    }
+}
+
+/// Not a test: the process that [`doom`] starts. It never ends by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn doomed() {
+    let Ok(what) = std::env::var(DOOMED) else {
+        return;
+    };
+    let [role, link, dir] = what.split('\n').collect::<Vec<_>>()[..] else {
+        panic!("{DOOMED}");
+    };
+    let (link, dir) = (v2::link::parse(link).unwrap(), Path::new(dir));
+    let me = node(Some(MORTAL)).await;
+    if role == "send" {
+        let mut items = v2::from_paths(&[dir.join("big")]).unwrap().items;
+        items[0].source = Some(stuck(dir.join("big")));
+        let options = SendOptions {
+            delivery_id: Some("d".into()),
+            ..SendOptions::default()
+        };
+        let session = me.connect_v2(&link, SOON, Some(&profile())).await.unwrap();
+        let _ = session.send(items, None, options).await;
+    } else {
+        let state = Arc::new(State::new(Files::open(dir.join("state")).unwrap()));
+        let (to, token) = (dir.join("to"), link.token.as_ref());
+        let _ = fetch_v2(&me, &link, token, &state, &to, carry_on()).await;
+    }
+}
+
+/// Runs [`doomed`] until a part of the file is in `inbox`, and kills it: it
+/// closes nothing.
+async fn doom(role: &str, link: &Link, dir: &Path, inbox: &Path) {
+    let what = [role, &v2::link::expose(link), dir.to_str().unwrap()].join("\n");
+    let mut process = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "doomed"])
+        .env(DOOMED, what)
+        .spawn()
+        .unwrap();
+    until("the part is on disk", || part(inbox).1.len() >= PART - 32).await;
+    process.kill().unwrap();
+    process.wait().unwrap();
+}
+
+/// The receiver does not wait for the transport to give the dead sender up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_killed_sender_is_let_in_again_soon() {
+    let sender = Sender::with(Some(MORTAL)).await;
+    let whole = noise(1_000_000);
+    std::fs::write(sender.path(), &whole).unwrap();
+    let receiver = Receiver::start(true).await;
+    let link = receiver.link(Mode::Push, None).await;
+    doom("send", &link, sender.dir.path(), &receiver.host.inbox).await;
+
+    let start = Instant::now();
+    assert!(sender.send(&link, None).await.arrived());
+    let took = start.elapsed();
+    println!("let in after {took:?}");
+    assert!(took < QUICK, "{took:?}");
+    assert_eq!(sender.resumed.load(Relaxed) as usize, PART - 32);
+    assert!(receiver.files() == [("big".to_owned(), whole)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_killed_fetch_is_let_in_again_soon() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big");
+    let whole = noise(1_000_000);
+    std::fs::write(&path, &whole).unwrap();
+    let sharer = Receiver::start(false).await;
+    let mut item = v2::from_paths(std::slice::from_ref(&path))
+        .unwrap()
+        .items
+        .remove(0);
+    let source = item.source.replace(stuck(path));
+    sharer.host.extra.lock().unwrap().push(item);
+    let token = sharer.token(Grant::Pull("album".into()), None);
+    let link = sharer.link(Mode::Pull, Some(&token)).await;
+    let to = dir.path().join("to");
+    doom("fetch", &link, dir.path(), &to).await;
+
+    sharer.host.extra.lock().unwrap()[0].source = source;
+    let me = node(Some(MORTAL)).await;
+    let state = Arc::new(State::new(Files::open(dir.path().join("state")).unwrap()));
+    let start = Instant::now();
+    let secret = link.token.as_ref();
+    let report = fetch_v2(&me, &link, secret, &state, &to, carry_on()).await;
+    let took = start.elapsed();
+    println!("let in after {took:?}");
+    assert!(report.unwrap().arrived());
+    assert!(took < QUICK, "{took:?}");
+    assert!(files_in(&to) == [("big".to_owned(), whole)]);
 }
