@@ -263,7 +263,7 @@ fn transport() -> noq::TransportConfig {
         .send_window(v2::persistent::ROOM.into())
         .keep_alive_interval(Some(Duration::from_secs(10)))
         .datagram_receive_buffer_size(None)
-        .congestion_controller_factory(Arc::new(crate::congestion::IdleAware));
+        .congestion_controller_factory(v2::congestion());
     config
 }
 

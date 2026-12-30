@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use iroh::endpoint::QuicTransportConfig;
+use iroh::endpoint::{ControllerFactory, QuicTransportConfig};
 
 use crate::connection::Connection;
 use n0_future::boxed::BoxFuture;
@@ -59,6 +59,18 @@ pub(crate) const ROOM: u32 = STREAMS * WINDOW;
 #[cfg(feature = "lan-quic")]
 pub(crate) const WAITING: u32 = UNFINISHED as u32;
 
+/// Use PeerDrop's BBR controller when an app sets its own QUIC windows or
+/// keep-alive interval. [`transport`] already includes it.
+///
+/// ```
+/// let config = iroh::endpoint::QuicTransportConfig::builder()
+///     .congestion_controller_factory(peerdrop::v2::congestion())
+///     .build();
+/// ```
+pub fn congestion() -> Arc<dyn ControllerFactory + Send + Sync> {
+    Arc::new(crate::congestion::IdleAware)
+}
+
 /// What an endpoint needs that carries PeerDrop, for a program that makes its
 /// own. A `Node` has it already.
 ///
@@ -78,7 +90,7 @@ pub fn transport() -> QuicTransportConfig {
         // peers with larger windows bounded.
         .send_window(SEND_WINDOW)
         .keep_alive_interval(Duration::from_secs(10))
-        .congestion_controller_factory(Arc::new(crate::congestion::IdleAware))
+        .congestion_controller_factory(congestion())
         .build()
 }
 

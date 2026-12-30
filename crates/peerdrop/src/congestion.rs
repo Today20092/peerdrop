@@ -3,10 +3,10 @@
 use std::any::Any;
 use std::sync::Arc;
 use std::time::Duration;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 use std::time::Instant;
 
-#[cfg(target_family = "wasm")]
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
 use n0_future::time::Instant;
 use noq_proto::RttEstimator;
 use noq_proto::congestion::{Bbr3Config, Controller, ControllerFactory, ControllerMetrics};
@@ -88,7 +88,10 @@ impl Controller for IdleBbr {
     }
 
     fn on_packet_lost(&mut self, bytes: u16, pn: u64, now: Instant) {
-        self.pending = None;
+        // An ACK-only packet has no entry in BBR's send history.
+        if bytes != 0 {
+            self.pending = None;
+        }
         self.inner.on_packet_lost(bytes, pn, now);
     }
 

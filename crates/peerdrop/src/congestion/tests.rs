@@ -12,7 +12,7 @@ use noq_proto::{
 use rustls::RootCertStore;
 use rustls::pki_types::PrivatePkcs8KeyDer;
 
-use super::{IdleAware, IdleBbr};
+use super::IdleBbr;
 
 const RTT: Duration = Duration::from_millis(20);
 const MTU: u16 = 1200;
@@ -22,7 +22,7 @@ fn idle_pings_leave_startup_pacing_for_the_file() {
     let mut now = Instant::now();
     let rtt = initial_rtt(now);
     let mut stock = Arc::new(Bbr3Config::default()).build(now, MTU);
-    let mut wrapped = Arc::new(IdleAware).build(now, MTU);
+    let mut wrapped = crate::v2::congestion().build(now, MTU);
     let startup = stock.metrics().pacing_rate.unwrap();
 
     let mut pn = 0;
@@ -83,16 +83,29 @@ fn renew_only_after_a_drained_ack_and_after_loss_processing() {
     assert_eq!(replay(0, false, Some(1), none), 0);
     assert_eq!(replay(0, true, None, none), 0);
     let after_loss = |signal| replay(0, true, Some(1), signal);
+    assert_eq!(after_loss(|cc, now| cc.on_packet_lost(0, 0, now)), 1);
     assert_eq!(after_loss(|cc, now| cc.on_packet_lost(MTU, 1, now)), 0);
-    assert_eq!(
-        after_loss(|cc, now| cc.on_congestion_event(now, now, false, true, 0, 1)),
-        0
-    );
     assert_eq!(after_loss(|cc, _| cc.on_spurious_congestion_event()), 0);
 }
 
 #[test]
-fn ecn_and_recovery_keep_the_same_window_as_bbr() {
+fn ecn_reaches_the_controller_before_its_packet_record_expires() {
+    let now = Instant::now();
+    let capture = Capture::default();
+    let mut cc = IdleBbr {
+        inner: capture.clone_box(),
+        pending: None,
+    };
+    cc.on_packet_sent(now, MTU, 7);
+    cc.on_end_acks(now + RTT, 0, true, Some(7));
+    cc.on_congestion_event(now + RTT, now, false, true, 0, 7);
+    cc.on_packet_sent(now + RTT * 2, MTU, 8);
+    assert_eq!(capture.ecn.get(), Some(&(1, 7)));
+    assert_eq!(capture.batches.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn persistent_loss_and_recovery_keep_the_same_window_as_bbr() {
     let now = Instant::now();
     let rtt = initial_rtt(now);
     let mut stock = Arc::new(Bbr3Config::default()).build(now, MTU);
@@ -105,7 +118,7 @@ fn ecn_and_recovery_keep_the_same_window_as_bbr() {
         cc.on_packet_sent(now, MTU, 1);
         cc.on_ack(now + RTT, now, MTU.into(), 1, true, &rtt);
         cc.on_end_acks(now + RTT, 0, true, Some(1));
-        cc.on_congestion_event(now + RTT, now, true, true, 0, 1);
+        cc.on_congestion_event(now + RTT, now, true, false, MTU.into(), 1);
     }
     assert!(stock.window() < original);
     assert_eq!(wrapped.window(), stock.window());
@@ -172,6 +185,7 @@ fn initial_rtt(now: Instant) -> RttEstimator {
 struct Capture {
     rtt: Arc<OnceLock<RttEstimator>>,
     batches: Arc<AtomicUsize>,
+    ecn: Arc<OnceLock<(usize, u64)>>,
 }
 
 impl ControllerFactory for Capture {
@@ -187,7 +201,20 @@ impl Controller for Capture {
     fn on_end_acks(&mut self, _: Instant, _: u64, _: bool, _: Option<u64>) {
         self.batches.fetch_add(1, Ordering::Relaxed);
     }
-    fn on_congestion_event(&mut self, _: Instant, _: Instant, _: bool, _: bool, _: u64, _: u64) {}
+    fn on_congestion_event(
+        &mut self,
+        _: Instant,
+        _: Instant,
+        persistent: bool,
+        ecn: bool,
+        lost: u64,
+        pn: u64,
+    ) {
+        if ecn && !persistent && lost == 0 {
+            self.ecn
+                .get_or_init(|| (self.batches.load(Ordering::Relaxed), pn));
+        }
+    }
     fn on_mtu_update(&mut self, _: u16) {}
     fn window(&self) -> u64 {
         self.initial_window()

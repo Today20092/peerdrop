@@ -32,6 +32,8 @@ You need Rust 1.92 and a C compiler. The library includes the Windows discovery 
 
 A program that already has an iroh endpoint needs no `Node`: accept connections on `peerdrop::ALPN` and `peerdrop::v2::ALPN`, pass them to `serve`, and start a `Session` on its own connections.
 
+Use `peerdrop::v2::transport()` for PeerDrop's QUIC settings. If your app sets its own windows or keep-alive interval, pass `peerdrop::v2::congestion()` to the transport builder's `congestion_controller_factory` so idle traffic does not limit the next transfer.
+
 ## Find peers on the local network
 
 `Node::nearby`, or `nearby::Nearby::attach` on your own endpoint, is all the mDNS an app needs.
