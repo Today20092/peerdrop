@@ -615,9 +615,8 @@ pub async fn retry(home: &Home, id: &str, accept_copy: bool, trying: &Trying) ->
 }
 
 /// Why a person has to decide about a retry (§3.7).
-const FORGOTTEN: &str = "the receiver cannot say what became of this transfer, though its bytes \
-                         were sent: it may have saved them. A retry may make a second copy, so \
-                         ask the user first";
+const FORGOTTEN: &str = "the receiver cannot confirm how much arrived. A retry may make a \
+                         second copy, so ask the user first";
 
 /// Asks what became of a delivery. With `wait`, again until it has ended.
 pub async fn check(home: &Home, id: &str, wait: Option<Duration>) -> Result<Reply> {
@@ -1122,8 +1121,8 @@ async fn run_send(
         items()?;
         return Ok(Reply::ok(json!({ "id": id, "state": "arrived" })));
     }
-    // Items that may have arrived though nobody said so. An earlier process
-    // that died after the first byte leaves all of them in doubt.
+    // The sender marks acceptance before the first byte. After a crash any
+    // item might have arrived, even if the sender never heard back.
     let mut doubt = HashSet::new();
     let sent_before = home.has_word("sent", &id);
     // Without it, files still go as before.
@@ -1653,7 +1652,7 @@ pub fn sent_reply(report: SendReport) -> Reply {
 }
 
 fn unconfirmed() -> Reply {
-    let message = "the bytes were sent, but the receiver did not say that it saved them";
+    let message = "the sender cannot confirm what the receiver saved";
     Reply::fail(Exit::Unconfirmed, "unconfirmed", message)
 }
 

@@ -731,6 +731,64 @@ fn a_send_whose_receiver_dies_goes_on_later() {
 }
 
 #[test]
+fn a_send_killed_with_its_receiver_part_way_says_it_is_unsure() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let serve = a.serve(&[]);
+    let bytes = noise(4_000_000);
+    std::fs::write(b.path("big"), &bytes).unwrap();
+    link(
+        &a,
+        &b,
+        &["--into", "inbox", "--uses", "1", "--protocol", "2"],
+    );
+    let send = ["send", "big", "--to", "peer.link", "--local", "--id", "big"];
+    let mut sending = b.stream(&[&send[..], &["--max-rate", "1M"]].concat());
+    let partial = a.path("inbox/.peerdrop-partial");
+    let start = std::time::Instant::now();
+    while !holds(&partial, 256 * 1024) {
+        assert!(sending.child.try_wait().unwrap().is_none(), "send ended");
+        assert!(
+            start.elapsed() < SOON,
+            "{} bytes arrived",
+            biggest(&partial)
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Stop the sender before it can record the outcome.
+    drop(sending);
+    drop(serve);
+    assert!(biggest(&partial) < bytes.len() as u64);
+
+    // A failed connection cannot settle the previous attempt either.
+    let (code, reply) = b.run(&["retry", "big", "--attempts", "1", "--timeout", "1s"]);
+    assert_eq!(code, 4, "{reply}");
+    assert_eq!(reply["reason"], "unconfirmed");
+    assert!(reply["last_problem"].is_string());
+    let message = reply["message"].as_str().unwrap();
+    assert!(message.contains("cannot confirm"), "{message}");
+
+    let _serve = a.serve(&[]);
+    for word in ["check", "retry"] {
+        let (code, reply) = b.run(&[word, "big"]);
+        assert_eq!(code, 4, "{word}: {reply}");
+        assert_eq!(reply["recovery"], "confirm_copy", "{word}: {reply}");
+        assert_eq!(reply["next"][0], "peerdrop retry big --accept-copy");
+        let message = reply["message"].as_str().unwrap();
+        assert!(
+            message.contains("cannot confirm how much arrived"),
+            "{message}"
+        );
+        assert!(message.contains("second copy"), "{message}");
+    }
+    assert!(names(&a.path("inbox")).is_empty());
+    let (code, reply) = b.run(&["retry", "big", "--accept-copy"]);
+    assert_eq!(code, 0, "{reply}");
+    assert!(reply["resumed_bytes"].as_u64() > Some(0), "{reply}");
+    assert_eq!(names(&a.path("inbox")), ["big"]);
+    assert!(std::fs::read(a.path("inbox/big")).unwrap() == bytes);
+}
+
+#[test]
 fn an_item_the_receiver_never_noted_is_not_called_arrived() {
     let (a, b) = (Machine::new(), Machine::new());
     let serve = a.serve(&[]);
@@ -1738,6 +1796,12 @@ fn version_2_sends_with_a_token_and_without_one() {
     std::fs::rename(a.path("home/state"), a.path("old-state")).unwrap();
     let _serve = a.serve(&[]);
     forget();
+    let (code, reply) = b.run(&["check", "job"]);
+    assert_eq!(code, 4, "{reply}");
+    assert_eq!(reply["state"], "unknown");
+    assert_eq!(reply["recovery"], "confirm_copy");
+    let message = reply["message"].as_str().unwrap();
+    assert!(message.contains("cannot confirm"), "{message}");
     let before = b.direct_attempts();
     let (code, reply) = b.run(&["retry", "job"]);
     assert_eq!(
