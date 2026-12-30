@@ -33,6 +33,9 @@ const CONNECT_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 60
 /// connect within milliseconds, and dialing the public relay for every LAN
 /// send would load it for nothing.
 const RELAY_DELAY: Duration = Duration::from_millis(300);
+/// How long a sender lets a connection that came in speak first. Some apps'
+/// receivers (wormhole-william) dial and then wait for the sender to speak.
+const SPEAK_AFTER: Duration = Duration::from_secs(1);
 /// A record's nonce and Poly1305 tag, before its ciphertext.
 const NONCE: usize = 24;
 const TAG: usize = 16;
@@ -332,7 +335,7 @@ pub(crate) async fn connect(
             };
             let _ = stream.set_nodelay(true);
             if stream.write_all(&keys.relay_handshake()).await.is_err()
-                || !expect(&mut stream, b"ok\n").await
+                || !expect(&mut stream, &mut Vec::new(), b"ok\n").await
             {
                 return;
             }
@@ -374,9 +377,10 @@ pub(crate) async fn connect(
 }
 
 /// Swaps handshakes on one connection. The receiver also waits for `go`: only
-/// the sender's chosen connection gets one. A connection that came in gets
-/// ours only after theirs checked out, and then `known` is set; one this side
-/// dialled sends first, so that both don't wait.
+/// the sender's chosen connection gets one. A connection that came in should
+/// show theirs before it gets ours, and then `known` is set; a sender stops
+/// insisting after [`SPEAK_AFTER`]. One this side dialled sends first, so that
+/// both don't wait.
 async fn handshake(
     mut stream: TcpStream,
     keys: &Keys,
@@ -387,34 +391,44 @@ async fn handshake(
         Role::Receiver => (Role::Sender, b"go\n"),
     };
     let theirs = keys.handshake(theirs);
+    let mut got = Vec::new();
     if let Some(known) = known {
-        if !expect(&mut stream, &theirs).await {
-            return Err(());
+        let first = expect(&mut stream, &mut got, &theirs);
+        let shown = match keys.role {
+            Role::Sender => timeout(SPEAK_AFTER, first).await.ok(),
+            Role::Receiver => Some(first.await),
+        };
+        match shown {
+            Some(true) => known.store(true, Ordering::Relaxed),
+            Some(false) => return Err(()),
+            None => {}
         }
-        known.store(true, Ordering::Relaxed);
     }
     stream
         .write_all(&keys.handshake(keys.role))
         .await
         .map_err(drop)?;
-    let rest = match known {
-        Some(_) => go.to_vec(),
-        None => [theirs.as_slice(), go].concat(),
-    };
-    if expect(&mut stream, &rest).await {
+    if expect(&mut stream, &mut got, &[&theirs, go].concat()).await {
         Ok(stream)
     } else {
         Err(())
     }
 }
 
-/// Whether the next bytes on `stream` are exactly `expected`.
-async fn expect(stream: &mut TcpStream, expected: &[u8]) -> bool {
-    let mut got = vec![0; expected.len()];
-    matches!(
-        timeout(CONNECT_WAIT, stream.read_exact(&mut got)).await,
-        Ok(Ok(_))
-    ) && got == expected
+/// Whether `got` and the next bytes on `stream` are exactly `expected`. What
+/// came stays in `got`, so this can be stopped and called again. Compared only
+/// once all of it came: an earlier no would tell how much was right.
+async fn expect(stream: &mut TcpStream, got: &mut Vec<u8>, expected: &[u8]) -> bool {
+    let all = async {
+        while got.len() < expected.len() {
+            let left = (expected.len() - got.len()) as u64;
+            if !matches!((&mut *stream).take(left).read_buf(got).await, Ok(1..)) {
+                return false;
+            }
+        }
+        got == expected
+    };
+    timeout(CONNECT_WAIT, all).await.unwrap_or(false)
 }
 
 /// The chosen connection, carrying encrypted records each way.
@@ -584,8 +598,35 @@ mod tests {
         assert!(waiting.await.unwrap(), "the other side was kept out");
     }
 
+    /// A receiver that waits for the sender's half first still connects, even
+    /// if part of its own half came early.
+    #[tokio::test]
+    async fn a_receiver_that_reads_first_connects() {
+        for early in [0, 10] {
+            let (ours, addr) = on_loopback().await;
+            let sending = tokio::spawn(async move {
+                connect(
+                    [0; 32],
+                    Role::Sender,
+                    ours,
+                    &Hints::default(),
+                    &Transit::DirectOnly,
+                )
+                .await
+                .is_ok()
+            });
+            let mut dialled = TcpStream::connect(addr).await.unwrap();
+            let hello = keys(Role::Receiver).handshake(Role::Receiver);
+            dialled.write_all(&hello[..early]).await.unwrap();
+            let mut got = vec![0; keys(Role::Sender).handshake(Role::Sender).len()];
+            dialled.read_exact(&mut got).await.unwrap();
+            dialled.write_all(&hello[early..]).await.unwrap();
+            assert!(sending.await.unwrap(), "both waited for each other");
+        }
+    }
+
     /// Someone who does not know the code cannot make either side pick them
-    /// by passing on what the other side's listener says.
+    /// by at once passing on what the other side's listener says.
     #[tokio::test]
     async fn a_listener_says_nothing_to_carry_across() {
         for role in [Role::Sender, Role::Receiver] {

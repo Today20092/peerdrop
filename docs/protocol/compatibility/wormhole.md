@@ -170,7 +170,14 @@ An earlier version gave the files of a folder no permissions. The Python program
 from the archive, so on Linux or macOS nobody could have read what arrived. The runner checks for it. Waft up to 0.19.0
 sends its folders that way.
 
-Not tried: the Rust program, Linux, macOS, a real network and the public servers.
+On the same day one generated 6 MB file went each way between the crate and the released
+[wormhole-william 1.0.8](https://github.com/psanford/wormhole-william/releases/tag/v1.0.8) for
+Windows, by hand, on one computer. They met on the public mailbox server and connected directly.
+Both files matched.
+
+Someone on the same network can keep a direct connection from working. They cannot read the files.
+
+Not tried: the Rust program, Linux, macOS, two computers and the public transit relay.
 
 ## What still needs a person
 
