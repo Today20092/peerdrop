@@ -583,11 +583,21 @@ fn an_item_the_receiver_never_noted_is_not_called_arrived() {
     assert_eq!(b.run(&["check", "x"]).0, 0);
 }
 
-/// A receiver that reads no file until `go`.
+/// A receiver that reads no file until `go`, or a sharer that waits for it.
 struct Slow {
     state: Arc<State>,
     inbox: Folder,
     go: watch::Sender<bool>,
+}
+
+impl Slow {
+    fn new(machine: &Machine) -> Arc<Self> {
+        Arc::new(Self {
+            state: Arc::new(State::new(Files::open(machine.path("state")).unwrap())),
+            inbox: Folder::open(machine.path("inbox"), FolderOptions::default()).unwrap(),
+            go: watch::channel(false).0,
+        })
+    }
 }
 
 impl Host for Slow {
@@ -606,6 +616,18 @@ impl Host for Slow {
     }
 
     fn received(&self, _: ReceiveReport) {}
+
+    fn share_v2(
+        &self,
+        _: String,
+        _: Option<peerdrop::token::Token>,
+    ) -> BoxFuture<Result<Vec<peerdrop::Outgoing>, DeclineReason>> {
+        let mut go = self.go.subscribe();
+        Box::pin(async move {
+            let _ = go.wait_for(|go| *go).await;
+            Ok(vec![peerdrop::v2::from_text("back online")])
+        })
+    }
 }
 
 struct SlowFolder(Arc<FolderDelivery>, watch::Receiver<bool>);
@@ -654,11 +676,7 @@ fn the_time_given_is_kept_and_the_transfer_goes_on_later() {
         (10_000, "5s", (4, "unconfirmed")),
     ] {
         let (a, b) = (Machine::new(), Machine::new());
-        let host = Arc::new(Slow {
-            state: Arc::new(State::new(Files::open(a.path("state")).unwrap())),
-            inbox: Folder::open(a.path("inbox"), FolderOptions::default()).unwrap(),
-            go: watch::channel(false).0,
-        });
+        let host = Slow::new(&a);
         let node = runtime.block_on(Node::start(NodeOptions::default()));
         let node = node.unwrap();
         let link = runtime.block_on(node.link(Mode::Push, None));
@@ -1164,6 +1182,62 @@ fn a_sender_that_leaves_the_local_network_stops_and_goes_on_once_it_is_back() {
     all.approve();
     let (_, reply) = ended(&retry.wait_with_output().unwrap());
     all.arrived_once(&reply);
+}
+
+#[test]
+fn a_fetch_retries_a_route_lost_before_the_first_offer() {
+    let (a, b) = (Machine::new(), Machine::new());
+    attach(&b, HERE);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let host = Slow::new(&a);
+    let node = runtime
+        .block_on(Node::start(NodeOptions::default()))
+        .unwrap();
+    let mut link = runtime.block_on(node.link(Mode::Pull, None));
+    let sockets = node.endpoint().bound_sockets();
+    let port = sockets.iter().find(|a| a.is_ipv4()).unwrap().port();
+    link.addrs = vec![([127, 0, 0, 1], port).into()];
+    std::fs::write(b.path("peer.link"), peerdrop::v2::link::expose(&link)).unwrap();
+    runtime.spawn({
+        let (node, host) = (node.clone(), host.clone());
+        async move { node.serve(host).await }
+    });
+    let fetch = ["fetch", "--from", "peer.link", "--into", "got"];
+    let more = [
+        "--route-policy",
+        "local_only",
+        "--attempts",
+        "2",
+        "--timeout",
+        "30s",
+    ];
+    let mut child = Moving::command(&b, &[&fetch[..], &more].concat())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The connection is open, but the sharer has yet to allow the fetch.
+    let start = std::time::Instant::now();
+    while host.go.receiver_count() == 0 {
+        assert!(start.elapsed() < SOON && child.try_wait().unwrap().is_none());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    attach(&b, ELSEWHERE);
+    let told = BufReader::new(child.stderr.take().unwrap());
+    assert!(
+        told.lines()
+            .map_while(Result::ok)
+            .any(|l| l.contains("attempt 2 follows"))
+    );
+    attach(&b, HERE);
+    host.go.send_replace(true);
+    let (code, reply) = ended(&child.wait_with_output().unwrap());
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(names(&b.path("got")), ["message.txt"]);
+    assert_eq!(
+        std::fs::read_to_string(b.path("got/message.txt")).unwrap(),
+        "back online"
+    );
+    runtime.block_on(node.close());
 }
 
 #[test]
@@ -2372,7 +2446,12 @@ fn a_route_is_kept_to_also_when_the_transfer_goes_on_later() {
     );
     std::fs::write(b.path("away.link"), away).unwrap();
     let send = ["send", "a.txt", "--route-policy", "local_only", "--to"];
-    let sent = b.run(&[&send[..], &["away.link", "--id", "job", "--protocol", "2"]].concat());
+    // Unlike a route lost mid-transfer, this one was never allowed.
+    let args = [&send[..], &["away.link", "--id", "job", "--protocol", "2"]].concat();
+    let output = b.command(&args).output().unwrap();
+    let sent = ended(&output);
+    declared(&args, &sent.1);
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("attempt 2 follows"));
     for (code, reply) in [sent, b.run(&["retry", "job"])] {
         assert_eq!((code, &reply["reason"]), (6, &"no_route".into()), "{reply}");
     }
@@ -2390,6 +2469,83 @@ fn a_route_is_kept_to_also_when_the_transfer_goes_on_later() {
         ])
         .0,
         2
+    );
+}
+
+#[test]
+fn a_private_lookup_refuses_an_unlisted_proxy_but_respects_no_proxy() {
+    let machine = Machine::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let marker = "synthetic-proxy-user";
+    let proxy = format!("http://{marker}@{}", listener.local_addr().unwrap());
+    let args = [
+        "serve",
+        "--route-policy",
+        "private_only",
+        "--lookup",
+        "https://127.0.0.1:9/",
+        "--once",
+        "--timeout",
+        "2s",
+    ];
+    let start = |except: &str| {
+        let mut command = machine.command(&args);
+        command
+            .env("https_proxy", &proxy)
+            .env("HTTPS_PROXY", &proxy)
+            .env("no_proxy", except)
+            .env("NO_PROXY", except);
+        command
+    };
+    let output = start("unrelated.invalid")
+        .args(["--trace-out", "trace"])
+        .output()
+        .unwrap();
+    let (code, reply) = ended(&output);
+    assert_eq!((code, &reply["reason"]), (2, &"usage".into()));
+    assert!(reply["message"].as_str().unwrap().contains("NO_PROXY"));
+    for bytes in [&output.stdout, &output.stderr] {
+        assert!(!String::from_utf8_lossy(bytes).contains(marker));
+    }
+    let trace = std::fs::read_to_string(machine.path("trace")).unwrap();
+    assert!(!trace.contains(marker));
+    let mut serving = Serve::of(start("127.0.0.1"), &args);
+    serving.until("ready");
+    assert_eq!(serving.until("stopped")["reason"], "timeout");
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn a_direct_lookup_never_contacts_a_proxy() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let _serve = a.serve(&[]);
+    std::fs::write(b.path("a.txt"), "x").unwrap();
+    link(&a, &b, &["--into", "inbox"]);
+    let full = std::fs::read_to_string(b.path("peer.link")).unwrap();
+    // Without an address, so that it has to look one up.
+    let bare = format!("{}?m=push", full.split('?').next().unwrap());
+    std::fs::write(b.path("bare.link"), bare).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let send = ["send", "a.txt", "--route-policy", "direct_only"];
+    let output = b
+        .command(&[&send[..], &["--to", "bare.link", "--timeout", "5s"]].concat())
+        .env("https_proxy", &proxy)
+        .env("HTTPS_PROXY", &proxy)
+        .env("no_proxy", "")
+        .env("NO_PROXY", "")
+        .output()
+        .unwrap();
+    let (code, reply) = ended(&output);
+    assert_eq!(code, 6, "{reply}");
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
     );
 }
 

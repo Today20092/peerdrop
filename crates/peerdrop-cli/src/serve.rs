@@ -32,6 +32,8 @@ use crate::transfer::{Odd, Protocol, lock, profile, received_reply, saved, sent_
 /// The time a person has to answer: less than the library gives them, so that
 /// this program hears how a question ended.
 const ANSWER: Duration = Duration::from_secs(570);
+/// A persistent sender may keep the connection open after a refusal.
+const DECLINE_GRACE: Duration = Duration::from_secs(2);
 /// How long a spoken code works.
 pub const CODE: Duration = Duration::from_secs(10 * 60);
 
@@ -581,7 +583,7 @@ async fn ask(
     asked["can_select"] = offer.items.iter().any(|item| item.path.is_some()).into();
     let theirs = ["claims", "names", "paired", "key_changed"];
     let tell = |asked: Reply| drop(tell.send(("asked", asked.untrusted(&theirs))));
-    wait_for_answer(home, &pending.id, asked, tell, &offer.items).await
+    wait_for_answer(home, &pending.id, asked, tell, Some(offer)).await
 }
 
 /// Puts what `asked`, an object, holds to a person, and waits for `approve` or
@@ -592,7 +594,7 @@ pub async fn question(
     asked: Value,
     tell: impl FnOnce(Reply),
 ) -> std::result::Result<(), DeclineReason> {
-    wait_for_answer(home, id, asked, tell, &[]).await.map(drop)
+    wait_for_answer(home, id, asked, tell, None).await.map(drop)
 }
 
 /// Rapid answers from an app can arrive within milliseconds. Back off to
@@ -609,7 +611,7 @@ async fn wait_for_answer(
     id: &str,
     mut asked: Value,
     tell: impl FnOnce(Reply),
-    offered: &[Item],
+    offer: Option<&Incoming>,
 ) -> std::result::Result<Option<HashSet<String>>, DeclineReason> {
     /// Takes the question away however the wait ends.
     struct Asked<'a>(&'a Home, String);
@@ -632,15 +634,30 @@ async fn wait_for_answer(
             if home.take_word("approve", &asked.1).unwrap_or(false) {
                 return Ok(None);
             }
-            if home.take_word("decline", &asked.1).unwrap_or(false) {
+            if home.has_word("decline", id) {
+                if let Some(offer) = offer {
+                    // Record the local decision separately from waiting for the
+                    // sender. A server stop can interrupt the wait after a refusal.
+                    if home.declining(id).is_err() {
+                        continue;
+                    }
+                    let (home, id, conn) = (home.clone(), id.to_owned(), offer.conn.clone());
+                    tokio::spawn(async move {
+                        let _ = tokio::time::timeout(DECLINE_GRACE, conn.closed()).await;
+                        let _ = home.take_word("declining", &id);
+                    });
+                } else if !home.take_word("decline", id).unwrap_or(false) {
+                    continue;
+                }
                 return Err(DeclineReason::UserDeclined);
             }
-            if !offered.is_empty()
+            if let Some(offer) = offer
+                && !offer.items.is_empty()
                 && let Some((receipt, action)) = home
                     .take_this::<(String, Action)>("request", id)
                     .map_err(|_| DeclineReason::Internal)?
             {
-                let (reply, selected) = action.apply(offered);
+                let (reply, selected) = action.apply(&offer.items);
                 home.say_this("selection", &receipt, &reply)
                     .map_err(|_| DeclineReason::Internal)?;
                 if selected.is_some() {
@@ -801,6 +818,17 @@ pub async fn answer(home: &Home, id: &str, action: Action) -> Result<Reply> {
     for _ in 0..25 {
         poll(&mut delay).await;
         if !home.has_word(word, id) {
+            if word == "decline" && home.has_word("declining", id) {
+                // A temporary host can stop serve as soon as this command returns.
+                let wait = async {
+                    while home.has_word("declining", id) {
+                        poll(&mut delay).await;
+                    }
+                };
+                if tokio::time::timeout(DECLINE_GRACE, wait).await.is_err() {
+                    let _ = home.take_word("declining", id);
+                }
+            }
             return Ok(Reply::ok(json!({ "id": id, "answer": word })));
         }
     }

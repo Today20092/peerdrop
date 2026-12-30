@@ -92,9 +92,14 @@ def without_a_token(peer):
     return rules.Link(peer.id, "push", [], addrs, None)
 
 
+def local_receiver(home, into):
+    # A stranger needs a LAN path to get a prompt. --local alone also permits VPN addresses.
+    return exe_serves(home, "--inbox", into, "--route-policy", "local_only")
+
+
 async def own_dials_the_peer():
     into = live.WORK / "v2-exe-in"
-    serve = await asyncio.to_thread(exe_serves, "v2-exe-r", "--inbox", into)
+    serve = await asyncio.to_thread(local_receiver, "v2-exe-r", into)
     person = Person("v2-exe-r", serve)
     link = links.parse(serve.lines()[0]["link"])
     me = await Peer.open(live.WORK / "v2-own-s")
@@ -341,7 +346,7 @@ async def the_peers_receiver_dies():
     me = await Peer.open(live.WORK / "v2-cut-own-s")
 
     async def starts():
-        serve = await asyncio.to_thread(exe_serves, home, "--inbox", into)
+        serve = await asyncio.to_thread(local_receiver, home, into)
         return serve, Person(home, serve), links.parse(serve.lines()[0]["link"])
 
     def again(link):
@@ -352,13 +357,13 @@ async def the_peers_receiver_dies():
     source.write_bytes(live.LARGE.read_bytes())
     serve, person, link = await starts()
     sending = asyncio.create_task(again(link))
-    await person.says("approve")
+    await person.says("approve", sending)
     await asyncio.to_thread(live.cut, "v2: the peer's receiver", serve, into)
     check("v2: own hears of no success", set(ends(await sending).values()) != {"saved"})
 
     serve, person, link = await starts()
     sending = asyncio.create_task(again(link))
-    await person.says("approve")
+    await person.says("approve", sending)
     out = await sending
     good = ends(out) == {"hundred.bin": "saved"} and digests(into) == digests(source.parent)
     at = max(out.get("resumed", {"": 0}).values())

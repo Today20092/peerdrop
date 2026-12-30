@@ -31,7 +31,8 @@ use crate::control::Error;
 pub struct Private {
     /// Relays, such as `https://relay.example`.
     pub relays: Vec<String>,
-    /// Where peers publish and look up addresses.
+    /// Where peers publish and look up addresses. A private HTTP lookup must
+    /// be reachable without the system proxy, for example via `NO_PROXY`.
     pub lookup: Vec<Lookup>,
     /// Certificates in PEM of authorities that these servers use, on top of
     /// the well-known ones.
@@ -60,6 +61,25 @@ pub enum Lookup {
 impl Private {
     pub(crate) fn is_empty(&self) -> bool {
         self.relays.is_empty() && self.lookup.is_empty() && self.authorities.is_empty()
+    }
+
+    /// iroh's pkarr client inherits the HTTP client's default proxy. That
+    /// proxy is not a service the owner listed for this private network.
+    pub(crate) fn check_lookup_proxies(&self) -> Result<(), Error> {
+        for lookup in &self.lookup {
+            if let Lookup::Pkarr(text) = lookup {
+                let url: RelayUrl = text.parse().map_err(|_| bad_lookup(text))?;
+                let uri = url.as_str().parse().map_err(|_| bad_lookup(text))?;
+                let proxies = hyper_util::client::proxy::matcher::Matcher::from_system();
+                if proxies.intercept(&uri).is_some() {
+                    return Err(Error::Invalid(
+                        "a private lookup would use a proxy. Add the lookup host to NO_PROXY or remove that lookup"
+                            .into(),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The relays, checked.

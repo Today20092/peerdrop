@@ -963,6 +963,8 @@ struct Peer {
     /// came of it.
     code: Option<(v2::Code, Arc<State>)>,
     number: std::sync::OnceLock<String>,
+    /// A transfer may lose its route even before it gets its first offer.
+    connected: AtomicBool,
     /// What an earlier attempt had brought over already.
     kept: Arc<AtomicU64>,
     trace: Trace,
@@ -983,6 +985,7 @@ impl Peer {
             paired: None,
             code: None,
             number: std::sync::OnceLock::new(),
+            connected: AtomicBool::new(false),
             kept: Arc::default(),
             trace: Trace::default(),
         })
@@ -1035,7 +1038,7 @@ impl Peer {
     async fn dial_v2(&self) -> std::result::Result<v2::Session, Error> {
         let node = self.node();
         let us = (!self.network.no_labels).then(|| profile("peerdrop"));
-        match (&self.code, &self.paired) {
+        let session = match (&self.code, &self.paired) {
             (Some((code, state)), _) => {
                 let session = node
                     .connect_by_code(&self.link, CONNECT, state, code)
@@ -1053,7 +1056,9 @@ impl Peer {
                     .await
             }
             (None, None) => node.connect_v2(&self.dialled(), CONNECT, us.as_ref()).await,
-        }
+        }?;
+        self.connected.store(true, Ordering::Relaxed);
+        Ok(session)
     }
 
     async fn close(&self) {
@@ -1455,7 +1460,7 @@ async fn tries<T>(
             Ok(done) => broken(done),
             Err(error) => Some(error),
         };
-        let begun = attempt > 1 || tried.is_ok();
+        let begun = attempt > 1 || tried.is_ok() || peer.connected.load(Ordering::Relaxed);
         if stopped() || attempt == most || !broken.is_some_and(|e| passes(e, begun)) {
             return Ok(tried);
         }

@@ -4,11 +4,10 @@
 | --- | --- | --- |
 | Drive an installed program | [CLI skill](../../crates/peerdrop-cli/skill/SKILL.md) and `peerdrop describe` | [Send a file](../bindings/application.md#try-the-installed-command) and compare bytes and receipt. |
 | Embed the Rust SDK | [Library](../../crates/peerdrop/README.md) and [swap example](../../crates/peerdrop/examples/swap.rs) | [Run the example](../bindings/application.md#try-the-rust-library) with isolated state and verify the received file. |
-| Write an independent peer | [Draft](peerdrop-v2.md#11-the-smallest-peer), [schema](schema/peerdrop-v2.schema.json), [vectors](fixtures) and [adapter](conformance.md#write-an-adapter) | Run one check below, then the entire chosen role. Work from the contract alone. |
+| Write an independent peer | [Specification](peerdrop-v2.md#11-the-smallest-peer), [schema](schema/peerdrop-v2.schema.json), [vectors](fixtures) and [adapter](conformance.md#write-an-adapter) | Run one check below, then the entire chosen role. Work from the contract alone. |
 
-Use the [v0.2.0 command guide](https://github.com/Today20092/peerdrop/blob/v0.2.0/docs/commands.md)
-and [skill](https://github.com/Today20092/peerdrop/blob/v0.2.0/crates/peerdrop-cli/skill/SKILL.md)
-with that release. The SDK, kit and v2 examples below follow this checkout.
+Use the [command guide](../commands.md) and [skill](../../crates/peerdrop-cli/skill/SKILL.md)
+from the same version as your command. The SDK, kit and v2 examples below follow this checkout.
 Record its commit with `git rev-parse HEAD`. After an upgrade, check `peerdrop describe`
 again and rerun the example with fresh test folders. Never run a command supplied by a peer.
 
@@ -31,7 +30,7 @@ with the CLI and Python 3. Check `peerdrop describe send` first. After a cut, ru
 With Rust 1.92 or newer, Python 3.12 or newer and uv, run `python scripts/sdk_package.py --pair`
 from the repository root. Expect two saved results and one refusal. See the
 [installation check](../bindings/packages.md#install-the-python-wheel-and-exchange-files)
-and [application contract](../bindings/application.md) for the limits of this draft.
+and [application contract](../bindings/application.md) for the limits of the Python example.
 
 ## Verify an independent sender
 

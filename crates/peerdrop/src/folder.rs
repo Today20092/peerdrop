@@ -11,6 +11,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use bytes::Bytes;
 use n0_future::boxed::BoxFuture;
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::{ERROR_DELETE_PENDING, ERROR_SHARING_VIOLATION};
 
 use crate::delivery::Intent;
 use crate::dir::{Dir, Unpublished, taken};
@@ -398,15 +400,31 @@ impl Delivery {
         };
         // Another process that saves here too may be in its `tidy`, which
         // takes the outer folder away, or on Windows holds it for a moment.
-        for _ in 0..20 {
+        let mut retries = 0;
+        loop {
             match enter() {
                 Err(e) if make || e.kind() != io::ErrorKind::NotFound => {
+                    let retry = retries < 20;
+                    // A Windows remover can be descheduled while it holds
+                    // DELETE access, before or after it marks the folder
+                    // deleted. Only these two errors get extra time.
+                    #[cfg(windows)]
+                    let retry = retry
+                        || (retries < 100
+                            && matches!(
+                                e.raw_os_error().map(|code| code as u32),
+                                Some(ERROR_SHARING_VIOLATION | ERROR_DELETE_PENDING)
+                            ));
+                    if !retry {
+                        return Err(e);
+                    }
+                    retries += 1;
+                    self.step(|| "retry folder".into())?;
                     std::thread::sleep(Duration::from_millis(1));
                 }
                 entered => return entered,
             }
         }
-        enter()
     }
 
     /// The names of `path` on this system, short enough for this place.
@@ -1595,6 +1613,50 @@ mod tests {
         done.store(true, Ordering::Relaxed);
         other.join().unwrap();
         assert!(lost.is_empty(), "{} of 500: {lost:?}", lost.len());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_cleanup_that_holds_the_folder_open_does_not_lose_a_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_DELETE_ON_CLOSE,
+        };
+
+        let (root, folder) = folder(u64::MAX, None);
+        let to = folder.delivery("peer", "delivery");
+        let parts = root.path().join(PARTIALS);
+        fs::create_dir(&parts).unwrap();
+        // A second program is partway through removing the empty folder.
+        let open = move |flags| {
+            fs::File::options()
+                .access_mode(DELETE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | flags)
+                .open(&parts)
+                .unwrap()
+        };
+        let held = open(0);
+        let error = to.0.dir.enter_temp(PARTIALS, true).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION as i32));
+
+        // Mark it deleted after the usual 20 retries, and let it go 21 later,
+        // independent of the scheduler.
+        let held = Mutex::new(Some(held));
+        let retries = AtomicU64::new(0);
+        let release = move |step: &str| {
+            if step == "retry folder" {
+                match retries.fetch_add(1, Ordering::Relaxed) {
+                    20 => drop(open(FILE_FLAG_DELETE_ON_CLOSE)),
+                    41 => drop(lock(&held).take()),
+                    _ => {}
+                }
+            }
+            Ok(())
+        };
+        assert!(to.0.watch.set(Box::new(release)).is_ok());
+        let saved = save(&to, &file("1", "x.txt", Some(1)), b"x").await;
+        assert_eq!(saved.status, Status::Saved, "{saved:?}");
+        assert_eq!(fs::read(root.path().join("x.txt")).unwrap(), b"x");
     }
 
     #[tokio::test(flavor = "multi_thread")]

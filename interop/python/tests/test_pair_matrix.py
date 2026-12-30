@@ -3,6 +3,7 @@
 import asyncio
 import json
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -284,3 +285,59 @@ def test_mock_labels_and_contradictory_evidence_cannot_pass(result):
     assert not matrix.passed(result | {"mock": True}, matrix.kit.contract())
     result["cells"][0]["outcome"] = "cancelled"
     assert not matrix.passed(result, matrix.kit.contract())
+
+
+@pytest.mark.parametrize("stop", ["sender", "server", "neither", "retry"])
+def test_a_decline_is_acknowledged_once_its_sender_is_done(built_cli, tmp_path, stop):
+    """A refusal already delivered stays acknowledged even if the server exits during the grace period."""
+    source, inbox, home = tmp_path / "a.bin", tmp_path / "in", tmp_path / "rust"
+    source.write_bytes(bytes(100))
+
+    async def run():
+        peer = await matrix.Peer.open(tmp_path / "python")
+        try:
+            async with asyncio.timeout(30), matrix.cli(built_cli, home, "serve", "--local", "--inbox", inbox) as server:
+                target = matrix.link.parse(json.loads(await server.stdout.readline())["link"])
+                local = replace(target, addrs=matrix.loopback(target.addrs), relays=[], hosts=[])
+                session = await matrix.connect(peer, local, takes=False)
+                try:
+                    sending = asyncio.create_task(session.push(paths=[source]))
+                    asked = await matrix.question(server.stdout)
+                    blocked = home / "say" / ("declining-" + asked["id"])
+                    if stop == "retry":
+                        blocked.mkdir()
+                    async with matrix.cli(built_cli, home, "decline", "--", asked["id"]) as decision:
+                        if stop == "retry":
+                            # A temporarily busy destination must leave the refusal pending.
+                            with pytest.raises(TimeoutError):
+                                await asyncio.wait_for(asyncio.shield(sending), 0.6)
+                            blocked.rmdir()
+                        assert (await sending)["declined"] == "user_declined"
+                        # Keep the session open to separate receiving the refusal from closing.
+                        with pytest.raises(TimeoutError):
+                            await asyncio.wait_for(decision.wait(), 0.5)
+                        if stop in {"sender", "retry"}:
+                            await session.end()
+                        elif stop == "server":
+                            server.kill()
+                            await server.wait()
+                            session.conn.close(0, b"")
+                        output, _ = await decision.communicate()
+                    reply = json.loads(output)
+                    assert decision.returncode == 0 and reply["ok"] is True, reply
+                    assert (reply["id"], reply["answer"]) == (asked["id"], "decline")
+                finally:
+                    await session.end()
+                async with matrix.cli(built_cli, home, "pending") as listed:
+                    output, _ = await listed.communicate()
+                if stop == "server":
+                    assert json.loads(output)["reason"] == "not_serving"
+                else:
+                    assert json.loads(output)["pending"] == []
+        finally:
+            await peer.endpoint.close()
+
+    asyncio.run(run())
+    words = ("decline-", "declining-", "pending-", "answering-", "request-")
+    assert not [p.name for p in (home / "say").iterdir() if p.name.startswith(words)]
+    assert not inbox.exists() or not list(inbox.iterdir())

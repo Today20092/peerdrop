@@ -1,6 +1,6 @@
 # Connect an app, script or agent to Waft
 
-[PeerDrop](peerdrop-v2.md) is an open protocol for programs. Waft speaks version 2 from release 0.16.0, and still answers [version 1](peerdrop-v1.md). Programs reach it under **Settings > App access**. With an older Waft, or a person at the other end who can pass on a code, use [Magic Wormhole or LocalSend](#without-peerdrop).
+[PeerDrop](peerdrop-v2.md) is an open protocol for programs. Waft has spoken a draft of version 2 since release 0.16.0 and still answers [version 1](peerdrop-v1.md). Programs reach it under **Settings > App access**. With an older Waft, or a person at the other end who can pass on a code, use [Magic Wormhole or LocalSend](#without-peerdrop).
 
 ## Send files to Waft
 
@@ -59,7 +59,7 @@ Waft itself has no command line. [`waft-holder`](https://github.com/Today20092/w
 
 PeerDrop lets an app send to or fetch from another app directly, with no server or account. An app can hold a token that allows one thing only: sending into one folder, or fetching one share.
 
-The spec is written to be implemented without Waft's code. It is free to use: CC0-1.0, or MIT OR Apache-2.0. Version 1 is frozen, and its name on the wire is `/peerdrop/1`. [Version 2](peerdrop-v2.md) is a separate draft. The `peerdrop` command, the Python implementation and Waft speak it. To build version 2 with an AI agent, give it [the skill for that](../../skills/implement-peerdrop/SKILL.md).
+The spec is written to be implemented without Waft's code. It is free to use: CC0-1.0, or MIT OR Apache-2.0. Version 1 is frozen, and its name on the wire is `/peerdrop/1`. [Version 2](peerdrop-v2.md) is frozen at 2.0 and uses `/peerdrop/2`. The `peerdrop` command and the Python implementation speak it. [Waft #634](https://github.com/Today20092/waft/issues/634) tracks Waft's move from the draft to the frozen release. To build version 2 with an AI agent, give it [the skill for that](../../skills/implement-peerdrop/SKILL.md).
 
 Read [the spec](peerdrop-v1.md) by what you build:
 

@@ -14,7 +14,7 @@ export const layers = [
   {
     name: "PeerDrop",
     job: "Both apps follow the same rules for permission, file checks and receipts.",
-    now: "Version 1 is frozen. Version 2 is a draft and can resume interrupted transfers.",
+    now: "Versions 1 and 2.0 are frozen. Version 2 can resume interrupted transfers.",
     proposed: "",
   },
   {
