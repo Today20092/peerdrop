@@ -105,7 +105,13 @@ fn declared(args: &[&str], reply: &Value) {
 
 fn ended(output: &std::process::Output) -> (i32, Value) {
     let out = String::from_utf8(output.stdout.clone()).unwrap();
-    assert_eq!(out.lines().count(), 1, "one line: {out}");
+    assert_eq!(
+        out.lines().count(),
+        1,
+        "expected one line from {}, got {} bytes",
+        output.status,
+        out.len()
+    );
     let value: Value = serde_json::from_str(&out).unwrap();
     let code = output.status.code().unwrap();
     assert_eq!(value["v"], 1);
@@ -188,7 +194,6 @@ fn names(folder: &Path) -> Vec<String> {
     names
 }
 
-/// Whether a file of at least `len` bytes is somewhere in `folder`.
 /// The length of the longest file in `folder`, or in a folder in it.
 fn biggest(folder: &Path) -> u64 {
     let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
@@ -199,12 +204,40 @@ fn biggest(folder: &Path) -> u64 {
     lens.max().unwrap_or(0)
 }
 
+/// Whether a file of at least `len` bytes is somewhere in `folder`.
 fn holds(folder: &Path, len: u64) -> bool {
     let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
     entries.map(|e| e.path()).any(|path| {
         let found = std::fs::metadata(&path);
         found.is_ok_and(|m| m.is_file() && m.len() >= len) || holds(&path, len)
     })
+}
+
+/// Return the running transfer once the small file is saved and another is under way.
+fn wait_for_part(b: &Machine, args: &[&str], small: &Path, partial: &Path, at_least: u64) -> Child {
+    let name = args[0];
+    let mut running = b.command(args).stdout(Stdio::piped()).spawn().unwrap();
+    let begun = std::time::Instant::now();
+    while !small.exists() || !holds(partial, at_least) {
+        if let Some(status) = running.try_wait().unwrap() {
+            let (_, reply) = ended(&running.wait_with_output().unwrap());
+            panic!(
+                "{name} ended before it could be stopped: {status}, reason {}",
+                reply["reason"]
+            );
+        }
+        if begun.elapsed() >= SOON {
+            let _ = running.kill();
+            let _ = running.wait();
+            panic!(
+                "{name} timed out: small saved {}, largest partial {} bytes, wanted {at_least}",
+                small.exists(),
+                biggest(partial)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    running
 }
 
 #[test]
@@ -288,28 +321,7 @@ fn a_fetch_is_paused_stopped_in_part_and_goes_on_later() {
     let fetch = ["fetch", "--from", "peer.link", "--into", "got", "--local"];
     let partial = b.path("got/.peerdrop-partial");
     let small = b.path("got/album/small");
-    let start = |args: &[&str], at_least: u64| {
-        let mut running = b.command(args).stdout(Stdio::piped()).spawn().unwrap();
-        let begun = std::time::Instant::now();
-        while !small.exists() || !holds(&partial, at_least) {
-            if running.try_wait().unwrap().is_some() {
-                let out = running.wait_with_output().unwrap();
-                panic!("it ended first: {}", String::from_utf8_lossy(&out.stdout));
-            }
-            if begun.elapsed() >= SOON {
-                let _ = running.kill();
-                let _ = running.wait();
-                panic!(
-                    "{} timed out: small saved {}, largest partial {} bytes, wanted {at_least}",
-                    args[0],
-                    small.exists(),
-                    biggest(&partial)
-                );
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        running
-    };
+    let start = |args: &[&str], at_least: u64| wait_for_part(&b, args, &small, &partial, at_least);
     // Pause with the small file saved and a large one under way.
     let fetching = start(&[&fetch[..], &["--id", "album"]].concat(), 1 << 20);
     let (code, reply) = b.run(&["pause", "album"]);
@@ -583,7 +595,7 @@ fn an_item_the_receiver_never_noted_is_not_called_arrived() {
     assert_eq!(b.run(&["check", "x"]).0, 0);
 }
 
-/// A receiver that reads no file until `go`, or a sharer that waits for it.
+/// Waits for `go` before sharing, reading a file or acknowledging cancellation.
 struct Slow {
     state: Arc<State>,
     inbox: Folder,
@@ -658,12 +670,55 @@ impl Destination for SlowFolder {
     }
 
     fn discard_partials(&self) -> BoxFuture<()> {
-        self.0.discard_partials()
+        let (inner, mut go) = (self.0.clone(), self.1.clone());
+        Box::pin(async move {
+            let _ = go.wait_for(|go| *go).await;
+            inner.discard_partials().await;
+        })
     }
 
     fn finish(&self, whole: bool) -> BoxFuture<Result<(), FailReason>> {
         self.0.finish(whole)
     }
+}
+
+/// Runs a `Slow` receiver on `a`, and gives its link to `b`.
+fn slow(runtime: &tokio::runtime::Runtime, a: &Machine, b: &Machine) -> (Node, Arc<Slow>) {
+    let host = Slow::new(a);
+    let node = runtime.block_on(Node::start(NodeOptions::default()));
+    let node = node.unwrap();
+    let link = runtime.block_on(node.link(Mode::Push, None));
+    std::fs::write(b.path("peer.link"), link.expose()).unwrap();
+    runtime.spawn({
+        let (node, host) = (node.clone(), host.clone());
+        async move { node.serve(host).await }
+    });
+    (node, host)
+}
+
+/// The receiver may have saved it, so the cancel is only the last problem (§3.2).
+#[test]
+fn a_cancel_without_a_receipt_leaves_a_whole_file_unconfirmed() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (a, b) = (Machine::new(), Machine::new());
+    let (node, _host) = slow(&runtime, &a, &b);
+    std::fs::write(b.path("small"), noise(10_000)).unwrap();
+    let send = ["send", "small", "--to", "peer.link", "--local", "--id", "t"];
+    let mut sending = b.command(&[&send[..], &["--progress", "--timeout", "1m"]].concat());
+    let mut sending = sending
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut told = BufReader::new(sending.stderr.take().unwrap()).lines();
+    assert!(told.any(|line| line.unwrap().starts_with("all bytes sent")));
+    // The sender waits longer for the receipt than this waits for the sender.
+    let (code, reply) = b.run(&["cancel", "t"]);
+    assert_eq!((code, &reply["cancelled"]), (0, &true.into()), "{reply}");
+    let (code, reply) = ended(&sending.wait_with_output().unwrap());
+    assert_eq!((code, &reply["reason"]), (4, &"unconfirmed".into()));
+    assert_eq!(reply["last_problem"], "cancelled", "{reply}");
+    runtime.block_on(node.close());
 }
 
 #[test]
@@ -676,15 +731,7 @@ fn the_time_given_is_kept_and_the_transfer_goes_on_later() {
         (10_000, "5s", (4, "unconfirmed")),
     ] {
         let (a, b) = (Machine::new(), Machine::new());
-        let host = Slow::new(&a);
-        let node = runtime.block_on(Node::start(NodeOptions::default()));
-        let node = node.unwrap();
-        let link = runtime.block_on(node.link(Mode::Push, None));
-        std::fs::write(b.path("peer.link"), link.expose()).unwrap();
-        runtime.spawn({
-            let (node, host) = (node.clone(), host.clone());
-            async move { node.serve(host).await }
-        });
+        let (node, host) = slow(&runtime, &a, &b);
         std::fs::write(b.path("big"), noise(len)).unwrap();
         let start = std::time::Instant::now();
         let send = ["send", "big", "--to", "peer.link", "--local", "--id", "t"];
@@ -998,13 +1045,13 @@ fn endless(a: &Machine, b: &Machine, id: &str, protocol: &str) -> Child {
         "--id",
         id,
     ];
-    let sending = b.command(&send).stdout(Stdio::piped()).spawn().unwrap();
-    let start = std::time::Instant::now();
-    while !holds(&a.path("inbox/.peerdrop-partial"), 1) || !a.path("inbox/small").exists() {
-        assert!(start.elapsed() < SOON);
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    sending
+    wait_for_part(
+        b,
+        &send,
+        &a.path("inbox/small"),
+        &a.path("inbox/.peerdrop-partial"),
+        1,
+    )
 }
 
 #[test]

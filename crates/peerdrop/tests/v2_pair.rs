@@ -1126,13 +1126,20 @@ async fn a_peer_that_was_here_a_moment_ago_is_nearby_at_once_and_no_other_is() {
         endpoint(fresh_key(), Some(&url)),
     );
     let relayed = join(&guest_far, &home_far, Some(&url)).await;
-    say_hi(join(&guest, &home, None).await, &server, &**host).await;
+    let local = join(&guest, &home, None).await;
+    let began = std::time::Instant::now();
+    say_hi(local, &server, &**host).await;
     assert!(host.offers.lock().unwrap()[0].is_nearby());
 
+    let first = began.elapsed();
     let again = say_hi(relayed, &server, &**host);
-    tokio::time::timeout(PROMPTLY, again)
-        .await
-        .expect("no wait");
+    if tokio::time::timeout(PROMPTLY, again).await.is_err() {
+        let offers = host.offers.lock().unwrap();
+        let nearby = offers.get(1).map(Incoming::is_nearby);
+        panic!(
+            "second exchange exceeded {PROMPTLY:?}, first took {first:?}, second offer nearby {nearby:?}"
+        );
+    }
     assert!(host.offers.lock().unwrap()[1].is_nearby());
     say_hi(join(&other, &home_far, Some(&url)).await, &server, &**host).await;
     assert!(!host.offers.lock().unwrap()[2].is_nearby());

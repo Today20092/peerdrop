@@ -408,6 +408,12 @@ peerdrop cancel ID --item photos/large.mov
 
 `pause` keeps what arrived. `peerdrop retry ID`, on the device that started the transfer, goes on from there. `cancel` is final. Both stop the whole transfer, or only the files you name with `--item`. A transfer over version 1 can only be cancelled as a whole.
 
+A reply of `"cancelled": true` or `"paused": true` means the running transfer accepted the request. With `--item`, the `items` list repeats the names you gave. **Check the transfer's final reply** to see what stopped. A file that already has its final name or is getting it stays saved.
+
+If you share a file and the other side cancels after you sent all the bytes, it may already have saved a copy. Without a final receipt, the `shared` event and `peerdrop list --served` say `unconfirmed`. In this case `peerdrop serve --once` exits with code 4. Check with the receiver before sending another copy.
+
+Give names from the current offer. A retry can leave out files that arrived earlier. If any name is unknown, the command returns `not_found` and stops none of the items in that request.
+
 An app moving to the background can run `peerdrop pause ID --backgrounded` for each active transfer. This tells the peer why the whole transfer paused. It cannot be combined with `--item`. If the OS stops the process before the message arrives, the peer may report a lost connection. Retry with the same ID in either case.
 
 ## When it did not arrive
