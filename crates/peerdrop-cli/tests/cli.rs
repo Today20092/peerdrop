@@ -1103,22 +1103,32 @@ const HERE: &str = "127.0.0.1/8";
 const ELSEWHERE: &str = "::1/128";
 
 #[test]
-fn lan_tcp_refreshes_the_served_link_even_outside_local_only() {
-    let machine = Machine::new();
-    let args = ["serve", "--local", "--experimental-lan-tcp"];
-    attach(&machine, HERE);
-    let mut serve = Serve::of(Moving::command(&machine, &args), &args);
+fn lan_tcp_refreshes_the_served_link_without_losing_the_port() {
     let tcp = |ready: Value| {
         peerdrop::v2::link::parse(ready["link"].as_str().unwrap())
             .unwrap()
             .lan_tcp
     };
-    let first = tcp(serve.until("ready"));
-    assert_eq!(first.len(), 1);
-    attach(&machine, ELSEWHERE);
-    assert!(tcp(serve.until("ready")).is_empty());
-    attach(&machine, HERE);
-    assert_eq!(tcp(serve.until("ready")), first);
+    // Only local_only has to replace the node on a network change.
+    for args in [
+        &["serve", "--local", "--experimental-lan-tcp"][..],
+        &[
+            "serve",
+            "--route-policy",
+            "local_only",
+            "--experimental-lan-tcp",
+        ],
+    ] {
+        let machine = Machine::new();
+        attach(&machine, HERE);
+        let mut serve = Serve::of(Moving::command(&machine, args), args);
+        let first = tcp(serve.until("ready"));
+        assert_eq!(first.len(), 1);
+        attach(&machine, ELSEWHERE);
+        assert!(tcp(serve.until("ready")).is_empty());
+        attach(&machine, HERE);
+        assert_eq!(tcp(serve.until("ready")), first, "{args:?}");
+    }
 }
 
 /// A receiver and a sender that stay on the local network, each with networks

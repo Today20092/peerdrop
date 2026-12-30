@@ -71,7 +71,8 @@ pub struct NodeOptions {
     /// list it. An experiment, off unless a person turns it on.
     pub small_batch: bool,
     /// Also listens for TCP on the local networks, on the same port number as
-    /// `port`, and says so in its links. If a peer does not answer soon and its
+    /// `port`, and says so in its links. With no port specified, TCP tries the
+    /// chosen IPv4 UDP port first. If a peer does not answer soon and its
     /// link says the same, it is tried there too: some networks block UDP. An
     /// experiment without an outside review, off unless a person turns it on.
     #[cfg(feature = "lan-tcp")]
@@ -238,8 +239,21 @@ impl Node {
             tcp: options
                 .lan_tcp
                 .then(|| {
-                    let any = SocketAddr::from(([0, 0, 0, 0], options.port.unwrap_or(0)));
-                    crate::lan_tcp::LanTcp::listen(&endpoint.secret_key().to_bytes(), any)
+                    let key = endpoint.secret_key().to_bytes();
+                    let bind = |port| {
+                        let addr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
+                        crate::lan_tcp::LanTcp::listen(&key, addr)
+                    };
+                    let port = options.port.unwrap_or(0);
+                    // A receiver saves its UDP port for the next start. Keep
+                    // old TCP links usable too, unless that port is taken.
+                    if port == 0
+                        && let Some(udp) = endpoint.bound_sockets().iter().find(|s| s.is_ipv4())
+                        && let Ok(tcp) = bind(udp.port())
+                    {
+                        return Ok(tcp);
+                    }
+                    bind(port)
                 })
                 .transpose()?,
             endpoint,
