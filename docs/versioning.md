@@ -40,8 +40,10 @@ If a release is broken, withdraw the affected archives and follow the registry c
    the package workflow. Keep the release checksums with the support matrix.
 2. After owner approval, publish `peerdrop` first. Wait for its version to
    resolve from the registry. Build the example from a fresh project using
-   that version without a patch. Dry-run `peerdrop-cli` against that library,
-   then publish the CLI and verify a clean install before announcing it.
+   that version without a patch. If `peerdrop-cli` depends on
+   `peerdrop-localsend`, publish that crate next and wait for it the same way.
+   Dry-run `peerdrop-cli` against the published crates, then publish the CLI
+   and verify a clean install before announcing it.
 3. If a check fails, stop the remaining steps. Withdraw affected archives,
    warn users, and yank broken crate versions in reverse dependency order.
    A yank does not repair existing lockfiles. Identify the last good version
