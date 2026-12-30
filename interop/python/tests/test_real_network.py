@@ -86,3 +86,44 @@ def test_the_build_id_covers_the_executable(tmp_path, monkeypatch):
         _, version, sha256 = peer.system()
         assert version == "0.2.0"
         assert sha256 == hashlib.sha256(content).hexdigest()
+
+
+def test_a_short_report_says_that_a_transfer_went_on():
+    sample = {"way": "relay", "elapsed_ms": 1200, "rtt_ms": 40, "client_sent": 35, "client_lost": 1}
+    report = {
+        "client": "windows",
+        "server": "windows",
+        "version": "0.3.1",
+        "client_sha256": "b" * 64,
+        "server_sha256": "b" * 64,
+        "contract_blake3": "a" * 64,
+        "samples": [
+            {"operation": "send", "files": 1, "file_kib": 8192, **sample},
+            {"operation": "send", "files": 1000, "file_kib": 8, **sample},
+            {"operation": "fetch", "files": 1, "file_kib": 8192, **sample},
+            {"operation": "retry", "files": 1, "file_kib": 16384, "resumed_bytes": 9 << 20, **sample},
+        ],
+    }
+    assert json.loads(network.encode(report)) == report
+    *others, last = report["samples"]
+    without = {key: value for key, value in last.items() if key != "resumed_bytes"}
+    for row in [
+        without,
+        last | {"resumed_bytes": 0},
+        last | {"resumed_bytes": 16 << 20},
+        last | {"resumed_bytes": True},
+        last | {"file_mib": 16},
+        "retry",
+    ]:
+        with pytest.raises(ValueError):
+            network.encode(report | {"samples": [*others, row]})
+    with pytest.raises(ValueError):
+        network.encode(report | {"samples": [others[0] | {"resumed_bytes": 5}, *others[1:], last]})
+
+
+def test_the_other_side_starts_from_its_input_and_cleans_up():
+    far = network.Far("-", "peerdrop", "-")
+    with far.process:
+        assert Path(far.root).is_dir()
+        assert far.do({"do": "held"}) == 0
+    assert not Path(far.root).exists()

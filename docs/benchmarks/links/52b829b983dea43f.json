@@ -1,0 +1,51 @@
+{
+  "client": "windows",
+  "client_sha256": "8c191f2d8ff8dd600023a91fd7299f7cdda66b52f1b782bae1ca6d06c6628b82",
+  "contract_blake3": "4bd5b7981a183a0663c3e8f174b80640c66789b5633cd430b8a9a821d5231f83",
+  "samples": [
+    {
+      "client_lost": 87,
+      "client_sent": 7121,
+      "elapsed_ms": 516,
+      "file_kib": 8192,
+      "files": 1,
+      "operation": "send",
+      "rtt_ms": 10,
+      "way": "direct"
+    },
+    {
+      "client_lost": 77,
+      "client_sent": 7387,
+      "elapsed_ms": 2513,
+      "file_kib": 8,
+      "files": 1000,
+      "operation": "send",
+      "rtt_ms": 7,
+      "way": "direct"
+    },
+    {
+      "client_lost": 9,
+      "client_sent": 971,
+      "elapsed_ms": 563,
+      "file_kib": 8192,
+      "files": 1,
+      "operation": "fetch",
+      "rtt_ms": 8,
+      "way": "direct"
+    },
+    {
+      "client_lost": 16,
+      "client_sent": 6903,
+      "elapsed_ms": 4856,
+      "file_kib": 16384,
+      "files": 1,
+      "operation": "retry",
+      "resumed_bytes": 8634368,
+      "rtt_ms": 7,
+      "way": "direct"
+    }
+  ],
+  "server": "windows",
+  "server_sha256": "8c191f2d8ff8dd600023a91fd7299f7cdda66b52f1b782bae1ca6d06c6628b82",
+  "version": "0.3.1"
+}

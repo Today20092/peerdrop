@@ -190,6 +190,6 @@ To repeat the run on a phone, see [the field app](../../scripts/android/field/RE
 
 ## Not measured
 
-- A `fetch` that is cut on a phone, and any phone run on the release candidate. Repeated samples, other mobile networks, and two computers in two homes.
+- A `fetch` that is cut on a phone, and any phone run on the release candidate. Repeated samples and other mobile networks. Two computers in two homes are in [long-distance.md](long-distance.md#two-homes-with-and-without-the-vpn), without the inputs above.
 - The same runs on an idle PC against Waft's main version.
 - `lan` and `wan` in [`perf-tolerance.json`](perf-tolerance.json), which come from another benchmark.
