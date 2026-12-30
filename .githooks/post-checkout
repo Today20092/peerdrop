@@ -1,0 +1,32 @@
+#!/usr/bin/env sh
+# Gives this checkout its own debug build of the workspace crates in a shared CARGO_TARGET_DIR.
+# Cargo names those crates by their path inside the workspace and compares only file times, so
+# without this one worktree's tests can pass with another worktree's build. A distinct
+# codegen-units value changes only these crates' names; dependencies stay shared. Release builds
+# are left alone, because the value would change their speed.
+# Runs on `git worktree add`. In any other checkout: sh .githooks/post-checkout
+set -eu
+
+root="$(git rev-parse --show-toplevel)"
+file="$root/.cargo/config.toml"
+[ -e "$file" ] && exit 0
+
+read_units() { sed -n 's/^codegen-units = \([0-9]*\)$/\1/p' "$1" 2>/dev/null | head -n 1; }
+
+used="$(git worktree list --porcelain | sed -n 's/^worktree //p' | while read -r tree; do
+  read_units "$tree/.cargo/config.toml" || true
+done)"
+# 300 to 999: above Cargo's default of 256, so it never matches a checkout without this file.
+units=$(($(printf %s "$root" | cksum | cut -d ' ' -f 1) % 700 + 300))
+while printf '%s\n' "$used" | grep -qx "$units"; do
+  units=$(((units - 299) % 700 + 300))
+done
+
+mkdir -p "$root/.cargo"
+{
+  echo "# Written by .githooks/post-checkout for $root; not tracked."
+  for manifest in "$root"/crates/*/Cargo.toml; do
+    crate="$(sed -n 's/^name = "\(.*\)"$/\1/p' "$manifest" | head -n 1)"
+    printf '[profile.dev.package.%s]\ncodegen-units = %s\n' "$crate" "$units"
+  done
+} >"$file"
