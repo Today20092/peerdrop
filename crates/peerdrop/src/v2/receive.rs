@@ -18,6 +18,7 @@ use super::route::{Ours, lost, why_closed};
 use super::send::CROSSING;
 use super::session::{Control, Quiet, Stall};
 use super::streams::{Arrived, Streams};
+use super::striped::{self, HaltOutcome, RecvNext, StripedItems};
 use super::{
     Accept, AcceptItem, Complete, Limits, Message, Mode, Negotiated, Offer, Unpack, capability,
     paging,
@@ -345,6 +346,13 @@ impl<'a> Run<'a> {
         let mut batch_headers = FuturesUnordered::new();
         let mut batch_bodies = FuturesUnordered::new();
         let mut batch_drains = FuturesUnordered::new();
+        let mut stripe_jobs = FuturesUnordered::new();
+        let mut stripe_commits = FuturesUnordered::new();
+        let mut striped = StripedItems::new(&self.offer.transfer_id, self.offer);
+        for (id, plan) in &waiting {
+            let is_prove = matches!(plan.way, Way::Prove(_));
+            striped.note_plan(id, plan.offset, is_prove);
+        }
         // Eligible batch items stopped by name before their record arrived:
         // maps `item_id` -> offered `size` so one in-flight record can be
         // drained cleanly without aborting the rest of the batch (§11.9).
@@ -364,14 +372,28 @@ impl<'a> Run<'a> {
                 && pieces.is_empty()
                 && batch_headers.is_empty()
                 && batch_bodies.is_empty()
-                && batch_drains.is_empty();
-            if idle && (!open || waiting.is_empty() && fetches.is_empty()) {
+                && batch_drains.is_empty()
+                && stripe_jobs.is_empty()
+                && stripe_commits.is_empty();
+            if idle && (!open || waiting.is_empty() && fetches.is_empty() && striped.is_empty()) {
+                drop((stripe_jobs, stripe_commits));
+                striped
+                    .cleanup(matches!(stopped, Some(Stop::Cancelled)))
+                    .await;
                 return stopped;
             }
             let mut ended = None;
             if open {
                 for request in fetches.ask() {
                     if let Err(error) = self.control.say(&Message::RangeRequest(request)).await {
+                        ended = Some(Stop::Lost(error));
+                        break;
+                    }
+                }
+            }
+            if open && ended.is_none() {
+                for retry in striped.take_retries() {
+                    if let Err(error) = self.control.say(&Message::StripeRetry(retry)).await {
                         ended = Some(Stop::Lost(error));
                         break;
                     }
@@ -400,7 +422,9 @@ impl<'a> Run<'a> {
                             || (arrived.header.zstd
                             && !self.negotiated.has(capability::X_COMPRESS_ZSTD))
                             || (arrived.header.mode == Mode::SmallBatch
-                                && !self.negotiated.has(capability::X_SMALL_BATCH)) =>
+                                && !self.negotiated.has(capability::X_SMALL_BATCH))
+                            || (arrived.header.mode == Mode::Striped
+                                && !self.negotiated.has(capability::X_STRIPED)) =>
                     {
                         if self.negotiated.has(capability::MULTI_TRANSFER) {
                             super::client::protocol_error(self.conn);
@@ -422,11 +446,54 @@ impl<'a> Run<'a> {
                             }
                             continue;
                         }
+                        if ours && arrived.header.mode == Mode::Striped {
+                            let take_waiting = |id: &str| {
+                                let plan = waiting.remove(id)?;
+                                let Way::Save { to, .. } = plan.way else {
+                                    waiting.insert(id.to_owned(), plan);
+                                    return None;
+                                };
+                                Some((plan.item, to, plan.offset))
+                            };
+                            match striped
+                                .arrived(
+                                    arrived,
+                                    take_waiting,
+                                    &fetches,
+                                    &mut told,
+                                    stops.token(),
+                                    &meter,
+                                )
+                                .await
+                            {
+                                Ok(job) => {
+                                    stripe_jobs.push(striped::receive_stripe(job, &meter, board));
+                                    continue;
+                                }
+                                Err(None) => continue,
+                                Err(Some((id, reason))) => {
+                                    let ended = Ended {
+                                        id: id.clone(),
+                                        result: Some(ItemResult::failed(&id, reason)),
+                                        digest: None,
+                                    };
+                                    match self.note(ended, &mut settle).await {
+                                        Ok(()) => continue,
+                                        Err(error) => {
+                                            stops.cancel();
+                                            stopped = Some(Stop::Lost(error));
+                                            continue;
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         // Taken out: a second stream for a file finds nothing.
                         let item = arrived.header.item_id.as_str();
                         told.forget(item);
                         match ours.then(|| waiting.remove(item)).flatten() {
                             Some(plan) => {
+                                striped.mark_other_mode(&plan.item.id);
                                 let stop = stops.token();
                                 jobs.push(receive_file(arrived, plan, &intents, stop, &meter, board));
                             }
@@ -472,10 +539,15 @@ impl<'a> Run<'a> {
                                     };
                                     match self.note(ended, &mut settle).await {
                                         Ok(()) => continue,
-                                        Err(error) => Stop::Lost(error),
+                                        Err(error) => {
+                                            stops.cancel();
+                                            stopped = Some(Stop::Lost(error));
+                                            continue;
+                                        }
                                     }
                                 } else {
                                     told.forget(&item_id);
+                                    striped.mark_other_mode(&item_id);
                                     let stop = stops.token();
                                     batch_bodies.push(receive_batch_item(
                                         reader,
@@ -508,7 +580,11 @@ impl<'a> Run<'a> {
                                     };
                                     match self.note(ended, &mut settle).await {
                                         Ok(()) => continue,
-                                        Err(error) => Stop::Lost(error),
+                                        Err(error) => {
+                                            stops.cancel();
+                                            stopped = Some(Stop::Lost(error));
+                                            continue;
+                                        }
                                     }
                                 } else {
                                     continue;
@@ -577,13 +653,80 @@ impl<'a> Run<'a> {
                         Err(error) => Stop::Lost(error),
                     }
                 }
+                Some(done) = stripe_jobs.next() => {
+                    turns += 1;
+                    let cancel_of = |id: &str| stops.halt_of(id) == Some(Halt::Cancel);
+                    match striped.on_stripe_done(done, cancel_of).await {
+                        RecvNext::Continue => continue,
+                        RecvNext::Commit(commit) => {
+                            stripe_commits.push(striped::commit_striped(commit, &intents));
+                            continue;
+                        }
+                        RecvNext::Stopped(id) => {
+                            board.ended(&id);
+                            let ended = Ended {
+                                id,
+                                result: None,
+                                digest: None,
+                            };
+                            match self.note(ended, &mut settle).await {
+                                Ok(()) => continue,
+                                Err(error) => Stop::Lost(error),
+                            }
+                        }
+                        RecvNext::Settled { id, result } => {
+                            board.ended(&id);
+                            let ended = Ended {
+                                id,
+                                result: Some(result),
+                                digest: None,
+                            };
+                            match self.note(ended, &mut settle).await {
+                                Ok(()) => continue,
+                                Err(error) => Stop::Lost(error),
+                            }
+                        }
+                    }
+                }
+                Some(commit) = stripe_commits.next() => {
+                    turns += 1;
+                    striped.on_commit_done(&commit.id);
+                    board.ended(&commit.id);
+                    let ended = Ended {
+                        id: commit.id,
+                        result: Some(commit.result),
+                        digest: commit.digest,
+                    };
+                    match self.note(ended, &mut settle).await {
+                        Ok(()) => continue,
+                        Err(error) => Stop::Lost(error),
+                    }
+                }
                 heard = self.control.hear_short(), if hears => match heard {
                     Ok(Message::Progress(p)) if p.transfer_id == self.offer.transfer_id => {
                         told.hear(&p);
                         continue;
                     }
+                    Ok(Message::StripeDone(done)) => {
+                        let take_waiting = |id: &str| {
+                            let plan = waiting.remove(id)?;
+                            let Way::Save { to, .. } = plan.way else {
+                                waiting.insert(id.to_owned(), plan);
+                                return None;
+                            };
+                            Some((plan.item, to, plan.offset))
+                        };
+                        match striped.on_done(done, take_waiting, &fetches, &mut told) {
+                            Ok(Some(commit)) if open => {
+                                stripe_commits.push(striped::commit_striped(commit, &intents));
+                                continue;
+                            }
+                            Ok(Some(_)) | Ok(None) => continue,
+                            Err(error) => Stop::Lost(error),
+                        }
+                    }
                     Ok(stop) => match control::Stop::heard(stop, &self.offer.transfer_id, &offered) {
-                        Ok(stop) => match self.halt(stop, (&mut waiting, &mut fetches, &mut stopped_batch), &mut settle).await {
+                        Ok(stop) => match self.halt(stop, (&mut waiting, &mut fetches, &mut stopped_batch, &mut striped), &mut settle).await {
                             Ok(None) => continue,
                             Ok(Some(stop)) => stop,
                             Err(error) => Stop::Lost(error),
@@ -604,7 +747,7 @@ impl<'a> Run<'a> {
                         let saying = n0_future::time::timeout(LAST_WORD, saying).await;
                         said = saying.map(drop).map_err(|_| Error::Timeout);
                     }
-                    match self.halt(stop, (&mut waiting, &mut fetches, &mut stopped_batch), &mut settle).await {
+                    match self.halt(stop, (&mut waiting, &mut fetches, &mut stopped_batch, &mut striped), &mut settle).await {
                         Err(error) => Stop::Lost(error),
                         Ok(Some(Stop::Paused)) if !can_pause => Stop::Left,
                         Ok(Some(stop)) => stop,
@@ -624,7 +767,7 @@ impl<'a> Run<'a> {
                     //
                     // A sender that hashes first tells how far it is. One that
                     // never did has longer (§3.4).
-                    if fetches.busy() {
+                    if fetches.busy() || striped.busy() {
                         turns += 1;
                     }
                     let hashes = waiting.values().any(|plan| plan.offset > 0);
@@ -663,10 +806,11 @@ impl<'a> Run<'a> {
     async fn halt(
         &mut self,
         stop: control::Stop,
-        (waiting, fetches, stopped_batch): (
+        (waiting, fetches, stopped_batch, striped): (
             &mut HashMap<String, Plan<'a>>,
             &mut Fetches<'a>,
             &mut HashMap<String, u64>,
+            &mut StripedItems<'a>,
         ),
         settle: &mut Settle<'_, 'a>,
     ) -> Result<Option<Stop>, Error> {
@@ -676,6 +820,7 @@ impl<'a> Run<'a> {
                 Halt::Pause(_) => Stop::Paused,
             }));
         };
+        let is_cancel = stop.halt == Halt::Cancel;
         // A running one ends itself, unless it is being given its name.
         settle.stops.stop(stop);
         for id in &ids {
@@ -691,7 +836,10 @@ impl<'a> Run<'a> {
                     stopped_batch.insert(id.clone(), size);
                 }
                 self.halted(id, settle).await?;
-            } else if fetches.halt(id) || paused {
+            } else if fetches.halt(id)
+                || matches!(striped.halt(id, is_cancel).await, HaltOutcome::SettledNow)
+                || paused
+            {
                 self.halted(id, settle).await?;
             }
         }
@@ -1052,6 +1200,7 @@ pub(crate) async fn tell(
                 Ok(Message::Cancel(c)) if c.transfer_id == offer.transfer_id => {}
                 Ok(Message::Pause(p)) if p.transfer_id == offer.transfer_id => {}
                 Ok(Message::Progress(p)) if p.transfer_id == offer.transfer_id => {}
+                Ok(ref msg) if striped::is_crossing_done(msg, &offer.transfer_id) => {}
                 Ok(_) => return Err(Error::Unexpected),
                 Err(error @ Error::Protocol(_)) => return Err(error),
                 Err(_) => {

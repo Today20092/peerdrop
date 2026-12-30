@@ -357,6 +357,9 @@ impl Serving<'_> {
         if self.route.small_batch {
             ours.capabilities.push(capability::X_SMALL_BATCH.into());
         }
+        if self.route.striped && self.host.keeps_parts() {
+            ours.capabilities.push(capability::X_STRIPED.into());
+        }
         let negotiated = Negotiated::new(self.conn.remote_id(), ours.clone(), theirs);
         let routes = negotiated.routes();
         let control_on = |path| routes.control_on(path);

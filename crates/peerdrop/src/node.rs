@@ -80,6 +80,11 @@ pub struct NodeOptions {
     /// travel sequentially on `mode = 2` batch streams between peers that both
     /// list it. An experiment, off unless a person turns it on.
     pub small_batch: bool,
+    /// Lists `x-striped` over v2 (draft extension): large seekable files
+    /// travel across parallel `mode = 3` stripe streams without pre-hashing
+    /// between peers that both list it. An experiment, off unless a person
+    /// turns it on.
+    pub striped: bool,
     /// Also listens for TCP on the local networks, on the same port number as
     /// `port`, and says so in its links. With no fixed port, the node tries
     /// another IPv4 UDP port if TCP cannot share it. If a peer does not
@@ -100,6 +105,7 @@ impl std::fmt::Debug for NodeOptions {
             .field("port", &self.port)
             .field("compress", &self.compress)
             .field("small_batch", &self.small_batch)
+            .field("striped", &self.striped)
             .finish_non_exhaustive()
     }
 }
@@ -387,6 +393,7 @@ impl Node {
                 small_batch: options.small_batch,
                 #[cfg(feature = "lan-tcp")]
                 lan_tcp: crate::lan_tcp::Listening::default(),
+                striped: options.striped,
                 strays: route::Strays::default(),
             },
         })

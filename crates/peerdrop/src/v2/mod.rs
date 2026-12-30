@@ -51,6 +51,7 @@
 //! | `packed` | §11.6 files packed with zstd, and the limits of unpacking |
 //! | `relays` | §11.8 the list of volunteer relays: entries, copies and their merge |
 //! | `batch` | §11.9 small-file batching (`x-small-batch`, `mode = 2`) |
+//! | `striped` | draft `x-striped` multi-stream striped transfers (`mode = 3`) |
 //! | `text_intent` | §11.10 what to do with a saved text, a hint |
 //! | `hold` | §11.11 what a recipient signs for a holder, with the feature `unstable-hold` |
 //!
@@ -120,6 +121,7 @@ mod share;
 mod source;
 mod status;
 mod streams;
+pub mod striped;
 mod text_intent;
 mod token;
 pub mod tree;
@@ -166,6 +168,7 @@ pub use route::{Direct, PathKind, Permissions, RoutePolicy, Services};
 pub use source::{from_paths, from_paths_keeping, from_reader};
 pub use source::{from_text, from_text_as};
 pub use status::{DeliveryCheck, DeliveryStatus, StatusItem};
+pub use striped::{StripeDone, StripeRetry, StripeSpan};
 pub use text_intent::TextIntent;
 pub use token::{Direction, Proof, token_id};
 pub use trust::{PairAs, PairedPeer, Trust};

@@ -49,6 +49,8 @@ pub(crate) struct Ours {
     /// Where this peer listens for TCP, to tell a peer that pairs with it.
     #[cfg(feature = "lan-tcp")]
     pub(crate) lan_tcp: crate::lan_tcp::Listening,
+    /// Lists `x-striped` (draft extension).
+    pub(crate) striped: bool,
     /// The connections that left the networks this end allows.
     pub(crate) strays: Strays,
 }

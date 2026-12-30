@@ -2078,6 +2078,38 @@ fn ranges_are_opt_in_on_a_first_offer_in_either_direction() {
 }
 
 #[test]
+fn striped_flag_sends_and_fetches_large_file() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let _serve = a.serve(&["--experimental-striped"]);
+    let data = noise(5 * 1024 * 1024 + 123);
+    std::fs::write(a.path("large.bin"), &data).unwrap();
+    link(&a, &b, &["--share", "large.bin"]);
+    let (code, reply) = b.run(&[
+        "fetch",
+        "--from",
+        "peer.link",
+        "--into",
+        "got",
+        "--local",
+        "--experimental-striped",
+    ]);
+    assert_eq!(code, 0, "{reply}");
+    assert!(std::fs::read(b.path("got/large.bin")).unwrap() == data);
+
+    link(&a, &b, &["--into", "received"]);
+    let (code, reply) = b.run(&[
+        "send",
+        "got/large.bin",
+        "--to",
+        "peer.link",
+        "--local",
+        "--experimental-striped",
+    ]);
+    assert_eq!(code, 0, "{reply}");
+    assert!(std::fs::read(a.path("received/large.bin")).unwrap() == data);
+}
+
+#[test]
 fn repeating_an_id_cannot_silently_ignore_a_new_route_restriction() {
     let (a, b) = (Machine::new(), Machine::new());
     let _serve = a.serve(&[]);
@@ -3835,6 +3867,10 @@ fn the_interface_describes_itself() {
         );
         assert_eq!(
             options.contains("--experimental-compress"),
+            command != "peerdrop doctor"
+        );
+        assert_eq!(
+            options.contains("--experimental-striped"),
             command != "peerdrop doctor"
         );
         assert_eq!(

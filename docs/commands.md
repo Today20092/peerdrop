@@ -226,6 +226,7 @@ The following v2 options are experimental and off by default. Discover them on t
 | Workload | Sender | Receiver | Cost or disclosure |
 | --- | --- | --- | --- |
 | Logs or other compressible data | Add `--experimental-compress` to `send` or `serve` | Add `--experimental-compress` to `fetch` or `serve` | Enable the flag on **both** sides. Sampling and packing take CPU. Encrypted length can reveal compressibility. |
+| One large seekable file to a far peer without reading it first | Add `--experimental-striped` to `send` or `serve` | Add `--experimental-striped` to `fetch` or `serve` | Enable the flag on **both** sides (draft `x-striped`). Skips the pre-offer digest read and sends 1 MiB-aligned `mode = 3` stripes. Skipped when compression is on, for non-seekable streams, or when there are already as many large files as streams. |
 | New version of a file from the same peer | Add `--experimental-ranges` to `send` or `serve` | Add `--experimental-reuse` to `fetch` or `serve` | The sender may learn that a previous copy is still present. The receiver needs space for a verified copy. |
 | A local network that blocks UDP | Add `--experimental-lan-tcp` to `send` or `serve` | Add `--experimental-lan-tcp` to `fetch` or `serve` | Enable the flag on **both** sides, also when you make the link, the code or the pairing. The device also listens for TCP on its networks. The link and the pairing name its IPv4 addresses there. The way it proves who answers has had no outside review. |
 

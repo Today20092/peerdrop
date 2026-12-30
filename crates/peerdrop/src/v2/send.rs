@@ -27,6 +27,7 @@ use super::progress::{Board, Told};
 use super::ranges::{self, GroupRange, MAX_RANGES, RangeRequest, span};
 use super::route::{Ours, Permissions, lost, why_closed};
 use super::session::{Control, Quiet};
+use super::striped::{self, PrepOutcome, StripeRetry, StripeSpan};
 #[cfg(not(target_family = "wasm"))]
 use super::worth_packing;
 use super::{
@@ -234,6 +235,7 @@ enum Word {
     /// It stopped items, or all, and their results follow.
     Stop(Stop),
     Ranges(RangeRequest),
+    StripeRetry(StripeRetry),
 }
 
 /// Successful group intervals, by start. A later retry can fill a hole.
@@ -708,6 +710,9 @@ impl Run<'_> {
                 Message::RangeRequest(more) if more.transfer_id == self.offer.transfer_id => {
                     return Ok(Word::Ranges(more));
                 }
+                Message::StripeRetry(retry) if retry.transfer_id == self.offer.transfer_id => {
+                    return Ok(Word::StripeRetry(retry));
+                }
                 stop => {
                     let stop = Stop::heard(stop, &self.offer.transfer_id, offered)?;
                     return Ok(Word::Stop(stop));
@@ -743,6 +748,8 @@ impl Run<'_> {
         let can_pause = self.control.has(capability::PAUSE);
         let packs = self.offer.hold_id.is_none() && self.control.has(capability::X_COMPRESS_ZSTD);
         let use_batch = self.offer.hold_id.is_none() && self.control.has(capability::X_SMALL_BATCH);
+        let use_striped =
+            self.offer.hold_id.is_none() && self.control.has(capability::X_STRIPED) && !packs;
         let board = Board::new(&self.offer.transfer_id);
         let mut told = Told::of(
             files
@@ -755,10 +762,13 @@ impl Run<'_> {
         // Files that go in ranges: how many are to be sent yet, and whether
         // all of those before were.
         let mut ranged: HashMap<String, (usize, usize, Coverage)> = HashMap::new();
+        let mut striped_states: HashMap<String, striped::SendState> = HashMap::new();
+        let mut stripe_preps: HashSet<String> = HashSet::new();
         // Each file, batch, or range of one starts only when its turn comes:
         // there can be very many.
         let mut turns = Turns::default();
         let mut batchable: Vec<(usize, AcceptItem)> = Vec::new();
+        let mut stripe_candidates: Vec<(usize, AcceptItem)> = Vec::new();
         for (at, want) in files {
             if let Some(ranges) = want.ranges {
                 for range in &ranges {
@@ -774,8 +784,23 @@ impl Run<'_> {
                 batchable.push((at, want));
                 continue;
             }
+            if use_striped && slots > 1 && striped::can_stripe_send(&items[at], &want) {
+                stripe_candidates.push((at, want));
+                continue;
+            }
             let size = items[at].size.map(|size| size - want.offset.unwrap_or(0));
             turns.push(Turn::File(at, want), size);
+        }
+        if stripe_candidates.len() < slots {
+            for (at, want) in stripe_candidates {
+                stripe_preps.insert(items[at].id.clone());
+                turns.push(Turn::StripePrep(at, want), Some(0));
+            }
+        } else {
+            for (at, want) in stripe_candidates {
+                let size = items[at].size.map(|size| size - want.offset.unwrap_or(0));
+                turns.push(Turn::File(at, want), size);
+            }
         }
         if batchable.len() >= 2 {
             let indices: Vec<usize> = batchable.into_iter().map(|(at, _)| at).collect();
@@ -798,7 +823,7 @@ impl Run<'_> {
         let (mut files, mut ranges, mut batches) = (0, 0, 0);
         for (_, turn) in turns.small.iter().chain(&turns.large) {
             match turn {
-                Turn::File(..) => files += 1,
+                Turn::File(..) | Turn::StripePrep(..) | Turn::Stripe { .. } => files += 1,
                 Turn::Range(..) => ranges += 1,
                 Turn::Batch(..) => batches += 1,
             }
@@ -867,6 +892,26 @@ impl Run<'_> {
                             .collect();
                         Job::Batch(batch_id, entries)
                     }
+                    Turn::StripePrep(at, want) => {
+                        let item = self.offer.items[at].clone();
+                        let source = self.sources.get(&item.id).cloned();
+                        Job::StripePrep(at, item, want, source)
+                    }
+                    Turn::Stripe { id, span, is_retry } => {
+                        let Some(state) = striped_states.get(&id) else {
+                            large -= usize::from(!small);
+                            continue;
+                        };
+                        let partial = state.partial_for(span.0).map(Box::new);
+                        Job::Stripe {
+                            id,
+                            source: state.source.clone(),
+                            file_size: state.file_size,
+                            span,
+                            partial,
+                            is_retry,
+                        }
+                    }
                 };
                 jobs.push(async move {
                     match job {
@@ -896,6 +941,96 @@ impl Run<'_> {
                             let outcomes =
                                 send_batch(conn, transfer_id, &batch_id, entries, &way).await;
                             JobDone::Batch { outcomes, small }
+                        }
+                        Job::StripePrep(at, item, want, source) => {
+                            let outcome = striped::prep_striped(
+                                item,
+                                want,
+                                source,
+                                slots as u64,
+                                way.stop.clone(),
+                                way.skip.clone(),
+                                way.board,
+                            )
+                            .await;
+                            match outcome {
+                                PrepOutcome::Ready(prep) => {
+                                    if prep.start_offset > 0 {
+                                        way.meter.resumed(prep.start_offset);
+                                    }
+                                    way.board.ended(&prep.item_id);
+                                    JobDone::StripePrep {
+                                        id: prep.item_id.clone(),
+                                        prep: Some(prep),
+                                        fallback: None,
+                                        failed: None,
+                                        small,
+                                    }
+                                }
+                                PrepOutcome::Fallback(item, want, source) => {
+                                    let id = item.id.clone();
+                                    let sent =
+                                        send_file(conn, transfer_id, &item, &want, source, &way)
+                                            .await;
+                                    way.board.ended(&id);
+                                    JobDone::StripePrep {
+                                        id,
+                                        prep: None,
+                                        fallback: Some((at, sent.is_ok())),
+                                        failed: None,
+                                        small,
+                                    }
+                                }
+                                PrepOutcome::Failed { item, skipped } => {
+                                    if !skipped {
+                                        send_short_whole(conn, transfer_id, &item, &way.stop).await;
+                                    }
+                                    let id = item.id;
+                                    way.board.ended(&id);
+                                    JobDone::StripePrep {
+                                        id,
+                                        prep: None,
+                                        fallback: None,
+                                        failed: Some(()),
+                                        small,
+                                    }
+                                }
+                                PrepOutcome::Stopped(id) => JobDone::StripePrep {
+                                    id,
+                                    prep: None,
+                                    fallback: None,
+                                    failed: None,
+                                    small,
+                                },
+                            }
+                        }
+                        Job::Stripe {
+                            id,
+                            source,
+                            file_size,
+                            span,
+                            partial,
+                            is_retry,
+                        } => {
+                            let res = striped::send_stripe(
+                                conn,
+                                transfer_id,
+                                &id,
+                                source,
+                                file_size,
+                                span,
+                                partial.map(|p| *p),
+                                way.stop.clone(),
+                                way.skip.clone(),
+                                way.meter,
+                            )
+                            .await;
+                            JobDone::Stripe {
+                                id,
+                                is_retry,
+                                cvs: res.ok(),
+                                small,
+                            }
                         }
                     }
                 });
@@ -947,6 +1082,28 @@ impl Run<'_> {
                         }
                         sending = true;
                     }
+                    Ok(Word::StripeRetry(retry)) => {
+                        let Some(state) = striped_states.get_mut(&retry.item_id) else {
+                            break Some(WireError::Malformed.into());
+                        };
+                        if let Err(error) = state.accept_retry(&retry) {
+                            break Some(error);
+                        }
+                        // It crossed a pause or cancel of this item (§4.3).
+                        if stops.halt_of(&retry.item_id).is_some()
+                            || skips.halt_of(&retry.item_id).is_some()
+                        {
+                            continue;
+                        }
+                        for span in retry.stripes.into_iter().rev() {
+                            turns.push_front_large(Turn::Stripe {
+                                id: retry.item_id.clone(),
+                                span,
+                                is_retry: true,
+                            });
+                        }
+                        sending = true;
+                    }
                     Ok(Word::Stop(stop)) => {
                         if stop.items.is_none() && stopping.is_none() {
                             deadline.as_mut().reset(Instant::now() + LAST_WORD);
@@ -975,7 +1132,70 @@ impl Run<'_> {
                             ledger.whole.insert(id, sent);
                         }
                     }
+                    Some(JobDone::StripePrep {
+                        id,
+                        prep,
+                        fallback,
+                        failed,
+                        small,
+                    }) => {
+                        large -= usize::from(!small);
+                        stripe_preps.remove(&id);
+                        if let Some(prep) = prep {
+                            let id = prep.item_id.clone();
+                            let spans = prep.initial_stripes.clone();
+                            striped_states.insert(id.clone(), striped::SendState::from_prepared(*prep));
+                            for span in spans {
+                                turns.push(
+                                    Turn::Stripe {
+                                        id: id.clone(),
+                                        span,
+                                        is_retry: false,
+                                    },
+                                    None,
+                                );
+                            }
+                            sending = true;
+                        } else if let Some((_, sent)) = fallback {
+                            ended += 1;
+                            ledger.whole.insert(id, sent);
+                        } else if failed.is_some() {
+                            ended += 1;
+                            ledger.whole.insert(id, false);
+                        }
+                    }
+                    Some(JobDone::Stripe {
+                        id,
+                        is_retry,
+                        cvs,
+                        small,
+                    }) => {
+                        large -= usize::from(!small);
+                        let sent_done = if let Some(state) = striped_states.get_mut(&id) {
+                            let done_msg = state.finish_stripe(&transfer_id, &id, is_retry, cvs);
+                            let whole = state.pending_initial == 0 && !state.failed;
+                            if state.pending_initial == 0 {
+                                ledger.whole.insert(id.clone(), whole);
+                            }
+                            done_msg
+                        } else {
+                            None
+                        };
+                        if let Some(done_msg) = sent_done {
+                            ended += 1;
+                            if stops.halt_of(&id).is_none()
+                                && skips.halt_of(&id).is_none()
+                                && let Err(error) =
+                                    self.control.say(&Message::StripeDone(done_msg)).await
+                            {
+                                break Some(error);
+                            }
+                        }
+                    }
                     None => {
+                        if !turns.is_empty() || !stripe_preps.is_empty() {
+                            continue;
+                        }
                         sending = false;
                         if !std::mem::replace(&mut all_sent, true) {
                             self.events.emit(Event::AllSent);
@@ -1145,6 +1365,15 @@ impl<T> Turns<T> {
         };
         line.pop_front().map(|(_, turn)| (turn, small_first))
     }
+
+    fn push_front_large(&mut self, turn: T) {
+        self.large.push_front((self.pushed, turn));
+        self.pushed += 1;
+    }
+
+    fn is_empty(&self) -> bool {
+        self.small.is_empty() && self.large.is_empty()
+    }
 }
 
 /// A data stream that is reset when it is dropped before its end. A stream
@@ -1164,6 +1393,12 @@ enum Turn {
     File(usize, AcceptItem),
     Range(usize, GroupRange),
     Batch(String, Vec<usize>),
+    StripePrep(usize, AcceptItem),
+    Stripe {
+        id: String,
+        span: StripeSpan,
+        is_retry: bool,
+    },
 }
 
 /// Owned inputs for one scheduled stream job.
@@ -1171,7 +1406,18 @@ enum Job {
     File(Item, AcceptItem, Option<Source>),
     Range(Item, GroupRange, Option<Source>),
     Batch(String, Vec<(Item, Option<Source>)>),
+    StripePrep(usize, Item, AcceptItem, Option<Source>),
+    Stripe {
+        id: String,
+        source: StripeSourceAlias,
+        file_size: u64,
+        span: StripeSpan,
+        partial: Option<Box<blake3::Hasher>>,
+        is_retry: bool,
+    },
 }
+
+type StripeSourceAlias = striped::StripeSource;
 
 /// Outcome of one scheduled stream job.
 enum JobDone {
@@ -1183,6 +1429,19 @@ enum JobDone {
     },
     Batch {
         outcomes: Vec<(String, bool)>,
+        small: bool,
+    },
+    StripePrep {
+        id: String,
+        prep: Option<Box<striped::PreparedStripe>>,
+        fallback: Option<(usize, bool)>,
+        failed: Option<()>,
+        small: bool,
+    },
+    Stripe {
+        id: String,
+        is_retry: bool,
+        cvs: Option<Vec<(usize, blake3::Hash)>>,
         small: bool,
     },
 }
