@@ -114,6 +114,8 @@ impl Client {
             .map_err(|e| {
                 let cause = e.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>());
                 match cause {
+                    // What answered is not TLS: LocalSend with encryption off.
+                    Some(rustls::Error::InvalidMessage(_)) => Error::NotEncrypted,
                     Some(rustls::Error::InvalidCertificate(
                         rustls::CertificateError::ApplicationVerificationFailure,
                     )) => Error::WrongDevice,

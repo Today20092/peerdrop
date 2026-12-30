@@ -1349,3 +1349,36 @@ async fn a_pin_comes_before_the_question_and_does_not_replace_it() {
     let (status, _) = post(b.port(), "prepare-upload?pin=a%20%26b", b"not json").await;
     assert_eq!(status, 429);
 }
+
+/// LocalSend with encryption off serves plain HTTP on the same port.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_without_encryption_is_told_apart_and_gets_nothing() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let peer = Peer {
+        addr: listener.local_addr().unwrap(),
+        fingerprint: "AB".repeat(32),
+    };
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counted = requests.clone();
+    tokio::spawn(async move {
+        loop {
+            let tcp = listener.accept().await.unwrap().0;
+            let counted = counted.clone();
+            let service = hyper::service::service_fn(move |_| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                async { Ok::<_, std::io::Error>(hyper::Response::new(Full::new(Bytes::new()))) }
+            });
+            tokio::spawn(
+                hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(tcp), service),
+            );
+        }
+    });
+    let a = device(Identity::generate().unwrap());
+    let items = vec![file("a.txt", b"a")];
+    let sending = send(&a, peer.clone(), items, Cancel::never(), Events::default());
+    assert_eq!(done(sending).await.error, Some(Error::NotEncrypted));
+    assert_eq!(a.info(&peer).await, Err(Error::NotEncrypted));
+    assert_eq!(a.probe(peer.addr).await, Err(Error::NotEncrypted));
+    assert_eq!(requests.load(Ordering::SeqCst), 0, "no plain request");
+}

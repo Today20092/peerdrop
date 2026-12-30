@@ -22,6 +22,7 @@
 //! # Not supported
 //!
 //! - Protocol version 1 and 3, plain HTTP, and the browser "download" direction.
+//! - A device with encryption turned off: it ends with [`Error::NotEncrypted`].
 //! - Text messages: one received is a file, and none can be sent. Folders travel
 //!   as their files' paths, so an empty folder cannot be sent.
 //! - Sending a SHA-256 (a received one is checked), and resuming.
@@ -115,6 +116,9 @@ pub enum Error {
     Busy,
     #[error("the device could not be reached, or the connection was lost")]
     Network,
+    /// A person can turn encryption on in that device's settings.
+    #[error("the device answers without encryption, which is never used")]
+    NotEncrypted,
     #[error("the device's certificate does not have the expected fingerprint")]
     WrongDevice,
     #[error("the device did not answer in time")]
