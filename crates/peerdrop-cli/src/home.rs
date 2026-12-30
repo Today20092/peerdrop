@@ -379,10 +379,11 @@ impl Home {
         // Another command may be looking for a moment; see `serving`.
         for _ in 0..10 {
             if file.try_lock().is_ok() {
-                // Of an earlier `serve`: the one that runs now writes its own.
-                match std::fs::remove_file(self.0.join("serving.json")) {
-                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
-                    _ => {}
+                // Pairing holds the same lock but publishes no receiver address.
+                if let Err(error) = std::fs::remove_file(self.0.join("serving.json"))
+                    && error.kind() != io::ErrorKind::NotFound
+                {
+                    return Err(error.into());
                 }
                 return Ok(Some(file));
             }
@@ -701,6 +702,24 @@ pub fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_pairing_claim_does_not_advertise_a_previous_receiver() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(Some(root.path().to_owned())).unwrap();
+        let running = home.claim_serving().await.unwrap().unwrap();
+        home.set_serving(&Serving {
+            peer: "previous".into(),
+            relays: vec![],
+            addrs: vec![],
+            lan_tcp: vec![],
+        })
+        .unwrap();
+        assert!(home.serving().unwrap().is_some());
+        drop(running);
+        let _pairing = home.claim_serving().await.unwrap().unwrap();
+        assert!(home.serving().unwrap().is_none());
+    }
 
     #[test]
     fn the_log_of_serve_stays_small_and_keeps_the_newest() {

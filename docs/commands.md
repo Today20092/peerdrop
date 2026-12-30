@@ -101,13 +101,53 @@ For a job that repeats, such as a nightly report:
 - **Give the link a longer life.** A link ends after 24 hours unless `--expires` says otherwise: `7d`, or `never`. Leave out `--uses 1`, and end it with `peerdrop token revoke ID` when the job ends.
 - **Use one ID for each delivery**, such as `--id nightly-report-2026-12-25`. Use it again only to go on with that delivery. If the file was written again in between, the answer is `source_changed`, even when the bytes are the same: `peerdrop check ID` says whether the first one arrived.
 - **Put the date in the file name.** A file never replaces one in the inbox. It gets a number instead: `report (2).csv`.
-- **Keep `peerdrop serve` running** on the receiver, for example with systemd, launchd or Task Scheduler, always as the same user and with the same `PEERDROP_HOME`. Links go on working after a restart.
+- **Keep `peerdrop serve` running** on the receiver as the same user and with the same `PEERDROP_HOME`. Links go on working after a restart.
 
 To leave room on a slow line for everything else, cap the speed. `--max-rate` counts bytes per second over all files at once, with K, M or G in steps of 1024. A slow rate never times the transfer out. `retry` does not remember it: give it again. A retry of a `fetch` sends nothing, so it has no use there.
 
 ```sh
 peerdrop send ./backup.tar --to inbox.secret --max-rate 2M
 ```
+
+### Receive at login
+
+`peerdrop serve install` starts a receiver now and registers it for this user.
+Stop a foreground receiver first. Keep the executable and home in place.
+There is one receiver registration per user, separate from a volunteer relay.
+Use `peerdrop serve uninstall` before changing homes or moving the program.
+Removing it leaves the files, transfer history and tokens in that home intact.
+
+The service runs plain `peerdrop serve` with the selected home, default
+`auto` routing and no public inbox. Existing permissions still apply. You
+cannot add foreground options to a service command. For a local network
+only, run `peerdrop serve --route-policy local_only` yourself.
+
+Linux uses a systemd user unit tied to the graphical session. Automatic
+startup requires a desktop that starts `graphical-session.target`. A headless
+login will not start it. Choose a program path without quotes
+or backslashes on Linux. macOS uses a launchd user agent and
+Windows uses an interactive scheduled task for your account. Its console
+may appear. Uninstall the task before installing again, even if the old
+receiver stopped. The background receiver prints no events. Windows expands
+environment variables in task paths, so use paths with at most one percent
+sign each. Let active transfers finish before uninstalling or signing out.
+Allow a few seconds for startup after installation or login, then check
+`peerdrop serve status`. Its `serving` field tells you whether a receiver is
+running in this home, including one you started by hand. A registered job
+can still show `false` if it is starting or has stopped. If the service
+manager refuses to stop it, the registration stays in place.
+
+For notifications, read `peerdrop list --arrivals --limit 10`. The newest
+completed incoming deliveries come first. A partial delivery, even one with
+some saved files, stays in `list --served` only. Each entry contains only `at_ms`
+(milliseconds since the Unix epoch) and `saved` (how many items were saved).
+The command shows up to 100 entries from the same limited history as
+`peerdrop list --served`. It never runs a command from a file name or offer.
+Polling can repeat an entry or miss one after the history rolls over.
+Use `peerdrop check ID` for the outcome of a particular delivery.
+
+The separate [MCP study](bindings/mcp-stdio.md) lets an agent try one
+generated local transfer. Installing the receiver never enables that study.
 
 ## Send fewer bytes
 
