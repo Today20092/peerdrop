@@ -144,7 +144,8 @@ impl Ticket {
 /// Of the relays that the ticket names only those in `relays` are used, so an
 /// empty list means direct connections. The endpoint is the app's, and one with
 /// an address lookup may also ask that where the sender is. A connection that
-/// then takes another relay ends with [`Error::RelayNotAllowed`].
+/// then takes another relay ends with [`Error::RelayNotAllowed`] as soon as that
+/// is seen, so a little may have crossed that relay by then, still encrypted.
 pub async fn receive(
     endpoint: &Endpoint,
     ticket: &Ticket,
@@ -161,7 +162,7 @@ pub async fn receive(
     let conn = answered(&cancel, dial).await?;
     let conn = conn.map_err(|_| Error::Unreachable)?;
     on_allowed_way(&conn, relays)?;
-    let listed = timeout(LISTING, listing(&conn, ticket.0.hash(), &cancel)).await;
+    let listed = timeout(LISTING, listing(&conn, ticket.0.hash(), relays, &cancel)).await;
     let (hashes, files) = listed.map_err(|_| Error::TimedOut)??;
     on_allowed_way(&conn, relays)?;
     Ok(Incoming {
@@ -184,12 +185,22 @@ fn permitted(way: &TransportAddr, relays: &[RelayUrl]) -> bool {
 /// address lookup or the endpoint's own settings can bring.
 fn on_allowed_way(conn: &Connection, relays: &[RelayUrl]) -> Result<(), Error> {
     let paths = conn.paths();
-    let mut used = paths.iter().filter(|path| path.is_selected());
-    if used.all(|path| permitted(path.remote_addr(), relays)) {
+    let ways = paths
+        .iter()
+        .map(|path| (path.is_selected(), permitted(path.remote_addr(), relays)));
+    if only_permitted(&ways.collect::<Vec<_>>()) {
         Ok(())
     } else {
         Err(Error::RelayNotAllowed)
     }
+}
+
+/// Whether the open `ways`, each `(selected, permitted)`, keep to what the app
+/// allowed. While none is selected, the bytes can be on any of them.
+fn only_permitted(ways: &[(bool, bool)]) -> bool {
+    let chosen = ways.iter().any(|(selected, _)| *selected);
+    ways.iter()
+        .all(|(selected, permitted)| *permitted || (chosen && !selected))
 }
 
 /// The names in `meta`, which has to hold `count` of them. The number comes
@@ -232,6 +243,7 @@ async fn answered<T>(cancel: &Cancel, work: impl Future<Output = T>) -> Result<T
 async fn listing(
     conn: &Connection,
     root: Hash,
+    relays: &[RelayUrl],
     cancel: &Cancel,
 ) -> Result<(Vec<Hash>, Vec<Item>), Error> {
     let (all, last) = (ChunkRanges::all, ChunkRanges::last_chunk);
@@ -242,7 +254,7 @@ async fn listing(
     };
     // One hash of 32 bytes for the names, then one for each file.
     let most = 32 * (MAX_FILES as u64 + 1);
-    let (end, list) = whole(at.next(), most, cancel).await?;
+    let (end, list) = whole(at.next(), most, conn, relays, cancel).await?;
     let list = HashSeq::new(list).ok_or(Error::Protocol("a malformed list"))?;
     let mut hashes = list.iter();
     let of_names = hashes.next().ok_or(Error::Protocol("an empty list"))?;
@@ -250,7 +262,7 @@ async fn listing(
     let EndBlobNext::MoreChildren(at) = end.next() else {
         return Err(Error::Protocol("no names"));
     };
-    let (mut end, meta) = whole(at.next(of_names), MAX_NAMES, cancel).await?;
+    let (mut end, meta) = whole(at.next(of_names), MAX_NAMES, conn, relays, cancel).await?;
     let meta = names(&meta, hashes.len())?;
 
     let mut files = Vec::with_capacity(hashes.len());
@@ -268,6 +280,7 @@ async fn listing(
             match answered(cancel, at.next()).await? {
                 BlobContentNext::More((next, piece)) => {
                     piece?;
+                    on_allowed_way(conn, relays)?;
                     at = next;
                 }
                 BlobContentNext::Done(end) => break end,
@@ -301,7 +314,13 @@ async fn start(
 }
 
 /// A blob of at most `most` bytes, in memory.
-async fn whole(at: AtBlobHeader, most: u64, cancel: &Cancel) -> Result<(AtEndBlob, Bytes), Error> {
+async fn whole(
+    at: AtBlobHeader,
+    most: u64,
+    conn: &Connection,
+    relays: &[RelayUrl],
+    cancel: &Cancel,
+) -> Result<(AtEndBlob, Bytes), Error> {
     let (mut at, size) = answered(cancel, at.next()).await??;
     if size > most {
         return Err(Error::Protocol("a list that is too long"));
@@ -313,6 +332,7 @@ async fn whole(at: AtBlobHeader, most: u64, cancel: &Cancel) -> Result<(AtEndBlo
                 if let BaoContentItem::Leaf(leaf) = piece? {
                     bytes.extend_from_slice(&leaf.data);
                 }
+                on_allowed_way(conn, relays)?;
                 at = next;
             }
             BlobContentNext::Done(end) => return Ok((end, bytes.freeze())),
@@ -352,8 +372,8 @@ impl ReceiveReport {
 pub struct Incoming {
     /// A new id for this receive, as for destinations that name one.
     pub id: String,
-    /// The names are the sender's word. The sizes and hashes are proven.
-    pub files: Vec<Item>,
+    /// Each item's id is its place here, so an app must not change the list.
+    files: Vec<Item>,
     conn: Connection,
     root: Hash,
     hashes: Vec<Hash>,
@@ -370,6 +390,13 @@ impl std::fmt::Debug for Incoming {
 }
 
 impl Incoming {
+    /// What the sender has. The names are its word; the sizes and hashes are
+    /// proven. To take only some, name their ids in `Accepted::items`.
+    #[must_use]
+    pub fn files(&self) -> &[Item] {
+        &self.files
+    }
+
     /// Fetches the files that `accepted` takes into its destination.
     ///
     /// The `cancel` of `accepted`, and the one given to [`receive`], stop it.

@@ -80,7 +80,7 @@ async fn every_file_arrives_in_its_folder() {
     ];
     let (_sender, ticket) = share(&sent).await;
     let incoming = ask(&ticket).await.unwrap();
-    let sizes: Vec<_> = incoming.files.iter().map(|f| f.size.unwrap()).collect();
+    let sizes: Vec<_> = incoming.files().iter().map(|f| f.size.unwrap()).collect();
     assert_eq!(sizes, [3_000_001, 0, 3]);
     let to = tempfile::tempdir().unwrap();
     let mut accepted = into(to.path(), &incoming.id);
@@ -126,6 +126,15 @@ async fn a_relay_is_used_only_when_the_app_allows_it() {
     assert!(permitted(&way, &[relay]) && !permitted(&way, &[]));
     assert_eq!(ask(&ticket).await.unwrap_err(), Error::RelayNotAllowed);
     assert_eq!(format!("{ticket:?}"), "Ticket(…)");
+}
+
+#[test]
+fn every_open_way_counts_while_none_is_selected() {
+    let ok = only_permitted;
+    assert!(ok(&[(true, true), (false, false)]));
+    assert!(!ok(&[(true, false), (false, true)]));
+    assert!(!ok(&[(false, true), (false, false)]));
+    assert!(ok(&[(false, true)]) && ok(&[]));
 }
 
 #[test]

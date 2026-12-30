@@ -2,13 +2,13 @@
 
 Receive from [sendme](https://github.com/n0-computer/sendme) in an app that uses `peerdrop`: the same
 `Accepted`, `Destination`, `Cancel` and `Events`. It keeps
-[the rules for an adapter crate](../../docs/bindings/adapter-crates.md).
+[the rules for an adapter crate](https://github.com/Today20092/peerdrop/blob/main/docs/bindings/adapter-crates.md).
 
 ```rust,ignore
 let ticket: Ticket = pasted.parse()?;
 // Direct connections only. To allow a relay, name it: `ticket.relays()` lists the ticket's.
 let incoming = peerdrop_sendme::receive(&endpoint, &ticket, &[], cancel).await?;
-show(&incoming.files); // names, and sizes that are already proven
+show(incoming.files()); // names, and sizes that are already proven
 let report = incoming.accept(accepted).await;
 ```
 
@@ -18,7 +18,7 @@ let report = incoming.accept(accepted).await;
 - sendme tells its sender nothing about what was saved.
 
 It received from the unmodified sendme 0.37.3
-[on one Windows computer](../../docs/protocol/compatibility/bridges.md#the-sendme-crate). It is **not yet
+[on one Windows computer](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/compatibility/bridges.md#the-sendme-crate). It is **not yet
 tested** over a real network, over a relay or on other systems, and not published. It does not send, resume or
 run in browsers.
 

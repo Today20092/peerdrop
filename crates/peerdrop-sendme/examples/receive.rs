@@ -16,7 +16,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let direct = Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled);
     let endpoint = direct.bind().await?;
     let incoming = receive(&endpoint, &ticket, &[], Cancel::never()).await?;
-    for file in &incoming.files {
+    for file in incoming.files() {
         let name = peerdrop::path::visible(file.path.as_deref().unwrap_or_default());
         println!("{name}: {} bytes", file.size.unwrap_or_default());
     }
