@@ -154,7 +154,7 @@ impl From<Error> for Reply {
             }
             Error::TimedOut => Self::fail(Exit::Unreachable, "timeout", message),
             Error::ConnectionLost => Self::fail(Exit::Unreachable, "connection_lost", message),
-            Error::NotFound => Self::fail(Exit::Failed, "delivery_gone", message),
+            Error::NotFound => Self::fail(Exit::Conflict, "delivery_gone", message),
             Error::Damaged | Error::Protocol(_) => Self::fail(Exit::Failed, "protocol", message),
             Error::Cancelled => Self::fail(Exit::Cancelled, "cancelled", message),
             Error::Declined(DeclineReason::TooLarge) => {
@@ -166,6 +166,11 @@ impl From<Error> for Reply {
             _ => Self::fail(Exit::Failed, "failed", message),
         }
     }
+}
+
+#[test]
+fn files_that_are_gone_have_the_exit_code_of_other_commands() {
+    assert_eq!(Reply::from(Error::NotFound).exit, Exit::Conflict);
 }
 
 #[test]
