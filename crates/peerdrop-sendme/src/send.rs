@@ -12,7 +12,7 @@ use bao_tree::io::EncodeError;
 use bao_tree::io::fsm::{encode_ranges_validated, outboard_post_order};
 use bao_tree::io::outboard::PostOrderMemOutboard;
 use bao_tree::{BaoTree, BlockSize, ChunkNum};
-use iroh::endpoint::{Builder, Incoming as Arriving, RelayMode, SendStream};
+use iroh::endpoint::{Builder, Incoming as Arriving, RelayMode, SendStream, WriteError};
 use iroh::{RelayMap, SecretKey};
 use iroh_blobs::format::collection::Collection;
 use iroh_blobs::protocol::{ERR_INTERNAL, ERR_PERMISSION, Request};
@@ -404,6 +404,7 @@ impl Shared {
         progress.say();
         let mut answered = Vec::new();
         let mut unsent = 0;
+        let mut last = Bytes::new();
         let mut brought = false;
         // The request can name a child 2^60, so its children set no pace here.
         for (at, blob) in self.blobs.iter_mut().enumerate() {
@@ -418,6 +419,7 @@ impl Shared {
                 relays: &self.relays,
                 left: &self.left,
                 conn,
+                last: &mut last,
                 written: 0,
                 error: None,
             };
@@ -450,9 +452,32 @@ impl Shared {
             answered.push((at, new));
         }
         progress.say();
-        _ = stream.finish();
+        // The end goes in the packet of the last byte. sendme leaves once it has
+        // that byte, and an end that comes later is never acknowledged.
+        let end = async {
+            stream.write_all(&last).await?;
+            _ = stream.finish();
+            Ok::<_, WriteError>(())
+        };
+        match timeout(SILENCE, end).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => return Err(Error::ConnectionLost),
+            Err(_) => return Err(Error::TimedOut),
+        }
         let time = SILENCE + Duration::from_secs(unsent.min(UNSENT) / SLOWEST);
-        match timeout(time, stream.stopped()).await {
+        // sendme does not read the end either, so it stops the stream once it has
+        // the last byte. Its acknowledgement can come a little after that.
+        let mut tries = 25;
+        let ended = async {
+            loop {
+                match stream.stopped().await {
+                    Ok(Some(_)) if tries > 0 => tokio::time::sleep(Duration::from_millis(20)).await,
+                    ended => break ended,
+                }
+                tries -= 1;
+            }
+        };
+        match timeout(time, ended).await {
             Ok(Ok(None)) => {
                 for (at, ranges) in answered {
                     self.blobs[at].acknowledged |= ranges;
@@ -694,6 +719,8 @@ struct Writer<'a> {
     conn: &'a Connection,
     relays: &'a [RelayUrl],
     left: &'a AtomicU64,
+    /// What was written last, which waits for what follows.
+    last: &'a mut Bytes,
     written: u64,
     error: Option<Error>,
 }
@@ -705,12 +732,17 @@ impl AsyncStreamWriter for Writer<'_> {
 
     async fn write_bytes(&mut self, data: Bytes) -> io::Result<()> {
         let bytes = data.len() as u64;
+        // An empty file has an empty piece, which must not push out the last one.
+        if bytes == 0 {
+            return Ok(());
+        }
         let done = if spend(self.left, bytes).is_err() {
             Err(Error::TooMuch)
         } else if let Err(error) = on_allowed_way(self.conn, self.relays) {
             Err(error)
         } else {
-            match timeout(SILENCE, self.stream.write_all(&data)).await {
+            let before = std::mem::replace(self.last, data);
+            match timeout(SILENCE, self.stream.write_all(&before)).await {
                 Ok(Ok(())) => Ok(()),
                 Ok(Err(_)) => Err(Error::ConnectionLost),
                 Err(_) => Err(Error::TimedOut),

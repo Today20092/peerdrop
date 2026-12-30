@@ -243,6 +243,41 @@ async fn a_receiver_that_vanishes_after_the_last_byte_has_all_of_it() {
     assert!(report.sent(), "{report:?}");
 }
 
+/// As sendme does: it knows the sizes, so it never reads up to the end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receiver_that_leaves_at_the_last_byte_has_all_of_it() {
+    let files = || {
+        let mut empty = file("empty", &held(Vec::new()));
+        // It is opened after the last byte went out, to see whether it grew.
+        empty.source = Some(Source::new(
+            || -> BoxFuture<std::io::Result<SourceReader>> {
+                Box::pin(async {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    Ok(Box::pin(tokio::io::empty()) as SourceReader)
+                })
+            },
+        ));
+        vec![file("a", &held(noise(100_000))), empty]
+    };
+    let from = device().await;
+    let first = sending(files(), Cancel::never()).await;
+    let conn = first.connect(&from).await;
+    let mut bytes = vec![0; get(&conn, first.root(), ChunkRangesSeq::all()).await];
+    for stays in [Duration::ZERO, Duration::from_millis(100)] {
+        let sending = sending(files(), Cancel::never()).await;
+        let conn = sending.connect(&from).await;
+        let mut answer = write(&conn, GetRequest::all(sending.root()).into()).await;
+        answer.read_exact(&mut bytes).await.unwrap();
+        drop(answer);
+        // Its word that it wants no more comes before its last acknowledgement.
+        tokio::time::sleep(stays).await;
+        leave(conn).await;
+        let report = timeout(Duration::from_secs(2), sending.ended).await;
+        let report = report.expect("it still waits").unwrap();
+        assert!(report.sent(), "{report:?}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn one_device_at_a_time_and_none_that_is_silent_keeps_the_place() {
     let sending = sending(vec![file("a", &held(noise(40 << 20)))], Cancel::never()).await;

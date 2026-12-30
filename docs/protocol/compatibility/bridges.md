@@ -54,6 +54,11 @@ names were the same each time:
 | On one PC without a relay: folders of 600 MB and 1.5 GB, with an empty file, two equal files and a name with `ö` and `&` | `sent` |
 | The 600 MB folder, with sendme killed after 74 to 167 MB and started again half a minute later (four times) | `Unproven` three times. Once sendme fetched all of it again, and it was `sent` |
 | Between two Windows PCs, a folder with a 200 MB file and an empty one, by a ticket with a public relay and addresses. It took about 4 seconds, over a direct connection | `sent` |
+| On one PC without a relay: a folder with a 60 MB and an empty file, 54 times | `sent` each time |
+
+Those 54 runs came after a fix. Before it about one in five whole deliveries was not seen as whole, because sendme
+leaves as soon as it has the last byte. With the fixed code 600 MB was `sent`, and a killed and resumed one was
+`Unproven`. The run between two PCs and the one with 1.5 GB are older than the fix.
 
 Not checked: files that go over a relay, and other systems.
 
