@@ -12,6 +12,7 @@ It speaks version 1 of the protocol, `/peerdrop/1`, and [version 2](https://gith
 | `Folder`           | Saves into one folder: no overwriting, no way out of it, resumes cut-off files     |
 | `token`            | Permission for one program to do one thing, until it expires or you revoke it. It can be for one peer, and for so many uses or bytes |
 | `private`          | Makes files and folders that only this user can read                               |
+| `relay_server`     | Lets a native app run a relay for the devices it allows. Enable the optional `relay-server` feature |
 | `wire`             | The messages alone, with no networking                                             |
 | `v2`               | Version 2: `Node::connect_v2` sends, and `serve` answers it beside version 1       |
 
