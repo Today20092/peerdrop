@@ -1154,7 +1154,7 @@ mod tests {
     async fn an_unavailable_explicit_tcp_port_is_not_replaced() {
         for ip in [
             Ipv4Addr::LOCALHOST,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             Ipv4Addr::UNSPECIFIED,
         ] {
             let busy = std::net::TcpListener::bind((ip, 0)).unwrap();

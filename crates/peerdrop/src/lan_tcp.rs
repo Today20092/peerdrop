@@ -54,10 +54,10 @@ impl LanTcp {
 
     /// [`bind`](Self::bind), also on all networks of this device.
     pub(crate) fn listen(key: &[u8; 32], addr: SocketAddr) -> Result<Self, Error> {
-        // Windows permits a per-card bind over a running wildcard server. Check without listening.
-        #[cfg(windows)]
+        // A per-card bind can succeed over a wildcard server. Check without listening.
+        #[cfg(any(windows, target_os = "macos"))]
         if addr.ip().is_unspecified() && addr.port() != 0 {
-            Socket::new(Domain::for_address(addr), Type::STREAM, None)
+            listener_socket(addr)
                 .and_then(|socket| socket.bind(&addr.into()))
                 .map_err(Error::connection)?;
         }
@@ -347,14 +347,20 @@ impl Listeners {
     }
 }
 
+fn listener_socket(addr: SocketAddr) -> std::io::Result<Socket> {
+    let socket = Socket::new(Domain::for_address(addr), Type::STREAM, None)?;
+    #[cfg(unix)]
+    socket.set_reuse_address(true)?;
+    Ok(socket)
+}
+
 /// The kernel answers the SYN before accept. Windows uses the bound address
 /// to choose the card. On Unix keep the socket to it before it can answer.
 fn listen(addr: SocketAddr, (own, index): (IpAddr, u32)) -> std::io::Result<TcpListener> {
-    let socket = Socket::new(Domain::for_address(addr), Type::STREAM, None)?;
+    let socket = listener_socket(addr)?;
     socket.set_nonblocking(true)?;
     #[cfg(unix)]
     {
-        socket.set_reuse_address(true)?;
         // Older Linux may refuse the option. Only loopback has no other
         // route to consider before we know who is calling.
         if let Err(error) = crate::nearby::keep_on(&socket, own, index)
@@ -528,6 +534,29 @@ mod tests {
         let _client = TcpStream::connect(bound).await.unwrap();
         assert_eq!(here.accept().await.unwrap().0.local_addr().unwrap(), bound);
         assert_eq!(here.reachable(), [bound]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_wildcard_server_owns_the_port_even_when_each_card_can_bind() {
+        let busy = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let addr = busy.local_addr().unwrap();
+        // The per-card binds alone would all succeed on this Mac.
+        let mut cards = Listeners {
+            addr,
+            sockets: Vec::new(),
+            has_lan: false,
+        };
+        cards.follow(&Networks::now()).unwrap();
+        assert!(!cards.sockets.is_empty());
+        drop(cards);
+
+        assert!(matches!(
+            LanTcp::listen(&[1; 32], addr),
+            Err(Error::Connection(_))
+        ));
+        drop(busy);
+        LanTcp::listen(&[1; 32], addr).unwrap();
     }
 
     #[cfg(target_os = "macos")]
