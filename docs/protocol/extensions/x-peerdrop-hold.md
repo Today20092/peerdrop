@@ -1,6 +1,9 @@
 # Holding a file on a chosen device
 
 **Draft for [#184](https://github.com/Today20092/peerdrop/issues/184), 2026-12-27.**
+Settled for building in [#263](https://github.com/Today20092/peerdrop/issues/263), 2026-12-30:
+[the five rules](#the-five-rules), [what others can learn](#what-a-holder-and-a-stranger-can-learn-or-do)
+and [the slices](#build-it-in-slices).
 [ADR 0003](../../adr/0003-offline-delivery.md) accepts the experiment. Nothing here is
 implemented, reserved or required for v2.0. The [v2 specification](../peerdrop-v2.md)
 still governs every ordinary transfer. See [alternatives and precedents](../../research-holding-2026-12-27.md).
@@ -36,14 +39,302 @@ H initiates pickup when R is reachable. No assumption that an offline R received
 link from S. If all three cannot establish the following permissions, keep the job local.
 
 - S explicitly chooses H and R. H authorizes S to use a bounded amount of its storage.
-- R has already authorized this S and H, with an expiry, size ceiling and permitted
-  destination policy. All parties must be able to verify that authorization offline.
-  A paired device, a greeting or an ordinary inbox grant alone is insufficient.
-- Check current grants, identities, local blocks and route restrictions on each leg
+- R has already signed a [permission](#1-the-recipients-permission) for this S, either for
+  one named H or for any holder that S picks. A paired device, a greeting or an
+  ordinary inbox grant alone is insufficient. The folder that R saves to stays in
+  R's own records, because H would read it in a permission.
+- Check current permissions, identities, local blocks and route restrictions on each leg
   before reserving, resuming or releasing bytes. R still controls its final save.
   Refuse unverifiable authority or time. Offline revocation can take effect remotely
-  only when learned or when the grant expires. Exclude routes whose policy cannot
+  only when learned or when the permission expires. Exclude routes whose policy cannot
   be enforced independently on both legs.
+
+## The five rules
+
+S is the sender, H the holder and R the recipient. Each consent is off until its person
+gives it. "The app" is the program that uses the PeerDrop library.
+
+| Consent | Who gives it | Default | How it is taken back |
+| --- | --- | --- | --- |
+| Use this holder for this send | S, by choosing H | No holder | S sends `stop`. New sends stop at once |
+| Use my space | H, by its app's answer to each `reserve` | `denied` | H answers `denied`, and may drop what it has. S reads `dropped` |
+| Reach me through this holder, or through any that this sender picks | R, for one S at a time | None | R forgets the permission. From then on R refuses every copy that comes under it, also from an H that never heard of it |
+
+### Signed statements
+
+R signs two things that H passes on: a permission and a result. S signs one: the
+proof of a placement. All three use the form of the entry in
+[§11.8](../peerdrop-v2.md#118-volunteer-relays-x-relay-list), so no peer has to write JSON
+in one exact form:
+
+```text
+{ "body": base64url without padding, "sig": 128 lowercase hex characters }
+sig = Ed25519 by the signer's peer key, over: label | 0x00 | the bytes that `body` decodes to
+```
+
+| Statement | Signer | Label |
+| --- | --- | --- |
+| Permission | R | `peerdrop x-peerdrop-hold permission v1` |
+| Proof | S | `peerdrop x-peerdrop-hold proof v1` |
+| Result | R | `peerdrop x-peerdrop-hold result v1` |
+
+- A permission and a result decode to at most 512 bytes, so either fits a frame at
+  the smallest `max_control_bytes`. The sealing slice sets the bound of the proof.
+- The object follows §3.2. A missing field, a field that appears twice, another form
+  of base64url, or a bad signature makes the whole statement invalid. An invalid
+  statement counts as none.
+- A reader ignores a field that it doesn't know, and passes the bytes on unchanged. So
+  a new field can never narrow what a statement allows. A narrower one needs a new label.
+- The signer is the peer that the reader expects. It never takes the key from the body alone.
+
+A signature is chosen over a keyed digest because H and S must both check it
+while R is offline, and neither may be able to make one.
+
+### 1. The recipient's permission
+
+**Rule.** S uses a holder for R only under a permission that R signed before it went
+offline. It names one holder, or it says `any`: any holder that this sender picks.
+
+```json
+{ "permission_id": "7Qm2xV9sKfLr4TzB1nWc8A", "recipient": "<64 hex>", "sender": "<64 hex>",
+  "holder": "any", "max_sealed_bytes": 21474836480,
+  "signed_ms": 1798650000000, "expires_at_ms": 1801242000000 }
+```
+
+| Field | Rule |
+| --- | --- |
+| `permission_id` | An id (§3.2) with at least 128 random bits. It names the permission in R's records and gives no access |
+| `recipient`, `sender` | Peer IDs. `recipient` is the key that signed |
+| `holder` | A peer ID, or exactly `any`. Leaving it out is invalid, so that a lost field can never widen a permission. No two of the three IDs are equal |
+| `max_sealed_bytes` | The largest sealed file of one placement, at least 1 |
+| `signed_ms`, `expires_at_ms` | Unix milliseconds. `expires_at_ms` is later than `signed_ms`, by at most 7,776,000,000 (90 days) |
+
+**Who consents.** R's person allows one S, with a switch that is off. `any` is a second
+switch for that S, also off. Its text has to say that devices R has never heard of
+will learn R's peer ID, its address and when it is online. Pairing gives neither. While
+a switch is on, R signs a fresh permission when it meets S and less than half of
+the time is left. A renewal never turns a named holder into `any`, and never goes
+past an end date that the person set.
+
+**How it travels.** R gives it to S in an `allow` message on their own session. S shows it to
+H in `reserve`. H gives it back to R in `present`. It isn't secret: whoever finds one
+can't use it without S's key.
+
+**How H checks it, with R offline.** All of these hold, else `denied`:
+
+1. The statement is valid, and `recipient` signed it.
+2. `sender` is the peer at the other end of this session.
+3. `holder` is H's own peer ID, or `any`.
+4. `sealed_bytes` is at most `max_sealed_bytes`.
+5. H's clock is known. `signed_ms` is at most 10 minutes ahead of it, and `expires_at_ms` is
+   later than it. H cuts the deadline of the placement to `expires_at_ms`.
+
+S runs the same checks first, so that a stale permission costs no connection. H
+can't learn that R took a permission back. That costs only H's space, because
+**R decides again when H comes**.
+
+**How R checks it.** H may be a stranger to R. [§9.1](../peerdrop-v2.md#91-who-may-offer) makes
+R refuse strangers from other networks, so this is a new way to reach R, and it stays
+narrow. While R has a live permission, a stranger may open a session and send one
+`present`, nothing else. R goes on only if all of these hold:
+
+1. R's own signature is on the permission, and R's records still list its ID as live.
+2. S's proof is valid. It names this permission, the peer at the other end as holder, R,
+   the size, the digest of the sealed file and the deadline.
+3. Neither S nor H is blocked or unpaired, R's route policy allows this path, and the
+   deadline isn't over.
+
+Only then does R read the envelope, ask its person if its settings say so, or take a
+byte. The proof keeps a permission for `any` safe: only a holder that S signed for can
+use it. The limits of §9.1 for strangers bound the sessions and the prompts. If R's signature and
+S's proof are valid and only the ID is no longer live, R answers with a signed `withdrawn`
+(rule 2). Any other failure ends the session without a reason.
+
+| When | What happens |
+| --- | --- |
+| S loses the permission | No holder is used. R gives another when they meet |
+| R loses its records | Every earlier permission counts as taken back |
+| It expires | No new `reserve`. A placement never outlives its permission |
+| R takes it back | R marks the ID before the switch shows off, then tells S with `revoke`. S stops using it and stops its placements under it. R repeats `revoke` until S answers or the permission has expired |
+| Unpairing or blocking S | Takes back all of R's permissions for S |
+| S, H or R restarts | R's live and revoked IDs, and S's permission, are on disk before anyone is told |
+
+A permission that S alone could write, for "any holder", was the other design. It is
+refused because R's address and presence are R's to give.
+
+### 2. The recipient's signed result
+
+**Rule.** Only a result that R signed ends a send. What H says by itself never does.
+
+```json
+{ "hold_id": "trial-01", "recipient": "<64 hex>", "sender": "<64 hex>",
+  "sealed_blake3": "<64 hex>", "outcome": "declined", "signed_ms": 1798736400000 }
+```
+
+| `outcome` | R says | S then |
+| --- | --- | --- |
+| `saved` | The file is verified and durably saved | Ends the send as saved |
+| `declined` | R's person, or a rule that they set, doesn't want this file | Ends the send as declined. A new try needs S's person |
+| `withdrawn` | R no longer takes copies this way. It says nothing about the file | Keeps the send, for a direct delivery or another permitted holder |
+
+Nothing else is signed. No answer, no room, busy and a failed write are not final:
+R says `later` and H tries again until the deadline. An unknown `outcome` is no result.
+A recipient that can't confirm a durable save, such as a browser, can't take part yet.
+
+**Who consents.** `declined` needs a person's "no", or a rule that they set. Silence and
+a closed window are `later`.
+
+**How it is checked.** R signs only for a placement whose proof it verified, so H can't make
+it sign for something else. R stores the result before it sends it, keeps to one result for each `hold_id`,
+and repeats the same bytes when asked. H checks signature, `recipient`, `sender`,
+`hold_id` and digest, stores the result, deletes the sealed file and passes the bytes on. S makes
+the same checks against its own record, whoever brought the result. `signed_ms` is R's
+clock and only for display. If S ever holds two valid results for one `hold_id`, `saved` wins.
+
+| When | What happens |
+| --- | --- |
+| H says "declined" or "saved" without a valid result | S shows "unconfirmed" at most, and the send stays open |
+| The result is lost on the way | H repeats it to S, and R repeats it to H |
+| H is gone, or keeps the result back | S asks R itself with `status` when they next meet |
+| The deadline passes first | H and R keep the result 30 days longer, without file or names. After that S shows "unconfirmed" for good |
+| S stopped the send, and R had already saved | S gets the result. The save wins |
+| R restarts between saving and signing | R follows the order of §9.3. It signs `saved` only when its records and disk prove it |
+
+H sees the outcome. It could be encrypted for S, but H then couldn't tell a real result
+from an invented one, and has to know when to delete.
+
+### 3. The holder's app decides first
+
+**Rule.** H reserves nothing, on disk or in its count, before its app said yes to this request.
+An app that sets no such decision answers `denied`.
+
+The library checks the frame, then the five points of rule 1, then whether it knows the
+`hold_id` already. Only then does it ask the app. The app gets S, R, `sealed_bytes`, the
+deadline, whether the permission names H or says `any`, and what is reserved and stored
+now, in all and for this S. It answers one of:
+
+- **allow**, optionally with an earlier deadline and a speed limit;
+- **full**: not now, whatever the reason (space, count, data for today);
+- **denied**: not this request.
+
+After "allow", the library reserves space and count in one step. If another request took
+the room meanwhile, the answer is `full`. The app has 10 seconds, because this is a rule
+and not a question to a person. After that nothing is reserved and H gives no answer.
+
+**Strangers.** A holder that takes unknown senders says so in its app, off by default. It lets
+a stranger open a session for `reserve`, `commit`, `status`, `stop` and the one reserved upload.
+Its ordinary inbox stays closed to them. A permission doesn't protect H from abuse:
+anybody can make two keys and sign one. H is protected by its limits in all, by
+address and for each sender, which hold before anything is stored. Limits for each
+sender alone don't stop somebody with many keys.
+
+**Speed.** The app can set bytes per second for one placement and for all, also while one runs.
+H slows down by reading or writing less, so nothing changes on the wire. The lowest limit
+is 16 KiB/s, so that a slow transfer doesn't look like a dead one (§3.4). `reserved`
+may carry `max_rate`, so that S can choose another holder for a large file. The library
+reports bytes in and out for each placement, which is what a data limit counts.
+
+| When | What happens |
+| --- | --- |
+| No upload starts, or it stands still | The reservation ends after 15 minutes without verified progress |
+| The app changes its mind | It drops the placement: H deletes the file, stores `dropped` and tells S at the next `status` |
+| H restarts | It counts records and files again, and removes what expired, before it answers anybody |
+| The same `reserve` comes again | The stored answer, without asking the app or counting twice. Other values under the same `hold_id` are `denied` and change nothing |
+
+### 4. Full, denied and unreachable
+
+**Rule.** The library gives the app one of these, and never folds two into one. It doesn't
+choose the next holder: that is the app's.
+
+| Answer | From | It means | May the app try the next holder? |
+| --- | --- | --- | --- |
+| `reserved` | H | Room is kept until `reserve_until_ms` | – |
+| `full` | H | No room now. The same request may work later | Yes |
+| `denied` | H | H won't take this request. Asking again doesn't help | Yes |
+| not permitted | S's own check | No permission of R fits. H was not contacted | Yes, if one fits the next holder |
+| unsupported | S's own view | H is there and doesn't have the experiment on | Yes |
+| unreachable | S's own view | No connection, or no answer in 30 s | Yes, before `commit` was sent. After it, see below |
+
+H gives `denied` no reason, and its app may keep one for its own user. A lost answer
+to `reserve` is harmless: no file bytes went, and the room frees itself. **A lost answer to `commit`
+is not.** H may have the whole file. S asks `status` or sends `stop` until H answers. If the app
+moves on before that, two copies can be out, and the library says so. R saves only one, because
+both name the same original item.
+
+### 5. Stop one placement, and ask for its state
+
+**Rule.** The app names one placement by its `hold_id`, and can stop it or ask for its state at
+any time, also after a restart and while H is away.
+
+S writes a record before its first message to H: `hold_id`, H, R, permission, deadline and the
+original item, later the digest and proof. `stop` is written there before it is sent. The
+library repeats it with growing waits, and whenever H is reachable, until H
+answers or the deadline is over.
+
+| State at S | It means |
+| --- | --- |
+| `reserving`, `reserved`, `uploading` | S has to stay reachable |
+| `held` | H has all it needs. S may go offline |
+| `stopping` | Stop is stored, and H hasn't confirmed. The copy may still arrive |
+| `stopped`, `dropped`, `expired` | H confirmed that it has no copy, or its deadline is over. The send is S's again |
+| `unconfirmed` | H lost the placement or the deadline is over, and nobody could say what R did |
+| `saved`, `declined`, `withdrawn` | R's signed result |
+
+Each state comes with the time when H last confirmed it, and whether H can be reached now.
+The library never shows an old answer as a new one.
+
+**Who may ask.** Only the S of that placement, proved by the session. H answers anybody else,
+and for an ID that it doesn't have, `unknown`. After `reserve`, S reads `unknown` as "no copy
+there". After `commit` it means that H lost it, so the outcome is `unconfirmed` until R can
+be asked.
+
+| When | What happens |
+| --- | --- |
+| Stop while H sends to R | H ends the pickup first. If R saved already, H answers with the result instead |
+| Stop before H ever saw the placement | H answers `unknown` and stores nothing. A `reserve` that arrives late gets no upload and frees itself in 15 minutes |
+| H answered `stopped`, and S's stop comes again | `stopped` again. H keeps that small record until the deadline |
+| H stays away | S's record goes from `stopping` to `expired` or `unconfirmed` at the deadline. An honest H deletes the file by its own clock |
+| S restarts | It reads its records and goes on with unfinished stops and questions. It never starts an upload again without its app |
+
+H keeps no record of a stop for an unknown ID. An earlier draft did, but strangers could fill
+a volunteer's disk with those.
+
+## What a holder and a stranger can learn or do
+
+This assumes that H changed its software. An honest H shows less.
+
+| | Holder H | Stranger |
+| --- | --- | --- |
+| **Learns** | The peer IDs of S and R, and that R allows S to do this. Their addresses on a direct path. The sealed size, so nearly the real size. When it was sent, when R is online, and when and how it ended | A device that takes unknown senders does so, and whether it is full. That a device R has the experiment on, while R has a live permission |
+| **Can do** | Refuse, slow, drop or delay a file. Lie about its space, about `held` and about having deleted. Keep the sealed bytes for good and open them if R's key ever leaks. Show others R's signed permission and result | Ask a volunteer for space with keys made for it, up to its limits. Open a session to R within the limits of §9.1 |
+| **Can't do** | Read or change the file, its name, type or time. Make a `saved` or `declined`. Pass the copy to another holder that R would take it from. Use the permission for another sender, recipient or file. Offer R anything else | Use a permission or proof that it found. Learn whether a `hold_id` exists. Reach R's prompt by this way, or S's file. Stop or query somebody else's placement |
+
+- **S** learns R's result and which holder has the file, but not where R saved it.
+- **H and S together** learn no more than S knows, plus R's address and when it is online. This is
+  the cost of `any`.
+- **Many holders of one S** can link the same S and R, by their peer IDs.
+- **Nobody** can make H delete. S and R can only make the copy useless to deliver.
+
+## Build it in slices
+
+One pull request each, in this order. Every slice changes the specification, schema, fixtures and
+both peers together where it touches the wire. All stay off by default. The proofs use local
+peers, generated files and a temporary `PEERDROP_HOME`.
+
+| | Slice | Proof |
+| --- | --- | --- |
+| **1** | **Permission and signed result.** Sign and check both statements. No message, storage or cryptography beyond Ed25519 | Shared vectors to take and refuse: wrong signer, wrong label, swapped IDs, `holder` missing, too long, too large, expired, signed in the future, a field twice, unknown outcome. Rust checks what Python signed, and the other way round |
+| 2 | **Give and take back.** `allow` and `revoke` between R and S, with their records | Two peers in both roles. Restart each before and after every write. Loss of either answer. A peer without the experiment sees none of it |
+| 3 | **Ask a holder.** `reserve`, `status` and `stop`, the app's decision, its limits, and the answers of rule 4. No file bytes | S and H: full, denied, unsupported, not permitted, unreachable, a silent app. Two requests for the last room. Restart, repeated and conflicting requests |
+| 4 | **Seal and open.** The key for sealing in the permission, the segments, the proof and the envelope, as functions without network. Several AI models review it, each on its own | Vectors for both peers. Empty, one segment, exact edges. Start again at a segment without reading the ones before it. Changed source, moved, missing and cut segments, wrong recipient |
+| 5 | **Hand off.** Upload, resume, `commit`, speed limit and cleanup, up to `held` | Cut at 50 %, restart H, lose the answer to `commit`. A changed file is refused. No second full copy at S |
+| 6 | **Pick up.** `present` from a holder that R doesn't know, resume, save, result, deadline and stop during a pickup | S is off after hand-off. All five rules end to end, each table row above. One saved file and its digest. Both peers in all three roles |
+| 7 | **Direct delivery first.** Standby, `activate`, and one record for both ways | Accept directly at 50 % and just after `commit`. Direct failure. Never two saved files |
+| 8 | **Show it outside.** An example program that uses only the public library, and the measured 10 GB run on a phone and a desktop | [The trial below](#how-to-decide-whether-to-build-it) |
+
+Slice 1 comes first because it is useful alone: an app that already carries its own messages
+through a holder can show R's consent and stop believing a holder's "declined". A `reserve`
+without it would have to be changed later.
 
 ## Identity and sealing
 
@@ -73,6 +364,9 @@ A precomputed root would cost a full pass before upload. Instead:
    placement. Never encrypt changed input under reused segment key/nonce pairs.
    A one-shot stream, mutable file without a snapshot or unavailable phone permission
    can make this trial ineligible. Do not silently spool the file.
+   Give each fixed-size segment its own key or nonce from the placement key and the
+   segment number. S can then go on at segment N without reading or encrypting the
+   ones before it ([owner, 2026-12-27](https://github.com/Today20092/peerdrop/issues/263)).
 3. At EOF bind the final ciphertext digest, length, segment order and end marker,
    original identity, plaintext digest, file name, size, intended peers and deadline
    to sender-authenticated evidence. Keep names, plaintext digest, contents and
@@ -81,8 +375,8 @@ A precomputed root would cost a full pass before upload. Instead:
    complete plaintext before publishing. Losing S before finalization leaves a
    partial, even if every byte reached H.
 
-This specifies requirements only. The envelope, grant, key recovery, canonical
-signed bytes, domain separation and receipt format need an independently reviewed
+This specifies requirements only. [Slice 4](#build-it-in-slices) settles the envelope, the proof's
+fields and key recovery. They need an independently reviewed
 profile and test vectors before use. A streaming cipher alone gives no guarantee
 that reopening a source can reproduce an interrupted ciphertext safely.
 
@@ -91,26 +385,29 @@ that reopening a source can reproduce an interrupted ciphertext safely.
 Use one new name, `x-peerdrop-hold`, distinct from Waft's `x-hold`. Enable only
 by explicit choice. Both greetings on **each** participating leg must list it and
 `multi_transfer`. Follow §11.7. One request per new control stream, at most one
-reply of the same type, then finish. Never on stream 0 or inside a file operation.
-A missing reply leaves the outcome unknown. Without negotiation, send no extension
+reply of the same type, then finish. Either peer of a leg may ask. Never on stream 0
+or inside a file operation. A missing reply leaves the outcome unknown. Without negotiation, send no extension
 message. Leave ordinary transfers available under their own consent.
 
-Each request has `type`, `op`, `hold_id` and the original `sender` peer ID.
-Replies echo those fields with a `state`. The authenticated session determines
+Each request has `type` and `op`. All but `allow` and `revoke` also have `hold_id` and the
+original `sender` peer ID. Replies echo those fields with a `state`. A reader takes a
+`state` that it doesn't know as no reply. The authenticated session determines
 the caller's role. Use §3.2 IDs, peer IDs, digests and integers. The following
 names are proposed extension fields and states only. They add no v2 result codes.
 
 | Operation | Caller and additional fields | Effect and reply |
 | --- | --- | --- |
-| `reserve` | S to H with `recipient`, `upload_id`, `sealed_bytes`, `expires_at_ms` and `grant_id` | Atomically charge quota and reserve space. Return `reserved` with `reserve_until_ms`, `full`, `denied` or the current state on replay. |
+| `allow` | R to S with `permission` | S checks that it is the sender and R the signer, stores it and replies `stored`, else `denied`. |
+| `revoke` | R to S with `permission_id` | S stops using it and replies `revoked`, also for one that it doesn't have. |
+| `reserve` | S to H with `recipient`, `upload_id`, `sealed_bytes`, `expires_at_ms` and `permission` | [Check, ask the app, then](#3-the-holders-app-decides-first) atomically charge quota and reserve space. Return `reserved` with `reserve_until_ms`, `expires_at_ms` and optional `max_rate`, `full`, `denied` or the current state on replay. |
 | Ordinary upload | S to H on a separate v2 operation | Bind the authorized peer and `upload_id` to the offer's `delivery_id`. Accept exactly one opaque file named `0` of the reserved size. H rechecks space and authority, verifies and durably stages it. |
 | `commit` | S to H with `upload_id`, `sealed_blake3`, `envelope`, `proof` and `standby` | Check stored file, sender evidence and deadline. Persist the file and recovery record before answering `held` or `standby`. Incomplete data stays `partial`. |
 | `activate` | S to H | Move a complete standby to `held`. Only an active holder can offer pickup. |
-| `present` | H to R with `pickup_id`, original reservation fields, commitment and envelope | R verifies sender, audience and deadline, then checks its delivery record. Return `ready`, `busy`, `denied` or an existing signed result. Silence never means refusal. |
+| `present` | H to R with `pickup_id`, `permission`, `proof` and `envelope` | R makes [its checks](#1-the-recipients-permission), then reads its delivery record. Return `ready`, `later`, or `ended` with a signed `result`. Silence never means refusal. |
 | Ordinary pickup | H to R on a separate v2 operation | Bind `pickup_id` as above. R reserves working and final space, asks for consent as needed and accepts the matching offer only. Verify, decrypt and commit under [storage rules](../../bindings/storage.md). |
-| `result` | R to H, then H to S with unchanged `receipt` | Persist before acknowledging `recorded`. Retry a lost reply. S verifies R's signed result even when H forwards it. |
-| `status` | S to H, or H to R for a known presentation | Read only. Return the current placement or matching receipt, otherwise `unknown`. Never initiate a transfer or extend expiry. |
-| `stop` | S to H, including before an uncertain commit | Block new work, cancel pending work, remove staged data and persist a terminal record. Reply `stopped` only after local cleanup, otherwise `pending`. |
+| `result` | R to H, then H to S with unchanged `result` | Persist before acknowledging `recorded`. Retry a lost reply. S verifies R's signed result even when H forwards it. |
+| `status` | S to H, S to R, or H to R for a known presentation | Read only. Return the current placement or matching `result`, otherwise `unknown`. R answers S only with a result. Never initiate a transfer or extend expiry. |
+| `stop` | S to H, including before an uncertain commit | Block new work, cancel pending work, remove staged data and persist a terminal record. Reply `stopped` only after local cleanup, otherwise `pending`. An existing `result` wins. Reply `unknown` for a placement that H doesn't have. |
 
 For example, the phone can send this request on an already authorized session
 after a lost commit reply. The desktop reads its durable record and replies on
@@ -134,23 +431,23 @@ paths, timestamps and other plaintext hints in outer offers. A transport-level
 
 - One outstanding writer per placement and leg. One frame per request or reply,
   including evidence, bounded by negotiated `max_control_bytes` (4,096 to 65,536).
-  No metadata splitting in this revision. Require standard padded base64 for
-  binary fields. Check encoded and decoded bounds before allocation. If a proof
+  No metadata splitting in this revision. [Signed statements](#signed-statements)
+  keep their own form. Require standard padded base64 for other binary fields. Check encoded and decoded bounds before allocation. If a proof
   cannot fit, decline that path without sending file data. Check again at pickup.
 - Proposed ceilings, subject to measurement: 30 days from first reservation for
   the original deadline, 15 minutes idle for partials and 60 seconds for a standby
-  heartbeat. Unix milliseconds for deadlines. The earliest applicable grant, local
+  heartbeat. Unix milliseconds for deadlines. The earliest applicable permission, local
   retention limit or sender deadline wins. Report the effective deadline on
   reservation and commit. Only verified progress renews partial idle time. A query,
   restart or retry cannot move the original deadline.
 - H sets finite per-sender and total byte, active job, request, retry, download
   and egress limits. Count partials, metadata and reserved space once. Apply
-  backoff with jitter and stop at expiry. Refuse overflow, stale grants and
+  backoff with jitter and stop at expiry. Refuse overflow, stale permissions and
   unknown capacity. Recover accounting before reopening after a crash.
 - Reject invalid transitions and conflicting reuse of an ID without modifying
   the record. Apply §§3.2–3.3 to malformed frames. Unknown operations grant
   nothing. Do not reveal whether a placement exists to unauthorized callers.
-  Rate-limit failures. Avoid filenames, grants, handles and peer secrets in logs.
+  Rate-limit failures. Avoid filenames, permissions, handles and peer secrets in logs.
 
 ## Races and recovery
 
@@ -167,7 +464,7 @@ direct attempt is live. On direct failure S activates it. After a missed heartbe
 H can present it when authorized, even if S went offline. Never turn a held
 copy back into standby on replay. R serializes direct and held attempts against
 one durable original item record before prompting or writing. If one is in
-progress, answer busy. Reuse a verified matching save, suppress a declined
+progress, answer `later`. Reuse a verified matching save, suppress a declined
 attempt, and ask again only on explicit new consent. When identity or evidence
 is ambiguous, wait for reconciliation. Do not assume identical names mean
 identical files. A restart cannot promise exactly-once delivery.
@@ -177,22 +474,16 @@ storage. Use §7.2 `offset` and `prefix_blake3` computed from current bytes.
 The source may need to reread and regenerate the prefix. A mismatch restarts
 at zero under §7.2. Use §7.4 ranges only with negotiated `bao_ranges`, known
 size and an offered digest, typically on pickup. Do not invent another chunk
-protocol. Budget for ciphertext plus plaintext staging at R unless the reviewed
-implementation can safely reduce it. A full R reports storage failure and H
-retains its copy only within the agreed limits.
+protocol. R opens each verified segment straight into its private partial file, so a
+10 GB file needs about 10 GB there and not 20. It publishes only after the final checks. A full
+R answers `later` and H retains its copy only within the agreed limits.
 
 **Results and deletion.** R records intent, commit and result in §9.3 order.
-Its signed receipt binds the original identity, intended device, matching content,
-attempt and outcome. Protect sensitive result fields from H. Distinguish
-`received`, `saved`, explicit decline and failure. Only evidence of the matching
-durable save establishes `saved`. A direct result uses existing v2 evidence.
-Give H a verifiable instruction to retire the placement without revealing
-plaintext details. After a verified save or terminal refusal stop further delivery, delete held
-bytes and retry forwarding the receipt. Keep minimal result and stop records
-through the authorized reconciliation window, bounded by the original deadline.
-Ignore late attempts to resurrect a stopped placement. If a stop races an
-unseen reservation, retain a bounded denial for that sender and ID through
-the maximum replay window. Fail closed if that record cannot be kept.
+[The signed result](#2-the-recipients-signed-result) says what S and H may
+conclude. A direct result uses existing v2 evidence.
+A verified result tells H to stop delivery, delete the held bytes and pass the result on.
+Keep minimal result records until 30 days after the original deadline.
+Ignore late attempts to resurrect a stopped placement.
 
 At expiry or known revocation block new access, stop active work and reclaim
 space. An offline stop remains pending. A deletion acknowledgment cannot recall
@@ -204,7 +495,7 @@ discard files. It must never gain plaintext or the ability to forge a save.
 ## How to decide whether to build it
 
 The public PeerDrop host interface should let any app supply an eligible source,
-choose a holder, apply grants and quotas, observe placement separately from
+choose a holder, apply permissions and quotas, observe placement separately from
 recipient results, pause, activate, reconcile and stop. The app owns device
 selection, notifications, retention preferences and history. Demonstrate this
 from a standalone client before [Waft adoption](https://github.com/Today20092/waft/issues/843)
@@ -213,12 +504,12 @@ for each copy, separate accounting and cancellation, the same original deadline
 and one recipient result. Defer it until one holder works.
 
 1. Review the sealing profile, access model, retention and direct/held identity
-   mapping externally. Resolve unavailable source snapshots, replay windows and
-   devices with uncertain clocks. Publish review findings before enabling use.
+   mapping, as [the promotion rules](../../extensions.md#promote-it) say. Resolve
+   unavailable source snapshots, replay windows and devices with uncertain clocks. Publish review findings before enabling use.
 2. Produce exact schema, positive and negative vectors, conformance cases and
    independent Rust and text-only Python implementations together. Swap roles
    on both legs. Test absent capability, old Waft names, minimum frame size,
-   oversized proof, wrong audience, forged receipt, expired grant, stale replay,
+   oversized proof, wrong audience, forged result, expired permission, stale replay,
    simultaneous reservations, corrupt prefix, altered source and abrupt restart
    before and after each durable write.
 3. Run the table above with generated empty, one-segment, boundary and 10 GB
