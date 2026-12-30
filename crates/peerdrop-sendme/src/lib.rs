@@ -1,5 +1,5 @@
-//! Receive files from [sendme](https://github.com/n0-computer/sendme) with the
-//! destinations of [`peerdrop`].
+//! Exchange files with [sendme](https://github.com/n0-computer/sendme), with the
+//! sources and destinations of [`peerdrop`].
 //!
 //! [`receive`] asks the sender of a [`Ticket`] what it has, and
 //! [`Incoming::accept`] saves it. This is an adapter crate: it keeps the rules
@@ -13,9 +13,12 @@
 //! directly. **Not yet tested** with files that go over a relay, or on other
 //! systems.
 //!
-//! What it does not do: send, resume, receive a ticket for a single blob that is
-//! no collection (sendme makes none), and browsers. sendme tells the sender
-//! nothing about what was saved.
+//! [`offer`] makes a ticket for some files, and [`Offer::send`] serves them to
+//! whoever has it. **A send proves no save**: see [`SendReport::sent`].
+//!
+//! What it does not do: go on with a receive that broke, receive a ticket for a
+//! single blob that is no collection (sendme makes none), and browsers. sendme
+//! tells the sender nothing about what was saved.
 
 use std::str::FromStr;
 use std::time::Duration;
@@ -55,6 +58,9 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
+    /// What the app gave cannot be sent.
+    #[error("{0}")]
+    Invalid(&'static str),
     #[error("this is not a sendme ticket")]
     NotATicket,
     #[error("{0} is not supported")]
@@ -83,6 +89,22 @@ pub enum Error {
     /// The destination could not save.
     #[error("the destination could not save: {0:?}")]
     NotSaved(FailReason),
+    /// Of a send: this device could not listen, or no longer can.
+    #[error("this device has no network to listen on")]
+    NoNetwork,
+    #[error("the relay could not be reached")]
+    RelayUnreachable,
+    #[error("nobody fetched the files in time")]
+    NobodyCame,
+    /// A source could not be read, or is not what its item says.
+    #[error("a source could not be read, or changed")]
+    Source,
+    /// All of it went out, but some over a connection that broke.
+    #[error("nothing shows that all of it arrived, as a connection broke")]
+    Unproven,
+    /// Whoever has the ticket asked for the same bytes too often.
+    #[error("the files were asked for too often")]
+    TooMuch,
 }
 
 impl From<AtBlobHeaderNextError> for Error {
@@ -132,6 +154,13 @@ impl FromStr for Ticket {
 }
 
 impl Ticket {
+    /// The secret text, for the receiver. sendme takes it on its command line,
+    /// where other programs of that device can read it.
+    #[must_use]
+    pub fn expose(&self) -> String {
+        self.0.to_string()
+    }
+
     /// The relays that the ticket names. [`receive`] uses only those that the
     /// app allows.
     #[must_use]
@@ -559,7 +588,7 @@ impl Incoming {
             };
             at = next;
             if let BaoContentItem::Leaf(leaf) = got {
-                progress.add(leaf.data.len());
+                progress.to(progress.done + leaf.data.len() as u64);
                 piece.extend_from_slice(&leaf.data);
                 if piece.len() >= PIECE
                     && let Err(reason) = writer.write(piece.split().freeze()).await
@@ -601,8 +630,9 @@ struct Progress<'a> {
 }
 
 impl Progress<'_> {
-    fn add(&mut self, bytes: usize) {
-        self.done += bytes as u64;
+    /// Forward only, as bytes that go again would lead back.
+    fn to(&mut self, done: u64) {
+        self.done = done.clamp(self.done, self.total);
         if self.done == self.total || self.shown.elapsed() >= PROGRESS_EVERY {
             self.say();
         }
@@ -630,5 +660,11 @@ impl Progress<'_> {
     }
 }
 
+mod send;
+
+pub use send::{Offer, SendReport, Sent, offer};
+
+#[cfg(test)]
+mod send_tests;
 #[cfg(test)]
 mod tests;
