@@ -4,7 +4,7 @@ The public site: what PeerDrop is, who it is for, its features, measurements, se
 
 ## Run it
 
-You need Node 22 or later and pnpm (the version is pinned in `package.json`).
+You need Node 26 or later and pnpm (the version is pinned in `package.json`).
 
 ```sh
 cd site

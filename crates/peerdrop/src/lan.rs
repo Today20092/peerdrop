@@ -74,6 +74,15 @@ impl Lan {
         self
     }
 
+    /// This device's own address on the network that holds `addr`. Of two, the
+    /// narrower one, and of two as narrow, such as cable and Wi-Fi at home, the
+    /// one that the system would use.
+    pub(crate) fn towards(&self, addr: &SocketAddr, usual: Option<IpAddr>) -> Option<IpAddr> {
+        let own = self.0.iter().filter(|on| Self(vec![**on]).holds(addr));
+        let own = own.max_by_key(|(net, _)| (net.prefix_len(), Some(net.addr()) == usual));
+        own.map(|(net, _)| net.addr())
+    }
+
     pub(crate) fn holds(&self, addr: &SocketAddr) -> bool {
         let ip = addr.ip().to_canonical();
         // Every network has the same link-local addresses, a VPN's too.
@@ -155,6 +164,33 @@ mod tests {
         assert!(!holds("[fd00:2::9]:1"));
         assert!(!holds("192.0.2.7:1"));
         assert!(!holds("100.64.0.1:1"));
+    }
+
+    #[test]
+    fn an_address_is_dialled_from_the_narrowest_network_that_holds_it() {
+        let lan = lan(&[("10.0.0.2/8", 0), ("10.1.1.2/24", 0), ("fe80::2/64", 4)]);
+        let from = |addr: &str| {
+            let own = lan.towards(&addr.parse().unwrap(), None);
+            own.map(|ip| ip.to_string())
+        };
+        assert_eq!(from("10.1.1.9:1").as_deref(), Some("10.1.1.2"));
+        assert_eq!(from("10.1.2.9:1").as_deref(), Some("10.0.0.2"));
+        assert_eq!(from("[fe80::9%4]:1").as_deref(), Some("fe80::2"));
+        assert_eq!(from("[fe80::9%5]:1"), None);
+        assert_eq!(from("192.168.8.9:1"), None);
+    }
+
+    #[test]
+    fn of_two_ways_to_one_network_the_system_chooses() {
+        let lan = lan(&[("192.168.1.2/24", 0), ("192.168.1.3/24", 0)]);
+        let addr = "192.168.1.9:1".parse().unwrap();
+        for own in ["192.168.1.2", "192.168.1.3"] {
+            let own = own.parse().ok();
+            assert_eq!(lan.towards(&addr, own), own);
+        }
+        // A VPN's address is not one of them.
+        let vpn = lan.towards(&addr, "100.64.0.1".parse().ok());
+        assert!(vpn.is_some_and(|ip| lan.networks().any(|net| net.addr() == ip)));
     }
 
     #[test]
