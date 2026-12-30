@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-30",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Resume a download without a lasting slowdown",
+      "detail": "After a pause, PeerDrop could mistake small keep-alive messages for a slow connection. It now measures the connection again as your file starts moving.",
+      "href": "/docs/commands#when-it-did-not-arrive"
+    }
+  ]
+}
