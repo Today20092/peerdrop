@@ -168,19 +168,26 @@ impl Node {
         if options.lan_tcp {
             let mut node = node;
             let fixed = options.port.filter(|port| *port != 0);
-            let listen = |node: &Self| {
-                let sockets = node.endpoint.bound_sockets();
-                let udp = sockets.iter().find(|s| s.is_ipv4()).map(SocketAddr::port);
-                let addr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, fixed.or(udp).unwrap_or(0)));
-                crate::lan_tcp::LanTcp::listen(&node.endpoint.secret_key().to_bytes(), addr)
+            let sockets = node.endpoint.bound_sockets();
+            let udp = sockets.iter().find(|s| s.is_ipv4()).map(SocketAddr::port);
+            let key = node.endpoint.secret_key().to_bytes();
+            let listen = |port| {
+                let addr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
+                crate::lan_tcp::LanTcp::listen(&key, addr)
             };
-            // Receivers save just one port. Retry the pair so that old TCP
-            // links still work when the receiver reopens its sockets.
-            let tcp = match listen(&node) {
+            // Receivers save one port. Windows can exclude a whole range
+            // from TCP alone, so let TCP choose the port on the second try.
+            let tcp = match listen(fixed.or(udp).unwrap_or(0)) {
                 Err(_) if fixed.is_none() => {
                     node.close().await;
-                    node = Self::start_udp(&options).await?;
-                    listen(&node)?
+                    let tcp = listen(0)?;
+                    node = Self::start_udp(&NodeOptions {
+                        key: Some(key),
+                        port: Some(tcp.addr()?.port()),
+                        ..options
+                    })
+                    .await?;
+                    tcp
                 }
                 result => result?,
             };
@@ -1134,6 +1141,7 @@ mod tests {
                 .find(|s| s.is_ipv4())
                 .unwrap()
                 .port();
+            assert!(before.iter().all(|addr| addr.port() == port));
             // A background task can keep the old sockets alive past close().
             let old = node.endpoint().clone();
             let release = tokio::spawn(async move {
