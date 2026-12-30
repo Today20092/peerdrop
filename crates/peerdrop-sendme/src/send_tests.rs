@@ -159,6 +159,28 @@ async fn a_broken_connection_goes_on_from_another_identity() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn asking_for_the_sizes_does_not_end_a_broken_send() {
+    let sending = sending(vec![file("a", &held(noise(100_000)))], Cancel::never()).await;
+    let from = device().await;
+    // All of it is written, and the receiver leaves without reading it.
+    let conn = sending.connect(&from).await;
+    let mut lost = write(&conn, GetRequest::all(sending.root()).into()).await;
+    lost.read_exact(&mut [0; 8]).await.unwrap();
+    lost.stop(VarInt::from_u32(0)).unwrap();
+    leave(conn).await;
+    let conn = sending.connect(&from).await;
+    get(
+        &conn,
+        sending.root(),
+        ChunkRangesSeq::verified_child_sizes(),
+    )
+    .await;
+    leave(conn).await;
+    assert_eq!(sending.receive().await, [("a".to_owned(), noise(100_000))]);
+    assert!(sending.ended.await.unwrap().sent());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn what_a_broken_connection_brought_has_no_proof() {
     let sending = sending(vec![file("a", &held(noise(60 << 20)))], Cancel::never()).await;
     let from = device().await;
@@ -252,6 +274,22 @@ async fn anything_but_the_files_ends_that_connection_only() {
     let conn = sending.connect(&from).await;
     let asked = ChunkRangesSeq::from_ranges(vec![ChunkRanges::last_chunk(); 5_000]);
     assert!(get(&conn, root, asked).await < 2_500);
+    leave(conn).await;
+    assert_eq!(sending.receive().await, [("a".to_owned(), noise(3_000))]);
+    assert!(sending.ended.await.unwrap().sent());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_child_far_away_is_an_answer_without_it() {
+    let sending = sending(vec![file("a", &held(noise(3_000)))], Cancel::never()).await;
+    // Only what the other side writes can say this: the gap, then all of it.
+    let far = postcard::to_allocvec(&[(1_u64 << 60, [0_u64].as_slice())].as_slice()).unwrap();
+    let far = postcard::from_bytes(&far).unwrap();
+    let from = device().await;
+    let conn = sending.connect(&from).await;
+    let answer = get(&conn, sending.root(), far);
+    let answer = timeout(Duration::from_secs(2), answer).await;
+    assert_eq!(answer.expect("it still looks for the child"), 0);
     leave(conn).await;
     assert_eq!(sending.receive().await, [("a".to_owned(), noise(3_000))]);
     assert!(sending.ended.await.unwrap().sent());

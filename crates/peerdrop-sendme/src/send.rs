@@ -242,8 +242,8 @@ struct Shared {
     /// The blob whose source was wrong, and how.
     bad: Option<(usize, FailReason)>,
     path: Option<ActivePath>,
-    /// The last answer was acknowledged. sendme cuts the one before it short,
-    /// once it has the sizes.
+    /// The last answer with bytes of a file was acknowledged, and none was cut
+    /// since. sendme cuts the one before it short, once it has the sizes.
     clean: bool,
 }
 
@@ -367,9 +367,9 @@ impl Shared {
                 break;
             };
             let answer = self.answer(conn, &mut stream, &request, events).await;
-            self.clean = answer.is_ok();
+            self.clean = answer.as_ref().is_ok_and(|brought| *brought || self.clean);
             match answer {
-                Ok(()) => {}
+                Ok(_) => {}
                 // The receiver may have ended only this stream.
                 Err(Error::ConnectionLost) => _ = stream.reset(ERR_INTERNAL),
                 Err(Error::TimedOut | Error::RelayNotAllowed) => break,
@@ -385,13 +385,14 @@ impl Shared {
         Ok(())
     }
 
+    /// Whether it held more of a file than what proves the size.
     async fn answer(
         &mut self,
         conn: &Connection,
         stream: &mut SendStream,
         request: &GetRequest,
         events: &Events,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let mut progress = Progress {
             events,
             conn,
@@ -403,14 +404,15 @@ impl Shared {
         progress.say();
         let mut answered = Vec::new();
         let mut unsent = 0;
-        for (at, ranges) in request.ranges.iter_non_empty_infinite() {
-            let blob = usize::try_from(at)
-                .ok()
-                .and_then(|at| self.blobs.get_mut(at));
-            let Some(blob) = blob else {
-                break;
-            };
-            let at = at as usize;
+        let mut brought = false;
+        // The request can name a child 2^60, so its children set no pace here.
+        for (at, blob) in self.blobs.iter_mut().enumerate() {
+            let ranges = &request.ranges[at as u64];
+            if ranges.is_empty() {
+                continue;
+            }
+            // Many small answers fit the buffer, and `cancel` needs a turn.
+            tokio::task::yield_now().await;
             let mut writer = Writer {
                 stream: &mut *stream,
                 relays: &self.relays,
@@ -444,6 +446,7 @@ impl Shared {
                 });
             }
             unsent += written;
+            brought |= at >= FIRST_FILE && *ranges != ChunkRanges::last_chunk();
             answered.push((at, new));
         }
         progress.say();
@@ -454,7 +457,7 @@ impl Shared {
                 for (at, ranges) in answered {
                     self.blobs[at].acknowledged |= ranges;
                 }
-                Ok(())
+                Ok(brought)
             }
             Ok(_) => Err(Error::ConnectionLost),
             Err(_) => Err(Error::TimedOut),
