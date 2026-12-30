@@ -2,10 +2,11 @@
 //! don't have one already.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::connection::Connection;
+use crate::connection::{Connection, WeakConnection};
 use hyper_util::client::proxy::matcher::Matcher;
 use iroh::address_lookup::{DnsAddressLookup, PkarrResolver};
 use iroh::endpoint::{
@@ -146,6 +147,10 @@ pub struct Node {
     private: Private,
     /// Those that carry a connection now.
     extra: Arc<Mutex<Vec<Endpoint>>>,
+    /// What this node dialled, and whether it answers others: see
+    /// [`relay_is_free`](Self::relay_is_free).
+    dialled: Arc<Mutex<Vec<WeakConnection>>>,
+    serves: Arc<AtomicBool>,
     follow: Option<Arc<n0_future::task::AbortOnDropHandle<()>>>,
     /// The only networks that its sockets are on, under `local_only`.
     lan: Option<Lan>,
@@ -261,6 +266,8 @@ impl Node {
             volunteers: volunteers.into(),
             private: options.private.clone(),
             extra: Arc::default(),
+            dialled: Arc::default(),
+            serves: Arc::default(),
             route: Ours {
                 policy,
                 relayless,
@@ -590,6 +597,7 @@ impl Node {
             }
         };
         self.stay_local(&conn);
+        lock(&self.dialled).push(conn.weak_handle());
         Ok(conn)
     }
 
@@ -608,7 +616,9 @@ impl Node {
         if self.route.policy == RoutePolicy::LocalOnly || addr.addrs.len() < 2 {
             return None;
         }
-        let ways = addr.addrs.iter().take(MOST_WAYS);
+        let relays = self.relay_is_free();
+        let ways = addr.addrs.iter().filter(|way| relays || !way.is_relay());
+        let ways = ways.take(MOST_WAYS);
         let mut tries: FuturesUnordered<_> =
             ways.map(|way| self.alone(addr.id, way, alpns)).collect();
         while let Some(made) = tries.next().await {
@@ -629,9 +639,18 @@ impl Node {
         None
     }
 
-    /// shortcut: a relay has one connection for each identity, so a second one
-    /// halts what this node does over the same relay until it closes. `serve`
-    /// and `send` of one home do that to each other too.
+    /// A relay sends what is for an identity to its newest connection only. So
+    /// a try with a relay alone would cut off what this node does over that
+    /// relay, for as long as an offline peer does not answer.
+    fn relay_is_free(&self) -> bool {
+        let mut dialled = lock(&self.dialled);
+        dialled.retain(|conn| {
+            let conn = conn.upgrade();
+            conn.is_some_and(|conn| conn.close_reason().is_none())
+        });
+        dialled.is_empty() && !self.serves.load(Ordering::Relaxed)
+    }
+
     async fn alone(
         &self,
         peer: EndpointId,
@@ -692,6 +711,7 @@ impl Node {
 
     /// Answers peers until the endpoint closes.
     pub async fn serve(&self, host: Arc<dyn Host>) {
+        self.serves.store(true, Ordering::Relaxed);
         tokio::spawn(host.state().clone().recover());
         let server = Server::on(self.route.clone());
         #[cfg(feature = "lan-tcp")]
@@ -1217,6 +1237,7 @@ mod tests {
             node.close().await;
         }
     }
+
     /// A second address of `to`, for any number of dialers. What comes in goes
     /// on after `delay`. The answers go back only if `answers`.
     async fn way_to(to: SocketAddr, delay: Duration, answers: bool) -> SocketAddr {
@@ -1288,11 +1309,13 @@ mod tests {
         let short = Duration::from_secs(4);
         let error = here.dial(&link, short, &[v2::ALPN]).await.unwrap_err();
         assert!(matches!(error, Error::Timeout), "{error}");
+        assert!(here.relay_is_free());
 
         link.addrs = vec![dead, slow];
         let conn = here.dial(&link, within, &[v2::ALPN]).await.unwrap();
         assert_eq!(conn.remote_id().to_string(), there.id());
         assert_eq!(lock(&here.extra).len(), 1);
+        assert!(!here.relay_is_free(), "a connection is open");
         // It lasts after the tries that lost are gone.
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(conn.close_reason().is_none());
