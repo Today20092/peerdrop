@@ -307,7 +307,7 @@ def run_changed(args) -> int:
         # Changes to the core `peerdrop` crate (or protocol docs/fixtures) affect
         # `peerdrop-cli` and `peerdrop-web`, so check the whole workspace.
         if not root_or_core:
-            for crate in ("peerdrop-cli", "peerdrop-web"):
+            for crate in ("peerdrop-cli", "peerdrop-sendme", "peerdrop-web"):
                 if any(f.startswith(f"crates/{crate}/") for f in files):
                     touched_crates.append(crate)
             if cli_docs_touched and "peerdrop-cli" not in touched_crates:
