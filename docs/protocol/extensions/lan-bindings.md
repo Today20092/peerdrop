@@ -15,7 +15,7 @@ These rules are the same for both bindings.
 1. Both peers use TLS 1.3. An older version MUST be refused. There is no 0-RTT and no session resumption, so each connection proves both keys again.
 2. Both peers show an X.509 certificate for their Ed25519 key: the key of their `peer_id`. A server MUST refuse a client that shows none, and either MUST refuse a key of another kind.
 3. The certificate signs itself. Names, dates, extensions and the issuer MUST NOT decide anything. The `peer_id` is the 32 bytes of the public key, and the TLS handshake proves that the peer holds its private half. An implementation that replaces its library's certificate check MUST keep the check of that handshake signature.
-4. The dialler MUST compare this `peer_id` with the one it wanted, before it sends anything. Another one ends the attempt.
+4. The dialler MUST compare this `peer_id` with the one it wanted, before it sends any message. Another one ends the attempt. It SHOULD compare inside the handshake, when the acceptor shows its certificate: TLS then ends before the dialler shows its own, so another peer at that address does not learn who dialled.
 5. ALPN is `/peerdrop/2`. A peer that does not select it is refused. There is no version 1 here.
 
 The accepting peer learns the dialler's `peer_id` the same way, and treats it as it would over iroh. A connection grants nothing by itself.
@@ -155,5 +155,6 @@ An app calls `peerdrop::lan_quic::LanQuic` or `peerdrop::lan_tcp::LanTcp`. With 
 - One Ed25519 key signs TLS handshakes here and in iroh. Both are TLS 1.3 `CertificateVerify` over their own transcript. Is there a way to use one in the other?
 - One lost packet holds back every stream of `lan-tcp`, as TCP keeps the order.
 - iroh proves the same key as a raw public key, and here a certificate carries it. An iroh endpoint and a `lan-quic` one refuse each other in the handshake.
-- Anybody on the network sees the certificates' sizes and times, not the certificates. A dialler shows its key to whoever answers at the address, before it knows who that is. iroh does the same.
+- Anybody on the network sees the certificates' sizes and times, not the certificates. Whoever dials an acceptor learns its key. A dialler shows its key only to the peer that it wanted, as with iroh, if it compares inside the handshake. The Rust library does, and the Python peer does over `lan-tcp`. Its `lan-quic` compares afterwards, as aioquic has no place for it.
+- A paired peer can name addresses of other devices, or of a program on this one, up to 16, and a forged mDNS record can name a port. When this device next looks for that peer, and the usual way does not answer in time, it opens a TCP connection there and sends the start of a TLS handshake, which names neither device. It goes only to addresses on a local network of this device. A link can cause the same.
 - What still has to happen: this review.

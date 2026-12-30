@@ -20,7 +20,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 use crate::connection::Connection;
 use crate::control::Error;
 use crate::lan::Lan as Networks;
-use crate::lan_quic::{HANDSHAKE, peer_id, race, route, tls};
+use crate::lan_quic::{HANDSHAKE, name_of, peer_id, race, route, tls};
 use crate::mux::Mux;
 use crate::serve::{Handshakes, Host, Server, came_from};
 use crate::state::lock;
@@ -154,8 +154,7 @@ impl LanTcp {
         let shake = async {
             let stream = crate::nearby::dial(addr).await?;
             stream.set_nodelay(true)?;
-            // The name is not sent: nobody on the network needs to see it.
-            let name = ServerName::try_from("peerdrop.invalid").map_err(std::io::Error::other)?;
+            let name = ServerName::try_from(name_of(&wanted)).map_err(std::io::Error::other)?;
             let connector = TlsConnector::from(self.client.clone());
             connector.connect(name, stream).await
         };
@@ -728,6 +727,25 @@ mod tests {
         assert_eq!(SockRef::from(&stream).device().unwrap(), device);
     }
 
+    /// Such as where a forged record on the network, or a paired device, says
+    /// that the wanted peer listens.
+    #[tokio::test]
+    async fn another_peer_at_the_address_does_not_learn_who_dials() {
+        let bind = |key| LanTcp::bind(&[key; 32], "127.0.0.1:0".parse().unwrap()).unwrap();
+        let (here, there, other) = (bind(1), bind(2), bind(3));
+        for (wanted, gets_in) in [(&there, true), (&other, false)] {
+            let answer = async {
+                let (stream, _) = there.accept().await.unwrap();
+                TlsAcceptor::from(there.server.clone()).accept(stream).await
+            };
+            let dial = here.dial(wanted.id, there.addr().unwrap());
+            let (dialled, answered) = tokio::join!(dial, answer);
+            assert_eq!(dialled.is_ok(), gets_in);
+            let shown = answered.ok().and_then(|tls| proved(tls.get_ref().1));
+            assert_eq!(shown, gets_in.then_some(here.id));
+        }
+    }
+
     /// TLS over TCP also takes a client that names no protocol at all.
     #[tokio::test]
     async fn only_this_protocol_gets_in() {
@@ -743,7 +761,7 @@ mod tests {
                 let stream = tokio::net::TcpStream::connect(there.addr().unwrap())
                     .await
                     .unwrap();
-                let name = ServerName::try_from("x").unwrap();
+                let name = ServerName::try_from(name_of(&there.id)).unwrap();
                 let connector = TlsConnector::from(Arc::new(client));
                 connector.connect(name, stream).await
             };

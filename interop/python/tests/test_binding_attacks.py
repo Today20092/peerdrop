@@ -275,8 +275,8 @@ def test_another_peer_at_the_address_is_refused():
         a, b = [await lan_tcp.Endpoint.bind(secrets.token_bytes(32)) for _ in range(2)]
 
         async def accept():
-            made = await (await (await b.accept_next()).accept()).connect()
-            await made.closed()
+            with pytest.raises(Gone):  # it does not learn who dialled
+                await (await (await b.accept_next()).accept()).connect()
 
         accepting = asyncio.create_task(accept())
         with pytest.raises(Gone, match="another peer"):

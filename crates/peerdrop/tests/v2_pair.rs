@@ -86,6 +86,8 @@ impl Answer {
 struct Person {
     /// Whether strangers see it. It hides from them at first.
     visible: AtomicBool,
+    /// How many peers asked who it is.
+    greeted: AtomicUsize,
     name: String,
     state: Arc<State>,
     home: Arc<tempfile::TempDir>,
@@ -123,6 +125,7 @@ impl Host for Person {
     }
 
     fn profile(&self, peer: &str, _: bool) -> Option<Profile> {
+        self.greeted.fetch_add(1, Ordering::Relaxed);
         let visible = self.visible.load(Ordering::Relaxed);
         let shown = visible || self.state.paired(peer).unwrap().is_some();
         shown.then(|| Person::profile(self))
@@ -241,6 +244,7 @@ impl Device {
         let node = tokio::time::timeout(SOON, start()).await.unwrap();
         let person = Arc::new(Person {
             visible: AtomicBool::new(false),
+            greeted: AtomicUsize::new(0),
             name: name.into(),
             state: Arc::new(State::new(Files::open(home.path().join("state")).unwrap())),
             home,
@@ -371,6 +375,67 @@ async fn paired_devices_reach_each_other_over_tcp() {
     pair_as(&phone, &host, Answer::default()).await.unwrap();
     assert_eq!(kept(&phone, &host).lan_tcp, host.node.lan_tcp_addresses());
     assert!(kept(&host, &phone).lan_tcp.is_empty());
+}
+
+/// A paired device may say that it listens where others do. This device then
+/// goes there, but says nothing that is for the paired one.
+#[cfg(feature = "lan-tcp")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paired_device_that_names_others_gets_nothing_said_to_them() {
+    let device = async |name: &str| {
+        let options = NodeOptions {
+            key: Some(fresh_key()),
+            lan_tcp: true,
+            ..NodeOptions::default()
+        };
+        Device::start_with(name, Arc::new(tempfile::tempdir().unwrap()), options).await
+    };
+    let (host, other) = (device("desk").await, device("other").await);
+    let liar = common::node(None).await;
+    let other_program = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut addrs = vec!["192.0.2.1:9".to_owned()];
+    addrs.push(other_program.local_addr().unwrap().to_string());
+    addrs.extend(other.node.lan_tcp_addresses().iter().map(ToString::to_string));
+    let first = tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let (mut stream, _) = other_program.accept().await.unwrap();
+        let mut said = vec![0; 1 << 12];
+        let read = stream.read(&mut said).await.unwrap();
+        said.truncate(read);
+        said
+    });
+
+    host.open(PairBy::Qr);
+    let answers = &host.person.answers;
+    let yes = Answer::default();
+    answers.lock().unwrap().insert(liar.id(), yes);
+    let pair = |addrs: &[String]| {
+        let said = serde_json::json!({"type": "x-pair", "device_name": "b", "x-lan-tcp": addrs});
+        read(&said)
+    };
+    pair(&vec!["192.168.1.2:9".to_owned(); 17]).unwrap_err();
+    let said = answer_to(&host, &liar, pair(&addrs).unwrap()).await;
+    assert!(matches!(said, Some(Message::Pair(_))), "{said:?}");
+    let id = liar.id();
+    liar.close().await;
+
+    let within = Duration::from_secs(5);
+    let reached = host.node.probe_paired(host.state(), &id, within);
+    assert!(!matches!(reached.await, Ok(Some(_))));
+    // The start of a TLS handshake, which names neither device.
+    let said = tokio::time::timeout(SOON, first).await.unwrap().unwrap();
+    assert_eq!(said[..2], [22, 3]);
+    let has = |what: &[u8]| said.windows(what.len()).any(|part| part == what);
+    for id in [&id, &host.node.id()] {
+        let key: iroh::EndpointId = id.parse().unwrap();
+        assert!(!has(id.as_bytes()) && !has(key.as_bytes()));
+    }
+    assert_eq!(other.person.greeted.load(Ordering::Relaxed), 0);
+    // The same address does work for who listens there.
+    let mut link = other.link().await;
+    link.addrs.clear();
+    host.node.probe_v2(&link, SOON).await.unwrap();
+    assert_eq!(other.person.greeted.load(Ordering::Relaxed), 1);
 }
 
 #[tokio::test]

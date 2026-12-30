@@ -36,9 +36,18 @@ def context(key: Ed25519PrivateKey, server: bool) -> SSL.Context:
 class Channel:
     """TLS over an asyncio connection."""
 
-    def __init__(self, made: SSL.Context, server: bool, reader, writer):
+    def __init__(self, made: SSL.Context, server: bool, reader, writer, wanted: bytes | None = None):
+        """A dialler gives the key that it `wanted`: TLS then ends before it shows its own to another."""
         self._reader, self._writer = reader, writer
         self._tls = SSL.Connection(made, None)
+        self._another = False
+
+        def right(_, shown, *__):
+            self._another = identity.peer_id(shown.to_cryptography()).to_bytes() != wanted
+            return not self._another
+
+        if wanted is not None:
+            self._tls.set_verify(SSL.VERIFY_PEER, right)
         self._tls.set_accept_state() if server else self._tls.set_connect_state()
 
     async def _flush(self):
@@ -72,7 +81,8 @@ class Channel:
             return identity.peer_id(shown)
         except (SSL.Error, OSError, EOFError, TimeoutError, ValueError) as e:
             self._writer.transport.abort()
-            raise Gone(f"no connection: {type(e).__name__}") from e
+            what = "another peer answers there" if self._another else f"no connection: {type(e).__name__}"
+            raise Gone(what) from e
 
     async def read(self) -> bytes:
         while True:
@@ -149,11 +159,9 @@ class Endpoint:
             host, _, port = address.rpartition(":")
             async with asyncio.timeout(HANDSHAKE):
                 reader, writer = await asyncio.open_connection(host.strip("[]"), int(port))
-            channel = Channel(self._context[False], False, reader, writer)
+            channel = Channel(self._context[False], False, reader, writer, wanted)
             try:
                 peer = await channel.shake()
-                if peer.to_bytes() != wanted:
-                    raise Gone("another peer answers there")
             except BaseException:
                 writer.transport.abort()
                 raise
