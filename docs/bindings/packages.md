@@ -1,11 +1,12 @@
 # Packages, and what each one was tested with
 
-The Rust library and command have [release and rollback instructions](../versioning.md#move-to-version-2). The other packages below are local examples. None of them is a stable language binding.
+The Rust library and command have [release and rollback instructions](../versioning.md#move-to-version-2). The Rust adapters are on crates.io too. The other packages below are local examples. None of them is a stable language binding.
 
 | Target | What you can use | Registry or remaining work |
 | --- | --- | --- |
 | Rust library | `scripts/sdk_package.py` builds a separate program on the packed crate | [`peerdrop` on crates.io](https://crates.io/crates/peerdrop) |
 | `peerdrop` command | Archives for Windows, Linux and macOS from `scripts/package.py`. A separate program exchanges files with it in `scripts/peerdrop-clean-room.sh` | [`peerdrop-cli` on crates.io](https://crates.io/crates/peerdrop-cli) |
+| Rust adapters for sendme and Magic Wormhole | [What each one does](adapter-crates.md) and what it was tested with | [`peerdrop-sendme`](https://crates.io/crates/peerdrop-sendme) and [`peerdrop-wormhole`](https://crates.io/crates/peerdrop-wormhole) on crates.io |
 | Browser (WebAssembly) | The [web page](../../interop/web/README.md) of this repository | An npm package |
 | Node.js, Bun | Private `peerdrop-local` package with TypeScript types for send, fetch and check | Stable host API, support on other platforms and npm release |
 | Python | A local `peerdrop-py` wheel. The independent peer exchanges files with the packed Rust crate | Stable SDK interface and PyPI release |
