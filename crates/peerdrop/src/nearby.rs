@@ -224,10 +224,11 @@ impl Nearby {
         if !self.shared.ours {
             return;
         }
-        let slot = lock(&self.shared.details)
-            .as_ref()
-            .and_then(|d| slot_in(d.as_ref()));
-        *lock(&self.shared.details) = user_data(details(&new_rev(), slot)).ok();
+        {
+            let mut text = lock(&self.shared.details);
+            let slot = text.as_ref().and_then(|d| slot_in(d.as_ref()));
+            *text = user_data(details(&new_rev(), slot)).ok();
+        }
         self.publish();
     }
 
