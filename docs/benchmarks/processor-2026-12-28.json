@@ -154,7 +154,7 @@
         "kernel": 15640,
         "user": 6671
       },
-      "dell_receiver_sampled_ms": {
+      "ubuntu_receiver_sampled_ms": {
         "other": 4736,
         "packet_cipher": 2808,
         "quic": 2678,
@@ -180,7 +180,7 @@
         "kernel": 43171,
         "user": 18062
       },
-      "dell_receiver_sampled_ms": {
+      "ubuntu_receiver_sampled_ms": {
         "other": 11490,
         "runtime": 11300,
         "quic": 6204,
