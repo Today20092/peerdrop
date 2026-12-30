@@ -518,6 +518,16 @@ fn keep_on(socket: &Socket, own: IpAddr) -> std::io::Result<()> {
     }
 }
 
+/// This device's own address on each local network, with the length of its
+/// prefix. A VPN is none (v2 §9.1).
+#[must_use]
+pub fn networks() -> Vec<(IpAddr, u8)> {
+    let lan = Lan::now();
+    lan.networks()
+        .map(|net| (net.addr(), net.prefix_len()))
+        .collect()
+}
+
 fn sighting(event: DiscoveryEvent) -> Sighting {
     match event {
         DiscoveryEvent::Discovered { endpoint_info, .. } => Sighting::Seen {

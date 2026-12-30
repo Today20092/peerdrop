@@ -284,6 +284,54 @@ const FACTS: &[Facts] = &[
         returns: &[("peers", "id, protocol and claims of each device")],
     },
     Facts {
+        command: "peerdrop localsend discover",
+        effect: "read",
+        careful: &[],
+        undo: NOTHING,
+        returns: &[("devices", "`to` for `localsend send`, and claims, of each")],
+    },
+    Facts {
+        command: "peerdrop localsend send",
+        effect: "write",
+        careful: &[],
+        undo: "cannot be undone: the other person has a copy",
+        returns: &[
+            (
+                "state",
+                "acknowledged: LocalSend said that it has every item, which is no PeerDrop receipt. Or partial",
+            ),
+            ("items", ITEMS),
+            ("to", "names exactly the device that answered, for --to"),
+            ("claims", LOCALSEND_CLAIMS),
+            ("left_out", "what was named and is not sent, and why"),
+        ],
+    },
+    Facts {
+        command: "peerdrop localsend receive",
+        effect: "write",
+        careful: &[],
+        undo: "stop it; delete the files in `saved`",
+        returns: &[
+            (
+                "fingerprint",
+                "ready: of this machine. asked and received: of the sender",
+            ),
+            (
+                "proven",
+                "asked: whether the sender showed that it holds the key of the fingerprint",
+            ),
+            ("port", "ready: the TCP port that has to be open"),
+            ("into", "ready and asked: the folder"),
+            ("claims", LOCALSEND_CLAIMS),
+            ("items", "asked: how many. received: how they ended"),
+            ("bytes", "asked: how many"),
+            ("names", "asked: the first names"),
+            ("state", "received: arrived or partial"),
+            ("saved", "received: where the files are"),
+            ("unmarked", "received: a file has no mark as a download"),
+        ],
+    },
+    Facts {
         command: "peerdrop doctor",
         effect: "read",
         careful: &[],
@@ -425,6 +473,7 @@ const FACTS: &[Facts] = &[
 const ITEMS: &str = "total, counts by how they ended, and `not_arrived`";
 const WAY: &str = "the way it went: direct or relay";
 const TOKEN: &str = "what the token allows";
+const LOCALSEND_CLAIMS: &str = "what the other device calls itself. Not proven";
 const RELAY: &str = "how the relay is set up";
 const LAST: &str = "what went wrong last, if that is not the reason";
 
@@ -545,7 +594,7 @@ pub fn explain(reason: &str) -> Result<Reply> {
 
 /// The commands that print a line for each event, and the `event`s of theirs.
 /// Every other command prints one line.
-const STREAMS: [(&str, &[&str]); 4] = [
+const STREAMS: [(&str, &[&str]); 5] = [
     (
         "peerdrop serve",
         &[
@@ -563,6 +612,10 @@ const STREAMS: [(&str, &[&str]); 4] = [
         &["ready", "code", "number", "asked", "ended"],
     ),
     ("peerdrop pair join", &["asked", "ended"]),
+    (
+        "peerdrop localsend receive",
+        &["ready", "asked", "received", "stopped"],
+    ),
     ("peerdrop relay run", &["ready", "stopped"]),
 ];
 
