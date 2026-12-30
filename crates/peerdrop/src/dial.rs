@@ -134,6 +134,8 @@ mod alone {
     const LEARN: Duration = Duration::from_secs(10);
     const LOOK: Duration = Duration::from_secs(1);
 
+    type BoxFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
     /// An endpoint for one connection, and the task that closes it after that.
     type Extra = (Endpoint, tokio::task::JoinHandle<()>);
 
@@ -203,10 +205,12 @@ mod alone {
                     answer => Ok(answer),
                 }
             };
-            let other = async {
+            // Boxed, as an app that nests this deep in its own futures reaches the
+            // recursion limit of the compiler, and it is rarely needed.
+            let other: BoxFuture<'_, _> = Box::pin(async {
                 let made = self.one_by_one(endpoint, &addr, alpn, &options).await;
                 made.map(Ok)
-            };
+            });
             let conn = either(usual, other).await.and_then(|answer| answer)?;
             if let Some(relays) = &self.relays {
                 relays.used_by(&conn);
