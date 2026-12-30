@@ -40,9 +40,9 @@ The [web page](../interop/web/README.md) always needs a relay.
 | --- | --- |
 | LocalSend | `peerdrop localsend` and the `peerdrop-localsend` crate, after 0.3.1. Tested with the LocalSend 1.19.1 command line program on one Windows PC. The phone and desktop apps, and a PIN there, are not tested yet. [What was checked](protocol/compatibility/bridges.md#the-localsend-crate-and-the-command) |
 | sendme | The [`peerdrop-sendme`](https://crates.io/crates/peerdrop-sendme) crate 0.1.0 receives from it. Tested with sendme 0.37.3 on one Windows PC. [What was checked](protocol/compatibility/bridges.md#the-sendme-crate) |
-| Magic Wormhole | The [`peerdrop-wormhole`](https://crates.io/crates/peerdrop-wormhole) crate 0.1.0 sends to it and receives from it. Tested with two of its programs on one Windows PC. [What was checked](protocol/compatibility/wormhole.md#the-rust-crate) |
+| Magic Wormhole | `peerdrop wormhole`, after 0.3.1. The [`peerdrop-wormhole`](https://crates.io/crates/peerdrop-wormhole) crate 0.1.1 sends to it and receives from it. Tested with two of its programs on one Windows PC. [What was checked](protocol/compatibility/wormhole.md#the-rust-crate) |
 
-The `peerdrop` command does not use the sendme and Magic Wormhole crates.
+The `peerdrop` command does not use the sendme crate.
 
 ## Not part of 2.0
 

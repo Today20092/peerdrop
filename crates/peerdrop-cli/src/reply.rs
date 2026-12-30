@@ -58,7 +58,7 @@ pub const EXITS: [(Exit, &str); 9] = [
 
 /// The reasons this program gives itself. Those a peer gives when it declines
 /// come on top, named as in the protocol.
-pub const REASONS: [(&str, &str); 43] = [
+pub const REASONS: [(&str, &str); 44] = [
     (
         "already_serving",
         "a `serve`, `pair open` or `localsend receive` runs in this home",
@@ -75,6 +75,10 @@ pub const REASONS: [(&str, &str); 43] = [
     ),
     ("closed", "nothing answered at a relay's address and port"),
     ("code_damaged", "the text is not a code"),
+    (
+        "code_wrong",
+        "the code of Magic Wormhole is wrong or was used; it works once",
+    ),
     ("connection_lost", "the connection broke"),
     (
         "delivery_gone",
@@ -139,7 +143,7 @@ pub const REASONS: [(&str, &str); 43] = [
     ("relay_not_set_up", "this home has no saved relay settings"),
     (
         "secret_on_command_line",
-        "a link with a token was passed as an argument, where others can read it",
+        "a link with a token, or a code, was passed as an argument, where others can read it",
     ),
     (
         "service_failed",
