@@ -35,7 +35,7 @@ If a release is broken, withdraw the affected archives and follow the registry c
 ## Registry release checklist
 
 1. From the reviewed commit, run `uv run --frozen --project interop/python scripts/check.py --force` and
-   `cargo package --locked -p peerdrop -p peerdrop-cli`. Check the packaged
+   `cargo package --locked -p peerdrop -p peerdrop-localsend -p peerdrop-cli`. Check the packaged
    discovery test on Windows, Linux and macOS and the archive exchange in
    the package workflow. Keep the release checksums with the support matrix.
 2. After owner approval, publish `peerdrop` first. Wait for its version to
