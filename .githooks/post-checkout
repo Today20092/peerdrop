@@ -11,11 +11,9 @@ root="$(git rev-parse --show-toplevel)"
 file="$root/.cargo/config.toml"
 [ -e "$file" ] && exit 0
 
-read_units() { sed -n 's/^codegen-units = \([0-9]*\)$/\1/p' "$1" 2>/dev/null | head -n 1; }
-
-used="$(git worktree list --porcelain | sed -n 's/^worktree //p' | while read -r tree; do
-  read_units "$tree/.cargo/config.toml" || true
-done)"
+# One grep for every worktree: starting programs is slow on Windows.
+used="$(git worktree list --porcelain | sed -n 's|^worktree \(.*\)$|\1/.cargo/config.toml|p' | tr '\n' '\0' |
+  xargs -0 grep -hs '^codegen-units = ' | sed 's/.*= //' || true)"
 # 300 to 999: above Cargo's default of 256, so it never matches a checkout without this file.
 units=$(($(printf %s "$root" | cksum | cut -d ' ' -f 1) % 700 + 300))
 while printf '%s\n' "$used" | grep -qx "$units"; do
