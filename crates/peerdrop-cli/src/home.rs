@@ -308,12 +308,29 @@ impl Home {
             },
             None => start(key, network, None).await?,
         };
+        self.remember_port(&node)?;
+        Ok(node)
+    }
+
+    /// A network change can leave other addresses in earlier links reachable.
+    /// Keep their TCP listeners while replacing the UDP endpoint.
+    pub async fn reopen(&self, node: Node, network: &Network, port: Option<u16>) -> Result<Node> {
+        let next = match node.rebind_local().await {
+            Ok(next) => next,
+            Err(_) if port.unwrap_or(0) == 0 => return self.start_as_me(network, None).await,
+            Err(error) => return Err(error.into()),
+        };
+        self.remember_port(&next)?;
+        Ok(next)
+    }
+
+    fn remember_port(&self, node: &Node) -> Result<()> {
         // Not an address from a link: a router may show another port there.
         let sockets = node.endpoint().bound_sockets();
         if let Some(port) = sockets.iter().find(|s| s.is_ipv4()).map(|s| s.port()) {
             self.keep_port(port)?;
         }
-        Ok(node)
+        Ok(())
     }
 
     pub fn save(&self, record: &Record) -> Result<()> {

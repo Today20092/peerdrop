@@ -63,7 +63,7 @@ pub struct NodeOptions {
     /// They count as public relays, and lookup stays as it is. `private`
     /// may then hold `authorities` for them, and nothing else.
     pub volunteers: Vec<String>,
-    /// The UDP port to listen on. `None` takes any. IPv6 is optional.
+    /// The UDP port to listen on. `None` or zero takes any. IPv6 is optional.
     pub port: Option<u16>,
     /// Lists `x-compress-zstd` over v2 (§11.6): files that shrink go packed to
     /// a peer that lists it too, and packed files from it are taken. An
@@ -74,8 +74,9 @@ pub struct NodeOptions {
     /// list it. An experiment, off unless a person turns it on.
     pub small_batch: bool,
     /// Also listens for TCP on the local networks, on the same port number as
-    /// `port`, and says so in its links. If a peer does not answer soon and its
-    /// link says the same, it is tried there too: some networks block UDP. An
+    /// `port`, and says so in its links. With no fixed port, the node tries
+    /// another IPv4 UDP port if TCP cannot share it. If a peer does not
+    /// answer soon and its link offers TCP, try it there as well. An
     /// experiment without an outside review, off unless a person turns it on.
     #[cfg(feature = "lan-tcp")]
     pub lan_tcp: bool,
@@ -145,8 +146,8 @@ pub struct Node {
     volunteers: Arc<[iroh::RelayUrl]>,
     dialer: Dialer,
     follow: Option<Arc<n0_future::task::AbortOnDropHandle<()>>>,
-    /// The only networks that its sockets are on, under `local_only`.
-    lan: Option<Lan>,
+    /// Local networks and the requested port, even while IPv4 is absent.
+    lan: Option<(Lan, Option<u16>)>,
     #[cfg(feature = "lan-tcp")]
     tcp: Option<crate::lan_tcp::LanTcp>,
     /// Ends with the last clone of this node.
@@ -164,6 +165,60 @@ fn https_proxy_is_set() -> bool {
 
 impl Node {
     pub async fn start(options: NodeOptions) -> Result<Self, Error> {
+        let node = Self::start_udp(&options).await?;
+        #[cfg(feature = "lan-tcp")]
+        if options.lan_tcp {
+            let fixed = options.port.filter(|port| *port != 0);
+            let sockets = node.endpoint.bound_sockets();
+            let udp = sockets.iter().find(|s| s.is_ipv4()).map(SocketAddr::port);
+            let key = node.endpoint.secret_key().to_bytes();
+            let listen = |port| {
+                let addr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
+                crate::lan_tcp::LanTcp::listen(&key, addr)
+            };
+            // Receivers save one port. Windows can exclude a whole range
+            // from TCP alone, so let TCP choose the port on the second try.
+            let (mut node, tcp) = match listen(fixed.or(udp).unwrap_or(0)) {
+                Ok(tcp) => (node, tcp),
+                Err(error) => {
+                    node.close().await;
+                    if fixed.is_some() {
+                        return Err(error);
+                    }
+                    drop(node);
+                    let mut options = options;
+                    options.key = Some(key);
+                    let mut pair = async |port| {
+                        let tcp = listen(port)?;
+                        options.port = Some(tcp.addr()?.port());
+                        let node = Self::start_udp(&options).await?;
+                        Ok::<_, Error>((node, tcp))
+                    };
+                    let mut bound = pair(0).await;
+                    // Windows can give TCP consecutive ports from a range reserved for UDP.
+                    #[cfg(windows)]
+                    for _ in 0..8 {
+                        use rand::RngExt as _;
+                        if bound.is_ok() {
+                            break;
+                        }
+                        let port = rand::rng().random_range(49_152..=u16::MAX);
+                        bound = pair(port).await;
+                    }
+                    #[cfg(not(windows))]
+                    if bound.is_err() {
+                        bound = pair(0).await;
+                    }
+                    bound?
+                }
+            };
+            node.tcp = Some(tcp);
+            return Ok(node);
+        }
+        Ok(node)
+    }
+
+    async fn start_udp(options: &NodeOptions) -> Result<Self, Error> {
         let key = options.key.map(|key| SecretKey::from_bytes(&key));
         let policy = options.route_policy;
         options.check()?;
@@ -244,15 +299,9 @@ impl Node {
         Ok(Self {
             #[cfg(target_os = "linux")]
             pinned: lan.is_some().then(|| keep_pinned(&endpoint)).transpose()?,
-            lan,
+            lan: lan.map(|networks| (networks, options.port)),
             #[cfg(feature = "lan-tcp")]
-            tcp: options
-                .lan_tcp
-                .then(|| {
-                    let any = SocketAddr::from(([0, 0, 0, 0], options.port.unwrap_or(0)));
-                    crate::lan_tcp::LanTcp::listen(&endpoint.secret_key().to_bytes(), any)
-                })
-                .transpose()?,
+            tcp: None,
             follow: backup.map(|map| follow_home(&endpoint, map)),
             dialer: Dialer::with_relays(endpoint.clone(), options.private.clone()),
             endpoint,
@@ -285,8 +334,9 @@ impl Node {
     /// any other node follows by itself.
     #[must_use]
     pub fn has_moved(&self) -> bool {
-        let lan = self.lan.as_ref();
-        lan.is_some_and(|lan| Lan::now().bindable() != *lan)
+        self.lan
+            .as_ref()
+            .is_some_and(|(lan, _)| Lan::now().bindable() != *lan)
     }
 
     /// Resolves once this node [has moved](Self::has_moved). Give a new one the
@@ -298,6 +348,85 @@ impl Node {
         }
     }
 
+    /// Reopen the UDP endpoint after [a move](Self::moved), keeping this
+    /// node's identity, port and working TCP listeners. Wait for transfers
+    /// to finish and drop other clones first. This consumes the old endpoint
+    /// even if the port is no longer available. Other policies follow the
+    /// network themselves and return the same node.
+    ///
+    /// This method requires the `lan-tcp` feature, even for a UDP-only node.
+    #[cfg(feature = "lan-tcp")]
+    pub async fn rebind_local(mut self) -> Result<Self, Error> {
+        let Some((_, requested)) = self.lan.as_ref() else {
+            return Ok(self);
+        };
+        let tcp = self.tcp.take();
+        let bound = self.endpoint.bound_sockets();
+        let port = match &tcp {
+            Some(tcp) => Some(tcp.addr()?.port()),
+            None => bound
+                .iter()
+                .find(|s| s.is_ipv4())
+                .map(SocketAddr::port)
+                .or(*requested),
+        };
+        let options = NodeOptions {
+            key: Some(self.endpoint.secret_key().to_bytes()),
+            route_policy: RoutePolicy::LocalOnly,
+            internet: self.internet,
+            port: port.filter(|port| *port != 0),
+            compress: self.route.compress,
+            small_batch: self.route.small_batch,
+            lan_tcp: tcp.is_some(),
+            ..NodeOptions::default()
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let _ = tokio::time::timeout_at(deadline, self.close()).await;
+        drop(self);
+        // With no IPv4 address at first startup there may be no port yet.
+        if options.port.is_none() {
+            if let Some(tcp) = tcp {
+                tcp.close().await;
+            }
+            return Self::start(options).await;
+        }
+        // The last handle can close on a worker after the endpoint shuts down.
+        // A busy optional bind would silently leave that address out.
+        for addr in bound {
+            while Some(addr.port()) == options.port
+                && tokio::time::Instant::now() < deadline
+                && std::net::UdpSocket::bind(addr)
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::AddrInUse)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        let next = Self::start_udp(&options).await;
+        if let Some(tcp) = &tcp {
+            if next.is_err() {
+                // A handshake may still hold a clone when the caller retries.
+                tcp.close().await;
+            } else {
+                tcp.refresh();
+            }
+        }
+        let mut next = next?;
+        next.tcp = tcp;
+        Ok(next)
+    }
+
+    /// Addresses the experimental TCP listener currently accepts. While
+    /// serving, compare these with [`Link::lan_tcp`] to refresh a published
+    /// link without restarting the node. Empty when the binding is off.
+    #[cfg(feature = "lan-tcp")]
+    #[must_use]
+    pub fn lan_tcp_addresses(&self) -> Vec<SocketAddr> {
+        self.tcp
+            .as_ref()
+            .map(|tcp| tcp.reachable())
+            .unwrap_or_default()
+    }
+
     /// A link to this peer as it can be reached now (§4.3).
     pub async fn link(&self, mode: Mode, token: Option<Secret>) -> Link {
         if !self.route.relayless {
@@ -306,6 +435,10 @@ impl Node {
             let _ = tokio::time::timeout(Duration::from_secs(10), online).await;
         }
         let addr = self.endpoint.addr();
+        #[cfg(feature = "lan-tcp")]
+        if let Some(tcp) = &self.tcp {
+            tcp.refresh();
+        }
         // The first hint is the current home. A retry can use the original
         // invitation if the peer has since moved to the other volunteer.
         let mut relays: Vec<_> = addr.relay_urls().map(ToString::to_string).collect();
@@ -326,11 +459,7 @@ impl Node {
             addrs,
             hosts: Vec::new(),
             #[cfg(feature = "lan-tcp")]
-            lan_tcp: self
-                .tcp
-                .as_ref()
-                .map(|tcp| tcp.reachable())
-                .unwrap_or_default(),
+            lan_tcp: self.lan_tcp_addresses(),
             #[cfg(not(feature = "lan-tcp"))]
             lan_tcp: Vec::new(),
             token,
@@ -806,21 +935,41 @@ fn keep_pinned(endpoint: &Endpoint) -> Result<Arc<n0_future::task::AbortOnDropHa
 
 #[cfg(target_os = "linux")]
 fn pin(endpoint: &Endpoint) -> std::io::Result<()> {
-    use std::mem::{ManuallyDrop, size_of};
-    use std::net::UdpSocket;
-    use std::os::fd::FromRawFd;
+    use std::mem::size_of;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::fs::FileTypeExt;
 
     let interfaces = netdev::get_interfaces();
     let mut bound = endpoint.bound_sockets();
     bound.retain(|at| !at.ip().is_loopback());
     for entry in std::fs::read_dir("/proc/self/fd")?.flatten() {
+        if bound.is_empty() {
+            break;
+        }
         let name = entry.file_name();
-        let Some(fd) = name.to_str().and_then(|fd| fd.parse().ok()) else {
+        let Some(fd) = name.to_str().and_then(|fd| fd.parse::<i32>().ok()) else {
             continue;
         };
-        // SAFETY: it is only asked for its address, and never closed here.
-        let socket = ManuallyDrop::new(unsafe { UdpSocket::from_raw_fd(fd) });
-        let Ok(at) = socket.local_addr() else {
+        if !entry
+            .path()
+            .metadata()
+            .is_ok_and(|m| m.file_type().is_socket())
+        {
+            continue;
+        }
+        // Keep the same socket from the address check through setsockopt.
+        // SAFETY: fcntl returns an error if the descriptor disappeared.
+        let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+        if copy < 0 {
+            continue;
+        }
+        // SAFETY: the successful duplication gives us ownership of this copy.
+        let socket = socket2::Socket::from(unsafe { OwnedFd::from_raw_fd(copy) });
+        // A TCP listener can have exactly the same address and port.
+        if socket.r#type().ok() != Some(socket2::Type::DGRAM) {
+            continue;
+        }
+        let Some(at) = socket.local_addr().ok().and_then(|a| a.as_socket()) else {
             continue;
         };
         let Some(found) = bound.iter().position(|bound| *bound == at) else {
@@ -842,7 +991,7 @@ fn pin(endpoint: &Endpoint) -> std::io::Result<()> {
             let set = unsafe {
                 let value = std::ptr::from_ref(&value).cast();
                 let len = size_of::<u32>() as libc::socklen_t;
-                libc::setsockopt(fd, level, option, value, len)
+                libc::setsockopt(socket.as_raw_fd(), level, option, value, len)
             };
             if set != 0 {
                 return Err(std::io::Error::last_os_error());
@@ -960,6 +1109,86 @@ mod tests {
             .map(|n| handshakes.begin(key(n as u8)))
             .collect();
         assert!(after.iter_mut().all(waits), "none of them had to make room");
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "lan-tcp")]
+    async fn an_unavailable_explicit_tcp_port_is_not_replaced() {
+        for ip in [
+            Ipv4Addr::LOCALHOST,
+            #[cfg(any(windows, target_os = "macos"))]
+            Ipv4Addr::UNSPECIFIED,
+        ] {
+            let busy = std::net::TcpListener::bind((ip, 0)).unwrap();
+            let result = Node::start(NodeOptions {
+                port: Some(busy.local_addr().unwrap().port()),
+                route_policy: RoutePolicy::LocalOnly,
+                lan_tcp: true,
+                ..NodeOptions::default()
+            })
+            .await;
+            assert!(result.is_err(), "TCP port already in use on {ip}");
+        }
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "lan-tcp")]
+    async fn rebinding_waits_for_the_last_udp_handle_without_losing_tcp() {
+        for lan_tcp in [false, true] {
+            let node = Node::start(NodeOptions {
+                route_policy: RoutePolicy::LocalOnly,
+                lan_tcp,
+                ..NodeOptions::default()
+            })
+            .await
+            .unwrap();
+            let before = node.lan_tcp_addresses();
+            assert_eq!(!before.is_empty(), lan_tcp);
+            let port = node
+                .endpoint()
+                .bound_sockets()
+                .iter()
+                .find(|s| s.is_ipv4())
+                .unwrap()
+                .port();
+            assert!(before.iter().all(|addr| addr.port() == port));
+            // A background task can keep the old sockets alive past close().
+            let old = node.endpoint().clone();
+            let release = tokio::spawn(async move {
+                old.closed().await;
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                drop(old);
+            });
+            let next = node.rebind_local().await.unwrap();
+            release.await.unwrap();
+            assert_eq!(next.lan_tcp_addresses(), before);
+            let local = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+            assert!(next.endpoint().bound_sockets().contains(&local));
+            next.close().await;
+        }
+    }
+
+    #[tokio::test]
+    #[cfg(all(feature = "lan-tcp", target_os = "linux"))]
+    async fn a_failed_move_releases_the_tcp_port_even_with_a_clone() {
+        let node = Node::start(NodeOptions {
+            route_policy: RoutePolicy::LocalOnly,
+            lan_tcp: true,
+            ..NodeOptions::default()
+        })
+        .await
+        .unwrap();
+        let pending = node.tcp.as_ref().unwrap().clone();
+        let port = pending.addr().unwrap().port();
+        let local = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        // Keep the required UDP port occupied past the reopening deadline.
+        let old = node.endpoint().clone();
+        let busy = (!old.bound_sockets().contains(&local))
+            .then(|| std::net::UdpSocket::bind(local).unwrap());
+        assert!(node.rebind_local().await.is_err());
+        drop((busy, old));
+        assert!(pending.reachable().is_empty());
+        std::net::TcpListener::bind(local).unwrap();
     }
 
     #[tokio::test]

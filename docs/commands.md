@@ -176,6 +176,12 @@ The following v2 options are experimental and off by default. Discover them on t
 
 With `--experimental-lan-tcp`, the usual connection goes first. If it fails or takes more than 2 seconds, the device also tries TCP. That helps only on the same local network, and it needs a link: paired devices, spoken codes and QR codes do not carry the TCP address yet. A firewall can still refuse the port. `serve --port PORT` sets one number for both UDP and TCP. [How it works](protocol/extensions/lan-bindings.md).
 
+The TCP listener binds each local address separately. If the saved port is busy on one address at startup, `serve` tries a new port for both UDP and TCP. If you set a nonzero `--port`, it reports the conflict and stops. `--port 0` chooses a port at startup.
+
+If a network appears or disappears, use the link from the latest `ready` event. When the TCP port is busy on a new address, the other listeners stay up. The link gains the new address once the port is free.
+
+On systems that deny binding a socket to its network card, including some older Linux and Android systems, a local address may be missing from the link. The listener skips that address to avoid a reply through a VPN. After a permission refusal on Unix, it waits 15 seconds before trying the same address and card again. A new card gets an immediate attempt.
+
 For example, a share owner can run `peerdrop serve --experimental-ranges`. After the owner grants access, run `peerdrop fetch --from album.secret --into ./photos --experimental-reuse` for each new version, with a **new** delivery ID. Keep the same destination and authenticated share owner. A new unpaired CLI `send` normally has a fresh identity, so repeated fetches from a stable host are a better fit. The receiver keeps the old file unless you explicitly request `--replace`.
 
 Without the option, a first offer to a peer 20 ms or more away has digests for files of 8 MiB or more, so that [they arrive over several streams](benchmarks/long-distance.md). On a first offer, `--experimental-ranges` budgets two seconds for digests. Files without a digest can still travel whole or resume at a verified prefix. A negotiated range stream carries proofs and skips compression. For already compressed media or a first copy on a fast network, start with the defaults. [Measurements and tradeoffs](benchmarks/transfer-performance.md) cover both cases.
