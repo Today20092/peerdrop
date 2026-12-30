@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["blake3==1.0.8", "pynacl==1.6.2"]
+# dependencies = ["blake3==1.0.12", "pynacl==1.6.2"]
 # ///
 """Writes the PeerDrop v2 test vectors, the `*-v2.json` files next to this one.
 
@@ -235,6 +235,7 @@ valid = [
         {**offer, "items": [*items, {"id": "4", "kind": "file", "path": "../x"}]},
     ),
     ("unknown fields are ignored", {**offer, "later": {"a": [1]}}),
+    ("unknown fields nested 64 levels deep", {**offer, "later": json.loads("[" * 63 + "]" * 63)}),
     ("the largest integer", {**offer, "items": [{"id": "1", "kind": "file", "path": "a", "size": MAX_INT}]}),
     ("the longest id", {**offer, "transfer_id": "x" * 64}),
     ("offer page 0", page0),

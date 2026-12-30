@@ -6,7 +6,7 @@ import { repo } from "./site"
  * `checkedOn`. Where they say nothing, the answer is "Not stated", never "No".
  * Links to repositories name the commit that was read.
  */
-export const checkedOn = "25 December 2026"
+export const checkedOn = "27 December 2026"
 
 export type Source = { label: string; href: string }
 /** Shown as a symbol beside the answer, which says the same in words. */
@@ -154,21 +154,24 @@ export const peerdrop: Project = {
   href: "/",
   kind: "protocol",
   choose:
-    "you want unrelated apps to exchange files under one protocol, with consent and resume written into it, and you can build on a draft.",
+    "you want unrelated apps to exchange files under one protocol, with consent and resume written into it.",
   licence: "MIT or Apache 2.0",
-  release: "Version 2 is a draft",
-  releaseSources: [{ label: "Status", href: "/status" }],
+  release: "PeerDrop 0.3.1, protocol v2.0 frozen",
+  releaseSources: [
+    { label: "Status", href: "/status" },
+    { label: "Versions", href: "/docs/versioning" },
+  ],
   facts: {
     protocol: {
-      mark: "part",
-      answer: "Yes, a draft",
+      mark: "yes",
+      answer: "Yes, version 2.0",
       note: "With a schema, test vectors and a kit that checks your peer.",
       sources: [{ label: "Specification", href: "/docs/spec" }],
     },
     library: {
       mark: "part",
-      answer: "Rust, from Git",
-      note: "No published packages yet.",
+      answer: "Rust",
+      note: "The Rust library is on crates.io. Other language bindings are still experimental.",
       sources: [
         { label: "Rust library", href: "/docs/rust" },
         { label: "Status", href: "/status" },
@@ -708,31 +711,34 @@ export const marked = [
 
 export const behind: { title: string; body: string; sources: Source[] }[] = [
   {
-    title: "The protocol can still change",
-    body: "Version 2 is a draft. Any rule may change before 2.0.",
-    sources: [{ label: "Status", href: "/status" }],
-  },
-  {
     title: "No outside security review by people",
     body: "The project and two AI models have reviewed it. No outside specialist has.",
     sources: [{ label: "Security", href: "/security" }],
   },
   {
-    title: "No packages in a registry",
-    body: "The command is a preview download on GitHub. The library comes from Git.",
-    sources: [{ label: "Registry packages, #41", href: `${repo}/issues/41` }],
+    title: "Language packages outside Rust are experimental",
+    body: "Download the command from GitHub or install peerdrop-cli from crates.io. The Rust library is on crates.io as peerdrop. The Node and Python packages are local examples.",
+    sources: [{ label: "The release, #45", href: `${repo}/issues/45` }],
   },
   {
     title: "Browsers always use a relay",
-    body: "PairDrop goes direct from a web page. PeerDrop does not.",
+    body: "PairDrop goes direct from a web page. PeerDrop's page does not. A direct way is an experiment.",
     sources: [
       { label: "Route policy", href: "/docs/spec#51-the-four-policies" },
       pairdrop("docs/faq.md", "PairDrop FAQ"),
     ],
   },
   {
+    title: "Nothing for iPhone",
+    body: "LocalSend has an app for it. Nobody has tried PeerDrop on an iPhone or iPad.",
+    sources: [
+      { label: "What is supported", href: "/docs/support" },
+      localsend("README.md", "LocalSend"),
+    ],
+  },
+  {
     title: "Few apps speak it",
-    body: "Waft does, on version 1. Magic Wormhole lists more than a dozen programs.",
+    body: "Waft is the only one we know of. Magic Wormhole lists more than a dozen programs.",
     sources: [
       { label: "Waft", href: "https://github.com/Today20092/waft" },
       wormholeEcosystem,

@@ -145,6 +145,7 @@ acceptor("the_first_reason_is_the_answer", "§6.4", meet(caps=["token"], limits=
 acceptor("a_proof_is_never_ignored", "§4.3", meet(caps=["token"]), offer(A, auth=PROOF), decline("token_invalid", transfer_id="t1"), {"asked": 0}, NOTHING)
 acceptor("a_file_over_the_senders_own_cap", "§4.5", meet(limits={"max_file_bytes": 4}), offer(A), decline("too_large", transfer_id="t1"), {"asked": 0})
 acceptor("more_items_than_the_limit", "§4.5", meet(limits={"max_items_per_page": 1}), offer(A, B), BROKEN, {"asked": 0})
+acceptor("the_total_binds_only_with_pages", "§4.5", meet(limits={"max_total_items": 1}), offer(A, B), accept("1", "2"), stream("1"), stream("2"), complete(_1="saved", _2="saved"), files(**{"a.txt": TEXT, "b.txt": TEXT}))
 acceptor("a_transfer_id_used_twice", "§4.2", meet(), offer(A), decline("user_declined"), offer(A), BROKEN, {"asked": 1}, person="no")
 acceptor("a_sender_that_allows_only_private_relays", "§5.2", meet(policy="private_only"), offer(A), accept("1"), stream("1"), complete(_1="saved"), IN_A)
 acceptor("a_sender_that_stays_on_the_local_network", "§5.2", meet(policy="local_only"), offer(A), accept("1"), stream("1"), complete(_1="saved"), IN_A)
@@ -293,6 +294,7 @@ initiator("a_declined_hello", "§4.1", start(say("decline", reason="busy")), DON
 initiator("a_receiver_that_allows_only_private_relays", "§5.2", start(hello(policy="private_only")), offered(), yes(), get(), told("saved"), DONE, report("saved"))
 initiator("a_file_over_the_receivers_cap", "§4.5", start(hello(limits={"max_file_bytes": 4})), DONE, report("not_delivered", declined="too_large"))
 initiator("more_files_than_the_receiver_lists", "§4.5", start(hello(limits={"max_items_per_page": 1}), send=["a.txt", "big"]), DONE, {"report": {"items": {"a.txt": "not_delivered", "big": "not_delivered"}}})
+initiator("more_files_than_the_receivers_total", "§4.5", start(hello(caps=["paged_manifest"], limits={"max_total_items": 1}), send=["a.txt", "big"]), DONE, {"report": {"items": {"a.txt": "not_delivered", "big": "not_delivered"}}})
 
 # Malformed.
 initiator("an_acceptor_with_the_v1_number", "§4.1", start(hello(protocol=1)), BROKEN, NO)
@@ -529,6 +531,7 @@ acceptor(
     offer(A, t="t6", auth=prove("t6", direction="acceptor_to_initiator")), INVALID[5],
     {"asked": 0}, arrives("t7"), IN_FOLDER, **pushes(),
 )  # fmt: skip
+acceptor("a_proof_of_the_wrong_form", "§3.3", meet(caps=["token"]), offer(A, auth=prove(mac="é" * 64)), INVALID[0], {"asked": 0}, arrives("t2"), IN_FOLDER, **pushes())
 acceptor("a_proof_is_not_good_twice", "§8.3", meet(caps=["token"]), offer(NONE_FITS, auth=prove()), decline("unsupported", transfer_id="t1"), offer(A, t="t2", auth=prove("t1")), INVALID[1], offer(A, auth=prove()), BROKEN, {"asked": 0}, NOTHING, **pushes())
 acceptor("a_proof_without_the_capability", "§4.3", meet(), offer(A, auth=prove()), INVALID[0], {"asked": 0}, **pushes())
 acceptor("a_pull_token_does_not_push", "§8.3", meet(caps=["token"]), offer(A, auth=prove()), INVALID[0], {"asked": 0}, unknown_peers="refuse", tokens={"token": {"grant": "pull", "target": "album"}}, share={"album": {"files": {"a.txt": TEXT}}})
@@ -611,6 +614,7 @@ acceptor("a_manifest_of_one_page", "§6.5", meet(caps=PAGED), paged(*THREE, size
 acceptor("a_later_page_without_the_first", "§6.5", meet(caps=PAGED), p[1], BROKEN, {"asked": 0})
 acceptor("a_page_with_more_items_than_agreed", "§4.5", meet(**ONE_EACH), paged(*THREE, size=2)[0], BROKEN, {"asked": 0})
 acceptor("a_manifest_of_too_many_items", "§6.5", meet(caps=PAGED, limits={"max_total_items": 2}), p[0], decline("too_large", transfer_id="t1"), {"asked": 0})
+acceptor("more_items_than_the_total", "§4.5", meet(caps=PAGED, limits={"max_total_items": 2}), offer(*THREE), BROKEN, {"asked": 0})
 acceptor("a_manifest_of_too_many_bytes", "§6.5", meet(caps=PAGED, limits={"max_transfer_bytes": 9}), p[0], decline("too_large", transfer_id="t1"), {"asked": 0})
 acceptor("a_proof_on_a_manifest_is_never_ignored", "§4.3", meet(caps=["token", *PAGED]), paged(*THREE, auth=PROOF)[0], decline("token_invalid", transfer_id="t1"), {"asked": 0})
 proven = paged(A, B, auth=prove())

@@ -35,9 +35,9 @@ linked separately. See the [restart and receipt results](../audits/2026-12-26-ec
 2. Both reconnect. The recipient fetches, accepts and saves the item. The recipient process
    stops after the final name appears but before it records the result.
 3. With the original home, the recipient opens the same share again. In
-   [the crash test](../../interop/python/tests/test_v2_receipt.py#L121-L149) the outcome is one
+   [the crash test](../../interop/python/tests/test_v2_receipt.py#L122-L150) the outcome is one
    file, one grant use and a confirmed save. A changed or forgotten share has no such promise.
-4. In a separate [sender query test](../../interop/python/tests/test_v2_receipt.py#L226-L248),
+4. In a separate [sender query test](../../interop/python/tests/test_v2_receipt.py#L227-L249),
    the original sender sees stored results across pages. A different peer or a forgotten record
    yields `unknown`. This query is read-only. It cannot restore a missing receipt by itself.
 

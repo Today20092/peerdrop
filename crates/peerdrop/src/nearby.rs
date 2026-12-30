@@ -2,7 +2,8 @@
 //! nobody: a name comes only from a `probe` the peer chooses to answer.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::sync::{Arc, Mutex};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use crate::mdns::{DiscoveryEvent, MdnsAddressLookup};
@@ -12,6 +13,8 @@ use iroh::address_lookup::{
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayUrl, TransportAddr};
 use n0_future::StreamExt;
 use n0_future::boxed::BoxStream;
+use socket2::{Domain, Socket, Type};
+use tokio::net::TcpStream;
 
 use crate::control::Error;
 use crate::lan::Lan;
@@ -27,32 +30,85 @@ pub const SERVICE: &str = "peerdrop";
 const OTHERS: Duration = Duration::from_secs(2);
 
 /// mDNS on an endpoint, while it lives.
+///
+/// Dropping it stops its sockets and tasks, and ends every stream of
+/// [`watch`](Self::watch). iroh cannot remove a lookup, so an inert one stays
+/// on the endpoint: after a network change, call [`refresh`](Self::refresh)
+/// instead of attaching again. Peers are not told: they see this one leave as
+/// after [`set_advertise(false)`](Self::set_advertise).
 #[derive(Debug)]
+#[must_use = "dropping it stops finding peers and showing this one"]
 pub struct Nearby {
-    mdns: MdnsAddressLookup,
+    shared: Arc<Shared>,
     endpoint: Endpoint,
+}
+
+/// What [`Nearby`] owns, and the endpoint's lookup only borrows.
+#[derive(Debug)]
+struct Shared {
+    service: String,
+    /// The service is `peerdrop`, whose TXT text this library writes.
+    ours: bool,
+    now: Mutex<Now>,
+}
+
+/// All that changes, under one lock: of two changes at once the newer stays,
+/// and a peer hidden during a refresh stays hidden.
+#[derive(Debug)]
+struct Now {
+    mdns: MdnsAddressLookup,
+    /// Counts the refreshes, each of which replaces `mdns`.
+    round: u64,
+    advertise: bool,
     /// The TXT text, for as long as the endpoint publishes.
-    details: Arc<Mutex<String>>,
+    details: Option<UserData>,
+}
+
+impl Now {
+    fn publish(&self, mut data: EndpointData) {
+        data.set_user_data(self.details.clone());
+        self.mdns.publish(&data);
+    }
+}
+
+impl Shared {
+    /// `data` is read under the lock too.
+    fn publish(&self, data: impl FnOnce() -> EndpointData) {
+        let now = lock(&self.now);
+        now.publish(data());
+    }
+
+    /// The lookup as it is now, and its round. Not to be kept: it would live on
+    /// after a refresh.
+    fn mdns(&self) -> (MdnsAddressLookup, u64) {
+        let now = lock(&self.now);
+        (now.mdns.clone(), now.round)
+    }
+}
+
+fn mdns(service: &str, advertise: bool, id: EndpointId) -> Result<MdnsAddressLookup, Error> {
+    MdnsAddressLookup::builder()
+        .service_name(service)
+        .advertise(advertise)
+        .build(id)
+        .map_err(Error::connection)
 }
 
 /// mDNS as the endpoint sees it. The endpoint publishes again whenever its
 /// addresses change, and knows nothing of the details. A peer whose link has no
 /// address is dialled as one that was seen.
 #[derive(Debug)]
-struct OnThisNetwork {
-    mdns: MdnsAddressLookup,
-    details: Arc<Mutex<String>>,
-}
+struct OnThisNetwork(Weak<Shared>);
 
 impl AddressLookup for OnThisNetwork {
     fn publish(&self, data: &EndpointData) {
-        let mut data = data.clone();
-        data.set_user_data(UserData::try_from(lock(&self.details).clone()).ok());
-        self.mdns.publish(&data);
+        if let Some(shared) = self.0.upgrade() {
+            shared.publish(|| data.clone());
+        }
     }
 
     fn resolve(&self, id: EndpointId) -> Option<BoxStream<Result<Item, LookupError>>> {
-        let found = self.mdns.resolve(id)?;
+        let found = self.0.upgrade()?.mdns().0.resolve(id)?;
         Some(Box::pin(found.map(|item| {
             item.map(|item| {
                 let (from, at) = (item.provenance(), item.last_updated());
@@ -63,13 +119,42 @@ impl AddressLookup for OnThisNetwork {
     }
 }
 
+/// How [`Nearby::attach_with`] sets itself up. The default looks for PeerDrop
+/// peers without showing this one. Make it with `..Default::default()`, as later
+/// versions may add fields.
+#[derive(Debug, Clone, Default)]
+pub struct NearbyOptions {
+    /// Show this peer to others.
+    pub advertise: bool,
+    /// An app's own service instead of [`SERVICE`], to find only its own
+    /// peers: 1 to 15 letters, digits or `-`. `waft` is `_waft._udp.local.`.
+    pub service: Option<String>,
+    /// What an app's own service says of this peer, to everyone on the
+    /// network: at most 245 bytes. [`SERVICE`] takes none.
+    pub user_data: Option<String>,
+}
+
+/// A [`Sighting`] with what the peer's record says beside its addresses.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Detailed {
+    pub sighting: Sighting,
+    /// Changes when the peer's name or features do, and not with its addresses
+    /// or slot: ask it again only for a new one. `None` if it has none, as a
+    /// peer that left. PeerDrop 0.3.1 and older change it with the slot too.
+    pub rev: Option<String>,
+    /// The whole text, which is an app's own service's `user_data`.
+    pub user_data: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub enum Sighting {
     /// A peer is here, or its addresses or details changed. It stays one peer,
     /// `link.peer`, on however many networks it shows itself.
     Seen {
         link: Link,
-        /// The newest version of PeerDrop that it speaks.
+        /// The newest version of PeerDrop that it speaks. On an app's own
+        /// service it means nothing: the app's text rarely says.
         protocol: u32,
     },
     /// The id of a peer that left.
@@ -81,9 +166,18 @@ impl Nearby {
     /// [`Node::nearby`](crate::Node::nearby) has it on its own: the endpoint
     /// finds peers here by their id from now on, and with `advertise` shows
     /// itself, and the slot of [`show_slot`](Self::show_slot), to them. Keep
-    /// the result while it should; one per endpoint.
+    /// the result while it should; one per endpoint and service.
     pub fn attach(endpoint: &Endpoint, advertise: bool) -> Result<Self, Error> {
         Self::start(endpoint, advertise, None)
+    }
+
+    /// [`attach`](Self::attach), with a choice of service. An app's own service
+    /// runs beside [`SERVICE`] on the same endpoint, and neither sees the
+    /// other's peers. Not for the endpoint of a `private_only`
+    /// [`Node`](crate::Node): a peer found this way may name a relay that is
+    /// not on its list, and iroh would dial it.
+    pub fn attach_with(endpoint: &Endpoint, options: NearbyOptions) -> Result<Self, Error> {
+        Self::open(endpoint, options, None)
     }
 
     pub(crate) fn start(
@@ -91,47 +185,131 @@ impl Nearby {
         advertise: bool,
         relays: Option<Arc<[RelayUrl]>>,
     ) -> Result<Self, Error> {
-        let mdns = MdnsAddressLookup::builder()
-            .service_name(SERVICE)
-            .advertise(advertise)
-            .build(endpoint.id())
-            .map_err(Error::connection)?;
-        let details = Arc::new(Mutex::new(details(None)));
+        let options = NearbyOptions {
+            advertise,
+            ..NearbyOptions::default()
+        };
+        Self::open(endpoint, options, relays)
+    }
+
+    fn open(
+        endpoint: &Endpoint,
+        options: NearbyOptions,
+        relays: Option<Arc<[RelayUrl]>>,
+    ) -> Result<Self, Error> {
+        let service = options.service.as_deref().unwrap_or(SERVICE);
+        let letter = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+        if !(1..=15).contains(&service.len()) || !service.bytes().all(letter) {
+            let why = "a service name is 1 to 15 letters, digits or '-'";
+            return Err(Error::Invalid(why.into()));
+        }
+        let ours = service.eq_ignore_ascii_case(SERVICE);
+        let text = match options.user_data {
+            Some(_) if ours => return Err(not_ours()),
+            Some(data) => Some(user_data(data)?),
+            None if ours => user_data(details(&new_rev(), None)).ok(),
+            None => None,
+        };
+        let shared = Arc::new(Shared {
+            service: service.to_owned(),
+            ours,
+            now: Mutex::new(Now {
+                mdns: mdns(service, options.advertise, endpoint.id())?,
+                round: 0,
+                advertise: options.advertise,
+                details: text,
+            }),
+        });
+        let lookup = OnThisNetwork(Arc::downgrade(&shared));
         let nearby = Self {
-            mdns,
+            shared,
             endpoint: endpoint.clone(),
-            details,
         };
         let services = endpoint.address_lookup().map_err(Error::connection)?;
         match relays {
             // Anyone on the network can name a relay.
-            Some(relays) => services.add(Listed {
-                lookup: nearby.published(),
-                relays,
-            }),
-            None => services.add(nearby.published()),
+            Some(relays) => services.add(Listed { lookup, relays }),
+            None => services.add(lookup),
         }
         nearby.publish();
         Ok(nearby)
     }
 
-    fn published(&self) -> OnThisNetwork {
-        OnThisNetwork {
-            mdns: self.mdns.clone(),
-            details: self.details.clone(),
+    fn publish(&self) {
+        self.shared.publish(|| self.addresses());
+    }
+
+    fn addresses(&self) -> EndpointData {
+        EndpointData::new(self.endpoint.addr().addrs.into_iter().collect())
+    }
+
+    /// Starts over on the networks that this device is on now, as after a
+    /// network change. It stays shown or hidden, with the same slot, `rev` and
+    /// `user_data`. Every stream of [`watch`](Self::watch) ends: who was here
+    /// may be gone, so call it again. On an error all stays as it was.
+    pub fn refresh(&self) -> Result<(), Error> {
+        let mut now = lock(&self.shared.now);
+        now.mdns = mdns(&self.shared.service, now.advertise, self.endpoint.id())?;
+        now.round += 1;
+        now.publish(self.addresses());
+        Ok(())
+    }
+
+    /// Shows this peer from now on, or no longer, while it goes on finding
+    /// others. No goodbye is sent: a peer reports [`Sighting::Gone`] once it
+    /// has heard nothing for a while, about 3 s with one or two peers on the
+    /// network and about a second more for each further one. Programs with
+    /// another mDNS library may list this one for up to two minutes.
+    // shortcut: expiry only; an mDNS goodbye (TTL 0) that the receiver honours
+    // would end the wait on a crowded network.
+    pub fn set_advertise(&self, advertise: bool) {
+        let mut now = lock(&self.shared.now);
+        now.advertise = advertise;
+        now.mdns.set_advertise(advertise);
+        if advertise {
+            now.publish(self.addresses());
         }
     }
 
-    fn publish(&self) {
-        let addrs = self.endpoint.addr().addrs;
-        self.published()
-            .publish(&EndpointData::new(addrs.into_iter().collect()));
+    /// Says that this peer's name or features changed, so that others, who
+    /// compare [`Detailed::rev`], ask it again. Does nothing on an app's own
+    /// service: see [`set_user_data`](Self::set_user_data).
+    pub fn details_changed(&self) {
+        if !self.shared.ours {
+            return;
+        }
+        {
+            let text = &mut lock(&self.shared.now).details;
+            let slot = text.as_ref().and_then(|d| slot_in(d.as_ref()));
+            *text = user_data(details(&new_rev(), slot)).ok();
+        }
+        self.publish();
+    }
+
+    /// Replaces what an app's own service says of this peer. An error on
+    /// [`SERVICE`], or for more than 245 bytes.
+    pub fn set_user_data(&self, data: Option<String>) -> Result<(), Error> {
+        if self.shared.ours {
+            return Err(not_ours());
+        }
+        let data = data.map(user_data).transpose()?;
+        lock(&self.shared.now).details = data;
+        self.publish();
+        Ok(())
     }
 
     /// Shows everyone here that this peer has a code in `slot`, or no longer
-    /// has one (v2 §11.2).
+    /// has one (v2 §11.2). Does nothing on an app's own service.
     pub fn show_slot(&self, slot: Option<u16>) {
-        *lock(&self.details) = details(slot);
+        if !self.shared.ours {
+            return;
+        }
+        {
+            let text = &mut lock(&self.shared.now).details;
+            let rev = text.as_ref().and_then(|d| rev_in(d.as_ref()));
+            let rev = rev.map_or_else(new_rev, str::to_owned);
+            *text = user_data(details(&rev, slot)).ok();
+        }
         self.publish();
     }
 
@@ -169,8 +347,20 @@ impl Nearby {
         found: &mut BTreeMap<EndpointId, (u16, Link)>,
         wanted: Option<u16>,
     ) {
-        let mut events = self.mdns.subscribe().await;
-        while let Some(event) = events.next().await {
+        let (mdns, mut round) = self.shared.mdns();
+        let mut events = mdns.subscribe().await;
+        drop(mdns);
+        loop {
+            let Some(event) = events.next().await else {
+                // A refresh ended it: go on with the new one.
+                let (mdns, next) = self.shared.mdns();
+                if next == round {
+                    return;
+                }
+                round = next;
+                events = mdns.subscribe().await;
+                continue;
+            };
             match event {
                 DiscoveryEvent::Discovered { endpoint_info, .. } => {
                     let details = endpoint_info.data.user_data().map(ToString::to_string);
@@ -192,10 +382,139 @@ impl Nearby {
         }
     }
 
-    /// Who is here now, and who comes and goes.
+    /// Who is here now, and who comes and goes, until the next
+    /// [`refresh`](Self::refresh).
     pub async fn watch(&self) -> BoxStream<Sighting> {
-        let events = self.mdns.subscribe().await;
+        let events = self.shared.mdns().0.subscribe().await;
         Box::pin(events.map(sighting))
+    }
+
+    /// [`watch`](Self::watch), with what else each peer says.
+    pub async fn watch_detailed(&self) -> BoxStream<Detailed> {
+        let events = self.shared.mdns().0.subscribe().await;
+        Box::pin(events.map(detailed))
+    }
+}
+
+fn detailed(event: DiscoveryEvent) -> Detailed {
+    let text = match &event {
+        DiscoveryEvent::Discovered { endpoint_info, .. } => {
+            endpoint_info.data.user_data().map(ToString::to_string)
+        }
+        DiscoveryEvent::Expired { .. } => None,
+    };
+    Detailed {
+        rev: text.as_deref().and_then(rev_in).map(str::to_owned),
+        user_data: text,
+        sighting: sighting(event),
+    }
+}
+
+/// Connects to `addr` over the local network that it is on, and by no other
+/// way. A VPN can bring a route to the same addresses, such as one of Tailscale
+/// to the network behind a router, and the system may prefer that route. An
+/// address on no local network of this device is an error, and so is a link-local
+/// IPv6 address without the number of its interface.
+///
+/// Of two networks with the same addresses, such as two routers that both use
+/// `192.168.1.0/24`, it tries only the one that the system prefers.
+pub async fn dial(addr: SocketAddr) -> std::io::Result<TcpStream> {
+    // An IPv4 address can come written as an IPv6 one.
+    let addr = match addr.ip().to_canonical() {
+        ip @ IpAddr::V4(_) => SocketAddr::new(ip, addr.port()),
+        IpAddr::V6(_) => addr,
+    };
+    if matches!(addr, SocketAddr::V6(v6) if v6.ip().is_unicast_link_local() && v6.scope_id() == 0) {
+        let which = "a link-local address has to say on which interface it is";
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, which));
+    }
+    let lan = Lan::now();
+    if addr.ip().is_loopback() || lan.networks().any(|net| net.addr() == addr.ip()) {
+        return TcpStream::connect(addr).await;
+    }
+    let Some(own) = lan.towards(&addr, usual(addr).ok()) else {
+        let away = "the address is on no local network of this device";
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NetworkUnreachable,
+            away,
+        ));
+    };
+    let socket = tokio::net::TcpSocket::from_std_stream(kept(own, addr)?.into());
+    socket.connect(addr).await
+}
+
+/// The address that the system would connect to `addr` from. Nothing is sent.
+fn usual(addr: SocketAddr) -> std::io::Result<IpAddr> {
+    let any: IpAddr = match addr {
+        SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
+        SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
+    };
+    let socket = std::net::UdpSocket::bind((any, 0))?;
+    socket.connect(addr)?;
+    Ok(socket.local_addr()?.ip())
+}
+
+/// A socket that reaches `addr` only over the network where this device is `own`.
+fn kept(own: IpAddr, addr: SocketAddr) -> std::io::Result<Socket> {
+    let socket = Socket::new(Domain::for_address(addr), Type::STREAM, None)?;
+    socket.set_nonblocking(true)?;
+    // The number in a link-local address says already where it goes, and two
+    // interfaces can have the same address of that kind.
+    if matches!(addr, SocketAddr::V6(v6) if v6.ip().is_unicast_link_local()) {
+        return Ok(socket);
+    }
+    // Windows sends only by the interface that has the socket's address. The
+    // others would still take any route that leads there.
+    #[cfg(unix)]
+    match keep_on(&socket, own) {
+        // Before Linux 5.7 only root may.
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            unkept(own, usual(addr).ok())?;
+        }
+        done => done?,
+    }
+    socket.bind(&SocketAddr::new(own, 0).into())?;
+    Ok(socket)
+}
+
+/// Whether a socket that nothing keeps to its interface goes by the one of `own`
+/// anyway, as the system's `usual` way is that one. Its address alone does not
+/// choose the way on Linux.
+#[cfg(any(unix, test))]
+fn unkept(own: IpAddr, usual: Option<IpAddr>) -> std::io::Result<()> {
+    if usual == Some(own) {
+        return Ok(());
+    }
+    let other = "the system would leave the local network, and does not let this program choose";
+    Err(std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        other,
+    ))
+}
+
+/// Keeps `socket` to the interface that has the address `own`.
+///
+/// shortcut: other systems than these get the address alone, which their routes
+/// may ignore; add theirs when somebody runs PeerDrop there.
+#[cfg(unix)]
+fn keep_on(socket: &Socket, own: IpAddr) -> std::io::Result<()> {
+    let all = netdev::get_interfaces();
+    let on = all.iter().find(|i| i.ip_addrs().contains(&own));
+    let on = on.ok_or(std::io::ErrorKind::NetworkUnreachable)?;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    return socket.bind_device(Some(on.name.as_bytes()));
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    {
+        let index = std::num::NonZeroU32::new(on.index);
+        return match own {
+            IpAddr::V4(_) => socket.bind_device_by_index_v4(index),
+            IpAddr::V6(_) => socket.bind_device_by_index_v6(index),
+        };
+    }
+    #[allow(unreachable_code)]
+    {
+        let _ = (socket, on);
+        Ok(())
     }
 }
 
@@ -242,10 +561,21 @@ fn at(mut addr: EndpointAddr, lan: &Lan) -> EndpointAddr {
 /// The TXT text: the newest major version, a word that changes with this peer's
 /// name or features, and where there is one, the slot of a code. Everyone on
 /// the network reads it, so it names nobody.
-fn details(slot: Option<u16>) -> String {
-    let rev = data_encoding::HEXLOWER.encode(&random::<4>());
+fn details(rev: &str, slot: Option<u16>) -> String {
     let slot = slot.map(|slot| format!(" slot={slot}"));
     format!("v={} rev={rev}{}", v2::PROTOCOL, slot.unwrap_or_default())
+}
+
+fn new_rev() -> String {
+    data_encoding::HEXLOWER.encode(&random::<4>())
+}
+
+fn user_data(text: String) -> Result<UserData, Error> {
+    UserData::try_from(text).map_err(|_| Error::Invalid("user data is at most 245 bytes".into()))
+}
+
+fn not_ours() -> Error {
+    Error::Invalid("the peerdrop service's user data is the library's".into())
 }
 
 /// Version 1 for a text that does not say: every later peer has to.
@@ -253,6 +583,11 @@ fn protocol(details: Option<&UserData>) -> u32 {
     let mut parts = details.map_or("", |d| d.as_ref()).split(' ');
     let version = parts.find_map(|part| part.strip_prefix("v="));
     version.and_then(|v| v.parse().ok()).unwrap_or(1)
+}
+
+fn rev_in(details: &str) -> Option<&str> {
+    let mut parts = details.split(' ');
+    parts.find_map(|part| part.strip_prefix("rev="))
 }
 
 fn slot_in(details: &str) -> Option<u16> {
@@ -271,11 +606,83 @@ mod tests {
         EndpointAddr::from_parts(id, ips)
     }
 
+    #[tokio::test]
+    async fn a_dial_stays_on_this_device_or_its_networks() {
+        let here = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = here.local_addr().unwrap().port();
+        dial(([127, 0, 0, 1], port).into()).await.unwrap();
+        let mapped = format!("[::ffff:127.0.0.1]:{port}");
+        dial(mapped.parse().unwrap()).await.unwrap();
+        // RFC 5737 keeps this one for documents, so no network has it.
+        let away = dial("192.0.2.1:9".parse().unwrap()).await.unwrap_err();
+        assert_eq!(away.kind(), std::io::ErrorKind::NetworkUnreachable);
+        let which = dial("[fe80::9]:9".parse().unwrap()).await.unwrap_err();
+        assert_eq!(which.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn a_refused_interface_is_fine_only_if_the_system_goes_there_anyway() {
+        let own = IpAddr::from([192, 168, 1, 2]);
+        unkept(own, Some(own)).unwrap();
+        for vpn in [Some(IpAddr::from([100, 64, 0, 1])), None] {
+            let refused = unkept(own, vpn).unwrap_err();
+            assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+    }
+
+    #[test]
+    fn a_socket_is_kept_on_the_network_it_dials_from() {
+        let own = IpAddr::from([127, 0, 0, 1]);
+        let socket = kept(own, ([127, 0, 0, 1], 9).into()).unwrap();
+        let bound = socket.local_addr().unwrap().as_socket().unwrap();
+        assert_eq!(bound.ip(), own);
+        #[cfg(target_os = "linux")]
+        assert_eq!(socket.device().unwrap().as_deref(), Some(&b"lo"[..]));
+    }
+
+    #[test]
+    fn a_link_local_address_with_its_number_needs_no_interface_of_ours() {
+        // No interface has this address, so looking for one would fail.
+        let own = "fe80::dead:beef".parse().unwrap();
+        kept(own, "[fe80::9%4]:9".parse().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_system_says_where_it_would_connect_from() {
+        let own = IpAddr::from([127, 0, 0, 1]);
+        assert_eq!(usual(([127, 0, 0, 1], 9).into()).unwrap(), own);
+    }
+
     #[test]
     fn a_slot_is_shown_beside_the_other_details() {
-        assert_eq!(slot_in(&details(Some(417))), Some(417));
-        assert_eq!(slot_in(&details(None)), None);
+        assert_eq!(slot_in(&details("ab", Some(417))), Some(417));
+        assert_eq!(rev_in(&details("ab", Some(417))), Some("ab"));
+        assert_eq!(slot_in(&details("ab", None)), None);
         assert_eq!(slot_in("slot=x"), None);
+    }
+
+    #[tokio::test]
+    async fn the_newest_text_stays_when_the_endpoint_publishes_too() {
+        let builder = Endpoint::builder(iroh::endpoint::presets::Minimal);
+        let builder = builder.relay_mode(iroh::RelayMode::Disabled);
+        let endpoint = builder.bind().await.unwrap();
+        let options = NearbyOptions {
+            advertise: true,
+            service: Some(format!("t-{}", &endpoint.id().to_string()[..8])),
+            user_data: None,
+        };
+        let nearby = Nearby::attach_with(&endpoint, options).unwrap();
+        std::thread::scope(|threads| {
+            nearby.shared.publish(|| {
+                threads.spawn(|| nearby.set_user_data(Some("new".into())).unwrap());
+                // Time for the newer one to go first, if it could.
+                std::thread::sleep(Duration::from_millis(200));
+                EndpointData::default()
+            });
+        });
+        let said = nearby.shared.mdns().0.local_addrs.get().unwrap();
+        assert_eq!(said.user_data().unwrap().as_ref(), "new");
+        endpoint.close().await;
     }
 
     #[test]
@@ -319,7 +726,7 @@ mod tests {
 
     #[test]
     fn what_everyone_reads_has_a_version_and_names_nobody() {
-        let text = details(None);
+        let text = details(&new_rev(), None);
         let rev = text.strip_prefix("v=2 rev=").unwrap();
         assert!(rev.len() == 8 && rev.bytes().all(|b| b.is_ascii_hexdigit()));
         let version = |text: &str| protocol(Some(&text.parse().unwrap()));

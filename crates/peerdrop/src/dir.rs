@@ -396,8 +396,8 @@ mod sys {
         FILE_SYNCHRONOUS_IO_NONALERT, FileRenameInformation, NtCreateFile, NtSetInformationFile,
     };
     use windows_sys::Win32::Foundation::{
-        GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS, OBJ_CASE_INSENSITIVE,
-        RtlNtStatusToDosError, UNICODE_STRING,
+        ERROR_DELETE_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS,
+        OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, STATUS_DELETE_PENDING, UNICODE_STRING,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         DELETE, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
@@ -423,8 +423,13 @@ mod sys {
         if status >= 0 {
             return Ok(());
         }
-        // SAFETY: takes any status.
-        let code = unsafe { RtlNtStatusToDosError(status) };
+        let code = if status == STATUS_DELETE_PENDING {
+            // Windows would call it "access denied", but this one passes.
+            ERROR_DELETE_PENDING
+        } else {
+            // SAFETY: takes any status.
+            unsafe { RtlNtStatusToDosError(status) }
+        };
         Err(io::Error::from_raw_os_error(code as i32))
     }
 
@@ -723,12 +728,11 @@ mod sys {
             .and_then(|mut stream| stream.write_all(b"[ZoneTransfer]\r\nZoneId=3\r\n"));
         match written {
             Ok(()) => Ok(true),
-            Err(_) if !has_streams(file) => Ok(false),
-            Err(e) => Err(e),
+            Err(error) => failed_mark(file, error),
         }
     }
 
-    fn has_streams(file: &File) -> bool {
+    fn failed_mark(file: &File, error: io::Error) -> io::Result<bool> {
         let mut flags = 0;
         // SAFETY: `flags` is writable, and null leaves the rest out.
         let known = unsafe {
@@ -743,7 +747,21 @@ mod sys {
                 0,
             )
         };
-        known != 0 && flags & FILE_NAMED_STREAMS != 0
+        if known != 0 && flags & FILE_NAMED_STREAMS == 0 {
+            Ok(false)
+        } else {
+            Err(error)
+        }
+    }
+
+    #[test]
+    fn an_unknown_volume_does_not_excuse_a_failed_mark() -> io::Result<()> {
+        // The null device has a valid file handle but no volume to query.
+        let file = File::open(r"\\.\NUL")?;
+        let denied = io::ErrorKind::PermissionDenied;
+        let result = failed_mark(&file, denied.into());
+        assert_eq!(result.map_err(|e| e.kind()), Err(denied));
+        Ok(())
     }
 }
 

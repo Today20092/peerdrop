@@ -1,8 +1,8 @@
 # peerdrop
 
-A Rust library for [PeerDrop](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md), an open protocol that sends files directly between two programs. It needs no account and no service of ours, and it has no part of the Waft app in it.
+A Rust library for [PeerDrop](https://github.com/Today20092/peerdrop/blob/v0.3.0/docs/protocol/peerdrop-v1.md), an open protocol that sends files directly between two programs. It needs no account and no service of ours, and it has no part of the Waft app in it.
 
-It speaks version 1 of the protocol, `/peerdrop/1`, and the baseline of [version 2](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v2.md), a draft: files and folders to a receiver whose person says yes or who gave a token. A cut-off file goes on where it stopped, and a file that was saved is not saved again.
+It speaks version 1 of the protocol, `/peerdrop/1`, and [version 2](https://github.com/Today20092/peerdrop/blob/v0.3.0/docs/protocol/peerdrop-v2.md), with all seven of its capabilities: files and folders to a receiver whose person says yes or who gave a token. A cut-off file goes on where it stopped, and a file that was saved is not saved again.
 
 | Module             | What it does                                                                       |
 | ------------------ | ---------------------------------------------------------------------------------- |
@@ -17,7 +17,7 @@ It speaks version 1 of the protocol, `/peerdrop/1`, and the baseline of [version
 
 ## Add it to your program
 
-It is not on crates.io yet, so take it from this repository. Put the commit that you tested in place of `COMMIT`:
+For [crates.io](https://crates.io/crates/peerdrop/0.3.1), replace the Git line below with `peerdrop = "0.3.1"`. Keep the lockfile to reproduce the exact version you tested. To build from source, put the commit you tested in place of `COMMIT`.
 
 ```toml
 [dependencies]
@@ -30,6 +30,15 @@ You need Rust 1.92 and a C compiler. The library includes the Windows discovery 
 [`examples/swap.rs`](examples/swap.rs) is a whole program that sends to a link and fetches from one. `scripts/peerdrop-clean-room.sh` builds it with the lines above in an empty folder outside this repository, and exchanges files with the `peerdrop` command.
 
 A program that already has an iroh endpoint needs no `Node`: accept connections on `peerdrop::ALPN` and `peerdrop::v2::ALPN`, pass them to `serve`, and start a `Session` on its own connections.
+
+## Find peers on the local network
+
+`Node::nearby`, or `nearby::Nearby::attach` on your own endpoint, is all the mDNS an app needs.
+
+- `set_advertise` shows this peer or hides it while finding goes on. A hidden or dropped peer says no goodbye: others report `Sighting::Gone` after about 3 s with one or two peers on the network, and about a second more for each further one. Programs with another mDNS library may list it for up to two minutes.
+- Dropping `Nearby` stops its sockets and tasks, so keep it while the app needs it. After a network change, call `refresh`: a hidden peer stays hidden, and the streams of `watch` end, so watch again.
+- `watch_detailed` adds each peer's `rev`. Ask a peer for its labels again only when `rev` changes, and call `details_changed` when your own change.
+- `attach_with` and `NearbyOptions::service` run a private service beside `peerdrop`, with your own `user_data`. Everyone on the network reads it, so put no names in it. Don't use it on the endpoint of a `private_only` `Node`: the relays that peers name are not checked against its list.
 
 ## Send several jobs to the same peer
 

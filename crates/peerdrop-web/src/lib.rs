@@ -262,9 +262,10 @@ impl Peer {
         Ok(())
     }
 
-    /// Sends `files`, which are `{path, file}` with a `File`, to the peer behind
-    /// `link`. An `ended` event says what became of them. `delivery` is the same
-    /// for every attempt at the same files.
+    /// Sends `files`, each a `{path, file}` with a `File`, to the peer behind
+    /// `link`. For a worker, also pass `modified: file.lastModified` from before
+    /// the browser cloned the file. An `ended` event says what became of them.
+    /// Keep `delivery` the same for every attempt at the same files.
     pub fn send(
         &self,
         link: &str,

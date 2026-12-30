@@ -45,6 +45,7 @@ def hints(link: str, name: str) -> list[str]:
 async def race(dial, addresses):
     """The first connection that `dial` makes. The other attempts end, and a second connection closes."""
     waiting, running = list(addresses), set()
+    winner = None
     last = Gone("no address on the local network")
     try:
         while waiting or running:
@@ -57,7 +58,8 @@ async def race(dial, addresses):
             if done:
                 running.remove(first := done.pop())
                 try:
-                    return first.result()
+                    winner = first.result()
+                    return winner
                 except Gone as e:
                     last = e
                 except OSError as e:
@@ -66,6 +68,14 @@ async def race(dial, addresses):
     finally:
         for task in running:
             task.cancel()
-        for late in await asyncio.gather(*running, return_exceptions=True):
-            if not isinstance(late, BaseException):
-                late.close(0)
+        try:
+            await asyncio.gather(*running, return_exceptions=True)
+        except asyncio.CancelledError:
+            # The caller never received the winner.
+            if winner is not None:
+                winner.close(0)
+            raise
+        finally:
+            for task in running:
+                if not task.cancelled() and task.exception() is None:
+                    task.result().close(0)

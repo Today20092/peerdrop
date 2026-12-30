@@ -13,6 +13,7 @@ Take the one that fits your job. The website shows the first three groups at [/d
 
 - [First verified transfer](protocol/minimal-v2.md) and [host application examples](bindings/application.md)
 - [Try a host and child process](bindings/stdio.md) with a generated file
+- [Bundle LocalSend, Magic Wormhole or sendme in a Rust app](bindings/adapter-crates.md)
 - [Install a local transfer helper](bindings/local-adapters.md) and [check upgrades and rollbacks](protocol/compatibility/local-programs.md)
 - [Use it from another language](bindings.md): WebAssembly, UniFFI or a C ABI around the Rust library
 - [Sources and storage of your own](bindings/storage.md): what a provider must do, and what the sender hears
@@ -29,9 +30,9 @@ To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SK
 
 ## The protocol
 
-- [Version 2](protocol/peerdrop-v2.md): every rule on the wire. A draft
+- [Version 2](protocol/peerdrop-v2.md): the wire rules frozen at 2.0
 - [Message schema of version 2](protocol/schema/peerdrop-v2.schema.json): every field, bound and code
-- [Version 1](protocol/peerdrop-v1.md): frozen. The Waft app speaks it
+- [Version 1](protocol/peerdrop-v1.md): frozen. Older programs speak it
 - [Versions and releases](versioning.md): what may change, and how to publish
 - [Extensions](extensions.md): how an `x-` capability becomes part of PeerDrop
 - Drafts of extensions: [content reuse](protocol/extensions/x-content-reuse.md), [striped transfers](protocol/extensions/x-striped.md), [WebRTC](protocol/extensions/x-webrtc.md), [local connections without iroh](protocol/extensions/lan-bindings.md), [straight from the browser](protocol/extensions/rtc-binding.md)
@@ -44,6 +45,7 @@ To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SK
 - [Magic Wormhole adapter trials and remaining differences from Waft](protocol/compatibility/wormhole.md)
 - [Consent and proposed receive grants](protocol/extensions/receive-grants.md)
 - [Should PeerDrop import files that FreeHole shared over Freenet?](protocol/extensions/freehole-adapter.md)
+- [Should PeerDrop have a standalone browser WebRTC binding?](protocol/extensions/standalone-browser-evaluation.md)
 
 Measurements and trials, each with its date, machine and limits.
 
@@ -81,3 +83,4 @@ For human contributors and coding agents opening fixes or `repro-only` draft PRs
 - [Domain docs](agents/domain.md) and [ADRs](adr/README.md): vocabulary rules (`GLOSSARY.md`) and decision index
 - [Shared transfers and the public application API](adr/0001-public-transfer-api.md) explains which changes belong upstream.
 - [What the command tells an agent](adr/0002-command-output-for-agents.md) explains the fields of its JSON output.
+- [Adapter crates](adr/0005-rust-adapter-crates.md) explains why each foreign program gets its own Rust crate.

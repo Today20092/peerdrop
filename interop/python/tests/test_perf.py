@@ -3,6 +3,9 @@
 import copy
 import importlib.util
 import json
+import os
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -27,6 +30,122 @@ def test_the_temporary_base_has_its_own_cargo_artifact(tmp_path):
         expected = tomllib.loads(original)
         expected.setdefault("features", {})[key] = []
         assert tomllib.loads(manifest.read_text()) == expected
+
+
+def edit(*names):
+    def change(repo):
+        for name in names:
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (repo / name).write_text(f"{name} changed\n")
+
+    return change
+
+
+def builds_for(
+    tmp_path, monkeypatch, change, *, before=edit(), leftover=edit(), measured=CONTROLS[0], slowdown=100, exits=0
+):
+    """How many `ttfb` builds `perf.py` makes when the base commits `before` and the candidate commits `change`
+    on top, with `leftover` uncommitted. Its runs give `measured`, and it exits with `exits`."""
+    repo = tmp_path / "repo"
+    for key in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"):
+        monkeypatch.setenv(key, os.devnull)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    files = {
+        "Cargo.toml": "[workspace]\n",
+        "README.md": "# r\n",
+        "docs/a.md": "a\n",
+        "docs/protocol/fixtures/f.json": "{}\n",
+        "site/src/data/updates/1.json": "{}\n",
+        "site/src/data/updates.ts": "\n",
+        "crates/peerdrop/benches/ttfb.rs": "//! See `docs/ttfb.md`.\nfn main() {}\n",
+        "crates/peerdrop/src/lib.rs": 'const W: &str = include_str!("v2/words.txt");\n',
+        "crates/peerdrop/src/v2/words.txt": "able\n",
+    }
+    for name, text in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text)
+    for step in (before, change):
+        step(repo)
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+        for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "step", "--allow-empty"]):
+            subprocess.run([*git, *args], cwd=repo, check=True)
+    leftover(repo)
+    built = []
+
+    def build(tree, target, into, *, baseline=False):
+        built.append(baseline)
+        into.touch()
+        return str(into)
+
+    waits = []
+    runs = iter(measured)
+
+    def run(program, out, slowdown=0):
+        waits.append(slowdown)
+        return next(runs)
+
+    monkeypatch.setattr(perf, "ROOT", repo)
+    monkeypatch.setattr(perf, "build", build)
+    monkeypatch.setattr(perf, "run", run)
+    argv = ["perf.py", "--base", "HEAD~1", "--out", str(repo / "out"), "--slowdown", str(slowdown)]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert perf.main() == exits
+    assert waits == [0, slowdown, 0] * (len(measured) // 3)
+    return len(built)
+
+
+def test_a_change_to_docs_alone_measures_one_build_as_both_sides(tmp_path, monkeypatch):
+    """#89: docs-only pull requests built the same code twice, and the two builds' speeds differed."""
+    docs = edit(
+        "SECURITY.md",
+        "docs/README.md",
+        "docs/threat-model.md",
+        "site/src/data/docs.ts",
+        "site/src/data/updates/310.json",
+    )
+    assert builds_for(tmp_path / "docs", monkeypatch, docs) == 1
+    assert builds_for(tmp_path / "comment", monkeypatch, edit("docs/ttfb.md")) == 1
+    assert builds_for(tmp_path / "same", monkeypatch, edit()) == 1  # the same tree, as before
+
+
+def test_anything_the_build_may_read_or_uncommitted_work_makes_two_builds(tmp_path, monkeypatch):
+    def rename(repo):
+        (repo / "crates/peerdrop/src/v2/words.txt").rename(repo / "docs/words.md")
+
+    def reads_a_doc(repo):
+        (repo / "crates/peerdrop/src/lib.rs").write_text(
+            'const D: &str = include_str!(\n    "../../../docs/a.md"\n);\n'
+        )
+
+    doc = edit("docs/a.md")
+    cases = {
+        "benchmark": {"change": edit("crates/peerdrop/benches/ttfb.rs")},
+        "source data": {"change": edit("crates/peerdrop/src/v2/words.txt")},
+        "manifest": {"change": edit("Cargo.toml")},
+        "lockfile": {"change": edit("Cargo.lock")},
+        "fixture data": {"change": edit("docs/protocol/fixtures/f.json")},
+        "site code": {"change": edit("site/src/data/updates.ts")},
+        "a crate's Markdown": {"change": edit("crates/peerdrop/README.md")},
+        "a rename out of the build": {"change": rename},
+        "a doc the code includes": {"before": reads_a_doc, "change": doc},
+        "a build script": {"before": edit("crates/peerdrop/build.rs"), "change": doc},
+        "an uncommitted edit": {"change": doc, "leftover": edit("README.md")},
+        "an untracked file": {"change": doc, "leftover": edit("notes.txt")},
+    }
+    for why, steps in cases.items():
+        assert builds_for(tmp_path / why, monkeypatch, **steps) == 2, why
+
+
+def test_one_build_cannot_be_slower_than_itself(tmp_path, monkeypatch):
+    """#89: a slow stretch of the runner can cover the candidate's run in both measurements."""
+    slow = SLOWDOWN["runs"] * 2
+    doc, code = edit("docs/a.md"), edit("Cargo.toml")
+    assert builds_for(tmp_path / "docs", monkeypatch, doc, measured=slow, slowdown=0) == 1
+    text = (tmp_path / "docs/repo/out/report.md").read_text(encoding="utf-8")
+    assert "## Transfer speed: noisy" in text and "one build served as both sides" in text
+    # A real wait and a real change still fail.
+    assert builds_for(tmp_path / "wait", monkeypatch, doc, measured=slow, exits=1) == 1
+    assert builds_for(tmp_path / "code", monkeypatch, code, measured=slow, slowdown=0, exits=1) == 2
 
 
 def test_the_committed_tolerances_come_from_the_recorded_controls():

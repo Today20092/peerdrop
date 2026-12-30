@@ -52,7 +52,7 @@ Transfer benchmarks and reviews default to generated files, temporary `PEERDROP_
 - **A rule lives in four places:** the specification, the schema, the fixtures, and both implementations. Change them together. The JSON in `docs/protocol/fixtures/` comes from the Python scripts beside it: run those, and leave the JSON alone.
 - **Version 1 is frozen.** What speaks it today has to keep working.
 - **The Python peer is the second opinion.** Write it from the specification, not from the Rust code, or it proves nothing.
-- **Spoken codes and pairing stay off by default** until somebody outside the project has reviewed their cryptography.
+- **An experiment with cryptography or a new way to get access stays off by default** until several AI models from different companies have reviewed it, each on its own (#169). Spoken codes and pairing are two of them. No person outside the project has reviewed their cryptography: keep saying so.
 - **Secrets:** `pdt_...` tokens, links that hold one, spoken codes, and what is in `~/.peerdrop`. Name such a file to a program and leave it unread. The program writes them with `peerdrop::owner_only`.
 - **Diagnostics are an allowlist** (`crates/peerdrop-cli/src/trace.rs`): a value gets out only as a number, a flag or a word of this program. Add a fact there; never print text and scrub it.
 - **Public types that may grow are `#[non_exhaustive]`** (see `docs/versioning.md`), so the matches on them in the command and the web page end in `_`, and the compiler no longer names those matches when you add a variant. Add it to them yourself: `reply.rs`, `trace.rs`, `transfer.rs` and `doctor.rs` in `peerdrop-cli`, and `host.rs` and `lib.rs` in `peerdrop-web`.

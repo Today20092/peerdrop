@@ -28,11 +28,13 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["sync", "io-util"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
+wasm-streams = "0.5"
 
 # For `examples/web.rs`. The same version as `wasm-bindgen`, or it refuses the file.
 [dev-dependencies]
 iroh = "1.6"
 iroh-relay = { version = "1.6", features = ["server"] }
+n0-future = "0.3"
 peerdrop = { path = "../peerdrop" }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-std", "io-util"] }
