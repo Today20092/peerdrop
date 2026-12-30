@@ -254,6 +254,11 @@ enum WeakBinding {
 }
 
 impl WeakConnection {
+    pub(crate) fn is_open(&self) -> bool {
+        let conn = self.upgrade();
+        conn.is_some_and(|conn| conn.close_reason().is_none())
+    }
+
     pub(crate) fn upgrade(&self) -> Option<Connection> {
         match &self.0 {
             WeakBinding::Iroh(weak) => weak.upgrade().map(Into::into),

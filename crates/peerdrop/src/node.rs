@@ -146,7 +146,7 @@ pub struct Node {
     /// For the endpoints of [`one_by_one`](Self::one_by_one).
     private: Private,
     /// Those that carry a connection now.
-    extra: Arc<Mutex<Vec<Endpoint>>>,
+    extra: Arc<Mutex<Vec<Extra>>>,
     /// What this node dialled, and whether it answers others: see
     /// [`relay_is_free`](Self::relay_is_free).
     dialled: Arc<Mutex<Vec<WeakConnection>>>,
@@ -597,7 +597,10 @@ impl Node {
             }
         };
         self.stay_local(&conn);
-        lock(&self.dialled).push(conn.weak_handle());
+        let mut dialled = lock(&self.dialled);
+        dialled.retain(WeakConnection::is_open);
+        dialled.push(conn.weak_handle());
+        drop(dialled);
         Ok(conn)
     }
 
@@ -623,17 +626,16 @@ impl Node {
             ways.map(|way| self.alone(addr.id, way, alpns)).collect();
         while let Some(made) = tries.next().await {
             let Some((conn, own)) = made else { continue };
-            {
-                let mut extra = lock(&self.extra);
-                extra.retain(|endpoint| !endpoint.is_closed());
-                extra.push(own.0.clone());
-            }
             // Its endpoint has to last as long as the connection does.
             let mut events = conn.path_events();
-            tokio::spawn(async move {
+            let endpoint = own.0.clone();
+            let closes = tokio::spawn(async move {
                 while events.next().await.is_some() {}
-                drop(own);
+                own.0.close().await;
             });
+            let mut extra = lock(&self.extra);
+            extra.retain(|(_, closes)| !closes.is_finished());
+            extra.push((endpoint, closes));
             return Some(conn);
         }
         None
@@ -644,10 +646,7 @@ impl Node {
     /// relay, for as long as an offline peer does not answer.
     fn relay_is_free(&self) -> bool {
         let mut dialled = lock(&self.dialled);
-        dialled.retain(|conn| {
-            let conn = conn.upgrade();
-            conn.is_some_and(|conn| conn.close_reason().is_none())
-        });
+        dialled.retain(WeakConnection::is_open);
         dialled.is_empty() && !self.serves.load(Ordering::Relaxed)
     }
 
@@ -763,7 +762,12 @@ impl Node {
             pinned.abort();
         }
         let extra = std::mem::take(&mut *lock(&self.extra));
-        let endpoints = join_all(extra.iter().chain([&self.endpoint]).map(Endpoint::close));
+        let extra = join_all(extra.into_iter().map(|(endpoint, closes)| async move {
+            endpoint.close().await;
+            // That returns at once if the task was first.
+            let _ = closes.await;
+        }));
+        let endpoints = async { tokio::join!(extra, self.endpoint.close()) };
         #[cfg(feature = "lan-tcp")]
         if let Some(tcp) = &self.tcp {
             tokio::join!(tcp.close(), endpoints);
@@ -772,6 +776,9 @@ impl Node {
         endpoints.await;
     }
 }
+
+/// An endpoint for one connection, and the task that closes it after that.
+type Extra = (Endpoint, tokio::task::JoinHandle<()>);
 
 /// An endpoint for one connection. Dropped, it closes in order.
 struct Own(Endpoint);
@@ -1238,6 +1245,27 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_connection_that_ended_is_not_kept() {
+        let there = Node::start(NodeOptions::default()).await.unwrap();
+        let here = Node::start(NodeOptions::default()).await.unwrap();
+        let link = there.link(Mode::Push, None).await;
+        let serving = there.clone();
+        tokio::spawn(async move {
+            while let Some(incoming) = serving.endpoint().accept().await {
+                tokio::spawn(async move { Some(incoming.await.ok()?.closed().await) });
+            }
+        });
+        for _ in 0..3 {
+            let within = Duration::from_secs(20);
+            let conn = here.dial(&link, within, &[v2::ALPN]).await.unwrap();
+            conn.close(0u32.into(), b"");
+        }
+        assert_eq!(lock(&here.dialled).len(), 1);
+        here.close().await;
+        there.close().await;
+    }
+
     /// A second address of `to`, for any number of dialers. What comes in goes
     /// on after `delay`. The answers go back only if `answers`.
     async fn way_to(to: SocketAddr, delay: Duration, answers: bool) -> SocketAddr {
@@ -1320,8 +1348,18 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(conn.close_reason().is_none());
 
+        // Its endpoint starts to close by itself, and the node waits for the end of that.
+        // A connection that is still open ends too.
+        let addr = [dead, slow].map(TransportAddr::Ip);
+        let addr = EndpointAddr::from_parts(there.endpoint().id(), addr);
+        let open = here.one_by_one(&addr, &[v2::ALPN]).await.unwrap();
+        let own = lock(&here.extra)[0].0.clone();
+        here.endpoint().close().await;
+        conn.close(0u32.into(), b"");
+        own.closed().await;
         here.close().await;
-        assert!(conn.close_reason().is_some());
+        assert!(own.is_closed());
+        assert!(open.close_reason().is_some());
         there.close().await;
         accepted.await.unwrap();
     }
