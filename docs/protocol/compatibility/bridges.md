@@ -42,6 +42,27 @@ Version 0.1.0 was released [on crates.io](https://crates.io/crates/peerdrop-send
 
 Not checked: two computers, a relay, other systems, and sending to sendme.
 
+## The LocalSend crate and the command
+
+[`peerdrop-localsend`](../../../crates/peerdrop-localsend/README.md) speaks LocalSend 2.1, and `peerdrop localsend` uses it. It is chosen by name and opens no native session. What LocalSend answers is told as `acknowledged`, never `saved`. The checks of 2026-12-30 used the unmodified LocalSend 1.19.1 command line program and generated files, on one Windows 11 PC over loopback:
+
+| Direction | What happened | Result |
+| --- | --- | --- |
+| `localsend send` → LocalSend | Accepted | A folder with 30 MB, an empty file and a name with `ö` and `&`. Every byte the same. This LocalSend program drops the folders of what it receives |
+| The same | Declined | `user_declined`, and no file there |
+| The same | Cancelled by PeerDrop during 1.5 GB | `cancelled`. The two small files that had arrived stay there |
+| The same | Cancelled in LocalSend during 1.5 GB | LocalSend stopped its display, but took and kept every file and answered OK. So `acknowledged` is right |
+| LocalSend → `localsend receive` | Accepted | Every byte the same, folders kept |
+| The same | Declined | No file |
+| The same | Cancelled by either side during 1.5 GB | `cancelled`. No file and no part of one |
+| The same | `send --to` of LocalSend stopped with Ctrl+C | It says nothing and the connection drops: `items_failed`. No file and no part of one |
+
+[A model of the receiver's rules](../../../crates/peerdrop-localsend/src/oracle.rs) checks 60 random histories of offers, uploads and cancels, also hostile ones. It noticed all 15 faults that were planted in the receiver.
+
+An earlier version of this adapter, with other code, also passed on a home network: 200 MB from Windows to Linux, and 50 MB to the LocalSend 1.19.1 phone app on Android, accepted once and declined once.
+
+Not checked yet with this crate: two devices, the phone and desktop apps, and a PIN with the real app, as its command line program has none.
+
 ## Loopback evidence for #172
 
 On 2026-12-26 the [isolated runner](../../../interop/studies/isolated.sh) exercised the

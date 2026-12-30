@@ -77,13 +77,10 @@ impl Listing {
 }
 
 /// Where a folder is unpacked and checked before anything of it is saved.
-///
-/// Its filesystem needs room for the folder, and so does the destination:
-/// both copies are there for a moment. Nothing is left in it afterwards,
-/// unless the process is killed.
 #[derive(Debug, Clone)]
 pub struct Staging {
-    root: PathBuf,
+    /// `None`: the destination.
+    root: Option<PathBuf>,
     max_bytes: u64,
     max_entries: u64,
 }
@@ -91,9 +88,32 @@ pub struct Staging {
 impl Staging {
     /// `root` is a folder of the app's own. A folder with more than
     /// `max_bytes` in its files, or more than `max_entries` files, is refused.
+    ///
+    /// Its filesystem needs room for the folder, and so does the destination:
+    /// both copies are there for a moment. Nothing is left in it afterwards,
+    /// unless the process is killed.
     pub fn new(root: impl Into<PathBuf>, max_bytes: u64, max_entries: u64) -> Self {
         Self {
-            root: root.into(),
+            root: Some(root.into()),
+            max_bytes,
+            max_entries,
+        }
+    }
+
+    /// For a destination that is private itself, such as an app's store: the
+    /// files go straight into it, so the folder needs its room only once. The
+    /// limits are those of [`Staging::new`].
+    ///
+    /// The destination gets each file before anything is checked, as an item
+    /// with an id (`"0"`, `"1"` and so on, in the order of the zip) and neither
+    /// path nor size. It hears the real names in `prepare`, once, after every
+    /// file is committed and the whole zip is checked. It must show nothing
+    /// before the [`ReceiveReport`], then keep only the files whose `result`
+    /// there arrived and drop the others. When the app chose only some files,
+    /// [`ReceiveReport::arrived`] is false though those are here.
+    pub fn in_destination(max_bytes: u64, max_entries: u64) -> Self {
+        Self {
+            root: None,
             max_bytes,
             max_entries,
         }
@@ -102,6 +122,12 @@ impl Staging {
 
 /// One receive's own place in the staging folder, removed when dropped.
 struct Staged(PathBuf);
+
+/// The file being unpacked.
+enum Unpacking {
+    Staged(tokio::fs::File),
+    InDestination(Box<dyn ItemWriter>),
+}
 
 impl Drop for Staged {
     fn drop(&mut self) {
@@ -234,8 +260,8 @@ impl Incoming {
     /// Says yes and receives into the destination of `accepted`.
     ///
     /// A folder needs `staging`; a file does not use it. The destination hears
-    /// of a folder's files, with their real names, only once all of them are
-    /// here and checked. The ids of the items are `"0"`, `"1"` and so on: the
+    /// the real names of a folder's files only once all of them are here and
+    /// checked. The ids of the items are `"0"`, `"1"` and so on: the
     /// one file, or a folder's files in the order of its zip.
     ///
     /// Its `cancel`, and the one given to [`receive`], stop it. Dropping this
@@ -558,15 +584,32 @@ impl Receiving<'_> {
         if files > staging.max_entries || bytes > staging.max_bytes || zip_bytes > most_zip {
             return Err(Error::TooLarge);
         }
-        let staged = Staged(staging.root.join(peerdrop::token::new_id()));
-        peerdrop::owner_only::create_dir(&staged.0).map_err(staging_failed)?;
+        let staged = match &staging.root {
+            Some(root) => {
+                let staged = Staged(root.join(peerdrop::token::new_id()));
+                peerdrop::owner_only::create_dir(&staged.0).map_err(staging_failed)?;
+                Some(staged)
+            }
+            None => None,
+        };
         self.connect(incoming).await?;
         // Folder entries count too, so there is room for some.
         let entries = usize::try_from(staging.max_entries.saturating_mul(2)).unwrap_or(usize::MAX);
         let unpack = zip::Unpack::new(bytes, entries);
-        let found = self
-            .unpack(incoming, &staged, unpack, (files, bytes, zip_bytes))
-            .await?;
+        let mut open = None;
+        let unpacked = self
+            .unpack(
+                incoming,
+                staged.as_ref(),
+                unpack,
+                (files, bytes, zip_bytes),
+                &mut open,
+            )
+            .await;
+        if let Some(Unpacking::InDestination(writer)) = open.take() {
+            writer.discard().await;
+        }
+        let found = unpacked?;
 
         let found: Vec<(String, u64)> = found
             .into_iter()
@@ -578,27 +621,35 @@ impl Receiving<'_> {
         }
         for (at, item) in self.prepare(found).await? {
             self.check_cancel()?;
-            self.publish(at, &item, &staged.0.join(at.to_string()))
-                .await?;
+            match &staged {
+                Some(staged) => {
+                    let staged = staged.0.join(at.to_string());
+                    self.publish(at, &item, &staged).await?;
+                }
+                // Committed as it was unpacked.
+                None => self.items[at].result = ItemResult::new(&item.id, Status::Received),
+            }
         }
         Ok(())
     }
 
-    /// Unpacks the zip into numbered files of `staged`, so that no name of the
-    /// sender's reaches this disk. Returns the names and sizes, once the whole
-    /// zip checked out.
+    /// Unpacks the zip into numbered files of `staged`, or of the destination,
+    /// so that no name of the sender's reaches this disk. Returns the names and
+    /// sizes, once the whole zip checked out. After an error, `open` is the file
+    /// it was at.
     async fn unpack(
         &mut self,
         incoming: &mut Incoming,
-        staged: &Staged,
+        staged: Option<&Staged>,
         mut unpack: zip::Unpack,
         (files, bytes, zip_bytes): (u64, u64, u64),
+        open: &mut Option<Unpacking>,
     ) -> Result<Vec<(String, u64)>, Error> {
         let other = || Error::Protocol("the folder is not what it offered");
         let (mut hash, mut got) = (Sha256::new(), 0u64);
         let mut meter = Meter::new(bytes);
         let mut found: Vec<(String, u64)> = Vec::new();
-        let (mut pieces, mut open, mut unpacked) = (Vec::new(), None::<tokio::fs::File>, 0u64);
+        let (mut pieces, mut unpacked) = (Vec::new(), 0u64);
         while got < zip_bytes {
             let record = self.record(incoming).await?;
             got += record.len() as u64;
@@ -616,23 +667,51 @@ impl Receiving<'_> {
                             if found.len() as u64 >= files {
                                 return Err(other());
                             }
-                            let path = staged.0.join(found.len().to_string());
-                            let file = tokio::fs::File::create_new(path).await;
-                            open = Some(file.map_err(staging_failed)?);
+                            let id = found.len().to_string();
+                            *open = Some(match staged {
+                                Some(staged) => {
+                                    let file = tokio::fs::File::create_new(staged.0.join(id)).await;
+                                    Unpacking::Staged(file.map_err(staging_failed)?)
+                                }
+                                None => {
+                                    let item = Item {
+                                        id,
+                                        kind: ItemKind::File,
+                                        ..Item::default()
+                                    };
+                                    let writer = self.destination.open(&item, 0).await;
+                                    Unpacking::InDestination(writer.map_err(Error::NotSaved)?)
+                                }
+                            });
                             found.push((name, 0));
                         }
                         zip::Piece::Bytes(data) => {
                             unpacked += data.len() as u64;
-                            if let (Some(file), Some(last)) = (&mut open, found.last_mut()) {
+                            if let (Some(open), Some(last)) = (open.as_mut(), found.last_mut()) {
                                 last.1 += data.len() as u64;
-                                file.write_all(&data).await.map_err(staging_failed)?;
+                                match open {
+                                    Unpacking::Staged(file) => {
+                                        file.write_all(&data).await.map_err(staging_failed)?;
+                                    }
+                                    Unpacking::InDestination(writer) => {
+                                        writer.write(data).await.map_err(Error::NotSaved)?;
+                                    }
+                                }
                             }
                         }
-                        zip::Piece::End => {
-                            if let Some(mut file) = open.take() {
+                        zip::Piece::End => match open.take() {
+                            Some(Unpacking::Staged(mut file)) => {
                                 file.flush().await.map_err(staging_failed)?;
                             }
-                        }
+                            Some(Unpacking::InDestination(writer)) => {
+                                let done = writer.commit(Intent::default()).await;
+                                if !done.arrived() {
+                                    let reason = done.reason.unwrap_or(FailReason::NotSaved);
+                                    return Err(Error::NotSaved(reason));
+                                }
+                            }
+                            None => {}
+                        },
                     }
                 }
                 meter.say(self.events, unpacked);

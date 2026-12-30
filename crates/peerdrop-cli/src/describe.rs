@@ -97,6 +97,10 @@ const FACTS: &[Facts] = &[
                 "served",
                 "with --served: what others sent here or fetched, newest first",
             ),
+            (
+                "arrivals",
+                "with --arrivals: at_ms and saved count, newest first, up to 100",
+            ),
         ],
     },
     Facts {
@@ -131,6 +135,34 @@ const FACTS: &[Facts] = &[
             ("path", WAY),
             ("volunteer_relay", "whether a volunteer's relay carried it"),
         ],
+    },
+    Facts {
+        command: "peerdrop serve install",
+        effect: "write",
+        careful: &[],
+        undo: "peerdrop serve uninstall",
+        returns: &[
+            ("installed", "systemd, launchd or scheduled_task"),
+            ("file", "the service definition when held in a file"),
+            ("starts_without_login", "false for the receiver"),
+        ],
+    },
+    Facts {
+        command: "peerdrop serve status",
+        effect: "read",
+        careful: &[],
+        undo: NOTHING,
+        returns: &[("serving", "whether a receiver runs in this home")],
+    },
+    Facts {
+        command: "peerdrop serve uninstall",
+        effect: "destructive",
+        careful: &[],
+        undo: "peerdrop serve install",
+        returns: &[(
+            "uninstalled",
+            "whether the receiver registration was removed",
+        )],
     },
     Facts {
         command: "peerdrop token create",
@@ -250,6 +282,54 @@ const FACTS: &[Facts] = &[
         careful: &[],
         undo: NOTHING,
         returns: &[("peers", "id, protocol and claims of each device")],
+    },
+    Facts {
+        command: "peerdrop localsend discover",
+        effect: "read",
+        careful: &[],
+        undo: NOTHING,
+        returns: &[("devices", "`to` for `localsend send`, and claims, of each")],
+    },
+    Facts {
+        command: "peerdrop localsend send",
+        effect: "write",
+        careful: &[],
+        undo: "cannot be undone: the other person has a copy",
+        returns: &[
+            (
+                "state",
+                "acknowledged: LocalSend said that it has every item, which is no PeerDrop receipt. Or partial",
+            ),
+            ("items", ITEMS),
+            ("to", "names exactly the device that answered, for --to"),
+            ("claims", LOCALSEND_CLAIMS),
+            ("left_out", "what was named and is not sent, and why"),
+        ],
+    },
+    Facts {
+        command: "peerdrop localsend receive",
+        effect: "write",
+        careful: &[],
+        undo: "stop it; delete the files in `saved`",
+        returns: &[
+            (
+                "fingerprint",
+                "ready: of this machine. asked and received: of the sender",
+            ),
+            (
+                "proven",
+                "asked: whether the sender showed that it holds the key of the fingerprint",
+            ),
+            ("port", "ready: the TCP port that has to be open"),
+            ("into", "ready and asked: the folder"),
+            ("claims", LOCALSEND_CLAIMS),
+            ("items", "asked: how many. received: how they ended"),
+            ("bytes", "asked: how many"),
+            ("names", "asked: the first names"),
+            ("state", "received: arrived or partial"),
+            ("saved", "received: where the files are"),
+            ("unmarked", "received: a file has no mark as a download"),
+        ],
     },
     Facts {
         command: "peerdrop doctor",
@@ -393,6 +473,7 @@ const FACTS: &[Facts] = &[
 const ITEMS: &str = "total, counts by how they ended, and `not_arrived`";
 const WAY: &str = "the way it went: direct or relay";
 const TOKEN: &str = "what the token allows";
+const LOCALSEND_CLAIMS: &str = "what the other device calls itself. Not proven";
 const RELAY: &str = "how the relay is set up";
 const LAST: &str = "what went wrong last, if that is not the reason";
 
@@ -513,7 +594,7 @@ pub fn explain(reason: &str) -> Result<Reply> {
 
 /// The commands that print a line for each event, and the `event`s of theirs.
 /// Every other command prints one line.
-const STREAMS: [(&str, &[&str]); 4] = [
+const STREAMS: [(&str, &[&str]); 5] = [
     (
         "peerdrop serve",
         &[
@@ -531,6 +612,10 @@ const STREAMS: [(&str, &[&str]); 4] = [
         &["ready", "code", "number", "asked", "ended"],
     ),
     ("peerdrop pair join", &["asked", "ended"]),
+    (
+        "peerdrop localsend receive",
+        &["ready", "asked", "received", "stopped"],
+    ),
     ("peerdrop relay run", &["ready", "stopped"]),
 ];
 
@@ -615,13 +700,16 @@ fn reasons() -> Vec<Value> {
 
 fn walk(command: &Command, above: &str, all: &mut Vec<Value>) {
     let name = format!("{above} {}", command.get_name());
-    if command.has_subcommands() {
-        for command in command.get_subcommands() {
-            walk(command, &name, all);
-        }
-        return;
+    if !command.is_subcommand_required_set() {
+        describe_command(command, &name, all);
     }
-    let mut line = json!({ "command": &name });
+    for sub in command.get_subcommands() {
+        walk(sub, &name, all);
+    }
+}
+
+fn describe_command(command: &Command, name: &str, all: &mut Vec<Value>) {
+    let mut line = json!({ "command": name });
     if let Some(about) = command.get_about() {
         line["does"] = about.to_string().into();
     }
@@ -631,6 +719,7 @@ fn walk(command: &Command, above: &str, all: &mut Vec<Value>) {
     }
     let args: Vec<_> = command
         .get_arguments()
+        .filter(|a| !a.is_hide_set())
         .filter(|a| !matches!(a.get_id().as_str(), "help" | "version" | "home"))
         .map(option)
         .collect();
@@ -640,7 +729,7 @@ fn walk(command: &Command, above: &str, all: &mut Vec<Value>) {
     if let Some(example) = example(command) {
         line["example"] = example.into();
     }
-    if let Some(facts) = facts(&name) {
+    if let Some(facts) = facts(name) {
         line["effect"] = facts.effect.into();
         if !facts.careful.is_empty() {
             line["careful_with"] = json!(facts.careful);

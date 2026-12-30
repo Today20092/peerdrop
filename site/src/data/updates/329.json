@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-30",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Exchange files with the LocalSend app",
+      "detail": "The peerdrop command finds devices on your network that run LocalSend, sends to them and receives from them. Tested with LocalSend's own command line program, not yet with its phone app.",
+      "href": "/docs/commands#exchange-files-with-the-localsend-app"
+    }
+  ]
+}

@@ -101,13 +101,53 @@ For a job that repeats, such as a nightly report:
 - **Give the link a longer life.** A link ends after 24 hours unless `--expires` says otherwise: `7d`, or `never`. Leave out `--uses 1`, and end it with `peerdrop token revoke ID` when the job ends.
 - **Use one ID for each delivery**, such as `--id nightly-report-2026-12-25`. Use it again only to go on with that delivery. If the file was written again in between, the answer is `source_changed`, even when the bytes are the same: `peerdrop check ID` says whether the first one arrived.
 - **Put the date in the file name.** A file never replaces one in the inbox. It gets a number instead: `report (2).csv`.
-- **Keep `peerdrop serve` running** on the receiver, for example with systemd, launchd or Task Scheduler, always as the same user and with the same `PEERDROP_HOME`. Links go on working after a restart.
+- **Keep `peerdrop serve` running** on the receiver as the same user and with the same `PEERDROP_HOME`. Links go on working after a restart.
 
 To leave room on a slow line for everything else, cap the speed. `--max-rate` counts bytes per second over all files at once, with K, M or G in steps of 1024. A slow rate never times the transfer out. `retry` does not remember it: give it again. A retry of a `fetch` sends nothing, so it has no use there.
 
 ```sh
 peerdrop send ./backup.tar --to inbox.secret --max-rate 2M
 ```
+
+### Receive at login
+
+`peerdrop serve install` starts a receiver now and registers it for this user.
+Stop a foreground receiver first. Keep the executable and home in place.
+There is one receiver registration per user, separate from a volunteer relay.
+Use `peerdrop serve uninstall` before changing homes or moving the program.
+Removing it leaves the files, transfer history and tokens in that home intact.
+
+The service runs plain `peerdrop serve` with the selected home, default
+`auto` routing and no public inbox. Existing permissions still apply. You
+cannot add foreground options to a service command. For a local network
+only, run `peerdrop serve --route-policy local_only` yourself.
+
+Linux uses a systemd user unit tied to the graphical session. Automatic
+startup requires a desktop that starts `graphical-session.target`. A headless
+login will not start it. Choose a program path without quotes
+or backslashes on Linux. macOS uses a launchd user agent and
+Windows uses an interactive scheduled task for your account. Its console
+may appear. Uninstall the task before installing again, even if the old
+receiver stopped. The background receiver prints no events. Windows expands
+environment variables in task paths, so use paths with at most one percent
+sign each. Let active transfers finish before uninstalling or signing out.
+Allow a few seconds for startup after installation or login, then check
+`peerdrop serve status`. Its `serving` field tells you whether a receiver is
+running in this home, including one you started by hand. A registered job
+can still show `false` if it is starting or has stopped. If the service
+manager refuses to stop it, the registration stays in place.
+
+For notifications, read `peerdrop list --arrivals --limit 10`. The newest
+completed incoming deliveries come first. A partial delivery, even one with
+some saved files, stays in `list --served` only. Each entry contains only `at_ms`
+(milliseconds since the Unix epoch) and `saved` (how many items were saved).
+The command shows up to 100 entries from the same limited history as
+`peerdrop list --served`. It never runs a command from a file name or offer.
+Polling can repeat an entry or miss one after the history rolls over.
+Use `peerdrop check ID` for the outcome of a particular delivery.
+
+The separate [MCP study](bindings/mcp-stdio.md) lets an agent try one
+generated local transfer. Installing the receiver never enables that study.
 
 ## Send fewer bytes
 
@@ -280,6 +320,33 @@ Make a link to a folder of yours, as [above](#send-files-to-a-program), and give
 A link to files you share goes in the same place, and Waft fetches them.
 
 This needs Waft 0.16.0 or later. Waft 0.15.0 reads only links of version 1: add `--protocol 1` when you create the token.
+
+## Exchange files with the LocalSend app
+
+[LocalSend](https://localsend.org) is another app, and speaks another protocol. Both devices have to be on the same network, and the app needs **Encryption** on in its settings, as it is by default.
+
+Find the device, and send to it:
+
+```sh
+peerdrop localsend discover
+peerdrop localsend send ./report.pdf --to 192.168.1.20
+```
+
+`discover` prints `to` for each device. It holds the device's fingerprint and address: given to `--to`, no other device gets the files. With an address alone, whoever answers there gets them, and the reply says so with `first_contact`.
+
+If the app asks for a PIN, the command ends with `pin_needed`. Put the PIN in a file and add `--pin-file FILE`. Give the full `to` from `discover` with it: with an address alone, whoever answers there gets the PIN too. After three wrong ones the device takes no offers for a while (`too_many_tries`).
+
+`"state":"acknowledged"` means that the app said it has every file. It is no PeerDrop receipt: LocalSend does not say that it checked the bytes or stored them for good. There is no `check` or `retry` either, as LocalSend cannot go on with a transfer that broke.
+
+To receive, choose a folder. The app shows this computer under the name in `--name`:
+
+```sh
+peerdrop localsend receive --into ./inbox --name my-server --timeout 10m
+```
+
+Each offer waits up to 3 minutes for `peerdrop approve ID` or `peerdrop decline ID`, as with `serve --ask`. The name of the sender is only what it says, and `proven` tells whether it showed that the fingerprint is its own. `--pin-file` lets senders ask you only after they gave the PIN. Any device with a private address that reaches this computer can make an offer, so also one elsewhere in an office or VPN network. Public and Tailscale addresses are refused. It uses TCP and UDP port 53317, which a firewall has to let in: when Windows asks about `peerdrop`, allow it. After a no there, senders get no answer until you allow it in the firewall settings. `serve` and `localsend receive` cannot run in one home at the same time.
+
+Times of files and empty folders do not go over. LocalSend's own command line program puts all files that it receives in one folder, whatever folders they came from.
 
 ## Stay on this network
 

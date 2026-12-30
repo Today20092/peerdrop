@@ -6,7 +6,6 @@ mod front;
 mod limits;
 pub(crate) mod list;
 mod server;
-mod service;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroU32;
@@ -30,6 +29,7 @@ use self::list::{Book, World};
 use self::server::{Server, Tls};
 use crate::home::Home;
 use crate::reply::{Exit, Reply, Result};
+use crate::service::Service;
 
 /// The port a relay listens on unless another is given: no system keeps it
 /// for administrators, as it does 443.
@@ -564,24 +564,6 @@ async fn map_port(port: u16) -> Option<(portmapper::Client, std::net::SocketAddr
     Some((client, external))
 }
 
-#[cfg(unix)]
-async fn asked_to_stop() {
-    use tokio::signal::unix::{SignalKind, signal};
-    let Ok(mut term) = signal(SignalKind::terminate()) else {
-        let _ = tokio::signal::ctrl_c().await;
-        return;
-    };
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        _ = term.recv() => {}
-    }
-}
-
-#[cfg(not(unix))]
-async fn asked_to_stop() {
-    let _ = tokio::signal::ctrl_c().await;
-}
-
 async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
     let files = Files::of(home)?;
     let settings = args.settings.over(files.settings()?.unwrap_or_default());
@@ -670,9 +652,9 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
         "limits": limits_shown(limits),
         "announces": settings.announce,
     });
+    let stopping = crate::service::asked_to_stop();
     crate::serve::say("ready", &Reply::ok(ready).next("peerdrop relay check"));
 
-    let stopping = asked_to_stop();
     tokio::pin!(stopping);
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let (mut next_round, mut next_look, mut next_note) = (0, 0, 0);
@@ -904,9 +886,9 @@ pub async fn run(home: &Home, command: RelayCommand) -> Result<Reply> {
                 return Err(running_already());
             }
             let program = std::env::current_exe()?;
-            service::install(&program, &std::path::absolute(home.folder())?)
+            Service::Relay.install(&program, &std::path::absolute(home.folder())?)
         }
-        RelayCommand::Uninstall => service::uninstall(),
+        RelayCommand::Uninstall => Service::Relay.uninstall(),
         RelayCommand::Stop => match Files::of(home)?.stop().await? {
             (true, true) => Ok(Reply::ok(json!({ "stopped": true }))),
             (true, false) => Err(running_already()),
@@ -1296,7 +1278,15 @@ mod tests {
             let link = node.link(peerdrop::link::Mode::Push, None).await;
             assert_eq!(link.relays, [home]);
         }
-        assert_eq!(relay.running.devices(), 2);
+        // The relay counts a device just after it tells the device that it is in.
+        let counted = async {
+            while relay.running.devices() != 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), counted)
+            .await
+            .expect("the relay counts both devices");
         // Any other policy refuses such relays, before anything is dialled.
         for route_policy in [
             peerdrop::v2::RoutePolicy::DirectOnly,
