@@ -106,6 +106,6 @@ In a picture, each program has its own PeerDrop block and lines run from block t
 
 ## Deploy
 
-`.github/workflows/site.yml` builds every change and deploys from main once the repository has the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets. Optional repository variables: `SITE_URL` (canonical links and sitemap) and `CF_BEACON_TOKEN` (Cloudflare Web Analytics, no cookies). To deploy by hand: `pnpm deploy`.
+Pull requests build the site in the `site` job of `.github/workflows/check.yml`. `.github/workflows/site.yml` builds main and deploys it once the repository has the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets. Optional repository variables: `SITE_URL` (canonical links and sitemap) and `CF_BEACON_TOKEN` (Cloudflare Web Analytics, no cookies). To deploy by hand: `pnpm deploy`.
 
 The site lives at https://peerdrop.usewaft.app, a custom domain of the `peerdrop-site` Worker. Pages at its old `workers.dev` address redirect there (`worker/index.js`). Files such as `/llms.txt` still answer at both, because they are served without the script.
