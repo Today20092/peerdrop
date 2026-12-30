@@ -768,8 +768,6 @@ mod tests {
         }
     }
 
-    /// A stored entry full of descriptor signatures comes out in few large
-    /// pieces, no more than [`FEED_MAX`] in one go.
     #[test]
     fn a_folder_with_a_count_that_means_zip64_is_refused() {
         let files = |n| vec![("x".to_owned(), 0); n];
@@ -777,6 +775,8 @@ mod tests {
         assert!(Plan::new(files(65_535)).is_err());
     }
 
+    /// A stored entry full of descriptor signatures comes out in few large
+    /// pieces, no more than [`FEED_MAX`] in one go.
     #[test]
     fn signatures_inside_a_stored_entry_make_no_small_pieces() -> Result<()> {
         let data = DESCRIPTOR.to_le_bytes().repeat(FEED_MAX / 2 + 3);
