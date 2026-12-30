@@ -136,6 +136,10 @@ def test_changed_maps_protocol_docs_cli_docs_and_core_dependents(monkeypatch):
     ran, crates = stub_run(["AGENTS.md"])
     assert "rust" in ran and crates == [["peerdrop-cli"]]
 
+    # Every changed crate is checked, not only some of them.
+    _, crates = stub_run(["crates/peerdrop-cli/src/main.rs", "crates/peerdrop-sendme/src/lib.rs"])
+    assert crates == [["peerdrop-cli", "peerdrop-sendme"]]
+
     # Core crate and clippy config changes check the whole workspace.
     ran, crates = stub_run(["crates/peerdrop/src/lib.rs"])
     assert crates == [[]]

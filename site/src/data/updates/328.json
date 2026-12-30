@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-30",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Let your app control who sees it nearby",
+      "detail": "An app built on the Rust library can now hide or show itself while it runs, stop looking for nearby devices, and tell when a device really changed its name."
+    }
+  ]
+}
