@@ -254,6 +254,8 @@ enum WeakBinding {
 }
 
 impl WeakConnection {
+    // Only `node` uses it.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn is_open(&self) -> bool {
         let conn = self.upgrade();
         conn.is_some_and(|conn| conn.close_reason().is_none())
