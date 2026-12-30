@@ -542,7 +542,37 @@ async fn a_code_nobody_typed_is_given_back() {
     servers
         .until(|s| s.released.len() == 1 && s.moods == ["errory"])
         .await;
-    drop(offered(items, servers.relayed()).await);
+    drop(offered(items.clone(), servers.relayed()).await);
+    servers.until(|s| s.released.len() == 2).await;
+    // Nor does a code wait for good.
+    let sent = offered(items, servers.relayed()).await;
+    let sent = sent.send(Events::default()).await;
+    assert_eq!(sent.error, Some(Error::TimedOut("the receiver")));
+    assert_eq!(sent.items[0].end, SendEnd::NotDelivered);
+    servers.until(|s| s.released.len() == 3).await;
+}
+
+/// A source that never says it is empty does not outlive a cancel.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stuck_empty_source_can_be_cancelled() {
+    let servers = Servers::start().await;
+    let cancel = Canceller::default();
+    let stuck = claimed(0, None, vec![], true);
+    let pending = allocate(vec![stuck], servers.relayed(), cancel.token())
+        .await
+        .unwrap();
+    let code = pending.code.clone();
+    let (sent, received) = tokio::join!(pending.send(Events::default()), async {
+        let receiving = join(&code, servers.relayed());
+        tokio::join!(receiving, async {
+            servers.until(|s| !s.released.is_empty()).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            cancel.cancel();
+        })
+        .0
+    });
+    assert!(sent.cancelled, "{sent:?}");
+    assert_eq!(received.err(), Some(Error::GaveUp));
 }
 
 /// A transfer that stops in the middle: the source gives some bytes and then
@@ -1212,6 +1242,18 @@ async fn a_receive_ends_once_and_cleanly() {
     );
     assert!(room.is_empty());
 
+    // A file whose last write is also its first.
+    let inbox = Inbox::new();
+    let script = Script {
+        cancel_on_write: Some(inbox.cancel.clone()),
+        ..Script::default()
+    };
+    let (_keep, items) = files(&[("one.txt", b"one record")]);
+    let (sent, received, _) = folder_over(items, &script, &inbox, None, None).await;
+    assert!(received.cancelled && !received.arrived(), "{received:?}");
+    assert!(!sent.arrived(), "{sent:?}");
+    assert!(!script.log().contains(&"commit".to_owned()));
+
     let (inbox, room) = (Inbox::new(), Room::new());
     let script = Script {
         fail_finish: true,
@@ -1259,6 +1301,16 @@ fn deflated(data: &[u8]) -> Vec<u8> {
     out[8] = 8;
     out.splice(31..31, packed);
     out
+}
+
+/// The Python program gives each file the mode that the zip names.
+#[test]
+fn a_zip_says_its_files_can_be_read() {
+    let zip = zip_of(&[("a", b"x")]);
+    let central = zip.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+    assert_eq!(zip[central + 5], 3, "made on Unix");
+    let mode = u16::from_le_bytes([zip[central + 40], zip[central + 41]]);
+    assert_eq!(mode, 0o100_644);
 }
 
 /// Zips that lie, climb out, link, repeat a name or blow up, written by hand.

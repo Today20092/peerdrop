@@ -509,6 +509,7 @@ impl Receiving<'_> {
                 .map_err(|reason| self.failed(at, reason))?;
             meter.say(self.events, done);
         }
+        self.check_cancel()?;
         self.events.emit(Event::AllSent);
         self.sha256 = Some(HEXLOWER.encode(&hash.finalize()));
         Ok(())

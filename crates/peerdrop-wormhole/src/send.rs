@@ -16,6 +16,9 @@ use crate::{
     Code, Error, Options, PROGRESS_EVERY, RECORD, distinct, gave_up, transit_key, words, zip,
 };
 
+/// How long a code waits for someone to type it, so that a forgotten send does
+/// not hold its connection for good.
+const CODE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 24 * 60 * 60 });
 /// How long a send waits for the receiver to take or turn down its offer: a
 /// receiver that says nothing would otherwise hold it for good.
 const ANSWER_WAIT: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 10 * 60 });
@@ -187,7 +190,8 @@ struct Progress {
 }
 
 impl Pending {
-    /// Waits for someone to type the code, then sends to them.
+    /// Waits for someone to type the code, for a day at most, then sends to
+    /// them.
     pub async fn send(self, events: Events) -> SendReport {
         let Self {
             nameplate,
@@ -201,7 +205,9 @@ impl Pending {
         let exchanged = tokio::select! {
             biased;
             () = cancel.cancelled() => Err(Error::Cancelled),
-            mailbox = nameplate.exchange() => mailbox,
+            mailbox = timeout(CODE_WAIT, nameplate.exchange()) => {
+                mailbox.unwrap_or(Err(Error::TimedOut("the receiver")))
+            }
         };
         let result = match exchanged {
             Ok(mut mailbox) => {
@@ -286,9 +292,16 @@ async fn run(
         }}),
     };
     // The last bytes of an empty file are its offer: check it first.
-    if folder.is_none() && files[0].size == 0 && !is_empty(&files[0]).await {
-        progress.bad = Some((0, FailReason::HashMismatch));
-        return Err(Error::Source);
+    if folder.is_none() && files[0].size == 0 {
+        let empty = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(Error::Cancelled),
+            empty = is_empty(&files[0]) => empty,
+        };
+        if !empty {
+            progress.bad = Some((0, FailReason::HashMismatch));
+            return Err(Error::Source);
+        }
     }
     let mut theirs = Hints::default();
     let answer = async {

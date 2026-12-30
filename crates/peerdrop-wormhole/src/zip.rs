@@ -16,6 +16,9 @@ const END: u32 = 0x0605_4b50;
 const FLAGS: u16 = 0x0808;
 /// 1980-01-01, the earliest date a zip can hold: no dates are sent.
 const DATE: u16 = (1 << 5) | 1;
+/// A regular file that its owner may change and others may read. The Python
+/// program gives an unpacked file exactly this, so 0 would lock it.
+const MODE: u32 = 0o100_644;
 /// The most central directory a received zip may have, like a share's listing.
 const MAX_DIRECTORY: u64 = 4 << 20;
 const CHUNK: usize = 64 * 1024;
@@ -101,7 +104,7 @@ impl Plan {
         let mut out = Vec::new();
         for e in &self.entries {
             put32(&mut out, CENTRAL);
-            put16(&mut out, 20); // made by
+            put16(&mut out, 0x0314); // made by: 2.0 on Unix, as the mode below
             put16(&mut out, 20); // needed
             put16(&mut out, FLAGS);
             put16(&mut out, 0);
@@ -111,7 +114,8 @@ impl Plan {
             put32(&mut out, e.size);
             put32(&mut out, e.size);
             put16(&mut out, e.name.len() as u16);
-            out.extend_from_slice(&[0; 12]); // extra, comment, disk, attributes
+            out.extend_from_slice(&[0; 8]); // extra, comment, disk, internal attributes
+            put32(&mut out, MODE << 16);
             put32(&mut out, e.offset);
             out.extend_from_slice(e.name.as_bytes());
         }

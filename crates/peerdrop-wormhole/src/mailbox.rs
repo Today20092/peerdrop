@@ -78,6 +78,8 @@ pub(crate) async fn allocate(url: &str, words: &str) -> Result<Pending> {
         .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
         .ok_or(Error::Server("it sent no nameplate"))?;
     let code = format!("{nameplate}-{words}");
+    // Allocating claims it too, so a code that is dropped has to be released.
+    server.nameplate = Some(nameplate.to_owned());
     Ok(Pending { server, code })
 }
 
