@@ -132,7 +132,7 @@ export const groups: Group[] = [
       {
         title: "Test on more devices",
         issue: 277,
-        note: "Two Android phones together, a hotspot and an interrupted download on a phone remain untested.",
+        note: "Two Android phones together and a phone hotspot with no router remain untested.",
       },
     ],
   },
