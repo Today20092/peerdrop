@@ -48,9 +48,10 @@ pub struct LanTcp {
 pub(crate) struct Listening(Weak<Mutex<Listeners>>);
 
 impl Listening {
-    pub(crate) fn addrs(&self) -> Vec<SocketAddr> {
-        let listeners = self.0.upgrade();
-        listeners.map_or_else(Vec::new, |all| lock(&all).reachable())
+    /// `None` if there is no listener.
+    pub(crate) fn addrs(&self) -> Option<Vec<SocketAddr>> {
+        let listeners = self.0.upgrade()?;
+        Some(lock(&listeners).reachable())
     }
 }
 
@@ -602,6 +603,8 @@ mod tests {
         let taken = std::net::TcpListener::bind(bound).unwrap();
         here.refresh();
         assert!(here.reachable().is_empty());
+        assert_eq!(here.listening().addrs(), Some(vec![]), "on, but nowhere");
+        assert_eq!(Listening::default().addrs(), None);
         drop(taken);
         here.refresh();
         assert_eq!(here.reachable(), [bound]);
@@ -728,7 +731,9 @@ mod tests {
     }
 
     /// Such as where a forged record on the network, or a paired device, says
-    /// that the wanted peer listens.
+    /// that the wanted peer listens. A client sends its certificate, the proof
+    /// and the end of the handshake together, so an acceptor whose handshake
+    /// failed was not shown who dials.
     #[tokio::test]
     async fn another_peer_at_the_address_does_not_learn_who_dials() {
         let bind = |key| LanTcp::bind(&[key; 32], "127.0.0.1:0".parse().unwrap()).unwrap();

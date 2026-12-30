@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::client::{close, greet};
 use super::hello::described;
+#[cfg(feature = "lan-tcp")]
 use super::link::address;
 use super::meet;
 use super::route::Ours;
@@ -27,6 +28,7 @@ use crate::token::{Operation, Secret};
 use crate::wire::{DeclineReason, Profile};
 
 /// How many addresses `x-pair` may name.
+#[cfg(feature = "lan-tcp")]
 const MOST_ADDRS: usize = 16;
 
 /// `x-pair`: this side's person said yes. Only now it says its name.
@@ -47,7 +49,9 @@ pub struct Pair {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<Auth>,
     /// Where this device listens for TCP on its local networks, if its person
-    /// turned that on.
+    /// turned that on. A build without the binding ignores it, as any peer that
+    /// does not know it.
+    #[cfg(feature = "lan-tcp")]
     #[serde(rename = "x-lan-tcp", default, skip_serializing_if = "Option::is_none")]
     pub lan_tcp: Option<Vec<String>>,
 }
@@ -55,19 +59,24 @@ pub struct Pair {
 impl Pair {
     fn ours(profile: &Profile, auth: Option<Auth>, route: &Ours) -> Message {
         let hello = Hello::ours(Some(profile));
+        #[cfg(not(feature = "lan-tcp"))]
+        let _ = route;
         Message::Pair(Self {
             app: hello.app,
             app_version: hello.app_version,
             device_name: hello.device_name,
             device_kind: hello.device_kind,
             auth,
+            #[cfg(feature = "lan-tcp")]
             lan_tcp: listens(route),
         })
     }
 
     /// `link`, with where the other device says that it listens. That is newer
     /// than what a link said, also if it is nowhere.
+    #[cfg_attr(not(feature = "lan-tcp"), expect(unused_mut, clippy::unused_self))]
     fn placed(&self, mut link: Link) -> Link {
+        #[cfg(feature = "lan-tcp")]
         if let Some(named) = &self.lan_tcp {
             link.lan_tcp = named.iter().filter_map(|text| address(text)).collect();
         }
@@ -81,21 +90,23 @@ impl Pair {
 
     pub(crate) fn valid(&self) -> bool {
         let names = [&self.app, &self.app_version, &self.device_name];
-        let addrs = self.lan_tcp.as_deref().unwrap_or_default();
-        described(names, self.device_kind.as_ref(), &[])
-            && addrs.len() <= MOST_ADDRS
-            && addrs.iter().all(|addr| address(addr).is_some())
+        #[cfg(feature = "lan-tcp")]
+        let placed = self.lan_tcp.as_ref().is_none_or(|addrs| {
+            addrs.len() <= MOST_ADDRS && addrs.iter().all(|addr| address(addr).is_some())
+        });
+        #[cfg(not(feature = "lan-tcp"))]
+        let placed = true;
+        placed && described(names, self.device_kind.as_ref(), &[])
     }
 }
 
-/// Where this device listens for TCP, or `None` if that is off.
+/// Where this device listens for TCP, or `None` if that is off. It can be on and
+/// listen nowhere, such as without a network.
+#[cfg(feature = "lan-tcp")]
 fn listens(route: &Ours) -> Option<Vec<String>> {
-    #[cfg(feature = "lan-tcp")]
-    let addrs = route.lan_tcp.addrs();
-    #[cfg(not(feature = "lan-tcp"))]
-    let (addrs, _) = (Vec::<std::net::SocketAddr>::new(), route);
-    let named = addrs.iter().map(ToString::to_string).take(MOST_ADDRS);
-    (!addrs.is_empty()).then(|| named.collect())
+    let addrs = route.lan_tcp.addrs()?;
+    let named = addrs.iter().map(ToString::to_string);
+    Some(named.take(MOST_ADDRS).collect())
 }
 
 /// How a host lets others pair with it at the moment.
@@ -420,7 +431,7 @@ fn here(conn: &Connection, peer: String) -> Link {
     link
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "lan-tcp"))]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use std::net::SocketAddr;

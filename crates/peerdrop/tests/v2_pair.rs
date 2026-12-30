@@ -723,7 +723,12 @@ fn read(message: &Value) -> Result<Message, String> {
 
 #[test]
 fn its_message_is_read_as_the_fixture_says() {
-    for messages in [&fixture()["messages"], &load("bindings-draft")["pairing"]] {
+    let mut all = vec![fixture()["messages"].clone()];
+    // Without the binding, a peer ignores what these say.
+    if cfg!(feature = "lan-tcp") {
+        all.push(load("bindings-draft")["pairing"].clone());
+    }
+    for messages in all {
         for case in list(&messages["valid"]) {
             let message = read(&case["message"]).unwrap();
             assert_eq!(serde_json::to_value(message).unwrap(), case["message"]);
