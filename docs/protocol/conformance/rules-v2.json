@@ -1,6 +1,6 @@
 {
   "about": "Every rule of peerdrop-v2.md and what it is for each role. docs/protocol/conformance.md explains the fields. After a change, run `uv run --project interop/python python interop/python/kit.py --write-docs`.",
-  "version": "2.0-draft.1",
+  "version": "2.0",
   "roles": {
     "minimal-sender": {"sides": ["initiator"], "about": "Connects, offers and sends. It has no capability"},
     "minimal-receiver": {"sides": ["acceptor"], "about": "Is connected to, and receives. It has no capability"},
@@ -42,7 +42,7 @@
     {
       "id": "transport.window",
       "section": "§2.2",
-      "rule": "One stream gets a window of at most 2 MiB",
+      "rule": "One stream gets a window of at most 2 MiB, where the transport ends a connection with more than 1,024 gaps in one stream",
       "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "optional", "browser-peer": "optional", "agent-cli": "optional"},
       "checks": [],
       "by_hand": "Read the transport's settings. The wire does not show why a sender waits"
@@ -365,6 +365,7 @@
       "checks": [
         "scenario.a_file_over_the_senders_own_cap",
         "scenario.more_items_than_the_limit",
+        "scenario.the_total_binds_only_with_pages",
         "scenario.a_file_over_the_receivers_cap",
         "scenario.more_files_than_the_receiver_lists"
       ]
@@ -578,6 +579,8 @@
         "scenario.a_manifest_of_*",
         "scenario.a_later_page_*",
         "scenario.a_page_with_more_items_than_agreed",
+        "scenario.more_items_than_the_total",
+        "scenario.more_files_than_the_receivers_total",
         "scenario.a_proof_on_a_manifest_is_never_ignored",
         "scenario.a_token_opens_its_folder_to_an_offer_in_pages",
         "scenario.a_token_is_proved_on_the_first_page",
@@ -939,6 +942,7 @@
         "scenario.a_token_is_not_dropped_for_a_richer_peer",
         "scenario.a_proof_is_for_one_operation",
         "scenario.a_proof_is_not_good_twice",
+        "scenario.a_proof_of_the_wrong_form",
         "scenario.a_pull_token_does_not_push",
         "scenario.a_proof_is_for_one_fetch",
         "scenario.a_fetch_is_not_good_twice",

@@ -24,6 +24,7 @@ Add a numbered file here when a new cross-cutting decision is not already owned 
 | [0001](0001-public-transfer-api.md) | Shared transfers belong behind PeerDrop’s public API | Accepted |
 | [0002](0002-command-output-for-agents.md) | The command tells an agent everything in fields of its one reply | Accepted |
 | [0003](0003-offline-delivery.md) | Try holding on a chosen device and defer third-party storage | Accepted for design |
+| [0005](0005-rust-adapter-crates.md) | An app bundles a foreign protocol as a Rust crate beside the library | Accepted |
 
 ## How to add a new ADR
 

@@ -1,6 +1,6 @@
 # Connect an app, script or agent to Waft
 
-[PeerDrop](peerdrop-v1.md) is an open protocol for programs. Waft speaks it from version 0.15.0, under **Settings > App access**. With an older Waft, or a person at the other end who can pass on a code, use [Magic Wormhole or LocalSend](#without-peerdrop).
+[PeerDrop](peerdrop-v2.md) is an open protocol for programs. Waft has spoken a draft of version 2 since release 0.16.0 and still answers [version 1](peerdrop-v1.md). Programs reach it under **Settings > App access**. With an older Waft, or a person at the other end who can pass on a code, use [Magic Wormhole or LocalSend](#without-peerdrop).
 
 ## Send files to Waft
 
@@ -13,11 +13,11 @@ A program on the same network can also offer files without a link, when Waft's d
 
 ## Get files from Waft
 
-1. Run `peerdrop serve`, and `peerdrop token create --into ./inbox --protocol 1 --link-file inbox.secret`. Waft doesn't read links of version 2 yet.
+1. Run `peerdrop serve`, and `peerdrop token create --into ./inbox --link-file inbox.secret`. For Waft 0.15.0, add `--protocol 1`.
 2. The person pastes that link into **Link or code** on Waft's Receive screen. Waft sees that the link takes files and asks what to send.
 3. Done when `serve` prints the finished transfer.
 
-To hand files to a person, run `peerdrop token create --share ./album --protocol 1 --link-file album.secret` instead. They paste that link in the same place and choose **Receive**.
+To hand files to a person, run `peerdrop token create --share ./album --link-file album.secret` instead. They paste that link in the same place and choose **Receive**.
 
 ## What works where
 
@@ -28,7 +28,7 @@ To hand files to a person, run `peerdrop token create --share ./album --protocol
 | Browser               | by link           | by link                | no: a closed tab can't answer |
 
 - Waft keeps the finished files of a transfer that was cut off, and a retry brings the rest. On phones and in the browser the file that was cut starts again; on a computer it goes on from where it stopped.
-- Waft must be running. Nobody has tried a program with Waft on iOS yet.
+- Waft must be running. iPhone and iPad are not supported: nobody has tried a program with Waft there.
 - The browser has no local network, so its transfers pass through a relay, encrypted.
 
 ## Without PeerDrop
@@ -59,7 +59,7 @@ Waft itself has no command line. [`waft-holder`](https://github.com/Today20092/w
 
 PeerDrop lets an app send to or fetch from another app directly, with no server or account. An app can hold a token that allows one thing only: sending into one folder, or fetching one share.
 
-The spec is written to be implemented without Waft's code. It is free to use: CC0-1.0, or MIT OR Apache-2.0. Version 1 is frozen, and its name on the wire is `/peerdrop/1`. [Version 2](peerdrop-v2.md) is a separate draft. The `peerdrop` command and the Python implementation speak it; no app does yet. To build version 2 with an AI agent, give it [the skill for that](../../skills/implement-peerdrop/SKILL.md).
+The spec is written to be implemented without Waft's code. It is free to use: CC0-1.0, or MIT OR Apache-2.0. Version 1 is frozen, and its name on the wire is `/peerdrop/1`. [Version 2](peerdrop-v2.md) is frozen at 2.0 and uses `/peerdrop/2`. The `peerdrop` command and the Python implementation speak it. [Waft #634](https://github.com/Today20092/waft/issues/634) tracks Waft's move from the draft to the frozen release. To build version 2 with an AI agent, give it [the skill for that](../../skills/implement-peerdrop/SKILL.md).
 
 Read [the spec](peerdrop-v1.md) by what you build:
 

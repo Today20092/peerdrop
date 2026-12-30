@@ -29,6 +29,7 @@ from peerdrop_py.v2 import link as links
 from peerdrop_py.v2.data import Header
 from peerdrop_py.v2.identity import fingerprint
 from playwright.async_api import async_playwright, expect
+from playwright.sync_api import sync_playwright
 
 GROUP = 16384
 BIG = {"pattern": 40 * GROUP + 5}
@@ -464,11 +465,23 @@ def test_a_saved_file_can_be_downloaded_and_removed(kind, site, relay, tmp_path)
                     hear("complete", on=f"a{n}", items=[{"id": "1", "status": "saved"}]),
                 )
             assert await peer.files() == {"a.txt": b"hell1", "a (2).txt": b"hell2"}
+            # Check the name on the detached link before the browser can change it.
+            await page.evaluate("""() => {
+                const click = HTMLAnchorElement.prototype.click;
+                HTMLAnchorElement.prototype.click = function () {
+                    window.requestedName = this.download;
+                    return click.call(this);
+                };
+            }""")
             async with page.expect_download() as coming:
                 await page.get_by_role("button", name="Download a (2).txt").click()
             download = await coming.value
             assert Path(await download.path()).read_bytes() == b"hell2"
-            assert download.suggested_filename == "a (2).txt"
+            assert await page.evaluate("window.requestedName") == "a (2).txt"
+            if kind == "webkit" and sys.platform == "linux":  # WebKit replaces the space.
+                assert download.suggested_filename in ("a (2).txt", "a_(2).txt")
+            else:
+                assert download.suggested_filename == "a (2).txt"
             await page.get_by_role("button", name="Remove a.txt").click()
             await page.get_by_text("a.txt was removed.").wait_for()
             await reload(peer)
@@ -651,10 +664,17 @@ def test_a_download_that_the_browser_gives_up_is_not_received(kind, site, relay,
             await peer.page.evaluate(SLOW_BROWSER)
             await sender.hello()
             await sender.asks(file("big", 40 * GROUP + 5))
-            await sender.play(stream(BIG))
+            # Firefox can buffer the whole download before the page reads a byte.
+            half = 20 * GROUP
+            await sender.play(stream(BIG, send=half, end="open"))
             while not await peer.page.evaluate("Boolean(window.download)"):
                 await asyncio.sleep(0.05)
             await peer.page.evaluate("window.download.then((from) => from.cancel())")
+            data = content(BIG)
+            to = sender.connections["a"].open.pop()
+            with suppress(iroh.IrohError):  # The receiver may have stopped the stream.
+                await to.write_all(data[half:] + rules.blake3(data).digest())
+                await to.finish()
             await sender.play(hear("complete", items=[{"id": "1", "status": "failed", "reason": "not_saved"}]))
 
     asyncio.run(go())
@@ -1031,6 +1051,36 @@ def test_installed_share_target_experiment_with_either_storage(kind, storage, si
 
 
 @browsers()
+def test_file_dates_in_the_offer(kind, site, relay, tmp_path):
+    async def go():
+        async with opened(kind, site, relay, tmp_path) as (peer, sender):
+            page = peer.page
+            await page.get_by_label("Files", exact=True).evaluate(
+                """input => {
+                    const selection = new DataTransfer();
+                    for (const lastModified of [-2000, 0, 2000, 2 ** 53]) {
+                        selection.items.add(new File(["x"], String(lastModified), {lastModified}));
+                    }
+                    input.files = selection.files;
+                    input.dispatchEvent(new Event("change", {bubbles: true}));
+                }"""
+            )
+            link = links.write(rules.Link(await sender.id_of("a"), "push", [], [], None))
+            await page.get_by_label("Link of the receiver").fill(link)
+            await page.get_by_role("button", name="Send").click()
+            await sender.called()
+            await sender.play(meet()[1])
+            offered = await sender.hear("a")
+            await sender.play(say("decline", transfer_id=offered["transfer_id"], reason="user_declined"))
+            items = {i["path"]: i for i in offered["items"]}
+            assert "modified_ms" not in items["-2000"]
+            assert items["0"]["modified_ms"] == 0 and items["2000"]["modified_ms"] == 2000
+            assert "modified_ms" not in items[str(2**53)]
+
+    asyncio.run(go())
+
+
+@browsers()
 def test_the_person_sends_a_file(kind, site, relay, tmp_path):
     async def go():
         async with opened(kind, site, relay, tmp_path) as (peer, sender):
@@ -1052,6 +1102,66 @@ def test_the_person_sends_a_file(kind, site, relay, tmp_path):
                 say("complete", transfer_id="$t", items=[{"id": "$i", "status": "saved"}]),
             )  # fmt: skip
             await page.get_by_text("Sending 1 file: 1 file delivered.").wait_for()
+
+    asyncio.run(go())
+
+
+@browsers()
+@pytest.mark.parametrize("storage", ("durable", "downloads"))
+def test_page_and_native_library_exchange_one_file_each_way(kind, storage, site, relay, tmp_path):
+    """These two peers both allow the test relay. The private-only CLI has its own refusal test."""
+    tool = os.environ["PEERDROP_WEB_TOOL"]
+    path = tmp_path / "payload.bin"
+    path.write_bytes(os.urandom(MIB + 3))
+
+    async def go():
+        async with opened(kind, site, relay, tmp_path, storage=storage) as (page, _):
+            if storage == "durable":
+                needs_storage(page)
+            assert page.ready["durable"] == (storage == "durable")
+            with subprocess.Popen([tool, "send", relay, page.id, path], stdout=subprocess.PIPE) as sender:
+                try:
+                    asked = await page.until(lambda e: e["event"] == "asked")
+                    if page.ready["durable"]:
+                        await page.answer(asked["question"])
+                        status = "saved"
+                    else:
+                        async with page.page.expect_download() as coming:
+                            await page.answer(asked["question"])
+                        download = await coming.value
+                        assert Path(await download.path()).read_bytes() == path.read_bytes()
+                        status = "received"
+                    out, _ = await asyncio.to_thread(sender.communicate, timeout=30)
+                    assert sender.returncode == 0 and json.loads(out)["arrived"] is True
+                finally:
+                    if sender.poll() is None:
+                        sender.kill()
+            result = await page.until(lambda e: e["event"] == "received")
+            assert [(i["path"], i["status"]) for i in result["items"]] == [(path.name, status)]
+            if status == "saved":
+                await reload(page)
+                assert await page.files() == {path.name: path.read_bytes()}
+
+            folder = tmp_path / "native"
+            with subprocess.Popen([tool, "receive", relay, page.id, folder], stdout=subprocess.PIPE) as receiver:
+                try:
+                    assert receiver.stdout
+                    peer = (await asyncio.to_thread(receiver.stdout.readline)).decode().strip()
+                    await page.send(links.write(rules.Link(peer, "push", [], [], None)), [path], "back")
+                    # Windows WebKit can take another 40 s to get the receipt after all_sent.
+                    await page.until(
+                        lambda e: (
+                            e.get("delivery") == "back" and (e.get("state") == "all_sent" or e["event"] == "ended")
+                        )
+                    )
+                    receipt = await page.until(lambda e: e["event"] == "ended" and e["delivery"] == "back", seconds=60)
+                    assert receipt["items"] == [{"path": path.name, "end": "saved"}]
+                    out, _ = await asyncio.to_thread(receiver.communicate, timeout=30)
+                    assert receiver.returncode == 0 and json.loads(out)["saved"] is True
+                    assert (folder / "inbox" / path.name).read_bytes() == path.read_bytes()
+                finally:
+                    if receiver.poll() is None:
+                        receiver.kill()
 
     asyncio.run(go())
 
@@ -1246,9 +1356,36 @@ def test_the_kit_finds_nothing_wrong(storage, site, relay):
     if storage == "durable":
         # Exercise incoming controls through the adapter as well as the
         # scenarios in the published sample. Each needs the local operation.
-        only = [*only, "scenario.a_receiver_cancels", "scenario.a_receiver_pauses_one"]
+        only += [
+            "scenario.a_receiver_cancels",
+            "scenario.a_receiver_pauses_one",
+            "scenario.a_cut_manifest_goes_on_after_a_restart",
+            "scenario.a_cut_manifest_goes_on_in_other_pages",
+        ]
+    check_kit(site, relay, storage, only)
+
+
+@pytest.mark.parametrize("storage", ("durable", "handed_off"))
+def test_firefox_stops_at_a_changed_file_and_remembers_a_crash(storage, site, relay):
+    with sync_playwright() as playwright:
+        if not Path(playwright.firefox.executable_path).exists():
+            pytest.skip("Playwright has no firefox here")
+    only = ["scenario.a_file_that_changed_is_cut_short", "scenario.a_file_is_sent"]
+    if storage == "durable":
+        only += [
+            "scenario.a_cut_manifest_goes_on_after_a_restart",
+            "scenario.a_cut_manifest_goes_on_in_other_pages",
+            "scenario.what_a_crash_cut_short_is_unknown",
+            "scenario.an_unknown_item_is_taken_again",
+        ]
+    assert check_kit(site, relay, storage, only, "--firefox") == set(only)
+
+
+def check_kit(site, relay, storage, only, *flags):
     here = Path(__file__).resolve().parents[1]
-    adapter = ["python", here / "adapters/browser_peer.py", site, *(["--downloads"] if storage == "handed_off" else [])]
+    adapter = ["python", here / "adapters/browser_peer.py", site, *flags]
+    if storage == "handed_off":
+        adapter.append("--downloads")
     command = [sys.executable, here / "kit.py", "--role", "browser-peer", "--relay", relay, "--jobs", "1"]
     command += [x for id in only for x in ("--only", id)]
     run = subprocess.run(
@@ -1264,3 +1401,4 @@ def test_the_kit_finds_nothing_wrong(storage, site, relay):
     else:
         assert run.returncode == 0 and not other, other
     assert report["peer"]["storage"] == storage
+    return {check["test_id"] for check in report["checks"]}

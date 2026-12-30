@@ -493,7 +493,8 @@ $("send").onreset = () => {
 };
 $("send").onsubmit = async (event) => {
   event.preventDefault();
-  const files = [...$("chosen").files].map((file) => ({ path: file.name, file }));
+  // WebKit can replace a pre-1970 date with today's date when it clones a File for the worker.
+  const files = [...$("chosen").files].map((file) => ({ path: file.name, file, modified: file.lastModified }));
   const delivery = crypto.randomUUID();
   $("to-wrong").textContent = "";
   $("to").removeAttribute("aria-invalid");

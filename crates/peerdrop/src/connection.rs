@@ -206,10 +206,6 @@ impl Connection {
         events
     }
 
-    #[cfg_attr(
-        target_family = "wasm",
-        expect(dead_code, reason = "a browser has no other path to watch")
-    )]
     pub(crate) fn weak_handle(&self) -> WeakConnection {
         WeakConnection(match &self.0 {
             Binding::Iroh(conn) => WeakBinding::Iroh(conn.weak_handle()),

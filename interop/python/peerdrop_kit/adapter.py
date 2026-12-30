@@ -5,6 +5,7 @@ lines on stdout.
 """
 
 import asyncio
+import inspect
 import json
 import os
 import sys
@@ -48,7 +49,13 @@ async def serve(adapter):
         task = asyncio.create_task(answer(adapter, request))
         running.add(task)
         task.add_done_callback(running.discard)
-    adapter.crash()
+    try:
+        ending = adapter.crash()
+        if inspect.isawaitable(ending):
+            await ending
+    except Exception as error:
+        print(f"crash failed: {type(error).__name__}", file=sys.stderr, flush=True)
+        os._exit(1)
     os._exit(0)  # no goodbye to the other peer, and no file tidied
 
 

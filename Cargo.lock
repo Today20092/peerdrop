@@ -2489,7 +2489,7 @@ dependencies = [
 
 [[package]]
 name = "peerdrop"
-version = "0.2.0"
+version = "0.3.1"
 dependencies = [
  "acto",
  "bao-tree",
@@ -2502,6 +2502,7 @@ dependencies = [
  "hickory-proto",
  "hkdf",
  "hmac",
+ "hyper-util",
  "icu_normalizer",
  "iroh",
  "iroh-base",
@@ -2536,7 +2537,7 @@ dependencies = [
 
 [[package]]
 name = "peerdrop-cli"
-version = "0.2.0"
+version = "0.3.1"
 dependencies = [
  "bytes",
  "clap",
@@ -2581,6 +2582,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-cli-support",
  "wasm-bindgen-futures",
+ "wasm-streams",
 ]
 
 [[package]]

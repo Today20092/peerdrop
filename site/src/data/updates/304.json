@@ -1,0 +1,15 @@
+{
+  "date": "2026-12-28",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Keep a transfer open in its original tab",
+      "detail": "If the first tab is still using your saved files, a second tab now tells you where they are open. This fixes a problem seen in WebKit on Linux."
+    },
+    {
+      "kind": "fixed",
+      "title": "Stop sending a file that grew after you picked it",
+      "detail": "Firefox could send just the original part of a growing file and report success. PeerDrop now stops that file so you can pick it again when it is ready."
+    }
+  ]
+}

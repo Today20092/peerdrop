@@ -4,6 +4,7 @@
 import asyncio
 import os
 from contextlib import suppress
+from types import SimpleNamespace
 
 import pytest
 from peerdrop_py import rules
@@ -292,8 +293,9 @@ def test_good_pages_count_though_a_later_one_is_broken():
         return head | {"items": [{"id": str(n), "status": "saved"}]} | wrong
 
     class Says:
-        def __init__(self, *pages):
+        def __init__(self, *pages, most=hello.OURS["max_total_items"]):
             self.pages = list(pages)
+            self.negotiated = SimpleNamespace(limits={"max_total_items": most})
 
         async def hear(self, within):
             if not self.pages:
@@ -305,6 +307,8 @@ def test_good_pages_count_though_a_later_one_is_broken():
             assert await send.statuses(Says(*pages), "d") == [page(0), page(1)]
         with pytest.raises(Malformed):
             await send.statuses(Says(page(1)), "d")
+        limited = Says(page(0), page(1), page(2), most=2)
+        assert await send.statuses(limited, "d") == [page(0), page(1)]
 
     run(go())
 

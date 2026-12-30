@@ -1,0 +1,57 @@
+{
+  "version": 2,
+  "profile": "peerdrop-profiles/1",
+  "kit": "1.1.0",
+  "network": "loopback-invitation",
+  "binding": "iroh",
+  "storage": "durable",
+  "protocol": "/peerdrop/2",
+  "contract_blake3": "3da505f2179d1a480ed71509cf920e6496ad600c7e90df074c4203ebabbf3787",
+  "builds": {
+    "clean-room": {
+      "version": "0.1.0",
+      "revision": "8ed5309dbdabdcdf2441c349812dd7f7e1bba356",
+      "blake3": "7f23dffe14040808c6010e9fb036b8a0ee715e1355276cab4a6ad836e307f185"
+    },
+    "rust": {
+      "version": "0.2.0",
+      "revision": "73760065fc43a94ec7184b0e61357efa0ab34f10",
+      "blake3": "ddfce1e32279d9cb1994c2b166ace7325bf4b2b4bc6449acfa3de509662c4ca4"
+    }
+  },
+  "os": "Linux",
+  "tested": "2026-12-28",
+  "outside_focus": {
+    "python-both-ways": "untested",
+    "folder-and-refusal": "untested",
+    "relay": "unsupported",
+    "token-and-fetch": "unsupported",
+    "failed-role-checks": "known-failures"
+  },
+  "cells": [
+    {
+      "id": "clean-room-to-rust",
+      "direction": "clean-room-to-rust",
+      "case": "file",
+      "sender": "minimal-sender",
+      "receiver": "agent-cli",
+      "rerun": "uv run --frozen --project interop/python python interop/python/pair_matrix.py --peer target/debug/peerdrop --clean-room --only clean-room-to-rust",
+      "status": "pass",
+      "bytes_match": true,
+      "saved_receipt": true
+    },
+    {
+      "id": "rust-to-clean-room",
+      "direction": "rust-to-clean-room",
+      "case": "file",
+      "sender": "agent-cli",
+      "receiver": "minimal-receiver",
+      "rerun": "uv run --frozen --project interop/python python interop/python/pair_matrix.py --peer target/debug/peerdrop --clean-room --only rust-to-clean-room",
+      "status": "pass",
+      "bytes_match": true,
+      "saved_receipt": true
+    }
+  ],
+  "scope": "clean-room",
+  "verdict": "pass"
+}

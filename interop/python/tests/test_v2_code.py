@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-import time
+from types import SimpleNamespace
 
 import pytest
 from blake3 import blake3
@@ -104,7 +104,10 @@ def test_messages():
 # --- the records ---
 
 
-def test_lockout_and_restarts(tmp_path):
+def test_lockout_and_restarts(tmp_path, monkeypatch):
+    # A slow disk must not spend the lifetime before the first admission.
+    now = 1000.0
+    monkeypatch.setattr("peerdrop_py.v2.code.time", SimpleNamespace(time=lambda: now))
     burnt = Codes(tmp_path).open(FOR, 60)
     assert all(Codes(tmp_path).admit(burnt.slot) for _ in range(3))
     assert Codes(tmp_path).admit(burnt.slot) is None
@@ -118,8 +121,9 @@ def test_lockout_and_restarts(tmp_path):
     assert Codes(tmp_path).admit(expired.slot) is None
     late = Codes(tmp_path).open(FOR, 0.5)
     admitted = Codes(tmp_path).admit(late.slot)
-    time.sleep(0.6)
-    assert admitted and not Codes(tmp_path).redeem(admitted)
+    assert admitted
+    now += 0.6
+    assert not Codes(tmp_path).redeem(admitted)
 
 
 def test_occupied_slots(tmp_path):

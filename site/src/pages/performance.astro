@@ -62,7 +62,7 @@ const [damagedOther] = nums(damaged.note, /re-sends ([\d.]+) MiB/)
 <Page
   title="Performance"
   heading="How fast it is, and how we know"
-  description="Every number here comes from a benchmark in the repository, with the machine and the conditions. Most were taken on one PC. A full set of real-network measurements is still open work."
+  description="Every number here comes from a benchmark in the repository, with the machine and the conditions. Most were taken on one PC, some between two computers at home."
   markdown="/performance.md"
 >
   <section class="flex flex-col gap-6">
@@ -101,16 +101,16 @@ const [damagedOther] = nums(damaged.note, /re-sends ([\d.]+) MiB/)
         <b class="font-semibold">Compare only rows from the same machine.</b>{" "}
         Most figures come from one Windows 11 PC (Ryzen 9 3950X, 40 GB), many
         over loopback. Others come from an older Linux PC, a phone, two
-        computers on a LAN and hosted runners. All were taken before the speed
-        changes of 24 December 2026, which no benchmark document covers yet. The
-        full set of LAN, WAN, lossy and relay measurements is tracked in{" "}
+        computers on a LAN and hosted runners. They come from different days and
+        builds, so an old figure does not show today's speed. Only single runs
+        have crossed the internet. Follow the{" "}
         <a
-          href="https://github.com/Today20092/peerdrop/issues/34"
+          href="https://github.com/Today20092/peerdrop/issues/293"
           class="text-link"
         >
-          #34
+          long-distance trials
         </a>{" "}
-        and blocks the v2.0 release.
+        for repeat runs.
       </span>
     </p>
   </section>

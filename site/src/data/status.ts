@@ -1,14 +1,14 @@
 /**
  * Where v2 stands, one line for each ticket on the map. From docs/roadmap.md and the GitHub issue states on
- * 25 December 2026. Update with the roadmap.
+ * 29 December 2026. Update with the roadmap.
  */
-export const asOf = "25 December 2026"
+export const asOf = "29 December 2026"
 
 export type Group = {
   name: string
   issue: number
   done: string[]
-  open: { title: string; issue: number; note: string; blocks: boolean }[]
+  open: { title: string; issue: number; note: string }[]
 }
 
 export const groups: Group[] = [
@@ -44,25 +44,21 @@ export const groups: Group[] = [
         title: "Discovery without a router",
         issue: 19,
         note: "Wi-Fi Direct, BLE or Multipeer on phones.",
-        blocks: false,
       },
       {
         title: "Run a volunteer relay",
         issue: 106,
         note: "The peerdrop relay command is built. Its own Let's Encrypt certificate and the router port mapping are not yet shown to work.",
-        blocks: false,
       },
       {
         title: "Use volunteer relays",
         issue: 108,
         note: "Built, off by default. A whole transfer between two networks through a listed relay is still to be shown.",
-        blocks: false,
       },
       {
         title: "Measure volunteer relays",
         issue: 109,
         note: "Measured from hosted runners through one home. A second home and a page from an HTTPS site are missing.",
-        blocks: false,
       },
     ],
   },
@@ -97,6 +93,7 @@ export const groups: Group[] = [
     name: "Performance",
     issue: 5,
     done: [
+      "Measurements on a home network, a phone and a relay",
       "Shared disk syncs for small files, and batching (off by default)",
       "Scheduling and rate limits",
       "Compression (off by default)",
@@ -106,10 +103,9 @@ export const groups: Group[] = [
     ],
     open: [
       {
-        title: "Real-network measurements",
-        issue: 34,
-        note: "LAN, WAN, lossy and relay benchmarks on real hardware. First LAN, phone and relay results exist.",
-        blocks: true,
+        title: "Repeat measurements over longer distances",
+        issue: 293,
+        note: "Only single runs have crossed the internet. Repeat them over real long-distance connections and compare them with the simulations.",
       },
     ],
   },
@@ -121,40 +117,31 @@ export const groups: Group[] = [
       "Install outside the repository",
       "A peer built by a fresh agent",
       "Extension process, security policy and compatibility reports",
+      "Both crates ready for a registry",
     ],
-    open: [
-      {
-        title: "Registry packages",
-        issue: 41,
-        note: "Both crates package and verify together. The command has preview downloads on GitHub. Nothing is on crates.io yet; needs human review.",
-        blocks: true,
-      },
-    ],
+    open: [],
   },
   {
     name: "Release",
     issue: 7,
-    done: [],
+    done: [
+      "The command and Python peer each passed 927 checks on Windows and Linux at e8623c69 (#44)",
+      "Version 2.0 rules and test vectors frozen for the baseline and seven capabilities (#45)",
+    ],
     open: [
       {
-        title: "Validate the release candidate",
-        issue: 44,
-        note: "Conformance matrix on supported platforms, owner sign-off. Two AI security reviews are done.",
-        blocks: true,
-      },
-      {
-        title: "Publish the stable contract",
-        issue: 45,
-        note: "Freeze the specification and publish packages. Waft moves to v2 after this.",
-        blocks: true,
+        title: "Test on more devices",
+        issue: 277,
+        note: "Two Android phones together, a hotspot and an interrupted download on a phone remain untested.",
       },
     ],
   },
 ]
 
-export const blockers = [
-  "Measurements on real networks (#34)",
-  "Packaged releases on crates.io (#41)",
-  "A passing conformance matrix on every supported platform",
-  "A frozen specification, migration notes and the owner's sign-off (#44, #45)",
+/** What version 2.0 promises. Shown on /status and in /status.md. */
+export const stable = [
+  "A change that breaks the baseline or a stable capability needs version 3.",
+  "Peers can ignore new capabilities they do not support.",
+  "The command and the Rust library still speak version 1.",
+  "Experiments, spoken codes and pairing stay off by default.",
 ]
