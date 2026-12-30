@@ -2,7 +2,9 @@
 
 Exchange files with the [LocalSend](https://localsend.org) app (protocol v2.1) from a Rust app
 that uses [`peerdrop`](../peerdrop): the same sources, destinations, cancel button and progress
-events. **Not yet tested against the real LocalSend app.**
+events. [Tested with the LocalSend 1.19.1 command line
+program](../../docs/protocol/compatibility/bridges.md#the-localsend-crate-and-the-command), **not yet with
+its phone or desktop app**.
 
 An app implements `Host` (its profile, the addresses to announce on, consent and results), makes
 an `Identity` once and stores it with its secrets, then:

@@ -3,8 +3,8 @@
 //! progress events of `peerdrop`. The rules this crate keeps are in
 //! `docs/bindings/adapter-crates.md`.
 //!
-//! **Not yet tested against the real LocalSend app:** its tests have this crate,
-//! or a client written by hand after the protocol, on the other side.
+//! Tested with the LocalSend 1.19.1 command line program. **Not yet tested**
+//! with its phone or desktop app, or with its PIN.
 //!
 //! [`LocalSend::run`] listens, announces and receives, and [`LocalSend::send`]
 //! sends. Nothing listens, announces or connects before one of them or

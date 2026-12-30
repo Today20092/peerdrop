@@ -38,7 +38,7 @@ The [web page](../interop/web/README.md) always needs a relay.
 
 | App | State |
 | --- | --- |
-| LocalSend | `peerdrop localsend` and the `peerdrop-adapters` library, after 0.3.0. Tested with the LocalSend 1.19.1 command line program on Windows and Linux. The phone and desktop apps are not tested. [What was checked](protocol/compatibility/bridges.md#the-localsend-adapter-in-the-library-and-the-command) |
+| LocalSend | `peerdrop localsend` and the `peerdrop-localsend` crate, after 0.3.1. Tested with the LocalSend 1.19.1 command line program on one Windows PC. The phone and desktop apps, and a PIN there, are not tested yet. [What was checked](protocol/compatibility/bridges.md#the-localsend-crate-and-the-command) |
 
 ## Not part of 2.0
 
