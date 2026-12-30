@@ -3,9 +3,14 @@
 An adapter crate lets a Rust app exchange files with a program that does not speak PeerDrop, as
 decided in [ADR 0005](../adr/0005-rust-adapter-crates.md). An app that already sends and receives
 with PeerDrop reuses its sources, destinations, cancel button and progress display.
-The first one is [`peerdrop-localsend`](../../crates/peerdrop-localsend/README.md), not yet published.
-[`peerdrop-wormhole`](../../crates/peerdrop-wormhole/README.md) speaks Magic Wormhole; it is unpublished
-and [tested with the real programs](../protocol/compatibility/wormhole.md#the-rust-crate) on one Windows computer only.
+
+| Crate | What it does | Add it | Tested with the real program |
+| --- | --- | --- | --- |
+| [`peerdrop-sendme`](../../crates/peerdrop-sendme/README.md) | Receives from sendme. It does not send to it | `cargo add peerdrop-sendme` | [On one Windows computer](../protocol/compatibility/bridges.md#the-sendme-crate) |
+| [`peerdrop-wormhole`](../../crates/peerdrop-wormhole/README.md) | Sends to and receives from Magic Wormhole programs | `cargo add peerdrop-wormhole` | [On one Windows computer](../protocol/compatibility/wormhole.md#the-rust-crate) |
+| [`peerdrop-localsend`](../../crates/peerdrop-localsend/README.md) | Sends to and receives from LocalSend | Not published yet | See its README |
+
+Each published one needs `peerdrop` 0.3.1 or a later 0.3 version. No person outside the project has reviewed their security.
 
 | The app gives | Type | The adapter |
 | --- | --- | --- |
@@ -41,6 +46,9 @@ receive with a fresh `token::new_id()`, as nothing resumes.
    archive, after consent. The app gives a private staging folder with a limit in bytes and in files.
    The adapter unpacks there, checks the whole archive, then calls `prepare` once with the real names
    and publishes. It says beforehand that both copies need room, and leaves nothing in staging.
+   A destination that is private itself, such as an app's store, may take the files directly by their
+   numbers instead, so they need room once: it hears the names in that one `prepare`, and shows
+   nothing before the receive has ended. Then it keeps only the files reported as arrived.
 8. **Keep secrets out of errors and logs:** codes, tickets, tokens, file names and addresses.
 9. **Leave out what the crate does not support** in its own documentation: protocol versions,
    platforms (none of them builds for a browser) and directions.

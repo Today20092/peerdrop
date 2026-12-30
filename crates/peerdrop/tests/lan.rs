@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::{Child, Command};
 use std::sync::Arc;
 
-use common::{Receiver, SOON, noise, profile};
+use common::{PART, Receiver, SOON, noise, profile, stuck as stuck_source};
 use peerdrop::lan_quic::LanQuic;
 use peerdrop::lan_tcp::LanTcp;
 use peerdrop::link::Mode;
@@ -17,9 +17,8 @@ use peerdrop::v2::{self, Session};
 use peerdrop::wire::{DeclineReason, Profile};
 use peerdrop::{
     ActivePath, Error, Event, Events, FolderOptions, Host, Node, NodeOptions, SendOptions,
-    SendReport, Source, SourceReader, from_paths,
+    SendReport, from_paths,
 };
-use tokio::io::AsyncReadExt;
 
 #[derive(Clone)]
 enum Lan {
@@ -273,9 +272,6 @@ async fn an_iroh_endpoint_is_no_peer_of_this_binding() {
     assert!(dialled.is_err());
 }
 
-/// Two whole chunks: the sender holds back a small one until more follows.
-const PART: usize = 512 * 1024;
-
 /// `there` over this binding too, with the key that it has over iroh.
 fn also(binding: Binding, there: &Receiver) -> Lan {
     let key = there.node.endpoint().secret_key().to_bytes();
@@ -301,17 +297,7 @@ async fn reach((node, lan): (&Node, &Lan), to: (&Receiver, &Lan), here: bool) ->
 async fn deliver(session: Session, path: &Path, stuck: bool) -> (SendReport, u64) {
     let mut items = from_paths(&[path.to_owned()]).unwrap().items;
     if stuck {
-        let path = path.to_owned();
-        items[0].source = Some(Source::new(move || {
-            let path = path.clone();
-            Box::pin(async move {
-                let part = tokio::fs::File::open(path).await?.take(PART as u64);
-                let (more, never) = tokio::io::duplex(1);
-                std::mem::forget(more); // dropped, it would end the source
-                let reader: SourceReader = Box::pin(part.chain(never));
-                Ok(reader)
-            })
-        }));
+        items[0].source = Some(stuck_source(path.to_owned()));
     }
     let resumed = Arc::new(std::sync::Mutex::new(0));
     let seen = resumed.clone();

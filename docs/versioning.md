@@ -2,13 +2,14 @@
 
 The [GitHub releases](https://github.com/Today20092/peerdrop/releases) contain the command and checksums for Windows, Linux and macOS. When building from source, record the commit as well as the version.
 
-Three things have versions of their own. A new version of one does not mean a new version of the others.
+Four things have versions of their own. A new version of one does not mean a new version of the others.
 
 | What | Its version | Today |
 | --- | --- | --- |
 | The protocol between two peers | A whole number, in `/peerdrop/1` and `/peerdrop/2` | 1 and 2 are frozen |
 | The Rust library, `peerdrop` | [Cargo's rules](https://doc.rust-lang.org/cargo/reference/semver.html) | `0.3.1` |
 | The command, `peerdrop-cli`, and its JSON output | `peerdrop --version` | `0.3.1` |
+| The [adapter crates](bindings/adapter-crates.md) `peerdrop-sendme` and `peerdrop-wormhole` | Cargo's rules, each crate for itself | `0.1.0` and `0.1.1` |
 
 PeerDrop 0.3.1 uses the same frozen protocol v2.0 as 0.3.0. The Rust API and command are still on the 0.x release line. Their 1.0 milestone depends on [the public transfer API](https://github.com/Today20092/peerdrop/issues/164) and [the Waft integration](https://github.com/Today20092/waft/issues/843).
 
@@ -35,13 +36,15 @@ If a release is broken, withdraw the affected archives and follow the registry c
 ## Registry release checklist
 
 1. From the reviewed commit, run `uv run --frozen --project interop/python scripts/check.py --force` and
-   `cargo package --locked -p peerdrop -p peerdrop-cli`. Check the packaged
+   `cargo package --locked -p peerdrop -p peerdrop-localsend -p peerdrop-cli`. Check the packaged
    discovery test on Windows, Linux and macOS and the archive exchange in
    the package workflow. Keep the release checksums with the support matrix.
 2. After owner approval, publish `peerdrop` first. Wait for its version to
    resolve from the registry. Build the example from a fresh project using
-   that version without a patch. Dry-run `peerdrop-cli` against that library,
-   then publish the CLI and verify a clean install before announcing it.
+   that version without a patch. If `peerdrop-cli` depends on
+   `peerdrop-localsend`, publish that crate next and wait for it the same way.
+   Dry-run `peerdrop-cli` against the published crates, then publish the CLI
+   and verify a clean install before announcing it.
 3. If a check fails, stop the remaining steps. Withdraw affected archives,
    warn users, and yank broken crate versions in reverse dependency order.
    A yank does not repair existing lockfiles. Identify the last good version

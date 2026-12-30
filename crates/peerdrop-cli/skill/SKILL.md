@@ -62,7 +62,9 @@ For a new version of a share, use `serve --experimental-ranges` on the owner and
 
 ## Pause it, or stop a part
 
-A transfer that runs is stopped from another shell, on either side: `peerdrop pause ID` keeps what arrived, and `peerdrop retry ID` on the side that started it goes on. `peerdrop cancel ID` is final. Add `--item report/big.mov`, once for each, to stop only these. Done when the command that runs the transfer has printed its reply: `paused`, or `cancelled`.
+From another shell on either side, `peerdrop pause ID` keeps what arrived. Wait for the command running the transfer to report `paused`. Continue with `peerdrop retry ID` on the side that started it. `peerdrop cancel ID` is final.
+
+To stop selected files, add `--item report/big.mov` once per file. With or without `--item`, `paused: true` or `cancelled: true` means the transfer accepted the request. Read the transfer's final reply before reporting what stopped. A file that was already being saved can still arrive. If any name is unknown, the request stops nothing. Check the names against the current offer before trying again.
 
 ## When a transfer did not end well
 
@@ -102,6 +104,12 @@ Use `--no-labels` with v2 `send` or `fetch` to omit the optional app and device 
 3. Hand the link file over through a private channel.
 4. Done when `serve` prints `received` or `shared` with `"state":"arrived"`. `peerdrop list --served` shows these again later.
 
+`peerdrop serve status` checks for a running receiver in this home.
+`peerdrop list --arrivals --limit 10` gives completion times and saved counts for fully arrived deliveries without names or paths. Check `list --served` for partial deliveries.
+Only when the user asks for a receiver at login, run `peerdrop serve install`.
+It uses plain `serve` with default routing and no public inbox. Keep a foreground process for custom options.
+`peerdrop serve uninstall` removes the login registration and keeps the home.
+
 A token ends after 24h unless you say `--expires`, such as `7d` or `never`. For a job that repeats, choose a longer life, leave out `--uses 1`, and revoke the token when the job ends. `--first-peer` binds it to the first peer, and `--max-total-bytes` limits what it can move. `peerdrop token revoke ID` ends a token at once.
 
 With `--ask`, each offer waits for an answer. Use the question ID from `peerdrop pending`. If `can_select` is true, inspect up to 50 entries with `peerdrop pending --id ID`. Continue with `--offset N` using `next_offset` until null.
@@ -113,6 +121,15 @@ Pass exact authorized paths as separate arguments, for example `peerdrop approve
 `peerdrop discover` shows peers on this network, and `--to PEER_ID` sends to one. A person there has to accept. Where the network blocks this search, a link still works.
 
 Spoken codes and pairing (`peerdrop pair --help`) need `--experimental-code`, as nobody outside the project has reviewed their cryptography. Turn them on only if the user asks for them. A code is a secret until it is used: it goes in a file, like a link. The two people compare the `number`; you cannot do that for them.
+
+## The LocalSend app
+
+For a device that has the LocalSend app and no PeerDrop, on the same network. Use it when the user names LocalSend, never as a fallback from a PeerDrop transfer.
+
+- Send: `peerdrop localsend discover`, let the user pick the device, then `peerdrop localsend send ./report.pdf --to 192.168.1.20:53317` with its `to` in place of that address. The names are only claims.
+- Receive: `peerdrop localsend receive --into ./inbox --once --timeout 10m`. Answer each `asked` with `approve` or `decline`, as the user says.
+
+Done when `state` is `acknowledged` (sent: the app says that it has the files, which is no proof that it stored them) or `arrived` (received). There is no `check` or `retry`: after a failure or `unconfirmed`, ask the user to look on the device before you send again.
 
 ## Run a relay for other people
 

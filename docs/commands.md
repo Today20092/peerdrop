@@ -101,13 +101,53 @@ For a job that repeats, such as a nightly report:
 - **Give the link a longer life.** A link ends after 24 hours unless `--expires` says otherwise: `7d`, or `never`. Leave out `--uses 1`, and end it with `peerdrop token revoke ID` when the job ends.
 - **Use one ID for each delivery**, such as `--id nightly-report-2026-12-25`. Use it again only to go on with that delivery. If the file was written again in between, the answer is `source_changed`, even when the bytes are the same: `peerdrop check ID` says whether the first one arrived.
 - **Put the date in the file name.** A file never replaces one in the inbox. It gets a number instead: `report (2).csv`.
-- **Keep `peerdrop serve` running** on the receiver, for example with systemd, launchd or Task Scheduler, always as the same user and with the same `PEERDROP_HOME`. Links go on working after a restart.
+- **Keep `peerdrop serve` running** on the receiver as the same user and with the same `PEERDROP_HOME`. Links go on working after a restart.
 
 To leave room on a slow line for everything else, cap the speed. `--max-rate` counts bytes per second over all files at once, with K, M or G in steps of 1024. A slow rate never times the transfer out. `retry` does not remember it: give it again. A retry of a `fetch` sends nothing, so it has no use there.
 
 ```sh
 peerdrop send ./backup.tar --to inbox.secret --max-rate 2M
 ```
+
+### Receive at login
+
+`peerdrop serve install` starts a receiver now and registers it for this user.
+Stop a foreground receiver first. Keep the executable and home in place.
+There is one receiver registration per user, separate from a volunteer relay.
+Use `peerdrop serve uninstall` before changing homes or moving the program.
+Removing it leaves the files, transfer history and tokens in that home intact.
+
+The service runs plain `peerdrop serve` with the selected home, default
+`auto` routing and no public inbox. Existing permissions still apply. You
+cannot add foreground options to a service command. For a local network
+only, run `peerdrop serve --route-policy local_only` yourself.
+
+Linux uses a systemd user unit tied to the graphical session. Automatic
+startup requires a desktop that starts `graphical-session.target`. A headless
+login will not start it. Choose a program path without quotes
+or backslashes on Linux. macOS uses a launchd user agent and
+Windows uses an interactive scheduled task for your account. Its console
+may appear. Uninstall the task before installing again, even if the old
+receiver stopped. The background receiver prints no events. Windows expands
+environment variables in task paths, so use paths with at most one percent
+sign each. Let active transfers finish before uninstalling or signing out.
+Allow a few seconds for startup after installation or login, then check
+`peerdrop serve status`. Its `serving` field tells you whether a receiver is
+running in this home, including one you started by hand. A registered job
+can still show `false` if it is starting or has stopped. If the service
+manager refuses to stop it, the registration stays in place.
+
+For notifications, read `peerdrop list --arrivals --limit 10`. The newest
+completed incoming deliveries come first. A partial delivery, even one with
+some saved files, stays in `list --served` only. Each entry contains only `at_ms`
+(milliseconds since the Unix epoch) and `saved` (how many items were saved).
+The command shows up to 100 entries from the same limited history as
+`peerdrop list --served`. It never runs a command from a file name or offer.
+Polling can repeat an entry or miss one after the history rolls over.
+Use `peerdrop check ID` for the outcome of a particular delivery.
+
+The separate [MCP study](bindings/mcp-stdio.md) lets an agent try one
+generated local transfer. Installing the receiver never enables that study.
 
 ## Send fewer bytes
 
@@ -281,6 +321,33 @@ A link to files you share goes in the same place, and Waft fetches them.
 
 This needs Waft 0.16.0 or later. Waft 0.15.0 reads only links of version 1: add `--protocol 1` when you create the token.
 
+## Exchange files with the LocalSend app
+
+[LocalSend](https://localsend.org) is another app, and speaks another protocol. Both devices have to be on the same network, and the app needs **Encryption** on in its settings, as it is by default.
+
+Find the device, and send to it:
+
+```sh
+peerdrop localsend discover
+peerdrop localsend send ./report.pdf --to 192.168.1.20
+```
+
+`discover` prints `to` for each device. It holds the device's fingerprint and address: given to `--to`, no other device gets the files. With an address alone, whoever answers there gets them, and the reply says so with `first_contact`.
+
+If the app asks for a PIN, the command ends with `pin_needed`. Put the PIN in a file and add `--pin-file FILE`. Give the full `to` from `discover` with it: with an address alone, whoever answers there gets the PIN too. After three wrong ones the device takes no offers for a while (`too_many_tries`).
+
+`"state":"acknowledged"` means that the app said it has every file. It is no PeerDrop receipt: LocalSend does not say that it checked the bytes or stored them for good. There is no `check` or `retry` either, as LocalSend cannot go on with a transfer that broke.
+
+To receive, choose a folder. The app shows this computer under the name in `--name`:
+
+```sh
+peerdrop localsend receive --into ./inbox --name my-server --timeout 10m
+```
+
+Each offer waits up to 3 minutes for `peerdrop approve ID` or `peerdrop decline ID`, as with `serve --ask`. The name of the sender is only what it says, and `proven` tells whether it showed that the fingerprint is its own. `--pin-file` lets senders ask you only after they gave the PIN. Any device with a private address that reaches this computer can make an offer, so also one elsewhere in an office or VPN network. Public and Tailscale addresses are refused. It uses TCP and UDP port 53317, which a firewall has to let in: when Windows asks about `peerdrop`, allow it. After a no there, senders get no answer until you allow it in the firewall settings. `serve` and `localsend receive` cannot run in one home at the same time.
+
+Times of files and empty folders do not go over. LocalSend's own command line program puts all files that it receives in one folder, whatever folders they came from.
+
 ## Stay on this network
 
 `--local` alone skips public address lookup, router port mapping and relays. It can still dial public or VPN addresses in the link. Use the route policy below to limit which addresses PeerDrop may contact.
@@ -412,6 +479,12 @@ peerdrop cancel ID --item photos/large.mov
 
 `pause` keeps what arrived. `peerdrop retry ID`, on the device that started the transfer, goes on from there. `cancel` is final. Both stop the whole transfer, or only the files you name with `--item`. A transfer over version 1 can only be cancelled as a whole.
 
+A reply of `"cancelled": true` or `"paused": true` means the running transfer accepted the request. With `--item`, the `items` list repeats the names you gave. **Check the transfer's final reply** to see what stopped. A file that already has its final name or is getting it stays saved.
+
+If you share a file and the other side cancels after you sent all the bytes, it may already have saved a copy. Without a final receipt, the `shared` event and `peerdrop list --served` say `unconfirmed`. In this case `peerdrop serve --once` exits with code 4. Check with the receiver before sending another copy.
+
+Give names from the current offer. A retry can leave out files that arrived earlier. If any name is unknown, the command returns `not_found` and stops none of the items in that request.
+
 An app moving to the background can run `peerdrop pause ID --backgrounded` for each active transfer. This tells the peer why the whole transfer paused. It cannot be combined with `--item`. If the OS stops the process before the message arrives, the peer may report a lost connection. Retry with the same ID in either case.
 
 ## When it did not arrive
@@ -448,9 +521,15 @@ peerdrop send ./backup.tar --to inbox.secret --trace-out trace.jsonl
 
 `doctor` checks this computer and its network, and says what is wrong. `--trace-out` writes what happens in one transfer to a new file; `fetch`, `retry` and `serve` have it too. Both hold only numbers and words from a fixed list. Peers and transfers are numbered. There is no name, address, id, link, token or file name in them, so you can put them in a [bug report](https://github.com/Today20092/peerdrop/blob/main/docs/report-a-bug.md). Don't post other output: it names your files and devices.
 
+`doctor.connections` counts outgoing `send` and `fetch` attempts, including retries, even without a trace. Each connected session counts once under its last observed path (`loopback`, `private`, `shared`, `public`, `relay` or `volunteer_relay`). This includes a retry that checks a receipt and stops before another offer. If the session connected but the path is unknown, it counts under `other`. A failed dial counts under `no_route`, `timeout` or `connection_lost`. A relay that gives way to a direct path adds one to `relay_to_direct` separately.
+
+`direct_percent` is the share of known final paths that were direct, rounded down to a whole percent, or zero if none are known. Failed dials, unknown paths and path changes stay out of the denominator. The owner-only file `$PEERDROP_HOME/connections.json` holds only eleven lifetime counts (at most 232 bytes). Remove it between transfers to start over. If it cannot be read, `connections` is `null`. A failure to save counts leaves the transfer alone. Nothing is sent automatically.
+
 For a `direct_only` transfer to a link, find `dial_hints` in the trace. It counts IP addresses, host names and relays supplied before lookup and route filtering. The `shared` count includes addresses in `100.64.0.0/10`, which some VPNs use. These counts describe the inputs. They cannot tell you which addresses received packets.
 
 `planned` says how the sender spread the accepted files: the round trip in ms, the most streams at once, and how many whole files, ranges and batches it cut them into. [Why it chose that](benchmarks/scheduling.md#what-the-sender-decides).
+
+At the end of a transfer over QUIC, `packets` gives the number of packets this side sent and how many QUIC declared lost. These totals cover the whole connection, including any other transfers on it. A late packet can still arrive. If a path is still active, `rtt_ms` gives its round trip in whole milliseconds.
 
 If both `ips` and `hosts` are zero, ask the other person to create a fresh link after `peerdrop serve` reports `ready`. A link made earlier does not pick up addresses later. If a direct address was supplied, check that the receiving UDP port is reachable from the sending network. A successful VPN ping alone cannot confirm that.
 

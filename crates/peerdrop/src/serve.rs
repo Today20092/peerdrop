@@ -29,8 +29,9 @@ use crate::wire::{
     Message, Offer, PROTOCOL, Profile, Status, capability,
 };
 
-/// How long an attempt waits for an earlier one at the same delivery, whose
-/// dead connection may take iroh's 30 s to notice.
+/// How long an attempt waits for an earlier one at the same delivery. It looks
+/// for a dead connection meanwhile, but where it can't ask, iroh takes 30 s to
+/// notice one.
 pub(crate) const TURN: Duration = Duration::from_secs(40);
 /// How long a peer without a token has to show that it is on this network.
 /// Most need milliseconds; a path iroh's first round misses comes 5 s later.
@@ -869,7 +870,7 @@ impl Serving<'_> {
         let state = self.host.state().clone();
         let delivery = offer.delivery();
         let key = Key::new(Side::Receiver, &self.peer, delivery);
-        let Some(_turn) = state.attempt(&key, TURN).await else {
+        let Some(_turn) = state.attempt(&key, TURN, Some(self.conn)).await else {
             return Ok(Err(DeclineReason::Busy));
         };
         if self.revoked(token.as_ref())? {
@@ -1073,7 +1074,7 @@ impl Serving<'_> {
         let retry = known.is_some();
         let delivery = known.map_or_else(new_id, |k| k.delivery);
         let key = Key::new(Side::Sender, &self.peer, &delivery);
-        let Some(_turn) = state.attempt(&key, TURN).await else {
+        let Some(_turn) = state.attempt(&key, TURN, Some(self.conn)).await else {
             return Ok(Err(DeclineReason::Busy));
         };
         if self.revoked(token.as_ref())? {

@@ -206,6 +206,29 @@ impl Connection {
         events
     }
 
+    /// Asks the peer's transport for a sign of life, and returns how many it
+    /// gave so far. It answers without its program, which may be busy or wait
+    /// for a person. `None` if this connection has no way to ask.
+    pub(crate) fn probe(&self) -> Option<u64> {
+        let frames = match &self.0 {
+            // iroh has no ping. An empty datagram asks for an acknowledgement
+            // too, and no session reads it.
+            Binding::Iroh(conn) => {
+                conn.send_datagram(Bytes::new()).ok()?;
+                conn.stats().frame_rx
+            }
+            #[cfg(feature = "lan-quic")]
+            Binding::Lan(lan) => {
+                lan.conn.path(endpoint::PathId::ZERO)?.ping().ok()?;
+                lan.conn.stats().frame_rx
+            }
+            // The system ends the connection of a process that dies.
+            #[cfg(feature = "lan-tcp")]
+            Binding::Tcp(_) => return None,
+        };
+        Some(frames.acks + frames.path_acks)
+    }
+
     pub(crate) fn weak_handle(&self) -> WeakConnection {
         WeakConnection(match &self.0 {
             Binding::Iroh(conn) => WeakBinding::Iroh(conn.weak_handle()),

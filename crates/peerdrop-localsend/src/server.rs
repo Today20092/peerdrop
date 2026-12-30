@@ -11,6 +11,7 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use peerdrop::Cancel;
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
@@ -26,15 +27,19 @@ const MAX_CONNECTIONS: usize = 32;
 const PER_IP: usize = 8;
 /// For the TLS handshake, and between requests for the next one's headers.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+/// For the answers that are still owed when it stops.
+const LAST_ANSWERS: Duration = Duration::from_secs(1);
 
 type Reply = Response<Full<Bytes>>;
 
-/// Serves until dropped, which closes every connection.
+/// Serves until `over`, then ends each connection after the answer it is at.
+/// Dropping it closes them all at once.
 pub(crate) async fn serve(
     local: LocalSend,
     listener: TcpListener,
     tls: Arc<rustls::ServerConfig>,
     host: Arc<dyn Host>,
+    over: Cancel,
 ) {
     let acceptor = tokio_rustls::TlsAcceptor::from(tls);
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
@@ -42,7 +47,11 @@ pub(crate) async fn serve(
     let mut connections = JoinSet::new();
     loop {
         while connections.try_join_next().is_some() {}
-        let Ok((tcp, remote)) = listener.accept().await else {
+        let accepted = tokio::select! {
+            accepted = listener.accept() => accepted,
+            () = over.cancelled() => break,
+        };
+        let Ok((tcp, remote)) = accepted else {
             tokio::time::sleep(Duration::from_millis(100)).await;
             continue;
         };
@@ -61,6 +70,7 @@ pub(crate) async fn serve(
             continue;
         }
         let (acceptor, local, host) = (acceptor.clone(), local.clone(), host.clone());
+        let over = over.clone();
         connections.spawn(async move {
             let _slots = (permit, from_ip);
             let handshake = tokio::time::timeout(HEADER_TIMEOUT, acceptor.accept(tcp));
@@ -95,6 +105,7 @@ pub(crate) async fn serve(
                 tokio::select! {
                     _ = &mut serving => break,
                     () = tokio::time::sleep(local.idle) => {}
+                    () = over.cancelled(), if !closing => {}
                 }
                 if !local.in_session(ip) {
                     if closing {
@@ -106,6 +117,9 @@ pub(crate) async fn serve(
             }
         });
     }
+    drop(listener);
+    let answered = async { while connections.join_next().await.is_some() {} };
+    let _ = tokio::time::timeout(LAST_ANSWERS, answered).await;
 }
 
 /// A connection counted against its address's cap, freed when dropped.

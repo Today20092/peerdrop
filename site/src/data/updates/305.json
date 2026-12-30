@@ -1,0 +1,15 @@
+{
+  "date": "2026-12-30",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "See how often transfers connect directly",
+      "detail": "Run peerdrop doctor for this computer’s direct connection share, relay use and failed dials. The counters stay in your PeerDrop home. They contain no names or addresses."
+    },
+    {
+      "kind": "new",
+      "title": "Measure a link between two computers",
+      "detail": "Run five workloads with generated files and check the result before sharing it. The report includes speed, round trips and packet loss. Nothing uploads automatically."
+    }
+  ]
+}

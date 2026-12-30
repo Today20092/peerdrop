@@ -27,7 +27,9 @@ use crate::links::write_link;
 use crate::network::{self, Network};
 use crate::reply::{APPROVAL, Exit, Reply, Result};
 use crate::trace::Trace;
-use crate::transfer::{Odd, Protocol, lock, profile, received_reply, saved, sent_reply, told};
+use crate::transfer::{
+    Odd, Protocol, lock, named, profile, received_reply, saved, sent_reply, told,
+};
 
 /// The time a person has to answer: less than the library gives them, so that
 /// this program hears how a question ended.
@@ -37,8 +39,30 @@ const DECLINE_GRACE: Duration = Duration::from_secs(2);
 /// How long a spoken code works.
 pub const CODE: Duration = Duration::from_secs(10 * 60);
 
+#[derive(Debug, clap::Subcommand)]
+enum ServiceCommand {
+    /// Start the receiver now and at login for the current user
+    ///
+    /// Example: peerdrop serve install
+    Install,
+    /// Tell whether a receiver is running in this home
+    ///
+    /// Example: peerdrop serve status
+    Status,
+    /// Stop the background receiver and remove it from login
+    ///
+    /// Example: peerdrop serve uninstall
+    Uninstall,
+}
+
 #[derive(Debug, clap::Args)]
+#[command(args_conflicts_with_subcommands = true)]
 pub struct ServeArgs {
+    #[command(subcommand)]
+    service: Option<ServiceCommand>,
+    // A service has no consumer for names or link events.
+    #[arg(long, hide = true, conflicts_with = "inbox")]
+    pub no_events: bool,
     #[command(flatten)]
     pub compression: network::Compression,
     #[command(flatten)]
@@ -81,6 +105,24 @@ pub struct ServeArgs {
 }
 
 pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
+    if let Some(command) = args.service.take() {
+        let service = crate::service::Service::Serve;
+        return match command {
+            ServiceCommand::Install => {
+                if home.serving()?.is_some() {
+                    return Err(already_serving(home).next("peerdrop serve status"));
+                }
+                service.install(
+                    &std::env::current_exe()?,
+                    &std::path::absolute(home.folder())?,
+                )
+            }
+            ServiceCommand::Status => {
+                Ok(Reply::ok(json!({ "serving": home.serving()?.is_some() })))
+            }
+            ServiceCommand::Uninstall => service.uninstall(),
+        };
+    }
     args.network.compress = args.compression.experimental_compress;
     let Some(_claim) = home.claim_serving().await? else {
         return Err(already_serving(home));
@@ -91,6 +133,7 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
     let (tell, mut heard) = mpsc::unbounded_channel();
     let host = Arc::new(CliHost {
         home: home.clone(),
+        no_events: args.no_events,
         state: home.state()?,
         inbox: args.inbox.as_ref().map(std::path::absolute).transpose()?,
         name: args.name.clone(),
@@ -105,7 +148,9 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
         tell,
         running: Arc::default(),
         deciding: Arc::default(),
+        reporting: Arc::default(),
     });
+    let stopping = crate::service::asked_to_stop();
     ready(&link, &host)?;
     trace.note("ready", []);
     let mut slot = None;
@@ -129,10 +174,29 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
         }
     };
     tokio::pin!(until);
+    tokio::pin!(stopping);
+    let completed = |event: &str| matches!(event, "received" | "shared");
+    let report = |event: &'static str, reply: &Reply| {
+        trace.reply(event, reply);
+        if !args.no_events {
+            say(event, reply);
+        }
+        if completed(event)
+            && let Err(error) = note(home, event, reply)
+            && !args.no_events
+        {
+            eprintln!("this transfer is not in `list --served`: {}", error.line());
+        }
+    };
     let mut serving = answering(&node, &host);
     let last = loop {
         tokio::select! {
-            () = &mut serving => break Reply::ok(json!({})),
+            () = &mut serving => break if args.no_events {
+                // The manager can restart an unexpected exit. Normal stops have their own branch.
+                Reply::fail(Exit::Failed, "service_failed", "the receiver stopped listening")
+            } else {
+                Reply::ok(json!({}))
+            },
             () = &mut until => break if args.once {
                 Reply::fail(Exit::Unreachable, "timeout", "no transfer came in time")
             } else {
@@ -151,17 +215,12 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
                 ready(&link, &host)?;
                 trace.note("network_changed", []);
             }
-            _ = tokio::signal::ctrl_c() => break Reply::ok(json!({})),
+            () = &mut stopping => break Reply::ok(json!({})),
             Some((event, reply)) = heard.recv() => {
-                trace.reply(event, &reply);
-                say(event, &reply);
-                let ended = matches!(event, "received" | "shared");
-                if ended && let Err(error) = note(home, event, &reply) {
-                    eprintln!("this transfer is not in `list --served`: {}", error.line());
-                }
+                report(event, &reply);
                 // One that only looked, as `fetch --dry-run` does, took nothing.
                 let looked = event == "shared" && reply.reason() == Some("user_declined");
-                if args.once && ended && !looked {
+                if args.once && completed(event) && !looked {
                     // The last message must reach the sender first.
                     let over = async {
                         while host.busy() {
@@ -187,14 +246,21 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
         }
     };
     let _ = tokio::time::timeout(Duration::from_secs(20), saving).await;
+    // A receiver can finish a save while the main loop is shutting down.
+    heard.close();
+    while let Ok((event, reply)) = heard.try_recv() {
+        if completed(event) {
+            report(event, &reply);
+        }
+    }
     trace.reply("stopped", &last);
     Ok(last.with("event", "stopped"))
 }
 
 /// Keeps what became of a transfer.
-fn note(home: &Home, event: &str, reply: &Reply) -> Result<()> {
+pub fn note(home: &Home, event: &str, reply: &Reply) -> Result<()> {
     let mut line = json!({ "at_ms": now_ms(), "event": event });
-    for field in ["id", "peer", "state", "reason", "saved"] {
+    for field in ["id", "peer", "fingerprint", "state", "reason", "saved"] {
         if let Some(value) = reply.get(field) {
             line[field] = value.clone();
         }
@@ -203,6 +269,22 @@ fn note(home: &Home, event: &str, reply: &Reply) -> Result<()> {
         line["counts"] = items["counts"].clone();
     }
     home.note_served(&line)
+}
+
+/// A notification consumer only needs facts from this receiver.
+pub fn arrivals(home: &Home, limit: usize) -> Result<Reply> {
+    let mut notices = Vec::new();
+    for event in home.served()? {
+        if event["event"] == "received"
+            && event["state"] == "arrived"
+            && let Some(at_ms) = event["at_ms"].as_u64()
+            && let Some(saved) = event["counts"]["saved"].as_u64()
+            && saved > 0
+        {
+            notices.push(json!({ "at_ms": at_ms, "saved": saved }));
+        }
+    }
+    Ok(Reply::ok(json!({})).cut("arrivals", notices, limit.min(100)))
 }
 
 /// What `serve` received and shared here.
@@ -260,6 +342,9 @@ async fn moved(home: &Home, node: &Node, host: &CliHost) {
 }
 
 fn ready(link: &Link, host: &CliHost) -> Result<()> {
+    if host.no_events {
+        return Ok(());
+    }
     let ready = json!({
         "peer": link.peer,
         "link": write_link(link, Protocol::V2),
@@ -270,8 +355,8 @@ fn ready(link: &Link, host: &CliHost) -> Result<()> {
 }
 
 pub fn already_serving(home: &Home) -> Reply {
-    let message = "a `peerdrop serve` or `pair open` runs here already, under this machine's id; \
-                   it answers for every token";
+    let message = "a `peerdrop serve`, `pair open` or `localsend receive` runs here already; `serve` \
+                   answers for every token";
     let reply = Reply::fail(Exit::Failed, "already_serving", message);
     let reply = match home.key() {
         Ok(key) => reply.with("peer", crate::peer_id(&key)),
@@ -291,6 +376,7 @@ pub fn say(event: &str, reply: &Reply) {
 
 struct CliHost {
     home: Home,
+    no_events: bool,
     state: Arc<State>,
     inbox: Option<PathBuf>,
     name: String,
@@ -303,6 +389,8 @@ struct CliHost {
     running: Arc<Mutex<HashMap<(String, String), Running>>>,
     /// Each offer holds a copy from its arrival until it is in `running`.
     deciding: Arc<()>,
+    /// Keeps shutdown waiting between taking a folder and queuing its report.
+    reporting: Arc<()>,
 }
 
 struct Running {
@@ -335,6 +423,7 @@ impl CliHost {
 
     fn saving(&self) -> bool {
         lock(&self.running).values().any(|r| r.folder.is_some())
+            || Arc::strong_count(&self.reporting) > 1
     }
 
     fn tell(&self, event: &'static str, reply: Reply) {
@@ -348,6 +437,7 @@ impl CliHost {
         collect: fn(&[PathBuf]) -> std::io::Result<Paths>,
     ) -> BoxFuture<std::result::Result<Vec<Outgoing>, DeclineReason>> {
         let text = token.as_ref().map(|t| self.home.shared_text(&t.id()));
+        let no_events = self.no_events;
         Box::pin(async move {
             let Some(Token {
                 grant: Grant::Pull(path),
@@ -367,7 +457,9 @@ impl CliHost {
             match tokio::task::spawn_blocking(read).await {
                 Ok(Ok(items)) => Ok(items),
                 Ok(Err(error)) => {
-                    eprintln!("the share cannot be read: {error}");
+                    if !no_events {
+                        eprintln!("the share cannot be read: {error}");
+                    }
                     Err(DeclineReason::Internal)
                 }
                 Err(_) => Err(DeclineReason::Internal),
@@ -428,7 +520,9 @@ impl Host for CliHost {
         let folder = match Folder::open(&into, options) {
             Ok(folder) => folder,
             Err(error) => {
-                eprintln!("{}: {error}", into.display());
+                if !self.no_events {
+                    eprintln!("{}: {error}", into.display());
+                }
                 return Box::pin(async { Err(DeclineReason::Internal) });
             }
         };
@@ -474,6 +568,7 @@ impl Host for CliHost {
     }
 
     fn received(&self, report: ReceiveReport) {
+        let _reporting = self.reporting.clone();
         let key = (report.peer.clone(), report.delivery_id.clone());
         let mut reply = received_reply(&report);
         let folder = lock(&self.running)
@@ -481,7 +576,7 @@ impl Host for CliHost {
             .and_then(|r| r.folder.take());
         if let Some(delivery) = folder {
             let mut odd = Odd::default();
-            odd.note(&delivery, &report);
+            odd.note(&delivery, named(&report));
             let count = delivery.saved().len();
             reply = told(reply, saved(&delivery), count);
             reply = odd.tell(reply, delivery.unmarked());
@@ -837,8 +932,9 @@ pub async fn answer(home: &Home, id: &str, action: Action) -> Result<Reply> {
 }
 
 pub fn pending(home: &Home) -> Result<Reply> {
-    if home.serving()?.is_none() {
-        let message = "offers are only asked about while `peerdrop serve` runs";
+    if !home.claimed()? {
+        let message =
+            "offers are only asked about while `peerdrop serve` or `localsend receive` runs";
         return Err(Reply::fail(Exit::Failed, "not_serving", message).next("peerdrop serve"));
     }
     let theirs = ["claims", "names", "paired", "key_changed", "replaces"];
