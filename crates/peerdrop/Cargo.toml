@@ -11,6 +11,9 @@ readme = "README.md"
 categories = ["asynchronous", "network-programming", "filesystem"]
 keywords = ["p2p", "file-transfer", "iroh", "peerdrop"]
 
+[package.metadata.docs.rs]
+features = ["relay-server"]
+
 [features]
 relay-server = [
     "dep:http", "dep:http-body-util", "dep:hyper", "hyper-util/tokio", "dep:iroh-relay",

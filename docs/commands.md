@@ -344,6 +344,8 @@ peerdrop relay install
 
 `relay run` prints one `ready` line with the relay's `url`, then runs until you stop it. `--save` keeps the options, so that `relay run` without options and `relay install` use them. `relay install` runs the relay in the background, now and after every start: as a systemd user service on Linux, a launch agent on macOS and a scheduled task on Windows. It takes the place of a relay that you started by hand in the same home. `relay stop` stops the running relay, and `relay uninstall` takes it out of the start again.
 
+**Limit access in a Rust app.** The command accepts any device that can reach it. To choose devices, build the library from source with the optional `relay-server` feature. Run `cargo doc -p peerdrop --features relay-server --no-deps --open` in the checkout and open `relay_server` for a working example. Pass `Access::Check` a function that checks the device ID against your list. Remove the ID from the list before you call `Relay::disconnect`. Every device you admit can exchange data with every other one. Even a refused connection counts toward the data cap.
+
 **What the relay needs.** One TCP port that the outside can reach, and a way for devices to trust it:
 
 | You have | Options | Who can use it |

@@ -15,8 +15,9 @@
 //!
 //! A checked relay asks about the authenticated iroh endpoint ID on every
 //! connection. Keep a small set of IDs ready and return false on lookup failure.
-//! Iroh reports a generic authentication denial. Capacity, transport and timeout
-//! failures can close the socket before authentication. After removing an ID,
+//! Iroh reports the same authentication denial when the policy refuses an ID
+//! or there is no room for a new rate allowance. A full connection queue,
+//! transport error or timeout can close the socket earlier. After removing an ID,
 //! call [`Relay::disconnect`] to start closing all its registered connections.
 //! Every second the relay checks admitted connections again, including ones
 //! still registering during that call. Disconnect is asynchronous.
