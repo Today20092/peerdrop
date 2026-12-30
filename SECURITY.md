@@ -1,5 +1,7 @@
 # Security
 
+See the [threat model](docs/threat-model.md) for who can see a transfer, which files to keep private and the proposal for OS key storage.
+
 ## Report a vulnerability
 
 **Do not put the details in a public issue.** Report it in private, on GitHub:

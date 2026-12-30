@@ -192,6 +192,33 @@ def test_a_quic_dial_lets_its_socket_go_when_its_connection_ends(tmp_path, monke
     asyncio.run(asyncio.wait_for(check(), 60))
 
 
+def test_closing_a_quic_endpoint_always_lets_its_listener_go(tmp_path, monkeypatch):
+    """Also when sends that wait hold up a plain close, when the close is cancelled, and when a peer dials."""
+
+    async def check():
+        a, b = await peer(tmp_path / "a", lan_quic), await peer(tmp_path / "b", lan_quic)
+        arrived, listener = b.endpoint._arrived, b.endpoint._transport
+        monkeypatch.setattr(listener, "close", lambda: None)  # as on Windows, after a send failed
+        closing = asyncio.create_task(b.endpoint.close())
+        await asyncio.sleep(0)
+        addr = SimpleNamespace(id=b.endpoint.id, direct_addresses=b.endpoint.bound_sockets)
+        with suppress(bindings.Gone):
+            await a.endpoint.connect(addr, frames.ALPN)
+        await closing
+        assert arrived.empty()
+        assert listener.get_extra_info("socket").fileno() == -1
+
+        closing = asyncio.create_task(a.endpoint.close())
+        await asyncio.sleep(0)
+        closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+        await asyncio.sleep(0)
+        assert a.endpoint._transport.get_extra_info("socket").fileno() == -1
+
+    asyncio.run(asyncio.wait_for(check(), 15))
+
+
 def test_closing_the_endpoint_stops_a_quic_handshake(tmp_path, monkeypatch):
     async def check():
         a = await peer(tmp_path / "a", lan_quic)

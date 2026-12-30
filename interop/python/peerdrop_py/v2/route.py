@@ -86,7 +86,13 @@ def _runs_on(conn, allowed) -> bool:
 
 
 async def reached(conn, within, allowed) -> bool:
-    """Waits until the connection has a path that `allowed` takes. False if none came in time."""
+    """Waits until the connection has a path that `allowed` takes. False if none came in time.
+
+    Where every path is allowed there is nothing to wait for (§5.2): on a busy device iroh may list
+    no path of a working connection for more than 10 s.
+    """
+    if all(map(allowed, ("lan_direct", "other_direct", "private_relay", "public_relay"))):
+        return True
     try:
         async with asyncio.timeout(within):
             while not _runs_on(conn, allowed):

@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-30",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "A busy Python peer no longer refuses a transfer by mistake",
+      "detail": "A Python peer with much to do could make a sender wait 10 seconds and then refuse, naming a route rule that nobody had set. It now accepts the transfer, as the peerdrop command already does."
+    }
+  ]
+}

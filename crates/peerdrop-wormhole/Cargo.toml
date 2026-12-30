@@ -1,14 +1,14 @@
 [package]
 name = "peerdrop-wormhole"
 description = "Send to and receive from Magic Wormhole programs with the sources and destinations of peerdrop"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository = "https://github.com/Today20092/peerdrop"
 readme = "README.md"
-# The owner decides when it is released.
-publish = false
+categories = ["network-programming", "filesystem"]
+keywords = ["p2p", "file-transfer", "magic-wormhole", "wormhole", "peerdrop"]
 
 [dependencies]
 blake3 = "1"

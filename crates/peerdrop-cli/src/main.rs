@@ -7,11 +7,13 @@ mod describe;
 mod doctor;
 mod home;
 mod links;
+mod localsend;
 mod network;
 mod pair;
 mod relay;
 mod reply;
 mod serve;
+mod service;
 mod tokens;
 mod trace;
 mod transfer;
@@ -31,8 +33,8 @@ use crate::transfer::{FetchArgs, SendArgs, Trying};
 
 /// Sends and receives files directly between two machines.
 ///
-/// Every command prints one JSON object on stdout (`serve`, `pair` and `relay run`
-/// print one per event) and says the rest on stderr. `ok` tells success, `reason` is a stable
+/// Every command prints one JSON object on stdout (`serve`, `pair`,
+/// `localsend receive` and `relay run` print one per event) and says the rest on stderr. `ok` tells success, `reason` is a stable
 /// code to act on, and `next` holds the commands that go on from there.
 /// `peerdrop describe` lists every command, reason and exit code.
 #[derive(Debug, Parser)]
@@ -130,6 +132,9 @@ enum Command {
         /// What `serve` received and shared here instead
         #[arg(long)]
         served: bool,
+        /// Only the times and saved counts of completed incoming deliveries
+        #[arg(long, conflicts_with = "served")]
+        arrivals: bool,
     },
     /// Receive files, and let others fetch what you share
     ///
@@ -193,6 +198,10 @@ enum Command {
         #[arg(long, default_value = "3s", value_parser = duration, value_name = "TIME")]
         time: Duration,
     },
+    /// Exchange files with the LocalSend app on this network. It is not
+    /// PeerDrop: it proves no identity that you paired with, and cannot resume
+    #[command(subcommand)]
+    Localsend(localsend::LocalSendCommand),
     /// Check this machine and its network, and print facts that are safe to pass
     /// on: counts and fixed words, but no name, id, address, link or token
     ///
@@ -270,23 +279,26 @@ async fn command() -> ExitCode {
             return end(&usage(&error, message, clean));
         }
     };
+    let quiet = matches!(&cli.command, Command::Serve(args) if args.no_events);
     let reply = run(cli).await.unwrap_or_else(|reply| reply);
-    end(&reply)
+    if quiet {
+        ExitCode::from(reply.exit as u8)
+    } else {
+        end(&reply)
+    }
 }
 
 /// A wrong command line, with what is wrong in fields of their own.
 fn usage(error: &clap::Error, message: String, clean: impl Fn(&str) -> String) -> Reply {
     use clap::error::{ContextKind, ContextValue};
-    // The command as far as it was right.
-    let mut command = Cli::command();
+    // A value such as `--inbox install` is not a subcommand.
     let mut about = "peerdrop describe".to_owned();
-    for arg in std::env::args().skip(1) {
-        if let Some(found) = command.find_subcommand(&arg).cloned() {
-            about = format!("{about} {arg}");
-            command = found;
-        }
-        if !command.has_subcommands() {
-            break;
+    if let Ok(parsed) = Cli::command().ignore_errors(true).try_get_matches() {
+        let mut args = &parsed;
+        while let Some((name, child)) = args.subcommand() {
+            about.push(' ');
+            about.push_str(name);
+            args = child;
         }
     }
     let mut reply = Reply::fail(Exit::Usage, "usage", message);
@@ -368,7 +380,13 @@ async fn dispatch(home: &Home, command: Command) -> Result<Reply> {
         }
         Command::List {
             limit,
+            arrivals: true,
+            ..
+        } => serve::arrivals(&home, limit),
+        Command::List {
+            limit,
             served: true,
+            ..
         } => serve::served(&home, limit),
         Command::List { limit, .. } => transfer::list(&home, limit),
         Command::Serve(args) => serve::serve(&home, args).await,
@@ -389,6 +407,7 @@ async fn dispatch(home: &Home, command: Command) -> Result<Reply> {
         } => pair::unpair(&home, &peer, revoke_tokens),
         Command::Doctor { network } => doctor::doctor(&home, &network).await,
         Command::Discover { time } => transfer::discover(&home, time).await,
+        Command::Localsend(command) => localsend::run(&home, command).await,
         Command::Relay(command) => relay::run(&home, command).await,
         Command::Id => {
             let peer = peer_id(&home.key()?);
@@ -519,10 +538,10 @@ mod tests {
         fn leaves(command: &clap::Command, name: &str, all: &mut Vec<(String, String)>) {
             for sub in command.get_subcommands() {
                 let name = format!("{name} {}", sub.get_name());
-                match sub.has_subcommands() {
-                    true => leaves(sub, &name, all),
-                    false => all.push((name, describe::example(sub).unwrap_or_default())),
+                if !sub.is_subcommand_required_set() {
+                    all.push((name.clone(), describe::example(sub).unwrap_or_default()));
                 }
+                leaves(sub, &name, all);
             }
         }
         let mut all = Vec::new();

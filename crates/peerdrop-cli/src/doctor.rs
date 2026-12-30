@@ -177,6 +177,7 @@ pub async fn doctor(home: &Home, network: &Network) -> Result<Reply> {
         "program": trace::program(),
         "home": at_home,
         "network": net,
+        "connections": trace::connections(home.folder()).ok(),
         "transfers": transfers,
         "problems": problems,
     })))

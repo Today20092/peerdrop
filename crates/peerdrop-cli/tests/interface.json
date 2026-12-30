@@ -227,12 +227,14 @@
       "effect": "read",
       "events": null,
       "options": {
+        "--arrivals": {},
         "--limit LIMIT": {
           "default": "20"
         },
         "--served": {}
       },
       "returns": [
+        "arrivals",
         "more",
         "served",
         "transfers",
@@ -303,6 +305,38 @@
         "tokens",
         "unmarked",
         "volunteer_relay"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop serve install",
+      "effect": "write",
+      "events": null,
+      "options": {},
+      "returns": [
+        "file",
+        "installed",
+        "starts_without_login"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop serve status",
+      "effect": "read",
+      "events": null,
+      "options": {},
+      "returns": [
+        "serving"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop serve uninstall",
+      "effect": "destructive",
+      "events": null,
+      "options": {},
+      "returns": [
+        "uninstalled"
       ]
     },
     {
@@ -581,6 +615,83 @@
     },
     {
       "careful_with": null,
+      "command": "peerdrop localsend discover",
+      "effect": "read",
+      "events": null,
+      "options": {
+        "--time TIME": {
+          "default": "6s"
+        }
+      },
+      "returns": [
+        "devices"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop localsend send",
+      "effect": "write",
+      "events": null,
+      "options": {
+        "--name NAME": {
+          "default": "peerdrop"
+        },
+        "--pin-file PIN_FILE": {},
+        "--quiet": {},
+        "--to DEVICE": {
+          "required": true
+        },
+        "PATHS": {
+          "required": true
+        }
+      },
+      "returns": [
+        "claims",
+        "items",
+        "left_out",
+        "state",
+        "to"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop localsend receive",
+      "effect": "write",
+      "events": [
+        "ready",
+        "asked",
+        "received",
+        "stopped"
+      ],
+      "options": {
+        "--into FOLDER": {
+          "required": true
+        },
+        "--max-bytes BYTES": {},
+        "--name NAME": {
+          "default": "peerdrop"
+        },
+        "--once": {},
+        "--pin-file PIN_FILE": {},
+        "--port PORT": {},
+        "--timeout TIME": {}
+      },
+      "returns": [
+        "bytes",
+        "claims",
+        "fingerprint",
+        "into",
+        "items",
+        "names",
+        "port",
+        "proven",
+        "saved",
+        "state",
+        "unmarked"
+      ]
+    },
+    {
+      "careful_with": null,
       "command": "peerdrop doctor",
       "effect": "read",
       "events": null,
@@ -603,6 +714,7 @@
         }
       },
       "returns": [
+        "connections",
         "home",
         "network",
         "problems",
@@ -829,12 +941,15 @@
     "no_port_mapping",
     "no_route",
     "not_found",
+    "not_encrypted",
     "not_pausable",
     "not_relay",
     "not_repeatable",
     "not_serving",
     "nothing_to_send",
     "paused",
+    "pin_needed",
+    "pin_wrong",
     "port_in_use",
     "private",
     "protocol",
@@ -845,6 +960,7 @@
     "service_failed",
     "source_changed",
     "timeout",
+    "too_many_tries",
     "unconfirmed",
     "wrong_key",
     "usage",
@@ -870,6 +986,7 @@
   ],
   "warning_reasons": [
     "earlier_unfinished",
+    "first_contact",
     "left_out",
     "not_running",
     "not_serving",

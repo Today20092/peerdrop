@@ -53,6 +53,14 @@ impl Machine {
         (code, reply)
     }
 
+    fn direct_attempts(&self) -> u64 {
+        let connections = &self.run(&["doctor", "--local"]).1["connections"];
+        ["loopback", "private", "shared", "public"]
+            .iter()
+            .map(|way| connections[*way].as_u64().unwrap())
+            .sum()
+    }
+
     fn serve(&self, args: &[&str]) -> Serve {
         self.serve_on(&[&["--local"], args].concat())
     }
@@ -90,7 +98,11 @@ fn declared(args: &[&str], reply: &Value) {
         words.starts_with(&name.collect::<Vec<_>>())
     };
     // A command that is not there has only the fields of an error.
-    let returns = commands.iter().find(is).map(|c| &c["returns"]);
+    let returns = commands
+        .iter()
+        .filter(is)
+        .max_by_key(|c| c["command"].as_str().unwrap().len())
+        .map(|c| &c["returns"]);
     for field in reply.as_object().unwrap().keys() {
         let known = returns.is_some_and(|r| r.get(field).is_some())
             || interface()["envelope"].get(field).is_some();
@@ -105,7 +117,13 @@ fn declared(args: &[&str], reply: &Value) {
 
 fn ended(output: &std::process::Output) -> (i32, Value) {
     let out = String::from_utf8(output.stdout.clone()).unwrap();
-    assert_eq!(out.lines().count(), 1, "one line: {out}");
+    assert_eq!(
+        out.lines().count(),
+        1,
+        "expected one line from {}, got {} bytes",
+        output.status,
+        out.len()
+    );
     let value: Value = serde_json::from_str(&out).unwrap();
     let code = output.status.code().unwrap();
     assert_eq!(value["v"], 1);
@@ -188,7 +206,6 @@ fn names(folder: &Path) -> Vec<String> {
     names
 }
 
-/// Whether a file of at least `len` bytes is somewhere in `folder`.
 /// The length of the longest file in `folder`, or in a folder in it.
 fn biggest(folder: &Path) -> u64 {
     let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
@@ -199,6 +216,7 @@ fn biggest(folder: &Path) -> u64 {
     lens.max().unwrap_or(0)
 }
 
+/// Whether a file of at least `len` bytes is somewhere in `folder`.
 fn holds(folder: &Path, len: u64) -> bool {
     let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
     entries.map(|e| e.path()).any(|path| {
@@ -207,10 +225,39 @@ fn holds(folder: &Path, len: u64) -> bool {
     })
 }
 
+/// Return the running transfer once the small file is saved and another is under way.
+fn wait_for_part(b: &Machine, args: &[&str], small: &Path, partial: &Path, at_least: u64) -> Child {
+    let name = args[0];
+    let mut running = b.command(args).stdout(Stdio::piped()).spawn().unwrap();
+    let begun = std::time::Instant::now();
+    while !small.exists() || !holds(partial, at_least) {
+        if let Some(status) = running.try_wait().unwrap() {
+            let (_, reply) = ended(&running.wait_with_output().unwrap());
+            panic!(
+                "{name} ended before it could be stopped: {status}, reason {}",
+                reply["reason"]
+            );
+        }
+        if begun.elapsed() >= SOON {
+            let _ = running.kill();
+            let _ = running.wait();
+            panic!(
+                "{name} timed out: small saved {}, largest partial {} bytes, wanted {at_least}",
+                small.exists(),
+                biggest(partial)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    running
+}
+
 #[test]
 fn files_go_both_ways_between_two_programs() {
     let (a, b) = (Machine::new(), Machine::new());
+    assert_eq!(a.run(&["serve", "status"]).1["serving"], false);
     let mut serve = a.serve(&[]);
+    assert_eq!(a.run(&["serve", "status"]).1["serving"], true);
     std::fs::create_dir(b.path("trip")).unwrap();
     std::fs::write(b.path("trip/note.txt"), "hello").unwrap();
     std::fs::write(b.path("trip/photo.jpg"), noise(3_000_000)).unwrap();
@@ -229,6 +276,166 @@ fn files_go_both_ways_between_two_programs() {
     let saved = got["saved"][0].as_str().unwrap();
     assert!(!saved.starts_with(r"\\?\"), "a path to paste: {saved}");
     assert_eq!(serve.until("shared")["state"], "arrived");
+    let (code, events) = a.run(&["list", "--arrivals"]);
+    assert_eq!(code, 0, "{events}");
+    let rows = events["arrivals"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{events}");
+    assert_eq!(rows[0]["saved"], 2);
+    assert!(rows[0]["at_ms"].is_u64());
+    assert_eq!(rows[0].as_object().unwrap().len(), 2);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn the_background_receiver_is_removed_only_after_the_manager_stops_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let a = Machine::new();
+    let (manager, file, kind) = if cfg!(target_os = "linux") {
+        (
+            "systemctl",
+            ".config/systemd/user/peerdrop-serve.service",
+            "systemd",
+        )
+    } else {
+        (
+            "launchctl",
+            "Library/LaunchAgents/org.peerdrop.serve.plist",
+            "launchd",
+        )
+    };
+    // Both the user directory and the only service manager on PATH belong to this test.
+    let tool = a.path(manager);
+    std::fs::write(
+        &tool,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> calls\n[ ! -f refuse ]\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let run = |service, word| {
+        let args = [service, word];
+        let out = a
+            .command(&args)
+            .env("HOME", a.path(""))
+            .env("PATH", a.path(""))
+            .output()
+            .unwrap();
+        let (code, reply) = ended(&out);
+        declared(&args, &reply);
+        (code, reply)
+    };
+    #[cfg(target_os = "linux")]
+    for name in ["bad'path", "bad\\path", "bad\"path"] {
+        let path = a.path(name);
+        std::fs::hard_link(env!("CARGO_BIN_EXE_peerdrop"), &path)
+            .or_else(|_| std::fs::copy(env!("CARGO_BIN_EXE_peerdrop"), &path).map(|_| ()))
+            .unwrap();
+        let out = Command::new(&path)
+            .args(["serve", "install"])
+            .current_dir(a.path(""))
+            .env("PEERDROP_HOME", a.path("home"))
+            .env("HOME", a.path(""))
+            .env("PATH", a.path(""))
+            .output()
+            .unwrap();
+        assert_eq!(ended(&out).1["reason"], "service_failed");
+        assert!(!a.path(file).exists() && !a.path("calls").exists());
+        std::fs::remove_file(path).unwrap();
+    }
+    let (code, reply) = run("serve", "install");
+    assert_eq!((code, &reply["installed"]), (0, &kind.into()), "{reply}");
+    let unit = std::fs::read(a.path(file)).unwrap();
+    let calls = std::fs::read_to_string(a.path("calls")).unwrap();
+    if cfg!(target_os = "linux") {
+        assert_eq!(
+            calls,
+            "--user daemon-reload\n--user enable peerdrop-serve.service\n--user restart peerdrop-serve.service\n"
+        );
+    } else {
+        let path = a.path(file);
+        let path = path.display();
+        assert_eq!(calls, format!("unload {path}\nload -w {path}\n"));
+    }
+    assert_eq!(run("serve", "status").1["serving"], false);
+    std::fs::write(a.path("refuse"), "").unwrap();
+    // The file is still there after a failed start, so the reply names the way back.
+    let (_, failed) = run("serve", "install");
+    assert_eq!(failed["reason"], "service_failed");
+    assert_eq!(failed["next"][1], "peerdrop serve uninstall");
+    assert_eq!(failed["next_steps"][1]["ready"], false);
+    assert_eq!(run("serve", "uninstall").1["reason"], "service_failed");
+    assert_eq!(std::fs::read(a.path(file)).unwrap(), unit);
+    // The pre-existing relay command also permits manual cleanup without a manager.
+    let relay = a.path(&file.replace("serve", "relay"));
+    std::fs::write(&relay, "").unwrap();
+    assert_eq!(run("relay", "uninstall").1["uninstalled"], true);
+    assert!(!relay.exists());
+    std::fs::remove_file(a.path("refuse")).unwrap();
+    assert_eq!(run("serve", "uninstall").1["uninstalled"], true);
+    assert!(!a.path(file).exists());
+    assert_eq!(run("serve", "uninstall").1["uninstalled"], false);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_background_receiver_accepts_a_stop_at_readiness() {
+    let a = Machine::new();
+    let mut serving = a.serve(&[]);
+    let stopped = Command::new("kill")
+        .arg("-TERM")
+        .arg(serving.child.id().to_string())
+        .status()
+        .unwrap();
+    assert!(stopped.success());
+    assert_eq!(serving.until("stopped")["ok"], true);
+    assert!(serving.child.wait().unwrap().success());
+    assert_eq!(a.run(&["serve", "status"]).1["serving"], false);
+}
+
+#[test]
+fn the_background_receiver_does_not_print_links_or_events() {
+    let a = Machine::new();
+    let output = a
+        .command(&[
+            "serve",
+            "--no-events",
+            "--local",
+            "--route-policy",
+            "local_only",
+            "--port",
+            "0",
+            "--timeout",
+            "1s",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty() && output.stderr.is_empty());
+    assert!(!interface().to_string().contains("--no-events"));
+    assert_eq!(a.run(&["serve", "--no-events", "--inbox", "here"]).0, 2);
+}
+
+#[test]
+fn arrival_notices_only_report_counts_and_times_of_completed_receives() {
+    let a = Machine::new();
+    let _ = a.run(&["list"]);
+    let log = [
+        r#"{"event":"received","state":"arrived","at_ms":1,"counts":{"saved":1}}"#,
+        r#"{"event":"received","state":"partial","at_ms":2,"counts":{"saved":2}}"#,
+        r#"{"event":"received","state":"arrived","at_ms":3,"counts":{"saved":3},"id":"untrusted","saved":["$(untrusted)"]}"#,
+        r#"{"event":"received","state":"arrived","at_ms":4,"counts":{"saved":"untrusted"}}"#,
+    ];
+    std::fs::write(a.path("home/served.jsonl"), log.join("\n")).unwrap();
+    let (code, reply) = a.run(&["list", "--arrivals", "--limit", "1"]);
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(
+        reply["arrivals"],
+        serde_json::json!([{"at_ms": 3, "saved": 3}])
+    );
+    assert_eq!(reply["dropped"]["arrivals"], 1);
+    assert!(!reply.to_string().contains("untrusted"));
+    assert_eq!(a.run(&["list", "--arrivals", "--served"]).0, 2);
+    assert_eq!(a.run(&["serve", "--inbox", "here", "status"]).0, 2);
 }
 
 #[test]
@@ -288,28 +495,7 @@ fn a_fetch_is_paused_stopped_in_part_and_goes_on_later() {
     let fetch = ["fetch", "--from", "peer.link", "--into", "got", "--local"];
     let partial = b.path("got/.peerdrop-partial");
     let small = b.path("got/album/small");
-    let start = |args: &[&str], at_least: u64| {
-        let mut running = b.command(args).stdout(Stdio::piped()).spawn().unwrap();
-        let begun = std::time::Instant::now();
-        while !small.exists() || !holds(&partial, at_least) {
-            if running.try_wait().unwrap().is_some() {
-                let out = running.wait_with_output().unwrap();
-                panic!("it ended first: {}", String::from_utf8_lossy(&out.stdout));
-            }
-            if begun.elapsed() >= SOON {
-                let _ = running.kill();
-                let _ = running.wait();
-                panic!(
-                    "{} timed out: small saved {}, largest partial {} bytes, wanted {at_least}",
-                    args[0],
-                    small.exists(),
-                    biggest(&partial)
-                );
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        running
-    };
+    let start = |args: &[&str], at_least: u64| wait_for_part(&b, args, &small, &partial, at_least);
     // Pause with the small file saved and a large one under way.
     let fetching = start(&[&fetch[..], &["--id", "album"]].concat(), 1 << 20);
     let (code, reply) = b.run(&["pause", "album"]);
@@ -571,8 +757,10 @@ fn an_item_the_receiver_never_noted_is_not_called_arrived() {
     assert_eq!(reply["items"]["not_arrived"][0]["status"], "unknown");
     // A retry would make a second copy, so a person decides first.
     assert_eq!(reply["recovery"], "confirm_copy");
+    let before = b.direct_attempts();
     let (code, reply) = b.run(&["retry", "x"]);
     assert_eq!((code, &reply["reason"]), (4, &"unconfirmed".into()));
+    assert_eq!(b.direct_attempts(), before + 1);
     assert_eq!(reply["next"][0], "peerdrop retry x --accept-copy");
     assert_eq!(reply["recovery"], "confirm_copy");
     assert_eq!(reply["id"], "x");
@@ -583,7 +771,7 @@ fn an_item_the_receiver_never_noted_is_not_called_arrived() {
     assert_eq!(b.run(&["check", "x"]).0, 0);
 }
 
-/// A receiver that reads no file until `go`, or a sharer that waits for it.
+/// Waits for `go` before sharing, reading a file or acknowledging cancellation.
 struct Slow {
     state: Arc<State>,
     inbox: Folder,
@@ -658,12 +846,55 @@ impl Destination for SlowFolder {
     }
 
     fn discard_partials(&self) -> BoxFuture<()> {
-        self.0.discard_partials()
+        let (inner, mut go) = (self.0.clone(), self.1.clone());
+        Box::pin(async move {
+            let _ = go.wait_for(|go| *go).await;
+            inner.discard_partials().await;
+        })
     }
 
     fn finish(&self, whole: bool) -> BoxFuture<Result<(), FailReason>> {
         self.0.finish(whole)
     }
+}
+
+/// Runs a `Slow` receiver on `a`, and gives its link to `b`.
+fn slow(runtime: &tokio::runtime::Runtime, a: &Machine, b: &Machine) -> (Node, Arc<Slow>) {
+    let host = Slow::new(a);
+    let node = runtime.block_on(Node::start(NodeOptions::default()));
+    let node = node.unwrap();
+    let link = runtime.block_on(node.link(Mode::Push, None));
+    std::fs::write(b.path("peer.link"), link.expose()).unwrap();
+    runtime.spawn({
+        let (node, host) = (node.clone(), host.clone());
+        async move { node.serve(host).await }
+    });
+    (node, host)
+}
+
+/// The receiver may have saved it, so the cancel is only the last problem (§3.2).
+#[test]
+fn a_cancel_without_a_receipt_leaves_a_whole_file_unconfirmed() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (a, b) = (Machine::new(), Machine::new());
+    let (node, _host) = slow(&runtime, &a, &b);
+    std::fs::write(b.path("small"), noise(10_000)).unwrap();
+    let send = ["send", "small", "--to", "peer.link", "--local", "--id", "t"];
+    let mut sending = b.command(&[&send[..], &["--progress", "--timeout", "1m"]].concat());
+    let mut sending = sending
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut told = BufReader::new(sending.stderr.take().unwrap()).lines();
+    assert!(told.any(|line| line.unwrap().starts_with("all bytes sent")));
+    // The sender waits longer for the receipt than this waits for the sender.
+    let (code, reply) = b.run(&["cancel", "t"]);
+    assert_eq!((code, &reply["cancelled"]), (0, &true.into()), "{reply}");
+    let (code, reply) = ended(&sending.wait_with_output().unwrap());
+    assert_eq!((code, &reply["reason"]), (4, &"unconfirmed".into()));
+    assert_eq!(reply["last_problem"], "cancelled", "{reply}");
+    runtime.block_on(node.close());
 }
 
 #[test]
@@ -676,15 +907,7 @@ fn the_time_given_is_kept_and_the_transfer_goes_on_later() {
         (10_000, "5s", (4, "unconfirmed")),
     ] {
         let (a, b) = (Machine::new(), Machine::new());
-        let host = Slow::new(&a);
-        let node = runtime.block_on(Node::start(NodeOptions::default()));
-        let node = node.unwrap();
-        let link = runtime.block_on(node.link(Mode::Push, None));
-        std::fs::write(b.path("peer.link"), link.expose()).unwrap();
-        runtime.spawn({
-            let (node, host) = (node.clone(), host.clone());
-            async move { node.serve(host).await }
-        });
+        let (node, host) = slow(&runtime, &a, &b);
         std::fs::write(b.path("big"), noise(len)).unwrap();
         let start = std::time::Instant::now();
         let send = ["send", "big", "--to", "peer.link", "--local", "--id", "t"];
@@ -998,13 +1221,13 @@ fn endless(a: &Machine, b: &Machine, id: &str, protocol: &str) -> Child {
         "--id",
         id,
     ];
-    let sending = b.command(&send).stdout(Stdio::piped()).spawn().unwrap();
-    let start = std::time::Instant::now();
-    while !holds(&a.path("inbox/.peerdrop-partial"), 1) || !a.path("inbox/small").exists() {
-        assert!(start.elapsed() < SOON);
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    sending
+    wait_for_part(
+        b,
+        &send,
+        &a.path("inbox/small"),
+        &a.path("inbox/.peerdrop-partial"),
+        1,
+    )
 }
 
 #[test]
@@ -1450,12 +1673,16 @@ fn version_2_sends_with_a_token_and_without_one() {
     };
     for word in ["check", "retry"] {
         forget();
+        let before = b.direct_attempts();
         let (code, reply) = b.run(&[word, "job"]);
         assert_eq!((code, &reply["state"]), (0, &"arrived".into()), "{reply}");
+        assert_eq!(b.direct_attempts(), before + u64::from(word == "retry"));
     }
     // The same id again makes no second copy.
+    let before = b.direct_attempts();
     assert_eq!(b.run(&asked).1["state"], "arrived");
     assert_eq!(b.run(&["retry", "job"]).0, 0);
+    assert_eq!(b.direct_attempts(), before);
     assert_eq!(names(&a.path("inbox")), ["a.txt"]);
 
     // A link of version 2 opens too, but not for a version 1 transfer.
@@ -1471,6 +1698,23 @@ fn version_2_sends_with_a_token_and_without_one() {
     let (code, reply) = ended(&sending.wait_with_output().unwrap());
     assert_eq!(code, 0, "{reply}");
     assert_eq!(b.run(&["check", "newer"]).1["state"], "arrived");
+
+    // Lose the receiver's records. A retry connects but stops before a new offer.
+    drop(serve);
+    let saved = names(&a.path("inbox"));
+    std::fs::rename(a.path("home/state"), a.path("old-state")).unwrap();
+    let _serve = a.serve(&[]);
+    forget();
+    let before = b.direct_attempts();
+    let (code, reply) = b.run(&["retry", "job"]);
+    assert_eq!(
+        (code, &reply["reason"]),
+        (4, &"unconfirmed".into()),
+        "{reply}"
+    );
+    assert_eq!(reply["recovery"], "confirm_copy");
+    assert_eq!(b.direct_attempts(), before + 1);
+    assert_eq!(names(&a.path("inbox")), saved);
 }
 
 #[test]
@@ -1818,6 +2062,16 @@ fn what_is_passed_on_for_help_holds_nothing_of_the_user() {
         shown.push(facts);
     }
     assert_eq!(shown[0]["home"]["tokens"], 2);
+    // A send, a refused send and a fetch all connected directly.
+    let counts = &shown[1]["connections"];
+    let direct = ["loopback", "private", "shared", "public"];
+    assert_eq!(
+        direct
+            .iter()
+            .map(|k| counts[*k].as_u64().unwrap())
+            .sum::<u64>(),
+        3
+    );
     let transfers = shown[1]["transfers"].as_array().unwrap();
     assert_eq!(transfers.len(), 3);
     assert!(transfers.iter().any(|t| t["outcome"] == "other"));
@@ -1838,6 +2092,15 @@ fn what_is_passed_on_for_help_holds_nothing_of_the_user() {
         assert!(hints["ips"].as_u64().unwrap() > 0);
         assert_eq!(hints["hosts"], 0);
         assert_eq!(hints["relays"], 0);
+        if file != "refused.trace" {
+            let stats = lines
+                .iter()
+                .find(|line| line["event"] == "packets")
+                .unwrap();
+            let sent = stats["sent"].as_u64().unwrap();
+            assert!(sent > 0 && stats["lost"].as_u64().unwrap() <= sent);
+            assert!(stats["rtt_ms"].is_u64());
+        }
         if file == "send.trace" {
             let plan = lines
                 .iter()
@@ -2593,6 +2856,9 @@ fn a_route_is_kept_to_also_when_the_transfer_goes_on_later() {
     for (code, reply) in [sent, b.run(&["retry", "job"])] {
         assert_eq!((code, &reply["reason"]), (6, &"no_route".into()), "{reply}");
     }
+    let (_, doctor) = b.run(&["doctor", "--local"]);
+    assert_eq!(doctor["connections"]["no_route"], 2);
+    assert_eq!(doctor["connections"]["direct_percent"], 0);
     let (code, reply) = b.run(&[&send[..], &["peer.link"]].concat());
     assert_eq!(code, 0, "{reply}");
     assert_eq!(names(&a.path("inbox")), ["a.txt"]);
@@ -2685,6 +2951,92 @@ fn a_direct_lookup_never_contacts_a_proxy() {
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn doctor_counts_each_final_path_and_failed_dial_once() {
+    use iroh::{Endpoint, RelayMode, RelayUrl, endpoint::presets, tls::CaTlsConfig};
+    use rustls::pki_types::{CertificateDer, pem::PemObject};
+
+    let (a, b) = (Machine::new(), Machine::new());
+    let counts = || b.run(&["doctor", "--local"]).1["connections"].clone();
+    let mut expected = serde_json::json!({
+        "loopback": 0, "private": 0, "shared": 0, "public": 0, "relay": 0,
+        "volunteer_relay": 0, "no_route": 0, "timeout": 0, "relay_to_direct": 0,
+        "connection_lost": 0, "other": 0, "direct_percent": 0
+    });
+    assert_eq!(counts(), expected);
+    let serve = a.serve(&[]);
+    link(&a, &b, &["--into", "inbox"]);
+    std::fs::write(b.path("file"), "x").unwrap();
+    let send = ["send", "file", "--to", "peer.link", "--attempts", "1"];
+    let (code, sent) = b.run(&[&send[..], &["--local", "--trace-out", "direct.trace"]].concat());
+    assert_eq!(code, 0, "{sent}");
+    assert!(sent["path"]["direct"].is_string());
+    let trace = std::fs::read_to_string(b.path("direct.trace")).unwrap();
+    let last = trace
+        .lines()
+        .rev()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|line| line["event"] == "path")
+        .unwrap();
+    let kind = last["way"].as_str().unwrap();
+    assert!(matches!(kind, "loopback" | "private" | "shared" | "public"));
+    expected[kind] = 1.into();
+    expected["direct_percent"] = 100.into();
+    assert_eq!(counts(), expected);
+    drop(serve);
+
+    let (code, lost) = b.run(&[&send[..], &["--local", "--timeout", "1s"]].concat());
+    assert_eq!((code, &lost["reason"]), (6, &"timeout".into()), "{lost}");
+    expected["timeout"] = 1.into();
+    assert_eq!(counts(), expected);
+
+    // No IP sockets on this receiver, so the final path must still be the relay.
+    let servers = PrivateServers::start([127, 0, 0, 1].into(), None).await;
+    let root = CertificateDer::from_pem_slice(servers.certificate.as_bytes()).unwrap();
+    let relay = servers.relay.parse::<RelayUrl>().unwrap();
+    let endpoint = Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::custom([relay]))
+        .ca_tls_config(CaTlsConfig::embedded().with_extra_roots([root]))
+        .clear_ip_transports()
+        .alpns(vec![peerdrop::ALPN.to_vec()])
+        .bind()
+        .await
+        .unwrap();
+    tokio::time::timeout(SOON, endpoint.online()).await.unwrap();
+    let host = Arc::new(Slow {
+        state: Arc::new(State::new(Files::open(a.path("state")).unwrap())),
+        inbox: Folder::open(a.path("over"), FolderOptions::default()).unwrap(),
+        go: watch::channel(true).0,
+    });
+    let peer = endpoint.id();
+    let relay = servers.relay.replace(':', "%3A");
+    let over = format!("peerdrop://v1/{peer}?m=push&r={relay}");
+    std::fs::write(b.path("peer.link"), over).unwrap();
+    std::fs::write(b.path("ca.pem"), &servers.certificate).unwrap();
+    tokio::spawn(async move { peerdrop::Server::default().accept(&endpoint, host).await });
+    let private = [
+        "--route-policy",
+        "private_only",
+        "--ca",
+        "ca.pem",
+        "--relay",
+        &servers.relay,
+    ];
+    let (code, sent) = b.run(&[&send[..], &private].concat());
+    assert_eq!(code, 0, "{sent}");
+    assert!(sent["path"]["relay"].is_string(), "{sent}");
+    expected["relay"] = 1.into();
+    expected["direct_percent"] = 50.into();
+    assert_eq!(counts(), expected);
+    let path = b.path("home/connections.json");
+    assert!(owner_only::is_private(&path).unwrap());
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(bytes.len() <= 232);
+    serde_json::from_slice::<[u64; 11]>(&bytes).unwrap();
+    std::fs::write(path, "damaged").unwrap();
+    assert!(counts().is_null());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2876,6 +3228,7 @@ fn the_interface_describes_itself() {
         "peerdrop serve",
         "peerdrop pair open",
         "peerdrop pair join",
+        "peerdrop localsend receive",
         "peerdrop relay run",
     ];
     assert_eq!(streams, wanted);
@@ -2948,6 +3301,20 @@ fn a_wrong_command_line_says_in_fields_what_is_wrong() {
     let (code, reply) = a.run(&["token", "revoke", "../key"]);
     assert_eq!((code, &reply["reason"]), (2, &"usage".into()));
     assert_eq!(reply["argument"][0], "<ID>");
+    for (args, next) in [
+        (
+            &["serve", "--inbox", "install", "--bogus"][..],
+            "peerdrop describe serve",
+        ),
+        (
+            &["serve", "install", "--bogus"][..],
+            "peerdrop describe serve install",
+        ),
+    ] {
+        let (code, reply) = a.run(args);
+        assert_eq!((code, &reply["reason"]), (2, &"usage".into()));
+        assert_eq!(reply["next"][0], next);
+    }
     // A near miss of a file and of a transfer.
     std::fs::write(a.path("inbox.secret"), "x").unwrap();
     let (code, reply) = a.run(&["send", "x", "--to", "inbox.secrt"]);
@@ -3287,4 +3654,71 @@ fn a_file_goes_over_tcp_where_udp_does_not_arrive() {
     assert_eq!(serve.until("received")["id"], sent["id"]);
     let photo = std::fs::read(a.path("inbox/photo.jpg")).unwrap();
     assert!(photo == noise(3_000_000));
+}
+
+/// Both ends of LocalSend's protocol are this program. The real one is checked
+/// apart (docs/protocol/compatibility/bridges.md).
+#[test]
+fn files_go_over_localsend_after_a_yes_and_to_the_named_device_alone() {
+    let (a, b) = (Machine::new(), Machine::new());
+    std::fs::write(a.path("pin"), "4711\n").unwrap();
+    std::fs::write(b.path("wrong"), "1").unwrap();
+    std::fs::create_dir_all(b.path("trip/day 1")).unwrap();
+    std::fs::write(b.path("trip/day 1/a.txt"), "hello").unwrap();
+    std::fs::write(b.path("trip/photo.jpg"), noise(3_000_000)).unwrap();
+    std::fs::create_dir_all(a.path("inbox/trip")).unwrap();
+    std::fs::write(a.path("inbox/trip/photo.jpg"), "mine").unwrap();
+    // An earlier `serve` left word of where it was.
+    a.run(&["id"]);
+    let old = serde_json::json!({ "peer": "x", "relays": [], "addrs": ["192.0.2.1:9"] });
+    std::fs::write(a.path("home/serving.json"), old.to_string()).unwrap();
+    let receive = ["localsend", "receive", "--into", "inbox", "--port", "0"];
+    let mut there = a.stream(&[&receive[..], &["--pin-file", "pin"]].concat());
+    let ready = there.until("ready");
+    assert!(owner_only::is_private(&a.path("home/localsend.json")).unwrap());
+    let (code, busy) = a.run(&["serve", "--local"]);
+    assert_eq!((code, &busy["reason"]), (1, &"already_serving".into()));
+    assert_eq!(a.run(&["id"]).1["serving"], false);
+    let at = format!("127.0.0.1:{}", ready["port"]);
+    let to = format!("{}@{at}", ready["fingerprint"].as_str().unwrap());
+    let send = ["localsend", "send", "trip", "--to"];
+
+    let other = format!("{}@{at}", "0".repeat(64));
+    let (code, reply) = b.run(&[&send[..], &[&other]].concat());
+    assert_eq!((code, &reply["reason"]), (8, &"key_changed".into()));
+    let (code, reply) = b.run(&[&send[..], &[&to]].concat());
+    assert_eq!((code, &reply["reason"]), (3, &"pin_needed".into()));
+    let (code, reply) = b.run(&[&send[..], &[&to, "--pin-file", "wrong"]].concat());
+    assert_eq!((code, &reply["reason"]), (3, &"pin_wrong".into()));
+
+    std::fs::copy(a.path("pin"), b.path("pin")).unwrap();
+    for (word, code) in [("decline", 3), ("approve", 0)] {
+        let sending = b
+            .command(&[&send[..], &[&at, "--pin-file", "pin"]].concat())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let asked = there.until("asked");
+        assert_eq!(asked["items"], 2);
+        let (_, pending) = a.run(&["pending"]);
+        assert_eq!(pending["pending"][0]["id"], asked["id"]);
+        assert_eq!(a.run(&[word, asked["id"].as_str().unwrap()]).0, 0);
+        let (ended, reply) = ended(&sending.wait_with_output().unwrap());
+        assert_eq!(ended, code, "{reply}");
+        declared(&send, &reply);
+        assert_eq!(reply["to"], to.as_str());
+        assert_eq!(reply["warnings"][0]["reason"], "first_contact");
+        if code == 0 {
+            assert_eq!(reply["state"], "acknowledged");
+        }
+    }
+    let received = there.until("received");
+    assert_eq!(received["state"], "arrived", "{received}");
+    assert_eq!(received["warnings"][0]["reason"], "renamed");
+    let inbox = a.path("inbox/trip");
+    assert_eq!(names(&inbox), ["day 1", "photo (2).jpg", "photo.jpg"]);
+    assert!(std::fs::read(inbox.join("photo (2).jpg")).unwrap() == noise(3_000_000));
+    assert_eq!(std::fs::read(inbox.join("photo.jpg")).unwrap(), b"mine");
+    let (_, served) = a.run(&["list", "--served"]);
+    assert_eq!(served["served"][0]["id"], received["id"]);
 }

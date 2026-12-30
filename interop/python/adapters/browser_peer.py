@@ -23,6 +23,12 @@ from playwright.async_api import async_playwright
 
 SENT = "kit"  # the id of a transfer that the kit gives none
 FETCH = "kit-fetch"
+# Match delivery.rs prune and the CLI adapter. Leave the identity, tokens and partial files in place.
+FORGET = """store => {
+  const records = ["got-", "gave-", "will-"].flatMap(prefix => store.list(prefix));
+  for (const key of records) store.remove(key);
+  return records.length;
+}"""
 
 
 class Adapter:
@@ -169,13 +175,25 @@ class Adapter:
         return await self.peer.call("unfinished")
 
     async def forget(self):
-        raise Unsupported("the page forgets a delivery only with time")
+        if self.downloads:
+            raise Unsupported("downloads have no durable delivery records")
+        if not await self.peer.edit_storage(FORGET):
+            raise RuntimeError("the page had no delivery records to forget")
 
     async def vector(self, kind, input):
-        if not self.vectors or kind not in {"link", "link_hints", "fingerprint", "route"}:
+        if not self.vectors or kind not in {
+            "link",
+            "link_hints",
+            "fingerprint",
+            "route",
+            "labels",
+            "snapshot",
+            "token",
+            "proof",
+        }:
             raise Unsupported(f"the page does not show how it computes a `{kind}`")
         # Vectors run before open(). Load the instrumented module without starting
-        # a peer, so a pure link or route check never contacts a relay.
+        # a peer, so checking a public fixture never contacts a relay.
         with serve_site(self.site) as server:
             try:
                 async with async_playwright() as playwright:

@@ -244,6 +244,14 @@ export const docSources: DocSource[] = [
       "Why a web page uses a relay, and where its receiving time goes.",
   },
   {
+    slug: "threat-model",
+    source: "docs/threat-model.md",
+    group: "Project",
+    label: "Threat model",
+    description:
+      "Who can see a transfer, what a receipt proves and where secrets live.",
+  },
+  {
     slug: "security-policy",
     source: "SECURITY.md",
     group: "Project",

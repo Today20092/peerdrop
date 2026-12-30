@@ -15,11 +15,13 @@ import argparse
 import os
 import pathlib
 import platform
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -266,6 +268,17 @@ def rust_targeted(args, crates: list[str]) -> bool:
     return ok
 
 
+def changed_crates(files: list[str], root: pathlib.Path = ROOT) -> list[str]:
+    """The workspace crates that hold a changed file, and those that use one of them."""
+    members = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["members"]
+    changed = {m for m in members if any(f.startswith(f"{m}/") for f in files)}
+    names = "|".join(re.escape(m.rsplit("/", 1)[1]) for m in changed)
+    # shortcut: one step up; follow the users of users when a crate has some.
+    manifests = {m: (root / m / "Cargo.toml").read_text(encoding="utf-8") for m in members}
+    users = {m for m, manifest in manifests.items() if names and re.search(rf"^({names}) *=", manifest, re.M)}
+    return [m.rsplit("/", 1)[1] for m in members if m in changed | users]
+
+
 def run_changed(args) -> int:
     start = time.monotonic()
     base, files = changed_files(args.changed)
@@ -304,12 +317,10 @@ def run_changed(args) -> int:
         root_or_core = protocol_touched or any(
             f in rust_config_files or f.startswith("crates/peerdrop/") for f in files
         )
-        # Changes to the core `peerdrop` crate (or protocol docs/fixtures) affect
-        # `peerdrop-cli` and `peerdrop-web`, so check the whole workspace.
+        # Every other crate uses the core `peerdrop` crate (or protocol docs/fixtures),
+        # so a change there checks the whole workspace.
         if not root_or_core:
-            for crate in ("peerdrop-cli", "peerdrop-sendme", "peerdrop-web"):
-                if any(f.startswith(f"crates/{crate}/") for f in files):
-                    touched_crates.append(crate)
+            touched_crates += changed_crates(files)
             if cli_docs_touched and "peerdrop-cli" not in touched_crates:
                 touched_crates.append("peerdrop-cli")
 

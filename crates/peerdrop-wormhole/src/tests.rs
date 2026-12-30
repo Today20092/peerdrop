@@ -811,6 +811,15 @@ async fn from_hand_staged(
     inbox: &Inbox,
     staging: Option<Staging>,
 ) -> (Result<ReceiveReport, Error>, Option<Value>) {
+    from_hand_into(offer, records, |id| inbox.yes(id), staging).await
+}
+
+async fn from_hand_into(
+    offer: Value,
+    records: Vec<Vec<u8>>,
+    yes: impl FnOnce(&str) -> Accepted,
+    staging: Option<Staging>,
+) -> (Result<ReceiveReport, Error>, Option<Value>) {
     let servers = Servers::start().await;
     let nameplate = mailbox::allocate(&servers.mailbox, "by-hand")
         .await
@@ -819,7 +828,7 @@ async fn from_hand_staged(
     let (answer, received) =
         tokio::join!(sender_by_hand(&servers, nameplate, offer, records), async {
             let incoming = join(&code, servers.relayed()).await?;
-            let yes = inbox.yes(&incoming.id);
+            let yes = yes(&incoming.id);
             Ok(incoming.accept(yes, staging).await)
         });
     (received, answer)
@@ -1117,6 +1126,20 @@ fn codes_and_uris_parse() {
         let uri = format!("wormhole-transfer:4-a?{bad}");
         assert!(parse_code(&uri).unwrap().is_err(), "{bad}");
     }
+}
+
+/// The keys as every Wormhole client derives them, computed with OpenSSL.
+#[test]
+fn derived_keys_match_other_clients() {
+    let key: [u8; 32] = std::array::from_fn(|i| i as u8);
+    assert_eq!(
+        HEXLOWER.encode(&phase_key(&key, "side", "version")),
+        "14b8e0a110940d8abe7f720e394f08601ba21d191507b928ab5763fc2173f48e"
+    );
+    assert_eq!(
+        HEXLOWER.encode(&transit_key(&key)),
+        "9329a646acaba7172c557c7971191ec6a1e287f84abe58c60dce2659c44c2925"
+    );
 }
 
 #[test]
@@ -1533,13 +1556,23 @@ async fn a_bad_folder_saves_nothing() {
     ];
     for (offer, zip, why) in cases {
         let (inbox, room) = (Inbox::new(), Room::new());
-        let case = offer.to_string();
+        let (case, again) = (offer.to_string(), (offer.clone(), zip.clone()));
         let (received, answer) = from_hand_staged(offer, vec![zip], &inbox, room.staging()).await;
         let received = received.unwrap();
-        assert_eq!(received.error, Some(why), "{case}");
+        assert_eq!(received.error, Some(why.clone()), "{case}");
         assert!(answer.is_none_or(|a| a["ack"] != "ok"), "{case}");
         assert_eq!(saved(inbox.dir.path()), [], "{case}");
         assert!(room.is_empty(), "{case}");
+
+        // Straight into a private destination, it ends the same.
+        let shelf = Shelf::default();
+        let (offer, zip) = again;
+        let yes = |_: &str| shelf.yes(&inbox);
+        let (received, answer) = from_hand_into(offer, vec![zip], yes, shelf.staging()).await;
+        assert_eq!(received.unwrap().error, Some(why), "{case}");
+        assert!(answer.is_none_or(|a| a["ack"] != "ok"), "{case}");
+        shelf.has_ended(false);
+        assert!(shelf.0.lock().unwrap().names.is_empty(), "{case}");
     }
     // The same road saves a good one.
     let (inbox, room) = (Inbox::new(), Room::new());
@@ -1553,7 +1586,183 @@ async fn a_bad_folder_saves_nothing() {
     );
 }
 
-async fn a_folder_cancel(from_sender: bool) {
+/// A private destination: it takes files by their ids, and hears their names
+/// at the end.
+#[derive(Clone, Default)]
+struct Shelf(Arc<Mutex<Shelved>>);
+
+#[derive(Default)]
+struct Shelved {
+    files: HashMap<String, Vec<u8>>,
+    names: Vec<(String, String)>,
+    /// Writers that were neither committed nor discarded.
+    open: usize,
+    ends: Vec<bool>,
+    full_after: Option<usize>,
+    fail_commit: bool,
+}
+
+impl Shelf {
+    fn yes(&self, inbox: &Inbox) -> Accepted {
+        let mut accepted = Accepted::new(Box::new(self.clone()), inbox.cancel.token());
+        accepted.events = recorder(&inbox.events, &inbox.connected);
+        accepted
+    }
+
+    fn staging(&self) -> Option<Staging> {
+        Some(Staging::in_destination(4 << 20, 16))
+    }
+
+    fn has_ended(&self, whole: bool) {
+        let shelf = self.0.lock().unwrap();
+        assert_eq!((shelf.open, &shelf.ends[..]), (0, &[whole][..]));
+    }
+}
+
+impl Destination for Shelf {
+    fn prepare(&self, items: &[Item]) -> BoxFuture<Result<(), DeclineReason>> {
+        let mut shelf = self.0.lock().unwrap();
+        assert!(shelf.names.is_empty() && shelf.open == 0);
+        shelf.names = items.iter().map(|i| (i.id.clone(), path_of(i))).collect();
+        Box::pin(async { Ok(()) })
+    }
+
+    fn partial(&self, _: &Item) -> BoxFuture<Option<(u64, SourceReader)>> {
+        Box::pin(async { None })
+    }
+
+    fn open(&self, item: &Item, _: u64) -> BoxFuture<Result<Box<dyn ItemWriter>, FailReason>> {
+        assert_eq!((&item.path, item.size), (&None, None));
+        self.0.lock().unwrap().open += 1;
+        let writer = Shelving {
+            shelf: self.clone(),
+            id: item.id.clone(),
+            bytes: Vec::new(),
+        };
+        Box::pin(async { Ok(Box::new(writer) as Box<dyn ItemWriter>) })
+    }
+
+    fn dir(&self, _: &Item) -> BoxFuture<ItemResult> {
+        unreachable!("only files")
+    }
+
+    fn text(&self, _: &Item) -> BoxFuture<ItemResult> {
+        unreachable!("only files")
+    }
+
+    fn discard_partials(&self) -> BoxFuture<()> {
+        Box::pin(async {})
+    }
+
+    fn finish(&self, whole: bool) -> BoxFuture<Result<(), FailReason>> {
+        self.0.lock().unwrap().ends.push(whole);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct Shelving {
+    shelf: Shelf,
+    id: String,
+    bytes: Vec<u8>,
+}
+
+impl ItemWriter for Shelving {
+    fn write(&mut self, bytes: Bytes) -> BoxFuture<Result<(), FailReason>> {
+        self.bytes.extend_from_slice(&bytes);
+        let full = self.shelf.0.lock().unwrap().full_after;
+        let fits = full.is_none_or(|most| self.bytes.len() <= most);
+        Box::pin(async move { fits.then_some(()).ok_or(FailReason::NotSaved) })
+    }
+
+    fn commit(self: Box<Self>, _: Intent) -> BoxFuture<ItemResult> {
+        let mut shelf = self.shelf.0.lock().unwrap();
+        shelf.open -= 1;
+        if shelf.fail_commit {
+            return Box::pin(async { ItemResult::failed("", FailReason::StorageFull) });
+        }
+        shelf.files.insert(self.id.clone(), self.bytes.clone());
+        Box::pin(async { ItemResult::new("", Status::Received) })
+    }
+
+    fn keep(self: Box<Self>) -> BoxFuture<()> {
+        unreachable!("nothing resumes")
+    }
+
+    fn discard(self: Box<Self>) -> BoxFuture<()> {
+        self.shelf.0.lock().unwrap().open -= 1;
+        Box::pin(async {})
+    }
+}
+
+/// Sends `PHOTOS` to `shelf`, of which the app chose `select`.
+async fn photos_to(shelf: &Shelf, select: Option<Vec<String>>) -> (SendReport, ReceiveReport) {
+    let servers = Servers::start().await;
+    let (_keep, items) = files(&PHOTOS);
+    let pending = offered(items, servers.relayed()).await;
+    let code = pending.code.clone();
+    tokio::join!(pending.send(Events::default()), async {
+        let incoming = join(&code, servers.relayed()).await.unwrap();
+        let mut yes = shelf.yes(&Inbox::new());
+        yes.items = select;
+        incoming.accept(yes, shelf.staging()).await
+    })
+}
+
+/// So its room is needed once: nothing else is written anywhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_destination_takes_a_folder_as_it_unpacks() {
+    let shelf = Shelf::default();
+    let (sent, received) = photos_to(&shelf, None).await;
+    assert!(
+        sent.arrived() && received.arrived(),
+        "{sent:?} {received:?}"
+    );
+    shelf.has_ended(true);
+    let shelved = shelf.0.lock().unwrap();
+    let got = shelved.names.iter().map(|(id, name)| {
+        assert!(received.items.iter().any(|i| i.result.id == *id));
+        (name.as_str(), &shelved.files[id][..])
+    });
+    let mut got: Vec<_> = got.collect();
+    got.sort_unstable();
+    assert_eq!(got, PHOTOS);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_destination_hears_only_the_chosen_names() {
+    let shelf = Shelf::default();
+    let (sent, received) = photos_to(&shelf, Some(vec!["1".to_owned()])).await;
+    let status: Vec<_> = received.items.iter().map(|i| i.result.status).collect();
+    assert_eq!(status, [Status::Skipped, Status::Received, Status::Skipped]);
+    assert!(!sent.arrived() && !received.arrived());
+    assert_eq!(shelf.0.lock().unwrap().names.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_destination_that_is_full_ends_the_receive() {
+    let shelf = Shelf::default();
+    shelf.0.lock().unwrap().full_after = Some(300_000);
+    let (sent, received) = photos_to(&shelf, None).await;
+    let full = Some(Error::NotSaved(FailReason::NotSaved));
+    assert_eq!(received.error, full);
+    assert!(!sent.arrived(), "{sent:?}");
+    shelf.has_ended(false);
+    assert!(shelf.0.lock().unwrap().names.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_destination_that_cannot_commit_ends_the_receive() {
+    let shelf = Shelf::default();
+    shelf.0.lock().unwrap().fail_commit = true;
+    let (sent, received) = photos_to(&shelf, None).await;
+    let full = Some(Error::NotSaved(FailReason::StorageFull));
+    assert_eq!(received.error, full);
+    assert!(!sent.arrived(), "{sent:?}");
+    shelf.has_ended(false);
+    assert!(shelf.0.lock().unwrap().names.is_empty());
+}
+
+async fn a_folder_cancel(from_sender: bool, private: bool) {
     let servers = Servers::start().await;
     let mut first = claimed(100, None, vec![1; 100], false);
     first.item.path = Some("d/first".to_owned());
@@ -1564,13 +1773,17 @@ async fn a_folder_cancel(from_sender: bool) {
         .await
         .unwrap();
     let code = pending.code.clone();
-    let (inbox, room) = (Inbox::new(), Room::new());
+    let (inbox, room, shelf) = (Inbox::new(), Room::new(), Shelf::default());
     let (sent, received, ()) = tokio::join!(
         pending.send(Events::default()),
         async {
             let incoming = join(&code, servers.relayed()).await.unwrap();
-            let yes = inbox.yes(&incoming.id);
-            incoming.accept(yes, room.staging()).await
+            if private {
+                incoming.accept(shelf.yes(&inbox), shelf.staging()).await
+            } else {
+                let yes = inbox.yes(&incoming.id);
+                incoming.accept(yes, room.staging()).await
+            }
         },
         async {
             inbox.connected.notified().await;
@@ -1588,12 +1801,18 @@ async fn a_folder_cancel(from_sender: bool) {
     );
     assert!(room.is_empty());
     assert_eq!(saved(inbox.dir.path()), []);
+    if private {
+        shelf.has_ended(false);
+        assert!(shelf.0.lock().unwrap().names.is_empty());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_folder_cancelled_by_either_side_leaves_nothing() {
-    a_folder_cancel(true).await;
-    a_folder_cancel(false).await;
+    for private in [false, true] {
+        a_folder_cancel(true, private).await;
+        a_folder_cancel(false, private).await;
+    }
 }
 
 /// A server that hands our own messages back as the other side's gets no offer.

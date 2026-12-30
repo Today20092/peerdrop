@@ -28,7 +28,7 @@ use crate::links::{parse_link, read_code, read_link, write_link};
 use crate::network::{self, Network};
 use crate::reply::{self, Exit, Recovery, Reply, Result, send_end, wire_name};
 use crate::serve::by_name;
-use crate::trace::Trace;
+use crate::trace::{Attempt, Trace};
 
 /// The time one connection gets to come about.
 pub const CONNECT: Duration = Duration::from_secs(30);
@@ -315,13 +315,18 @@ pub async fn send(home: &Home, mut args: SendArgs) -> Result<Reply> {
     if let Some(earlier) = &earlier {
         reply = reply.warn("earlier_unfinished", way_on(earlier));
     }
-    if !skipped.is_empty() {
-        let count = skipped.len();
-        let skipped: Vec<_> = skipped.iter().map(ToString::to_string).collect();
-        reply = reply.cut("left_out", skipped, SAVED);
-        reply = reply.warn("left_out", json!({ "count": count }));
+    let left_out = skipped.iter().map(ToString::to_string).collect();
+    Ok(with_left_out(reply, left_out))
+}
+
+/// Tells what was named and is not sent.
+pub fn with_left_out(reply: Reply, left_out: Vec<String>) -> Reply {
+    if left_out.is_empty() {
+        return reply;
     }
-    Ok(reply)
+    let count = json!({ "count": left_out.len() });
+    let reply = reply.cut("left_out", left_out, SAVED);
+    reply.warn("left_out", count)
 }
 
 /// A peer to look around on this network alone, so without the relays and
@@ -751,10 +756,11 @@ pub async fn cancel(home: &Home, id: &str) -> Result<Reply> {
     home.say("cancel", id)?;
     let deadline = Instant::now() + Duration::from_secs(10);
     let taken = || !home.has_word("cancel", id) && (!known || home.claim(id).is_ok());
-    if wait_for(deadline, || taken().then_some(())).await.is_some() {
+    let stopped = wait_for(deadline, || taken().then_some(())).await.is_some();
+    // It heard this, but can wait longer than that for the other peer's receipt.
+    if stopped || !home.take_word("cancel", id)? {
         return Ok(reply(true));
     }
-    home.take_word("cancel", id)?;
     Err(home.no_transfer(id))
 }
 
@@ -967,6 +973,7 @@ struct Peer {
     connected: AtomicBool,
     /// What an earlier attempt had brought over already.
     kept: Arc<AtomicU64>,
+    attempt: Arc<Mutex<Option<Attempt>>>,
     trace: Trace,
 }
 
@@ -987,6 +994,7 @@ impl Peer {
             number: std::sync::OnceLock::new(),
             connected: AtomicBool::new(false),
             kept: Arc::default(),
+            attempt: Arc::default(),
             trace: Trace::default(),
         })
     }
@@ -1004,6 +1012,13 @@ impl Peer {
 
     fn node(&self) -> Node {
         lock(&self.on).0.clone()
+    }
+
+    fn finish_attempt(&self, home: &Home, error: Option<&Error>) {
+        let done = lock(&self.attempt).take();
+        if let Some(done) = done {
+            let _ = done.record(home.folder(), error);
+        }
     }
 
     /// Starts on the networks that this device is on now, if its node can't
@@ -1032,6 +1047,9 @@ impl Peer {
     async fn dial(&self) -> std::result::Result<Session, Error> {
         let mut session = self.node().connect(&self.dialled(), CONNECT).await?;
         session.greet(&profile("peerdrop")).await?;
+        if let Some(attempt) = lock(&self.attempt).as_mut() {
+            attempt.connected(session.active_path());
+        }
         Ok(session)
     }
 
@@ -1058,6 +1076,9 @@ impl Peer {
             (None, None) => node.connect_v2(&self.dialled(), CONNECT, us.as_ref()).await,
         }?;
         self.connected.store(true, Ordering::Relaxed);
+        if let Some(attempt) = lock(&self.attempt).as_mut() {
+            attempt.connected(session.active_path());
+        }
         Ok(session)
     }
 
@@ -1123,13 +1144,13 @@ async fn run_send(
     }
     let peer = peer;
     let work = async |late: &AtomicBool| {
-        let stopped = || canceller.token().is_cancelled() || late.load(Ordering::Relaxed);
+        let stopped = || stop_reason(&canceller, late);
         let broken: fn(&Tried) -> Option<&Error> = |tried| match tried {
             Tried::Sent(report) if report.items.iter().any(|i| i.end == SendEnd::Skipped) => None,
             Tried::Sent(report) => report.error.as_ref(),
             Tried::Forgotten => None,
         };
-        tries(attempts, &peer, stopped, broken, async || {
+        tries(home, attempts, &peer, stopped, broken, async || {
             let options = send_options(home, &id, &peer, &canceller, trying);
             let result = send_once(
                 &id,
@@ -1138,7 +1159,7 @@ async fn run_send(
                 &mut doubt,
                 options,
                 (outboards.as_ref(), digests),
-                stopped,
+                || stopped().is_some(),
             )
             .await;
             crate::volunteer::ended(matches!(
@@ -1155,6 +1176,7 @@ async fn run_send(
     let stops = (&Mutex::new(files), &canceller);
     let (tried, late) = bounded(home, &id, stops, trying.timeout, &peer, work).await?;
     peer.close().await;
+    let cancelled = matches!(&tried, Some(Ok(Tried::Sent(r))) if r.cancelled);
     let mut last = match tried {
         Some(Ok(Tried::Sent(report))) if report.arrived() => {
             doubt.clear();
@@ -1185,11 +1207,13 @@ async fn run_send(
     // Whatever went wrong last, these may have arrived before it.
     let names = record.files.iter().filter(|f| doubt.contains(&f.id));
     let names: Vec<_> = names.map(|f| f.path.clone()).collect();
-    let message = "the bytes were sent, but the receiver did not say that it saved them";
-    let mut reply = Reply::fail(Exit::Unconfirmed, "unconfirmed", message)
-        .with("unconfirmed_items", doubt.len())
-        .cut("unconfirmed", names, SAVED);
-    if let Some(reason) = last.reason().filter(|r| *r != "unconfirmed") {
+    let mut reply =
+        unconfirmed()
+            .with("unconfirmed_items", doubt.len())
+            .cut("unconfirmed", names, SAVED);
+    // Keep the cause even when the final attempt itself has an unconfirmed item.
+    let problem = last.reason().filter(|r| *r != "unconfirmed");
+    if let Some(reason) = problem.or(cancelled.then_some("cancelled")) {
         reply = reply.with("last_problem", reason);
     }
     // The receiver can have said how the others ended (v2 §6.5).
@@ -1354,12 +1378,12 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
     let peer = peer;
     let mut odd = Odd::default();
     let work = async |late: &AtomicBool| {
-        let stopped = || canceller.token().is_cancelled() || late.load(Ordering::Relaxed);
+        let stopped = || stop_reason(&canceller, late);
         let broken: fn(&ReceiveReport) -> Option<&Error> = |report| match report.arrived() {
             true => None,
             false => report.error.as_ref(),
         };
-        tries(trying.attempts, &peer, stopped, broken, async || {
+        tries(home, trying.attempts, &peer, stopped, broken, async || {
             let options = FetchOptions {
                 delivery_id: record.delivery.clone(),
                 accept_new_delivery: false,
@@ -1411,7 +1435,7 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
                 record.delivery = Some(id.clone());
                 record.add_saved(saved(delivery));
                 if let Ok(report) = &got {
-                    odd.note(delivery, report);
+                    odd.note(delivery, named(report));
                 }
             }
             Ok(got)
@@ -1454,28 +1478,44 @@ fn resumed(reply: Reply, kept: &AtomicU64) -> Reply {
     }
 }
 
+fn stop_reason(canceller: &Canceller, late: &AtomicBool) -> Option<Error> {
+    if late.load(Ordering::Relaxed) {
+        return Some(Error::Timeout);
+    }
+    canceller.token().is_cancelled().then_some(Error::Cancelled)
+}
+
 /// Runs `once` up to `most` times, while what broke may pass. `broken` says
 /// what broke in an attempt that did not fail as a whole.
 async fn tries<T>(
+    home: &Home,
     most: u32,
     peer: &Peer,
-    stopped: impl Fn() -> bool,
+    stopped: impl Fn() -> Option<Error>,
     broken: fn(&T) -> Option<&Error>,
     mut once: impl AsyncFnMut() -> Result<std::result::Result<T, Error>>,
 ) -> Result<std::result::Result<T, Error>> {
     let mut attempt = 1;
     loop {
+        *lock(&peer.attempt) = Some(Attempt::default());
         let tried = once().await?;
         let broken = match &tried {
             Ok(done) => broken(done),
             Err(error) => Some(error),
         };
+        peer.finish_attempt(home, broken);
         let begun = attempt > 1 || tried.is_ok() || peer.connected.load(Ordering::Relaxed);
-        if stopped() || attempt == most || !broken.is_some_and(|e| passes(e, begun)) {
+        if stopped().is_some() || attempt == most || !broken.is_some_and(|e| passes(e, begun)) {
             return Ok(tried);
         }
         pause(&mut attempt, broken, &peer.trace).await;
-        peer.follow().await;
+        // The deadline or a cancellation can arrive while we wait or change networks.
+        if stopped().is_none() {
+            peer.follow().await;
+        }
+        if let Some(reason) = stopped() {
+            return Ok(Err(reason));
+        }
     }
 }
 
@@ -1529,6 +1569,8 @@ async fn bounded<T>(
         () = tokio::time::sleep(within) => {}
     }
     late.store(true, Ordering::Relaxed);
+    // Closing the node can turn a dial timeout into a generic connection error.
+    peer.finish_attempt(home, Some(&Error::Timeout));
     let node = peer.node();
     let end = async { tokio::join!(node.close(), &mut work).1 };
     match tokio::time::timeout(Duration::from_secs(20), end).await {
@@ -1597,20 +1639,50 @@ pub fn sent_reply(report: SendReport) -> Reply {
             (name(sent), status, why)
         })
         .collect();
-    let unconfirmed = report.items.iter().any(|i| i.end == SendEnd::Unconfirmed);
+    let ends = report.items.iter().map(|i| i.end);
     let reply = if report.arrived() {
         Reply::ok(json!({ "state": "arrived" }))
-    } else if report.cancelled {
-        Reply::fail(Exit::Cancelled, "cancelled", "the transfer was cancelled")
-    } else if unconfirmed {
-        let message = "the bytes were sent, but the receiver did not say that it saved them";
-        Reply::fail(Exit::Unconfirmed, "unconfirmed", message)
+    } else if let Some(reply) = unsure_or_cancelled(report.cancelled, ends) {
+        reply
     } else if let Some(error) = report.error {
         error.into()
     } else {
         Reply::incomplete(&all)
     };
     with_path(reply.with_items(&all), report.path.as_ref())
+}
+
+fn unconfirmed() -> Reply {
+    let message = "the bytes were sent, but the receiver did not say that it saved them";
+    Reply::fail(Exit::Unconfirmed, "unconfirmed", message)
+}
+
+/// A whole item may already be saved, even after a cancel (v2 §6.7).
+fn unsure_or_cancelled(cancelled: bool, mut ends: impl Iterator<Item = SendEnd>) -> Option<Reply> {
+    if ends.any(|end| end == SendEnd::Unconfirmed) {
+        Some(unconfirmed())
+    } else if cancelled {
+        let message = "the transfer was cancelled";
+        Some(Reply::fail(Exit::Cancelled, "cancelled", message))
+    } else {
+        None
+    }
+}
+
+// Same outcome as the v2 fixture a_cancel_nobody_answers.
+#[test]
+fn an_unconfirmed_item_outranks_a_cancel() {
+    let ends = [SendEnd::Saved, SendEnd::Unconfirmed];
+    for cancelled in [true, false] {
+        let reply = unsure_or_cancelled(cancelled, ends.into_iter()).unwrap();
+        assert_eq!(reply.exit, Exit::Unconfirmed);
+        assert_eq!(reply.reason(), Some("unconfirmed"));
+    }
+    let partial = [SendEnd::Saved, SendEnd::Cancelled];
+    let reply = unsure_or_cancelled(true, partial.into_iter()).unwrap();
+    assert_eq!(reply.exit, Exit::Cancelled);
+    assert_eq!(reply.reason(), Some("cancelled"));
+    assert!(unsure_or_cancelled(false, partial.into_iter()).is_none());
 }
 
 /// Says which way it went at last: straight to an address, or over a relay.
@@ -1666,6 +1738,12 @@ pub fn told(reply: Reply, saved: Vec<String>, count: usize) -> Reply {
         .untrusted(&["saved"])
 }
 
+/// The path that each item was offered with, and its id.
+pub fn named(report: &ReceiveReport) -> impl Iterator<Item = (Option<&String>, &String)> {
+    let items = report.items.iter();
+    items.map(|item| (item.path.as_ref(), &item.result.id))
+}
+
 /// What a person would not expect of the files that were saved.
 #[derive(Default)]
 pub struct Odd {
@@ -1675,10 +1753,15 @@ pub struct Odd {
 
 impl Odd {
     /// Takes in what one attempt saved.
-    pub fn note(&mut self, delivery: &FolderDelivery, report: &ReceiveReport) {
+    /// `items` are the path that each was offered with, and its id.
+    pub fn note<'a>(
+        &mut self,
+        delivery: &FolderDelivery,
+        items: impl Iterator<Item = (Option<&'a String>, &'a String)>,
+    ) {
         let saved = delivery.saved();
-        for item in &report.items {
-            let (Some(asked), Some(at)) = (&item.path, saved.get(&item.result.id)) else {
+        for (asked, id) in items {
+            let (Some(asked), Some(at)) = (asked, saved.get(id)) else {
                 continue;
             };
             if !at.ends_with(asked) {
@@ -1735,7 +1818,7 @@ fn plain(path: &std::path::Path) -> String {
     }
 }
 
-fn result_end(result: &ItemResult) -> (&'static str, Option<String>) {
+pub fn result_end(result: &ItemResult) -> (&'static str, Option<String>) {
     let status = match result.status {
         Status::Saved => "saved",
         Status::Received => "received",
@@ -1789,7 +1872,7 @@ fn collect(record: &Record) -> Result<(Vec<Outgoing>, Vec<LeftOut>)> {
 }
 
 #[allow(clippy::needless_pass_by_value)]
-fn nothing(error: std::io::Error) -> Reply {
+pub fn nothing(error: std::io::Error) -> Reply {
     Reply::fail(Exit::Usage, "nothing_to_send", error.to_string())
 }
 
@@ -1876,12 +1959,18 @@ fn absolute(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
 /// Progress on stderr, at most once in two seconds. Adds to `kept` what an
 /// earlier attempt had brought over.
 fn progress(wanted: bool, peer: &Peer) -> impl Fn(Event) + Send + Sync + use<> {
+    let attempt = peer.attempt.clone();
     let (kept, trace) = (peer.kept.clone(), peer.trace.clone());
     let last = Mutex::new(None::<Instant>);
     move |event| {
         crate::volunteer::saw(&event);
         trace.event(&event);
         match event {
+            Event::Path(ref path) => {
+                if let Some(current) = lock(&attempt).as_mut() {
+                    current.path(path);
+                }
+            }
             Event::Accepted => kept.store(0, Ordering::Relaxed),
             Event::Resumed(bytes) => drop(kept.fetch_add(bytes, Ordering::Relaxed)),
             _ => {}
@@ -1892,7 +1981,7 @@ fn progress(wanted: bool, peer: &Peer) -> impl Fn(Event) + Send + Sync + use<> {
     }
 }
 
-fn show(event: &Event, last: &Mutex<Option<Instant>>) {
+pub fn show(event: &Event, last: &Mutex<Option<Instant>>) {
     match event {
         Event::Path(ActivePath::Direct(addr)) => eprintln!("connected directly to {addr}"),
         Event::Path(ActivePath::Relay(url)) => eprintln!("connected over the relay {url}"),
@@ -1989,4 +2078,61 @@ impl Record {
             Recovery::Check
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_deadline_during_backoff_does_not_count_another_attempt() {
+    use crate::trace::{Fact, connections};
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(Some(dir.path().to_owned())).unwrap();
+    let mut link = Link::new(crate::peer_id(&[1; 32]), Mode::Push);
+    link.addrs.push("127.0.0.1:1".parse().unwrap());
+    let network = Network {
+        local: true,
+        ..Network::default()
+    };
+    let record = Record::new(
+        Kind::Send,
+        None,
+        &link,
+        network,
+        Protocol::V2,
+        home::new_key(),
+    );
+    let peer = Peer::start(&record).await.unwrap();
+    let canceller = Canceller::default();
+    let work = async |late: &AtomicBool| {
+        tries(
+            &home,
+            3,
+            &peer,
+            || stop_reason(&canceller, late),
+            |_: &()| None,
+            async || Ok(Err(Error::Timeout)),
+        )
+        .await
+    };
+    // Simulate an immediate dial failure. The deadline falls in the two-second wait.
+    let stops = (&Mutex::new(None), &canceller);
+    let (_, late) = bounded(
+        &home,
+        &record.id,
+        stops,
+        Duration::from_secs(1),
+        &peer,
+        &work,
+    )
+    .await
+    .unwrap();
+    assert!(late);
+    assert_eq!(connections(dir.path()).unwrap()["timeout"], Fact::Number(1));
+
+    let on_time = AtomicBool::new(false);
+    let (result, ()) = tokio::join!(work(&on_time), async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        canceller.cancel();
+    });
+    assert!(matches!(result.unwrap(), Err(Error::Cancelled)));
+    assert_eq!(connections(dir.path()).unwrap()["timeout"], Fact::Number(2));
 }
