@@ -294,7 +294,7 @@ peerdrop localsend send ./report.pdf --to 192.168.1.20
 
 `discover` prints `to` for each device. It holds the device's fingerprint and address: given to `--to`, no other device gets the files. With an address alone, whoever answers there gets them, and the reply says so with `first_contact`.
 
-If the app asks for a PIN, the command ends with `pin_needed`. Put the PIN in a file and add `--pin-file FILE`. After three wrong ones the device takes no offers for a while (`too_many_tries`).
+If the app asks for a PIN, the command ends with `pin_needed`. Put the PIN in a file and add `--pin-file FILE`. Give the full `to` from `discover` with it: with an address alone, whoever answers there gets the PIN too. After three wrong ones the device takes no offers for a while (`too_many_tries`).
 
 `"state":"acknowledged"` means that the app said it has every file. It is no PeerDrop receipt: LocalSend does not say that it checked the bytes or stored them for good. There is no `check` or `retry` either, as LocalSend cannot go on with a transfer that broke.
 
@@ -304,7 +304,7 @@ To receive, choose a folder. The app shows this computer under the name in `--na
 peerdrop localsend receive --into ./inbox --name my-server --timeout 10m
 ```
 
-Each offer waits up to 3 minutes for `peerdrop approve ID` or `peerdrop decline ID`, as with `serve --ask`. The name of the sender is only what it says, and `proven` tells whether it showed that the fingerprint is its own. `--pin-file` lets senders ask you only after they gave the PIN. It uses TCP and UDP port 53317, which a firewall has to let in: when Windows asks about `peerdrop`, allow it. After a no there, senders get no answer until you allow it in the firewall settings. `serve` and `localsend receive` cannot run in one home at the same time.
+Each offer waits up to 3 minutes for `peerdrop approve ID` or `peerdrop decline ID`, as with `serve --ask`. The name of the sender is only what it says, and `proven` tells whether it showed that the fingerprint is its own. `--pin-file` lets senders ask you only after they gave the PIN. Any device with a private address that reaches this computer can make an offer, so also one elsewhere in an office or VPN network. Public and Tailscale addresses are refused. It uses TCP and UDP port 53317, which a firewall has to let in: when Windows asks about `peerdrop`, allow it. After a no there, senders get no answer until you allow it in the firewall settings. `serve` and `localsend receive` cannot run in one home at the same time.
 
 Times of files and empty folders do not go over. LocalSend's own command line program puts all files that it receives in one folder, whatever folders they came from.
 
