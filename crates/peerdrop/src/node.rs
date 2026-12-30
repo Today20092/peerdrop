@@ -166,7 +166,6 @@ impl Node {
         let node = Self::start_udp(&options).await?;
         #[cfg(feature = "lan-tcp")]
         if options.lan_tcp {
-            let mut node = node;
             let fixed = options.port.filter(|port| *port != 0);
             let sockets = node.endpoint.bound_sockets();
             let udp = sockets.iter().find(|s| s.is_ipv4()).map(SocketAddr::port);
@@ -177,19 +176,28 @@ impl Node {
             };
             // Receivers save one port. Windows can exclude a whole range
             // from TCP alone, so let TCP choose the port on the second try.
-            let tcp = match listen(fixed.or(udp).unwrap_or(0)) {
-                Err(_) if fixed.is_none() => {
+            let (mut node, tcp) = match listen(fixed.or(udp).unwrap_or(0)) {
+                Ok(tcp) => (node, tcp),
+                Err(error) => {
                     node.close().await;
-                    let tcp = listen(0)?;
-                    node = Self::start_udp(&NodeOptions {
-                        key: Some(key),
-                        port: Some(tcp.addr()?.port()),
-                        ..options
-                    })
-                    .await?;
-                    tcp
+                    if fixed.is_some() {
+                        return Err(error);
+                    }
+                    drop(node);
+                    let mut options = options;
+                    options.key = Some(key);
+                    let mut pair = async || {
+                        let tcp = listen(0)?;
+                        options.port = Some(tcp.addr()?.port());
+                        let node = Self::start_udp(&options).await?;
+                        Ok::<_, Error>((node, tcp))
+                    };
+                    // One more attempt if the TCP port was busy for UDP.
+                    match pair().await {
+                        Ok(pair) => pair,
+                        Err(_) => pair().await?,
+                    }
                 }
-                result => result?,
             };
             node.tcp = Some(tcp);
             return Ok(node);
@@ -361,6 +369,9 @@ impl Node {
         drop(self);
         // With no IPv4 address at first startup there may be no port yet.
         if options.port.is_none() {
+            if let Some(tcp) = tcp {
+                tcp.close().await;
+            }
             return Self::start(options).await;
         }
         // The last handle can close on a worker after the endpoint shuts down.
@@ -374,10 +385,16 @@ impl Node {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }
-        let mut next = Self::start_udp(&options).await?;
+        let next = Self::start_udp(&options).await;
         if let Some(tcp) = &tcp {
-            tcp.refresh();
+            if next.is_err() {
+                // A handshake may still hold a clone when the caller retries.
+                tcp.close().await;
+            } else {
+                tcp.refresh();
+            }
         }
+        let mut next = next?;
         next.tcp = tcp;
         Ok(next)
     }

@@ -58,6 +58,7 @@ impl LanTcp {
         let mut listeners = Listeners {
             addr,
             sockets: Vec::new(),
+            has_lan: false,
         };
         listeners
             .follow(&Networks::now())
@@ -241,6 +242,7 @@ struct Listeners {
     /// An explicit binding, or an unspecified address for a node. All share a port.
     addr: SocketAddr,
     sockets: Vec<Listener>,
+    has_lan: bool,
 }
 
 #[derive(Debug)]
@@ -273,6 +275,8 @@ impl Listeners {
         if ip.is_loopback() && targets.is_empty() && networks.holds(&addr) {
             targets.push((ip, 0));
         }
+        // A failed bind on a card does not make loopback usable by a peer.
+        self.has_lan = targets.iter().any(|(ip, _)| !ip.is_loopback());
         self.sockets
             .retain(|listener| targets.contains(&listener.own));
         if targets.is_empty() && ip.is_unspecified() {
@@ -329,7 +333,7 @@ impl Listeners {
             .collect();
         addrs.sort_unstable();
         addrs.dedup();
-        if addrs.iter().any(|a| !a.ip().is_loopback()) {
+        if self.has_lan {
             addrs.retain(|a| !a.ip().is_loopback());
         }
         addrs
@@ -385,6 +389,7 @@ mod tests {
         let mut listeners = Listeners {
             addr: "0.0.0.0:0".parse().unwrap(),
             sockets: Vec::new(),
+            has_lan: false,
         };
         let both = lan(&[("127.0.0.1/8", 1), ("127.0.0.1/8", 2)]);
         listeners.follow(&both).unwrap();
@@ -407,6 +412,7 @@ mod tests {
         let mut listeners = Listeners {
             addr: "0.0.0.0:0".parse().unwrap(),
             sockets: Vec::new(),
+            has_lan: false,
         };
         let here = lan(&[("127.0.0.1/8", 0)]);
         let away = lan(&[("::1/128", 0)]);
