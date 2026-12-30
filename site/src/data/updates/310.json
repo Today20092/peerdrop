@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-30",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "See who can see a transfer",
+      "detail": "The threat model explains what others can learn and which files to keep private. It also describes a proposal for storing keys with the operating system.",
+      "href": "/docs/threat-model"
+    }
+  ]
+}

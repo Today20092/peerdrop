@@ -94,9 +94,17 @@ def policy(info):
     return {key: info[key] for key in ("operation", "route", "target", "identity", "evidence")}
 
 
-def external(app, approved, selection, requirements, items, *, consent=True, **limits):
-    choices = adapter.catalog(approved)
-    ready = dict(RECORD["revisions"]["current"], choices=choices)
+def recorded_native():
+    # The simulation's last native-only recording leaves external support to the wrapper.
+    return RECORD["revisions"]["previous"]
+
+
+def discovery(native, approved):
+    return dict(native, operations=[*native["operations"], "external"], choices=adapter.catalog(approved))
+
+
+def external(app, approved, selection, requirements, items, *, native=None, consent=True, **limits):
+    ready = discovery(recorded_native() if native is None else native, approved)
     want = {"op": "external", "selection": selection, "consent": consent, "requirements": requirements}
     choice = ask(app, ready, want)
     if "stop" in choice:
@@ -111,7 +119,7 @@ def item(data, upload=False):
     return adapter.Item(len(data), digest(data), data if upload else None)
 
 
-def helper_trial(folder, app, manifest, script):
+def helper_trial(folder, app, manifest, script, *, describe_native=recorded_native):
     # Consent names the exact approval. Updating requires an explicit new selection.
     before = digest(app.read_bytes())
     host = Path(adapter.__file__)
@@ -120,30 +128,39 @@ def helper_trial(folder, app, manifest, script):
     upload = manifest["operation"] == "upload"
     items = [item(FILE, True)] if upload else [item(data) for data in TREE]
 
+    native = describe_native()
+
     def picker(approved):
-        ready = dict(RECORD["revisions"]["current"], choices=adapter.catalog(approved))
+        ready = discovery(native, approved)
         return ask(app, ready, {"op": "picker"})
+
+    def select(approved, pin, requirements, **options):
+        return external(app, approved, pin, requirements, items, native=native, **options)
 
     assert picker([]) == {"native": True, "choices": {}}
     current = install(folder, manifest, script)
     assert picker([current]) == {"native": True, "choices": {current.pin: manifest}}
-    assert external(app, [], current.pin, required, items) == ("unavailable", ())
-    assert external(app, [current], current.pin, required, items, consent=False) == ("declined", ())
+    assert select([], current.pin, required) == ("unavailable", ())
+    assert select([current], current.pin, required, consent=False) == ("declined", ())
     impossible = dict(required, evidence="saved")
-    assert external(app, [current], current.pin, impossible, items) == ("unsupported", ())
+    assert select([current], current.pin, impossible) == ("unsupported", ())
     expected = ("acknowledged", ()) if upload else ("received", TREE)
-    observed = external(app, [current], current.pin, required, items, timeout=20)
+    observed = select([current], current.pin, required, consent=True, timeout=20)
     assert observed == expected
+    native = describe_native()
+    assert picker([current]) == {"native": True, "choices": {current.pin: manifest}}
+    assert select([current], current.pin, required, consent=False) == ("declined", ())
     new = install(folder, dict(manifest, version="trial-2"), script)
     assert not adapter.catalog([current])
-    assert external(app, [new], current.pin, required, items) == ("unavailable", ())
+    assert select([new], current.pin, required) == ("unavailable", ())
     assert picker([new])["choices"][new.pin]["version"] == "trial-2"
-    assert external(app, [new], new.pin, required, items, consent=False) == ("declined", ())
+    assert select([new], new.pin, required, consent=False) == ("declined", ())
+    assert select([new], new.pin, impossible) == ("unsupported", ())
     # A second, separately requested job exercises the new installation.
-    assert external(app, [new], new.pin, required, items, consent=True, timeout=20) == expected
+    assert select([new], new.pin, required, consent=True, timeout=20) == expected
     (folder / "helper.py").unlink()
     assert picker([new]) == {"native": True, "choices": {}}
-    assert external(app, [new], new.pin, required, items) == ("unavailable", ())
+    assert select([new], new.pin, required) == ("unavailable", ())
     assert before == digest(app.read_bytes()) and original == digest(host.read_bytes())
     return {
         "protocol": manifest["protocol"],
@@ -151,8 +168,10 @@ def helper_trial(folder, app, manifest, script):
         "release": manifest["release"],
         "host_sha256": before,
         "adapter_host_sha256": original,
+        "helper_sha256": digest(script),
         "package_sha256": current.pin,
         "adapter": manifest["version"],
+        "updated_version": "trial-2",
         "updated": new.pin,
         "updated_outcome": expected[0],
         "removed": True,

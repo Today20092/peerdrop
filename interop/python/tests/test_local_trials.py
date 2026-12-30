@@ -149,6 +149,31 @@ def test_restrictions_are_enforced_before_launch(lab, tmp_path, change, monkeypa
     assert lab.adapter.transfer([pack], pack.pin, lab.policy(lab.UPLOAD), items, consent=False) == ("declined", ())
 
 
+def test_helper_discovery_tracks_native_replacement(lab, tmp_path, monkeypatch):
+    ask = lab.ask
+    phase = []
+    seen = []
+
+    def describe_native():
+        phase.append("before" if not phase else "after")
+        commands = [{"command": "peerdrop send"}, {"command": "peerdrop " + phase[-1]}]
+        return lab.describe({"ok": True, "v": 1, "commands": commands})
+
+    def observe(app, ready, request):
+        assert ready["operations"] == ["send", phase[-1], "external"]
+        seen.append((phase[-1], request["op"], bool(ready["choices"])))
+        return ask(app, ready, request)
+
+    monkeypatch.setattr(lab, "ask", observe)
+    lab.helper_trial(
+        tmp_path / "package", lab.APP, lab.UPLOAD, (LOCAL / "upload.py").read_bytes(), describe_native=describe_native
+    )
+    assert phase == ["before", "after"]
+    for revision in phase:
+        assert (revision, "picker", True) in seen and (revision, "external", True) in seen
+    assert seen[-2:] == [("after", "picker", False), ("after", "external", False)]
+
+
 def test_editor_accepts_a_new_protocol_without_a_known_name(lab, tmp_path):
     info = dict(lab.UPLOAD, protocol="independent-fixture")
     report = lab.helper_trial(tmp_path / "package", lab.APP, info, (LOCAL / "upload.py").read_bytes())
