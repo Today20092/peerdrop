@@ -6,7 +6,8 @@ it to users yet. First run [one test with two real devices](#the-smallest-test-t
 
 1. **The gain is real only on one network, and it is not measured.** The binding uses no STUN or TURN
    server, so it cannot be expected to connect two homes. It has never run between two devices.
-2. **A better relay fixes most of the slowness today**, on every network, with no new cryptography.
+2. **A better relay fixes most of the slowness**, on every network, with no new cryptography. The page can
+   use one today only when [the link that it opens names it](#what-a-person-gains-and-loses).
 3. **iroh wants WebRTC as a transport of its own.** That would give the page we already have a direct
    path, and would leave a second binding with little to add.
 
@@ -49,10 +50,15 @@ iroh calls these relays [suitable for development and hobby use only](https://do
 (read 29 December 2026). But a relay with the command's default limit is already 16 times faster. It
 also works between two homes, and it needs no new protocol.
 
+**Two parts are not finished.** The page can use such a relay when it opens a link that names it. In the command,
+the way to make such a link with the usual route policy is [still an experiment](../../commands.md#run-a-relay-for-others).
+The page's own link always names a public relay, because its setting for another one is
+[only for tests](../../../interop/web/README.md#try-the-peer). So whoever sends to that link gets the slow relay.
+
 ## What it costs
 
-**Code that exists.** 1,597 lines of JavaScript and 537 of Python, with their tests. It has no build
-step and no dependency in the page.
+**Code that exists.** 1,597 lines of JavaScript and 537 of Python, and 579 lines of tests. It has
+no build step and no dependency in the page.
 
 **Code that is missing:**
 
@@ -137,7 +143,7 @@ answer to another offer. That is no review. A reviewer should start with these:
    the `peer_id` could collect addresses.
 2. **A code has no end date in it.** Freshness rests on a new certificate for each code and a wait of
    60 seconds. A service that stores codes needs a rule of its own.
-3. **The same key signs codes, TLS handshakes and token proofs**, each with another start.
+3. **The same key signs codes and TLS handshakes**, each with another start.
    [The draft](rtc-binding.md#7-for-a-reviewer) asks if that is enough.
 
 ## Does it still need a server?
@@ -172,7 +178,7 @@ must refuse the others before it gathers addresses.
 
 | Way | One Wi-Fi | Two networks | New cryptography here | State on 29 December 2026 |
 | --- | --- | --- | --- | --- |
-| **A better relay** for the page | Faster, but the bytes still leave the network | Yes | None | Works today with [`peerdrop relay run`](../../benchmarks/relay.md) and a domain name. Not yet tried from a page on an `https://` site |
+| **A better relay** for the page | Faster, but the bytes still leave the network | Yes | None | Works today with [`peerdrop relay run`](../../benchmarks/relay.md) and a domain name, for [links that name the relay](#what-a-person-gains-and-loses). Not yet tried from a page on an `https://` site |
 | **WebRTC inside iroh** | Yes | Yes, if done fully | None expected: QUIC would still prove both keys inside | iroh [wants it](https://github.com/n0-computer/iroh/discussions/4024) and named May to July 2026 as the earliest time. Release [1.7.0](https://github.com/n0-computer/iroh/releases/tag/v1.7.0) (10 December) does not list it. [An outside attempt](https://github.com/anchalshivank/iroh-webrtc-transport) works by its author's account, with no commit since 10 May. The interface it needs is [experimental](https://docs.iroh.computer/transports/bluetooth) |
 | **WebTransport** to a program | Yes, page to program only | Only to a reachable address | A binding for the browser's key | [In all three engines](https://developer.mozilla.org/en-US/docs/Web/API/WebTransport/WebTransport#browser_compatibility) since Safari 26.4. [The certificate may live two weeks at most](https://www.w3.org/TR/webtransport/#certificate-hashes) (30 July 2026). Chrome [asks the person](https://chromestatus.com/feature/5126430912544768) for a local address since 147 |
 | **`rtc`**, this binding | Yes | Not without STUN | Signed codes | Experiment |
@@ -196,19 +202,22 @@ iPhone, an Android phone and a PC.
 2. **Connect** ten times each from Safari on the iPhone and Chrome on the Android phone. Write down each
    failure, each prompt and the time until the session is open.
 3. **Send 64 MiB** five times each way. Measure from the tap until the receipt.
-4. Do step 3 with today's page and the same phones, through a home relay with its default limit, and
-   once through the public relay.
-5. Switch the phones to mobile data and connect ten times. We expect failures. Success here would be news.
+4. Do step 3 with today's page and the same phones, through a home relay with its default limit, then
+   without limits (`--device-rate none --total-rate none`), and once through the public relay. The page
+   must open a link from the PC that [names the relay](../../commands.md#run-a-relay-for-others).
+5. Switch the phones to mobile data and connect ten times. The page's address must be reachable from the
+   internet for this, because the page also sends its codes there. Count only the tries in which both codes
+   arrived. We expect failures. Success here would be news.
 
 | Result on one Wi-Fi | Then |
 | --- | --- |
 | Fewer than 9 of 10 connections in either browser | **Skip.** People would need the relay anyway |
-| Less than twice as fast as the page through the home relay | **Skip.** It does not pay for a second protocol path |
+| Less than twice as fast as the page through the home relay with its default limit | **Skip.** It does not pay for a second protocol path |
 | Both limits passed | Go on to the conditions below |
 
-These limits are a proposal, set before any measurement. `aiortc` is written in Python and may be slower
-than the network. If the speed stops near the 6 to 7 MB/s seen on one PC, repeat step 3 between two pages
-before you decide.
+These limits are a proposal, set before any measurement. The second one means about 4 MB/s, and `aiortc`
+reached 6 to 7 MB/s on one PC. The relay's default limit is a setting. Without it the page got
+8.2 to 8.7 MB/s, so compare with that speed too before you build anything.
 
 ## Where the acceptance list of #166 stands
 
