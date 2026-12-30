@@ -1537,3 +1537,193 @@ async fn a_folder_cancelled_by_either_side_leaves_nothing() {
     a_folder_cancel(true).await;
     a_folder_cancel(false).await;
 }
+
+/// A server that hands our own messages back as the other side's gets no offer.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_echoing_server_gets_no_offer() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let options = at(format!("ws://{}/v1", listener.local_addr().unwrap()));
+    let phases = Arc::new(Mutex::new(Vec::new()));
+    let seen = phases.clone();
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (_, mut ws) = ServerBuilder::new().accept(stream).await.unwrap();
+        let say = |v: Value| Message::text(v.to_string());
+        let _ = ws
+            .send(say(json!({ "type": "welcome", "welcome": {} })))
+            .await;
+        while let Some(Ok(m)) = ws.next().await {
+            let Some(text) = m.as_text() else { continue };
+            let m: Value = serde_json::from_str(text).unwrap();
+            let reply = match m["type"].as_str().unwrap() {
+                "allocate" => json!({ "type": "allocated", "nameplate": "1" }),
+                "claim" => json!({ "type": "claimed", "mailbox": "m" }),
+                "add" => {
+                    seen.lock()
+                        .unwrap()
+                        .push(m["phase"].as_str().unwrap().to_owned());
+                    json!({ "type": "message", "side": "mirror", "phase": m["phase"], "body": m["body"] })
+                }
+                _ => continue,
+            };
+            let _ = ws.send(say(reply)).await;
+        }
+    });
+    let (_keep, items) = files(&[("a", b"a")]);
+    let report = offered(items, options).await.send(Events::default()).await;
+    assert_eq!(report.error, Some(Error::WrongCode));
+    assert_eq!(*phases.lock().unwrap(), ["pake", "version"]);
+}
+
+/// Changed zips are errors, never a panic or more bytes than offered.
+#[test]
+fn changed_zips_never_panic() {
+    let packed = {
+        use std::io::Write;
+        let level = flate2::Compression::default();
+        let mut e = flate2::write::DeflateEncoder::new(Vec::new(), level);
+        e.write_all(&[5; 5000]).unwrap();
+        e.finish().unwrap()
+    };
+    let plain = zip_of(&[
+        ("a", b"hello"),
+        ("b/c", b"PK\x07\x08PK\x07\x08x"),
+        ("d/", b""),
+    ]);
+    let mut flat = zip_of(&[("x", b"")]);
+    flat[8] = 8;
+    flat.splice(31..31, packed);
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut random = move |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as usize % below
+    };
+    let edges = [0, 1, 8, 0x7f, 0x80, 0xff, b'P', b'K'];
+    for round in 0..3_000 {
+        let mut zip = if round % 3 == 0 {
+            flat.clone()
+        } else {
+            plain.clone()
+        };
+        for _ in 0..=random(4) {
+            let at = random(zip.len());
+            match random(4) {
+                0 => zip[at] = edges[random(edges.len())],
+                1 => zip[at] ^= 1 << random(8),
+                2 => drop(zip.remove(at)),
+                _ => zip.insert(at, edges[random(edges.len())]),
+            }
+        }
+        let mut unpack = zip::Unpack::new(6000, 10);
+        let (mut pieces, mut out) = (Vec::new(), 0);
+        let size = 1 + random(zip.len());
+        let fine = zip.chunks(size).all(|part| {
+            let mut more = unpack.feed(part, &mut pieces);
+            while let Ok(true) = more {
+                more = unpack.more(&mut pieces);
+            }
+            more.is_ok()
+        });
+        for piece in &pieces {
+            if let zip::Piece::Bytes(b) = piece {
+                out += b.len();
+            }
+        }
+        assert!(out <= 6000);
+        if fine {
+            let _ = unpack.finish();
+        }
+    }
+}
+
+/// What a relay does to the first record of the sender.
+#[derive(Clone, Copy, Debug)]
+enum Meddle {
+    Repeat,
+    Swap,
+    Flip,
+    Cut,
+    Reflect,
+}
+
+/// A relay that changes, repeats, swaps, cuts or sends back records.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_that_alters_records_saves_nothing() {
+    use Meddle::{Cut, Flip, Reflect, Repeat, Swap};
+    for how in [Repeat, Swap, Flip, Cut, Reflect] {
+        let servers = Servers::start().await;
+        let relay = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mode = Transit::RelayOnly(relay.local_addr().unwrap().to_string());
+        tokio::spawn(meddle(relay, how));
+        // Two records of one size, then a rest.
+        let contents = vec![7u8; 2 * RECORD + 10];
+        let (_keep, items) = files(&[("big", &contents)]);
+        let pending = offered(items, servers.options(mode.clone())).await;
+        let code = pending.code.clone();
+        let inbox = Inbox::new();
+        let (sent, received) = tokio::join!(pending.send(Events::default()), async {
+            let incoming = join(&code, servers.options(mode)).await.unwrap();
+            let yes = inbox.yes(&incoming.id);
+            incoming.accept(yes, None).await
+        });
+        println!("{how:?}: {:?} / {:?}", sent.error, received.error);
+        assert!(!sent.arrived() && !received.arrived(), "{how:?}");
+        assert_eq!(saved(inbox.dir.path()), [], "{how:?}");
+    }
+}
+
+async fn meddle(relay: TcpListener, how: Meddle) {
+    let mut ends = Vec::new();
+    for _ in 0..2 {
+        let (stream, _) = relay.accept().await.unwrap();
+        let mut stream = BufReader::new(stream);
+        let mut line = String::new();
+        stream.read_line(&mut line).await.unwrap();
+        ends.push(stream);
+    }
+    let mut hellos = Vec::new();
+    for end in &mut ends {
+        end.write_all(b"ok\n").await.unwrap();
+        let mut hello = String::new();
+        end.read_line(&mut hello).await.unwrap();
+        end.read_line(&mut hello).await.unwrap();
+        hellos.push(hello);
+    }
+    if hellos[0].starts_with("transit receiver") {
+        ends.swap(0, 1);
+        hellos.swap(0, 1);
+    }
+    let (mut receiver, mut sender) = (ends.pop().unwrap(), ends.pop().unwrap());
+    sender.write_all(hellos[1].as_bytes()).await.unwrap();
+    receiver.write_all(hellos[0].as_bytes()).await.unwrap();
+    let mut go = [0; 3];
+    sender.read_exact(&mut go).await.unwrap();
+    receiver.write_all(&go).await.unwrap();
+    let mut records = Vec::new();
+    for _ in 0..2 {
+        let len = sender.read_u32().await.unwrap();
+        let mut record = len.to_be_bytes().to_vec();
+        record.resize(4 + len as usize, 0);
+        sender.read_exact(&mut record[4..]).await.unwrap();
+        records.push(record);
+    }
+    match how {
+        Meddle::Repeat => records.insert(1, records[0].clone()),
+        Meddle::Swap => records.swap(0, 1),
+        Meddle::Flip => *records[0].last_mut().unwrap() ^= 1,
+        Meddle::Cut => records.truncate(1),
+        Meddle::Reflect => {
+            let _ = sender.write_all(&records[0]).await;
+        }
+    }
+    if !matches!(how, Meddle::Reflect) {
+        for record in &records {
+            let _ = receiver.write_all(record).await;
+        }
+    }
+    // Both ends hear the hang-up when this returns.
+    let _ = receiver.shutdown().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+}
