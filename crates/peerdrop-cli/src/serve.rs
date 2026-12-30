@@ -87,7 +87,7 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
     };
     home.forget_pending()?;
     let trace = Trace::open(args.trace_out.as_deref(), &args.network)?;
-    let (mut node, mut nearby, link) = open(home, &args).await?;
+    let (mut node, mut nearby, mut link) = open(home, &args).await?;
     let (tell, mut heard) = mpsc::unbounded_channel();
     let host = Arc::new(CliHost {
         home: home.clone(),
@@ -142,12 +142,17 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
                 let _ = tokio::time::timeout(Duration::from_secs(5), node.close()).await;
                 // Its port is free once nothing holds it any more.
                 drop((serving, nearby, node));
-                let link;
                 (node, nearby, link) = open(home, &args).await?;
                 if let Some(nearby) = nearby.as_ref().filter(|_| slot.is_some()) {
                     nearby.show_slot(slot);
                 }
                 serving = answering(&node, &host);
+                ready(&link, &host)?;
+                trace.note("network_changed", []);
+            }
+            fresh = changed_link(&node, &link), if args.network.experimental_lan_tcp => {
+                link = fresh;
+                save_link(home, &link)?;
                 ready(&link, &host)?;
                 trace.note("network_changed", []);
             }
@@ -233,18 +238,37 @@ async fn open(home: &Home, args: &ServeArgs) -> Result<(Node, Option<Nearby>, Li
         None => None,
     };
     let link = node.link(Mode::Push, None).await;
+    save_link(home, &link)?;
+    Ok((node, nearby, link))
+}
+
+fn save_link(home: &Home, link: &Link) -> Result<()> {
     home.set_serving(&Serving {
         peer: link.peer.clone(),
         relays: link.relays.clone(),
         addrs: link.addrs.clone(),
         lan_tcp: link.lan_tcp.clone(),
-    })?;
-    Ok((node, nearby, link))
+    })
 }
 
 fn answering(node: &Node, host: &Arc<CliHost>) -> BoxFuture<()> {
     let (node, host) = (node.clone(), host.clone());
     Box::pin(async move { node.serve(host).await })
+}
+
+/// A late TCP bind can change a link without requiring new sockets. Reopening
+/// the node could lose the port in earlier links. Let `moved` handle changes
+/// that do need a new node, and keep serving while the link is prepared.
+async fn changed_link(node: &Node, published: &Link) -> Link {
+    loop {
+        if node.lan_tcp_addresses() != published.lan_tcp && !node.has_moved() {
+            let fresh = node.link(Mode::Push, None).await;
+            if fresh.lan_tcp != published.lan_tcp && !node.has_moved() {
+                return fresh;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
 }
 
 /// Resolves once `node` has to start again to be on this device's networks, and

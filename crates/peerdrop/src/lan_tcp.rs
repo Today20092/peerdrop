@@ -58,7 +58,6 @@ impl LanTcp {
         let mut listeners = Listeners {
             addr,
             sockets: Vec::new(),
-            announced: None,
         };
         listeners
             .follow(&Networks::now())
@@ -87,24 +86,10 @@ impl LanTcp {
     ///
     /// shortcut: IPv4 only, until somebody has a local network without it.
     pub(crate) fn reachable(&self) -> Vec<SocketAddr> {
-        self.refresh();
-        let mut listeners = lock(&self.listeners);
-        let addrs = listeners.reachable();
-        listeners.announced = Some(addrs.clone());
-        addrs
+        lock(&self.listeners).reachable()
     }
 
-    /// A bind can succeed after an interface first appears. Compare the
-    /// listeners that actually opened with the addresses in the last link.
-    pub(crate) fn link_changed(&self) -> bool {
-        let listeners = lock(&self.listeners);
-        listeners
-            .announced
-            .as_ref()
-            .is_some_and(|last| listeners.reachable() != *last)
-    }
-
-    fn refresh(&self) {
+    pub(crate) fn refresh(&self) {
         let mut listeners = lock(&self.listeners);
         if !*self.closed.borrow() {
             let _ = listeners.follow(&Networks::now());
@@ -256,7 +241,6 @@ struct Listeners {
     /// An explicit binding, or an unspecified address for a node. All share a port.
     addr: SocketAddr,
     sockets: Vec<Listener>,
-    announced: Option<Vec<SocketAddr>>,
 }
 
 #[derive(Debug)]
@@ -391,7 +375,6 @@ mod tests {
         let mut listeners = Listeners {
             addr: "0.0.0.0:0".parse().unwrap(),
             sockets: Vec::new(),
-            announced: None,
         };
         let here = lan(&[("127.0.0.1/8", 0)]);
         let away = lan(&[("::1/128", 0)]);
@@ -410,7 +393,21 @@ mod tests {
         drop(taken);
         listeners.follow(&here).unwrap();
         assert_eq!(listeners.reachable(), [addr]);
-        TcpStream::connect(addr).await.unwrap();
+        let client = TcpStream::connect(addr).await.unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            // Keep a pending connection through another address coming and going.
+            let both = lan(&[("127.0.0.1/8", 0), ("127.0.0.2/8", 0)]);
+            listeners.follow(&both).unwrap();
+            assert_eq!(listeners.reachable().len(), 2);
+            listeners.follow(&here).unwrap();
+            assert_eq!(listeners.reachable(), [addr]);
+        }
+        let (_, peer) = tokio::time::timeout(HANDSHAKE, listeners.sockets[0].socket.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(peer, client.local_addr().unwrap());
     }
 
     #[tokio::test]
@@ -426,20 +423,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_late_bind_needs_one_fresh_link() {
+    async fn a_late_bind_appears_only_after_the_port_is_free() {
         let addr = "127.0.0.1:0".parse().unwrap();
         let here = LanTcp::bind(&[1; 32], addr).unwrap();
         let bound = here.addr().unwrap();
         let absent = lan(&[("::1/128", 0)]);
         lock(&here.listeners).follow(&absent).unwrap_err();
         let taken = std::net::TcpListener::bind(bound).unwrap();
+        here.refresh();
         assert!(here.reachable().is_empty());
-        assert!(!here.link_changed());
         drop(taken);
         here.refresh();
-        assert!(here.link_changed());
         assert_eq!(here.reachable(), [bound]);
-        assert!(!here.link_changed());
     }
 
     #[tokio::test]
@@ -481,7 +476,29 @@ mod tests {
         assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
         let _client = TcpStream::connect(bound).await.unwrap();
         assert_eq!(here.accept().await.unwrap().0.local_addr().unwrap(), bound);
-        assert!(!here.link_changed());
+        assert_eq!(here.reachable(), [bound]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn another_program_on_this_mac_can_use_the_advertised_address() {
+        let Some((ip, _)) = Networks::now()
+            .interfaces()
+            .find(|(ip, _)| ip.is_ipv4() && !ip.is_loopback())
+        else {
+            return;
+        };
+        let here = LanTcp::bind(&[1; 32], SocketAddr::new(ip, 0)).unwrap();
+        let addr = here.reachable()[0];
+        let _client = tokio::time::timeout(HANDSHAKE, TcpStream::connect(addr))
+            .await
+            .unwrap()
+            .unwrap();
+        let (stream, _) = tokio::time::timeout(HANDSHAKE, here.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stream.local_addr().unwrap(), addr);
     }
 
     #[cfg(target_os = "linux")]

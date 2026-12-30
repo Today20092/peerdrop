@@ -1108,12 +1108,17 @@ fn lan_tcp_refreshes_the_served_link_even_outside_local_only() {
     let args = ["serve", "--local", "--experimental-lan-tcp"];
     attach(&machine, HERE);
     let mut serve = Serve::of(Moving::command(&machine, &args), &args);
-    let tcp = |ready: Value| ready["link"].as_str().unwrap().contains("&x-lan-tcp=");
-    assert!(tcp(serve.until("ready")));
+    let tcp = |ready: Value| {
+        peerdrop::v2::link::parse(ready["link"].as_str().unwrap())
+            .unwrap()
+            .lan_tcp
+    };
+    let first = tcp(serve.until("ready"));
+    assert_eq!(first.len(), 1);
     attach(&machine, ELSEWHERE);
-    assert!(!tcp(serve.until("ready")));
+    assert!(tcp(serve.until("ready")).is_empty());
     attach(&machine, HERE);
-    assert!(tcp(serve.until("ready")));
+    assert_eq!(tcp(serve.until("ready")), first);
 }
 
 /// A receiver and a sender that stay on the local network, each with networks

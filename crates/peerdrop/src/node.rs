@@ -266,15 +266,11 @@ impl Node {
         &self.endpoint
     }
 
-    /// A `local_only` node needs new sockets when its networks change.
-    /// A serving LAN TCP node also needs a fresh link if the addresses it
-    /// listens on differ from its last link.
+    /// Whether this device has other local networks than when this node
+    /// started, so that only a new node can use them. Only under `local_only`:
+    /// any other node follows by itself.
     #[must_use]
     pub fn has_moved(&self) -> bool {
-        #[cfg(feature = "lan-tcp")]
-        if self.tcp.as_ref().is_some_and(|tcp| tcp.link_changed()) {
-            return true;
-        }
         let lan = self.lan.as_ref();
         lan.is_some_and(|lan| Lan::now().bindable() != *lan)
     }
@@ -288,6 +284,18 @@ impl Node {
         }
     }
 
+    /// Addresses the experimental TCP listener currently accepts. While
+    /// serving, compare these with [`Link::lan_tcp`] to refresh a published
+    /// link without restarting the node. Empty when the binding is off.
+    #[cfg(feature = "lan-tcp")]
+    #[must_use]
+    pub fn lan_tcp_addresses(&self) -> Vec<SocketAddr> {
+        self.tcp
+            .as_ref()
+            .map(|tcp| tcp.reachable())
+            .unwrap_or_default()
+    }
+
     /// A link to this peer as it can be reached now (§4.3).
     pub async fn link(&self, mode: Mode, token: Option<Secret>) -> Link {
         if !self.route.relayless {
@@ -296,6 +304,10 @@ impl Node {
             let _ = tokio::time::timeout(Duration::from_secs(10), online).await;
         }
         let addr = self.endpoint.addr();
+        #[cfg(feature = "lan-tcp")]
+        if let Some(tcp) = &self.tcp {
+            tcp.refresh();
+        }
         let mut addrs: Vec<SocketAddr> = addr.ip_addrs().copied().collect();
         // Only good on this device, so it goes if there is another.
         if addrs.iter().any(|addr| !addr.ip().is_loopback()) {
@@ -308,11 +320,7 @@ impl Node {
             addrs,
             hosts: Vec::new(),
             #[cfg(feature = "lan-tcp")]
-            lan_tcp: self
-                .tcp
-                .as_ref()
-                .map(|tcp| tcp.reachable())
-                .unwrap_or_default(),
+            lan_tcp: self.lan_tcp_addresses(),
             #[cfg(not(feature = "lan-tcp"))]
             lan_tcp: Vec::new(),
             token,
