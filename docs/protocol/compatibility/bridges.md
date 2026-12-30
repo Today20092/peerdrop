@@ -53,7 +53,8 @@ Not checked: two computers, a relay, other systems, and sending to sendme.
 | The same | Cancelled in LocalSend during 1.5 GB | LocalSend stopped its display, but took and kept every file and answered OK. So `acknowledged` is right |
 | LocalSend → `localsend receive` | Accepted | Every byte the same, folders kept |
 | The same | Declined | No file |
-| The same | Cancelled by either side during 1.5 GB | No file and no part of one. LocalSend did not say that it cancelled, so its case ends as `items_failed` |
+| The same | Cancelled by either side during 1.5 GB | `cancelled`. No file and no part of one |
+| The same | `send --to` of LocalSend stopped with Ctrl+C | It says nothing and the connection drops: `items_failed`. No file and no part of one |
 
 [A model of the receiver's rules](../../../crates/peerdrop-localsend/src/oracle.rs) checks 60 random histories of offers, uploads and cancels, also hostile ones. It noticed all 15 faults that were planted in the receiver.
 
