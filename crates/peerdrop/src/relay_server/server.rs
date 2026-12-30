@@ -38,6 +38,7 @@ pub enum Tls {
     /// With the certificate that the owner gave.
     Files(tokio_rustls::TlsAcceptor),
     /// With a certificate that Let's Encrypt gives for the name.
+    /// Keep polling the associated ACME state for issuance and renewal.
     Acme(tokio_rustls_acme::AcmeAcceptor, Arc<rustls::ServerConfig>),
 }
 

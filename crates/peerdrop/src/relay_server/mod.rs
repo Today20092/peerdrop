@@ -30,9 +30,12 @@
 //! connections, with a tenth of a second of burst credit. Reconnecting does
 //! not reset it. The relay remembers at most 1024 IDs beyond its connection
 //! limit and refuses new IDs if all those allowances are still in use.
-//! A shared 4 MiB/s bucket counts both
-//! directions, with a one-second burst. It includes probes and failed attempts.
-//! At 100 GiB the relay ends connections until the next UTC month.
+//!
+//! The shared 4 MiB/s limit covers both directions and allows a one-second
+//! burst. It counts probes, failed attempts and bytes already buffered before
+//! admission. These bytes also count toward the 100 GiB monthly cap. Even a
+//! stranger who cannot use the relay can exhaust that cap, stopping service
+//! until the next UTC month. Restrict network access to a private relay.
 //! For restart continuity, [save](Usage::save) the count periodically and on
 //! shutdown, then [load](Usage::load) it before starting the next relay.
 //!
@@ -96,6 +99,7 @@ pub enum Access {
     Open,
     /// Check the handshake-proven ID on admission and every second thereafter.
     /// Use a fast in-memory lookup. Avoid blocking, I/O or copying a contact list.
+    /// Return false on lookup errors. A panic during rechecks ends the relay.
     Check(Arc<dyn Fn(EndpointId) -> bool + Send + Sync>),
 }
 
@@ -165,8 +169,8 @@ impl Admissions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Limits {
-    /// Incoming bytes/s per authenticated endpoint, at least 10 and
-    /// clamped to u32::MAX. Defaults to 2 MiB/s.
+    /// Incoming bytes/s read after admission, shared by all of an endpoint's
+    /// connections. At least 10, clamped to u32::MAX. Defaults to 2 MiB/s.
     pub device_rate: Option<u64>,
     /// Combined bytes/s in both directions. Defaults to 4 MiB/s.
     pub total_rate: Option<u64>,

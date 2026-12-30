@@ -359,11 +359,13 @@ The relay listens on port 7443 (`--port`). At start it asks the router to open t
 
 | Option | Default | What it bounds |
 | --- | --- | --- |
-| `--device-rate` | `2M` | What one device may send across all its connections. Use at least 10 bytes per second or `none` |
+| `--device-rate` | `2M` | Incoming traffic after admission, shared by all connections from one device. Use at least 10 bytes per second or `none` |
 | `--total-rate` | `4M` | All traffic together, counted in and out as your line counts it |
 | `--cap` and `--cap-period day` or `month` | `100G` a month | The bytes of one period, in UTC. Once reached, the relay carries nothing until the next period |
 
 The relay also holds at most 1,024 connections at once, and 64 from one address or one IPv6 `/64` network. Connections from the relay's own computer have only the first limit, because a tunnel or proxy there brings everybody. A connection that has not become a relay client after 30 seconds ends.
+
+Probes and failed connections count toward the total rate and data cap. Anyone who can reach the relay can use up that cap. If the relay is for a private network, limit who can reach its listening port.
 
 `relay status` shows the limits, the bytes of this period, the connected devices and whether the relay carries traffic now. It prints numbers and fixed words only, so it is safe to pass on.
 

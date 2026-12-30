@@ -22,8 +22,11 @@ pub fn system_clock() -> Clock {
 /// How long a data cap counts before it starts again, in UTC.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum Period {
+    /// Reset at midnight UTC.
     Day,
+    /// Reset at midnight UTC on the first day of each month.
     #[default]
     Month,
 }
