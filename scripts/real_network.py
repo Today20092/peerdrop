@@ -69,8 +69,12 @@ for operation, files, kib in SHORT:
     INPUTS[f"{operation}-{files}x{kib}k"] = (files, kib << 10, 0)
 
 # The other computer gets this file over ssh's input, so nothing is left there and
-# its shell can be a Unix one, cmd or PowerShell.
-BOOT = "import sys; i = sys.stdin.buffer; exec(compile(i.read(int(i.readline())), 'peer', 'exec'))"
+# its shell can be a Unix one, cmd or PowerShell. The paths come the same way: each
+# of these shells would change some of them, and `clean` deletes below one.
+BOOT = (
+    "import json, sys; i = sys.stdin.buffer; sys.argv += json.loads(i.readline()); "
+    "exec(compile(i.read(int(i.readline())), 'peer', 'exec'))"
+)
 
 
 def encode(report: dict) -> bytes:
@@ -356,14 +360,15 @@ class Far:
     def __init__(self, host, exe, root, python="python3"):
         self.host, self.root = host, root
         if host == "-":
-            command = [sys.executable, "-c", BOOT, "--answer", exe, root]
+            command = [sys.executable, "-c", BOOT]
         else:
             # Double quotes mean the same to sh, cmd and PowerShell.
-            command = ["ssh", "-o", "BatchMode=yes", host, f'{python} -c "{BOOT}" --answer "{exe}" "{root}"']
+            command = ["ssh", "-o", "BatchMode=yes", host, f'{python} -c "{BOOT}"']
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         assert self.process.stdin and self.process.stdout
         source = Path(__file__).read_bytes()
-        self.process.stdin.buffer.write(b"%d\n" % len(source) + source)  # ty: ignore[missing-attribute]
+        start = json.dumps(["--answer", exe, root]).encode() + b"\n%d\n" % len(source)
+        self.process.stdin.buffer.write(start + source)  # ty: ignore[missing-attribute]
         self.process.stdin.flush()
         if root == "-":
             self.root = self.process.stdout.readline().strip()
@@ -396,13 +401,15 @@ def interrupt(here: Side, policy, name, size, rate):
     (section 7.4) make it long at once.
     """
     trace = here.root / f"{name}-first.jsonl"
-    here.start("send", name, policy, "--max-rate", f"{max(1, rate >> 10)}K", "--trace-out", str(trace))
+    kib = max(1, rate >> 10)
+    limit = max(1800, (size >> 10) // kib)  # at that rate, three times what a third of it takes
+    here.start("send", name, policy, "--max-rate", f"{kib}K", "--trace-out", str(trace))
     process = here.running[name]
     start = time.perf_counter()
     try:
         done = 0
         while done < size // 3:
-            if process.poll() is not None or time.perf_counter() - start > 1800:
+            if process.poll() is not None or time.perf_counter() - start > limit:
                 raise RuntimeError(f"{name} was not interrupted in the middle")
             time.sleep(0.2)
             lines = trace.read_text("utf-8").splitlines(keepends=True) if trace.exists() else []
@@ -482,7 +489,8 @@ def contribute(options):
             row = measure(here, far, policy, operation, files, size, unit, rate)
             samples.append(row)
             moved = files * size * (1024 if unit == "file_kib" else MIB)
-            rate = min(rate, moved * 1000 // row["elapsed_ms"] // 2)
+            if operation == "send":  # a fetch uses the other direction
+                rate = min(rate, moved * 1000 // row["elapsed_ms"] // 2)
         data = encode(
             {
                 "client": client,
