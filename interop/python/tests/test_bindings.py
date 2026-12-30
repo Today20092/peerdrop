@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -246,6 +247,37 @@ def test_quic_dials_are_owned_while_the_race_finishes(tmp_path, monkeypatch):
         assert late[0]._transport.is_closing()
 
     asyncio.run(asyncio.wait_for(check(), 10))
+
+
+def test_cancelling_while_other_dials_stop_closes_both_connections(monkeypatch):
+    monkeypatch.setattr(bindings, "HEAD_START", 0)
+
+    async def check():
+        started, stopping = asyncio.Event(), asyncio.Event()
+        closed = []
+
+        async def dial(address):
+            if address == "winner":
+                await started.wait()
+            else:
+                started.set()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    stopping.set()
+                    # The other connection becomes ready as its cancellation arrives.
+                    with suppress(asyncio.CancelledError):
+                        await asyncio.Event().wait()
+            return SimpleNamespace(close=lambda _: closed.append(address))
+
+        race = asyncio.create_task(bindings.race(dial, ["winner", "late"]))
+        await stopping.wait()
+        race.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await race
+        assert sorted(closed) == ["late", "winner"]
+
+    asyncio.run(asyncio.wait_for(check(), 5))
 
 
 def test_attempts_are_limited_and_only_one_connection_stays(monkeypatch):
