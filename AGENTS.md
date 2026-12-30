@@ -19,7 +19,7 @@ Apply [ADR 0001](docs/adr/0001-public-transfer-api.md) before scoping transfer w
 | Change a command | `crates/peerdrop-cli/src/`, its row in `FACTS` (`describe.rs`), then the guide in `docs/commands.md`. Its output follows `docs/adr/0002-command-output-for-agents.md` |
 | Change the website | `site/README.md`. Its /docs pages are the repository's own Markdown, so edit those files |
 | Find any other document, by purpose | `docs/README.md` |
-| Publish a release | `docs/versioning.md`, "Publish a release" |
+| Choose a PR title or version, prepare a release PR or write release notes | `docs/versioning.md`, "Choose a version" and "Publish a release". Never auto-merge a release PR |
 | Tell users about a change they can notice, in the same pull request | `site/README.md`, "What's new": one JSON file named by the pull request |
 | Build and try the release archive, or the library from another project | `scripts/package.py`, `scripts/peerdrop-clean-room.sh` |
 | Check a change for slowdowns | `python scripts/perf.py`, explained in `docs/benchmarks/perf.md` |

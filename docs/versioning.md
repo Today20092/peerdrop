@@ -2,15 +2,27 @@
 
 The [GitHub releases](https://github.com/Today20092/peerdrop/releases) contain the command and checksums for Windows, Linux and macOS. When building from source, record the commit as well as the version.
 
-Three things have versions of their own. A new version of one does not mean a new version of the others.
+For example, both 0.3.0 and 0.3.1 speak the frozen protocol v2.0. A faster transfer or a Windows fix can change the package version while peers keep using the same rules.
 
-| What | Its version | Today |
+| What needs to work together | What to check | Current value |
 | --- | --- | --- |
-| The protocol between two peers | A whole number, in `/peerdrop/1` and `/peerdrop/2` | 1 and 2 are frozen |
-| The Rust library, `peerdrop` | [Cargo's rules](https://doc.rust-lang.org/cargo/reference/semver.html) | `0.3.1` |
-| The command, `peerdrop-cli`, and its JSON output | `peerdrop --version` | `0.3.1` |
+| Two peers | [Protocol](#the-protocol) and capabilities both peers offer | `/peerdrop/1` and `/peerdrop/2`, both frozen |
+| A Rust project and its dependencies | [Rust library](#the-rust-library), command package and Git tag | `peerdrop` and `peerdrop-cli` 0.3.1, tag `v0.3.1` |
+| An app and the command it runs | [Command replies and saved transfers](#the-command-and-its-json) | JSON `v: 1`, record requirements in `needs` |
+| A peer and the tests used to describe it | [Verification kit and packages](#kit-and-reports) | Kit 1.1.0, `report_version` 1 |
+| A web page and the source it describes | [Website](#website) | Git commit and Cloudflare deployment |
 
-PeerDrop 0.3.1 uses the same frozen protocol v2.0 as 0.3.0. The Rust API and command are still on the 0.x release line. Their 1.0 milestone depends on [the public transfer API](https://github.com/Today20092/peerdrop/issues/164) and [the Waft integration](https://github.com/Today20092/waft/issues/843).
+## Choose a version
+
+Use a [Conventional Commit](https://www.conventionalcommits.org/) title for the pull request. The squash merge keeps that title. Before 1.0.0, choose the larger increase required by either package and give both the same version.
+
+| Example change from 0.3.1 | Example title | Next release |
+| --- | --- | --- |
+| Fix, speed improvement or compatible addition | `fix(cli): retry a lost connection` or `feat(cli): add a progress event` | 0.3.2 |
+| An app must change its code, compiler or handling of command output | `feat(cli)!: replace a command option` | 0.4.0 |
+| Only the website changed | `docs(site): clarify when to approve a file` | Deploy the site |
+
+A change that prevents two released peers from exchanging files needs a separate protocol decision. A package version bump alone cannot make that change compatible.
 
 ## Move to version 2
 
@@ -21,9 +33,13 @@ PeerDrop 0.3.1 uses the same frozen protocol v2.0 as 0.3.0. The Rust API and com
 
 ## Publish a release
 
+Only the owner merges a release pull request. This includes requests from `release-plz`, the tool that proposes version changes. Keep auto-merge off. Verify the versions, the command's dependency, `Cargo.lock`, test evidence, upgrade instructions and rollback plan before merging. A release proposal by itself publishes nothing.
+
+The [release proposal workflow](https://github.com/Today20092/peerdrop/blob/main/.github/workflows/release-pr.yml) runs on pushes to `main` once a maintainer configures a GitHub App for this repository. Give the app write access to contents and pull requests only. Store its client ID in the `RELEASE_PLZ_CLIENT_ID` repository variable and its private key in the `RELEASE_PLZ_PRIVATE_KEY` Actions secret. The app lets the proposal's checks start without manual approval. Leave the variable unset to keep proposals off. The workflow has no registry credentials. Publication still follows the checklist below.
+
 An annotated tag on GitHub starts publication of the command archives. The two crates use the [registry checklist](#registry-release-checklist) below.
 
-1. Raise the command and library versions in their Cargo manifests by the rules below. Update the command's library requirement, the lockfile and this table, then merge.
+1. Raise the command and library versions together. Update the command's library requirement and `Cargo.lock`. The bot also runs `uv run --frozen --project interop/python python interop/python/release_docs.py` to refresh both crate READMEs, the version tables, package example, comparison page and [dashboard](protocol/compatibility/dashboard.md). Run it yourself for a manual release. Review the resulting diff and checks before merging.
 2. Replace `VERSION` with the new package version. Write the release notes in `../peerdrop-VERSION.md`, including any changes on the wire and how to upgrade or roll back. Tag the merged commit on `main`. GitHub uses the tag message as the release notes. Use `--cleanup=verbatim` to preserve Markdown headings.
    ```sh
    git tag -a --cleanup=verbatim -F ../peerdrop-VERSION.md vVERSION && git push origin refs/tags/vVERSION
@@ -55,12 +71,18 @@ If a release is broken, withdraw the affected archives and follow the registry c
 
 At the `v0.3.0` tag, `contract_blake3` is `4bd5b7981a183a0663c3e8f174b80640c66789b5633cd430b8a9a821d5231f83`.
 
+CI compares the current inputs with this value. If it changes, inspect the changes to the specification, schema, rules and vectors. Keep the tag's original digest. For a permitted extension, document the new digest and its scope, update the test to use the reviewed revision and repeat the compatibility checks. A new digest alone says nothing about whether an old peer still works.
+
 - A new feature must be a new capability, which a peer without it ignores. [The way in](extensions.md) is the same for everybody.
 - A change that makes two version 2 peers fail together needs version 3, with a new name on the wire.
 
 ## The Rust library
 
-Before `1.0.0`, a change that can break your build raises the middle number, such as `0.1.0` to `0.2.0`. Every other change raises the last number. The same holds for a newer minimum version of Rust, which can also break your build.
+The minimum supported Rust version (MSRV) is 1.92, set by `rust-version` in the root `Cargo.toml`. A higher minimum breaks builds on the oldest supported compiler, so mark that pull request with `!` and name the new minimum in the release notes.
+
+CI runs `cargo semver-checks --package peerdrop` against the latest published library. When a Rust API break requires a minor bump before 1.0, put the change and both new versions in the same owner-reviewed release pull request. A `!` in the title alone cannot pass that check. A passing result covers the public Rust API checks the tool understands. Verify command output, stored records and transfers separately.
+
+**1.0.0 requires the owner's decision.** First settle [the public transfer API](https://github.com/Today20092/peerdrop/issues/164) and [the Waft integration](https://github.com/Today20092/waft/issues/843). Decide whether to keep exposing types from the iroh networking library, such as the endpoint returned by `Node::endpoint`, or hide them behind PeerDrop types. Record which dependency upgrades can break a caller's build. The API check and the full release check must pass before graduation.
 
 Cargo does not see a change in behaviour on the wire. The notes of a release must name each one.
 
@@ -91,6 +113,22 @@ Before `1.0.0`, a change that removes or renames one of these raises the middle 
 
 These are for people, and may change at any time: the text in `message`, what goes to stderr, and `--help`. The options of an experiment, such as `--experimental-code`, may also change at any time.
 
+### An app that runs the command
+
+An app may run `peerdrop` as a separate process, also called a sidecar. Prefer the version tested with the app. To use a different build, check `--version` and `describe` before the first transfer. Require JSON `v: 1` and the commands, options and recovery actions the app uses. Stop before changing a saved delivery if the program is outside the range tested by the app or it lacks a required operation.
+
+For the private Node.js and Bun example, test stable 0.2.x and 0.3.x commands. Treat 0.1.0, prereleases and a new minor line as unsupported until tested. A program that speaks protocol v2 might still give your app unfamiliar command replies. See [package checks](bindings/packages.md).
+
 ## Kit and reports
 
-The verification kit has its own version, and its reports have a `report_version`. A change that breaks a program that reads the reports raises `report_version`.
+The [verification kit](protocol/conformance.md), `peerdrop_kit`, is at 1.1.0. A new test can change the kit version. A change that breaks a reader of the report raises `report_version`, currently 1. Compare the contract digest and test coverage before comparing two results.
+
+| [Other packages](bindings/packages.md) | Version | How to use it |
+| --- | --- | --- |
+| `peerdrop-web` | 0.1.0 | WebAssembly for the browser demo |
+| `peerdrop-py` | 0.1.0 | Build the Python reference peer locally |
+| `peerdrop-local` | 0.3.1 | The private Node.js and Bun example takes the Rust library's version when packed |
+
+## Website
+
+The site deploys continuously from `main`. Identify a build by its Git commit and Cloudflare deployment. The version in a download link identifies the package. Keep the install instructions, support table and examples in step with what users can install. Keep old test results tied to the versions that produced them.

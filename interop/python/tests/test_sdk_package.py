@@ -13,12 +13,18 @@ import zipfile
 from pathlib import Path
 
 import pytest
+import release_docs
 
 ROOT = Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location("sdk_package", ROOT / "scripts" / "sdk_package.py")
 assert spec and spec.loader
 sdk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sdk)
+
+
+def test_the_library_and_command_ship_together():
+    for path, expected in release_docs.pages().items():
+        assert path.read_text("utf-8") == expected, f"refresh {path.name} with interop/python/release_docs.py"
 
 
 def test_example_explains_how_to_run_before_installing_the_wheel(tmp_path):
