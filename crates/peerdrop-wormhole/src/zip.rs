@@ -454,51 +454,31 @@ impl Unpack {
             e.compressed += used as u64;
             if let Some(left) = e.left.as_mut() {
                 *left -= used as u64;
-                if (*left == 0) != ended {
+                // A pause can come after the last input, with output still held.
+                let paused = self.emitted >= FEED_MAX;
+                if (ended && *left != 0) || (!ended && !paused && *left == 0) {
                     return Err(damaged());
                 }
             }
             return Ok(ended);
         }
+        // Stored bytes pause at `FEED_MAX` too.
+        let room = FEED_MAX.saturating_sub(self.emitted);
         if let Some(left) = e.left {
-            let n = avail.min(left as usize);
+            let n = avail.min(left as usize).min(room);
             emit(e, &self.buf[self.at..self.at + n], out, &mut self.room)?;
             self.advance(n);
+            self.emitted += n;
             e.left = Some(left - n as u64);
             e.compressed += n as u64;
             return Ok(left == n as u64);
         }
-        // Stored with a descriptor: the bytes end at the first descriptor
-        // signature whose CRC and sizes match everything before it.
-        loop {
-            let b = &self.buf[self.at..];
-            let Some(k) = b.windows(4).position(|w| w == DESCRIPTOR.to_le_bytes()) else {
-                // A signature may straddle the next bytes.
-                let n = b.len().saturating_sub(3);
-                emit(e, &b[..n], out, &mut self.room)?;
-                e.compressed += n as u64;
-                self.advance(n);
-                return Ok(false);
-            };
-            emit(e, &b[..k], out, &mut self.room)?;
-            e.compressed += k as u64;
-            self.advance(k);
-            let b = &self.buf[self.at..];
-            if b.len() < 16 {
-                return Ok(false);
-            }
-            let size = u64::from(get32(b, 8));
-            if get32(b, 4) == e.crc.clone().finalize()
-                && size == e.size
-                && u64::from(get32(b, 12)) == e.size
-            {
-                return Ok(true);
-            }
-            // Not the end: the signature's first byte is data.
-            emit(e, &b[..1], out, &mut self.room)?;
-            e.compressed += 1;
-            self.advance(1);
-        }
+        let (n, ended) = stored_end(&self.buf[self.at..], e, room);
+        emit(e, &self.buf[self.at..self.at + n], out, &mut self.room)?;
+        e.compressed += n as u64;
+        self.advance(n);
+        self.emitted += n;
+        Ok(ended)
     }
 
     /// Ends `e`, checking it against what the zip `stated` for it.
@@ -520,6 +500,37 @@ impl Unpack {
         }
         self.seen.push(e.seen);
         Ok(State::Header)
+    }
+}
+
+/// A stored entry with a descriptor ends at the first descriptor signature
+/// whose CRC and sizes match everything before it. How many bytes of `b` are
+/// the entry's, at most `room`, and whether it ends there. A signature that
+/// does not match is data, handed on with the rest as one piece.
+fn stored_end(b: &[u8], e: &Unpacking, room: usize) -> (usize, bool) {
+    let (mut crc, mut hashed, mut from) = (e.crc.clone(), 0, 0);
+    loop {
+        let signature = DESCRIPTOR.to_le_bytes();
+        let Some(k) = b[from..].windows(4).position(|w| w == signature) else {
+            // A signature may straddle the next bytes.
+            return (b.len().saturating_sub(3).max(from).min(room), false);
+        };
+        let k = from + k;
+        if k > room {
+            return (room, false);
+        }
+        if b.len() - k < 16 {
+            return (k, false);
+        }
+        let size = e.size + k as u64;
+        if u64::from(get32(b, k + 8)) == size && u64::from(get32(b, k + 12)) == size {
+            crc.update(&b[hashed..k]);
+            hashed = k;
+            if get32(b, k + 4) == crc.clone().finalize() {
+                return (k, true);
+            }
+        }
+        from = k + 1;
     }
 }
 
@@ -755,6 +766,47 @@ mod tests {
                 assert!(unpack(&zip, record).is_err(), "{case}, records of {record}");
             }
         }
+    }
+
+    /// A stored entry full of descriptor signatures comes out in few large
+    /// pieces, no more than [`FEED_MAX`] in one go.
+    #[test]
+    fn signatures_inside_a_stored_entry_make_no_small_pieces() -> Result<()> {
+        let data = DESCRIPTOR.to_le_bytes().repeat(FEED_MAX / 2 + 3);
+        let plan = Plan::new(vec![("x".to_owned(), data.len() as u64)])?;
+        let mut zip = plan.local_header(0);
+        zip.extend_from_slice(&data);
+        let mut unpack = Unpack::new(u64::MAX, 10);
+        let (mut pieces, mut got) = (Vec::new(), Vec::new());
+        let mut more = unpack.feed(&zip, &mut pieces)?;
+        loop {
+            assert!(pieces.len() <= 2, "{} pieces", pieces.len());
+            for piece in pieces.drain(..) {
+                if let Piece::Bytes(b) = piece {
+                    assert!(b.len() <= FEED_MAX);
+                    got.extend_from_slice(&b);
+                }
+            }
+            if !more {
+                break;
+            }
+            more = unpack.more(&mut pieces)?;
+        }
+        // Under a descriptor's length waits: one could start there.
+        assert!(data.starts_with(&got) && data.len() - got.len() < 16);
+        Ok(())
+    }
+
+    /// A deflated file a little over a pause unpacks: its input is all used
+    /// while output is still held.
+    #[test]
+    fn deflated_files_just_over_a_pause_unpack() -> Result<()> {
+        for extra in [0, 1, 4, 9, 14, 300] {
+            let data = vec![0; FEED_MAX + extra];
+            let zip = deflated_zip(&data, data.len() as u32, 1, 0, false);
+            assert_eq!(unpack(&zip, zip.len())?[0].1.len(), data.len(), "{extra}");
+        }
+        Ok(())
     }
 
     fn bytes_in(pieces: &mut Vec<Piece>) -> usize {
