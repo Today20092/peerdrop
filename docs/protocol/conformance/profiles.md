@@ -1,6 +1,6 @@
 # Can these two programs exchange a file?
 
-Draft **peerdrop-profiles/1** for `/peerdrop/2`. The [table](profiles.json) describes what to try
+**peerdrop-profiles/1** describes connection choices for `/peerdrop/2`. The [table](profiles.json) describes what to try
 before a connection. A result of `iroh` means try that binding. Only an authenticated session,
 two valid hellos, consent, and the actual transfer can establish the outcome. This document adds
 no fields to links or packets.
@@ -69,7 +69,7 @@ needs a distinct, explicitly supported format or an out-of-band choice. An old r
 only an unknown hint can still try iroh and fail. Do not advertise that as compatible.
 Any new hint or discovery format goes through the [extension process](../../extensions.md).
 
-**Decision for this draft.** Keep iroh as the common native binding, following the
+**Version 2.0 recommendation.** Keep iroh as the common native binding, following the
 [connection decision](../../research.md#connection-choices). It already connects the native and
 relay-only browser implementations. Changing this recommendation needs a maintainer decision
 recording paired results in both directions, deployment cost, policy and identity equivalence,

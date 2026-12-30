@@ -1,0 +1,17 @@
+{
+  "date": "2026-12-29",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Build a peer for protocol v2.0",
+      "detail": "The core rules and seven stable features are now fixed. Experiments can still change. Use --protocol 1 to create a link for an older peer.",
+      "href": "/docs/versioning#move-to-version-2"
+    },
+    {
+      "kind": "fixed",
+      "title": "Build the version you tried to install",
+      "detail": "If the download cannot run on Linux or macOS, the installer now shows the build command for that version and keeps your existing copy.",
+      "href": "/docs/commands#install-the-command"
+    }
+  ]
+}

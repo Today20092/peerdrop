@@ -10,7 +10,7 @@ import Page from "@/layouts/page.astro"
 const unreviewed = [
   {
     title: "Spoken codes and pairing",
-    body: "Built in Rust and Python from RFC 9382 (SPAKE2), off by default. They stay off until an outside cryptographer reviews them. Use a link for anything that matters.",
+    body: "Built in Rust and Python from RFC 9382 (SPAKE2), off by default. No person outside the project has reviewed them. Use a link for anything that matters.",
   },
   {
     title: "Access tokens",
@@ -87,7 +87,10 @@ const exposed = [
 
   <section class="flex flex-col gap-6">
     <SectionHeading title="Not reviewed from outside">
-      These are built and tested, and waiting for other eyes.
+      These are built and tested. An experiment with cryptography or a new way
+      to get access stays off by default until several AI models from different
+      companies have reviewed it, each on its own. A person may review any of
+      this at any time.
     </SectionHeading>
     <dl class="grid gap-x-10 gap-y-6 md:grid-cols-2">
       {unreviewed.map((u) => (

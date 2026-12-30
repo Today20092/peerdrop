@@ -21,6 +21,27 @@ def steps(monkeypatch, failing):
     return ran
 
 
+@pytest.mark.parametrize(
+    ("error", "ci", "passed", "skipped"),
+    [
+        (b"", False, True, False),
+        (b"Executable doesn't exist", False, True, True),
+        (b"Executable doesn't exist", True, False, True),
+        (b"browser crashed", False, False, False),
+    ],
+)
+def test_browser_check_uses_the_headless_shell(monkeypatch, error, ci, passed, skipped):
+    ran = steps(monkeypatch, None)
+    monkeypatch.setattr(check, "wasm_tools", lambda: ({}, None))
+    monkeypatch.setenv("CI", "true" if ci else "")
+    # A working headless shell needs no full browser at Chromium's executable_path.
+    probe = types.SimpleNamespace(returncode=int(bool(error)), stdout="", stderr=error)
+    monkeypatch.setattr(check.subprocess, "run", lambda *args, **kwargs: probe)
+    ok, missing = check.web()
+    assert ok is passed and bool(missing) is skipped
+    assert ("browser tests" in ran) == (not error)
+
+
 @pytest.mark.parametrize("failing", ["build cli", "build examples"])
 def test_a_failed_build_fails_the_rust_steps_without_the_live_exchange(monkeypatch, failing):
     ran = steps(monkeypatch, failing)

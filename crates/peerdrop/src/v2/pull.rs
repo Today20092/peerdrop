@@ -11,7 +11,7 @@ use tokio::sync::watch;
 use super::client::{close, protocol_error};
 use super::frame::optional_object;
 use super::persistent::Hub;
-use super::route::is_local;
+use super::route::{is_local, lost};
 use super::serve::{Handled, Serving};
 use super::session::{Control, alone, broken};
 use super::{Auth, Close, Message, Offer, Session, capability};
@@ -136,11 +136,14 @@ impl Hub {
         if !fetch.valid() {
             return Err(Error::Invalid("this is no delivery id".into()));
         }
-        // A person may have to allow it.
+        // A person may take time to allow it. The device can leave the LAN
+        // meanwhile without the connection reporting a new path.
+        let routes = self.negotiated.routes();
         let offer = tokio::select! {
             biased;
             offer = answer(control, &fetch) => offer?,
             () = options.cancel.cancelled() => return Err(Error::Cancelled),
+            error = lost(&self.conn, &self.ours, |path| routes.control_on(path), None) => return Err(error),
             () = n0_future::time::sleep(ANSWER) => return Err(Error::Timeout),
         };
         let other = wanted.is_some_and(|id| id != offer.delivery());

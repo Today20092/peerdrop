@@ -1,14 +1,14 @@
 # PeerDrop commands
 
-
-
 - **Move files from a script or a terminal:** [the `peerdrop` command](#install-the-command).
 - **Let an AI agent do it:** [the skill](#give-it-to-an-ai-agent) that comes with the command.
 - **Build it into a Rust program:** [the library](https://github.com/Today20092/peerdrop/tree/main/crates/peerdrop).
-- **Write your own, in any language:** [the v2 draft](protocol/peerdrop-v2.md), [frozen v1](protocol/peerdrop-v1.md) and [the test cases](#write-your-own).
+- **Write your own, in any language:** [version 2](protocol/peerdrop-v2.md), [frozen v1](protocol/peerdrop-v1.md) and [the test cases](#write-your-own).
 - **Report a problem:** [the issue tracker](https://github.com/Today20092/peerdrop/issues).
 
 ## Install the command
+
+The installers use the latest published release. Check `peerdrop --version` after installation. [Version 0.3.0](https://github.com/Today20092/peerdrop/releases/tag/v0.3.0) was the first release to implement the frozen v2.0 rules.
 
 On Linux and macOS:
 
@@ -27,10 +27,10 @@ This puts the program for your system into `~/.local/bin`, after it compared the
 There are archives for Windows (x86_64), Linux (x86_64, aarch64) and macOS (arm64, x86_64). For another system, build it with [Rust](https://rustup.rs) and a C compiler:
 
 ```sh
-cargo install --locked --git https://github.com/Today20092/peerdrop peerdrop-cli
+cargo install --locked peerdrop-cli
 ```
 
-If an app or a job depends on it, add `--rev COMMIT` to keep the version you tested. `git ls-remote https://github.com/Today20092/peerdrop HEAD` prints the newest commit.
+This installs the latest [command on crates.io](https://crates.io/crates/peerdrop-cli). To build a particular revision, run `cargo install --locked --git https://github.com/Today20092/peerdrop --rev COMMIT peerdrop-cli` with the commit you tested. See [upgrading and rolling back](versioning.md#move-to-version-2).
 
 To do it by hand, take an archive and its checksum from [the releases](https://github.com/Today20092/peerdrop/releases). Compare them, unpack the archive, and put the folder on your `PATH`:
 
@@ -158,7 +158,7 @@ peerdrop send ./report.pdf ./photos --to inbox.secret --id job-42 --route-policy
 peerdrop check job-42
 ```
 
-Use `check` if the first process died or reported `unconfirmed`. Stop at `arrived`. If the reply offers a retry, use the same ID. A request to allow another copy needs the owner's permission. `direct_only` rules out relayed payloads. For a strictly local transfer, [set the route on both devices](#stay-on-this-network). A repeated ID keeps the saved route. Conflicting route options return `id_in_use` before transmission.
+Use `check` if the first process died or reported `unconfirmed`. Stop at `arrived`. If the reply offers a retry, use the same ID. A request to allow another copy needs the owner's permission. `direct_only` rules out relayed payloads. Between two networks it can find no way at all: [it failed 6 of 6 times](support.md#known-limits) from a phone on mobile data to a home network. For a strictly local transfer, [set the route on both devices](#stay-on-this-network). A repeated ID keeps the saved route. Conflicting route options return `id_in_use` before transmission.
 
 To omit the optional app name, version, device name and kind from a v2 greeting, add `--no-labels` to `send` or `fetch`. Each side still knows the other's authenticated peer ID. This option does not hide file names or network addresses. A retry or a repeat of the same job ID keeps the omission. Version 1 refuses this option.
 
@@ -201,7 +201,10 @@ Use one argument per path. A directory selects only the directory entry.
 An unknown or ambiguous name leaves the question open and returns
 `not_found`. If the question has expired, check `pending` again.
 Without `--item`, approval takes the whole offer. Use `peerdrop decline
-QUESTION` to take nothing.
+QUESTION` to take nothing. Before stopping a temporary server, wait for
+`decline` to return. The server gives the sender two seconds to close the
+connection after a refusal. The command can take a little longer to report
+the local decision. If the connection broke, the sender may still be unsure.
 
 An intentional subset gives the sender a `partial` result. Check
 `items.counts.saved` and `items.counts.skipped`. Skipped files stay on
@@ -312,13 +315,32 @@ Some networks block this search, and some systems don't permit it. A link works 
 
 ## Get files from Waft
 
-Make a link to a folder of yours, as [above](#send-files-to-a-program), but add `--protocol 1`: Waft doesn't read links of version 2 yet. Give it to the person. They paste it into **Link or code** on Waft's Receive screen, and Waft asks what to send.
+Make a link to a folder of yours, as [above](#send-files-to-a-program), and give it to the person. They paste it into **Link or code** on Waft's Receive screen, and Waft asks what to send.
 
-A link to files you share goes in the same place, also with `--protocol 1`, and Waft fetches them.
+A link to files you share goes in the same place, and Waft fetches them.
+
+This needs Waft 0.16.0 or later. Waft 0.15.0 reads only links of version 1: add `--protocol 1` when you create the token.
 
 ## Stay on this network
 
 `--local` alone skips public address lookup, router port mapping and relays. It can still dial public or VPN addresses in the link. Use the route policy below to limit which addresses PeerDrop may contact.
+
+When `serve` reuses the saved UDP port or you choose one with `--port`,
+it also tries to listen on that port over IPv6. If IPv6 is unavailable
+or that IPv6 port is busy, the IPv4 listener still works. Get a fresh
+link after a restart if the previous address or port no longer works.
+
+On an IPv6-only network, ask for a link with a reachable IPv6 address.
+An IPv4 address alone can time out even when a gateway translates between
+IPv6 and IPv4. See the [NAT64 trial](benchmarks/real-network.md#ipv6-and-an-ipv4-receiver).
+
+With `--route-policy direct_only`, a proxy in `HTTPS_PROXY` or `ALL_PROXY`
+(including lowercase spellings) turns off HTTPS address lookup and fallback
+DNS servers for that peer. The command still uses the addresses in the link
+and the system's DNS servers. This restriction also applies if `NO_PROXY`
+lists an exception, unless that is `*`. If the only address was available through
+HTTPS, a direct transfer may now report `no_route`. Ask for a new link
+with a reachable address.
 
 With `--route-policy local_only` on both machines, PeerDrop uses no relay and no lookup, and connects only over the network that both devices are on. It does not go over a VPN, and it ignores devices that call from elsewhere. If the other device is not on this network, the transfer stops with `no_route`.
 
@@ -342,6 +364,11 @@ peerdrop send ./report.pdf --to inbox.secret --route-policy private_only --relay
 - `--ca FILE`: the certificate of your own authority, if your servers use one.
 
 All three are optional, and the first two can be given more than once. Without any, only the addresses in the link are tried. If your servers don't answer, the transfer stops with `no_route` and uses no others. The names of your servers are looked up in the system's DNS, unless you give a `dns://` server.
+
+If a private HTTP or HTTPS lookup would use an environment proxy, PeerDrop
+stops before it contacts the service. Add the lookup host to `NO_PROXY` if
+you can reach it directly, or omit that lookup. A proxy in the environment
+does not configure a relay. Use a direct HTTPS endpoint for private lookups.
 
 In the reply, `path` says which way a transfer went: `{"direct": "192.168.1.5:4000"}` or `{"relay": "https://relay.example/"}`.
 
@@ -380,7 +407,7 @@ The relay also holds at most 1,024 connections at once, and 64 from one address 
 
 `relay status` shows the limits, the bytes of this period, the connected devices and whether the relay carries traffic now. It prints numbers and fixed words only, so it is safe to pass on.
 
-**Whether it works.** `relay check URL` reaches any relay from the machine it runs on. `relay check` without a URL asks another relay to reach yours from outside and gives the reason if it cannot: `closed`, `certificate`, `not_relay`, `wrong_key` or `private`. Many routers do not lead a home's own public address back inside, so a check from the same network proves nothing. With no other relay to ask, the reason is `no_checker`: run `relay check URL` on a machine elsewhere.
+**Whether it works.** `relay check URL` reaches any relay from the machine it runs on. The URL starts with `https://`. `relay check` without a URL asks another relay to reach yours from outside and gives the reason if it cannot: `closed`, `certificate`, `not_relay`, `wrong_key` or `private`. Many routers do not lead a home's own public address back inside, so a check from the same network proves nothing. With no other relay to ask, the reason is `no_checker`: run `relay check URL` on a machine elsewhere.
 
 **Being found (experiment).** With `--announce`, the relay signs an entry with its key, address and limits, lists it, sends it to the relays it knows, and passes on theirs ([specification, §11.8](protocol/peerdrop-v2.md)). A relay that receives an entry first reaches that relay itself. It is off by default: nobody outside the project has reviewed the signing yet, and a device uses the list only when you ask it to (see below). `--seed FILE` names the first relays to ask.
 
@@ -522,18 +549,22 @@ On GitHub, the `package` workflow runs this on Windows (x86_64), Linux (x86_64, 
 
 ## Write your own
 
-[The spec](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md) is written to be implemented without Waft's code. It is free to use: CC0-1.0, or MIT OR Apache-2.0.
+[Version 2](protocol/peerdrop-v2.md) and [version 1](protocol/peerdrop-v1.md) are frozen. You can implement either without our code. Use the specifications under CC0-1.0 or MIT OR Apache-2.0.
 
 - [The test cases](https://github.com/Today20092/peerdrop/tree/main/docs/protocol/fixtures) are plain JSON, and [this guide](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/conformance.md) shows how to run them against any program.
-- [A small Python version](https://github.com/Today20092/peerdrop/tree/main/interop/python) was written from the spec alone and exchanges files with Waft.
+- [A small Python version](https://github.com/Today20092/peerdrop/tree/main/interop/python) was written from the specification alone and exchanges files with the command.
 
 ## What works today
 
 - **The command and the Rust library:** Windows, macOS and Linux.
-- **Waft on a computer or Android:** sends and receives, by link or on the same network, and lets programs in through App access. The Android app has been tested on an emulator, not yet on a phone.
+- **Waft on a computer or Android:** sends and receives, by link or on the same network, and lets programs in through App access.
 - **Waft in a browser:** opens a program's link to send or receive. It has no App access and can't find programs on the network. Large files are slow, because a browser always goes through a relay.
-- **iPhone:** there is no app yet.
+- **iPhone and iPad:** not supported. Nobody has tried them.
+- **Two Android phones with each other:** not tested.
+- **Spoken codes and pairing:** off by default, because nobody outside the project has reviewed their cryptography. `--experimental-code` turns them on. Use a link for anything that matters.
 
-The command writes links of version 2, which is a draft, and reads both. For a program that knows only version 1, such as Waft, create the token with `--protocol 1`. `serve` answers both.
+[What version 2.0 supports](support.md) lists each system with its proof. No person outside the project has [reviewed the security](../SECURITY.md) yet.
+
+The command writes version 2 links and reads both versions. For a program that knows only version 1, create the token with `--protocol 1`. `serve` answers both.
 
 Version 1 is frozen: what speaks it today will still work with later programs. Programs built on the draft (version 0) can't connect to it. [How to update one](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md#7-version-1-and-later).

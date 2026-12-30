@@ -1,6 +1,6 @@
 """The kit's adapter for the web page: python browser_peer.py SITE [--downloads] [--vectors] [--firefox]
 
-It opens the page in Chromium or Firefox. Only Chromium supports killing the browser by PID.
+On a crash, stop the peer's worker in both browsers, then kill Chromium.
 A page is only reached by a relay, so
 the kit needs --relay. `--downloads` takes the page's storage away.
 """
@@ -196,9 +196,16 @@ class Adapter:
             finally:
                 server.shutdown()
 
-    def crash(self):
-        if hasattr(self, "peer"):
-            self.peer.kill()
+    async def crash(self):
+        if not hasattr(self, "peer"):
+            return
+        # A renderer can outlive Chromium and forget a stranger's pages on disconnect.
+        try:
+            for worker in self.peer.page.workers:
+                await worker.evaluate("() => self.close()")
+        finally:
+            if not self.firefox:
+                self.peer.kill()
 
 
 if __name__ == "__main__":

@@ -3,6 +3,8 @@
 import hashlib
 import importlib.util
 import os
+import platform
+import subprocess
 import tarfile
 import zipfile
 from pathlib import Path
@@ -56,6 +58,25 @@ def test_a_damaged_archive_is_refused(tmp_path):
     with pytest.raises(SystemExit, match="checksum"):
         package.unpack(archive, tmp_path / "bad")
     assert not (tmp_path / "bad").exists()
+
+
+@pytest.mark.skipif(
+    platform.system() != "Linux" or platform.machine() not in {"aarch64", "x86_64"}, reason="Linux archive"
+)
+def test_installer_suggests_the_matching_tag_when_the_binary_cannot_run(tmp_path):
+    program = tmp_path / "peerdrop"
+    program.write_bytes(b"#!/bin/sh\nexit 1\n")
+    package.pack(program, f"{platform.machine()}-unknown-linux-gnu", "1.2.3", 1_700_000_000, tmp_path)
+    into = tmp_path / "bin"
+    env = os.environ | {
+        "PEERDROP_FROM": tmp_path.as_uri(),
+        "PEERDROP_VERSION": "1.2.3",
+        "PEERDROP_INSTALL_DIR": str(into),
+    }
+    result = subprocess.run(["sh", ROOT / "scripts/install.sh"], env=env, capture_output=True, text=True)
+    assert result.returncode != 0
+    assert "--tag v1.2.3 peerdrop-cli" in result.stderr
+    assert not (into / "peerdrop").exists()
 
 
 def test_the_smoke_test_runs_what_the_guides_show():

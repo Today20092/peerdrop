@@ -1,0 +1,44 @@
+{
+  "ok": true,
+  "crate": "peerdrop-0.2.0.crate",
+  "bytes": 601881,
+  "sha256": "0db9bbf700f463bad5398f61c1443b1fdd18f05fef076934ffe37f7ec449908c",
+  "version": "0.2.0",
+  "license": "MIT OR Apache-2.0",
+  "rust-version": "1.92",
+  "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
+  "target": "x86_64-pc-windows-msvc",
+  "system": "Windows 11",
+  "example": "examples/swap.rs",
+  "python": {
+    "version": "0.1.0",
+    "send": "saved",
+    "refused": true,
+    "fetch": "saved",
+    "wheel": "peerdrop_py-0.1.0-py3-none-any.whl",
+    "bytes": 154967,
+    "sha256": "4f07d8908f8f2d8fc9f083ea572ebe709c9329665ed2cf3ea533c4540911c83c"
+  },
+  "javascript": {
+    "package": "peerdrop-local-0.2.0.tgz",
+    "bytes": 5893,
+    "sha256": "031bcc73ea884b1a7a5fd32dab085154f04bb56e6e56cc4d4503e6ee675305ec",
+    "cli": "f9754319f6c445c21c6ec053dac0135c8927e8e4e54f7a8ab7c5a96907bc8f9b",
+    "version": "0.2.0",
+    "example": "swap.mjs",
+    "node": {
+      "version": "0.1.0",
+      "send": "saved",
+      "refused": true,
+      "fetch": "saved",
+      "runtime": "v26.15.1"
+    },
+    "bun": {
+      "version": "0.1.0",
+      "send": "saved",
+      "refused": true,
+      "fetch": "saved",
+      "runtime": "1.5.0"
+    }
+  }
+}

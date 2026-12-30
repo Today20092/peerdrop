@@ -140,9 +140,10 @@ pub struct Accepted {
 }
 
 impl Accepted {
-    /// Keep the offer's order even if a host returns the selection in a
-    /// different order. Paged offers may have hundreds of thousands of ids.
-    pub(crate) fn select(&self, take: &mut Vec<Item>) {
+    /// Leaves in `take` only the items that the host accepted, in the offer's
+    /// order whatever the host's was. Paged offers may have hundreds of
+    /// thousands of ids.
+    pub fn select(&self, take: &mut Vec<Item>) {
         if let Some(wanted) = &self.items {
             let selected: HashSet<_> = wanted.iter().collect();
             take.retain(|item| selected.contains(&item.id));
