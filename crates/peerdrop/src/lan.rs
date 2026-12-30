@@ -11,8 +11,8 @@ use netdev::ipnet::IpNet;
 /// it would learn late that one is gone.
 const FRESH: std::time::Duration = crate::v2::route::LOOK;
 
-/// The local networks at one moment, each with the scope id that an IPv6
-/// address on it has here, or 0.
+/// The local networks at one moment, each with its interface index (the
+/// scope id for a link-local IPv6 address), or 0 if unknown.
 ///
 /// shortcut: a VPN that looks like a network card to the system, such as a TAP
 /// device or ZeroTier, counts as local; let its owner name it if that matters.
@@ -50,9 +50,17 @@ impl Lan {
         let interfaces = netdev::get_interfaces();
         let attached = interfaces.iter().filter(|i| i.is_up() && !is_tunnel(i));
         let networks = attached.flat_map(|i| {
-            let v4 = i.ipv4.iter().map(|net| (IpNet::V4(*net), 0));
+            let v4 = i.ipv4.iter().map(move |net| (IpNet::V4(*net), i.index));
             let scopes = i.ipv6_scope_ids.iter().copied();
-            v4.chain(i.ipv6.iter().map(|net| IpNet::V6(*net)).zip(scopes))
+            let v6 = i.ipv6.iter().zip(scopes).map(move |(net, scope)| {
+                let index = if net.addr().is_unicast_link_local() {
+                    scope
+                } else {
+                    i.index
+                };
+                (IpNet::V6(*net), index)
+            });
+            v4.chain(v6)
         });
         Self(networks.filter(|(net, _)| is_local_network(net)).collect())
     }
@@ -60,6 +68,11 @@ impl Lan {
     /// This device's own address on each of them, with its prefix.
     pub(crate) fn networks(&self) -> impl Iterator<Item = IpNet> {
         self.0.iter().map(|(net, _)| *net)
+    }
+
+    #[cfg(feature = "lan-tcp")]
+    pub(crate) fn interfaces(&self) -> impl Iterator<Item = (IpAddr, u32)> {
+        self.0.iter().map(|(net, index)| (net.addr(), *index))
     }
 
     /// Those that a socket can be on, in an order that does not change.

@@ -3,13 +3,15 @@
 //! network that blocks UDP.
 
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::Duration;
 
 use iroh::{EndpointId, SecretKey};
 use rustls::pki_types::{CertificateDer, ServerName};
+use socket2::{Domain, Socket, Type};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
@@ -19,6 +21,7 @@ use crate::lan::Lan as Networks;
 use crate::lan_quic::{HANDSHAKE, peer_id, race, route, tls};
 use crate::mux::Mux;
 use crate::serve::{Handshakes, Host, Server, came_from};
+use crate::state::lock;
 use crate::v2;
 use crate::wire::Profile;
 
@@ -30,7 +33,7 @@ use crate::wire::Profile;
 /// lost packet there holds back only its own stream.
 #[derive(Debug, Clone)]
 pub struct LanTcp {
-    listener: Arc<TcpListener>,
+    listeners: Arc<Mutex<Listeners>>,
     server: Arc<rustls::ServerConfig>,
     client: Arc<rustls::ClientConfig>,
     id: EndpointId,
@@ -52,13 +55,15 @@ impl LanTcp {
     /// [`bind`](Self::bind), also on all networks of this device.
     pub(crate) fn listen(key: &[u8; 32], addr: SocketAddr) -> Result<Self, Error> {
         let (server, client) = tls(key)?;
-        let listen = || {
-            let listener = std::net::TcpListener::bind(addr)?;
-            listener.set_nonblocking(true)?;
-            TcpListener::from_std(listener)
+        let mut listeners = Listeners {
+            addr,
+            sockets: Vec::new(),
         };
+        listeners
+            .follow(&Networks::now())
+            .map_err(Error::connection)?;
         Ok(Self {
-            listener: Arc::new(listen().map_err(Error::connection)?),
+            listeners: Arc::new(Mutex::new(listeners)),
             server: Arc::new(server),
             client: Arc::new(client),
             id: SecretKey::from_bytes(key).public(),
@@ -73,7 +78,7 @@ impl LanTcp {
 
     /// Where it listens.
     pub fn addr(&self) -> Result<SocketAddr, Error> {
-        self.listener.local_addr().map_err(Error::connection)
+        Ok(lock(&self.listeners).addr)
     }
 
     /// Where peers on the local networks of this device can reach a
@@ -81,19 +86,9 @@ impl LanTcp {
     ///
     /// shortcut: IPv4 only, until somebody has a local network without it.
     pub(crate) fn reachable(&self) -> Vec<SocketAddr> {
-        let Ok(here) = self.addr() else {
-            return Vec::new();
-        };
-        let networks = Networks::now();
-        let ips = networks.networks().map(|net| net.addr());
-        let mut ips: Vec<_> = ips.filter(IpAddr::is_ipv4).collect();
-        // Only good on this device, so it goes if there is another.
-        if ips.iter().any(|ip| !ip.is_loopback()) {
-            ips.retain(|ip| !ip.is_loopback());
-        }
-        ips.into_iter()
-            .map(|ip| SocketAddr::new(ip, here.port()))
-            .collect()
+        let mut listeners = lock(&self.listeners);
+        let _ = listeners.follow(&Networks::now());
+        listeners.reachable()
     }
 
     /// Connects to `peer` at the first of `addrs` that answers, and greets it.
@@ -173,10 +168,15 @@ impl LanTcp {
     pub(crate) async fn answer(&self, host: Arc<dyn Host>, server: Server) {
         let handshakes = Handshakes::default();
         let mut closed = self.closed.subscribe();
+        let mut check = tokio::time::interval(Duration::from_secs(1));
         loop {
             let (stream, from) = tokio::select! {
                 _ = over(&mut closed) => return,
-                came = self.listener.accept() => match came {
+                _ = check.tick() => {
+                    let _ = lock(&self.listeners).follow(&Networks::now());
+                    continue;
+                }
+                came = self.accept() => match came {
                     Ok(came) => came,
                     // Too many open files, perhaps. That passes.
                     Err(_) => {
@@ -208,11 +208,136 @@ impl LanTcp {
         }
     }
 
+    async fn accept(&self) -> std::io::Result<(TcpStream, SocketAddr)> {
+        std::future::poll_fn(|cx| {
+            let mut listeners = lock(&self.listeners);
+            for (i, listener) in listeners.sockets.iter().enumerate() {
+                if let Poll::Ready(came) = listener.socket.poll_accept(cx) {
+                    listeners.sockets.rotate_left(i + 1);
+                    return Poll::Ready(came);
+                }
+            }
+            Poll::Pending
+        })
+        .await
+    }
+
     /// Ends every connection, and waits a moment so that the peers hear it.
     pub async fn close(&self) {
         self.closed.send_replace(true);
         let _ = tokio::time::timeout(Duration::from_secs(3), self.closed.closed()).await;
     }
+}
+
+#[derive(Debug)]
+struct Listeners {
+    /// An explicit binding, or an unspecified address for a node. All share a port.
+    addr: SocketAddr,
+    sockets: Vec<Listener>,
+}
+
+#[derive(Debug)]
+struct Listener {
+    own: (IpAddr, u32),
+    socket: TcpListener,
+}
+
+impl Listeners {
+    /// Retire only listeners whose interface went away. A failed bind is
+    /// retried on the next look and never gets into a link.
+    fn follow(&mut self, networks: &Networks) -> std::io::Result<()> {
+        let addr = self.addr;
+        let ip = addr.ip().to_canonical();
+        let wanted = |&(own, index): &(IpAddr, u32)| {
+            if ip.is_unspecified() {
+                return own.is_ipv4();
+            }
+            let other =
+                matches!(addr, SocketAddr::V6(v6) if v6.scope_id() != 0 && v6.scope_id() != index);
+            own == ip && !other
+        };
+        let mut targets: Vec<_> = networks.interfaces().filter(wanted).collect();
+        // A loopback alias such as 127.0.0.2 need not be listed separately.
+        if ip.is_loopback() && targets.is_empty() && networks.holds(&addr) {
+            targets.push((ip, 0));
+        }
+        self.sockets
+            .retain(|listener| targets.contains(&listener.own));
+        if targets.is_empty() && ip.is_unspecified() {
+            return Ok(());
+        }
+        let mut last = std::io::Error::from(std::io::ErrorKind::AddrNotAvailable);
+        for own in targets {
+            if self.sockets.iter().any(|listener| listener.own == own) {
+                continue;
+            }
+            let mut here = self.addr;
+            if ip.is_unspecified() {
+                here.set_ip(own.0);
+            }
+            let socket = match listen(here, own) {
+                Ok(socket) => socket,
+                Err(error) => {
+                    last = error;
+                    continue;
+                }
+            };
+            let port = socket.local_addr()?.port();
+            self.addr.set_port(port);
+            self.sockets.push(Listener { own, socket });
+            // Linux delivers a connection to this device's own LAN address
+            // over loopback. A socket kept to the LAN card won't hear it.
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            if !own.0.is_loopback() {
+                here.set_port(port);
+                if let Ok(socket) = listen(here, (IpAddr::from([127, 0, 0, 1]), 0)) {
+                    self.sockets.push(Listener { own, socket });
+                }
+            }
+        }
+        if self.sockets.is_empty() {
+            return Err(last);
+        }
+        Ok(())
+    }
+
+    fn reachable(&self) -> Vec<SocketAddr> {
+        let mut addrs: Vec<_> = self
+            .sockets
+            .iter()
+            .map(|listener| SocketAddr::new(listener.own.0, self.addr.port()))
+            .collect();
+        addrs.sort_unstable();
+        addrs.dedup();
+        if addrs.iter().any(|a| !a.ip().is_loopback()) {
+            addrs.retain(|a| !a.ip().is_loopback());
+        }
+        addrs
+    }
+}
+
+/// The kernel answers the SYN before accept. Windows uses the bound address
+/// to choose the card. On Unix keep the socket to it before it can answer.
+fn listen(addr: SocketAddr, (own, index): (IpAddr, u32)) -> std::io::Result<TcpListener> {
+    let socket = Socket::new(Domain::for_address(addr), Type::STREAM, None)?;
+    socket.set_nonblocking(true)?;
+    #[cfg(unix)]
+    {
+        socket.set_reuse_address(true)?;
+        // Older Linux may refuse the option. Only loopback has no other
+        // route to consider before we know who is calling.
+        if let Err(error) = crate::nearby::keep_on(&socket, own, index)
+            && !(addr.ip().to_canonical().is_loopback()
+                && error.kind() == std::io::ErrorKind::PermissionDenied)
+        {
+            return Err(error);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (own, index);
+    socket.bind(&addr.into())?;
+    socket.listen(128)?;
+    TcpListener::from_std(socket.into())
 }
 
 /// Waits for the end of a [`LanTcp`]. `false` if nobody can end it any more.
@@ -232,6 +357,61 @@ fn proved(tls: &rustls::CommonState) -> Option<EndpointId> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::lan::lan;
+
+    #[tokio::test]
+    async fn listeners_come_and_go_on_one_port() {
+        let mut listeners = Listeners {
+            addr: "0.0.0.0:0".parse().unwrap(),
+            sockets: Vec::new(),
+        };
+        let here = lan(&[("127.0.0.1/8", 0)]);
+        let away = lan(&[("::1/128", 0)]);
+        listeners.follow(&here).unwrap();
+        let [addr] = listeners.reachable()[..] else {
+            panic!("expected one listener")
+        };
+        assert_eq!(addr.ip(), IpAddr::from([127, 0, 0, 1]));
+        assert_ne!(addr.port(), 0);
+        assert_eq!(listeners.sockets[0].socket.local_addr().unwrap(), addr);
+        listeners.follow(&away).unwrap();
+        assert!(listeners.reachable().is_empty());
+        let taken = std::net::TcpListener::bind(addr).unwrap();
+        assert!(listeners.follow(&here).is_err());
+        assert!(listeners.reachable().is_empty());
+        drop(taken);
+        listeners.follow(&here).unwrap();
+        assert_eq!(listeners.reachable(), [addr]);
+        TcpStream::connect(addr).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_explicit_ipv6_listener_keeps_its_address() {
+        let addr = "[::1]:0".parse().unwrap();
+        if !Networks::now().holds(&addr) {
+            return;
+        }
+        let here = LanTcp::bind(&[1; 32], addr).unwrap();
+        let bound = here.addr().unwrap();
+        assert_eq!(bound.ip(), addr.ip());
+        let _client = TcpStream::connect(bound).await.unwrap();
+        assert_eq!(here.accept().await.unwrap().0.local_addr().unwrap(), bound);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_card_is_chosen_before_accept_and_kept_after_it() {
+        use socket2::SockRef;
+
+        let here = LanTcp::bind(&[1; 32], "127.0.0.1:0".parse().unwrap()).unwrap();
+        let device = SockRef::from(&lock(&here.listeners).sockets[0].socket)
+            .device()
+            .unwrap();
+        assert_eq!(device.as_deref(), Some(&b"lo"[..]));
+        let _client = TcpStream::connect(here.addr().unwrap()).await.unwrap();
+        let (stream, _) = here.accept().await.unwrap();
+        assert_eq!(SockRef::from(&stream).device().unwrap(), device);
+    }
 
     /// TLS over TCP also takes a client that names no protocol at all.
     #[tokio::test]
@@ -253,7 +433,7 @@ mod tests {
                 connector.connect(name, stream).await
             };
             let answer = async {
-                let (stream, _) = there.listener.accept().await.unwrap();
+                let (stream, _) = there.accept().await.unwrap();
                 TlsAcceptor::from(there.server.clone()).accept(stream).await
             };
             let (_dialled, answered) = tokio::join!(dial, answer);

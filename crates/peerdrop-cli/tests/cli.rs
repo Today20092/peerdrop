@@ -1092,7 +1092,7 @@ fn version_1_says_that_it_cannot_pause() {
     assert_eq!(ended(&sending.wait_with_output().unwrap()).0, 7);
 }
 
-/// The networks that a `local_only` program of `machine` finds from now on.
+/// The networks that a program of `machine` finds from now on.
 fn attach(machine: &Machine, networks: &str) {
     // At once, as the program may be reading it.
     std::fs::write(machine.path("networks.new"), networks).unwrap();
@@ -1101,6 +1101,20 @@ fn attach(machine: &Machine, networks: &str) {
 
 const HERE: &str = "127.0.0.1/8";
 const ELSEWHERE: &str = "::1/128";
+
+#[test]
+fn lan_tcp_refreshes_the_served_link_even_outside_local_only() {
+    let machine = Machine::new();
+    let args = ["serve", "--local", "--experimental-lan-tcp"];
+    attach(&machine, HERE);
+    let mut serve = Serve::of(Moving::command(&machine, &args), &args);
+    let tcp = |ready: Value| ready["link"].as_str().unwrap().contains("&x-lan-tcp=");
+    assert!(tcp(serve.until("ready")));
+    attach(&machine, ELSEWHERE);
+    assert!(!tcp(serve.until("ready")));
+    attach(&machine, HERE);
+    assert!(tcp(serve.until("ready")));
+}
 
 /// A receiver and a sender that stay on the local network, each with networks
 /// of its own, and a big file on its way between them.
