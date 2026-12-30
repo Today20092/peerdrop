@@ -65,7 +65,7 @@ async def showing(peer, slot: int):
 async def slots(me: str, within: float, wanted: int | None = None, lan_tcp=False) -> dict[str, tuple]:
     """The peers here that show a code: id -> (slot, link). With `wanted`, it ends soon after the
     first peer in that slot. With `lan_tcp`, the links hold where the peers listen with that binding,
-    and no address if they do not."""
+    and no address if they do not. To save such a link, use `bindings.with_hints`: `a=` is for iroh."""
     found, first, asking = {}, asyncio.Event(), set()
 
     async def look(zeroconf, service, name):

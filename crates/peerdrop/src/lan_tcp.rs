@@ -25,6 +25,7 @@ use crate::mux::Mux;
 use crate::serve::{Handshakes, Host, Server, came_from};
 use crate::state::lock;
 use crate::v2;
+use crate::v2::route::Ours;
 use crate::wire::Profile;
 
 /// A peer that listens and dials on the local network over TCP, without iroh,
@@ -197,7 +198,11 @@ impl LanTcp {
     /// Answers peers until [`close`](Self::close).
     pub async fn serve(&self, host: Arc<dyn Host>) {
         host.state().clone().recover().await;
-        self.answer(host, Server::on(route())).await;
+        let route = Ours {
+            lan_tcp: self.listening(),
+            ..route()
+        };
+        self.answer(host, Server::on(route)).await;
     }
 
     pub(crate) async fn answer(&self, host: Arc<dyn Host>, server: Server) {

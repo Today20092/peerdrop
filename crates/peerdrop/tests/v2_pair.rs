@@ -377,6 +377,39 @@ async fn paired_devices_reach_each_other_over_tcp() {
     assert!(kept(&host, &phone).lan_tcp.is_empty());
 }
 
+/// An app may listen without a node. What it says replaces what its link said.
+#[cfg(feature = "lan-tcp")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listener_without_a_node_says_where_it_listens() {
+    let host = Device::new("desk").await;
+    let options = NodeOptions {
+        key: Some(fresh_key()),
+        lan_tcp: true,
+        ..NodeOptions::default()
+    };
+    let home = Arc::new(tempfile::tempdir().unwrap());
+    let guest = Device::start_with("laptop", home, options).await;
+    let tcp = peerdrop::lan_tcp::LanTcp::bind(&host.key, "127.0.0.1:0".parse().unwrap()).unwrap();
+    let (serving, person) = (tcp.clone(), host.person.clone());
+    let task = tokio::spawn(async move { serving.serve(person).await });
+    host.open(PairBy::Qr);
+    let (answers, yes) = (&host.person.answers, Answer::default());
+    answers.lock().unwrap().insert(guest.node.id(), yes);
+
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let outdated = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut link = Link::new(tcp.id(), Mode::Push);
+    link.addrs = vec![silent.local_addr().unwrap()];
+    link.lan_tcp = vec![outdated.local_addr().unwrap(), tcp.addr().unwrap()];
+    let pairing = guest.node.pair(&link, SOON, guest.state(), None);
+    let (profile, how) = (guest.person.profile(), PairAs::default());
+    let pairing = pairing.await.unwrap();
+    pairing.confirm(guest.state(), &profile, how).await.unwrap();
+    assert_eq!(kept(&guest, &host).lan_tcp, [tcp.addr().unwrap()]);
+    tcp.close().await;
+    task.await.unwrap();
+}
+
 /// A paired device may say that it listens where others do. This device then
 /// goes there, but says nothing that is for the paired one.
 #[cfg(feature = "lan-tcp")]
