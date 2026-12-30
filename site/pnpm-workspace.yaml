@@ -5,3 +5,9 @@ allowBuilds:
   sharp: true
   msw: false
   workerd: true
+
+# svgo 4.1.0, which Astro brings in, still asks for versions with known security problems.
+# Remove both lines when svgo asks for css-select 7 and css-what 8 itself.
+overrides:
+  "svgo>css-select": ^7.0.0
+  "svgo>css-what": ^8.1.0

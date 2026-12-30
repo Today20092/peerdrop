@@ -16,7 +16,12 @@ These reports show what three version 2 peers of this repository do when the [ve
 The [web page](../../../interop/web/README.md) has two **partial** reports from Chromium 161.0.8219.4 on Windows.
 All 12 selected [durable storage checks](browser-durable.json) and all 8 [download checks](browser-handed_off.json) passed.
 Only the durable run covers recovery after a crash. Neither run establishes full browser conformance.
-The selected checks are `BROWSER` in [compatibility.py](../../../interop/python/compatibility.py). The [browser tests](../../../interop/python/browser/test_browser.py) run those checks and also verify that the receiver can pause and cancel a transfer in durable mode.
+The selected checks are `BROWSER` in [compatibility.py](../../../interop/python/compatibility.py). The [browser tests](../../../interop/python/browser/test_browser.py) also check that a receiver with durable storage can pause and cancel a transfer.
+
+In Chromium and Firefox, the test adapter removes delivery records from durable storage. The page must report an unknown outcome and ignore any remaining partial file. Downloads have no durable record to forget.
+
+A separate browser test exercises the page's own cleanup. It copies and dates records in a temporary profile so the next delivery finds 550 records. The sender checks which deliveries the page remembers after applying the 30-day and 500-record limits. When the sender retries an expired delivery, the page requests every group again. The test checks the saved bytes.
+
 A rule that a partial report did not observe is **incomplete** in a [comparison](#compare-a-change-with-its-base), never a pass.
 The default command refreshes only the four native reports. Check the browser reports against the same contract before publishing.
 
@@ -26,7 +31,9 @@ For a release candidate, run the full Chromium matrix from a clean checkout. Cho
 uv run --frozen --project interop/python python interop/python/compatibility.py --out ../candidate-reports --browser-full
 ```
 
-This runs the native checks and both browser storage modes. It builds a separate page under `target/web-kit` with the `kit-vectors` feature. The browser loads that WebAssembly module to evaluate public link, route and fingerprint fixtures. Normal builds omit the test export. A passing route calculation does not establish that the browser can dial directly. It still uses a relay. Inspect each report for unsupported checks and manual requirements before making a support claim.
+This runs the native checks and both browser storage modes. It builds a separate page under `target/web-kit` with the `kit-vectors` feature. The browser loads that WebAssembly module to check public fixtures for links, address hints, fingerprints, routes, labels, manifest digests, token IDs and operation proofs. Normal builds omit the test export.
+
+These checks run before a peer opens. The page still needs a relay to connect. An answer for a token fixture says nothing about issuing a token, checking a proof during a transfer or revoking access. Inspect each report for unsupported checks and manual requirements before making a support claim.
 
 ### Full browser run, 29 December 2026
 

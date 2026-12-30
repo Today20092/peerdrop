@@ -2,8 +2,9 @@
 //! programs, using the sources and destinations of [`peerdrop`].
 //!
 //! [`allocate`] makes a code and sends to whoever types it; [`parse_code`] and
-//! [`receive`] join a sender. This is an adapter crate: it keeps the rules of
-//! `docs/bindings/adapter-crates.md` and never opens a PeerDrop session.
+//! [`receive`] join a sender. This is an adapter crate: it keeps
+//! [the rules for one](https://github.com/Today20092/peerdrop/blob/main/docs/bindings/adapter-crates.md)
+//! and never opens a PeerDrop session.
 //!
 //! Written from the protocol documents
 //! (<https://github.com/magic-wormhole/magic-wormhole-protocols>) and checked
@@ -12,7 +13,7 @@
 //! `sha2`.
 //!
 //! Tested against the Python program 0.25.0 and wormhole-william 1.0.8, both
-//! ways, on one Windows computer (`docs/protocol/compatibility/wormhole.md`).
+//! ways, [on one Windows computer](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/compatibility/wormhole.md#the-rust-crate).
 //! **Not yet tested** with other Magic Wormhole programs, between two
 //! computers, or on other systems.
 //!

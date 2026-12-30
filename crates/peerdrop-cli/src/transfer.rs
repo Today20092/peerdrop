@@ -1136,7 +1136,7 @@ async fn run_send(
         };
         tries(attempts, &peer, stopped, broken, async || {
             let options = send_options(home, &id, &peer, &canceller, trying);
-            Ok(send_once(
+            let result = send_once(
                 &id,
                 &peer,
                 items()?,
@@ -1145,7 +1145,13 @@ async fn run_send(
                 (outboards.as_ref(), digests),
                 stopped,
             )
-            .await)
+            .await;
+            crate::volunteer::ended(matches!(
+                &result,
+                Ok(Tried::Sent(report))
+                    if trying.max_rate.is_none() && report.error.is_none() && report.arrived()
+            ));
+            Ok(result)
         })
         .await
     };
@@ -1402,6 +1408,10 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
                     .await
             };
             let got = got.await;
+            crate::volunteer::ended(
+                got.as_ref()
+                    .is_ok_and(|report| report.error.is_none() && report.arrived()),
+            );
             if let Some((id, delivery)) = &*lock(&offered) {
                 record.delivery = Some(id.clone());
                 record.add_saved(saved(delivery));

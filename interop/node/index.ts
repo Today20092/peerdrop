@@ -18,11 +18,54 @@ export type Outcome =
   | "declined"
   | "cancelled"
   | "link_damaged"
+  | "unsupported"
   | "failed"
   | "unconfirmed"
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function run(
+  executable: string,
+  args: string[]
+): Promise<{ code: unknown; text: string }> {
+  const limits =
+    args[0] === "describe"
+      ? { timeout: 10000, maxBuffer: 1048576 }
+      : { maxBuffer: 65536 }
+  return new Promise((resolve) => {
+    const child = execFile(
+      executable,
+      args,
+      { encoding: "utf8", windowsHide: true, ...limits },
+      (error, text) => resolve({ code: error ? error.code : 0, text })
+    )
+    child.stdin?.end()
+  })
+}
+
+// Version 0.1 also speaks v1 JSON but can offer a send on a fetch link.
+async function support(
+  executable: string
+): Promise<"supported" | "unsupported" | "unconfirmed"> {
+  const { code, text } = await run(executable, ["describe"])
+  if (code !== 0) return "unconfirmed"
+  try {
+    const row: unknown = JSON.parse(text)
+    if (
+      !isRecord(row) ||
+      row.ok !== true ||
+      typeof row.v !== "number" ||
+      typeof row.version !== "string"
+    )
+      return "unconfirmed"
+    return row.v === 1 && /^0\.[23]\.(0|[1-9]\d*)$/.test(row.version)
+      ? "supported"
+      : "unsupported"
+  } catch {
+    return "unconfirmed"
+  }
 }
 
 function receipt(text: string, code: unknown, { id, op }: Job): Outcome {
@@ -82,19 +125,13 @@ export async function transfer(job: Job): Promise<Outcome> {
       args.push("--protocol", "2", "--to", job.link, "--", job.source)
     else args.push("--from", job.link, "--into", job.into)
   }
-  return new Promise((resolve) => {
-    const child = execFile(
-      executable,
-      args,
-      { encoding: "utf8", windowsHide: true, maxBuffer: 65536 },
-      (error, stdout) => {
-        try {
-          resolve(receipt(stdout, error ? error.code : 0, job))
-        } catch {
-          resolve("unconfirmed")
-        }
-      }
-    )
-    child.stdin?.end()
-  })
+  // Check each time. An upgrade or rollback can replace the command at the same path.
+  const status = await support(executable)
+  if (status !== "supported") return status
+  const { code, text } = await run(executable, args)
+  try {
+    return receipt(text, code, job)
+  } catch {
+    return "unconfirmed"
+  }
 }

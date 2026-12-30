@@ -22,3 +22,5 @@ For a PIN, the receiving app returns it from `Host::pin`, and the sending app pa
 after `Error::PinRequired`. A PIN tells the receiver that the sender knows it. It does not prove to
 the sender who the receiver is: that device reads what was typed. What is not supported is listed in
 the crate's documentation (`cargo doc -p peerdrop-localsend --open`). The rules the crate keeps: [write or use an adapter crate](../../docs/bindings/adapter-crates.md).
+
+The crate is not published yet.

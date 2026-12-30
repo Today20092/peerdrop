@@ -6,6 +6,7 @@ Take the one that fits your job. The website shows the first three groups at [/d
 
 - [Commands](commands.md): install it, send, fetch, receive, recover, and give it to an agent
 - [Connect to Waft](protocol/README.md): exchange files with the Waft app
+- [Threat model](threat-model.md) explains who can see a transfer, where secrets live and how OS key storage could work
 - [Report a bug](report-a-bug.md): without names or secrets
 
 ## Build with it
@@ -49,6 +50,7 @@ To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SK
 Measurements and trials, each with its date, machine and limits.
 
 - Speed: [two computers on a real network](benchmarks/real-network.md), [what saves bytes and time](benchmarks/transfer-performance.md), [time to first byte](benchmarks/ttfb.md), [time to pair](benchmarks/pair.md), [many small files](benchmarks/many.md), [very large lists](benchmarks/paging.md), [scheduling and rate limits](benchmarks/scheduling.md), [compression](benchmarks/compression.md), [content reuse](benchmarks/content-reuse.md), [QUIC flow control](benchmarks/windows.md), [one large file over a long way](benchmarks/long-distance.md)
+- [Where a local transfer spends CPU time](benchmarks/processor.md)
 - Speed in CI: [how a slowdown is caught](benchmarks/perf.md)
 - [Score sanitized transfer and fresh-agent trials](benchmarks/trials.md) with synthetic examples
 - Recovery: [resume and repair](benchmarks/recovery.md), [preparing a retry](benchmarks/retry.md), [soak test](benchmarks/soak.md)
