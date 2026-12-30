@@ -720,7 +720,7 @@ pub fn describe(root: &Command, only: &str, brief: bool) -> Result<Reply> {
         "recovery_actions": {
             (Recovery::Check.name()): "Run check with the same id. Sends no files.",
             (Recovery::Retry.name()): "Run retry with the same id and home.",
-            (Recovery::ConfirmCopy.name()): "Stop. Ask the owner before allowing a possible duplicate with --accept-copy.",
+            (Recovery::ConfirmCopy.name()): "Stop. Ask the owner before each use of --accept-copy. A retry may make a second copy.",
         },
         "exit_codes": exits,
         "reasons": reasons(),

@@ -1200,7 +1200,11 @@ async fn run_send(
         last = last.with("message", WRONG_CODE);
     }
     if doubt.is_empty() {
-        home.take_word("sent", &id)?;
+        // --accept-copy bypassed the check for this run only. A failed retry
+        // tells us nothing about the earlier send.
+        if !sent_before || !accept_copy || last.exit == Exit::Ok {
+            home.take_word("sent", &id)?;
+        }
         return finish(home, &mut record, last, &peer.trace);
     }
     // Whatever went wrong last, these may have arrived before it.

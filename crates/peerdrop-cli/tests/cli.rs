@@ -788,6 +788,20 @@ fn stopping_both_programs_mid_send_leaves_delivery_unconfirmed() {
     assert!(reply["resumed_bytes"].as_u64() > Some(0), "{reply}");
     assert_eq!(names(&a.path("inbox")), ["big"]);
     assert!(std::fs::read(a.path("inbox/big")).unwrap() == bytes);
+
+    // Once it arrived, nobody is asked again and nothing is sent again.
+    let before = b.direct_attempts();
+    for word in ["check", "retry"] {
+        let (code, reply) = b.run(&[word, "big"]);
+        assert_eq!(
+            (code, &reply["state"]),
+            (0, &"arrived".into()),
+            "{word}: {reply}"
+        );
+        assert!(reply["recovery"].is_null(), "{word}: {reply}");
+    }
+    assert_eq!(b.direct_attempts(), before);
+    assert_eq!(names(&a.path("inbox")), ["big"]);
 }
 
 #[test]
@@ -1825,6 +1839,22 @@ fn version_2_sends_with_a_token_and_without_one() {
     assert_eq!(reply["state"], "unknown");
     let message = reply["message"].as_str().unwrap();
     assert!(message.contains("cannot confirm"), "{message}");
+    // That approval went to an attempt that never connected, so ask again.
+    assert_eq!(reply["recovery"], "confirm_copy", "{reply}");
+    assert_eq!(reply["next_steps"][0]["needs"][0], "approval", "{reply}");
+    // This server has no inbox, so a fresh offer would be refused, not unconfirmed.
+    let before = b.direct_attempts();
+    let (code, reply) = b.run(&["retry", "job"]);
+    assert_eq!(
+        (code, &reply["reason"]),
+        (4, &"unconfirmed".into()),
+        "{reply}"
+    );
+    assert_eq!(reply["recovery"], "confirm_copy", "{reply}");
+    assert_eq!(reply["next_steps"][0]["ready"], false, "{reply}");
+    assert_eq!(reply["next_steps"][0]["needs"][0], "approval", "{reply}");
+    assert_eq!(b.direct_attempts(), before + 1);
+    assert_eq!(names(&a.path("inbox")), saved);
 }
 
 #[test]
