@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use data_encoding::HEXLOWER;
-use iroh::endpoint::PathEvent;
+use iroh::endpoint::{ConnectionError, PathEvent};
 
 use crate::connection::Connection;
 use iroh::{EndpointId, TransportAddr};
@@ -95,12 +95,6 @@ impl Incoming {
     }
 }
 
-/// Whether a local path of `conn` is open, or was when it ended.
-fn has_local_path(conn: &Connection) -> bool {
-    let paths = conn.paths();
-    paths.iter().any(|p| v2::route::is_local(&p.remote))
-}
-
 /// Waits until `conn` has a local path. `false`: it ended without one. It has to
 /// run from the start: iroh may keep another path, such as a VPN's, and close
 /// the local one within a millisecond.
@@ -108,7 +102,8 @@ async fn had_local_path(conn: &Connection) -> bool {
     use n0_future::StreamExt;
     use v2::route::is_local;
     let mut events = conn.path_events();
-    let mut found = has_local_path(conn);
+    let open = || conn.paths().iter().any(|path| is_local(&path.remote));
+    let mut found = open();
     while !found {
         found = match events.next().await {
             Some(
@@ -116,7 +111,7 @@ async fn had_local_path(conn: &Connection) -> bool {
                 | PathEvent::Closed { remote_addr, .. }
                 | PathEvent::Selected { remote_addr, .. },
             ) => is_local(&remote_addr),
-            Some(_) => has_local_path(conn), // some events were missed
+            Some(_) => open(), // some events were missed
             None => break,
         };
     }
@@ -536,10 +531,16 @@ impl Server {
         };
         let peer = conn.remote_id();
         let (found, nearby) = watch::channel(self.was_nearby(&peer));
+        let was_here = AtomicBool::new(false);
         let watching = async {
             if had_local_path(&conn).await {
                 lock(&self.nearby).insert(peer, Instant::now());
                 found.send_replace(true);
+                was_here.store(true, Ordering::Relaxed);
+                // One that ended without a goodbye may have left before. Noted at
+                // once: a session that closes it too replaces the reason.
+                let goodbye = matches!(conn.closed().await, ConnectionError::ApplicationClosed(_));
+                was_here.store(goodbye, Ordering::Relaxed);
             }
             std::future::pending::<()>().await;
         };
@@ -554,9 +555,9 @@ impl Server {
             () = watching => unreachable!("it never ends"),
             served = serving => served,
         };
-        // The moment counts from here, however long this took. One that timed
-        // out may have left before.
-        if served.is_ok() && has_local_path(&conn) {
+        // The moment counts from here, however long this took, also where iroh
+        // closed the local path for a VPN's.
+        if served.is_ok() && was_here.into_inner() {
             lock(&self.nearby).insert(peer, Instant::now());
         }
         served

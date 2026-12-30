@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{Receiver, SOON, files_in, until};
-use iroh::endpoint::{Connection, RelayMode, presets};
+use iroh::endpoint::{Connection, QuicTransportConfig, RelayMode, presets};
 use iroh::{Endpoint, EndpointAddr, RelayUrl, SecretKey};
 use iroh_relay::server::{RelayConfig, ServerConfig};
 use n0_future::boxed::BoxFuture;
@@ -1185,6 +1185,61 @@ async fn a_peer_whose_long_transfer_just_ended_is_still_nearby() {
     for endpoint in [home, guest, home_far, guest_far] {
         endpoint.close().await;
     }
+}
+
+/// One that fell silent left some time before its connection timed out, also
+/// where the session itself ended well.
+#[tokio::test]
+async fn a_peer_whose_connection_timed_out_is_no_longer_nearby() {
+    let receiver = Receiver::start(true).await;
+    let host = &receiver.host;
+    let (_relay, url) = relay().await;
+    let (key, server) = (fresh_key(), Server::default());
+    let (home, home_far, guest_far) = tokio::join!(
+        endpoint(fresh_key(), None),
+        endpoint(fresh_key(), Some(&url)),
+        endpoint(key, Some(&url)),
+    );
+    let relayed = join(&guest_far, &home_far, Some(&url)).await;
+
+    // Its own runtime, which stops without a goodbye, as a device that leaves.
+    let device = tokio::runtime::Runtime::new().unwrap();
+    let port = home
+        .bound_sockets()
+        .iter()
+        .find(|s| s.is_ipv4())
+        .unwrap()
+        .port();
+    let to = EndpointAddr::new(home.id()).with_ip_addr(([127, 0, 0, 1], port).into());
+    let me = home.id().to_string();
+    let dialling = device.spawn(async move {
+        let idle = Duration::from_secs(8).try_into().unwrap();
+        let transport = QuicTransportConfig::builder().max_idle_timeout(Some(idle));
+        let guest = Endpoint::builder(presets::Minimal)
+            .secret_key(SecretKey::from_bytes(&key))
+            .relay_mode(RelayMode::Disabled)
+            .transport_config(transport.build())
+            .bind()
+            .await
+            .unwrap();
+        let conn = guest.connect(to, v2::ALPN).await.unwrap();
+        let session = v2::Session::open(conn, me, Some(&common::profile())).await;
+        (guest, session.unwrap())
+    });
+    let accepted = home.accept().await.unwrap().await.unwrap();
+    let them = home.id().to_string();
+    let leaving = async {
+        let here = dialling.await.unwrap();
+        device.shutdown_background();
+        here
+    };
+    let (served, _here) = tokio::join!(server.serve(accepted, &them, &**host), leaving);
+    served.unwrap();
+
+    let again = say_hi(relayed, &server, &**host);
+    assert!(tokio::time::timeout(PROMPTLY, again).await.is_err());
+    assert!(host.offers.lock().unwrap().is_empty());
+    tokio::join!(home.close(), home_far.close(), guest_far.close());
 }
 
 /// `guest` pairs with the peer behind `link` over a connection of its own
