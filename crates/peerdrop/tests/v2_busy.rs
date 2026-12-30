@@ -2,7 +2,8 @@
 //! once its capacity returns: the room it reserves on a drive (§9.2), the
 //! questions strangers may have open (§8.5), and the transfers one peer may
 //! run at once (§4.2). Each limit is reached and exceeded alone, then freed by
-//! an end, a cancel and a lost connection.
+//! an end, a cancel and a lost connection. And a busy delivery: a retry waits
+//! for its turn while the earlier sender lives (§9.4).
 //!
 //! Use four runtime workers for all handle counts. On a Windows machine
 //! with 32 logical processors, warm-up added 10–12 handles before leveling
@@ -13,18 +14,21 @@ mod common;
 #[path = "common/process.rs"]
 mod process;
 
-use std::sync::Mutex;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::*;
 use peerdrop::link::{Link, Mode};
-use peerdrop::v2::Persistent;
+use peerdrop::v2::{Persistent, Session};
 use peerdrop::wire::{DeclineReason, FailReason};
 use peerdrop::{
-    Canceller, Error, Node, Outgoing, SendEnd, SendOptions, SendReport, Source, SourceReader,
+    Canceller, Error, Event, Events, Node, Outgoing, SendEnd, SendOptions, SendReport, Source,
+    SourceReader, v2,
 };
 use process::{allocated, handles};
-use tokio::io::{AsyncWriteExt, DuplexStream};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
 #[global_allocator]
 static COUNTING: process::Counting = process::Counting;
@@ -508,5 +512,235 @@ async fn a_session_starts_another_transfer_once_one_of_its_own_ends() {
     tokio::time::timeout(SOON, session.end()).await.unwrap();
     for node in [&fresh, &here.node, &there.node] {
         node.close().await;
+    }
+}
+
+/// Sends a file as the delivery `d`, read from `source` if there is one. Also
+/// returns how many bytes the receiver had already.
+async fn deliver(session: Session, path: &Path, source: Option<Source>) -> (SendReport, u64) {
+    let mut items = v2::from_paths(&[path.to_owned()]).unwrap().items;
+    if source.is_some() {
+        items[0].source = source;
+    }
+    let resumed = Arc::new(AtomicU64::new(0));
+    let seen = resumed.clone();
+    let options = SendOptions {
+        delivery_id: Some("d".into()),
+        events: Events::new(move |event| {
+            if let Event::Resumed(bytes) = event {
+                seen.store(bytes, Relaxed);
+            }
+        }),
+        ..SendOptions::default()
+    };
+    let report = session.send(items, None, options).await.unwrap();
+    (report, resumed.load(Relaxed))
+}
+
+/// Until the first [`PART`] of a file is on the receiver's disk.
+async fn started(receiver: &Receiver) {
+    until("the part is on disk", || {
+        let parts = partials(&receiver.host.inbox);
+        let mut sizes = parts.iter().flat_map(std::fs::metadata);
+        sizes.any(|m| m.len() as usize >= PART - 32)
+    })
+    .await;
+}
+
+/// Two programs with one key and one delivery. The first says nothing for long,
+/// as its file does not come, but it lives: it keeps its turn, and there is one
+/// copy.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_live_sender_that_says_nothing_keeps_its_turn() {
+    let (first, second) = (node(Some([26; 32])).await, node(Some([26; 32])).await);
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("big");
+    let whole = noise(1_000_000);
+    std::fs::write(&path, &whole).unwrap();
+    let receiver = Receiver::start(true).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let (mut more, rest) = tokio::io::duplex(1024);
+    let start = std::io::Cursor::new(whole[..PART].to_vec());
+    let reader = Mutex::new(Some(start.chain(rest)));
+    let slow = Source::new(move || {
+        let reader: SourceReader = Box::pin(reader.lock().unwrap().take().unwrap());
+        Box::pin(async move { Ok(reader) })
+    });
+    let dial = async |from: &Node| {
+        from.connect_v2(&link, SOON, Some(&profile()))
+            .await
+            .unwrap()
+    };
+    let retry = async {
+        started(&receiver).await;
+        let mut sending = Box::pin(deliver(dial(&second).await, &path, None));
+        let early = tokio::time::timeout(Duration::from_secs(10), &mut sending).await;
+        assert!(early.is_err(), "{early:?}");
+        assert_eq!(receiver.host.offers.lock().unwrap().len(), 1);
+        more.write_all(&whole[PART..]).await.unwrap();
+        drop(more);
+        sending.await
+    };
+    let first = deliver(dial(&first).await, &path, Some(slow));
+    let ((sent, _), (retried, _)) = tokio::join!(first, retry);
+    assert!(sent.arrived() && retried.arrived(), "{sent:?} {retried:?}");
+    assert!(receiver.files() == [("big".to_owned(), whole)]);
+}
+
+/// Rivals on networks that a test can spoil. Over iroh, each would find other
+/// ways to the receiver.
+#[cfg(feature = "lan-quic")]
+mod over_a_network {
+    use std::net::SocketAddr;
+
+    use peerdrop::lan_quic::LanQuic;
+
+    use super::*;
+
+    /// How the way between two peers is now.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Way {
+        Good,
+        /// 300 ms each way, and every tenth packet is lost.
+        Bad,
+        /// Nothing comes through.
+        Cut,
+    }
+
+    /// A network between two peers of [`LanQuic`].
+    struct Network {
+        addr: SocketAddr,
+        way: tokio::sync::watch::Sender<Way>,
+    }
+
+    impl Network {
+        async fn to(there: SocketAddr) -> Self {
+            let bind = || tokio::net::UdpSocket::bind("127.0.0.1:0");
+            let near = Arc::new(bind().await.unwrap());
+            let far = Arc::new(bind().await.unwrap());
+            let addr = near.local_addr().unwrap();
+            let (way, now) = tokio::sync::watch::channel(Way::Good);
+            tokio::spawn(async move {
+                let mut here = None;
+                let (mut a, mut b) = (vec![0; 65536], vec![0; 65536]);
+                for packet in 1u64.. {
+                    let (bytes, out, to) = tokio::select! {
+                        got = near.recv_from(&mut a) => {
+                            let Ok((len, from)) = got else { continue };
+                            here = Some(from);
+                            (a[..len].to_vec(), &far, there)
+                        }
+                        got = far.recv_from(&mut b) => {
+                            let (Ok((len, _)), Some(here)) = (got, here) else { continue };
+                            (b[..len].to_vec(), &near, here)
+                        }
+                    };
+                    match *now.borrow() {
+                        Way::Good => drop(out.try_send_to(&bytes, to)),
+                        Way::Bad if packet % 10 > 0 => {
+                            let out = out.clone();
+                            tokio::spawn(async move {
+                                tokio::time::sleep(Duration::from_millis(300)).await;
+                                let _ = out.send_to(&bytes, to).await;
+                            });
+                        }
+                        Way::Bad | Way::Cut => {}
+                    }
+                }
+            });
+            Self { addr, way }
+        }
+    }
+
+    /// Two programs with one key send one delivery, each over a network of its own.
+    /// The first one is stuck after [`PART`], and the second waits for its turn.
+    struct Rivals {
+        there: Receiver,
+        networks: [Network; 2],
+        first: tokio::task::JoinHandle<(SendReport, u64)>,
+        second: tokio::task::JoinHandle<(SendReport, u64)>,
+        whole: Vec<u8>,
+        _home: tempfile::TempDir,
+    }
+
+    impl Rivals {
+        async fn start(key: u8) -> Self {
+            let there = Receiver::start(true).await;
+            let bind = |key: u8| LanQuic::bind(&[key; 32], "127.0.0.1:0".parse().unwrap()).unwrap();
+            let listener = bind(key);
+            let (serving, host) = (listener.clone(), there.host.clone());
+            tokio::spawn(async move { serving.serve(host).await });
+            let addr = listener.addr().unwrap();
+            let id = listener.id();
+            let home = tempfile::tempdir().unwrap();
+            let path = home.path().join("big");
+            let whole = noise(1_000_000);
+            std::fs::write(&path, &whole).unwrap();
+            let networks = [Network::to(addr).await, Network::to(addr).await];
+            let dial = async |to: SocketAddr| {
+                let me = bind(key + 1);
+                let session = me.connect(&id, &[to], Some(&profile())).await.unwrap();
+                (me, session)
+            };
+            let send = |(me, session): (LanQuic, Session), is_stuck: bool| {
+                let path = path.clone();
+                tokio::spawn(async move {
+                    let sent = deliver(session, &path, is_stuck.then(|| stuck(path.clone()))).await;
+                    me.close().await;
+                    sent
+                })
+            };
+            let first = send(dial(networks[0].addr).await, true);
+            started(&there).await;
+            let second = send(dial(networks[1].addr).await, false);
+            // Until its offer is there and waits, which nothing tells.
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            Self {
+                there,
+                networks,
+                first,
+                second,
+                whole,
+                _home: home,
+            }
+        }
+
+        /// The first one keeps its turn for longer than a dead one would.
+        async fn nobody_ends(&self) {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            assert!(!self.first.is_finished() && !self.second.is_finished());
+            assert_eq!(self.there.host.offers.lock().unwrap().len(), 1);
+        }
+    }
+
+    /// A live sender behind a slow network that loses packets keeps its turn. Once
+    /// nothing comes from it any more, the retry is let in, and well before the
+    /// 30 s after which QUIC gives it up.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_silence_ends_the_turn_of_a_far_sender() {
+        let rivals = Rivals::start(20).await;
+        rivals.networks[0].way.send_replace(Way::Bad);
+        rivals.nobody_ends().await;
+        rivals.networks[0].way.send_replace(Way::Cut);
+        let soon = tokio::time::timeout(Duration::from_secs(15), rivals.second).await;
+        let (report, resumed) = soon.unwrap().unwrap();
+        assert!(report.arrived(), "{report:?}");
+        assert_eq!(resumed as usize, PART - 32);
+        assert!(rivals.there.files() == [("big".to_owned(), rivals.whole)]);
+        rivals.first.abort();
+    }
+
+    /// When the retry is silent too, the network is at fault, and nobody is dead.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_lost_network_ends_no_turn() {
+        let rivals = Rivals::start(30).await;
+        for way in [Way::Cut, Way::Good] {
+            for network in &rivals.networks {
+                network.way.send_replace(way);
+            }
+            rivals.nobody_ends().await;
+        }
+        rivals.first.abort();
+        rivals.second.abort();
     }
 }

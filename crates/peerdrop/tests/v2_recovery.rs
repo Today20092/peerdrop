@@ -17,12 +17,8 @@ use peerdrop::token::Grant;
 use peerdrop::wire::{DeclineReason, FailReason, Status};
 use peerdrop::{
     Answer, Canceller, Event, Events, FetchOptions, Node, SendEnd, SendOptions, SendReport, Source,
-    SourceReader, v2,
+    v2,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-/// Two whole chunks: the sender holds back a small one until more follows.
-const PART: usize = 512 * 1024;
 
 struct Sender {
     node: Node,
@@ -111,21 +107,6 @@ impl Sender {
         assert_eq!(report.items[0].end, SendEnd::NotDelivered);
         receiver
     }
-}
-
-/// The first bytes of a file, and no more.
-fn stuck(path: PathBuf) -> Source {
-    Source::new(move || {
-        let path = path.clone();
-        Box::pin(async move {
-            let part = tokio::fs::File::open(path).await?.take(PART as u64);
-            let (more, never) = tokio::io::duplex(1);
-            // Dropped, it would end the source.
-            std::mem::forget(more);
-            let reader: SourceReader = Box::pin(part.chain(never));
-            Ok(reader)
-        })
-    })
 }
 
 /// The one unfinished file, beside its outboard.
@@ -643,47 +624,4 @@ async fn a_killed_fetch_is_let_in_again_soon() {
     assert!(report.unwrap().arrived());
     assert!(took < QUICK, "{took:?}");
     assert!(files_in(&to) == [("big".to_owned(), whole)]);
-}
-
-/// Two programs with one key and one delivery. The first says nothing for long,
-/// as its file does not come, but it lives: it keeps its turn, and there is one
-/// copy.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_live_sender_that_says_nothing_keeps_its_turn() {
-    let first = Sender::with(Some(MORTAL)).await;
-    let second = node(Some(MORTAL)).await;
-    let whole = noise(1_000_000);
-    std::fs::write(first.path(), &whole).unwrap();
-    let receiver = Receiver::start(true).await;
-    let link = receiver.link(Mode::Push, None).await;
-    let (mut more, rest) = tokio::io::duplex(1024);
-    let (path, rest) = (first.path(), std::sync::Mutex::new(Some(rest)));
-    let slow = Source::new(move || {
-        let (path, rest) = (path.clone(), rest.lock().unwrap().take().unwrap());
-        Box::pin(async move {
-            let part = tokio::fs::File::open(path).await?.take(PART as u64);
-            let reader: SourceReader = Box::pin(part.chain(rest));
-            Ok(reader)
-        })
-    });
-    let inbox = &receiver.host.inbox;
-    let retry = async {
-        until("the part is on disk", || part(inbox).1.len() >= PART - 32).await;
-        let items = v2::from_paths(&[first.path()]).unwrap().items;
-        let options = SendOptions {
-            delivery_id: Some("d".into()),
-            ..SendOptions::default()
-        };
-        let session = second.connect_v2(&link, SOON, Some(&profile())).await;
-        let mut sending = Box::pin(session.unwrap().send(items, None, options));
-        let early = tokio::time::timeout(Duration::from_secs(10), &mut sending).await;
-        assert!(early.is_err(), "{early:?}");
-        assert_eq!(receiver.host.offers.lock().unwrap().len(), 1);
-        more.write_all(&whole[PART..]).await.unwrap();
-        drop(more);
-        sending.await.unwrap()
-    };
-    let (sent, retried) = tokio::join!(first.send(&link, Some(slow)), retry);
-    assert!(sent.arrived() && retried.arrived(), "{sent:?} {retried:?}");
-    assert!(receiver.files() == [("big".to_owned(), whole)]);
 }

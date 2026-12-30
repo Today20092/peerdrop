@@ -23,6 +23,7 @@ use peerdrop::{
     Incoming, Intent, ItemWriter, Node, NodeOptions, Outgoing, ReceiveReport, SendOptions,
     SendReport, Session, Source, SourceReader, from_paths, v2,
 };
+use tokio::io::AsyncReadExt;
 use tokio::sync::{mpsc, watch};
 
 pub const SOON: Duration = Duration::from_secs(20);
@@ -478,6 +479,24 @@ impl Receiver {
     pub fn names(&self) -> Vec<String> {
         self.files().into_iter().map(|(name, _)| name).collect()
     }
+}
+
+/// Two whole chunks: the sender holds back a small one until more follows.
+pub const PART: usize = 512 * 1024;
+
+/// The first bytes of a file, and no more.
+pub fn stuck(path: PathBuf) -> Source {
+    Source::new(move || {
+        let path = path.clone();
+        Box::pin(async move {
+            let part = tokio::fs::File::open(path).await?.take(PART as u64);
+            let (more, never) = tokio::io::duplex(1);
+            // Dropped, it would end the source.
+            std::mem::forget(more);
+            let reader: SourceReader = Box::pin(part.chain(never));
+            Ok(reader)
+        })
+    })
 }
 
 /// Every finished file in a folder, by relative path.
