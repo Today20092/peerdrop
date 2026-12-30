@@ -62,7 +62,9 @@ For a new version of a share, use `serve --experimental-ranges` on the owner and
 
 ## Pause it, or stop a part
 
-A transfer that runs is stopped from another shell, on either side: `peerdrop pause ID` keeps what arrived, and `peerdrop retry ID` on the side that started it goes on. `peerdrop cancel ID` is final. Add `--item report/big.mov`, once for each, to stop only these. Done when the command that runs the transfer has printed its reply: `paused`, or `cancelled`.
+From another shell on either side, `peerdrop pause ID` keeps what arrived. Wait for the command running the transfer to report `paused`. Continue with `peerdrop retry ID` on the side that started it. `peerdrop cancel ID` is final.
+
+To stop selected files, add `--item report/big.mov` once per file. With or without `--item`, `paused: true` or `cancelled: true` means the transfer accepted the request. Read the transfer's final reply before reporting what stopped. A file that was already being saved can still arrive. If any name is unknown, the request stops nothing. Check the names against the current offer before trying again.
 
 ## When a transfer did not end well
 

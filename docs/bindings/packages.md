@@ -63,11 +63,22 @@ It checks that both examples reject the wrong kind of link, accepts a generated 
 declines a second send and lets the Rust program fetch the saved file. It compares
 the bytes at both destinations. Only the test directory receives files.
 
-Look for `ok: true`, `send: saved`, `refused: true` and `fetch: saved` in the
-JSON result. With `--out`, compare the two SHA-256 values in `report.json`
-with the archives before reusing them. This tests a fresh install, without
-claiming compatibility with an earlier release. Keep the previous pair of
-archives and its dependency lock together for rollback. The Python package has no reserved registry name. Python uses the native iroh wheel in process, so a pure Python wheel
+On the third send, the Python receiver calls `Peer.cancel()` while answering
+yes. This makes it accept the offer and then cancel the transfer. Stopping
+before consent would count as a decline (§6.7, rule 7). The sender must print
+`cancelled` and return a failure status. The receiver must report a saved
+item and a cancelled item. The first file must be unchanged and alone in
+the inbox. This covers cancellation by the receiver at the start of a transfer.
+Sender and mid-file cancellation remain untested here.
+With `--node`, the Node and Bun examples report the receiver's cancellation
+with exit code 7. The JavaScript client cannot stop a running transfer.
+
+Look for `ok: true`, `send: saved`, `refused: true`, `fetch: saved` and
+`cancelled: true` in the JSON result. With `--out`, compare the two SHA-256
+values in `report.json` with the archives before reusing them. This tests a
+fresh install, without claiming compatibility with an earlier release. Keep the
+previous archives and their dependency lock together for rollback.
+The Python package has no reserved registry name. Python uses the native iroh wheel in process, so a pure Python wheel
 alone cannot establish support for another OS or CPU.
 
 ## Use the command from Node.js or Bun

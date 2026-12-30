@@ -23,6 +23,10 @@ pub struct Facts {
 }
 
 const NOTHING: &str = "changes nothing";
+const STOP_HEARD: &str =
+    "whether the transfer accepted the request. Its final reply says how it ended";
+const STOP_ITEMS: &str =
+    "the items requested with --item. Check the transfer's final reply for each result";
 
 const FACTS: &[Facts] = &[
     Facts {
@@ -65,20 +69,14 @@ const FACTS: &[Facts] = &[
         effect: "destructive",
         careful: &[],
         undo: "cannot be undone: send again under a new id",
-        returns: &[
-            ("cancelled", "whether it ran and is stopped now"),
-            ("items", "the items that were named"),
-        ],
+        returns: &[("cancelled", STOP_HEARD), ("items", STOP_ITEMS)],
     },
     Facts {
         command: "peerdrop pause",
         effect: "write",
         careful: &[],
         undo: "peerdrop retry ID, on the side that started it",
-        returns: &[
-            ("paused", "whether it ran and is stopped now"),
-            ("items", "the items that were named"),
-        ],
+        returns: &[("paused", STOP_HEARD), ("items", STOP_ITEMS)],
     },
     Facts {
         command: "peerdrop list",
@@ -114,7 +112,7 @@ const FACTS: &[Facts] = &[
             ("claims", "asked: what the sender calls itself. Not proven"),
             (
                 "items",
-                "asked and receiving: how many. received and shared: how they ended",
+                "asked and receiving: how many. received and shared: how they ended. A whole file sent without a receipt stays unconfirmed even after a cancel",
             ),
             ("bytes", "asked: how many, if the sender knows"),
             ("names", "asked and receiving: the first names"),
@@ -310,6 +308,10 @@ const FACTS: &[Facts] = &[
             ("program", "version and system"),
             ("home", "counts of what is kept, and whether it is private"),
             ("network", "what works on this network"),
+            (
+                "connections",
+                "final paths, failed dials, relay-to-direct moves and direct percent among known paths, or null if unreadable",
+            ),
             ("transfers", "the newest ones, numbered"),
             ("problems", "reason, message and next of each"),
         ],
