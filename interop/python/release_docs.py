@@ -13,6 +13,13 @@ REFERENCES = {
 }
 
 
+def with_version(text, prefix, version, name):
+    text, count = re.subn(re.escape(prefix) + r"[0-9]+\.[0-9]+\.[0-9]+", prefix + version, text)
+    if count != 1:
+        raise ValueError(f"expected one version after {prefix!r} in {name}")
+    return text
+
+
 def pages():
     import registry
 
@@ -29,9 +36,13 @@ def pages():
         path = registry.ROOT / name
         text = path.read_text("utf-8")
         for prefix in prefixes:
-            text, count = re.subn(re.escape(prefix) + r"[0-9]+\.[0-9]+\.[0-9]+", prefix + version, text)
-            if count != 1:
-                raise ValueError(f"expected one version after {prefix!r} in {name}")
+            text = with_version(text, prefix, version, name)
+        if name == "docs/versioning.md":
+            for crate in ("peerdrop-web", "peerdrop-localsend", "peerdrop-sendme", "peerdrop-wormhole"):
+                manifest = tomllib.loads((registry.ROOT / "crates" / crate / "Cargo.toml").read_text("utf-8"))
+                text = with_version(text, f"| `{crate}` | ", manifest["package"]["version"], name)
+            peer = tomllib.loads((registry.ROOT / "interop/python/pyproject.toml").read_text("utf-8"))
+            text = with_version(text, "| `peerdrop-py` | ", peer["project"]["version"], name)
         result[path] = text
     result[registry.OUT / "dashboard.md"] = "\n".join(registry.table(registry.directory())) + "\n"
     return result

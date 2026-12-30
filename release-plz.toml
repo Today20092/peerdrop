@@ -1,4 +1,5 @@
 [workspace]
+release = false
 release_always = false
 git_release_enable = false
 git_tag_enable = false
@@ -6,12 +7,10 @@ pr_name = "chore(release): prepare PeerDrop{% if version %} {{ version }}{% endi
 
 [[package]]
 name = "peerdrop"
+release = true
 version_group = "peerdrop"
 
 [[package]]
 name = "peerdrop-cli"
+release = true
 version_group = "peerdrop"
-
-[[package]]
-name = "peerdrop-web"
-release = false
