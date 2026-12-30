@@ -27,10 +27,12 @@ mod receive;
 mod send;
 mod transit;
 mod words;
+mod zip;
 
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashSet;
 use std::net::IpAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -41,7 +43,7 @@ use hkdf::Hkdf;
 use peerdrop::wire::{DeclineReason, FailReason};
 use sha2::{Digest, Sha256};
 
-pub use receive::{Incoming, Listing, ReceiveReport, Received, receive};
+pub use receive::{Incoming, Listing, ReceiveReport, Received, Staging, receive};
 pub use send::{Pending, SendReport, Sent, allocate};
 
 /// The file-transfer app every Wormhole client uses.
@@ -328,6 +330,16 @@ fn tls_connector() -> tokio_websockets::Connector {
         Arc::new(config)
     });
     tokio_websockets::Connector::Rustls(tokio_rustls::TlsConnector::from(config.clone()))
+}
+
+/// Whether no path is there twice, or is both a file and a folder.
+fn distinct<'a>(paths: impl Iterator<Item = &'a str> + Clone) -> bool {
+    let mut files = HashSet::new();
+    paths.clone().all(|path| files.insert(path))
+        && paths.into_iter().all(|path| {
+            let mut above = path.match_indices('/').map(|(at, _)| &path[..at]);
+            !above.any(|folder| files.contains(folder))
+        })
 }
 
 /// Resolves once the other side says over the mailbox that it gave up.

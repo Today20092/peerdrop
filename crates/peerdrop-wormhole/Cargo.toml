@@ -13,9 +13,11 @@ publish = false
 [dependencies]
 blake3 = "1"
 bytes = "1"
+crc32fast = "1"
 # The crypto of Wormhole itself: the versions that `spake2` uses.
 crypto_secretbox = "0.1"
 data-encoding = "2.8"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 getrandom = "0.4"
 hkdf = "0.12"
 n0-future = "0.3"

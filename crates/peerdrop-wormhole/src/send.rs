@@ -12,7 +12,9 @@ use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::mailbox::{self, Mailbox};
 use crate::transit::{self, Hints, Pipe, Role};
-use crate::{Code, Error, Options, PROGRESS_EVERY, RECORD, gave_up, transit_key, words};
+use crate::{
+    Code, Error, Options, PROGRESS_EVERY, RECORD, distinct, gave_up, transit_key, words, zip,
+};
 
 /// How long a send waits for the receiver to take or turn down its offer: a
 /// receiver that says nothing would otherwise hold it for good.
@@ -88,15 +90,60 @@ pub struct Pending {
     pub code: Code,
     nameplate: mailbox::Pending,
     files: Vec<File>,
+    /// Set when the files travel as one folder.
+    folder: Option<Folder>,
     options: Options,
     cancel: Cancel,
 }
 
+/// Wormhole's directory mode: the files as one zip.
+struct Folder {
+    name: String,
+    plan: zip::Plan,
+}
+
+impl Folder {
+    /// `None` for one file, which travels as itself. Several go as a folder:
+    /// the one they share, or else `bundle`.
+    fn of(files: &[File], bundle: &str) -> Result<Option<Self>, Error> {
+        if let [file] = files
+            && !file.path.contains('/')
+        {
+            return Ok(None);
+        }
+        let Some(first) = files.first() else {
+            return Err(Error::Invalid("there is nothing to send"));
+        };
+        if !distinct(files.iter().map(|f| f.path.as_str())) {
+            return Err(Error::Invalid("two items have one path"));
+        }
+        let top = first.path.split('/').next().unwrap_or_default();
+        let shared = files.iter().all(|f| {
+            f.path
+                .strip_prefix(top)
+                .is_some_and(|rest| rest.starts_with('/'))
+        });
+        let (name, strip) = if shared {
+            (top, top.len() + 1)
+        } else {
+            (bundle, 0)
+        };
+        if name.contains('/') || peerdrop::path::check(name).is_err() {
+            return Err(Error::Invalid("the folder's name is not allowed"));
+        }
+        let entries = files.iter().map(|f| (f.path[strip..].to_owned(), f.size));
+        Ok(Some(Self {
+            name: name.to_owned(),
+            plan: zip::Plan::new(entries.collect())?,
+        }))
+    }
+}
+
 /// Checks `files`, then asks the mailbox server for a new code.
 ///
-/// One file goes as a file. Refused before anything is contacted: an item
-/// that is not a file of known size with a source and an allowed name, and
-/// more than one file.
+/// One file goes as a file, several as one folder, which is under 4 GB and
+/// 65 535 files. Refused before anything is contacted: an item that is not a
+/// file of known size with a source and a name of its own.
 pub async fn allocate(
     files: Vec<Outgoing>,
     options: Options,
@@ -107,9 +154,7 @@ pub async fn allocate(
         .into_iter()
         .map(File::of)
         .collect::<Result<Vec<_>, _>>()?;
-    if files.len() != 1 || files[0].path.contains('/') {
-        return Err(Error::Unsupported("sending more than one file"));
-    }
+    let folder = Folder::of(&files, &options.bundle_name)?;
     let words = words::pick();
     let nameplate = tokio::select! {
         biased;
@@ -124,6 +169,7 @@ pub async fn allocate(
         code,
         nameplate,
         files,
+        folder,
         options,
         cancel,
     })
@@ -146,6 +192,7 @@ impl Pending {
         let Self {
             nameplate,
             mut files,
+            mut folder,
             options,
             cancel,
             ..
@@ -161,6 +208,7 @@ impl Pending {
                 let result = run(
                     &mut mailbox,
                     &mut files,
+                    folder.as_mut(),
                     &options,
                     &cancel,
                     &events,
@@ -219,6 +267,7 @@ fn report(files: Vec<File>, progress: Progress, error: Option<Error>) -> SendRep
 async fn run(
     mailbox: &mut Mailbox,
     files: &mut [File],
+    folder: Option<&mut Folder>,
     options: &Options,
     cancel: &Cancel,
     events: &Events,
@@ -226,9 +275,18 @@ async fn run(
 ) -> Result<(), Error> {
     let listener = transit::listen(&options.transit, &options.interfaces).await?;
     let hints = listener.hints.to_json(&options.transit);
-    let offer = json!({ "file": { "filename": files[0].path, "filesize": files[0].size } });
+    let offer = match &folder {
+        None => json!({ "file": { "filename": files[0].path, "filesize": files[0].size } }),
+        Some(folder) => json!({ "directory": {
+            "mode": "zipfile/deflated",
+            "dirname": folder.name,
+            "zipsize": folder.plan.size(),
+            "numbytes": files.iter().map(|f| f.size).sum::<u64>(),
+            "numfiles": files.len(),
+        }}),
+    };
     // The last bytes of an empty file are its offer: check it first.
-    if files[0].size == 0 && !is_empty(&files[0]).await {
+    if folder.is_none() && files[0].size == 0 && !is_empty(&files[0]).await {
         progress.bad = Some((0, FailReason::HashMismatch));
         return Err(Error::Source);
     }
@@ -269,7 +327,7 @@ async fn run(
             transit::connect(key, Role::Sender, listener, &theirs, &options.transit).await?;
         progress.path = Some(path.clone());
         events.emit(Event::Path(path));
-        stream(pipe, files, events, progress).await
+        stream(pipe, files, folder, events, progress).await
     };
     let result = tokio::select! {
         biased;
@@ -305,6 +363,7 @@ async fn is_empty(file: &File) -> bool {
 async fn stream(
     pipe: Pipe,
     files: &[File],
+    mut folder: Option<&mut Folder>,
     events: &Events,
     progress: &mut Progress,
 ) -> Result<(), Error> {
@@ -319,10 +378,22 @@ async fn stream(
         events,
     };
     for (i, file) in files.iter().enumerate() {
-        if let Err((error, reason)) = out.copy(file).await {
-            progress.bad = reason.map(|reason| (i, reason));
-            return Err(error);
+        if let Some(folder) = &folder {
+            out.write(&folder.plan.local_header(i)).await?;
         }
+        let crc = match out.copy(file).await {
+            Ok(crc) => crc,
+            Err((error, reason)) => {
+                progress.bad = reason.map(|reason| (i, reason));
+                return Err(error);
+            }
+        };
+        if let Some(folder) = &mut folder {
+            out.write(&folder.plan.descriptor(i, crc)).await?;
+        }
+    }
+    if let Some(folder) = &folder {
+        out.write(&folder.plan.directory()).await?;
     }
     // Every source checked out: only now does the last record go.
     out.flush().await?;
@@ -390,14 +461,15 @@ impl Out<'_> {
         Ok(())
     }
 
-    /// Writes one file, as long as its item says it is. The error says what
-    /// was wrong with the file, if it was the file.
-    async fn copy(&mut self, file: &File) -> Result<(), (Error, Option<FailReason>)> {
+    /// Writes one file, as long as its item says it is, and returns its
+    /// CRC-32. The error says what was wrong with the file, if it was the file.
+    async fn copy(&mut self, file: &File) -> Result<u32, (Error, Option<FailReason>)> {
         let unread = (Error::Source, Some(FailReason::NotReceived));
         let mut reader = file.source.open().await.map_err(|_| unread.clone())?;
         let mut chunk = vec![0; 64 * 1024];
         let mut hasher = file.blake3.as_ref().map(|_| blake3::Hasher::new());
         let mut left = file.size;
+        let mut crc = crc32fast::Hasher::new();
         loop {
             let n = reader.read(&mut chunk).await.map_err(|_| unread.clone())?;
             if n == 0 {
@@ -407,6 +479,7 @@ impl Out<'_> {
             if let Some(hasher) = &mut hasher {
                 hasher.update(&chunk[..n]);
             }
+            crc.update(&chunk[..n]);
             self.done += n as u64;
             self.write(&chunk[..n]).await.map_err(|e| (e, None))?;
         }
@@ -418,6 +491,6 @@ impl Out<'_> {
         {
             return Err((Error::Source, Some(FailReason::HashMismatch)));
         }
-        Ok(())
+        Ok(crc.finalize())
     }
 }

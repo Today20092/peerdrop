@@ -1,17 +1,19 @@
 //! Joining a sender with a code.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use data_encoding::HEXLOWER;
-use peerdrop::wire::{Item, ItemKind, ItemResult, Status};
+use peerdrop::wire::{FailReason, Item, ItemKind, ItemResult, Status};
 use peerdrop::{Accepted, ActivePath, Cancel, Destination, Event, Events, Intent, ItemWriter};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::{Instant, timeout};
 
 use crate::mailbox::{self, Mailbox};
 use crate::transit::{self, Hints, Pipe, Role};
-use crate::{Code, Error, Options, PROGRESS_EVERY, gave_up, transit_key};
+use crate::{Code, Error, Options, PROGRESS_EVERY, distinct, gave_up, transit_key, zip};
 
 /// How long a receive waits for the sender's side of the key exchange and its
 /// offer: a mistyped nameplate would otherwise wait for nobody.
@@ -21,7 +23,18 @@ const OFFER_WAIT: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 60 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Listing {
-    File { name: String, size: u64 },
+    File {
+        name: String,
+        size: u64,
+    },
+    /// Its files are named inside its zip, which comes after the yes.
+    Folder {
+        name: String,
+        files: u64,
+        /// What the files hold, and what crosses the network.
+        bytes: u64,
+        zip_bytes: u64,
+    },
 }
 
 impl Listing {
@@ -41,14 +54,61 @@ impl Listing {
                 size: file["filesize"].as_u64().ok_or_else(malformed)?,
             });
         }
-        if offer.get("directory").is_some() {
-            return Err(Error::Unsupported("receiving a folder"));
+        if let Some(folder) = offer.get("directory") {
+            let mode = folder["mode"].as_str().unwrap_or_default();
+            if !mode.starts_with("zipfile") {
+                return Err(Error::Unsupported("this folder format"));
+            }
+            let number = |key: &str| folder[key].as_u64().ok_or_else(malformed);
+            return Ok(Self::Folder {
+                name: name(&folder["dirname"])?,
+                files: number("numfiles")?,
+                bytes: number("numbytes")?,
+                zip_bytes: number("zipsize")?,
+            });
         }
         if offer.get("message").is_some() {
             return Err(Error::Unsupported("a text message"));
         }
         Err(malformed())
     }
+}
+
+/// Where a folder is unpacked and checked before anything of it is saved.
+///
+/// Its filesystem needs room for the folder, and so does the destination:
+/// both copies are there for a moment. Nothing is left in it afterwards,
+/// unless the process is killed.
+#[derive(Debug, Clone)]
+pub struct Staging {
+    root: PathBuf,
+    max_bytes: u64,
+    max_entries: u64,
+}
+
+impl Staging {
+    /// `root` is a folder of the app's own. A folder with more than
+    /// `max_bytes` in its files, or more than `max_entries` files, is refused.
+    pub fn new(root: impl Into<PathBuf>, max_bytes: u64, max_entries: u64) -> Self {
+        Self {
+            root: root.into(),
+            max_bytes,
+            max_entries,
+        }
+    }
+}
+
+/// One receive's own place in the staging folder, removed when dropped.
+struct Staged(PathBuf);
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn staging_failed(error: std::io::Error) -> Error {
+    Error::Staging(error.kind())
 }
 
 /// One item of a receive.
@@ -168,58 +228,56 @@ impl Incoming {
 
     /// Says yes and receives into the destination of `accepted`.
     ///
+    /// A folder needs `staging`; a file does not use it. The destination hears
+    /// of a folder's files, with their real names, only once all of them are
+    /// here and checked. The ids of the items are `"0"`, `"1"` and so on: the
+    /// one file, or a folder's files in the order of its zip.
+    ///
     /// Its `cancel`, and the one given to [`receive`], stop it. Dropping this
-    /// future instead closes the connections but leaves the destination's
-    /// unfinished files.
-    pub async fn accept(mut self, accepted: Accepted) -> ReceiveReport {
-        let Listing::File { name, size } = self.listing.clone();
-        let item = Item {
-            id: "0".to_owned(),
-            kind: ItemKind::File,
-            path: Some(name),
-            size: Some(size),
-            ..Item::default()
-        };
-        let mut take = vec![item.clone()];
-        accepted.select(&mut take);
-        let Accepted {
-            destination,
-            cancel,
-            events,
-            ..
-        } = accepted;
-        let cancels = [cancel, self.cancel.clone()];
+    /// future instead closes the connections and clears the staging folder,
+    /// but leaves the destination's unfinished files.
+    pub async fn accept(mut self, accepted: Accepted, staging: Option<Staging>) -> ReceiveReport {
+        let cancels = [accepted.cancel.clone(), self.cancel.clone()];
         let mut receiving = Receiving {
-            destination: destination.as_ref(),
+            accepted: &accepted,
+            destination: accepted.destination.as_ref(),
             cancels: &cancels,
-            events: &events,
-            results: vec![ItemResult::new(&item.id, Status::Skipped)],
+            events: &accepted.events,
+            items: Vec::new(),
             path: None,
             pipe: None,
             sha256: None,
         };
-        let mut error = if take.is_empty() {
-            None
-        } else {
-            receiving.file(&mut self, &item).await.err()
-        };
+        let listing = self.listing.clone();
+        let mut error = match listing {
+            Listing::File { name, size } => receiving.file(&mut self, name, size).await,
+            Listing::Folder { .. } => receiving.folder(&mut self, staging).await,
+        }
+        .err();
 
         // Nothing unfinished is left, and the destination hears the end once.
+        let destination = receiving.destination;
         destination.discard_partials().await;
-        let whole = error.is_none() && receiving.results.iter().all(ItemResult::arrived);
+        let arrived = |i: &Received| i.result.arrived();
+        let whole = error.is_none() && receiving.items.iter().all(arrived);
         if let Err(reason) = destination.finish(whole).await {
-            for result in receiving.results.iter_mut().filter(|r| r.arrived()) {
-                *result = ItemResult::failed(&result.id, reason);
+            for item in receiving.items.iter_mut().filter(|i| i.result.arrived()) {
+                item.result = ItemResult::failed(&item.result.id, reason);
             }
             error = Some(Error::NotSaved(reason));
         }
 
-        let results = receiving.results;
-        let path = receiving.path;
-        match (receiving.pipe, receiving.sha256) {
+        let Receiving {
+            items,
+            path,
+            pipe,
+            sha256,
+            ..
+        } = receiving;
+        match (pipe, sha256) {
             // Every byte came: say whether it is saved.
             (Some(mut pipe), Some(sha256)) => {
-                let saved = results.iter().all(ItemResult::arrived);
+                let saved = error.is_none() && items.iter().all(arrived);
                 let ack = json!({ "ack": if saved { "ok" } else { "failed" }, "sha256": sha256 });
                 // What is saved here stays saved when the sender never hears it.
                 let _ = pipe.send(ack.to_string().as_bytes()).await;
@@ -227,7 +285,7 @@ impl Incoming {
                 self.mailbox.close("happy").await;
             }
             _ => {
-                if !self.answered || error.as_ref().is_some_and(|e| *e != Error::GaveUp) {
+                if error != Some(Error::GaveUp) {
                     self.mailbox.give_up("transfer rejected").await;
                 }
                 self.answered = true;
@@ -235,13 +293,7 @@ impl Incoming {
             }
         }
         ReceiveReport {
-            items: vec![Received {
-                path: item.path,
-                result: results
-                    .into_iter()
-                    .next()
-                    .unwrap_or_else(|| ItemResult::new("0", Status::Skipped)),
-            }],
+            items,
             cancelled: matches!(error, Some(Error::Cancelled | Error::GaveUp)),
             error,
             path,
@@ -250,10 +302,12 @@ impl Incoming {
 }
 
 struct Receiving<'a> {
+    accepted: &'a Accepted,
     destination: &'a dyn Destination,
     cancels: &'a [Cancel; 2],
     events: &'a Events,
-    results: Vec<ItemResult>,
+    /// How each item ended, once its name is known.
+    items: Vec<Received>,
     path: Option<ActivePath>,
     /// The connection, open until the acknowledgement.
     pipe: Option<Pipe>,
@@ -268,38 +322,75 @@ async fn stopped([one, other]: &[Cancel; 2]) {
     }
 }
 
-impl Receiving<'_> {
-    async fn file(&mut self, incoming: &mut Incoming, item: &Item) -> Result<(), Error> {
-        self.destination
-            .prepare(std::slice::from_ref(item))
-            .await
-            .map_err(Error::Declined)?;
-        self.pipe = Some(self.connect(incoming).await?);
-        let size = item.size.unwrap_or_default();
-        let mut writer = self
-            .destination
-            .open(item, 0)
-            .await
-            .map_err(|reason| self.failed(&item.id, reason))?;
-        match self.copy(incoming, writer.as_mut(), item, size).await {
-            Ok(()) => {
-                self.results[0] = writer.commit(Intent::default()).await;
-                Ok(())
-            }
-            Err(error) => {
-                writer.discard().await;
-                Err(error)
-            }
+/// Progress, at most every [`PROGRESS_EVERY`] and at the end.
+struct Meter {
+    total: u64,
+    shown: Instant,
+}
+
+impl Meter {
+    fn new(total: u64) -> Self {
+        Self {
+            total,
+            shown: Instant::now(),
         }
     }
 
-    fn failed(&mut self, id: &str, reason: peerdrop::wire::FailReason) -> Error {
-        self.results[0] = ItemResult::failed(id, reason);
+    fn say(&mut self, events: &Events, done: u64) {
+        if self.shown.elapsed() >= PROGRESS_EVERY || done == self.total {
+            self.shown = Instant::now();
+            events.emit(Event::Progress {
+                done,
+                total: Some(self.total),
+            });
+        }
+    }
+}
+
+impl Receiving<'_> {
+    /// Notes the items by their names, and returns those the app takes, after
+    /// the destination made room for them.
+    async fn prepare(&mut self, files: Vec<(String, u64)>) -> Result<Vec<(usize, Item)>, Error> {
+        let items: Vec<Item> = files
+            .into_iter()
+            .enumerate()
+            .map(|(i, (path, size))| Item {
+                id: i.to_string(),
+                kind: ItemKind::File,
+                path: Some(path),
+                size: Some(size),
+                ..Item::default()
+            })
+            .collect();
+        self.items = items
+            .iter()
+            .map(|item| Received {
+                path: item.path.clone(),
+                result: ItemResult::new(&item.id, Status::Skipped),
+            })
+            .collect();
+        let mut take = items;
+        self.accepted.select(&mut take);
+        if !take.is_empty() {
+            self.destination
+                .prepare(&take)
+                .await
+                .map_err(Error::Declined)?;
+        }
+        // An id is its item's place.
+        Ok(take
+            .into_iter()
+            .filter_map(|item| Some((item.id.parse().ok()?, item)))
+            .collect())
+    }
+
+    fn failed(&mut self, at: usize, reason: FailReason) -> Error {
+        self.items[at].result = ItemResult::failed(&at.to_string(), reason);
         Error::NotSaved(reason)
     }
 
     /// Answers yes and finds a way to the sender.
-    async fn connect(&mut self, incoming: &mut Incoming) -> Result<Pipe, Error> {
+    async fn connect(&mut self, incoming: &mut Incoming) -> Result<(), Error> {
         let Incoming {
             mailbox,
             theirs,
@@ -332,7 +423,8 @@ impl Receiving<'_> {
         };
         self.path = Some(path.clone());
         self.events.emit(Event::Path(path));
-        Ok(pipe)
+        self.pipe = Some(pipe);
+        Ok(())
     }
 
     /// The next record. A cancel, or the sender's word that it gave up, ends
@@ -357,18 +449,53 @@ impl Receiving<'_> {
         record
     }
 
+    fn check_cancel(&self) -> Result<(), Error> {
+        if self.cancels.iter().any(Cancel::is_cancelled) {
+            return Err(Error::Cancelled);
+        }
+        Ok(())
+    }
+
+    /// One file, straight into the destination.
+    async fn file(
+        &mut self,
+        incoming: &mut Incoming,
+        name: String,
+        size: u64,
+    ) -> Result<(), Error> {
+        let Some((at, item)) = self.prepare(vec![(name, size)]).await?.pop() else {
+            return Ok(());
+        };
+        self.connect(incoming).await?;
+        let mut writer = self
+            .destination
+            .open(&item, 0)
+            .await
+            .map_err(|reason| self.failed(at, reason))?;
+        match self.copy(incoming, at, writer.as_mut(), size).await {
+            Ok(()) => {
+                self.items[at].result = writer.commit(Intent::default()).await;
+                Ok(())
+            }
+            Err(error) => {
+                writer.discard().await;
+                Err(error)
+            }
+        }
+    }
+
     /// Writes exactly `size` bytes of records. A write that began is waited
     /// for.
     async fn copy(
         &mut self,
         incoming: &mut Incoming,
+        at: usize,
         writer: &mut dyn ItemWriter,
-        item: &Item,
         size: u64,
     ) -> Result<(), Error> {
         let mut hash = Sha256::new();
         let mut done = 0u64;
-        let mut shown = Instant::now();
+        let mut meter = Meter::new(size);
         while done < size {
             let record = self.record(incoming).await?;
             done += record.len() as u64;
@@ -379,17 +506,168 @@ impl Receiving<'_> {
             writer
                 .write(record)
                 .await
-                .map_err(|reason| self.failed(&item.id, reason))?;
-            if shown.elapsed() >= PROGRESS_EVERY || done == size {
-                shown = Instant::now();
-                self.events.emit(Event::Progress {
-                    done,
-                    total: Some(size),
-                });
-            }
+                .map_err(|reason| self.failed(at, reason))?;
+            meter.say(self.events, done);
         }
         self.events.emit(Event::AllSent);
         self.sha256 = Some(HEXLOWER.encode(&hash.finalize()));
+        Ok(())
+    }
+
+    /// A folder: unpacked into staging, checked whole, then saved.
+    async fn folder(
+        &mut self,
+        incoming: &mut Incoming,
+        staging: Option<Staging>,
+    ) -> Result<(), Error> {
+        let Listing::Folder {
+            name,
+            files,
+            bytes,
+            zip_bytes,
+        } = incoming.listing.clone()
+        else {
+            return Err(Error::Protocol("not a folder"));
+        };
+        let staging = staging.ok_or(Error::Invalid("a folder needs a staging folder"))?;
+        // A zip is little more than its files: headers, and what deflate adds.
+        let most_zip = bytes
+            .saturating_add(bytes / 100)
+            .saturating_add(files.saturating_mul(2400))
+            .saturating_add(1 << 20);
+        if files > staging.max_entries || bytes > staging.max_bytes || zip_bytes > most_zip {
+            return Err(Error::TooLarge);
+        }
+        let staged = Staged(staging.root.join(peerdrop::token::new_id()));
+        peerdrop::owner_only::create_dir(&staged.0).map_err(staging_failed)?;
+        self.connect(incoming).await?;
+        // Folder entries count too, so there is room for some.
+        let entries = usize::try_from(staging.max_entries.saturating_mul(2)).unwrap_or(usize::MAX);
+        let unpack = zip::Unpack::new(bytes, entries);
+        let found = self
+            .unpack(incoming, &staged, unpack, (files, bytes, zip_bytes))
+            .await?;
+
+        let found: Vec<(String, u64)> = found
+            .into_iter()
+            .map(|(path, size)| (format!("{name}/{path}"), size))
+            .collect();
+        let paths = found.iter().map(|(path, _)| path.as_str());
+        if paths.clone().any(|p| peerdrop::path::check(p).is_err()) || !distinct(paths) {
+            return Err(Error::Protocol("a path in the folder is not allowed"));
+        }
+        for (at, item) in self.prepare(found).await? {
+            self.check_cancel()?;
+            self.publish(at, &item, &staged.0.join(at.to_string()))
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Unpacks the zip into numbered files of `staged`, so that no name of the
+    /// sender's reaches this disk. Returns the names and sizes, once the whole
+    /// zip checked out.
+    async fn unpack(
+        &mut self,
+        incoming: &mut Incoming,
+        staged: &Staged,
+        mut unpack: zip::Unpack,
+        (files, bytes, zip_bytes): (u64, u64, u64),
+    ) -> Result<Vec<(String, u64)>, Error> {
+        let other = || Error::Protocol("the folder is not what it offered");
+        let (mut hash, mut got) = (Sha256::new(), 0u64);
+        let mut meter = Meter::new(bytes);
+        let mut found: Vec<(String, u64)> = Vec::new();
+        let (mut pieces, mut open, mut unpacked) = (Vec::new(), None::<tokio::fs::File>, 0u64);
+        while got < zip_bytes {
+            let record = self.record(incoming).await?;
+            got += record.len() as u64;
+            if got > zip_bytes {
+                return Err(Error::Protocol("more bytes than it offered"));
+            }
+            hash.update(&record);
+            // A record may unpack in several goes: no go holds much.
+            let mut more = unpack.feed(&record, &mut pieces)?;
+            loop {
+                for piece in pieces.drain(..) {
+                    match piece {
+                        zip::Piece::File(name) => {
+                            if found.len() as u64 >= files {
+                                return Err(other());
+                            }
+                            let path = staged.0.join(found.len().to_string());
+                            let file = tokio::fs::File::create_new(path).await;
+                            open = Some(file.map_err(staging_failed)?);
+                            found.push((name, 0));
+                        }
+                        zip::Piece::Bytes(data) => {
+                            unpacked += data.len() as u64;
+                            if let (Some(file), Some(last)) = (&mut open, found.last_mut()) {
+                                last.1 += data.len() as u64;
+                                file.write_all(&data).await.map_err(staging_failed)?;
+                            }
+                        }
+                        zip::Piece::End => {
+                            if let Some(mut file) = open.take() {
+                                file.flush().await.map_err(staging_failed)?;
+                            }
+                        }
+                    }
+                }
+                meter.say(self.events, unpacked);
+                if !more {
+                    break;
+                }
+                self.check_cancel()?;
+                more = unpack.more(&mut pieces)?;
+            }
+        }
+        unpack.finish()?;
+        if found.len() as u64 != files || unpacked != bytes {
+            return Err(other());
+        }
+        self.events.emit(Event::AllSent);
+        self.sha256 = Some(HEXLOWER.encode(&hash.finalize()));
+        Ok(found)
+    }
+
+    /// Saves one staged file. A file the destination cannot take is noted, and
+    /// the others still go.
+    async fn publish(&mut self, at: usize, item: &Item, staged: &PathBuf) -> Result<(), Error> {
+        let mut file = tokio::fs::File::open(staged)
+            .await
+            .map_err(staging_failed)?;
+        let mut writer = match self.destination.open(item, 0).await {
+            Ok(writer) => writer,
+            Err(reason) => {
+                self.failed(at, reason);
+                return Ok(());
+            }
+        };
+        let mut chunk = vec![0; 256 * 1024];
+        loop {
+            let read = match self.check_cancel() {
+                Ok(()) => file.read(&mut chunk).await.map_err(staging_failed),
+                Err(cancelled) => Err(cancelled),
+            };
+            let n = match read {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(error) => {
+                    writer.discard().await;
+                    return Err(error);
+                }
+            };
+            if let Err(reason) = writer
+                .write(bytes::Bytes::copy_from_slice(&chunk[..n]))
+                .await
+            {
+                writer.discard().await;
+                self.failed(at, reason);
+                return Ok(());
+            }
+        }
+        self.items[at].result = writer.commit(Intent::default()).await;
         Ok(())
     }
 }
