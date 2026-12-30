@@ -111,7 +111,7 @@ anti-entropy:
 **Implementation constraint for #106 (2026-12-28).** `peerdrop relay run` still listens on TCP only.
 In `iroh-relay` 1.7.0, `server::QuicConfig` takes a bind address and TLS configuration.
 `QuicServer::spawn` opens its own UDP socket in `src/quic.rs`. That socket bypasses
-[the TCP listener](../crates/peerdrop-cli/src/relay/front.rs) that enforces the total rate,
+[the TCP listener](../crates/peerdrop/src/relay_server/front.rs) that enforces the total rate,
 period cap and connection limits. The [router mapping](../crates/peerdrop-cli/src/relay/mod.rs)
 also requests TCP only. A successful TCP mapping says nothing about UDP 7842.
 Before enabling discovery by default, enforce those limits on UDP too and report UDP binding

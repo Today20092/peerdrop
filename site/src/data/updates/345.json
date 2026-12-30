@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-30",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Choose which devices can use your app’s relay",
+      "detail": "Rust apps can turn on the optional relay-server feature, admit devices by ID and disconnect them when access ends. The peerdrop relay run command still accepts anyone who can reach it.",
+      "href": "/docs/commands#run-a-relay-for-others"
+    }
+  ]
+}

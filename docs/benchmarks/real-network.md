@@ -80,7 +80,7 @@ One run on 27 December 2026: a Galaxy S25 Ultra on a mobile network, and the Ubu
 
 - **The default finds a direct way.** Each transfer that arrived ended on a direct IPv4 path. The reply names only the last path, so the first bytes may have gone over a relay.
 - **`direct_only` did not work between these two networks.** That is what the policy costs: it runs without any relay, and only a relay can help two peers behind routers to find each other ([§5.1](../protocol/peerdrop-v2.md)).
-- **About half of the slow retry is a wait.** [Section 9.4](../protocol/peerdrop-v2.md) allows one attempt of a delivery at a time. The Rust peer waited about 30 s for the old connection to time out. Section 9.4 sets no time for this wait. In a container at 20 Mbit/s with a 50 ms round trip, an immediate retry took 53.0 s, including 29.7 s before acceptance. Retrying after 40 s took another 23.5 s. A killed `fetch` waited 30.1 s for acceptance.
+- **About half of the slow retry is a wait.** [Section 9.4](../protocol/peerdrop-v2.md) allows one attempt of a delivery at a time. Up to release 0.3.1, the Rust peer waited about 30 s for the old connection to time out. Section 9.4 sets no time for this wait. Since #353 the wait is [4 to 5 s](#a-retry-right-after-a-kill) at 50 ms. At 200 ms with 1% loss it is 5 to 6 s for a `send` and 9 to 12 s for a `fetch`. The times below are from before that change. In a container at 20 Mbit/s with a 50 ms round trip, an immediate retry took 53.0 s, including 29.7 s before acceptance. Retrying after 40 s took another 23.5 s. A killed `fetch` waited 30.1 s for acceptance.
 
 ## Retrying after a process dies
 
@@ -97,7 +97,7 @@ The test used the published Linux commands, a generated 16 MiB file and an isola
 
 A live process can also go quiet. With a 200 ms round trip and 0.2% configured loss, pausing the initiator for seven seconds and then resuming it worked both ways on both releases. A second command using the same home during the pause returned `busy` in 6 to 10 ms. That tests the local lock. Two independent apps do not share it.
 
-[Issue #326](https://github.com/Today20092/peerdrop/issues/326) asks for acceptance within five seconds. Silence for five seconds alone would have cut off the live process. The Rust peer waits up to [40 seconds](../../crates/peerdrop/src/serve.rs) to take the turn and can then decline with `busy`. That limit does not guarantee acceptance.
+[Issue #326](https://github.com/Today20092/peerdrop/issues/326), since [fixed](#a-retry-right-after-a-kill), asked for acceptance within five seconds. Silence for five seconds alone would have cut off the live process. The Rust peer waits up to [40 seconds](../../crates/peerdrop/src/serve.rs) to take the turn and can then decline with `busy`. That limit does not guarantee acceptance.
 
 ## Simulated slower networks
 

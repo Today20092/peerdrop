@@ -46,6 +46,12 @@ def crate(tmp_path_factory):
     return sdk.pack(ROOT, tmp_path_factory.mktemp("packed"))
 
 
+def test_a_failed_package_says_what_cargo_said(tmp_path):
+    (tmp_path / "Cargo.toml").write_text("not a manifest", "utf-8")
+    with pytest.raises(SystemExit, match=r"(?s)cargo package failed.*not a manifest"):
+        sdk.pack(tmp_path, tmp_path / "target")
+
+
 @pytest.fixture
 def package(crate, tmp_path):
     return sdk.unpack(crate, tmp_path / "unpacked")

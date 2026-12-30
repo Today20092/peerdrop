@@ -3296,6 +3296,19 @@ fn one_command_can_be_described_alone() {
 }
 
 #[test]
+fn a_rejected_relay_rate_keeps_the_saved_settings() {
+    let r = Machine::new();
+    let dir = r.path("home/relay");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("settings.json");
+    let saved = br#"{"address":"127.0.0.1","bind":"127.0.0.1","port":0,"insecure_http":true,"no_port_mapping":true,"device_rate":1024}"#;
+    std::fs::write(&file, saved).unwrap();
+    let (code, reply) = r.run(&["relay", "run", "--device-rate", "9", "--save"]);
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+    assert_eq!((code, &reply["reason"]), (2, &"usage".into()), "{reply}");
+}
+
+#[test]
 fn a_relay_of_this_program_carries_a_transfer_and_counts_it() {
     let (r, a, b) = (Machine::new(), Machine::new(), Machine::new());
     // Nothing is set up yet, and each command says so.
