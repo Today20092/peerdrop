@@ -24,6 +24,8 @@ const MODE: u32 = 0o100_644;
 /// The most that the headers of one received entry take together: its name
 /// twice, and room for what other programs add.
 pub(crate) const MAX_HEADERS: u64 = 2400;
+/// The most that one entry takes in the central directory besides its name.
+const MAX_LISTED: u64 = 256;
 const CHUNK: usize = 64 * 1024;
 /// The most bytes one [`Unpack::feed`] or [`Unpack::more`] hands on, so a
 /// small deflated record can't fill memory.
@@ -211,6 +213,8 @@ pub(crate) struct Unpack {
     offset: u64,
     state: State,
     seen: Vec<Seen>,
+    /// The most bytes the central directory may take for the entries in `seen`.
+    listing: u64,
     /// Where the central directory starts.
     directory: u64,
     inflated: Vec<u8>,
@@ -290,9 +294,7 @@ impl Unpack {
         if !matches!(self.state, State::Directory) {
             self.buf.drain(..self.at);
             self.at = 0;
-        } else if (self.buf.len() - self.at) as u64
-            > self.seen.len() as u64 * MAX_HEADERS + 76 + 22 + 0xFFFF
-        {
+        } else if (self.buf.len() - self.at) as u64 > self.listing + 76 + 22 + 0xFFFF {
             return Err(damaged());
         }
         Ok(self.emitted >= FEED_MAX)
@@ -548,6 +550,7 @@ impl Unpack {
         if !e.seen.name.ends_with('/') {
             out.push(Piece::End);
         }
+        self.listing += e.seen.name.len() as u64 + MAX_LISTED;
         self.seen.push(e.seen);
         Ok(State::Header)
     }
@@ -836,6 +839,17 @@ mod tests {
         let mut endless = zip(1)?;
         endless.resize(endless.len() + (1 << 20), 0);
         let fed = Unpack::new(0, 1).feed(&endless, &mut pieces);
+        assert_eq!(fed, Err(damaged()));
+        // Short names leave little room, however many files came.
+        let mut plan = Plan::new((0..1000).map(|i| (format!("{i}"), 0)).collect())?;
+        let mut short = Vec::new();
+        for i in 0..1000 {
+            short.extend(plan.local_header(i));
+            short.extend(plan.descriptor(i, 0));
+        }
+        short.extend(plan.directory());
+        short.resize(short.len() + (1 << 19), 0);
+        let fed = Unpack::new(0, 1000).feed(&short, &mut pieces);
         assert_eq!(fed, Err(damaged()));
         Ok(())
     }
