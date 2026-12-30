@@ -134,7 +134,7 @@ pub const REASONS: [(&str, &str); 39] = [
     ),
     (
         "service_failed",
-        "the system did not start or stop the background relay",
+        "the system did not start or stop the background relay or receiver",
     ),
     ("source_changed", "a file changed since the first attempt"),
     ("timeout", "the time given was up"),

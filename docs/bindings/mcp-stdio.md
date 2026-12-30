@@ -8,13 +8,13 @@ network control port or agent registration.
 ## Try it from PowerShell
 
 From the repository root, create the separate uv script environment. The first
-[test](../../interop/studies/tests/test_mcp_stdio.py) starts an SDK client and server,
+[check](../../interop/studies/tests/check_mcp_stdio.py) starts an SDK client and server,
 initializes MCP, checks the tool schemas and refusals, and uses synthetic CLI replies.
 It needs no PeerDrop executable and starts no transfer.
 
 ```powershell
 $study = "interop/studies/mcp_stdio.py"
-$test = "interop/studies/tests/test_mcp_stdio.py"
+$test = "interop/studies/tests/check_mcp_stdio.py"
 uv sync --script $study
 $py = uv python find --script $study
 uv run --no-project --python $py python $test
