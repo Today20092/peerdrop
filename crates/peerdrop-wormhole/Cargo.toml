@@ -7,7 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 repository = "https://github.com/Today20092/peerdrop"
 readme = "README.md"
-# Not tested against the real Magic Wormhole programs yet.
+# The owner decides when it is released.
 publish = false
 
 [dependencies]
