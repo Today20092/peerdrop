@@ -21,15 +21,22 @@ Rules for running multiple coding agents safely in this repository, who reviews 
 
 ## Review and merge
 
-Decided by the owner on 27 December 2026. This section alone says who merges.
+Decided by the owner on 27 December 2026, and the review of every pull request on 30 December 2026. This section alone says who merges.
 
-**An agent merges a pull request of this repository** when the required checks (`ci-ok` and `pr-title`) pass on the head commit. It may turn on auto-merge. No separate review is needed for an ordinary change.
+**An agent merges a pull request of this repository**, in these steps:
 
-**Two kinds of change need a review first:** security or cryptography (token and authorization checks, path containment, the `trace.rs` allowlist, pairing, spoken codes, the relay list), and the checks themselves (CI workflows, hooks, `scripts/check.py`, the rules in this file). For these:
+1. **Open a draft while you work.** Run your checks, then mark the pull request ready (`gh pr ready <pr>`). That starts the review, so don't push small steps after it.
+2. **The review bot reviews it**, fixes what it finds and pushes to the same branch. Its result is the status `ponytail-review` on the head commit, which `gh pr checks <pr>` shows. Wait for it, also when everything else is green. The bot never merges.
+3. **You check the bot's commit**, if it made one. Undo or correct what is wrong, and say so on the pull request.
+4. **Merge** when `ponytail-review` and the required checks pass on the head commit. Turn on auto-merge only after the review, and turn it off before you push again.
 
-1. An agent that did not write the change reviews the head commit and posts its findings as a comment on the pull request. The comment also answers: what can a stranger now do, read or skip that they could not before?
+A later push is reviewed again, only for what changed. A plain merge of `main` keeps the result, after a few minutes. `ponytail-review` is not a required check on GitHub: when the bot is down (the status is missing or pending for more than 3 hours, or says "error"), an agent that did not write the change reviews it and comments.
+
+**Two kinds of change need more than that:** security or cryptography (token and authorization checks, path containment, the `trace.rs` allowlist, pairing, spoken codes, the relay list), and the checks themselves (CI workflows, hooks, `scripts/check.py`, the rules in this file). For these:
+
+1. The review is a comment on the pull request, by the bot or another agent that did not write the change. For these the bot also asks a reviewer from another model family. The comment also answers: what can a stranger now do, read or skip that they could not before?
 2. Every "must fix" finding is fixed. After 3 rounds, stop as in [the loop cap](#6-loop-cap-maximum-3-rounds).
-3. Turn on auto-merge only after that, and turn it off before you push again.
+3. An agent that did not write the bot's fixes checks them, as in step 3 above.
 
 **Only the owner** does the following. No agent merges them or turns on auto-merge for them:
 

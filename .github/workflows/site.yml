@@ -1,14 +1,12 @@
 name: site
 
-# Build the website on every change that can alter it. On main, deploy it to
+# On main, build the website after a change that can alter it, and deploy it to
 # Cloudflare once the repository has the CLOUDFLARE_API_TOKEN and
-# CLOUDFLARE_ACCOUNT_ID secrets.
+# CLOUDFLARE_ACCOUNT_ID secrets. Pull requests build it in the `site` job of check.yml.
 
 on:
   push:
     branches: [main]
-    paths: ["site/**", "docs/**", "brand/**", "skills/**", "crates/*/README.md", "crates/peerdrop-cli/skill/**", "SECURITY.md", ".github/workflows/site.yml"]
-  pull_request:
     paths: ["site/**", "docs/**", "brand/**", "skills/**", "crates/*/README.md", "crates/peerdrop-cli/skill/**", "SECURITY.md", ".github/workflows/site.yml"]
 
 permissions:
@@ -16,7 +14,7 @@ permissions:
 
 concurrency:
   group: site-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 jobs:
   site:
