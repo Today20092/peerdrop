@@ -131,7 +131,8 @@ stop_serve() {
     wait $serving $approving 2>/dev/null || true
 }
 
-arrived() { du -sb b-inbox 2>/dev/null | cut -f1 || echo 0; }
+# The room taken, not the length: a file that comes in ranges is long at once.
+arrived() { du -s --block-size=1 b-inbox 2>/dev/null | cut -f1 || echo 0; }
 until_arrived() { # bytes out
     until [ "$(arrived)" -gt "$1" ]; do
         kill -0 $sending 2>/dev/null || { cat "$2"; echo "FAIL  it ended before $1 bytes"; exit 1; }
