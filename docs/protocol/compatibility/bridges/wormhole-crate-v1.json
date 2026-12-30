@@ -1,0 +1,114 @@
+{
+  "format": "peerdrop-wormhole-crate/1",
+  "observed": "2026-12-30",
+  "scope": "loopback",
+  "system": "Windows",
+  "runner_python": "3.15.3",
+  "magic_wormhole": "0.25.0",
+  "observations": [
+    {
+      "case": "upload-file-relay",
+      "files": 1,
+      "bytes": 16640,
+      "real_exit": 0
+    },
+    {
+      "case": "fetch-file-relay",
+      "files": 1,
+      "bytes": 16640,
+      "real_exit": 0
+    },
+    {
+      "case": "upload-file-direct",
+      "files": 1,
+      "bytes": 16640,
+      "real_exit": 0
+    },
+    {
+      "case": "fetch-file-direct",
+      "files": 1,
+      "bytes": 16640,
+      "real_exit": 0
+    },
+    {
+      "case": "upload-folder-relay",
+      "files": 3,
+      "bytes": 1024005,
+      "real_exit": 0
+    },
+    {
+      "case": "fetch-folder-relay",
+      "files": 3,
+      "bytes": 1024005,
+      "real_exit": 0
+    },
+    {
+      "case": "upload-folder-direct",
+      "files": 3,
+      "bytes": 1024005,
+      "real_exit": 0
+    },
+    {
+      "case": "fetch-folder-direct",
+      "files": 3,
+      "bytes": 1024005,
+      "real_exit": 0
+    },
+    {
+      "case": "upload-empty-file-relay",
+      "files": 1,
+      "bytes": 0,
+      "real_exit": 0
+    },
+    {
+      "case": "fetch-empty-file-relay",
+      "files": 1,
+      "bytes": 0,
+      "real_exit": 0
+    },
+    {
+      "case": "upload-empty-file-direct",
+      "files": 1,
+      "bytes": 0,
+      "real_exit": 0
+    },
+    {
+      "case": "fetch-empty-file-direct",
+      "files": 1,
+      "bytes": 0,
+      "real_exit": 0
+    },
+    {
+      "case": "upload-declined",
+      "real_exit": 1
+    },
+    {
+      "case": "fetch-wrong-code",
+      "real_exit": 1
+    },
+    {
+      "case": "upload-stopped-by-crate",
+      "error": "cancelled",
+      "real_exit": 1,
+      "left": 1
+    },
+    {
+      "case": "upload-stopped-by-real",
+      "error": "the connection to the other side failed: the other side hung up",
+      "real_exit": 1,
+      "left": 1
+    },
+    {
+      "case": "fetch-stopped-by-crate",
+      "error": "cancelled",
+      "real_exit": 1,
+      "left": 0
+    },
+    {
+      "case": "fetch-stopped-by-real",
+      "error": "the connection to the other side failed: the other side hung up",
+      "real_exit": 1,
+      "left": 0
+    }
+  ]
+}
