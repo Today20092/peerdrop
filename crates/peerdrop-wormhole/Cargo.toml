@@ -1,7 +1,7 @@
 [package]
 name = "peerdrop-wormhole"
 description = "Send to and receive from Magic Wormhole programs with the sources and destinations of peerdrop"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
