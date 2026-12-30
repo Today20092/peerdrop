@@ -299,6 +299,31 @@ def test_another_peer_at_the_address_is_refused():
     run(check())
 
 
+@pytest.mark.parametrize("callback", [True, False], ids=["both checks", "after the handshake alone"])
+def test_the_certificate_of_the_wanted_peer_behind_ones_own_proves_nothing(callback, monkeypatch):
+    if not callback:
+        monkeypatch.setattr(SSL.Connection, "set_verify", lambda *_: None)
+
+    async def check():
+        a, b = [await lan_tcp.Endpoint.bind(secrets.token_bytes(32)) for _ in range(2)]
+        wanted = Ed25519PrivateKey.generate()
+        b._context[True].add_extra_chain_cert(identity.certificate(wanted))
+
+        async def accept():
+            made = await (await (await b.accept_next()).accept()).connect()
+            await made.closed()
+
+        accepting = asyncio.create_task(accept())
+        with pytest.raises(Gone, match="another peer"):
+            await a.connect(at(b, identity.PeerId(identity.raw(wanted.public_key()))), frames.ALPN)
+        ended = await asyncio.gather(accepting, return_exceptions=True)
+        # Only the callback comes before the certificate of the dialler.
+        assert isinstance(ended[0], Gone) == callback
+        await asyncio.gather(a.close(), b.close())
+
+    run(check())
+
+
 def client(change):
     made = SSL.Context(SSL.TLS_CLIENT_METHOD)
     made.set_verify(SSL.VERIFY_NONE)

@@ -177,6 +177,9 @@ class Endpoint:
             channel = Channel(self._context[False], False, reader, writer, wanted)
             try:
                 peer = await channel.shake()
+                # The callback hides our key. Who is there must not depend on how OpenSSL calls it.
+                if peer.to_bytes() != wanted:
+                    raise Gone("another peer answers there")
             except BaseException:
                 writer.transport.abort()
                 raise
