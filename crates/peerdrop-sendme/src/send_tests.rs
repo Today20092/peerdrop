@@ -169,7 +169,10 @@ async fn a_broken_connection_goes_on_from_another_identity() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn asking_for_the_sizes_does_not_end_a_broken_send() {
-    let sending = sending(vec![file("a", &held(noise(100_000)))], Cancel::never()).await;
+    // All of it could be acknowledged before the receiver leaves otherwise.
+    let line = Line::default();
+    let files = vec![file("a", &held(noise(100_000)))];
+    let sending = sending_from(line.builder(), files, Cancel::never()).await;
     let from = device().await;
     // All of it is written, and the receiver leaves without reading it.
     let conn = sending.connect(&from).await;
@@ -177,6 +180,7 @@ async fn asking_for_the_sizes_does_not_end_a_broken_send() {
     lost.read_exact(&mut [0; 8]).await.unwrap();
     lost.stop(VarInt::from_u32(0)).unwrap();
     leave(conn).await;
+    line.open.store(true, Ordering::Relaxed);
     let conn = sending.connect(&from).await;
     get(
         &conn,
@@ -194,6 +198,15 @@ async fn asking_for_the_sizes_does_not_end_a_broken_send() {
 struct Line {
     open: Arc<AtomicBool>,
     sent: u64,
+}
+
+impl Line {
+    fn builder(&self) -> Builder {
+        let config = QuicTransportConfig::builder()
+            .congestion_controller_factory(Arc::new(self.clone()))
+            .build();
+        builder().transport_config(config)
+    }
 }
 
 impl ControllerFactory for Line {
@@ -246,12 +259,8 @@ impl Controller for Line {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_receiver_that_stopped_an_answer_and_left_can_come_back_at_once() {
     let line = Line::default();
-    let config = QuicTransportConfig::builder()
-        .congestion_controller_factory(Arc::new(line.clone()))
-        .build();
-    let builder = builder().transport_config(config);
     let files = vec![file("a", &held(noise(500_000)))];
-    let sending = sending_from(builder, files, Cancel::never()).await;
+    let sending = sending_from(line.builder(), files, Cancel::never()).await;
     let from = device().await;
     let conn = sending.connect(&from).await;
     let mut lost = write(&conn, GetRequest::all(sending.root()).into()).await;
