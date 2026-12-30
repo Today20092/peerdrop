@@ -10,7 +10,7 @@ with PeerDrop reuses its sources, destinations, cancel button and progress displ
 | [`peerdrop-wormhole`](../../crates/peerdrop-wormhole/README.md) | Sends to and receives from Magic Wormhole programs | `cargo add peerdrop-wormhole` | [On one Windows computer](../protocol/compatibility/wormhole.md#the-rust-crate) |
 | [`peerdrop-localsend`](../../crates/peerdrop-localsend/README.md) | Sends to and receives from LocalSend | Not published yet | See its README |
 
-Each one needs `peerdrop` 0.3.1 or a later 0.3 version. No person outside the project has reviewed their security.
+Each published one needs `peerdrop` 0.3.1 or a later 0.3 version. No person outside the project has reviewed their security.
 
 | The app gives | Type | The adapter |
 | --- | --- | --- |

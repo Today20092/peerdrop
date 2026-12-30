@@ -141,7 +141,7 @@ export const bridgeSteps = [
   "Released",
 ]
 
-export const bridgeLab = `On one Linux PC, test adapters moved sample files both ways between PeerDrop ${pins.native.release} and both LocalSend and sendme. Neither adapter ships with PeerDrop.`
+export const bridgeLab = `On one Linux PC, test adapters moved sample files both ways between PeerDrop ${pins.native.release} and both LocalSend and sendme. Those test adapters do not ship with PeerDrop. The released peerdrop-sendme crate receives from sendme and does not send to it.`
 
 // Raise done only with evidence for each consecutive step in bridges.md.
 export const bridges: {
@@ -162,7 +162,7 @@ export const bridges: {
     name: "sendme",
     version: pins.targets.sendme.release,
     protocol: "iroh-blobs 0.103.1",
-    done: 3,
+    done: 4,
     href: "https://github.com/n0-computer/sendme",
   },
 ]

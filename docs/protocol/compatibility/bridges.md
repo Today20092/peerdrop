@@ -38,6 +38,7 @@ On 2026-12-29 [`peerdrop-sendme`](../../../crates/peerdrop-sendme/README.md) rec
 sendme 0.37.3 for Windows, whose download matched the SHA-256 that GitHub shows. Both ran on one Windows 11 PC,
 with relays disabled and a ticket of addresses only. A folder with a 200,000,000-byte file, an empty file and a
 name with `ö` and `&` arrived with its folders, and every SHA-256 matched. It took 6 seconds with a debug build.
+Version 0.1.0 was released [on crates.io](https://crates.io/crates/peerdrop-sendme/0.1.0) on 2026-12-30.
 
 Not checked: two computers, a relay, other systems, and sending to sendme.
 
