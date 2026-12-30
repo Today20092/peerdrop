@@ -2758,6 +2758,7 @@ fn the_interface_describes_itself() {
         "peerdrop serve",
         "peerdrop pair open",
         "peerdrop pair join",
+        "peerdrop localsend receive",
         "peerdrop relay run",
     ];
     assert_eq!(streams, wanted);
@@ -3169,4 +3170,64 @@ fn a_file_goes_over_tcp_where_udp_does_not_arrive() {
     assert_eq!(serve.until("received")["id"], sent["id"]);
     let photo = std::fs::read(a.path("inbox/photo.jpg")).unwrap();
     assert!(photo == noise(3_000_000));
+}
+
+/// Both ends of LocalSend's protocol are this program. The real one is checked
+/// apart (docs/protocol/compatibility/bridges.md).
+#[test]
+fn files_go_over_localsend_after_a_yes_and_to_the_named_device_alone() {
+    let (a, b) = (Machine::new(), Machine::new());
+    std::fs::write(a.path("pin"), "4711\n").unwrap();
+    std::fs::write(b.path("wrong"), "1").unwrap();
+    std::fs::create_dir_all(b.path("trip/day 1")).unwrap();
+    std::fs::write(b.path("trip/day 1/a.txt"), "hello").unwrap();
+    std::fs::write(b.path("trip/photo.jpg"), noise(3_000_000)).unwrap();
+    std::fs::create_dir_all(a.path("inbox/trip")).unwrap();
+    std::fs::write(a.path("inbox/trip/photo.jpg"), "mine").unwrap();
+    let receive = ["localsend", "receive", "--into", "inbox", "--port", "0"];
+    let mut there = a.stream(&[&receive[..], &["--pin-file", "pin"]].concat());
+    let ready = there.until("ready");
+    assert!(owner_only::is_private(&a.path("home/localsend.json")).unwrap());
+    let (code, busy) = a.run(&["serve", "--local"]);
+    assert_eq!((code, &busy["reason"]), (1, &"already_serving".into()));
+    let at = format!("127.0.0.1:{}", ready["port"]);
+    let to = format!("{}@{at}", ready["fingerprint"].as_str().unwrap());
+    let send = ["localsend", "send", "trip", "--to"];
+
+    let other = format!("{}@{at}", "0".repeat(64));
+    let (code, reply) = b.run(&[&send[..], &[&other]].concat());
+    assert_eq!((code, &reply["reason"]), (8, &"key_changed".into()));
+    let (code, reply) = b.run(&[&send[..], &[&to]].concat());
+    assert_eq!((code, &reply["reason"]), (3, &"pin_needed".into()));
+    let (code, reply) = b.run(&[&send[..], &[&to, "--pin-file", "wrong"]].concat());
+    assert_eq!((code, &reply["reason"]), (3, &"pin_wrong".into()));
+
+    std::fs::copy(a.path("pin"), b.path("pin")).unwrap();
+    for (word, code) in [("decline", 3), ("approve", 0)] {
+        let sending = b
+            .command(&[&send[..], &[&at, "--pin-file", "pin"]].concat())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let asked = there.until("asked");
+        assert_eq!(asked["items"], 2);
+        assert_eq!(a.run(&[word, asked["id"].as_str().unwrap()]).0, 0);
+        let (ended, reply) = ended(&sending.wait_with_output().unwrap());
+        assert_eq!(ended, code, "{reply}");
+        declared(&send, &reply);
+        assert_eq!(reply["to"], to.as_str());
+        assert_eq!(reply["warnings"][0]["reason"], "first_contact");
+        if code == 0 {
+            assert_eq!(reply["state"], "acknowledged");
+        }
+    }
+    let received = there.until("received");
+    assert_eq!(received["state"], "arrived", "{received}");
+    assert_eq!(received["warnings"][0]["reason"], "renamed");
+    let inbox = a.path("inbox/trip");
+    assert_eq!(names(&inbox), ["day 1", "photo (2).jpg", "photo.jpg"]);
+    assert!(std::fs::read(inbox.join("photo (2).jpg")).unwrap() == noise(3_000_000));
+    assert_eq!(std::fs::read(inbox.join("photo.jpg")).unwrap(), b"mine");
+    let (_, served) = a.run(&["list", "--served"]);
+    assert_eq!(served["served"][0]["id"], received["id"]);
 }

@@ -58,7 +58,7 @@ pub const EXITS: [(Exit, &str); 9] = [
 
 /// The reasons this program gives itself. Those a peer gives when it declines
 /// come on top, named as in the protocol.
-pub const REASONS: [(&str, &str); 39] = [
+pub const REASONS: [(&str, &str); 43] = [
     ("already_serving", "another `serve` runs in this home"),
     ("busy", "this transfer is running already"),
     ("cancelled", "the transfer was cancelled"),
@@ -87,7 +87,7 @@ pub const REASONS: [(&str, &str); 39] = [
     ("items_failed", "some items did not arrive"),
     (
         "key_changed",
-        "a paired device has another key now; only a person can check it",
+        "a paired or named device has another key now; only a person can check it",
     ),
     ("link_damaged", "the text is not a usable PeerDrop link"),
     ("link_file_exists", "the file for the link is there already"),
@@ -105,6 +105,10 @@ pub const REASONS: [(&str, &str); 39] = [
     ),
     ("not_found", "nothing here has that id"),
     (
+        "not_encrypted",
+        "the LocalSend app there has its encryption turned off",
+    ),
+    (
         "not_pausable",
         "it speaks PeerDrop 1, which cannot pause, nor stop single items",
     ),
@@ -119,6 +123,8 @@ pub const REASONS: [(&str, &str); 39] = [
     ("not_serving", "no `serve` runs in this home"),
     ("nothing_to_send", "no file was found"),
     ("paused", "it was paused; what arrived is kept"),
+    ("pin_needed", "LocalSend there asks for a PIN"),
+    ("pin_wrong", "the PIN for LocalSend is wrong"),
     ("port_in_use", "the relay's port is taken on this machine"),
     (
         "private",
@@ -138,6 +144,10 @@ pub const REASONS: [(&str, &str); 39] = [
     ),
     ("source_changed", "a file changed since the first attempt"),
     ("timeout", "the time given was up"),
+    (
+        "too_many_tries",
+        "LocalSend there takes no offers for now, after wrong PINs or refused offers",
+    ),
     ("unconfirmed", "the other peer did not say that it arrived"),
     (
         "wrong_key",
@@ -150,6 +160,10 @@ pub const WARNINGS: &[(&str, &str)] = &[
     (
         "earlier_unfinished",
         "the same was started before under `id` and did not finish. If it arrived after all, this makes a second copy: use --id",
+    ),
+    (
+        "first_contact",
+        "only an address named the device, so whoever answered there got the files. Next time give `to` from this reply",
     ),
     (
         "left_out",
@@ -482,7 +496,7 @@ impl Reply {
     pub fn incomplete(all: &[Ended]) -> Self {
         let has = |wanted: &str| all.iter().any(|(_, status, _)| *status == wanted);
         let only = |wanted: &str| {
-            let there = |status| matches!(status, "saved" | "received");
+            let there = |status| matches!(status, "saved" | "received" | "acknowledged");
             (all.iter()).all(|(_, status, _)| *status == wanted || there(*status))
         };
         let reply = if has("paused") && !has("failed") {
@@ -644,7 +658,7 @@ pub fn items(all: &[Ended]) -> Value {
     }
     let missing = || {
         let all = all.iter();
-        all.filter(|(_, status, _)| !matches!(*status, "saved" | "received"))
+        all.filter(|(_, status, _)| !matches!(*status, "saved" | "received" | "acknowledged"))
     };
     let listed: Vec<_> = missing()
         .take(LISTED)

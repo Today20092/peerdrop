@@ -27,7 +27,9 @@ use crate::links::write_link;
 use crate::network::{self, Network};
 use crate::reply::{APPROVAL, Exit, Reply, Result};
 use crate::trace::Trace;
-use crate::transfer::{Odd, Protocol, lock, profile, received_reply, saved, sent_reply, told};
+use crate::transfer::{
+    Odd, Protocol, lock, named, profile, received_reply, saved, sent_reply, told,
+};
 
 /// The time a person has to answer: less than the library gives them, so that
 /// this program hears how a question ended.
@@ -192,9 +194,9 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
 }
 
 /// Keeps what became of a transfer.
-fn note(home: &Home, event: &str, reply: &Reply) -> Result<()> {
+pub fn note(home: &Home, event: &str, reply: &Reply) -> Result<()> {
     let mut line = json!({ "at_ms": now_ms(), "event": event });
-    for field in ["id", "peer", "state", "reason", "saved"] {
+    for field in ["id", "peer", "fingerprint", "state", "reason", "saved"] {
         if let Some(value) = reply.get(field) {
             line[field] = value.clone();
         }
@@ -270,8 +272,8 @@ fn ready(link: &Link, host: &CliHost) -> Result<()> {
 }
 
 pub fn already_serving(home: &Home) -> Reply {
-    let message = "a `peerdrop serve` or `pair open` runs here already, under this machine's id; \
-                   it answers for every token";
+    let message = "a `peerdrop serve`, `pair open` or `localsend receive` runs here already; `serve` \
+                   answers for every token";
     let reply = Reply::fail(Exit::Failed, "already_serving", message);
     let reply = match home.key() {
         Ok(key) => reply.with("peer", crate::peer_id(&key)),
@@ -481,7 +483,7 @@ impl Host for CliHost {
             .and_then(|r| r.folder.take());
         if let Some(delivery) = folder {
             let mut odd = Odd::default();
-            odd.note(&delivery, &report);
+            odd.note(&delivery, named(&report));
             let count = delivery.saved().len();
             reply = told(reply, saved(&delivery), count);
             reply = odd.tell(reply, delivery.unmarked());

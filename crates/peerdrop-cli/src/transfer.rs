@@ -315,13 +315,18 @@ pub async fn send(home: &Home, mut args: SendArgs) -> Result<Reply> {
     if let Some(earlier) = &earlier {
         reply = reply.warn("earlier_unfinished", way_on(earlier));
     }
-    if !skipped.is_empty() {
-        let count = skipped.len();
-        let skipped: Vec<_> = skipped.iter().map(ToString::to_string).collect();
-        reply = reply.cut("left_out", skipped, SAVED);
-        reply = reply.warn("left_out", json!({ "count": count }));
+    let left_out = skipped.iter().map(ToString::to_string).collect();
+    Ok(with_left_out(reply, left_out))
+}
+
+/// Tells what was named and is not sent.
+pub fn with_left_out(reply: Reply, left_out: Vec<String>) -> Reply {
+    if left_out.is_empty() {
+        return reply;
     }
-    Ok(reply)
+    let count = json!({ "count": left_out.len() });
+    let reply = reply.cut("left_out", left_out, SAVED);
+    reply.warn("left_out", count)
 }
 
 /// A peer to look around on this network alone, so without the relays and
@@ -1401,7 +1406,7 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
                 record.delivery = Some(id.clone());
                 record.add_saved(saved(delivery));
                 if let Ok(report) = &got {
-                    odd.note(delivery, report);
+                    odd.note(delivery, named(report));
                 }
             }
             Ok(got)
@@ -1656,6 +1661,12 @@ pub fn told(reply: Reply, saved: Vec<String>, count: usize) -> Reply {
         .untrusted(&["saved"])
 }
 
+/// The path that each item was offered with, and its id.
+pub fn named(report: &ReceiveReport) -> impl Iterator<Item = (Option<&String>, &String)> {
+    let items = report.items.iter();
+    items.map(|item| (item.path.as_ref(), &item.result.id))
+}
+
 /// What a person would not expect of the files that were saved.
 #[derive(Default)]
 pub struct Odd {
@@ -1665,10 +1676,15 @@ pub struct Odd {
 
 impl Odd {
     /// Takes in what one attempt saved.
-    pub fn note(&mut self, delivery: &FolderDelivery, report: &ReceiveReport) {
+    /// `items` are the path that each was offered with, and its id.
+    pub fn note<'a>(
+        &mut self,
+        delivery: &FolderDelivery,
+        items: impl Iterator<Item = (Option<&'a String>, &'a String)>,
+    ) {
         let saved = delivery.saved();
-        for item in &report.items {
-            let (Some(asked), Some(at)) = (&item.path, saved.get(&item.result.id)) else {
+        for (asked, id) in items {
+            let (Some(asked), Some(at)) = (asked, saved.get(id)) else {
                 continue;
             };
             if !at.ends_with(asked) {
@@ -1725,7 +1741,7 @@ fn plain(path: &std::path::Path) -> String {
     }
 }
 
-fn result_end(result: &ItemResult) -> (&'static str, Option<String>) {
+pub fn result_end(result: &ItemResult) -> (&'static str, Option<String>) {
     let status = match result.status {
         Status::Saved => "saved",
         Status::Received => "received",
@@ -1779,7 +1795,7 @@ fn collect(record: &Record) -> Result<(Vec<Outgoing>, Vec<LeftOut>)> {
 }
 
 #[allow(clippy::needless_pass_by_value)]
-fn nothing(error: std::io::Error) -> Reply {
+pub fn nothing(error: std::io::Error) -> Reply {
     Reply::fail(Exit::Usage, "nothing_to_send", error.to_string())
 }
 
@@ -1882,7 +1898,7 @@ fn progress(wanted: bool, peer: &Peer) -> impl Fn(Event) + Send + Sync + use<> {
     }
 }
 
-fn show(event: &Event, last: &Mutex<Option<Instant>>) {
+pub fn show(event: &Event, last: &Mutex<Option<Instant>>) {
     match event {
         Event::Path(ActivePath::Direct(addr)) => eprintln!("connected directly to {addr}"),
         Event::Path(ActivePath::Relay(url)) => eprintln!("connected over the relay {url}"),

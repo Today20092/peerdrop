@@ -41,6 +41,22 @@ name with `ö` and `&` arrived with its folders, and every SHA-256 matched. It t
 
 Not checked: two computers, a relay, other systems, and sending to sendme.
 
+## The LocalSend adapter in the library and the command
+
+[`peerdrop-adapters`](../../../crates/peerdrop-adapters/README.md) speaks LocalSend 2.2, and `peerdrop localsend` uses it. It is chosen by name and opens no native session. What LocalSend answers is told as `acknowledged`, never `saved`. The checks of 2026-12-29 used the unmodified LocalSend 1.19.1 command line program and generated files:
+
+| Direction | Where | Result |
+| --- | --- | --- |
+| LocalSend → `localsend receive` | One Windows 11 PC, loopback | A folder with 30 MB, an empty file and a name with `ö` and `&`. Every byte the same, folders kept |
+| `localsend send` → LocalSend | The same | Every byte the same. This LocalSend program drops the folders of what it receives |
+| `localsend discover` and `localsend send` → LocalSend | Windows 11 to Linux over a home network | Found on the first search. 200 MB in 8.4 s with a debug build |
+
+[A model of the receiver's rules](../../../crates/peerdrop-adapters/src/localsend/oracle.rs) checks 60 random histories of offers, uploads and cancels, also hostile ones. It noticed 11 of 12 faults planted in the receiver. The other one changes nothing that a sender or a person can see, as a later check catches it.
+
+The first network trial left through a VPN: Tailscale had a route to the same home network, and Windows preferred it. `peerdrop::nearby::dial` now connects from this device's own address there, for LocalSend and for `lan-tcp`. The speed above is from before that fix.
+
+Not checked yet: the LocalSend app on a phone or a desktop, its PIN, and a transfer into a computer from another one.
+
 ## Loopback evidence for #172
 
 On 2026-12-26 the [isolated runner](../../../interop/studies/isolated.sh) exercised the

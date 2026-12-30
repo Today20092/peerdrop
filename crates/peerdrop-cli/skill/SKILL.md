@@ -114,6 +114,15 @@ Pass exact authorized paths as separate arguments, for example `peerdrop approve
 
 Spoken codes and pairing (`peerdrop pair --help`) need `--experimental-code`, as nobody outside the project has reviewed their cryptography. Turn them on only if the user asks for them. A code is a secret until it is used: it goes in a file, like a link. The two people compare the `number`; you cannot do that for them.
 
+## The LocalSend app
+
+For a device that has the LocalSend app and no PeerDrop, on the same network. Use it when the user names LocalSend, never as a fallback from a PeerDrop transfer.
+
+- Send: `peerdrop localsend discover`, let the user pick the device, then `peerdrop localsend send ./report.pdf --to 192.168.1.20:53317` with its `to` in place of that address. The names are only claims.
+- Receive: `peerdrop localsend receive --into ./inbox --once --timeout 10m`. Answer each `asked` with `approve` or `decline`, as the user says.
+
+Done when `state` is `acknowledged` (sent: the app says that it has the files, which is no proof that it stored them) or `arrived` (received). There is no `check` or `retry`: after a failure or `unconfirmed`, ask the user to look on the device before you send again.
+
 ## Run a relay for other people
 
 Only when the user asks to host one. A relay carries other people's encrypted traffic on the user's line, so the limits are the user's choice: ask for them, or keep the defaults and say what they are.

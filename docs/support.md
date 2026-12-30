@@ -34,6 +34,12 @@ The [web page](../interop/web/README.md) always needs a relay.
 | Client built from the specification alone | Archived trial. Three checks still fail across the [sender](protocol/compatibility/clean-room-sender.json) and [receiver](protocol/compatibility/clean-room-receiver.json). [A corrected copy](protocol/compatibility/README.md#progress-in-the-archived-client) passed separately |
 | Programs that speak version 1 | Go on working. Version 1 is frozen |
 
+## Other protocols
+
+| App | State |
+| --- | --- |
+| LocalSend | `peerdrop localsend` and the `peerdrop-adapters` library, after 0.3.0. Tested with the LocalSend 1.19.1 command line program on Windows and Linux. The phone and desktop apps are not tested. [What was checked](protocol/compatibility/bridges.md#the-localsend-adapter-in-the-library-and-the-command) |
+
 ## Not part of 2.0
 
 - **Experiments.** Every `x-` capability, `lan-tcp`, `lan-quic` and `rtc` are off unless somebody turns them on. A test in the Rust library and one in the Python peer check that no `hello` lists one by default. [Where each one is](extensions.md#where-the-experiments-are-now).

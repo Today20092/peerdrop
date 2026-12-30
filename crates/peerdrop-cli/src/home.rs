@@ -12,6 +12,7 @@ use data_encoding::HEXLOWER;
 use peerdrop::state::{Files, State};
 use peerdrop::v2::{Outboards, PauseReason};
 use peerdrop::{Canceller, Node, check_id, owner_only};
+use peerdrop_localsend::Identity;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -206,6 +207,7 @@ impl Home {
     pub fn secrets(&self) -> Vec<PathBuf> {
         let all = [
             "key",
+            "localsend.json",
             "state",
             "transfers",
             "say",
@@ -252,6 +254,33 @@ impl Home {
             }
         }
         parse_key(&std::fs::read_to_string(&path)?)
+    }
+
+    /// The certificate that LocalSend devices know this machine by, made on
+    /// first use. It has nothing to do with [`key`](Self::key).
+    pub fn localsend(&self) -> Result<Identity> {
+        let path = self.0.join("localsend.json");
+        if !path.exists() {
+            let made = Identity::generate()?;
+            let both = [made.certificate(), made.private_key()].map(|der| HEXLOWER.encode(der));
+            let text = serde_json::to_vec(&both).map_err(io::Error::from)?;
+            match write_new(&path, &text) {
+                // Another process made it first.
+                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e.into()),
+                _ => {}
+            }
+        }
+        let damaged = || {
+            Reply::fail(
+                Exit::Failed,
+                "io",
+                "localsend.json in the PeerDrop home is damaged",
+            )
+        };
+        let both: Option<[String; 2]> = read(&path).map_err(|_| damaged())?;
+        let der = |hex: &String| HEXLOWER.decode(hex.as_bytes()).map_err(|_| damaged());
+        let [certificate, secret] = both.ok_or_else(damaged)?;
+        Identity::from_der(der(&certificate)?, der(&secret)?).map_err(|_| damaged())
     }
 
     /// Starts the peer that others know this machine as, on its own port if that

@@ -2759,6 +2759,7 @@ dependencies = [
  "iroh-relay",
  "n0-future",
  "peerdrop",
+ "peerdrop-localsend",
  "portmapper",
  "rcgen",
  "reqwest",
