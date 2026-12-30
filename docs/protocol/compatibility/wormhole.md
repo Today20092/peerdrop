@@ -151,6 +151,38 @@ refused, and a stop during the rebuild left nothing. The module runs after the p
 is not part of the sample host, which takes items of 64 KiB at most. Offline tests cover the
 refusals in the table. No trial rebuilt an archive on Windows from a real program.
 
+## The Rust crate
+
+[`peerdrop-wormhole`](../../../crates/peerdrop-wormhole/README.md) speaks the protocol itself, so an
+app needs no helper and no installed program.
+[A runner](../../../interop/studies/wormhole_crate.py) put it against the unchanged Python program
+0.25.0 on Windows 11 on 2026-12-30 (UTC), over loopback, with a local mailbox and relay
+([18 observations](bridges/wormhole-crate-v1.json)).
+
+| Trial | What the runner checked |
+| --- | --- |
+| A file, an empty file and a folder, both ways, through the relay and direct | Every byte and name matched, both programs ended well, and the crate named the route it was told to use. The folder has a level inside it and an empty file |
+| The real program says no | The send is `declined` and nothing is written |
+| A wrong code | The receive fails with "the code is wrong" and nothing is written |
+| Either side stops a 400 MB file halfway, both ways | Neither side calls it done. The crate leaves no part of the file. The real receiver leaves one under a temporary or final name |
+
+An earlier version gave the files of a folder no permissions. The Python program copies those
+from the archive, so on Linux or macOS nobody could have read what arrived. The runner checks for it. Waft up to 0.19.0
+sends its folders that way.
+
+On the same day one generated 6 MB file went each way between the crate and the released
+[wormhole-william 1.0.8](https://github.com/psanford/wormhole-william/releases/tag/v1.0.8) for
+Windows, by hand, on one computer. They met on the public mailbox server and connected directly.
+Both files matched.
+
+The crate also received a generated folder of 6.8 GB from the unchanged Python program, by a direct
+connection on one Windows computer. It held one file of 2.2 GB, one of 4.3 GB and three small ones, and
+every SHA-256 matched. The example program's own limit of 1 GB was raised for that run.
+
+Someone on the same network can keep a direct connection from working. They cannot read the files.
+
+Not tried: the Rust program, Linux, macOS, two computers and the public transit relay.
+
 ## What still needs a person
 
 - **Where a code is typed.** `peerdrop-adapter/1` carries no invitation across the host, so
@@ -257,6 +289,8 @@ uv venv --python 3.13 lab
 uv pip install --python lab/Scripts/python.exe --only-binary :all: magic-wormhole==0.25.0 \
     magic-wormhole-mailbox-server==0.8.0 magic-wormhole-transit-relay==0.5.0
 python -I interop/studies/wormhole_windows.py lab
+cargo build -p peerdrop-wormhole --example wormhole
+python -I interop/studies/wormhole_crate.py target/debug/examples/wormhole.exe lab
 ```
 
 Compare `observations` and the binary and package digests with the checked-in

@@ -1,11 +1,12 @@
 //! A PeerDrop peer on its own iroh endpoint (spec §4): for programs that
 //! don't have one already.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::connection::Connection;
+use hyper_util::client::proxy::matcher::Matcher;
 use iroh::address_lookup::{DnsAddressLookup, PkarrResolver};
 use iroh::endpoint::{
     BindOpts, Builder, ConnectError, ConnectOptions, ConnectWithOptsError, ConnectingError,
@@ -37,6 +38,10 @@ pub struct NodeOptions {
     /// each other. Without it only the addresses in a link are tried. The
     /// route policy limits it: `direct_only` leaves the lookup of addresses,
     /// `local_only` leaves nothing, and `private_only` what is in `private`.
+    /// With a proxy for HTTPS, `direct_only` uses only the system DNS servers
+    /// for lookup, without HTTP or fallback servers. The proxy can come from the
+    /// environment, and from the settings of Windows or macOS in an app that
+    /// turns on `system-proxy` of `reqwest`.
     pub internet: bool,
     /// Which paths this peer allows, over v1 too. It holds before the endpoint
     /// exists, so another policy takes another node (v2 §5.1).
@@ -52,10 +57,12 @@ pub struct NodeOptions {
     /// Relays of volunteers (v2 §11.8), such as `https://relay.example/`, in
     /// place of the public ones of n0. Only under `auto`: every other policy
     /// refuses them. The caller chose them from a list and reached each one.
+    /// A link names the home relay and the first other candidate on this
+    /// list, if any. A peer following it may contact both volunteers.
     /// They count as public relays, and lookup stays as it is. `private`
     /// may then hold `authorities` for them, and nothing else.
     pub volunteers: Vec<String>,
-    /// The UDP port to listen on; `None` takes any.
+    /// The UDP port to listen on. `None` takes any. IPv6 is optional.
     pub port: Option<u16>,
     /// Lists `x-compress-zstd` over v2 (§11.6): files that shrink go packed to
     /// a peer that lists it too, and packed files from it are taken. An
@@ -114,6 +121,7 @@ impl NodeOptions {
             ));
         }
         self.private.relays()?;
+        self.private.check_lookup_proxies()?;
         self.private.certificates()?;
         Ok(())
     }
@@ -133,6 +141,8 @@ pub struct Node {
     endpoint: Endpoint,
     internet: bool,
     route: Ours,
+    volunteers: Arc<[iroh::RelayUrl]>,
+    follow: Option<Arc<n0_future::task::AbortOnDropHandle<()>>>,
     /// The only networks that its sockets are on, under `local_only`.
     lan: Option<Lan>,
     #[cfg(feature = "lan-tcp")]
@@ -140,6 +150,14 @@ pub struct Node {
     /// Ends with the last clone of this node.
     #[cfg(target_os = "linux")]
     pinned: Option<Arc<n0_future::task::AbortOnDropHandle<()>>>,
+}
+
+/// Whether HTTPS requests to public servers would go through a proxy.
+fn https_proxy_is_set() -> bool {
+    // An exception names some hosts, but the lookups ask several. Only `*` exempts this one.
+    "https://any.invalid/"
+        .parse()
+        .is_ok_and(|any| Matcher::from_system().intercept(&any).is_some())
 }
 
 impl Node {
@@ -157,6 +175,7 @@ impl Node {
                 RoutePolicy::DirectOnly | RoutePolicy::LocalOnly => true,
             };
         let volunteers = options.volunteers()?;
+        let mut backup = None;
         // Built up from nothing, so that what a policy forbids was never there.
         let mut builder = if relayless || private_only {
             Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled)
@@ -176,17 +195,28 @@ impl Node {
             builder = private.apply(builder, &relays)?;
         } else if !volunteers.is_empty() {
             let authorities = private.certificates()?;
-            builder = builder.relay_mode(RelayMode::Custom(RelayMap::from_iter(volunteers)));
+            let map = RelayMap::from_iter(volunteers.iter().cloned());
+            if map.len() > 1 {
+                backup = Some(map.clone());
+            }
+            builder = builder.relay_mode(RelayMode::Custom(map));
             if !authorities.is_empty() {
                 let trusted = iroh::tls::CaTlsConfig::embedded().with_extra_roots(authorities);
                 builder = builder.ca_tls_config(trusted);
             }
         } else if policy == RoutePolicy::DirectOnly {
-            // It asks, and does not publish its own IP addresses there: a link
-            // has them.
-            builder = builder
-                .address_lookup(PkarrResolver::n0_dns())
-                .address_lookup(DnsAddressLookup::n0_dns());
+            // Both pkarr and fallback DNS can make HTTPS requests through
+            // an ambient proxy. Keep the host's DNS without changing its env.
+            if https_proxy_is_set() {
+                let dns = iroh::dns::DnsResolver::builder()
+                    .with_system_defaults()
+                    .disable_fallback()
+                    .build();
+                builder = builder.dns_resolver(dns);
+            } else {
+                builder = builder.address_lookup(PkarrResolver::n0_dns());
+            }
+            builder = builder.address_lookup(DnsAddressLookup::n0_dns());
         }
         builder = builder
             .secret_key(key.unwrap_or_else(SecretKey::generate))
@@ -196,10 +226,15 @@ impl Node {
         if let Some(lan) = &lan {
             builder = on_the_lan(builder, lan, options.port.unwrap_or(0))?;
         } else if let Some(port) = options.port {
-            let any = SocketAddr::from(([0, 0, 0, 0], port));
+            // Reusing a saved port must keep the default optional IPv6 socket.
             builder = builder
                 .clear_ip_transports()
-                .bind_addr(any)
+                .bind_addr((Ipv4Addr::UNSPECIFIED, port))
+                .map_err(Error::connection)?
+                .bind_addr_with_opts(
+                    (Ipv6Addr::UNSPECIFIED, port),
+                    BindOpts::default().set_is_required(false),
+                )
                 .map_err(Error::connection)?;
         }
         let endpoint = builder.bind().await.map_err(Error::connection)?;
@@ -216,8 +251,10 @@ impl Node {
                     crate::lan_tcp::LanTcp::listen(&endpoint.secret_key().to_bytes(), any)
                 })
                 .transpose()?,
+            follow: backup.map(|map| follow_home(&endpoint, map)),
             endpoint,
             internet: options.internet,
+            volunteers: volunteers.into(),
             route: Ours {
                 policy,
                 relayless,
@@ -266,6 +303,14 @@ impl Node {
             let _ = tokio::time::timeout(Duration::from_secs(10), online).await;
         }
         let addr = self.endpoint.addr();
+        // The first hint is the current home. A retry can use the original
+        // invitation if the peer has since moved to the other volunteer.
+        let mut relays: Vec<_> = addr.relay_urls().map(ToString::to_string).collect();
+        if let [home] = relays.as_slice()
+            && let Some(other) = self.volunteers.iter().find(|url| url.as_str() != home)
+        {
+            relays.push(other.to_string());
+        }
         let mut addrs: Vec<SocketAddr> = addr.ip_addrs().copied().collect();
         // Only good on this device, so it goes if there is another.
         if addrs.iter().any(|addr| !addr.ip().is_loopback()) {
@@ -274,7 +319,7 @@ impl Node {
         Link {
             peer: self.id(),
             mode,
-            relays: addr.relay_urls().map(ToString::to_string).collect(),
+            relays,
             addrs,
             hosts: Vec::new(),
             #[cfg(feature = "lan-tcp")]
@@ -616,6 +661,9 @@ impl Node {
 
     /// Lets the last messages out, then ends every connection.
     pub async fn close(&self) {
+        if let Some(follow) = &self.follow {
+            follow.abort();
+        }
         // It holds the sockets, and the next node may want the same port.
         #[cfg(target_os = "linux")]
         if let Some(pinned) = &self.pinned {
@@ -628,6 +676,58 @@ impl Node {
         }
         self.endpoint.close().await;
     }
+}
+
+/// Ask for fresh measurements when a previously working volunteer goes away.
+fn follow_home(endpoint: &Endpoint, map: RelayMap) -> Arc<n0_future::task::AbortOnDropHandle<()>> {
+    use iroh::Watcher;
+
+    let closed = endpoint.closed();
+    let endpoint = endpoint.clone();
+    let watch = async move {
+        let mut homes = endpoint.home_relay_status();
+        let mut current = homes.get();
+        let mut live = None;
+        let mut last = None;
+        loop {
+            if let Some(connected) = current.iter().find(|s| s.is_connected()) {
+                live = Some(connected.url().clone());
+            }
+            let lost = current
+                .iter()
+                .any(|s| !s.is_connected() && Some(s.url()) == live.as_ref());
+            tokio::select! {
+                biased;
+                changed = homes.updated() => match changed {
+                    Ok(next) => current = next,
+                    Err(_) => return,
+                },
+                () = probe_due(&mut last), if lost => {
+                    if let Some(url) = live.take()
+                        && let Some(config) = map.get(&url)
+                    {
+                        // shortcut: iroh 1.6 probes again when it replaces a relay. Recheck on upgrade.
+                        endpoint.insert_relay(url, config).await;
+                    }
+                }
+            }
+        }
+    };
+    let task = n0_future::task::spawn(async move {
+        closed.run_until(watch).await;
+    });
+    Arc::new(n0_future::task::AbortOnDropHandle::new(task))
+}
+
+/// Probe immediately on the first loss. A second loss within 15 seconds
+/// waits out the interval unless the relay reconnects first.
+async fn probe_due(last: &mut Option<n0_future::time::Instant>) {
+    use n0_future::time::{Instant, sleep_until};
+
+    if let Some(at) = *last {
+        sleep_until(at + Duration::from_secs(15)).await;
+    }
+    *last = Some(Instant::now());
 }
 
 /// How long the usual way has for itself. On a local network it takes a
@@ -807,6 +907,41 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test(start_paused = true)]
+    async fn a_second_loss_keeps_the_original_probe_deadline() {
+        let start = tokio::time::Instant::now();
+        let mut last = None;
+        probe_due(&mut last).await;
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        // A status change after five seconds cancels the pending wait.
+        let change = tokio::time::timeout(Duration::from_secs(5), probe_due(&mut last));
+        assert!(change.await.is_err());
+        probe_due(&mut last).await;
+        assert_eq!(start.elapsed(), Duration::from_secs(15));
+    }
+
+    #[tokio::test]
+    async fn following_a_home_requires_two_distinct_volunteers() {
+        let a = "https://127.0.0.1:1/".to_owned();
+        let b = "https://127.0.0.1:2/".to_owned();
+        for (volunteers, follow) in [
+            (vec![], false),
+            (vec![a.clone()], false),
+            (vec![a.clone(), a.clone()], false),
+            (vec![a, b], true),
+        ] {
+            let node = Node::start(NodeOptions {
+                internet: !volunteers.is_empty(),
+                volunteers,
+                ..NodeOptions::default()
+            })
+            .await
+            .unwrap();
+            assert_eq!(node.follow.is_some(), follow);
+            node.close().await;
+        }
+    }
+
     #[test]
     fn options_do_not_show_the_key() {
         let options = NodeOptions {
@@ -865,6 +1000,23 @@ mod tests {
             .map(|n| handshakes.begin(key(n as u8)))
             .collect();
         assert!(after.iter_mut().all(waits), "none of them had to make room");
+    }
+
+    #[tokio::test]
+    async fn requesting_a_port_keeps_ipv6_when_available() {
+        let node = Node::start(NodeOptions {
+            // Let the OS choose so parallel tests cannot take the port between binds.
+            port: Some(0),
+            ..NodeOptions::default()
+        })
+        .await
+        .unwrap();
+        let sockets = node.endpoint.bound_sockets();
+        assert!(sockets.iter().any(SocketAddr::is_ipv4));
+        if std::net::UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).is_ok() {
+            assert!(sockets.iter().any(SocketAddr::is_ipv6));
+        }
+        node.close().await;
     }
 
     /// `internet` is set by hand, so that this reaches no public server.

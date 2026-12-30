@@ -4,7 +4,7 @@ The public site: what PeerDrop is, who it is for, its features, measurements, se
 
 ## Run it
 
-You need Node 22 or later and pnpm (the version is pinned in `package.json`).
+You need Node 26 or later and pnpm (the version is pinned in `package.json`).
 
 ```sh
 cd site
@@ -83,7 +83,7 @@ One look for each job, so that a reader learns it once.
 | /performance | The first throughput chart |
 | /agents | The flow from a command to the next step |
 | /security | "No outside security review yet" |
-| /status | The list of what is left before 2.0 |
+| /status | The list of what version 2.0 promises |
 | /whats-new | The newest ripple, in the picture of the water |
 | /docs | The three steps of the quick start |
 
@@ -92,7 +92,7 @@ One look for each job, so that a reader learns it once.
 | Grid | `max-w-7xl`, 16 px margins on a phone and 24 px from `sm`. Text beside a figure, code or table: `22rem` and the rest, or two halves. One column below `lg` |
 | Space | Steps of 8 px. 24 to 32 px from a heading to its content, 64 to 80 px between sections. Text stays within `max-w-2xl` or `max-w-3xl` |
 | Type | Page title 36/48 px, section 24/30, item 18 or 16 semibold, text 16 on 28, small 14 on 24. Mono is for code, file names and measured values |
-| Eyebrow | Only on the home page, where it says "Open protocol · v2 draft" |
+| Eyebrow | Only on the home page, where it says "Open protocol · v2.0" |
 | Card (border and fill) | The whole thing can be pressed, or it is one figure: a chart, a code block, the agent prompt. A block of text gets a line above it, not a box |
 | Dashed border | Not part of PeerDrop, or off by default |
 | Blue fill | The one main button, and the PeerDrop layer in a picture. Nothing else |
@@ -106,6 +106,6 @@ In a picture, each program has its own PeerDrop block and lines run from block t
 
 ## Deploy
 
-`.github/workflows/site.yml` builds every change and deploys from main once the repository has the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets. Optional repository variables: `SITE_URL` (canonical links and sitemap) and `CF_BEACON_TOKEN` (Cloudflare Web Analytics, no cookies). To deploy by hand: `pnpm deploy`.
+Pull requests build the site in the `site` job of `.github/workflows/check.yml`. `.github/workflows/site.yml` builds main and deploys it once the repository has the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets. Optional repository variables: `SITE_URL` (canonical links and sitemap) and `CF_BEACON_TOKEN` (Cloudflare Web Analytics, no cookies). To deploy by hand: `pnpm deploy`.
 
 The site lives at https://peerdrop.usewaft.app, a custom domain of the `peerdrop-site` Worker. Pages at its old `workers.dev` address redirect there (`worker/index.js`). Files such as `/llms.txt` still answer at both, because they are served without the script.

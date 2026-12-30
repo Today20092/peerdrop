@@ -21,6 +21,27 @@ def steps(monkeypatch, failing):
     return ran
 
 
+@pytest.mark.parametrize(
+    ("error", "ci", "passed", "skipped"),
+    [
+        (b"", False, True, False),
+        (b"Executable doesn't exist", False, True, True),
+        (b"Executable doesn't exist", True, False, True),
+        (b"browser crashed", False, False, False),
+    ],
+)
+def test_browser_check_uses_the_headless_shell(monkeypatch, error, ci, passed, skipped):
+    ran = steps(monkeypatch, None)
+    monkeypatch.setattr(check, "wasm_tools", lambda: ({}, None))
+    monkeypatch.setenv("CI", "true" if ci else "")
+    # A working headless shell needs no full browser at Chromium's executable_path.
+    probe = types.SimpleNamespace(returncode=int(bool(error)), stdout="", stderr=error)
+    monkeypatch.setattr(check.subprocess, "run", lambda *args, **kwargs: probe)
+    ok, missing = check.web()
+    assert ok is passed and bool(missing) is skipped
+    assert ("browser tests" in ran) == (not error)
+
+
 @pytest.mark.parametrize("failing", ["build cli", "build examples"])
 def test_a_failed_build_fails_the_rust_steps_without_the_live_exchange(monkeypatch, failing):
     ran = steps(monkeypatch, failing)
@@ -115,6 +136,10 @@ def test_changed_maps_protocol_docs_cli_docs_and_core_dependents(monkeypatch):
     ran, crates = stub_run(["AGENTS.md"])
     assert "rust" in ran and crates == [["peerdrop-cli"]]
 
+    # Every changed crate is checked, not only some of them.
+    _, crates = stub_run(["crates/peerdrop-cli/src/main.rs", "crates/peerdrop-wormhole/src/lib.rs"])
+    assert crates == [["peerdrop-cli", "peerdrop-wormhole"]]
+
     # Core crate and clippy config changes check the whole workspace.
     ran, crates = stub_run(["crates/peerdrop/src/lib.rs"])
     assert crates == [[]]
@@ -130,3 +155,13 @@ def test_changed_maps_protocol_docs_cli_docs_and_core_dependents(monkeypatch):
     # --lint-only skips tests (so pre-push allows repro-only draft PRs).
     ran, crates = stub_run(["interop/python/tests/test_x.py"], lint_only=True)
     assert "python format" in ran and "python tests" not in ran
+
+
+def test_a_changed_crate_brings_the_crates_that_use_it(tmp_path):
+    (tmp_path / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/a", "crates/a-b", "crates/c"]\n')
+    for name, uses in (("a", ""), ("a-b", ""), ("c", 'a-b = { path = "../a-b" }\n')):
+        (tmp_path / "crates" / name).mkdir(parents=True)
+        (tmp_path / "crates" / name / "Cargo.toml").write_text(f'[package]\nname = "{name}"\n\n[dependencies]\n{uses}')
+    assert check.changed_crates(["crates/a-b/src/lib.rs"], tmp_path) == ["a-b", "c"]
+    assert check.changed_crates(["crates/a/src/lib.rs"], tmp_path) == ["a"]
+    assert check.changed_crates(["docs/x.md"], tmp_path) == []

@@ -66,6 +66,37 @@ The two package revisions use the same executable with different manifests. Both
 require separate approvals and destination selections. A changed executable also
 invalidates approval. Fresh native transfers use the same editor after removal.
 
+## Node.js and Bun after a rollback
+
+On 28 December 2026 the same [example](../../../interop/node/swap.mjs) ran with
+the 0.1.0, 0.2.0 and 0.1.0 commands in that order. Both releases use JSON
+version 1. On Linux, the original client let the older command send a file
+using an invitation meant for a fetch. The receiver accepted it and saved
+the matching bytes. The example caught the mistake on both 0.1.0 runs.
+
+The [updated client](../../bindings/packages.md#use-the-command-from-nodejs-or-bun)
+checked the program version before each operation. The same private package
+ran on Windows and Linux with Node.js and Bun. On both 0.1.0 runs it returned
+`unsupported` for send, fetch and check before creating a home. On 0.2.0 both wrong operations
+were refused locally, the receiver could accept and decline, and send and
+fetch each delivered 65,537 matching bytes over loopback. The
+[record](trials/sdk-rollback-2026-12-28.json) gives the hashes and versions.
+
+To repeat the rollback control, set `PEERDROP_PREVIOUS_CLI` to the absolute
+path to 0.1.0, install the [package tools](../../bindings/packages.md) and run
+`uv run --frozen --project interop/python pytest interop/python/tests/test_sdk_package.py -k node_consumer`.
+Run the live package example with 0.2.0 separately.
+
+For an existing delivery on Linux, keep one app process, home and delivery ID.
+Send once using 0.2.0, let the receiver finish, then ignore the reply in the
+app. Point the same executable path at 0.1.0 and call `check`. Only `describe`
+ran and the client returned `unsupported`. The earlier result was still
+unknown to the app. Restore 0.2.0 at that path and check
+again. Both runtimes got `arrived`, with one send, one approval and one
+matching file. This simulates an app losing the answer after delivery.
+The earlier native study tests loss on the wire. These two releases do
+not establish a three-release support window.
+
 ## Run again on the current contract
 
 The [second record](trials/local-programs-v1-b339cd6.json) repeats every run above on
@@ -78,6 +109,44 @@ The runs used Ubuntu 26.04 under WSL 2. Its kernel adds an unused `tunl0` device
 new network namespace, and the harness then stops with `RuntimeError`, as it accepts only
 loopback. Set `sysctl net.core.fb_tunnels_only_for_init_net=1` as root for the run, then
 set it back to `0`.
+
+## Switch between two published commands
+
+On 28 December 2026 the same editor ran against the Linux x86-64 archives for
+[0.1.0](https://github.com/Today20092/peerdrop/releases/tag/v0.1.0) and
+[0.2.0](https://github.com/Today20092/peerdrop/releases/tag/v0.2.0) on Ubuntu 26.04.1.
+The [eight observations and build digests](trials/cli-upgrade-2026-12-28.json)
+come from the [loopback driver at 47bab0d](https://github.com/Today20092/peerdrop/blob/47bab0d433c480369859ab32a8761844559bcb25/interop/studies/upgrade.py).
+The app file retained its original digest in every run.
+
+| First command → replacement | Accept | Decline | Cancel | Final reply lost |
+| --- | --- | --- | --- | --- |
+| 0.1.0 → 0.2.0 (`release-to-local`) | Saved | Empty inbox | Empty inbox | One verified file |
+| 0.2.0 → 0.1.0 (`local-to-release`) | Saved | Empty inbox | Empty inbox | One verified file |
+
+Each offer prompted once. In the last column the receiver saved the bytes before
+the reply was dropped. The replacement ran `check` with the same home and delivery
+ID. Neither run sent a second copy. These are two versions of the command using
+the draft editor interface. There are still no three released app builds to compare.
+
+To repeat just this part, verify both release archives first. In the upgrade command
+below, use the 0.1.0 executable for `CLI`, the 0.2.0 executable for `OTHER` and
+its unpacked SHA-256 from the observations for `OTHER_SHA256`.
+
+### Host tests with each command
+
+The [stdio host tests](../../../interop/python/tests/test_sidecar.py)
+ran at `8ed5309d` with each Linux release. Each passed 47 tests and skipped
+the two that need another build. With both releases supplied, all five
+`test_inspected_selection` cases passed, including 0.1.0 sending to 0.2.0
+and 0.2.0 sending to 0.1.0. The chosen file arrived and the other stayed out.
+
+To repeat the mixed run, set `PEERDROP_CLI` to the 0.2.0 executable and
+`PEERDROP_PREVIOUS_CLI` to 0.1.0, then run
+
+```sh
+uv run --frozen --project interop/python python -m pytest -q interop/python/tests/test_sidecar.py -k test_inspected_selection
+```
 
 ## Reproduce
 
@@ -105,6 +174,10 @@ sh interop/studies/isolated.sh installed localsend "$LOCALSEND" "$CLI"
 sh interop/studies/isolated.sh installed sendme "$SENDME" "$CLI"
 sh interop/studies/isolated.sh upgrade "$CLI" "$OTHER" "$OTHER_SHA256"
 ```
+
+To replace the command during an `installed` trial, append `"$OTHER" "$OTHER_SHA256" forward`.
+Use `reverse` to start with the second command. The trial expects the second
+executable to report 0.2.0. For a 0.3.0 or 0.3.1 command, add its version after the direction.
 
 A successful install run prints the native verification and one helper record.
 The upgrade command prints eight outcomes and the build identifiers. Keep only

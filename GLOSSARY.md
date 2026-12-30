@@ -13,7 +13,7 @@ Canonical vocabulary for the PeerDrop protocol, Rust library, CLI, Python peer, 
 ## Protocol and identity
 
 **Protocol v1 / v2**:
-The two PeerDrop wire protocols: `/peerdrop/1` (frozen; spoken by Waft and PeerDrop) and `/peerdrop/2` (draft until v2.0; default in `peerdrop`, the Rust library, and the Python peer). See [peerdrop-v1.md](docs/protocol/peerdrop-v1.md), [peerdrop-v2.md](docs/protocol/peerdrop-v2.md), and [versioning.md](docs/versioning.md).
+The two PeerDrop wire protocols: `/peerdrop/1` (frozen; still answered by Waft and PeerDrop) and `/peerdrop/2` (frozen at 2.0, default in `peerdrop`, the Rust library, and the Python peer). See [peerdrop-v1.md](docs/protocol/peerdrop-v1.md), [peerdrop-v2.md](docs/protocol/peerdrop-v2.md), and [versioning.md](docs/versioning.md).
 _Avoid_: legacy protocol, new protocol
 
 **Peer**:
@@ -35,7 +35,7 @@ The `offer` control message listing the items (`file`, `dir`, `text`) in a trans
 _Avoid_: upload request, push manifest (use `offer` for the message and manifest/paged manifest for its item list)
 
 **Slot**:
-A public integer (`1`–`999`, no leading zeros) paired with three secret words in the experimental spoken-code rendezvous (`x-short-code` / `x-pake-pair`), advertised in mDNS TXT (`slot=<n>`) so nearby peers locate the code without a central server. Off by default pending outside cryptography review. See [peerdrop-v2.md §11.2](docs/protocol/peerdrop-v2.md#112-meeting-by-code-x-short-code-and-x-pake-pair).
+A public integer (`1`–`999`, no leading zeros) paired with three secret words in the experimental spoken-code rendezvous (`x-short-code` / `x-pake-pair`), advertised in mDNS TXT (`slot=<n>`) so nearby peers locate the code without a central server. Off by default pending a last review by several AI models (#169). See [peerdrop-v2.md §11.2](docs/protocol/peerdrop-v2.md#112-meeting-by-code-x-short-code-and-x-pake-pair).
 _Avoid_: room number, channel
 
 **Control vs Data Stream**:
@@ -59,7 +59,7 @@ A feature string advertised in `hello` that takes effect only when both **Peers*
 _Avoid_: plugin, feature flag (for wire-negotiated capabilities)
 
 **Contract Digest (`contract_blake3`)**:
-The single BLAKE3 hash computed by the **Conformance Kit** over `peerdrop-v2.md`, `peerdrop-v2.schema.json`, `rules-v2.json`, and all `*-v2.json` fixtures; identifies the exact v2 draft a report tested. See [versioning.md](docs/versioning.md#the-protocol).
+The single BLAKE3 hash computed by the **Conformance Kit** over `peerdrop-v2.md`, `peerdrop-v2.schema.json`, `rules-v2.json`, and all `*-v2.json` fixtures; identifies the exact v2 contract a report tested. See [versioning.md](docs/versioning.md#the-protocol).
 _Avoid_: protocol hash, spec version
 
 **Conformance Kit (`kit.py`)**:

@@ -12,7 +12,7 @@ import {
   jobNotes,
   routes,
   rustDependency,
-  unpublished,
+  packageSources,
 } from "@/data/build"
 import sendJs from "@/examples/send.mjs?raw"
 import sendPy from "@/examples/send.py?raw"
@@ -55,7 +55,7 @@ const recovery = [
         strokeWidth={1.75}
         aria-hidden="true"
       />
-      {unpublished}
+      {packageSources}
     </p>
     <AgentPrompt intro="Not sure which route? The agent picks one with you, and asks before it writes code." />
   </section>

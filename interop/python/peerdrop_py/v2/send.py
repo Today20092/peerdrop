@@ -178,10 +178,15 @@ async def asked(control, delivery) -> dict:
 async def statuses(control, delivery) -> list[dict]:
     """The pages of an answer. Of one that breaks off, those before that still count (§6.5)."""
     pages = []
+    seen = 0
     while not pages or len(pages) < pages[0].get("total_pages", 1):
         try:
             page = await control.hear(frames.FIRST_MESSAGE)
             answers.check_status([*pages, page], delivery)
+            if "page_index" in page:
+                seen += len(page["items"])
+                if seen > control.negotiated.limits["max_total_items"]:
+                    raise Malformed("more items than this peer takes")
         except (Malformed, Lost, iroh.IrohError):
             if not pages:
                 raise
@@ -204,7 +209,7 @@ def gather(paths, text, pipe, keep=(), left_out=None) -> tuple[list[dict], dict]
             try:
                 shared.still_there(file)
                 stat = os.fstat(f.fileno())
-                if (stat.st_size, shared.modified_ms(stat)) != (item["size"], item["modified_ms"]):
+                if (stat.st_size, shared.modified_ms(stat)) != (item["size"], item.get("modified_ms")):
                     raise OSError("the file changed")
             except OSError:
                 f.close()
@@ -362,7 +367,7 @@ class Sending:
             self.completes = Gathered(self.offer, every=True)
 
     def _fits_one_frame(self, items):
-        if len(items) > self.limits["max_items_per_page"]:
+        if len(items) > self.negotiated.most_in_one_frame():
             raise ValueError("more files than one transfer can list: send fewer at once")
         frames.encode(self.offer, self.control.limits)
         # The longest answer has to fit too.

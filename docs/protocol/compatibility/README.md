@@ -5,7 +5,7 @@ For a small Rust and Python exchange in each direction, see [pair evidence](pair
 See the [interoperability dashboard](dashboard.md) or [search the implementation directory](directory.md)
 for role reports, measured pairs and capability status.
 
-These reports show what three version 2 peers of this repository do when the [verification kit](../conformance.md#check-a-version-2-peer) tests them. Version 2 is a [draft](../../versioning.md#the-protocol), so a report is true for one contract and one commit only.
+These reports show what three version 2 peers of this repository do when the [verification kit](../conformance.md#check-a-version-2-peer) tests them. [Version 2 is frozen at 2.0](../../versioning.md#the-protocol). Each report names the contract and commit it tested. Earlier reports describe drafts.
 
 | Report | Peer |
 | --- | --- |
@@ -16,7 +16,12 @@ These reports show what three version 2 peers of this repository do when the [ve
 The [web page](../../../interop/web/README.md) has two **partial** reports from Chromium 161.0.8219.4 on Windows.
 All 12 selected [durable storage checks](browser-durable.json) and all 8 [download checks](browser-handed_off.json) passed.
 Only the durable run covers recovery after a crash. Neither run establishes full browser conformance.
-The selected checks are `BROWSER` in [compatibility.py](../../../interop/python/compatibility.py). The [browser tests](../../../interop/python/browser/test_browser.py) run those checks and also verify that the receiver can pause and cancel a transfer in durable mode.
+The selected checks are `BROWSER` in [compatibility.py](../../../interop/python/compatibility.py). The [browser tests](../../../interop/python/browser/test_browser.py) also check that a receiver with durable storage can pause and cancel a transfer.
+
+In Chromium and Firefox, the test adapter removes delivery records from durable storage. The page must report an unknown outcome and ignore any remaining partial file. Downloads have no durable record to forget.
+
+A separate browser test exercises the page's own cleanup. It copies and dates records in a temporary profile so the next delivery finds 550 records. The sender checks which deliveries the page remembers after applying the 30-day and 500-record limits. When the sender retries an expired delivery, the page requests every group again. The test checks the saved bytes.
+
 A rule that a partial report did not observe is **incomplete** in a [comparison](#compare-a-change-with-its-base), never a pass.
 The default command refreshes only the four native reports. Check the browser reports against the same contract before publishing.
 
@@ -26,7 +31,20 @@ For a release candidate, run the full Chromium matrix from a clean checkout. Cho
 uv run --frozen --project interop/python python interop/python/compatibility.py --out ../candidate-reports --browser-full
 ```
 
-This runs the native checks and both browser storage modes. It builds a separate page under `target/web-kit` with the `kit-vectors` feature. The browser loads that WebAssembly module to evaluate public link, route and fingerprint fixtures. Normal builds omit the test export. A passing route calculation does not establish that the browser can dial directly. It still uses a relay. Inspect each report for unsupported checks and manual requirements before making a support claim.
+This runs the native checks and both browser storage modes. It builds a separate page under `target/web-kit` with the `kit-vectors` feature. The browser loads that WebAssembly module to check public fixtures for links, address hints, fingerprints, routes, labels, manifest digests, token IDs and operation proofs. Normal builds omit the test export.
+
+These checks run before a peer opens. The page still needs a relay to connect. An answer for a token fixture says nothing about issuing a token, checking a proof during a transfer or revoking access. Inspect each report for unsupported checks and manual requirements before making a support claim.
+
+### Full browser run, 29 December 2026
+
+The [final candidate](https://github.com/Today20092/peerdrop/commit/e8623c69f9483badda0ea9615fd3a1f80e115e1a) used draft contract `04add69337b1`. Chromium on Windows and Linux and Firefox on Linux gave the same results in each mode.
+
+| Storage | Passed | Failed | Unsupported | Total |
+| --- | ---: | ---: | ---: | ---: |
+| Durable | 658 | 0 | 260 | 918 |
+| Download handoff | 598 | 0 | 320 | 918 |
+
+Both verdicts are incomplete. Ten rules have a manual check. Seven require manual checks alone. Three also have automated checks (`result.saved`, `result.no_names` and `link.policy`). A download hands the file to the browser and cannot confirm that it was saved. The published Chromium samples above use a smaller set so that pull requests can compare the same cases with the base branch.
 
 ### Full browser run, 27 December 2026
 
@@ -127,7 +145,7 @@ Any other difference is a change in a peer, the kit or the contract, or a check 
 
 **Known:** `scenario.a_receiver_that_stays_on_the_local_network` failed once for the Python peer on 2026-12-14, before these reports. The kit ran 8 checks at once then, on a computer that was also busy. The check passed alone, and the published run has it as passed. The cause is not found yet.
 
-**Known:** `scenario.a_sender_that_tells_nothing_new_gets_none` failed for the command in two full runs on 2026-12-15, while another build ran on the same computer. It passed in each of four runs alone, and the published run has it as passed. The cause is not found yet.
+**Timing:** `scenario.a_sender_that_tells_nothing_new_gets_none` failed twice under load on 2026-12-15. The last data stream opens at 80 seconds, just as the receiver can finish closing. Both runners now allow a normal peer close at that step alone. They still require the exact `not_received` result and no saved file. The original failures did not record the close reason.
 
 **Known:** `scenario.a_cut_manifest_goes_on_after_a_restart` failed for the command once on 2026-12-15, in the first run of `--out --browser` while other builds ran on the same computer. It passed alone. A comparison then raises an alert for it and for `manifest.pages`; run the check alone before you trust such an alert.
 
@@ -164,14 +182,14 @@ To compare a change with what is published, give `docs/protocol/compatibility` a
 
 ## Results
 
-Kit 1.1.0, rules 2.0-draft.1, contract `3da505f2179d`. Commit `5fa072613740`, Windows 11, 2026-12-28.
+Kit 1.1.0, rules 2.0, contract `4bd5b7981a18`. Commit `1072094d8a6b`, Windows 11, 2026-12-29.
 
 | Report | Role | Verdict | Checks: pass | fail | unsupported | Rules: pass | fail | unsupported | by hand only |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [peerdrop-cli](peerdrop-cli.json) | `agent-cli` | **pass** | 921 | 0 | 0 | 96 | 0 | 0 | 11 |
-| [peerdrop-py](peerdrop-py.json) | `full-peer` | **pass** | 921 | 0 | 0 | 96 | 0 | 0 | 11 |
-| [clean-room-sender](clean-room-sender.json) | `minimal-sender` | **fail** | 260 | 2 | 182 | 39 | 2 | 13 | 5 |
-| [clean-room-receiver](clean-room-receiver.json) | `minimal-receiver` | **fail** | 366 | 1 | 310 | 55 | 1 | 21 | 10 |
+| [peerdrop-cli](peerdrop-cli.json) | `agent-cli` | **pass** | 927 | 0 | 0 | 96 | 0 | 0 | 11 |
+| [peerdrop-py](peerdrop-py.json) | `full-peer` | **pass** | 927 | 0 | 0 | 96 | 0 | 0 | 11 |
+| [clean-room-sender](clean-room-sender.json) | `minimal-sender` | **fail** | 260 | 2 | 183 | 39 | 2 | 13 | 5 |
+| [clean-room-receiver](clean-room-receiver.json) | `minimal-receiver` | **fail** | 368 | 1 | 313 | 55 | 1 | 21 | 10 |
 
 ### What peerdrop-cli did not show
 

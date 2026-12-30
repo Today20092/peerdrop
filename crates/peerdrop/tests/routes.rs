@@ -251,6 +251,12 @@ async fn direct_only_can_use_a_later_hint_when_the_first_is_silent() {
         .await
         .unwrap();
     assert!(report.arrived());
+    // A relay still permits a receipt check under direct_only, but no file bytes.
+    let peer = warm.negotiated().peer();
+    peerdrop::v2::see_paths_as(peer, Some(PathKind::PublicRelay));
+    let receipt = warm.check(&report.delivery_id).await;
+    peerdrop::v2::see_paths_as(peer, None);
+    assert!(matches!(receipt, Ok(Answer::Ended(_))), "{receipt:?}");
     assert_eq!(receiver.host.offers.lock().unwrap().len(), 1);
     assert_eq!(receiver.host.sessions.lock().unwrap().len(), 1);
 
@@ -274,6 +280,63 @@ async fn direct_only_can_use_a_later_hint_when_the_first_is_silent() {
     assert_eq!(receiver.files(), [("one".into(), b"saved once".to_vec())]);
     sender.close().await;
     receiver.node.close().await;
+}
+
+#[tokio::test]
+async fn a_warm_session_rechecks_both_peers_control_policy_before_reuse() {
+    let receiver = receiver(RoutePolicy::LocalOnly).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let sender = node(RoutePolicy::Auto).await;
+    let session = sender.connect_v2(&link, SOON, None).await.unwrap();
+    let warm = session.keep_outbound().unwrap();
+    let peer = warm.negotiated().peer();
+    assert_eq!(peer, receiver.node.endpoint().id());
+    assert!(matches!(warm.check("d").await, Ok(Answer::Unknown)));
+    assert!(matches!(warm.check("e").await, Ok(Answer::Unknown)));
+    assert_eq!(receiver.host.sessions.lock().unwrap().len(), 1);
+
+    // Only the wider side sees the move. The receiver still sees a LAN path.
+    peerdrop::v2::see_paths_as(peer, Some(PathKind::OtherDirect));
+    let result = warm.check("f").await;
+    assert!(matches!(result, Err(Error::NoRoute(_))), "{result:?}");
+    tokio::time::timeout(SOON, warm.closed()).await.unwrap();
+    let later = warm.check("g").await;
+    assert!(matches!(later, Err(Error::NoRoute(_))), "{later:?}");
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("one");
+    std::fs::write(&file, b"never offered").unwrap();
+    let items = peerdrop::v2::from_paths(&[file]).unwrap().items;
+    let send = warm.send(items, None, SendOptions::default()).await.err();
+    peerdrop::v2::see_paths_as(peer, None);
+    assert!(matches!(send, Some(Error::NoRoute(_))), "{send:?}");
+    assert!(receiver.host.offers.lock().unwrap().is_empty());
+}
+
+/// One operation sees the move and closes the session. One that already waited
+/// ends for the same reason.
+#[tokio::test]
+async fn a_waiting_offer_ends_for_the_route_that_another_operation_lost() {
+    let receiver = receiver(RoutePolicy::LocalOnly).await;
+    receiver.host.answer.send_replace(None);
+    let link = receiver.link(Mode::Push, None).await;
+    let sender = node(RoutePolicy::Auto).await;
+    let session = sender.connect_v2(&link, SOON, None).await.unwrap();
+    let warm = session.keep_outbound().unwrap();
+    let peer = warm.negotiated().peer();
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("one");
+    std::fs::write(&file, b"never accepted").unwrap();
+    let items = peerdrop::v2::from_paths(&[file]).unwrap().items;
+    let offers = || !receiver.host.offers.lock().unwrap().is_empty();
+    let (sent, checked) = tokio::join!(warm.send(items, None, SendOptions::default()), async {
+        until("the offer is there", offers).await;
+        peerdrop::v2::see_paths_as(peer, Some(PathKind::OtherDirect));
+        warm.check("d").await
+    });
+    peerdrop::v2::see_paths_as(peer, None);
+    assert!(matches!(checked, Err(Error::NoRoute(_))), "{checked:?}");
+    let error = sent.unwrap().error;
+    assert!(matches!(error, Some(Error::NoRoute(_))), "{error:?}");
 }
 
 #[tokio::test]

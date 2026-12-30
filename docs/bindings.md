@@ -4,13 +4,13 @@ For a host driving the command, see the [draft application contract and executab
 To try the Rust crate, independent Python wheel or TypeScript client for Node and Bun,
 run the [local package checks](bindings/packages.md).
 
-There are two ways: bind the [Rust library](../crates/peerdrop), or write a peer on the iroh bindings of your language. This project publishes no bindings before v2.0, because the Rust API still changes. Keep your wrapper in your own app and pin one commit.
+There are two ways: bind the [Rust library](../crates/peerdrop), or write a peer on the iroh bindings of your language. The 2.0 release covers the Rust library and command. Keep your language wrapper in your app and pin the version you test.
 
 | You build | Take |
 | --- | --- |
 | A script, or an app that may start a program | The [`peerdrop` command](commands.md). It prints JSON, and you need no binding |
 | A web page | The Rust library as WebAssembly, with [`wasm-bindgen`](https://wasm-bindgen.github.io/wasm-bindgen/) |
-| An Android or iOS app, or a desktop app in Kotlin or Swift | The Rust library through [UniFFI](https://mozilla.github.io/uniffi-rs/) |
+| An Android app, or a desktop app in Kotlin or Swift. iOS is not supported: nobody has tried it | The Rust library through [UniFFI](https://mozilla.github.io/uniffi-rs/) |
 | C, C++, or a language without UniFFI bindings | The Rust library behind a C ABI. [cbindgen](https://github.com/mozilla/cbindgen) writes the header |
 | Node.js, Python, Kotlin or Swift without any Rust of your own | A peer from the [specification](protocol/peerdrop-v2.md), with the [skill](../skills/implement-peerdrop/SKILL.md), on the [iroh bindings](https://docs.iroh.computer/languages) |
 

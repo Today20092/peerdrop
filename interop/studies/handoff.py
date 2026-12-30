@@ -24,20 +24,20 @@ PAYLOAD = bytes(range(256)) * 1024
 CLI = "/peerdrop"
 
 
-def command(home, *args):
-    result = run([CLI, "--home", home, *args], timeout=5, stderr=DEVNULL, stdout=PIPE, check=True)
+def command(home, *args, program=CLI):
+    result = run([program, "--home", home, *args], timeout=5, stderr=DEVNULL, stdout=PIPE, check=True)
     reply = json.loads(result.stdout)
     assert reply["ok"]
     return reply
 
 
-def changed_device(address, source):
+def changed_device(address, source, program):
     """Another device took over the address. A stale verified ID must never get an offer."""
-    stale = link.Link(command("old-home", "id")["peer"], "push", [], [address], None)
+    stale = link.Link(command("old-home", "id", program=program)["peer"], "push", [], [address], None)
     Path("stale").write_text(link.write(stale), encoding="ascii")
     attempt = run(
         [
-            CLI,
+            program,
             "send",
             source,
             "--home",
@@ -68,7 +68,7 @@ def changed_device(address, source):
     print("changed identity refused before offer")
 
 
-def trial(method, accept, source, expected):
+def trial(method, accept, source, expected, *, program=CLI):
     receiver = method + "-home"
     inbox = Path(method + "-inbox")
     inbox.mkdir()
@@ -83,7 +83,7 @@ def trial(method, accept, source, expected):
         "--timeout",
         "12s",
         *POLICY,
-        program=CLI,
+        program=program,
         stdout=PIPE,
         stderr=DEVNULL,
     ) as server:
@@ -96,7 +96,7 @@ def trial(method, accept, source, expected):
         assert target.peer == ready["peer"] and target.mode == "push" and target.token is None
         assert not target.hosts and not target.relays and target.addrs
         assert all(ip_address(a.rsplit(":", 1)[0].strip("[]")).is_loopback for a in target.addrs)
-        identity = command(receiver, "id")["peer"]
+        identity = command(receiver, "id", program=program)["peer"]
         if method == "qr":
             invitation = link.qr(target)
             assert invitation and len(invitation.encode()) <= link.QR_BYTES
@@ -107,7 +107,7 @@ def trial(method, accept, source, expected):
         assert decoded.peer == identity and decoded.addrs and decoded.token is None
         assert set(decoded.addrs) <= set(target.addrs)
         if method == "manual":
-            changed_device(target.addrs[0], source)
+            changed_device(target.addrs[0], source, program)
             assert not list(inbox.iterdir())
         Path("invite").write_text(invitation, encoding="ascii")
         trace = Path(method + ".jsonl")
@@ -131,7 +131,7 @@ def trial(method, accept, source, expected):
             "--trace-out",
             trace,
             *POLICY,
-            program=CLI,
+            program=program,
             stdout=PIPE,
             stderr=DEVNULL,
         ) as sender:
@@ -139,14 +139,17 @@ def trial(method, accept, source, expected):
             prompted = perf_counter_ns()
             assert question["event"] == "asked" and question["peer"] != decoded.peer and len(question["peer"]) == 64
             assert question["items"] == 1 and question["bytes"] == len(expected) and not list(inbox.iterdir())
-            command(receiver, "approve" if accept else "decline", question["id"])
+            command(receiver, "approve" if accept else "decline", question["id"], program=program)
             out, _ = sender.communicate(timeout=10)
             end = perf_counter_ns()
             result = json.loads(out)
             if accept:
                 assert sender.returncode == 0 and result["ok"] and result["state"] == "arrived"
+                assert result["protocol"] == 2
                 assert result["items"]["counts"]["saved"] == 1
                 assert (inbox / source.name).read_bytes() == expected
+                assert server.wait(timeout=13) == 0
+                assert all(json.loads(line).get("event") != "asked" for line in server.stdout)
             else:
                 assert sender.returncode and not result["ok"] and result["reason"] == "user_declined"
                 assert not list(inbox.iterdir())

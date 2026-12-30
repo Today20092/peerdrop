@@ -1,5 +1,7 @@
 # Security
 
+See the [threat model](docs/threat-model.md) for who can see a transfer, which files to keep private and the proposal for OS key storage.
+
 ## Report a vulnerability
 
 **Do not put the details in a public issue.** Report it in private, on GitHub:
@@ -8,7 +10,7 @@
 2. Select **Report a vulnerability**.
 3. Say which commit and system you used, what an attacker can do, and the steps to repeat it.
 
-If GitHub does not show that button, private reporting is not turned on yet. Then [open an issue](https://github.com/Today20092/peerdrop/issues/new) that says only that you have a security report. Leave out the details. A maintainer will then give you a private place to send them.
+If you cannot use that button, [open an issue](https://github.com/Today20092/peerdrop/issues/new) that says only that you have a security report. Leave out the details. A maintainer will then give you a private place to send them.
 
 Never send a real link, token, spoken code or key, also not in private. Make new ones for the report.
 
@@ -37,7 +39,11 @@ The [December 2026 internal review](docs/audits/2026-12-18-transfer-paths.md)
 lists the controls checked during transfer optimization, the fixes and the
 limits of the testing.
 
-Spoken codes and pairing use cryptography that we built from [RFC 9382](https://www.rfc-editor.org/rfc/rfc9382). They are off by default for that reason, and stay off until a cryptographer outside the project clears them. `--experimental-code` turns them on. Use a link for anything that matters.
+Spoken codes and pairing use cryptography that we built from [RFC 9382](https://www.rfc-editor.org/rfc/rfc9382). No person outside the project has reviewed it, so they are off by default. `--experimental-code` turns them on. Use a link for anything that matters.
+
+The same rule holds for every experiment that adds cryptography or a new way to get access. It stays off until several AI models from different companies have reviewed it, each on its own ([#169](https://github.com/Today20092/peerdrop/issues/169)). That review comes just before the experiment turns on by default, and again when its code changes. Version 2.0 waits for none of these reviews.
+
+The project cannot pay a reviewer. A review by a person is worth more, and anybody may do one at any time: [Review the security](CONTRIBUTING.md#review-the-security).
 
 The access tokens and the writing of received files have tests, and have had no outside review either. The transport's encryption comes from [iroh](https://www.iroh.computer), which is a project of its own.
 

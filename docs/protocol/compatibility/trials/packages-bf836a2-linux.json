@@ -1,0 +1,72 @@
+{
+  "system": "Ubuntu 26.04.1 LTS",
+  "kernel": "7.0.0-48-generic",
+  "arch": "x86_64",
+  "windows_build": "bf836a25",
+  "linux_harness": "8ed5309dbdabdcdf2441c349812dd7f7e1bba356",
+  "inputs": {
+    "peerdrop_py-0.1.0-py3-none-any.whl": {
+      "bytes": 154967,
+      "sha256": "4f07d8908f8f2d8fc9f083ea572ebe709c9329665ed2cf3ea533c4540911c83c"
+    },
+    "peerdrop-local-0.2.0.tgz": {
+      "bytes": 5893,
+      "sha256": "031bcc73ea884b1a7a5fd32dab085154f04bb56e6e56cc4d4503e6ee675305ec"
+    }
+  },
+  "results": {
+    "node": {
+      "version": "0.1.0",
+      "send": "saved",
+      "refused": true,
+      "fetch": "saved",
+      "wrong_mode_send_rejected": true,
+      "wrong_mode_fetch_rejected": true,
+      "one_matching_inbox_file": true,
+      "send_bytes_verified": 65537,
+      "fetch_bytes_verified": 65537,
+      "arrival_confirmed": true
+    },
+    "bun": {
+      "version": "0.1.0",
+      "send": "saved",
+      "refused": true,
+      "fetch": "saved",
+      "wrong_mode_send_rejected": true,
+      "wrong_mode_fetch_rejected": true,
+      "one_matching_inbox_file": true,
+      "send_bytes_verified": 65537,
+      "fetch_bytes_verified": 65537,
+      "arrival_confirmed": true
+    }
+  },
+  "tools": {
+    "uv": "uv 0.14.0 (x86_64-unknown-linux-gnu)",
+    "pnpm": "12.31.0",
+    "node": "v26.13.1",
+    "bun": "1.5.0",
+    "python": "3.15.3"
+  },
+  "cli": {
+    "version": "peerdrop 0.2.0",
+    "bytes": 39494864,
+    "sha256": "f4589a4584df1f1117e980c9980ba4e9b7355db81d43e6cc5935107d9d0edf80"
+  },
+  "dependency_setup": "Temporary uv wrapper seeded the new venv from frozen lock and offline cache before paired pip checks. No fresh index resolution.",
+  "swap.mjs": {
+    "bytes": 906,
+    "sha256": "2a27ba5bee2e489254a6e3a400d34e19475848767780c0662b2f48df858eb88b"
+  },
+  "checks": [
+    "input sizes and SHA256 match report",
+    "uv pip check",
+    "offline pnpm install with scripts disabled",
+    "installed files match archive",
+    "unchanged swap.mjs",
+    "isolated wheel import",
+    "separate temporary homes",
+    "NODE_PATH unset",
+    "loopback"
+  ],
+  "ok": true
+}

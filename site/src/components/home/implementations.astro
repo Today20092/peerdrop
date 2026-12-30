@@ -1,6 +1,6 @@
 ---
 // The proof that the text is enough: who has built a peer, and how it did.
-import { CircleCheck, CircleDashed, History } from "lucide-react"
+import { CircleCheck, CircleDashed } from "lucide-react"
 
 import SectionHeading from "@/components/site/section-heading.astro"
 import { conformance } from "@/data/facts"
@@ -8,14 +8,13 @@ import { conformance } from "@/data/facts"
 const verdicts = {
   pass: [CircleCheck, "text-success"],
   partial: [CircleDashed, "text-warning"],
-  v1: [History, "text-muted-foreground"],
 } as const
 
 const peers = [
   {
     name: "Rust",
     role: "Library and command",
-    result: `${conformance.rust.passed} checks pass, ${conformance.rust.failed} fail`,
+    result: `${conformance.rust.passed} checks passed, ${conformance.rust.failed} failed`,
     note: "The reference engine behind the peerdrop command. All seven capabilities.",
     verdict: "pass" as const,
     href: "/docs/rust",
@@ -23,7 +22,7 @@ const peers = [
   {
     name: "Python",
     role: "Full peer, from the spec alone",
-    result: `${conformance.python.passed} checks pass, ${conformance.python.failed} fail`,
+    result: `${conformance.python.passed} checks passed, ${conformance.python.failed} failed`,
     note: "Written without reading the Rust code. All seven capabilities.",
     verdict: "pass" as const,
     href: "/docs/compatibility",
@@ -32,16 +31,16 @@ const peers = [
     name: "Web page",
     role: "WebAssembly, through a relay",
     result: "Chromium checks incomplete",
-    note: "Firefox sampled. Receives at about 6 MB/s through a relay on the same PC. Through n0's public relay, 64 MiB did not finish in 600 s, so run your own.",
+    note: "No check failed, but some need a person. Firefox sampled, Safari not supported. Receives at about 6 MB/s through a relay on the same PC. Through n0's public relay, 64 MiB did not finish in 600 s, so run your own.",
     verdict: "partial" as const,
     href: "/docs/compatibility",
   },
   {
     name: "Waft",
     role: "The app PeerDrop came from",
-    result: "Speaks version 1 today",
-    note: "Moves to version 2 when it is released.",
-    verdict: "v1" as const,
+    result: "Speaks version 2",
+    note: "Since Waft 0.16.0, on the Rust library. It still answers version 1. The kit has not checked the app itself.",
+    verdict: "partial" as const,
     href: "https://github.com/Today20092/waft",
   },
 ]
@@ -79,8 +78,7 @@ const peers = [
     })}
   </ul>
   <p class="text-sm leading-6 text-muted-foreground">
-    Rust and Python: kit 1.1.0 against rules 2.0-draft.1, Linux, 20 December
-    2026. The draft has changed since.{" "}
+    {conformance.run}{" "}
     <a href={conformance.source.href} class="text-link">
       Compatibility reports ↗
     </a>

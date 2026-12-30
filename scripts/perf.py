@@ -34,8 +34,43 @@ NAMES = ("base", "candidate", "base again")
 REQUIRED = {"small": (40, "startup_us"), "bulk": (10, "bytes_per_s")}
 
 
-def git(*args, cwd=ROOT):
-    return subprocess.run(["git", *args], cwd=cwd, text=True, capture_output=True, check=True).stdout.strip()
+def git(*args):
+    output = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, check=True).stdout
+    return output.rstrip(b"\n").decode(errors="replace")
+
+
+def unread(path):
+    """Documentation, its site index and update notes."""
+    if not path.isascii() or not path.isprintable():
+        return False
+    folder, _, name = path.rpartition("/")
+    if name.endswith(".md"):
+        return folder in ("", "docs") or folder.startswith("docs/")
+    return path == "site/src/data/docs.ts" or (folder == "site/src/data/updates" and name.endswith(".json"))
+
+
+def same_build(base):
+    """Whether the base builds the same `ttfb` as this checkout, so one build can serve as both.
+
+    Only with nothing uncommitted or untracked, and every changed path `unread`. A rename counts
+    as its two paths, so moving a file out of the build is a change to the build.
+    """
+    if git("status", "--porcelain", "--untracked-files=normal"):
+        return False
+    changed = [path for path in git("diff", "--name-only", "--no-renames", "-z", base, "HEAD").split("\0") if path]
+    if not all(map(unread, changed)):
+        return False
+    if not changed:
+        return True
+    if git("ls-files", "--", "*build.rs"):
+        return False
+    # Look for even a multiline include in the crate that builds ttfb.
+    # shortcut: revisit if a macro starts constructing document names at compile time.
+    names = "\n".join(path.rpartition("/")[2] + '"' for path in changed)
+    found = subprocess.run(
+        ["git", "grep", "-qiF", "-f", "-", "--", "crates/peerdrop/*.rs"], cwd=ROOT, input=names.encode()
+    )
+    return found.returncode == 1
 
 
 def percentile(values, p):
@@ -263,9 +298,10 @@ def main():
     target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
     exe = ".exe" if os.name == "nt" else ""
     print(f"building the candidate and base {base[:12]}…", flush=True)
+    control = same_build(base)  # The build itself can add a file under --out.
     candidate = build(ROOT, target, out / f"candidate{exe}")
-    if git("rev-parse", f"{base}^{{tree}}") == git("rev-parse", "HEAD^{tree}") and not git("status", "--porcelain"):
-        baseline = candidate  # The same files: a control run.
+    if control:
+        baseline = candidate  # The same build inputs: a control run.
     else:
         with tempfile.TemporaryDirectory(prefix="peerdrop-base-") as folder:
             tree = pathlib.Path(folder, "tree")
@@ -293,6 +329,10 @@ def main():
         ]
 
     verdict, numbers, why = confirmed(judge(runs, tolerance), measure_again, tolerance)
+    if control:
+        why = [*why, "one build served as both sides, so only the machine or --slowdown can make them differ"]
+        if verdict == "slower" and not args.slowdown:
+            verdict = "noisy"
     text = report(verdict, numbers, why, runs, base, args.slowdown)
     (out / "report.md").write_text(text, encoding="utf-8", newline="\n")
     recorded = {"verdict": verdict, "base": base, "slowdown_ms": args.slowdown, "runs": runs}

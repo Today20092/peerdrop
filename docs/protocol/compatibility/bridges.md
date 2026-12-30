@@ -32,6 +32,15 @@ Do not promote any external result to a PeerDrop `saved` receipt or merge it wit
 The website shows the progress of each bridge. When a step is finished, raise `done` in
 [how-it-works.ts](../../../site/src/data/how-it-works.ts) in the same pull request.
 
+## The sendme crate
+
+On 2026-12-29 [`peerdrop-sendme`](../../../crates/peerdrop-sendme/README.md) received from the unmodified
+sendme 0.37.3 for Windows, whose download matched the SHA-256 that GitHub shows. Both ran on one Windows 11 PC,
+with relays disabled and a ticket of addresses only. A folder with a 200,000,000-byte file, an empty file and a
+name with `ö` and `&` arrived with its folders, and every SHA-256 matched. It took 6 seconds with a debug build.
+
+Not checked: two computers, a relay, other systems, and sending to sendme.
+
 ## Loopback evidence for #172
 
 On 2026-12-26 the [isolated runner](../../../interop/studies/isolated.sh) exercised the
@@ -147,17 +156,39 @@ The SHA-256 values below identify generated payloads. The byte checks are local 
 
 ### Windows
 
-The pinned releases were not run on Windows, natively or through the
-[sample host](../../bindings/local-adapters.md). The host passes handles but limits no network, and
-from source neither program can be kept on loopback:
+On 29 December 2026 UTC, the x86-64 releases ran in disposable Windows Sandbox guests with
+networking disabled. Only loopback was available. Each leg used generated files and a fresh
+recipient. The test drove the LocalSend prompt in a private terminal. It used the
+[sendme reader](../../../interop/studies/sendme.py) and the [native trial](../../../interop/studies/handoff.py)
+from `80173495`. The PeerDrop command and library sources matched `8ed5309d`.
+
+| Order | What the fixture verified |
+| --- | --- |
+| LocalSend 1.19.1 to PeerDrop | A LocalSend receiver accepted one 1 MiB file. One PeerDrop recipient saved those bytes and another declined them. |
+| PeerDrop to LocalSend | A native recipient saved a fresh 1 MiB file. A LocalSend receiver accepted those bytes. A separate refusal left its inbox empty. |
+| sendme 0.37.3 to PeerDrop | The reader cancelled a stream and retried each collection. Three separate native offers saved the 768, 5 and 1,024 byte files. |
+
+Each result belongs to one transfer. The fixture compared the saved bytes locally. With no
+receiver, the LocalSend sender exited with code 1. The Windows test did not run `sendme receive`
+because the command takes the ticket as an argument. It did not exercise discovery, pairing,
+the PIN prompt or the [sample host](../../bindings/local-adapters.md).
+
+The LocalSend executable needs the Visual C++ runtime. It failed to start in the clean
+guest. The test used Microsoft's signed `vcruntime140.dll` 14.52.37029.0 beside the program.
+
+| Windows x86-64 download | SHA-256 |
+| --- | --- |
+| [LocalSend CLI executable](https://github.com/localsend/localsend/releases/tag/v1.19.1) | `c71f51513174a3063fc29ad442b644816636131ac00ab0adb85beae131994c45` |
+| [sendme archive](https://github.com/n0-computer/sendme/releases/tag/v0.37.3) | `7df6a301323ec5c39036054cbaec9ba5791a46bc00587773adb03d50973accce` |
+
+The sample host passes handles but does not isolate the network. Keep these trials in a
+disposable guest with networking disabled. Both apps can contact other devices.
 
 - LocalSend binds its server to
   [every interface](https://github.com/localsend/localsend/blob/e81861cbb444a423a86262b2731c917ba7ed2eaf/packages/core/src/http/server/mod.rs)
   and announces itself by multicast.
 - sendme 0.37.3 starts iroh 1.7.0 with the `N0` preset, which publishes to and resolves from a
   public service, also with `--relay disabled`.
-
-A run there needs firewall rules set by an administrator, or a disposable machine.
 
 Keep public adapters deferred. The lab enforces isolation outside the apps. It cannot certify
 a route policy on a normal network. A live adapter still needs preflight for lookups and relays,

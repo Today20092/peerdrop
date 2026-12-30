@@ -165,6 +165,58 @@ async fn a_cut_file_resumes_and_is_saved_once() {
     assert!(receiver.host.offers.lock().unwrap().is_empty(), "not asked");
 }
 
+#[cfg(feature = "lan-tcp")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_file_resumes_on_tcp_fallback_and_a_lost_answer_is_settled() {
+    use peerdrop::{FolderOptions, NodeOptions};
+
+    let key = Some([7; 32]);
+    let mut sender = Sender::with(key).await;
+    let whole = noise(1_000_000);
+    std::fs::write(sender.path(), &whole).unwrap();
+    let options = NodeOptions {
+        lan_tcp: true,
+        ..NodeOptions::default()
+    };
+    let receiver = Receiver::as_peer(options.clone(), true, FolderOptions::default()).await;
+    let receiver = sender.cut(receiver).await;
+    assert!(receiver.names().is_empty());
+
+    // A fresh endpoint remembers no working UDP address for this peer.
+    let next = Node::start(NodeOptions { key, ..options }).await.unwrap();
+    assert_eq!(next.id(), sender.node.id());
+    let before = ports(&sender.node);
+    assert!(ports(&next).iter().all(|port| !before.contains(port)));
+    std::mem::replace(&mut sender.node, next).close().await;
+    let receiver = receiver.restart_to_die(AFTER_THE_NOTE).await;
+    // Only TCP can answer. Let connect_v2 choose it on the retry.
+    let mut link = receiver.link(Mode::Push, None).await;
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    link.addrs = vec![silent.local_addr().unwrap()];
+    assert!(!link.lan_tcp.is_empty());
+    let report = sender.send(&link, None).await;
+    {
+        let offers = receiver.host.offers.lock().unwrap();
+        assert_eq!(offers.len(), 1);
+        assert!(offers[0].conn.iroh().is_none(), "expected a TCP retry");
+    }
+    assert_eq!(sender.resumed.load(Relaxed) as usize, PART - 32);
+    assert_eq!(report.items[0].end, SendEnd::Unconfirmed);
+
+    let receiver = receiver.restart().await;
+    let link = receiver.link(Mode::Push, None).await;
+    let Answer::Ended(known) = sender.check(&link).await else {
+        panic!("no answer");
+    };
+    assert_eq!(known.len(), 1);
+    assert_eq!(known[0].status, Status::Saved);
+    assert!(sender.send(&link, None).await.arrived());
+    assert_eq!(sender.resumed.load(Relaxed) as usize, whole.len());
+    assert!(receiver.host.offers.lock().unwrap().is_empty());
+    assert!(receiver.files() == [("big".to_owned(), whole)]);
+    assert!(partials(&receiver.host.inbox).is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_crash_around_the_final_name_makes_no_second_file() {
     for (fault, saved) in [

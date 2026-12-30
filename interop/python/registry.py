@@ -44,7 +44,7 @@ LIMITS = {
     "browser-durable": "Needs a relay. Private browser storage, which the browser may delete",
     "browser-handed_off": "Needs a relay. A download cannot confirm a final save",
 }
-# None is on a registry yet (docs/bindings/packages.md). Versions come from the manifests.
+# Versions come from the manifests. Package availability is in docs/bindings/packages.md.
 LIBRARIES: dict[str, dict] = {
     "peerdrop (Rust crate)": {
         "language": "Rust",
@@ -61,7 +61,7 @@ LIBRARIES: dict[str, dict] = {
         "platforms": ["Chromium"],
         "sides": ["initiator", "acceptor"],
         "storage": "durable or handed_off",
-        "limits": "Needs a relay. Firefox and Safari are not tested",
+        "limits": "Needs a relay. Firefox was sampled. Safari is untested",
         "example": "../../../interop/web/README.md",
     },
     "peerdrop-py (Python wheel)": {
@@ -76,7 +76,7 @@ LIBRARIES: dict[str, dict] = {
     "peerdrop-local (Node.js and Bun)": {
         "language": "TypeScript",
         "manifest": "crates/peerdrop-cli/Cargo.toml",
-        "platforms": ["Windows"],
+        "platforms": ["Linux", "Windows"],
         "sides": ["initiator"],
         "storage": "durable",
         "limits": "Starts the installed command. Sends, fetches and checks, no inbox",
@@ -376,13 +376,13 @@ def table(data):
     """Render the same filtered records. Keep full hashes in the JSON feed."""
     yield "# PeerDrop interoperability dashboard"
     yield ""
-    yield f"Current draft contract `{data['contract_blake3']}`. Each label covers one build and role or pair."
+    yield f"Current contract `{data['contract_blake3']}`. Each label covers one build and role or pair."
     yield "Read the [assessment rules](directory.md) or [try an example](../minimal-v2.md)."
     yield "A saved result means the peer committed the file. A handoff cannot confirm a final save."
     yield ""
     yield "## Libraries"
     yield ""
-    yield "Nothing is on a package registry yet. [How each one was tested](../../bindings/packages.md)."
+    yield "[Where to get each package and how it was tested](../../bindings/packages.md)."
     yield ""
     yield "| Library | Tested on | Sides | Storage | Limits |"
     yield "| --- | --- | --- | --- | --- |"

@@ -5,10 +5,12 @@
 
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tarfile
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -87,10 +89,15 @@ def test_only_the_peer_and_its_metadata_ship_in_the_wheel(tmp_path):
             assert wheel.read(name) == (ROOT / license).read_bytes()
 
 
-def test_node_consumer_installs_only_compiled_code_types_and_licenses(tmp_path):
+@pytest.fixture(scope="module")
+def node_package(tmp_path_factory):
     if not shutil.which("pnpm") or not (ROOT / "site/node_modules/tsrs").is_dir():
         pytest.skip("install the locked site tools with pnpm")
-    packed = sdk.node_package(tmp_path, "0.0.0")
+    return sdk.node_package(tmp_path_factory.mktemp("consumer"), "0.0.0")
+
+
+def test_node_consumer_installs_only_compiled_code_types_and_licenses(node_package):
+    packed = node_package
     with tarfile.open(packed) as tar:
         assert set(tar.getnames()) == {
             f"package/{name}" for name in ("index.js", "index.d.ts", "LICENSE-MIT", "LICENSE-APACHE", "package.json")
@@ -98,3 +105,79 @@ def test_node_consumer_installs_only_compiled_code_types_and_licenses(tmp_path):
     manifest = json.loads((packed.parent / "node_modules/peerdrop-local/package.json").read_text("utf-8"))
     assert manifest["version"] == "0.0.0" and manifest["private"] is True
     assert not manifest.get("dependencies")
+
+
+CLI_VERSION = tomllib.loads((ROOT / "crates/peerdrop-cli/Cargo.toml").read_text("utf-8"))["package"]["version"]
+
+
+@pytest.mark.parametrize(
+    ("reply", "outcome"),
+    [
+        # Node stands in for the command. It passes the version check, then cannot run `check`.
+        *(
+            ({"ok": True, "v": 1, "version": version}, "unconfirmed")
+            for version in sorted({CLI_VERSION, "0.2.0", "0.2.12", "0.3.0", "0.3.1", "0.3.12"})
+        ),
+        ({"ok": True, "v": 1, "version": "0.1.0"}, "unsupported"),
+        ({"ok": True, "v": 1, "version": "0.20.0"}, "unsupported"),
+        ({"ok": True, "v": 1, "version": "0.30.0"}, "unsupported"),
+        ({"ok": True, "v": 1, "version": "0.3.1-rc.1"}, "unsupported"),
+        ({"ok": True, "v": 1, "version": "0.3.01"}, "unsupported"),
+        ({"ok": True, "v": 1, "version": "0.4.0"}, "unsupported"),
+        ({"ok": True, "v": 1, "version": "1.0.0"}, "unsupported"),
+        ({"ok": True, "v": 1, "version": "2.0.0"}, "unsupported"),
+        ({"ok": True, "v": 1, "version": "2.0.1"}, "unsupported"),
+        ({"ok": True, "v": 2, "version": CLI_VERSION}, "unsupported"),
+        ({"ok": True, "v": 1}, "unconfirmed"),
+    ],
+)
+def test_node_client_checks_the_version_of_the_command(tmp_path, reply, outcome):
+    node = shutil.which("node")
+    # Node 22.18 and later run TypeScript without a build.
+    if not node or subprocess.check_output([node, "-p", "process.features.typescript"]).strip() != b"strip":
+        pytest.skip("install Node.js 22.18 or later")
+    # `node describe` runs the file of that name.
+    (tmp_path / "describe").write_text(f"console.log({json.dumps(json.dumps(reply))})", "utf-8")
+    job = {"executable": str(Path(node).resolve()), "home": str(tmp_path / "home"), "id": "existing", "op": "check"}
+    client = (ROOT / "interop/node/index.ts").as_uri()
+    script = tmp_path / "check.mjs"
+    script.write_text(
+        f"import {{ transfer }} from {json.dumps(client)}\nconsole.log(await transfer({json.dumps(job)}))\n", "utf-8"
+    )
+    assert subprocess.check_output([node, script], cwd=tmp_path, timeout=20).decode().strip() == outcome
+
+
+@pytest.mark.parametrize("runtime", ["node", "bun"])
+def test_node_consumer_stops_before_opening_the_home_on_rollback(tmp_path, node_package, runtime):
+    earlier = os.getenv("PEERDROP_PREVIOUS_CLI")
+    if not earlier or not shutil.which(runtime):
+        pytest.skip(f"set PEERDROP_PREVIOUS_CLI to 0.1.0 and install {runtime}")
+    description = json.loads(subprocess.check_output([earlier, "describe"], timeout=15))
+    if description["version"] != "0.1.0":
+        pytest.skip("this control needs the 0.1.0 release")
+    assert description["v"] == 1  # Both releases use the same envelope.
+    home = tmp_path / "untouched"
+    env = dict(os.environ, PEERDROP_HOME=str(home), PEERDROP_CLI=str(Path(earlier).resolve()))
+    # The old CLI can also fail on an absent file. Opening its home would give it away.
+    for operation in ("send", "fetch"):
+        result = subprocess.run(
+            [runtime, "swap.mjs", operation, tmp_path / "absent", tmp_path / "file"],
+            cwd=node_package.parent,
+            env=env,
+            capture_output=True,
+            timeout=20,
+        )
+        assert result.returncode == 1 and result.stderr.startswith(b"unsupported job-")
+        assert not home.exists()
+    check = node_package.parent / f"check-{runtime}.mjs"
+    check.write_text(
+        'import { transfer } from "peerdrop-local"\n'
+        "const { PEERDROP_CLI: executable, PEERDROP_HOME: home } = process.env\n"
+        'console.log(await transfer({ executable, home, id: "existing", op: "check" }))\n',
+        "utf-8",
+    )
+    assert subprocess.check_output([runtime, check], env=env, timeout=20).strip() == b"unsupported"
+    # If the executable vanishes we cannot tell whether it supports this delivery.
+    env["PEERDROP_CLI"] = str(tmp_path / "absent")
+    assert subprocess.check_output([runtime, check], env=env, timeout=20).strip() == b"unconfirmed"
+    assert not home.exists()

@@ -13,11 +13,13 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from urllib.parse import quote
 
 import pytest
+from blake3 import blake3
 from compatibility import BROWSER
 from iroh import iroh_ffi as iroh
 from peerdrop_kit.browser import TEST_MODE, WebPeer, serve
@@ -29,6 +31,7 @@ from peerdrop_py.v2 import link as links
 from peerdrop_py.v2.data import Header
 from peerdrop_py.v2.identity import fingerprint
 from playwright.async_api import async_playwright, expect
+from playwright.sync_api import sync_playwright
 
 GROUP = 16384
 BIG = {"pattern": 40 * GROUP + 5}
@@ -464,11 +467,23 @@ def test_a_saved_file_can_be_downloaded_and_removed(kind, site, relay, tmp_path)
                     hear("complete", on=f"a{n}", items=[{"id": "1", "status": "saved"}]),
                 )
             assert await peer.files() == {"a.txt": b"hell1", "a (2).txt": b"hell2"}
+            # Check the name on the detached link before the browser can change it.
+            await page.evaluate("""() => {
+                const click = HTMLAnchorElement.prototype.click;
+                HTMLAnchorElement.prototype.click = function () {
+                    window.requestedName = this.download;
+                    return click.call(this);
+                };
+            }""")
             async with page.expect_download() as coming:
                 await page.get_by_role("button", name="Download a (2).txt").click()
             download = await coming.value
             assert Path(await download.path()).read_bytes() == b"hell2"
-            assert download.suggested_filename == "a (2).txt"
+            assert await page.evaluate("window.requestedName") == "a (2).txt"
+            if kind == "webkit" and sys.platform == "linux":  # WebKit replaces the space.
+                assert download.suggested_filename in ("a (2).txt", "a_(2).txt")
+            else:
+                assert download.suggested_filename == "a (2).txt"
             await page.get_by_role("button", name="Remove a.txt").click()
             await page.get_by_text("a.txt was removed.").wait_for()
             await reload(peer)
@@ -512,6 +527,88 @@ def test_the_browser_deletes_the_storage(kind, site, relay, tmp_path):
                 stream(on="a2", t="t2"), hear("complete", on="a2", items=[{"id": "1", "status": "saved"}])
             )
             assert await peer.files() == {"a.txt": b"hello"}
+
+    asyncio.run(go())
+
+
+# delivery.rs checks the newest 500 records and the 30-day limit when the next
+# delivery starts with 550 records already on hand. Seed copies instead of waiting a month.
+SEED = """(store, { kept, aged, fill }) => {
+  const record = JSON.parse(store.load(kept).split("\\n")[0]);
+  if (aged) {
+    // The journal takes its time from the last complete line.
+    const lines = store.load(aged).split("\\n").map(line => JSON.stringify({ ...JSON.parse(line), touched_ms: 1 }));
+    store.save(aged, lines.join("\\n"));
+  }
+  const before = store.list("got-").length;
+  for (const [key, delivery, touched_ms] of fill) store.save(key, JSON.stringify({ ...record, delivery, touched_ms }));
+  return [before, store.list("got-").length];
+}"""
+
+
+@browsers("chromium", "firefox")
+def test_the_page_forgets_old_deliveries_by_age_and_by_count(kind, site, relay, tmp_path):
+    saved = [{"id": "1", "status": "saved"}]
+    hour_ms = 60 * 60 * 1000
+    limit = 30 * 24 * hour_ms
+
+    async def go():
+        async with opened(kind, site, relay, tmp_path) as (peer, sender):
+            needs_storage(peer)
+            await sender.hello()
+            await sender.asks(file("kept.txt"), delivery_id="kept")
+            them = next(e["peer"] for e in peer.events if e["event"] == "asked")
+            await sender.play(stream(), hear("complete", items=saved))
+
+            def key(delivery):
+                # Key::new in delivery.rs. The sender can ask about these copies over the wire.
+                return "got-" + blake3(f"{them}\0{delivery}".encode()).hexdigest()[:32]
+
+            def copies(prefix, count, age_ms):
+                now = int(time.time() * 1000)
+                return [[key(f"{prefix}-{n}"), f"{prefix}-{n}", now - age_ms - n * 1000] for n in range(count)]
+
+            async def check(on, *, ended=(), unknown=()):
+                await sender.hello(on)
+                for state, deliveries in (("ended", ended), ("unknown", unknown)):
+                    for delivery in deliveries:
+                        await sender.play(
+                            say("delivery_check", on, delivery_id=delivery),
+                            hear("delivery_status", on, delivery_id=delivery, state=state),
+                        )
+
+            # Stop with at least one whole group of a second file on disk.
+            item = file("old.bin", 40 * GROUP + 5) | {"blake3": await sender.value(DIGEST, "a")}
+            await sender.hello("a2")
+            await sender.asks(item, on="a2", t="t2", delivery_id="old")
+            peer.events.clear()
+            half = {"group": 24, "times": 1, "cut": 4 * GROUP, "hold": True}
+            await sender.send_ranges("a2", {"transfer_id": "t2", "item": "1", "content": BIG, "change": half})
+            await peer.until(lambda e: e["event"] == "progress" and e.get("done", 0) > GROUP + 5)
+
+            # Fewer than 500 fresh records. A count limit alone would keep stale-0.
+            fill = copies("fresh", 448, hour_ms) + copies("stale", 100, limit + hour_ms)
+            assert await peer.edit_storage(SEED, {"kept": key("kept"), "aged": key("old"), "fill": fill}) == [2, 550]
+            assert (await peer.call("unfinished"))["bytes"] > GROUP
+            await check("a3", ended=["stale-0"])
+            await sender.asks(file("new.txt"), on="a3", t="t3", delivery_id="new")
+            await sender.play(stream(on="a3", t="t3"), hear("complete", on="a3", items=saved))
+            await check("a4", ended=["kept", "fresh-0", "fresh-447"], unknown=["stale-0", "stale-99", "old"])
+
+            # The forgotten part cannot be reused. Count requests after the last range arrives.
+            await sender.asks(item, on="a4", t="t4", delivery_id="old")
+            await sender.send_ranges("a4", {"transfer_id": "t4", "item": "1", "content": BIG})
+            await sender.play(hear("complete", on="a4", items=saved))
+            assert sorted(sender.asked("t4")) == list(range(41))
+            assert (await peer.files())["old.bin"] == content(BIG)
+
+            # 448 fresh copies plus kept, new and old. Only 49 more fit before the cutoff.
+            more = copies("more", 99, limit - hour_ms)
+            assert await peer.edit_storage(SEED, {"kept": key("kept"), "fill": more}) == [451, 550]
+            await sender.hello("a5")
+            await sender.asks(file("newer.txt"), on="a5", t="t5", delivery_id="newer")
+            await sender.play(stream(on="a5", t="t5"), hear("complete", on="a5", items=saved))
+            await check("a6", ended=["kept", "old", "new", "fresh-447", "more-48"], unknown=["more-49", "more-98"])
 
     asyncio.run(go())
 
@@ -651,10 +748,17 @@ def test_a_download_that_the_browser_gives_up_is_not_received(kind, site, relay,
             await peer.page.evaluate(SLOW_BROWSER)
             await sender.hello()
             await sender.asks(file("big", 40 * GROUP + 5))
-            await sender.play(stream(BIG))
+            # Firefox can buffer the whole download before the page reads a byte.
+            half = 20 * GROUP
+            await sender.play(stream(BIG, send=half, end="open"))
             while not await peer.page.evaluate("Boolean(window.download)"):
                 await asyncio.sleep(0.05)
             await peer.page.evaluate("window.download.then((from) => from.cancel())")
+            data = content(BIG)
+            to = sender.connections["a"].open.pop()
+            with suppress(iroh.IrohError):  # The receiver may have stopped the stream.
+                await to.write_all(data[half:] + rules.blake3(data).digest())
+                await to.finish()
             await sender.play(hear("complete", items=[{"id": "1", "status": "failed", "reason": "not_saved"}]))
 
     asyncio.run(go())
@@ -1031,6 +1135,36 @@ def test_installed_share_target_experiment_with_either_storage(kind, storage, si
 
 
 @browsers()
+def test_file_dates_in_the_offer(kind, site, relay, tmp_path):
+    async def go():
+        async with opened(kind, site, relay, tmp_path) as (peer, sender):
+            page = peer.page
+            await page.get_by_label("Files", exact=True).evaluate(
+                """input => {
+                    const selection = new DataTransfer();
+                    for (const lastModified of [-2000, 0, 2000, 2 ** 53]) {
+                        selection.items.add(new File(["x"], String(lastModified), {lastModified}));
+                    }
+                    input.files = selection.files;
+                    input.dispatchEvent(new Event("change", {bubbles: true}));
+                }"""
+            )
+            link = links.write(rules.Link(await sender.id_of("a"), "push", [], [], None))
+            await page.get_by_label("Link of the receiver").fill(link)
+            await page.get_by_role("button", name="Send").click()
+            await sender.called()
+            await sender.play(meet()[1])
+            offered = await sender.hear("a")
+            await sender.play(say("decline", transfer_id=offered["transfer_id"], reason="user_declined"))
+            items = {i["path"]: i for i in offered["items"]}
+            assert "modified_ms" not in items["-2000"]
+            assert items["0"]["modified_ms"] == 0 and items["2000"]["modified_ms"] == 2000
+            assert "modified_ms" not in items[str(2**53)]
+
+    asyncio.run(go())
+
+
+@browsers()
 def test_the_person_sends_a_file(kind, site, relay, tmp_path):
     async def go():
         async with opened(kind, site, relay, tmp_path) as (peer, sender):
@@ -1052,6 +1186,66 @@ def test_the_person_sends_a_file(kind, site, relay, tmp_path):
                 say("complete", transfer_id="$t", items=[{"id": "$i", "status": "saved"}]),
             )  # fmt: skip
             await page.get_by_text("Sending 1 file: 1 file delivered.").wait_for()
+
+    asyncio.run(go())
+
+
+@browsers()
+@pytest.mark.parametrize("storage", ("durable", "downloads"))
+def test_page_and_native_library_exchange_one_file_each_way(kind, storage, site, relay, tmp_path):
+    """These two peers both allow the test relay. The private-only CLI has its own refusal test."""
+    tool = os.environ["PEERDROP_WEB_TOOL"]
+    path = tmp_path / "payload.bin"
+    path.write_bytes(os.urandom(MIB + 3))
+
+    async def go():
+        async with opened(kind, site, relay, tmp_path, storage=storage) as (page, _):
+            if storage == "durable":
+                needs_storage(page)
+            assert page.ready["durable"] == (storage == "durable")
+            with subprocess.Popen([tool, "send", relay, page.id, path], stdout=subprocess.PIPE) as sender:
+                try:
+                    asked = await page.until(lambda e: e["event"] == "asked")
+                    if page.ready["durable"]:
+                        await page.answer(asked["question"])
+                        status = "saved"
+                    else:
+                        async with page.page.expect_download() as coming:
+                            await page.answer(asked["question"])
+                        download = await coming.value
+                        assert Path(await download.path()).read_bytes() == path.read_bytes()
+                        status = "received"
+                    out, _ = await asyncio.to_thread(sender.communicate, timeout=30)
+                    assert sender.returncode == 0 and json.loads(out)["arrived"] is True
+                finally:
+                    if sender.poll() is None:
+                        sender.kill()
+            result = await page.until(lambda e: e["event"] == "received")
+            assert [(i["path"], i["status"]) for i in result["items"]] == [(path.name, status)]
+            if status == "saved":
+                await reload(page)
+                assert await page.files() == {path.name: path.read_bytes()}
+
+            folder = tmp_path / "native"
+            with subprocess.Popen([tool, "receive", relay, page.id, folder], stdout=subprocess.PIPE) as receiver:
+                try:
+                    assert receiver.stdout
+                    peer = (await asyncio.to_thread(receiver.stdout.readline)).decode().strip()
+                    await page.send(links.write(rules.Link(peer, "push", [], [], None)), [path], "back")
+                    # Windows WebKit can take another 40 s to get the receipt after all_sent.
+                    await page.until(
+                        lambda e: (
+                            e.get("delivery") == "back" and (e.get("state") == "all_sent" or e["event"] == "ended")
+                        )
+                    )
+                    receipt = await page.until(lambda e: e["event"] == "ended" and e["delivery"] == "back", seconds=60)
+                    assert receipt["items"] == [{"path": path.name, "end": "saved"}]
+                    out, _ = await asyncio.to_thread(receiver.communicate, timeout=30)
+                    assert receiver.returncode == 0 and json.loads(out)["saved"] is True
+                    assert (folder / "inbox" / path.name).read_bytes() == path.read_bytes()
+                finally:
+                    if receiver.poll() is None:
+                        receiver.kill()
 
     asyncio.run(go())
 
@@ -1242,13 +1436,44 @@ def test_the_kit_finds_nothing_wrong(storage, site, relay):
         "scenario.complete_is_lost_and_the_delivery_is_found",
         "scenario.two_attempts_at_once_save_one_copy",
         "scenario.each_transfer_has_its_own_receipt",
+        "scenario.a_part_of_a_forgotten_delivery_is_not_used",
+        "scenario.a_forgotten_delivery_is_unknown",
     ]
     if storage == "durable":
         # Exercise incoming controls through the adapter as well as the
         # scenarios in the published sample. Each needs the local operation.
-        only = [*only, "scenario.a_receiver_cancels", "scenario.a_receiver_pauses_one"]
+        only += [
+            "scenario.a_receiver_cancels",
+            "scenario.a_receiver_pauses_one",
+            "scenario.a_cut_manifest_goes_on_after_a_restart",
+            "scenario.a_cut_manifest_goes_on_in_other_pages",
+        ]
+    check_kit(site, relay, storage, only)
+
+
+@pytest.mark.parametrize("storage", ("durable", "handed_off"))
+def test_firefox_stops_at_a_changed_file_and_remembers_a_crash(storage, site, relay):
+    with sync_playwright() as playwright:
+        if not Path(playwright.firefox.executable_path).exists():
+            pytest.skip("Playwright has no firefox here")
+    only = ["scenario.a_file_that_changed_is_cut_short", "scenario.a_file_is_sent"]
+    if storage == "durable":
+        only += [
+            "scenario.a_cut_manifest_goes_on_after_a_restart",
+            "scenario.a_cut_manifest_goes_on_in_other_pages",
+            "scenario.what_a_crash_cut_short_is_unknown",
+            "scenario.an_unknown_item_is_taken_again",
+            "scenario.a_part_of_a_forgotten_delivery_is_not_used",
+            "scenario.a_forgotten_delivery_is_unknown",
+        ]
+    assert check_kit(site, relay, storage, only, "--firefox") == set(only)
+
+
+def check_kit(site, relay, storage, only, *flags):
     here = Path(__file__).resolve().parents[1]
-    adapter = ["python", here / "adapters/browser_peer.py", site, *(["--downloads"] if storage == "handed_off" else [])]
+    adapter = ["python", here / "adapters/browser_peer.py", site, *flags]
+    if storage == "handed_off":
+        adapter.append("--downloads")
     command = [sys.executable, here / "kit.py", "--role", "browser-peer", "--relay", relay, "--jobs", "1"]
     command += [x for id in only for x in ("--only", id)]
     run = subprocess.run(
@@ -1256,11 +1481,16 @@ def test_the_kit_finds_nothing_wrong(storage, site, relay):
     )
     report = json.loads(run.stdout)
     other = [c for c in report.get("checks", [report]) if c.get("status") != "pass"]
-    if storage == "handed_off" and run.returncode == 3:
+    if storage == "handed_off" and "scenario.each_transfer_has_its_own_receipt" in only:
         # The live receipt must match before this check restarts the browser.
-        assert [(c["test_id"], c["status"], c["reason"]) for c in other] == [
-            ("scenario.each_transfer_has_its_own_receipt", "unsupported", FORGETFUL)
+        assert run.returncode == 3, other
+        missing = "downloads have no durable delivery records"
+        assert sorted((c["test_id"], c["status"], c["reason"]) for c in other) == [
+            ("scenario.a_forgotten_delivery_is_unknown", "unsupported", missing),
+            ("scenario.a_part_of_a_forgotten_delivery_is_not_used", "unsupported", missing),
+            ("scenario.each_transfer_has_its_own_receipt", "unsupported", FORGETFUL),
         ]
     else:
         assert run.returncode == 0 and not other, other
     assert report["peer"]["storage"] == storage
+    return {check["test_id"] for check in report["checks"]}

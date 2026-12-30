@@ -27,8 +27,10 @@ were about availability: one device that keeps others from being served.
 
 ## What stays
 
-- Nobody has reviewed the cryptography of spoken codes and pairing from
-  outside. Both stay off by default until a cryptographer has.
+- Nobody outside the project has reviewed the cryptography of spoken codes
+  and pairing. Both stay off by default. The [decision on 27 December](https://github.com/Today20092/peerdrop/issues/169)
+  requires a separate review by models from different companies before
+  either can [turn on by default](../extensions.md#promote-it).
 - A device that keeps sending invented names, or a peer that keeps making new
   keys, can still slow down discovery or relayed connections while it lasts.
   A link needs no discovery.

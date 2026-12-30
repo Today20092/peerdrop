@@ -2,10 +2,12 @@ name: check
 
 # Required status check on main: `ci-ok`.
 # PRs run fast path-filtered checks (secrets + Linux check + site + protocol compatibility when touched).
-# Windows/macOS cross-OS checks run on push to main, nightly, or when a PR carries the `full-ci` label.
+# Windows/macOS cross-OS checks run on the newest code push to main, nightly, or when a PR carries the `full-ci` label.
 on:
   push:
     branches: [main]
+    # site.yml builds these. A run for them would replace a waiting run for code, then skip its checks.
+    paths-ignore: ["site/**", "brand/**"]
   pull_request:
   schedule:
     - cron: "17 7 * * *"
@@ -14,8 +16,10 @@ on:
 permissions:
   contents: read
 
+# Pushes to main share one group: GitHub finishes the running one and keeps only the newest waiting one.
+# A run for every merge filled the five macOS runners that both repositories share.
 concurrency:
-  group: check-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  group: check-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && 'main' || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -104,8 +108,11 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown && rustup default stable
         shell: bash
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Only main's cache serves every branch. One of 2.3 GB per pull request pushed it out of the 10 GB.
+          save-if: ${{ github.event_name != 'pull_request' }}
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: nextest
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang llvm
@@ -150,7 +157,7 @@ jobs:
         shell: bash
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: nextest
       # The C code of the web page needs a clang that builds for wasm. Windows has one.
@@ -196,7 +203,7 @@ jobs:
           package_json_file: site/package.json
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 26
           cache: pnpm
           cache-dependency-path: site/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile

@@ -142,6 +142,13 @@ one_copy() { # the file is whole, and nothing else is there
     cmp -s big b-inbox/big && [ "$(find b-inbox -type f | wc -l)" = 1 ]
 }
 
+# Linux uptime advances in hundredths even when a VM's wall clock jumps.
+now_ms() {
+    local up
+    read -r up _ < /proc/uptime
+    now=${up/./}0
+}
+
 head -c $size /dev/urandom > big
 
 for ns in a b; do up $ns eth; done
@@ -158,9 +165,11 @@ for pair in "local_only local_only" "local_only auto" "auto local_only"; do
     sending=$!
     until_arrived 20000000 $name.out
     down a eth
-    from=$(date +%s%3N)
+    now_ms
+    from=$now
     wait $sending || true
-    took=$(($(date +%s%3N) - from))
+    now_ms
+    took=$((now - from))
     check "$name: a says that the way was lost" grep -q '"no_route"' $name.out || cat $name.out
     sleep 1
     stop_capture

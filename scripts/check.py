@@ -5,7 +5,7 @@
     uv run --frozen --project interop/python scripts/check.py --real-timeouts --no-live
 
 The web page also needs Rust's wasm32-unknown-unknown target, a clang that can build for it, and
-Chromium (`uv run playwright install chromium` in interop/python). Without one of them its steps
+Chromium (`uv run playwright install --only-shell chromium` in interop/python). Without one of them its steps
 are skipped, and the last line says so. GitHub (CI=true) skips nothing.
 
 A clean commit whose files already passed is not checked again (--force does).
@@ -15,11 +15,13 @@ import argparse
 import os
 import pathlib
 import platform
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -43,6 +45,12 @@ MULTICAST = (
             "a_peer_nearby_is_dialled_where_it_was_seen",
             "peers_that_never_answer_keep_discover_waiting_once",
             "an_app_shows_its_slot_on_its_own_endpoint",
+            "advertising_stops_and_starts_again",
+            "a_refresh_keeps_the_slot_and_rev_and_ends_watches",
+            "a_hidden_peer_stays_hidden_through_a_refresh",
+            "a_dropped_nearby_is_silent_and_leaves_no_task",
+            "a_new_rev_tells_a_change_from_a_slot",
+            "an_apps_own_service_runs_beside_peerdrop",
             "mdns::swarm::tests::test_change_addresses",
             "mdns::swarm::tests::a_new_peer_finds_others_with_its_first_query",
             "mdns::swarm::tests::a_peer_announces_when_its_addresses_and_txt_arrive",
@@ -134,11 +142,16 @@ def web():
         "bundle page", tool, "bundle", str(target / WASM / "release" / "peerdrop_web.wasm"), str(target / "web")
     ):
         return False, None
-    find = "from playwright.sync_api import sync_playwright as p\nwith p() as it: print(it.chromium.executable_path)"
-    if not os.path.exists(output("uv", "run", "--frozen", "python", "-c", find, cwd=PYTHON)):
-        return not os.environ.get(
-            "CI"
-        ), "the web page in a browser (no Chromium: uv run playwright install chromium, in interop/python)"
+    # executable_path names the full browser, which a headless install need not have.
+    launch = "from playwright.sync_api import sync_playwright\nwith sync_playwright() as p: p.chromium.launch().close()"
+    probe = subprocess.run(["uv", "run", "--frozen", "python", "-c", launch], cwd=PYTHON, capture_output=True)
+    if probe.returncode:
+        if b"Executable doesn't exist" in probe.stderr:
+            return not os.environ.get(
+                "CI"
+            ), "the web page in a browser (uv run playwright install --only-shell chromium, in interop/python)"
+        print(probe.stderr.decode("utf-8", "replace"))
+        return False, None
     # Each one starts browsers, so only two at once. Their times show where one system is slow.
     where = {"PEERDROP_WEB": str(target / "web"), "PEERDROP_WEB_TOOL": tool}
     tests = ("uv", "run", "--frozen", "pytest", "browser", "-q", "-n", "2", "--durations=8")
@@ -255,6 +268,17 @@ def rust_targeted(args, crates: list[str]) -> bool:
     return ok
 
 
+def changed_crates(files: list[str], root: pathlib.Path = ROOT) -> list[str]:
+    """The workspace crates that hold a changed file, and those that use one of them."""
+    members = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["members"]
+    changed = {m for m in members if any(f.startswith(f"{m}/") for f in files)}
+    names = "|".join(re.escape(m.rsplit("/", 1)[1]) for m in changed)
+    # shortcut: one step up; follow the users of users when a crate has some.
+    manifests = {m: (root / m / "Cargo.toml").read_text(encoding="utf-8") for m in members}
+    users = {m for m, manifest in manifests.items() if names and re.search(rf"^({names}) *=", manifest, re.M)}
+    return [m.rsplit("/", 1)[1] for m in members if m in changed | users]
+
+
 def run_changed(args) -> int:
     start = time.monotonic()
     base, files = changed_files(args.changed)
@@ -293,12 +317,10 @@ def run_changed(args) -> int:
         root_or_core = protocol_touched or any(
             f in rust_config_files or f.startswith("crates/peerdrop/") for f in files
         )
-        # Changes to the core `peerdrop` crate (or protocol docs/fixtures) affect
-        # `peerdrop-cli` and `peerdrop-web`, so check the whole workspace.
+        # Every other crate uses the core `peerdrop` crate (or protocol docs/fixtures),
+        # so a change there checks the whole workspace.
         if not root_or_core:
-            for crate in ("peerdrop-cli", "peerdrop-web"):
-                if any(f.startswith(f"crates/{crate}/") for f in files):
-                    touched_crates.append(crate)
+            touched_crates += changed_crates(files)
             if cli_docs_touched and "peerdrop-cli" not in touched_crates:
                 touched_crates.append("peerdrop-cli")
 
