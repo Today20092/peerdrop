@@ -32,8 +32,10 @@ pub fn read_ticket(from: &str) -> Result<peerdrop_sendme::Ticket> {
     Ok(read_secret(from, is_ticket(from))?.parse::<peerdrop_sendme::Ticket>()?)
 }
 
+/// Also one of a kind that is not supported: it is as secret.
 pub fn is_ticket(text: &str) -> bool {
-    text.parse::<peerdrop_sendme::Ticket>().is_ok()
+    let ticket = text.parse::<peerdrop_sendme::Ticket>();
+    !matches!(ticket, Err(peerdrop_sendme::Error::NotATicket))
 }
 
 fn read_secret(from: &str, is_secret: bool) -> Result<String> {

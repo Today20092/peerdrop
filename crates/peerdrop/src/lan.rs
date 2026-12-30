@@ -11,8 +11,8 @@ use netdev::ipnet::IpNet;
 /// it would learn late that one is gone.
 const FRESH: std::time::Duration = crate::v2::route::LOOK;
 
-/// The local networks at one moment, each with the scope id that an IPv6
-/// address on it has here, or 0.
+/// The local networks at one moment, each with its interface index (the
+/// scope id for a link-local IPv6 address), or 0 if unknown.
 ///
 /// shortcut: a VPN that looks like a network card to the system, such as a TAP
 /// device or ZeroTier, counts as local; let its owner name it if that matters.
@@ -50,9 +50,17 @@ impl Lan {
         let interfaces = netdev::get_interfaces();
         let attached = interfaces.iter().filter(|i| i.is_up() && !is_tunnel(i));
         let networks = attached.flat_map(|i| {
-            let v4 = i.ipv4.iter().map(|net| (IpNet::V4(*net), 0));
+            let v4 = i.ipv4.iter().map(move |net| (IpNet::V4(*net), i.index));
             let scopes = i.ipv6_scope_ids.iter().copied();
-            v4.chain(i.ipv6.iter().map(|net| IpNet::V6(*net)).zip(scopes))
+            let v6 = i.ipv6.iter().zip(scopes).map(move |(net, scope)| {
+                let index = if net.addr().is_unicast_link_local() {
+                    scope
+                } else {
+                    i.index
+                };
+                (IpNet::V6(*net), index)
+            });
+            v4.chain(v6)
         });
         Self(networks.filter(|(net, _)| is_local_network(net)).collect())
     }
@@ -62,6 +70,11 @@ impl Lan {
         self.0.iter().map(|(net, _)| *net)
     }
 
+    #[cfg(feature = "lan-tcp")]
+    pub(crate) fn interfaces(&self) -> impl Iterator<Item = (IpAddr, u32)> {
+        self.0.iter().map(|(net, index)| (net.addr(), *index))
+    }
+
     /// Those that a socket can be on, in an order that does not change.
     ///
     /// shortcut: IPv6 addresses that are only link-local are left out, as a
@@ -69,6 +82,11 @@ impl Lan {
     pub(crate) fn bindable(mut self) -> Self {
         let link_local = |ip| matches!(ip, IpAddr::V6(ip) if ip.is_unicast_link_local());
         self.0.retain(|(net, _)| !link_local(net.addr()));
+        // UDP binds an address and prefix. Only the TCP listener follows
+        // a card changing index while it keeps the same address.
+        for (_, index) in &mut self.0 {
+            *index = 0;
+        }
         self.0.sort_unstable();
         self.0.dedup();
         self
@@ -147,6 +165,14 @@ pub(crate) fn lan(networks: &[(&str, u32)]) -> Lan {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_card_indices_does_not_change_the_udp_bindings() {
+        let net = "192.168.8.2/24";
+        let previous = lan(&[(net, 2), ("fd00::2/64", 3)]);
+        let now = lan(&[(net, 4), (net, 5), ("fd00::2/64", 6)]);
+        assert_eq!(previous.bindable(), now.bindable());
+    }
 
     #[test]
     fn local_is_private_and_on_a_network_of_this_device() {

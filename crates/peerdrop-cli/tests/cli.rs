@@ -1348,7 +1348,7 @@ fn version_1_says_that_it_cannot_pause() {
     assert_eq!(ended(&sending.wait_with_output().unwrap()).0, 7);
 }
 
-/// The networks that a `local_only` program of `machine` finds from now on.
+/// The networks that a program of `machine` finds from now on.
 fn attach(machine: &Machine, networks: &str) {
     // At once, as the program may be reading it.
     std::fs::write(machine.path("networks.new"), networks).unwrap();
@@ -1357,6 +1357,124 @@ fn attach(machine: &Machine, networks: &str) {
 
 const HERE: &str = "127.0.0.1/8";
 const ELSEWHERE: &str = "::1/128";
+
+fn tcp_in_link(ready: Value) -> Vec<std::net::SocketAddr> {
+    peerdrop::v2::link::parse(ready["link"].as_str().unwrap())
+        .unwrap()
+        .lan_tcp
+}
+
+#[test]
+fn lan_tcp_refreshes_the_served_link_without_losing_the_port() {
+    // Only local_only has to replace the node on a network change.
+    for args in [
+        &["serve", "--local", "--experimental-lan-tcp"][..],
+        &[
+            "serve",
+            "--route-policy",
+            "local_only",
+            "--experimental-lan-tcp",
+        ],
+    ] {
+        let machine = Machine::new();
+        attach(&machine, HERE);
+        let mut serve = Serve::of(Moving::command(&machine, args), args);
+        let first = tcp_in_link(serve.until("ready"));
+        assert_eq!(first.len(), 1);
+        attach(&machine, ELSEWHERE);
+        assert!(tcp_in_link(serve.until("ready")).is_empty());
+        attach(&machine, HERE);
+        assert_eq!(tcp_in_link(serve.until("ready")), first, "{args:?}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn lan_tcp_replaces_a_saved_port_busy_on_just_one_address() {
+    use std::net::{TcpListener, TcpStream};
+
+    let machine = Machine::new();
+    let both = "127.0.0.1/8\n127.0.0.2/8";
+    attach(&machine, both);
+    let busy = TcpListener::bind("127.0.0.2:0").unwrap();
+    let port = busy.local_addr().unwrap().port();
+    std::fs::create_dir(machine.path("home")).unwrap();
+    std::fs::write(machine.path("home/port"), port.to_string()).unwrap();
+
+    let args = [
+        "serve",
+        "--route-policy",
+        "local_only",
+        "--experimental-lan-tcp",
+    ];
+    let refused = Moving::command(&machine, &args)
+        .args(["--port", &port.to_string(), "--timeout", "2s"])
+        .output()
+        .unwrap();
+    assert_eq!(ended(&refused).1["reason"], "connection_lost");
+
+    let mut serve = Serve::of(Moving::command(&machine, &args), &args);
+    let check = |ready| {
+        let addrs = tcp_in_link(ready);
+        assert_eq!(addrs.len(), 2);
+        let saved = std::fs::read_to_string(machine.path("home/port")).unwrap();
+        for addr in &addrs {
+            assert_ne!(addr.port(), port);
+            assert_eq!(addr.port().to_string(), saved);
+            TcpStream::connect_timeout(addr, Duration::from_secs(2)).unwrap();
+        }
+        addrs
+    };
+    let first = check(serve.until("ready"));
+    attach(&machine, ELSEWHERE);
+    assert!(tcp_in_link(serve.until("ready")).is_empty());
+    attach(&machine, both);
+    assert_eq!(check(serve.until("ready")), first);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn lan_tcp_keeps_serving_when_a_new_address_is_busy() {
+    use std::net::{TcpListener, TcpStream};
+
+    for fixed in [false, true] {
+        let machine = Machine::new();
+        attach(&machine, HERE);
+        let port = if fixed {
+            TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port()
+        } else {
+            0
+        };
+        let port_arg = port.to_string();
+        let args = [
+            "serve",
+            "--route-policy",
+            "local_only",
+            "--experimental-lan-tcp",
+            "--port",
+            &port_arg,
+        ];
+        let mut serve = Serve::of(Moving::command(&machine, &args), &args);
+        let first = tcp_in_link(serve.until("ready"));
+        assert_eq!(first.len(), 1);
+        if fixed {
+            assert_eq!(first[0].port(), port);
+        }
+        let busy = TcpListener::bind(("127.0.0.2", first[0].port())).unwrap();
+        attach(&machine, "127.0.0.1/8\n127.0.0.2/8");
+        assert_eq!(tcp_in_link(serve.until("ready")), first);
+        TcpStream::connect_timeout(&first[0], Duration::from_secs(2)).unwrap();
+
+        let new = busy.local_addr().unwrap();
+        drop(busy);
+        assert_eq!(tcp_in_link(serve.until("ready")), [first[0], new]);
+        TcpStream::connect_timeout(&new, Duration::from_secs(2)).unwrap();
+    }
+}
 
 /// A receiver and a sender that stay on the local network, each with networks
 /// of its own, and a big file on its way between them.
@@ -3766,7 +3884,11 @@ fn files_come_from_sendme_and_no_other_relay_hears_of_it() {
     let relay = "https://relay.example./".parse().unwrap();
     let addr = direct.addr().clone().with_relay_url(relay);
     let relayed = iroh_blobs::ticket::BlobTicket::new(addr, direct.hash(), direct.format());
+    // sendme makes none for a single blob, but other programs do.
+    let raw = iroh_blobs::BlobFormat::Raw;
+    let single = iroh_blobs::ticket::BlobTicket::new(direct.addr().clone(), direct.hash(), raw);
     let (direct, relayed) = (direct.to_string(), relayed.to_string());
+    let single = single.to_string();
 
     let b = Machine::new();
     std::fs::create_dir_all(b.path("inbox/trip")).unwrap();
@@ -3777,14 +3899,16 @@ fn files_come_from_sendme_and_no_other_relay_hears_of_it() {
     let receive = from("ticket");
 
     // Others can read a command line, so a ticket there is refused and not repeated.
-    for args in [
-        &from(&direct)[..],
-        &["sendme", "receive", &direct, "--into", "inbox"],
-    ] {
-        let output = b.command(args).output().unwrap();
-        assert_eq!(output.status.code(), Some(2));
-        let said = [output.stdout, output.stderr].concat();
-        assert!(!String::from_utf8(said).unwrap().contains(&direct));
+    for secret in [&direct, &single] {
+        for args in [
+            &from(secret)[..],
+            &["sendme", "receive", secret, "--into", "inbox"],
+        ] {
+            let output = b.command(args).output().unwrap();
+            assert_eq!(output.status.code(), Some(2));
+            let said = [output.stdout, output.stderr].concat();
+            assert!(!String::from_utf8(said).unwrap().contains(secret));
+        }
     }
     let (exit, reply) = b.run(&from("other"));
     assert_eq!((exit, &reply["reason"]), (2, &"ticket_damaged".into()));

@@ -2999,12 +2999,13 @@ dependencies = [
 
 [[package]]
 name = "peerdrop-sendme"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bao-tree",
  "bytes",
  "iroh",
  "iroh-blobs",
+ "iroh-io",
  "peerdrop",
  "postcard",
  "tempfile",

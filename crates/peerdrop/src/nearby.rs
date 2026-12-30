@@ -466,7 +466,7 @@ fn kept(own: IpAddr, addr: SocketAddr) -> std::io::Result<Socket> {
     // Windows sends only by the interface that has the socket's address. The
     // others would still take any route that leads there.
     #[cfg(unix)]
-    match keep_on(&socket, own) {
+    match keep_on(&socket, own, 0) {
         // Before Linux 5.7 only root may.
         Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
             unkept(own, usual(addr).ok())?;
@@ -492,14 +492,18 @@ fn unkept(own: IpAddr, usual: Option<IpAddr>) -> std::io::Result<()> {
     ))
 }
 
-/// Keeps `socket` to the interface that has the address `own`.
+/// Keeps `socket` to the interface that has the address `own`. A listener
+/// knows its index too, even if another interface has the same address.
 ///
 /// shortcut: other systems than these get the address alone, which their routes
 /// may ignore; add theirs when somebody runs PeerDrop there.
 #[cfg(unix)]
-fn keep_on(socket: &Socket, own: IpAddr) -> std::io::Result<()> {
+pub(crate) fn keep_on(socket: &Socket, own: IpAddr, index: u32) -> std::io::Result<()> {
     let all = netdev::get_interfaces();
-    let on = all.iter().find(|i| i.ip_addrs().contains(&own));
+    let on = all.iter().find(|i| {
+        (index == 0 || i.index == index)
+            && ((own.is_loopback() && i.is_loopback()) || i.ip_addrs().contains(&own))
+    });
     let on = on.ok_or(std::io::ErrorKind::NetworkUnreachable)?;
     #[cfg(any(target_os = "linux", target_os = "android"))]
     return socket.bind_device(Some(on.name.as_bytes()));

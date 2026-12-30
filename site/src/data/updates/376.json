@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-30",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Keep local TCP transfers on the same network in both directions",
+      "detail": "On Linux, a VPN route to the same network could take the reply and stall the transfer. The experimental TCP listener now follows the local network card. Both devices must turn on --experimental-lan-tcp.",
+      "href": "/docs/commands"
+    }
+  ]
+}

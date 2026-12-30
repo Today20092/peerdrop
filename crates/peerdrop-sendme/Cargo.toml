@@ -1,7 +1,7 @@
 [package]
 name = "peerdrop-sendme"
-description = "Receive from sendme with the destinations of peerdrop"
-version = "0.1.0"
+description = "Exchange files with sendme, with the sources and destinations of peerdrop"
+version = "0.1.1"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -11,15 +11,16 @@ categories = ["network-programming", "filesystem"]
 keywords = ["p2p", "file-transfer", "iroh", "sendme", "peerdrop"]
 
 [dependencies]
-bao-tree = { version = "0.17", default-features = false }
+bao-tree = { version = "0.17", default-features = false, features = ["tokio_fsm"] }
 bytes = "1"
 iroh = { version = "1.6", default-features = false }
 # Without its file store: what arrives goes straight to the destination.
 iroh-blobs = { version = "0.105", default-features = false }
+iroh-io = { version = "0.6", default-features = false }
 peerdrop = { path = "../peerdrop", version = "0.3.1" }
 postcard = { version = "1", features = ["alloc"] }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "time"] }
 
 [dev-dependencies]
 iroh = { version = "1.6", default-features = false, features = ["tls-ring"] }
