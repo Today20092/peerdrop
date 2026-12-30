@@ -60,7 +60,7 @@ pub struct NodeOptions {
     /// They count as public relays, and lookup stays as it is. `private`
     /// may then hold `authorities` for them, and nothing else.
     pub volunteers: Vec<String>,
-    /// The UDP port to listen on. `None` takes any. IPv6 is optional.
+    /// The UDP port to listen on. `None` or zero takes any. IPv6 is optional.
     pub port: Option<u16>,
     /// Lists `x-compress-zstd` over v2 (§11.6): files that shrink go packed to
     /// a peer that lists it too, and packed files from it are taken. An
@@ -71,9 +71,9 @@ pub struct NodeOptions {
     /// list it. An experiment, off unless a person turns it on.
     pub small_batch: bool,
     /// Also listens for TCP on the local networks, on the same port number as
-    /// `port`, and says so in its links. With no port specified, TCP tries the
-    /// chosen IPv4 UDP port first. If a peer does not answer soon and its
-    /// link says the same, it is tried there too: some networks block UDP. An
+    /// `port`, and says so in its links. With no fixed port, the node tries
+    /// another IPv4 UDP port if TCP cannot share it. If a peer does not
+    /// answer soon and its link offers TCP, try it there as well. An
     /// experiment without an outside review, off unless a person turns it on.
     #[cfg(feature = "lan-tcp")]
     pub lan_tcp: bool,
@@ -159,6 +159,34 @@ fn https_proxy_is_set() -> bool {
 
 impl Node {
     pub async fn start(options: NodeOptions) -> Result<Self, Error> {
+        let node = Self::start_udp(&options).await?;
+        #[cfg(feature = "lan-tcp")]
+        if options.lan_tcp {
+            let mut node = node;
+            let fixed = options.port.filter(|port| *port != 0);
+            let listen = |node: &Self| {
+                let sockets = node.endpoint.bound_sockets();
+                let udp = sockets.iter().find(|s| s.is_ipv4()).map(SocketAddr::port);
+                let addr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, fixed.or(udp).unwrap_or(0)));
+                crate::lan_tcp::LanTcp::listen(&node.endpoint.secret_key().to_bytes(), addr)
+            };
+            // Receivers save just one port. Retry the pair so that old TCP
+            // links still work when the receiver reopens its sockets.
+            let tcp = match listen(&node) {
+                Err(_) if fixed.is_none() => {
+                    node.close().await;
+                    node = Self::start_udp(&options).await?;
+                    listen(&node)?
+                }
+                result => result?,
+            };
+            node.tcp = Some(tcp);
+            return Ok(node);
+        }
+        Ok(node)
+    }
+
+    async fn start_udp(options: &NodeOptions) -> Result<Self, Error> {
         let key = options.key.map(|key| SecretKey::from_bytes(&key));
         let policy = options.route_policy;
         options.check()?;
@@ -236,26 +264,7 @@ impl Node {
             pinned: lan.is_some().then(|| keep_pinned(&endpoint)).transpose()?,
             lan,
             #[cfg(feature = "lan-tcp")]
-            tcp: options
-                .lan_tcp
-                .then(|| {
-                    let key = endpoint.secret_key().to_bytes();
-                    let bind = |port| {
-                        let addr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
-                        crate::lan_tcp::LanTcp::listen(&key, addr)
-                    };
-                    let port = options.port.unwrap_or(0);
-                    // A receiver saves its UDP port for the next start. Keep
-                    // old TCP links usable too, unless that port is taken.
-                    if port == 0
-                        && let Some(udp) = endpoint.bound_sockets().iter().find(|s| s.is_ipv4())
-                        && let Ok(tcp) = bind(udp.port())
-                    {
-                        return Ok(tcp);
-                    }
-                    bind(port)
-                })
-                .transpose()?,
+            tcp: None,
             endpoint,
             internet: options.internet,
             route: Ours {

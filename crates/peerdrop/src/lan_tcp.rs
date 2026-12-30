@@ -284,7 +284,9 @@ impl Listeners {
                 let socket = match listen(here, own) {
                     Ok(socket) => socket,
                     Err(error) => {
-                        last = error;
+                        if last.kind() != std::io::ErrorKind::AddrInUse {
+                            last = error;
+                        }
                         continue;
                     }
                 };
@@ -306,7 +308,9 @@ impl Listeners {
                 }
             }
         }
-        if self.sockets.is_empty() {
+        // A free loopback socket must not hide a busy LAN port at startup.
+        // On refresh the caller keeps the sockets that still work.
+        if self.sockets.is_empty() || last.kind() == std::io::ErrorKind::AddrInUse {
             return Err(last);
         }
         Ok(())

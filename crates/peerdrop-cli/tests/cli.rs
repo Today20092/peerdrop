@@ -1102,13 +1102,14 @@ fn attach(machine: &Machine, networks: &str) {
 const HERE: &str = "127.0.0.1/8";
 const ELSEWHERE: &str = "::1/128";
 
+fn tcp_in_link(ready: Value) -> Vec<std::net::SocketAddr> {
+    peerdrop::v2::link::parse(ready["link"].as_str().unwrap())
+        .unwrap()
+        .lan_tcp
+}
+
 #[test]
 fn lan_tcp_refreshes_the_served_link_without_losing_the_port() {
-    let tcp = |ready: Value| {
-        peerdrop::v2::link::parse(ready["link"].as_str().unwrap())
-            .unwrap()
-            .lan_tcp
-    };
     // Only local_only has to replace the node on a network change.
     for args in [
         &["serve", "--local", "--experimental-lan-tcp"][..],
@@ -1122,13 +1123,57 @@ fn lan_tcp_refreshes_the_served_link_without_losing_the_port() {
         let machine = Machine::new();
         attach(&machine, HERE);
         let mut serve = Serve::of(Moving::command(&machine, args), args);
-        let first = tcp(serve.until("ready"));
+        let first = tcp_in_link(serve.until("ready"));
         assert_eq!(first.len(), 1);
         attach(&machine, ELSEWHERE);
-        assert!(tcp(serve.until("ready")).is_empty());
+        assert!(tcp_in_link(serve.until("ready")).is_empty());
         attach(&machine, HERE);
-        assert_eq!(tcp(serve.until("ready")), first, "{args:?}");
+        assert_eq!(tcp_in_link(serve.until("ready")), first, "{args:?}");
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn lan_tcp_replaces_a_saved_port_busy_on_just_one_address() {
+    use std::net::{TcpListener, TcpStream};
+
+    let machine = Machine::new();
+    let both = "127.0.0.1/8\n127.0.0.2/8";
+    attach(&machine, both);
+    let busy = TcpListener::bind("127.0.0.2:0").unwrap();
+    let port = busy.local_addr().unwrap().port();
+    std::fs::create_dir(machine.path("home")).unwrap();
+    std::fs::write(machine.path("home/port"), port.to_string()).unwrap();
+
+    let args = [
+        "serve",
+        "--route-policy",
+        "local_only",
+        "--experimental-lan-tcp",
+    ];
+    let refused = Moving::command(&machine, &args)
+        .args(["--port", &port.to_string(), "--timeout", "2s"])
+        .output()
+        .unwrap();
+    assert_eq!(ended(&refused).1["reason"], "connection_lost");
+
+    let mut serve = Serve::of(Moving::command(&machine, &args), &args);
+    let check = |ready| {
+        let addrs = tcp_in_link(ready);
+        assert_eq!(addrs.len(), 2);
+        let saved = std::fs::read_to_string(machine.path("home/port")).unwrap();
+        for addr in &addrs {
+            assert_ne!(addr.port(), port);
+            assert_eq!(addr.port().to_string(), saved);
+            TcpStream::connect_timeout(addr, Duration::from_secs(2)).unwrap();
+        }
+        addrs
+    };
+    let first = check(serve.until("ready"));
+    attach(&machine, ELSEWHERE);
+    assert!(tcp_in_link(serve.until("ready")).is_empty());
+    attach(&machine, both);
+    assert_eq!(check(serve.until("ready")), first);
 }
 
 /// A receiver and a sender that stay on the local network, each with networks
