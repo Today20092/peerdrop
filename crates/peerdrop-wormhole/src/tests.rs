@@ -552,6 +552,30 @@ async fn a_code_nobody_typed_is_given_back() {
     servers.until(|s| s.released.len() == 3).await;
 }
 
+/// A code does not wait on a mailbox server that is gone without a word.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_mailbox_server_ends_the_wait() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let options = at(format!("ws://{}/v1", listener.local_addr().unwrap()));
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (_, mut ws) = ServerBuilder::new().accept(stream).await.unwrap();
+        for said in [
+            json!({ "type": "welcome", "welcome": {} }),
+            json!({ "type": "allocated", "nameplate": "1" }),
+            json!({ "type": "claimed", "mailbox": "m" }),
+        ] {
+            ws.send(Message::text(said.to_string())).await.unwrap();
+        }
+        // Open, but it reads and answers nothing more.
+        std::future::pending::<()>().await;
+        drop(ws);
+    });
+    let (_keep, items) = files(&[("a.txt", b"a")]);
+    let sent = offered(items, options).await.send(Events::default()).await;
+    assert_eq!(sent.error, Some(Error::TimedOut("the mailbox server")));
+}
+
 /// A source that never says it is empty does not outlive a cancel.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stuck_empty_source_can_be_cancelled() {

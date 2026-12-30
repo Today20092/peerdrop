@@ -12,6 +12,8 @@ const LOCAL: u32 = 0x0403_4b50;
 const DESCRIPTOR: u32 = 0x0807_4b50;
 const CENTRAL: u32 = 0x0201_4b50;
 const END: u32 = 0x0605_4b50;
+const END64: u32 = 0x0606_4b50;
+const LOCATOR: u32 = 0x0706_4b50;
 /// Sizes and CRC follow the data; names are UTF-8.
 const FLAGS: u16 = 0x0808;
 /// 1980-01-01, the earliest date a zip can hold: no dates are sent.
@@ -19,8 +21,9 @@ const DATE: u16 = (1 << 5) | 1;
 /// A regular file that its owner may change and others may read. The Python
 /// program gives an unpacked file exactly this, so 0 would lock it.
 const MODE: u32 = 0o100_644;
-/// The most central directory a received zip may have, like a share's listing.
-const MAX_DIRECTORY: u64 = 4 << 20;
+/// The most that the headers of one received entry take together: its name
+/// twice, and room for what other programs add.
+pub(crate) const MAX_HEADERS: u64 = 2400;
 const CHUNK: usize = 64 * 1024;
 /// The most bytes one [`Unpack::feed`] or [`Unpack::more`] hands on, so a
 /// small deflated record can't fill memory.
@@ -152,6 +155,35 @@ fn get32(b: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
 }
 
+fn get64(b: &[u8], at: usize) -> u64 {
+    u64::from(get32(b, at)) | u64::from(get32(b, at + 4)) << 32
+}
+
+/// The zip64 values in a header's extra field, if it has them. Python's
+/// programs write them from 2 GB on.
+fn zip64(mut extra: &[u8]) -> Option<&[u8]> {
+    while extra.len() >= 4 {
+        let end = 4 + usize::from(get16(extra, 2));
+        let field = extra.get(4..end)?;
+        if get16(extra, 0) == 1 {
+            return Some(field);
+        }
+        extra = &extra[end..];
+    }
+    None
+}
+
+/// What a header states in 32 bits: when they are full, the next of its
+/// `zip64` values instead.
+fn wide(stated: u32, zip64: &mut &[u8]) -> Result<u64> {
+    if stated != u32::MAX {
+        return Ok(stated.into());
+    }
+    let (value, rest) = zip64.split_at_checked(8).ok_or_else(damaged)?;
+    *zip64 = rest;
+    Ok(get64(value, 0))
+}
+
 fn damaged() -> Error {
     Error::Protocol("the folder's zip is damaged")
 }
@@ -207,6 +239,8 @@ struct Unpacking {
     left: Option<u64>,
     /// Its CRC and sizes follow its bytes.
     descriptor: bool,
+    /// Its header has zip64 values, so a descriptor's sizes take 8 bytes.
+    zip64: bool,
     crc: crc32fast::Hasher,
     size: u64,
     compressed: u64,
@@ -218,12 +252,16 @@ struct Seen {
     name: String,
     offset: u64,
     crc: u32,
-    compressed: u32,
-    size: u32,
+    compressed: u64,
+    size: u64,
 }
 
-fn too_big() -> Error {
-    Error::Unsupported("receiving a folder of 4 GB or more")
+impl Unpacking {
+    /// How long its descriptor is, with the signature.
+    fn descriptor_len(&self) -> usize {
+        let wide = self.zip64 || self.size.max(self.compressed) > u32::MAX.into();
+        if wide { 24 } else { 16 }
+    }
 }
 
 impl Unpack {
@@ -252,7 +290,9 @@ impl Unpack {
         if !matches!(self.state, State::Directory) {
             self.buf.drain(..self.at);
             self.at = 0;
-        } else if self.buf.len() - self.at > (MAX_DIRECTORY + 22 + 0xFFFF) as usize {
+        } else if (self.buf.len() - self.at) as u64
+            > self.seen.len() as u64 * MAX_HEADERS + 76 + 22 + 0xFFFF
+        {
             return Err(damaged());
         }
         Ok(self.emitted >= FEED_MAX)
@@ -269,15 +309,19 @@ impl Unpack {
             .rev()
             .find(|&i| get32(dir, i) == END)
             .ok_or_else(damaged)?;
-        let count = get16(dir, end + 10);
-        let (length, start) = (get32(dir, end + 12), get32(dir, end + 16));
-        if count == u16::MAX || length == u32::MAX || start == u32::MAX {
-            return Err(too_big());
-        }
-        if usize::from(count) != self.seen.len()
-            || length as usize != end
-            || u64::from(start) != self.directory
-        {
+        // A big zip has a zip64 end record and its locator in front.
+        let end64 = end
+            .checked_sub(76)
+            .filter(|&at| get32(dir, at) == END64 && get32(dir, at + 56) == LOCATOR);
+        let (end, stated) = match end64 {
+            Some(at) => (at, [32, 40, 48].map(|field| get64(dir, at + field))),
+            None => {
+                let (length, start) = (get32(dir, end + 12), get32(dir, end + 16));
+                let count = get16(dir, end + 10);
+                (end, [count.into(), length.into(), start.into()])
+            }
+        };
+        if stated != [self.seen.len() as u64, end as u64, self.directory] {
             return Err(damaged());
         }
         let mut at = 0;
@@ -286,15 +330,20 @@ impl Unpack {
                 return Err(damaged());
             }
             let name_len = usize::from(get16(dir, at + 28));
-            let rest =
-                name_len + usize::from(get16(dir, at + 30)) + usize::from(get16(dir, at + 32));
-            let name = dir.get(at + 46..at + 46 + name_len).ok_or_else(damaged)?;
+            let extra_len = usize::from(get16(dir, at + 30));
+            let rest = name_len + extra_len + usize::from(get16(dir, at + 32));
+            let names = dir.get(at + 46..at + 46 + name_len + extra_len);
+            let (name, extra) = names.ok_or_else(damaged)?.split_at(name_len);
+            let mut more = zip64(extra).unwrap_or_default();
+            // In the order of the zip64 values.
+            let size = wide(get32(dir, at + 24), &mut more)?;
+            let compressed = wide(get32(dir, at + 20), &mut more)?;
             let listed = Seen {
                 name: String::from_utf8(name.to_vec()).map_err(|_| damaged())?,
-                offset: get32(dir, at + 42).into(),
+                offset: wide(get32(dir, at + 42), &mut more)?,
                 crc: get32(dir, at + 16),
-                compressed: get32(dir, at + 20),
-                size: get32(dir, at + 24),
+                compressed,
+                size,
             };
             if listed != *seen {
                 return Err(damaged());
@@ -342,10 +391,10 @@ impl Unpack {
                 if flags & 1 != 0 || !matches!(method, 0 | 8) {
                     return Err(Error::Unsupported("this zip's encryption or compression"));
                 }
-                let (crc, compressed, size) = (get32(b, 14), get32(b, 18), get32(b, 22));
-                if compressed == u32::MAX || size == u32::MAX {
-                    return Err(too_big());
-                }
+                let zip64 = zip64(&b[30 + name_len..header]);
+                let mut more = zip64.unwrap_or_default();
+                let size = wide(get32(b, 22), &mut more)?;
+                let compressed = wide(get32(b, 18), &mut more)?;
                 let name =
                     String::from_utf8(b[30..30 + name_len].to_vec()).map_err(|_| damaged())?;
                 let descriptor = flags & 8 != 0;
@@ -362,7 +411,7 @@ impl Unpack {
                     seen: Seen {
                         name,
                         offset: self.offset,
-                        crc,
+                        crc: get32(b, 14),
                         compressed,
                         size,
                     },
@@ -370,8 +419,9 @@ impl Unpack {
                     // With a descriptor the header's sizes are zero: a
                     // deflated entry ends by itself, a stored one at its
                     // descriptor.
-                    left: (!descriptor).then_some(compressed.into()),
+                    left: (!descriptor).then_some(compressed),
                     descriptor,
+                    zip64: zip64.is_some(),
                     crc: crc32fast::Hasher::new(),
                     size: 0,
                     compressed: 0,
@@ -399,14 +449,15 @@ impl Unpack {
             }
             State::Descriptor(entry) => {
                 // A signature is optional; at least the central directory's
-                // end record follows, so waiting for 16 bytes is safe.
-                if b.len() < 16 {
+                // end record follows, so waiting for all of it is safe.
+                let long = entry.descriptor_len();
+                if b.len() < long {
                     self.state = State::Descriptor(entry);
                     return Ok(false);
                 }
                 let skip = if get32(b, 0) == DESCRIPTOR { 4 } else { 0 };
-                let stated = (get32(b, skip), get32(b, skip + 4), get32(b, skip + 8));
-                self.advance(skip + 12);
+                let stated = descriptor(&b[skip..], long);
+                self.advance(skip + long - 4);
                 self.state = self.end(*entry, stated, out)?;
                 Ok(true)
             }
@@ -423,7 +474,9 @@ impl Unpack {
         // Out while it runs, so `emit` can borrow the entry; an error ends
         // the unpack anyway.
         if let Some(mut deflate) = e.deflate.take() {
-            let input = e.left.map_or(avail, |left| avail.min(left as usize));
+            let input = e
+                .left
+                .map_or(avail, |left| (avail as u64).min(left) as usize);
             self.inflated.resize(CHUNK, 0);
             let (mut used, mut ended) = (0, false);
             loop {
@@ -465,7 +518,7 @@ impl Unpack {
         // Stored bytes pause at `FEED_MAX` too.
         let room = FEED_MAX.saturating_sub(self.emitted);
         if let Some(left) = e.left {
-            let n = avail.min(left as usize).min(room);
+            let n = ((avail as u64).min(left) as usize).min(room);
             emit(e, &self.buf[self.at..self.at + n], out, &mut self.room)?;
             self.advance(n);
             self.emitted += n;
@@ -485,13 +538,10 @@ impl Unpack {
     fn end(
         &mut self,
         mut e: Unpacking,
-        (crc, compressed, size): (u32, u32, u32),
+        (crc, compressed, size): (u32, u64, u64),
         out: &mut Vec<Piece>,
     ) -> Result<State> {
-        if e.crc.finalize() != crc
-            || e.size != u64::from(size)
-            || e.compressed != u64::from(compressed)
-        {
+        if e.crc.finalize() != crc || e.size != size || e.compressed != compressed {
             return Err(damaged());
         }
         (e.seen.crc, e.seen.compressed, e.seen.size) = (crc, compressed, size);
@@ -500,6 +550,16 @@ impl Unpack {
         }
         self.seen.push(e.seen);
         Ok(State::Header)
+    }
+}
+
+/// The CRC, compressed size and size in a descriptor, from after its
+/// signature. `long` is its length with one.
+fn descriptor(b: &[u8], long: usize) -> (u32, u64, u64) {
+    if long == 24 {
+        (get32(b, 0), get64(b, 4), get64(b, 12))
+    } else {
+        (get32(b, 0), get32(b, 4).into(), get32(b, 8).into())
     }
 }
 
@@ -519,14 +579,16 @@ fn stored_end(b: &[u8], e: &Unpacking, room: usize) -> (usize, bool) {
         if k > room {
             return (room, false);
         }
-        if b.len() - k < 16 {
+        let long = e.descriptor_len();
+        if b.len() - k < long {
             return (k, false);
         }
         let size = e.size + k as u64;
-        if u64::from(get32(b, k + 8)) == size && u64::from(get32(b, k + 12)) == size {
+        let stated = descriptor(&b[k + 4..], long);
+        if stated.1 == size && stated.2 == size {
             crc.update(&b[hashed..k]);
             hashed = k;
-            if get32(b, k + 4) == crc.clone().finalize() {
+            if stated.0 == crc.clone().finalize() {
                 return (k, true);
             }
         }
@@ -544,9 +606,6 @@ fn emit(e: &mut Unpacking, data: &[u8], out: &mut Vec<Piece>, room: &mut u64) ->
         .checked_sub(data.len() as u64)
         .ok_or(Error::Protocol("more bytes than it offered"))?;
     e.size += data.len() as u64;
-    if e.size > u64::from(u32::MAX) {
-        return Err(too_big());
-    }
     if e.seen.name.ends_with('/') {
         return Err(damaged());
     }
@@ -700,6 +759,85 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// What Python's `zipstream`, which the Python program uses, and `zipfile`
+    /// write for a big folder: made by them, with their 2 GB limit set to 0.
+    #[test]
+    fn a_zip64_from_python_unpacks() {
+        let cases = [
+            (
+                "504b03042d0008000000e2139e5d00000000ffffffffffffffff010014006101001000000000\
+             0000000000000000000000000068656c6c6f504b070886a61036050000000000000005000000\
+             00000000504b0304140000000000e2139e5d00000000000000000000000002000000622f504b\
+             0304140008000000e2139e5d00000000000000000000000003000000622f63504b0708000000\
+             000000000000000000504b03042d0008000000e2139e5d00000000ffffffffffffffff010014\
+             00640100100000000000000000000000000000000000787878504b07080aea9b1c0300000000\
+             0000000300000000000000504b01022d002d0008000000e2139e5d86a61036ffffffffffffff\
+             ff01001400000000000000000080010000000061010010000500000000000000050000000000\
+             0000504b01022d002d0000000000e2139e5d00000000000000000000000002000c0000000000\
+             00001000fd41ffffffff622f010008005000000000000000504b01022d002d0008000000e213\
+             9e5d00000000000000000000000003000c0000000000000000008001ffffffff622f63010008\
+             007000000000000000504b01022d002d0008000000e2139e5d0aea9b1cffffffffffffffff01\
+             001c0000000000000000008001ffffffff640100180003000000000000000300000000000000\
+             a100000000000000504b06062c000000000000002d002d000000000000000000040000000000\
+             000004000000000000000701000000000000ef00000000000000504b060700000000f6010000\
+             0000000001000000504b0506000000000400040007010000ef0000000000",
+                vec![
+                    ("a", b"hello".to_vec()),
+                    ("b/c", vec![]),
+                    ("d", b"xxx".to_vec()),
+                ],
+            ),
+            (
+                "504b03042d00000008000000210086a61036ffffffffffffffff010014006101001000050000\
+             00000000000700000000000000cb48cdc9c90700504b01022d002d00000008000000210086a6\
+             1036070000000500000001000000000000000000000080010000000061504b05060000000001\
+             0001002f0000003a0000000000",
+                vec![("a", b"hello".to_vec())],
+            ),
+        ];
+        for (hex, files) in cases {
+            let zip = data_encoding::HEXLOWER.decode(hex.as_bytes()).unwrap();
+            for record in [1, 7, zip.len()] {
+                assert_eq!(unpack(&zip, record).unwrap(), owned(&files), "{record}");
+            }
+            // Cut or changed anywhere, it is refused or unpacks: no panic.
+            for at in 0..zip.len() {
+                let mut changed = zip.clone();
+                changed[at] ^= 0xFF;
+                let _ = unpack(&changed, 7);
+                assert!(unpack(&zip[..at], 7).is_err(), "cut at {at}");
+            }
+        }
+    }
+
+    /// The listing at the end may be as long as the files that came need, and
+    /// no longer.
+    #[test]
+    fn a_listing_is_as_long_as_its_files_allow() -> Result<()> {
+        let names = |n| (0..n).map(|i| (format!("{i:0100}"), 0)).collect();
+        let zip = |n| -> Result<Vec<u8>> {
+            let mut plan = Plan::new(names(n))?;
+            let mut zip = Vec::new();
+            for i in 0..n {
+                zip.extend(plan.local_header(i));
+                zip.extend(plan.descriptor(i, 0));
+            }
+            zip.extend(plan.directory());
+            Ok(zip)
+        };
+        let mut many = Unpack::new(0, 40_000);
+        let mut pieces = Vec::new();
+        for part in zip(40_000)?.chunks(1 << 20) {
+            many.feed(part, &mut pieces)?;
+        }
+        many.finish()?;
+        let mut endless = zip(1)?;
+        endless.resize(endless.len() + (1 << 20), 0);
+        let fed = Unpack::new(0, 1).feed(&endless, &mut pieces);
+        assert_eq!(fed, Err(damaged()));
+        Ok(())
     }
 
     /// A link, and a path that leaves the folder, also of a folder entry.

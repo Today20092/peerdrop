@@ -32,6 +32,10 @@ type Ws = WebSocketStream<Capped<MaybeTlsStream<TcpStream>>>;
 /// connecting, its welcome, a nameplate, a mailbox, the version message. The
 /// other side's PAKE has no such limit: a person is typing the code.
 const SERVER_WAIT: Duration = Duration::from_secs(30);
+/// How long the server may be silent before it is pinged, and then again before
+/// it counts as gone: a dead connection says nothing by itself. The Python
+/// program does the same.
+const PING_AFTER: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
 /// The biggest frame the server may send. Wormhole's messages are small; an
 /// offer with a long name is a few KiB.
 const MAX_FRAME: usize = 1 << 20;
@@ -230,6 +234,7 @@ impl Server {
     /// The next message from the server; the other side's mail also goes in the inbox.
     async fn next(&mut self) -> Result<Value> {
         let hung_up = || Error::Server("it hung up");
+        let mut pinged = false;
         loop {
             // Reading a ping queues its pong: send it before reading more, so
             // that a server which reads nothing cannot grow the queue.
@@ -237,12 +242,20 @@ impl Server {
                 .await
                 .map_err(|_| Error::TimedOut("the mailbox server"))?
                 .map_err(|_| hung_up())?;
-            let frame = self
-                .ws()?
-                .next()
-                .await
-                .ok_or_else(hung_up)?
-                .map_err(|_| hung_up())?;
+            let Ok(frame) = timeout(PING_AFTER, self.ws()?.next()).await else {
+                if pinged {
+                    return Err(Error::TimedOut("the mailbox server"));
+                }
+                pinged = true;
+                let ping = self.ws()?.send(Message::ping(""));
+                timeout(SERVER_WAIT, ping)
+                    .await
+                    .map_err(|_| Error::TimedOut("the mailbox server"))?
+                    .map_err(|_| hung_up())?;
+                continue;
+            };
+            pinged = false;
+            let frame = frame.ok_or_else(hung_up)?.map_err(|_| hung_up())?;
             let Some(text) = frame.as_text() else {
                 continue;
             };

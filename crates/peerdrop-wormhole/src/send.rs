@@ -13,7 +13,8 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::mailbox::{self, Mailbox};
 use crate::transit::{self, Hints, Pipe, Role};
 use crate::{
-    Code, Error, Options, PROGRESS_EVERY, RECORD, distinct, gave_up, transit_key, words, zip,
+    Code, Error, Options, PROGRESS_EVERY, RECORD, distinct, gave_up, or_gave_up, transit_key,
+    words, zip,
 };
 
 /// How long a code waits for someone to type it, so that a forgotten send does
@@ -348,15 +349,7 @@ async fn run(
         result = work => result,
         () = gave_up(mailbox) => Err(Error::GaveUp),
     };
-    // A hang-up often arrives before the word that says why.
-    if matches!(result, Err(Error::Connection(_)))
-        && timeout(Duration::from_secs(1), gave_up(mailbox))
-            .await
-            .is_ok()
-    {
-        return Err(Error::GaveUp);
-    }
-    result
+    or_gave_up(result, mailbox).await
 }
 
 /// Whether the source of an empty file is what its item says.

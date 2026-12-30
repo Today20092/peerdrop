@@ -26,6 +26,9 @@
 //! are refused. No execute bit, date or MIME type goes along, and a source's
 //! `blake3`, if it has one, is checked but not sent.
 //!
+//! Empty folders inside a received folder are left out, and a folder with
+//! nothing in it may be refused.
+//!
 //! The `Debug` output of listings and reports holds file names and addresses:
 //! keep it out of logs that are shared. Names in an offer come from the other
 //! side; show them to a person through [`peerdrop::path::visible`].
@@ -405,4 +408,20 @@ async fn gave_up(mailbox: &mut mailbox::Mailbox) {
             Err(_) => std::future::pending().await,
         }
     }
+}
+
+/// `result`, or that the other side gave up: a hang-up often arrives before
+/// the word that says why.
+async fn or_gave_up<T>(
+    result: Result<T, Error>,
+    mailbox: &mut mailbox::Mailbox,
+) -> Result<T, Error> {
+    if matches!(result, Err(Error::Connection(_)))
+        && tokio::time::timeout(Duration::from_secs(1), gave_up(mailbox))
+            .await
+            .is_ok()
+    {
+        return Err(Error::GaveUp);
+    }
+    result
 }

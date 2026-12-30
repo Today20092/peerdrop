@@ -146,7 +146,7 @@ fn is_self_ip(ip: IpAddr) -> bool {
 }
 
 /// Dials a peer's direct hint at the addresses its name resolves to, never
-/// one of this device's own (#483): a name can point at loopback. `left` is
+/// one of this device's own: a name can point at loopback. `left` is
 /// how many addresses may still be dialled.
 async fn dial_direct(host: &str, port: u16, left: &Semaphore) -> std::io::Result<TcpStream> {
     let found = tokio::net::lookup_host((host, port)).await?;

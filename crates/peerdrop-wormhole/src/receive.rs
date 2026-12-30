@@ -13,7 +13,9 @@ use tokio::time::{Instant, timeout};
 
 use crate::mailbox::{self, Mailbox};
 use crate::transit::{self, Hints, Pipe, Role};
-use crate::{Code, Error, Options, PROGRESS_EVERY, distinct, gave_up, transit_key, zip};
+use crate::{
+    Code, Error, Options, PROGRESS_EVERY, distinct, gave_up, or_gave_up, transit_key, zip,
+};
 
 /// How long a receive waits for the sender's side of the key exchange and its
 /// offer: a mistyped nameplate would otherwise wait for nobody.
@@ -458,14 +460,7 @@ impl Receiving<'_> {
             record = pipe.read() => record,
             () = gave_up(mailbox) => Err(Error::GaveUp),
         };
-        // A hang-up often arrives before the word that says why.
-        if matches!(record, Err(Error::Connection(_)))
-            && timeout(Duration::from_secs(1), gave_up(mailbox))
-                .await
-                .is_ok()
-        {
-            return Err(Error::GaveUp);
-        }
+        let record = or_gave_up(record, mailbox).await;
         // No program sends one, and it would hold the transfer open for nothing.
         if record.as_ref().is_ok_and(|r| r.is_empty()) {
             return Err(Error::Protocol("an empty record"));
@@ -558,7 +553,7 @@ impl Receiving<'_> {
         // A zip is little more than its files: headers, and what deflate adds.
         let most_zip = bytes
             .saturating_add(bytes / 100)
-            .saturating_add(files.saturating_mul(2400))
+            .saturating_add(files.saturating_mul(zip::MAX_HEADERS))
             .saturating_add(1 << 20);
         if files > staging.max_entries || bytes > staging.max_bytes || zip_bytes > most_zip {
             return Err(Error::TooLarge);
