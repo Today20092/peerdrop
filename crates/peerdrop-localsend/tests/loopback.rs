@@ -569,6 +569,56 @@ async fn stop_ends_the_transfer_and_the_listener() {
     );
 }
 
+/// Stops the device as soon as it hears of a report, and has room for nothing.
+struct Stopping(Folder, Canceller);
+
+impl Host for Stopping {
+    fn profile(&self) -> Profile {
+        profile("Bravo")
+    }
+    fn interfaces(&self) -> Vec<Ipv4Addr> {
+        Vec::new()
+    }
+    fn seen(&self, _: Seen) {}
+    fn incoming(&self, offer: Offer, _: Cancel) -> BoxFuture<Result<Accepted, DeclineReason>> {
+        let to = self.0.delivery("peer", &offer.id);
+        Box::pin(async { Ok(Accepted::new(Box::new(to), Cancel::never())) })
+    }
+    fn finished(&self, _: String, _: ReceiveReport) {
+        self.1.cancel();
+    }
+}
+
+/// On one thread, so that the stop always comes before the answer goes out.
+#[tokio::test]
+async fn a_stop_in_the_report_still_lets_the_last_answer_out() {
+    let inbox = tempfile::tempdir().unwrap();
+    let options = FolderOptions {
+        max_bytes: Some(1),
+        ..FolderOptions::default()
+    };
+    let folder = Folder::open(inbox.path(), options).unwrap();
+    let identity = Identity::generate().unwrap();
+    let (b, stop) = (device(identity.clone()), Canceller::default());
+    let host = Arc::new(Stopping(folder, stop.clone()));
+    let running = tokio::spawn({
+        let (b, stop) = (b.clone(), stop.token());
+        async move { b.run(host, stop).await }
+    });
+    while b.port().is_none() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let peer = Peer {
+        addr: (Ipv4Addr::LOCALHOST, b.port().unwrap()).into(),
+        fingerprint: identity.fingerprint().into(),
+    };
+    let a = device(Identity::generate().unwrap());
+    let items = vec![file("a.txt", b"too large")];
+    let report = done(send(&a, peer, items, Cancel::never(), Events::default())).await;
+    assert!(report.declined.is_some(), "{report:?}");
+    timeout(WAIT, running).await.unwrap().unwrap().unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn stop_drops_a_question_that_is_open() {
     let mut b = start("Bravo").await;

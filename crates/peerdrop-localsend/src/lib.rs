@@ -68,7 +68,7 @@ use std::time::Duration;
 
 use n0_future::boxed::BoxFuture;
 use peerdrop::wire::{DeclineReason, DeviceKind, Item};
-use peerdrop::{Accepted, Cancel};
+use peerdrop::{Accepted, Cancel, Canceller};
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, watch};
 
@@ -282,8 +282,9 @@ impl LocalSend {
 
     /// Listens, announces and receives until `stop` is cancelled. Then it takes
     /// no new offer, cancels the running receive, waits until its unfinished
-    /// files are discarded and [`Host::finished`] was called, and closes every
-    /// connection. Sends have their own [`Cancel`] and go on.
+    /// files are discarded and [`Host::finished`] was called, lets the last
+    /// answers out for up to a second, and closes every connection. Sends have
+    /// their own [`Cancel`] and go on.
     pub async fn run(&self, host: Arc<dyn Host>, stop: Cancel) -> Result<(), Error> {
         if self.shared.running.swap(true, Ordering::SeqCst) {
             return Err(Error::Running);
@@ -297,11 +298,12 @@ impl LocalSend {
             .port();
         let tls = self.shared.identity.server_config()?;
         self.shared.port.store(port, Ordering::SeqCst);
-        let serving = server::serve(self.clone(), listener, tls, host.clone());
+        let over = Canceller::default();
+        let serving = server::serve(self.clone(), listener, tls, host.clone(), over.token());
         let announcing = discovery::run(self.clone(), host);
         tokio::pin!(serving, announcing);
         tokio::select! {
-            () = &mut serving => {}
+            () = &mut serving => return Ok(()),
             () = &mut announcing => {}
             () = stop.cancelled() => {}
         }
@@ -309,6 +311,9 @@ impl LocalSend {
         self.close();
         let mut session = self.shared.session.subscribe();
         let _ = session.wait_for(Option::is_none).await;
+        // The app may stop at the report, which comes before the last answer.
+        over.cancel();
+        serving.await;
         Ok(())
     }
 

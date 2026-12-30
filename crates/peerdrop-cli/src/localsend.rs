@@ -455,6 +455,7 @@ async fn receive(
     };
     tokio::pin!(until);
     let (mut last, mut open) = (Reply::ok(json!({})), true);
+    // Whether it is the one transfer that `once` waits for.
     let tell = |event: &str, reply: &Reply| {
         say(event, reply);
         if event == "received"
@@ -462,6 +463,7 @@ async fn receive(
         {
             eprintln!("this transfer is not in `list --served`: {}", error.line());
         }
+        once && event == "received"
     };
     loop {
         tokio::select! {
@@ -481,8 +483,7 @@ async fn receive(
                 stop.cancel();
             }
             Some((event, reply)) = heard.recv() => {
-                tell(event, &reply);
-                if once && event == "received" {
+                if tell(event, &reply) {
                     last = Reply::new(reply.exit, json!({}));
                     open = false;
                     stop.cancel();
@@ -491,7 +492,9 @@ async fn receive(
         }
     }
     while let Ok((event, reply)) = heard.try_recv() {
-        tell(event, &reply);
+        if tell(event, &reply) {
+            last = Reply::new(reply.exit, json!({}));
+        }
     }
     Ok(last.with("event", "stopped"))
 }
@@ -618,5 +621,70 @@ mod tests {
         }
         assert!(is_local("127.0.0.1:1".parse().unwrap()));
         assert!(!is_local("192.0.2.1:1".parse().unwrap()));
+    }
+
+    /// Six at once, as the end of the transfer and that of the listener come
+    /// together and either can be heard first.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_transfer_that_the_timeout_cuts_off_gives_its_exit_code() {
+        let one = || async {
+            let root = tempfile::tempdir().unwrap();
+            let home = Home::open(Some(root.path().join("home"))).unwrap();
+            let (tell, heard) = mpsc::unbounded_channel();
+            let host = Inbox {
+                home: home.clone(),
+                name: "there".into(),
+                pin: None,
+                folder: Folder::open(root.path().join("inbox"), FolderOptions::default()).unwrap(),
+                into: String::new(),
+                tell,
+                running: Arc::default(),
+            };
+            let local = LocalSend::new(home.localsend().unwrap())
+                .listen_on((Ipv4Addr::LOCALHOST, 0).into());
+            let time = Some(Duration::from_secs(5));
+            let receiving = receive(&home, &local, host, heard, true, time);
+            let sending = async {
+                let port = loop {
+                    match local.port() {
+                        Some(port) => break port,
+                        None => tokio::time::sleep(Duration::from_millis(5)).await,
+                    }
+                };
+                let peer = Peer {
+                    addr: (Ipv4Addr::LOCALHOST, port).into(),
+                    fingerprint: home.localsend().unwrap().fingerprint().into(),
+                };
+                // Its bytes never come.
+                let source = peerdrop::Source::new(|| {
+                    let (writer, reader) = tokio::io::duplex(1);
+                    std::mem::forget(writer);
+                    Box::pin(async { Ok(Box::pin(reader) as _) })
+                });
+                let item = Item {
+                    id: "0".into(),
+                    kind: ItemKind::File,
+                    path: Some("a.txt".into()),
+                    size: Some(9),
+                    ..Item::default()
+                };
+                let source = Some(source);
+                let files = vec![peerdrop::Outgoing { item, source }];
+                let from = LocalSend::new(peerdrop_localsend::Identity::generate().unwrap());
+                let (me, never) = (profile("here"), Cancel::never());
+                from.send(&me, &peer, None, files, never, Events::default())
+                    .await
+            };
+            let approving = async {
+                while home.pending().unwrap().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                let id = home.pending().unwrap()[0]["id"].clone();
+                home.say("approve", id.as_str().unwrap()).unwrap();
+            };
+            tokio::join!(receiving, sending, approving).0.unwrap().exit
+        };
+        let all = tokio::join!(one(), one(), one(), one(), one(), one());
+        assert_eq!(<[Exit; 6]>::from(all), [Exit::Cancelled; 6]);
     }
 }

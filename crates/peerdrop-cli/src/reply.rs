@@ -59,7 +59,10 @@ pub const EXITS: [(Exit, &str); 9] = [
 /// The reasons this program gives itself. Those a peer gives when it declines
 /// come on top, named as in the protocol.
 pub const REASONS: [(&str, &str); 43] = [
-    ("already_serving", "another `serve` runs in this home"),
+    (
+        "already_serving",
+        "a `serve`, `pair open` or `localsend receive` runs in this home",
+    ),
     ("busy", "this transfer is running already"),
     ("cancelled", "the transfer was cancelled"),
     (
