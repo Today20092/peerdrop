@@ -1273,7 +1273,15 @@ mod tests {
                 .expect("a home relay");
             assert!(crate::volunteer::same(&relay.running.url, &home), "{home}");
         }
-        assert_eq!(relay.running.devices(), 2);
+        // The relay counts a device just after it tells the device that it is in.
+        let counted = async {
+            while relay.running.devices() != 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), counted)
+            .await
+            .expect("the relay counts both devices");
         // Any other policy refuses such relays, before anything is dialled.
         for route_policy in [
             peerdrop::v2::RoutePolicy::DirectOnly,
