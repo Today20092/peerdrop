@@ -22,4 +22,7 @@ It received from the unmodified sendme 0.37.3
 tested** over a real network, over a relay or on other systems. It does not send, resume or
 run in browsers.
 
+**No person outside the project has reviewed its security**, only AI models. See
+[the security policy](https://github.com/Today20092/peerdrop/blob/main/SECURITY.md).
+
 Try it from a checkout of the repository: `cargo run -p peerdrop-sendme --example receive -- FOLDER`, then paste the ticket.
