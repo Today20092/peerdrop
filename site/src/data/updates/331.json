@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-29",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Stay on your local network beside a VPN",
+      "detail": "With --experimental-lan-tcp, a connection to a nearby device now uses your local network even if a VPN such as Tailscale has a route to the same addresses.",
+      "href": "/docs/commands"
+    }
+  ]
+}

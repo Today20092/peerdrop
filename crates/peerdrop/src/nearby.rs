@@ -2,6 +2,7 @@
 //! nobody: a name comes only from a `probe` the peer chooses to answer.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,6 +13,8 @@ use iroh::address_lookup::{
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayUrl, TransportAddr};
 use n0_future::StreamExt;
 use n0_future::boxed::BoxStream;
+use socket2::{Domain, Socket, Type};
+use tokio::net::TcpStream;
 
 use crate::control::Error;
 use crate::lan::Lan;
@@ -199,6 +202,71 @@ impl Nearby {
     }
 }
 
+/// Connects to `addr` over the local network that it is on, and by no other
+/// way. A VPN can bring a route to the same addresses, such as one of Tailscale
+/// to the network behind a router, and the system may prefer that route. An
+/// address on no local network of this device is an error.
+pub async fn dial(addr: SocketAddr) -> std::io::Result<TcpStream> {
+    // An IPv4 address can come written as an IPv6 one.
+    let addr = match addr.ip().to_canonical() {
+        ip @ IpAddr::V4(_) => SocketAddr::new(ip, addr.port()),
+        IpAddr::V6(_) => addr,
+    };
+    let lan = Lan::now();
+    if addr.ip().is_loopback() || lan.networks().any(|net| net.addr() == addr.ip()) {
+        return TcpStream::connect(addr).await;
+    }
+    let Some(own) = lan.towards(&addr) else {
+        let away = "the address is on no local network of this device";
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NetworkUnreachable,
+            away,
+        ));
+    };
+    let socket = Socket::new(Domain::for_address(addr), Type::STREAM, None)?;
+    socket.set_nonblocking(true)?;
+    // Windows sends only by the interface that has the socket's address. The
+    // others would still take any route that leads there.
+    #[cfg(unix)]
+    keep_on(&socket, own)?;
+    // The number in a link-local address says already where it goes.
+    if !matches!(own, IpAddr::V6(ip) if ip.is_unicast_link_local()) {
+        socket.bind(&SocketAddr::new(own, 0).into())?;
+    }
+    let socket = tokio::net::TcpSocket::from_std_stream(socket.into());
+    socket.connect(addr).await
+}
+
+/// Keeps `socket` to the interface that has the address `own`.
+///
+/// shortcut: other systems than these get the address alone, which their routes
+/// may ignore; add theirs when somebody runs PeerDrop there.
+#[cfg(unix)]
+fn keep_on(socket: &Socket, own: IpAddr) -> std::io::Result<()> {
+    let all = netdev::get_interfaces();
+    let on = all.iter().find(|i| i.ip_addrs().contains(&own));
+    let on = on.ok_or(std::io::ErrorKind::NetworkUnreachable)?;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    return match socket.bind_device(Some(on.name.as_bytes())) {
+        // Before Linux 5.7 only root may. The address alone is the next best.
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Ok(()),
+        done => done,
+    };
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    {
+        let index = std::num::NonZeroU32::new(on.index);
+        return match own {
+            IpAddr::V4(_) => socket.bind_device_by_index_v4(index),
+            IpAddr::V6(_) => socket.bind_device_by_index_v6(index),
+        };
+    }
+    #[allow(unreachable_code)]
+    {
+        let _ = (socket, on);
+        Ok(())
+    }
+}
+
 fn sighting(event: DiscoveryEvent) -> Sighting {
     match event {
         DiscoveryEvent::Discovered { endpoint_info, .. } => Sighting::Seen {
@@ -269,6 +337,18 @@ mod tests {
     fn addr(id: EndpointId, ips: &[&str]) -> EndpointAddr {
         let ips = ips.iter().map(|ip| TransportAddr::Ip(ip.parse().unwrap()));
         EndpointAddr::from_parts(id, ips)
+    }
+
+    #[tokio::test]
+    async fn a_dial_stays_on_this_device_or_its_networks() {
+        let here = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = here.local_addr().unwrap().port();
+        dial(([127, 0, 0, 1], port).into()).await.unwrap();
+        let mapped = format!("[::ffff:127.0.0.1]:{port}");
+        dial(mapped.parse().unwrap()).await.unwrap();
+        // RFC 5737 keeps this one for documents, so no network has it.
+        let away = dial("192.0.2.1:9".parse().unwrap()).await.unwrap_err();
+        assert_eq!(away.kind(), std::io::ErrorKind::NetworkUnreachable);
     }
 
     #[test]

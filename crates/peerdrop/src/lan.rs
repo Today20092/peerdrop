@@ -74,6 +74,14 @@ impl Lan {
         self
     }
 
+    /// This device's own address on the network that holds `addr`. Of two, the
+    /// narrower one.
+    pub(crate) fn towards(&self, addr: &SocketAddr) -> Option<IpAddr> {
+        let own = self.0.iter().filter(|on| Self(vec![**on]).holds(addr));
+        let own = own.max_by_key(|(net, _)| net.prefix_len());
+        own.map(|(net, _)| net.addr())
+    }
+
     pub(crate) fn holds(&self, addr: &SocketAddr) -> bool {
         let ip = addr.ip().to_canonical();
         // Every network has the same link-local addresses, a VPN's too.
@@ -155,6 +163,17 @@ mod tests {
         assert!(!holds("[fd00:2::9]:1"));
         assert!(!holds("192.0.2.7:1"));
         assert!(!holds("100.64.0.1:1"));
+    }
+
+    #[test]
+    fn an_address_is_dialled_from_the_narrowest_network_that_holds_it() {
+        let lan = lan(&[("10.0.0.2/8", 0), ("10.1.1.2/24", 0), ("fe80::2/64", 4)]);
+        let from = |addr: &str| lan.towards(&addr.parse().unwrap()).map(|ip| ip.to_string());
+        assert_eq!(from("10.1.1.9:1").as_deref(), Some("10.1.1.2"));
+        assert_eq!(from("10.1.2.9:1").as_deref(), Some("10.0.0.2"));
+        assert_eq!(from("[fe80::9%4]:1").as_deref(), Some("fe80::2"));
+        assert_eq!(from("[fe80::9%5]:1"), None);
+        assert_eq!(from("192.168.8.9:1"), None);
     }
 
     #[test]
