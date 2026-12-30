@@ -2,7 +2,7 @@
 //! nobody: a name comes only from a `probe` the peer chooses to answer.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -216,25 +216,46 @@ pub async fn dial(addr: SocketAddr) -> std::io::Result<TcpStream> {
     if addr.ip().is_loopback() || lan.networks().any(|net| net.addr() == addr.ip()) {
         return TcpStream::connect(addr).await;
     }
-    let Some(own) = lan.towards(&addr) else {
+    let Some(own) = lan.towards(&addr, usual(addr).ok()) else {
         let away = "the address is on no local network of this device";
         return Err(std::io::Error::new(
             std::io::ErrorKind::NetworkUnreachable,
             away,
         ));
     };
+    let socket = tokio::net::TcpSocket::from_std_stream(kept(own, addr)?.into());
+    socket.connect(addr).await
+}
+
+/// The address that the system would connect to `addr` from. Nothing is sent.
+fn usual(addr: SocketAddr) -> std::io::Result<IpAddr> {
+    let any: IpAddr = match addr {
+        SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
+        SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
+    };
+    let socket = std::net::UdpSocket::bind((any, 0))?;
+    socket.connect(addr)?;
+    Ok(socket.local_addr()?.ip())
+}
+
+/// A socket that reaches `addr` only over the network where this device is `own`.
+fn kept(own: IpAddr, addr: SocketAddr) -> std::io::Result<Socket> {
     let socket = Socket::new(Domain::for_address(addr), Type::STREAM, None)?;
     socket.set_nonblocking(true)?;
+    // The number in a link-local address says already where it goes, and two
+    // interfaces can have the same address of that kind.
+    if matches!(addr, SocketAddr::V6(v6) if v6.ip().is_unicast_link_local() && v6.scope_id() != 0) {
+        return Ok(socket);
+    }
     // Windows sends only by the interface that has the socket's address. The
     // others would still take any route that leads there.
     #[cfg(unix)]
     keep_on(&socket, own)?;
-    // The number in a link-local address says already where it goes.
+    // Without that number the system takes no link-local address to bind.
     if !matches!(own, IpAddr::V6(ip) if ip.is_unicast_link_local()) {
         socket.bind(&SocketAddr::new(own, 0).into())?;
     }
-    let socket = tokio::net::TcpSocket::from_std_stream(socket.into());
-    socket.connect(addr).await
+    Ok(socket)
 }
 
 /// Keeps `socket` to the interface that has the address `own`.
@@ -349,6 +370,29 @@ mod tests {
         // RFC 5737 keeps this one for documents, so no network has it.
         let away = dial("192.0.2.1:9".parse().unwrap()).await.unwrap_err();
         assert_eq!(away.kind(), std::io::ErrorKind::NetworkUnreachable);
+    }
+
+    #[test]
+    fn a_socket_is_kept_on_the_network_it_dials_from() {
+        let own = IpAddr::from([127, 0, 0, 1]);
+        let socket = kept(own, ([127, 0, 0, 1], 9).into()).unwrap();
+        let bound = socket.local_addr().unwrap().as_socket().unwrap();
+        assert_eq!(bound.ip(), own);
+        #[cfg(target_os = "linux")]
+        assert_eq!(socket.device().unwrap().as_deref(), Some(&b"lo"[..]));
+    }
+
+    #[test]
+    fn a_link_local_address_with_its_number_needs_no_interface_of_ours() {
+        // No interface has this address, so looking for one would fail.
+        let own = "fe80::dead:beef".parse().unwrap();
+        kept(own, "[fe80::9%4]:9".parse().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_system_says_where_it_would_connect_from() {
+        let own = IpAddr::from([127, 0, 0, 1]);
+        assert_eq!(usual(([127, 0, 0, 1], 9).into()).unwrap(), own);
     }
 
     #[test]
