@@ -2,7 +2,7 @@
 
 ## What version 2 protects today
 
-This page covers transfers in PeerDrop's own protocol, version 2. [What other protocols change](#what-other-protocols-change) covers LocalSend and sendme. Experiments are off by default. **No person outside the project has reviewed the security of PeerDrop**, and that includes the cryptography of spoken codes and pairing. See [what was reviewed](../SECURITY.md#what-nobody-outside-the-project-has-reviewed).
+This page covers transfers in PeerDrop's own protocol, version 2. [What other protocols change](#what-other-protocols-change) covers LocalSend, Magic Wormhole and sendme. Experiments are off by default. **No person outside the project has reviewed the security of PeerDrop**, and that includes the cryptography of spoken codes and pairing. See [what was reviewed](../SECURITY.md#what-nobody-outside-the-project-has-reviewed).
 
 PeerDrop encrypts the transfer between two programs and checks the key at each end. You decide whose key to trust. If a nearby name or a QR code is all you have, compare fingerprints face to face or by phone. A fingerprint has only about 40 bits. It helps two people check a key they already have, and software must compare the whole endpoint ID. See [version 2, §§2 and 8.1](protocol/peerdrop-v2.md).
 
@@ -32,7 +32,10 @@ Choose a policy on **both devices** before connecting. Each device can already h
 An app can add a Rust crate that speaks another program's protocol ([rules for these crates](bindings/adapter-crates.md)). PeerDrop's route policies, tokens, pairing and `saved` receipts do not apply there. The `peerdrop` command does not use these crates.
 
 - **LocalSend** (`peerdrop-localsend`) connects directly over HTTPS on the local network. While it runs, it announces the device's name, model and certificate fingerprint to everyone on that network. A device that was only heard can claim any fingerprint. The best result a sender gets is `received`.
-- **sendme** (`peerdrop-sendme`) receives only. Whoever has the ticket can fetch the files while the sender runs. It uses a relay only if the app allows that relay. The sender hears nothing about what was saved.
+- **Magic Wormhole** (`peerdrop-wormhole`) meets through a mailbox server, by default the public one of that project. That server sees both devices' addresses, the time and the number in front of the code. It does not see the words, and the file names in the offer are encrypted. Bytes go directly if they can. Otherwise they cross the public transit relay, or one that the other side names, unless the app chooses another setting. A relay sees addresses, timing and volume, and the bytes stay encrypted. Unless the app allows only a relay, the other side learns this device's address.
+  - **No identity is proven.** Whoever enters the code first is the other side. A code that this crate makes has two random words, one of 65,536 pairs, and a wrong guess ends it.
+  - The best result a sender gets is `received`: the other program said that it has the bytes. That proves nothing about a save.
+- **sendme** (`peerdrop-sendme`) receives only. Whoever has the ticket can fetch the files while the sender runs. It stops as soon as it sees the connection use a relay that the app did not allow. A little encrypted data may have crossed that relay by then. The app's own address lookup, if it has one, may also be asked. The sender hears nothing about what was saved.
 
 ## What stays on the device
 
