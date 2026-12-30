@@ -27,6 +27,8 @@ const MAX_ID: usize = 128;
 /// A person's time to answer.
 const PROMPT: Duration = Duration::from_secs(10 * 60);
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
+/// The most of a refused upload that is still read.
+const DRAIN: usize = 16 << 20;
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -431,38 +433,18 @@ pub(crate) fn cancel(local: &LocalSend, ip: IpAddr, id: Option<&str>) {
 pub(crate) async fn upload(
     local: &LocalSend,
     ip: IpAddr,
-    (session, file, token): (&str, &str, &str),
+    ids: (&str, &str, &str),
     body: Incoming,
 ) -> StatusCode {
-    let Some(current) = local.shared.session.borrow().clone() else {
-        return StatusCode::CONFLICT;
-    };
-    if current.id != session || current.ip != ip {
-        return StatusCode::FORBIDDEN;
-    }
-    let Some(live) = lock(&current.live).clone() else {
-        return StatusCode::CONFLICT;
-    };
-    let (item, sha256) = {
-        let mut files = lock(&live.files);
-        let Some(expected) = files
-            .get_mut(file)
-            .filter(|f| f.token == token && !f.started)
-        else {
-            return StatusCode::FORBIDDEN;
-        };
-        expected.started = true;
-        (expected.item.clone(), expected.sha256.clone())
-    };
-    live.running.send_modify(|n| *n += 1);
-    let running = Upload(live);
-    // Looked at after counting: the session's end either sees this upload or
-    // this upload sees the end.
-    if running.0.halt.token().is_cancelled() {
-        return StatusCode::CONFLICT;
-    }
-    let (reply, answer) = oneshot::channel();
     let idle = local.idle;
+    let (running, item, sha256) = match admit(local, ip, ids) {
+        Ok(admitted) => admitted,
+        Err(code) => {
+            tokio::spawn(drain(body, idle));
+            return code;
+        }
+    };
+    let (reply, answer) = oneshot::channel();
     // Its own task: a connection that closes drops this request, not the write.
     tokio::spawn(async move {
         let live = &running.0;
@@ -474,12 +456,63 @@ pub(crate) async fn upload(
         }
         drop(running);
         let _ = reply.send(code);
-        // Reads on, so the sender gets the answer and not a reset.
         if code != StatusCode::OK {
-            while let Ok(Some(Ok(_))) = tokio::time::timeout(idle, body.frame()).await {}
+            drain(body, idle).await;
         }
     });
     answer.await.unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+/// Reads on after a refusal, so that a sender which is still writing gets the
+/// status and not a reset connection. Bounded in bytes and in time.
+async fn drain(mut body: Incoming, within: Duration) {
+    let reading = async {
+        let mut left = DRAIN;
+        while let Some(Ok(frame)) = body.frame().await {
+            let Some(rest) = left.checked_sub(frame.data_ref().map_or(0, |data| data.len())) else {
+                break;
+            };
+            left = rest;
+        }
+    };
+    let _ = tokio::time::timeout(within, reading).await;
+}
+
+/// Whether this upload may run, and if so, counts it. A file is taken once: one
+/// that failed is not taken again, so a second try never counts.
+fn admit(
+    local: &LocalSend,
+    ip: IpAddr,
+    (session, file, token): (&str, &str, &str),
+) -> Result<(Upload, Item, Option<String>), StatusCode> {
+    let Some(current) = local.shared.session.borrow().clone() else {
+        return Err(StatusCode::CONFLICT);
+    };
+    if current.id != session || current.ip != ip {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let Some(live) = lock(&current.live).clone() else {
+        return Err(StatusCode::CONFLICT);
+    };
+    let (item, sha256) = {
+        let mut files = lock(&live.files);
+        let Some(expected) = files
+            .get_mut(file)
+            .filter(|f| f.token == token && !f.started)
+        else {
+            return Err(StatusCode::FORBIDDEN);
+        };
+        expected.started = true;
+        (expected.item.clone(), expected.sha256.clone())
+    };
+    live.running.send_modify(|n| *n += 1);
+    let running = Upload(live);
+    // Looked at after counting: the session's end either sees this upload or
+    // this upload sees the end.
+    if running.0.halt.token().is_cancelled() {
+        return Err(StatusCode::CONFLICT);
+    }
+    Ok((running, item, sha256))
 }
 
 /// Counts one running upload.

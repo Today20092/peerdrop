@@ -154,8 +154,11 @@ impl Client {
             };
             match sender.try_send_request(request).await {
                 Ok(response) => {
-                    // Free for the next request once this answer is read.
-                    lock(&self.idle).push(sender);
+                    // Free for the next request once this answer is read. After
+                    // a refusal it may still be writing, so it is not kept.
+                    if response.status().is_success() {
+                        lock(&self.idle).push(sender);
+                    }
                     return Ok(response);
                 }
                 Err(mut failed) => match failed.take_message() {

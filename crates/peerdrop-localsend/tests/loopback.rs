@@ -637,27 +637,38 @@ fn provider() -> Arc<rustls::crypto::CryptoProvider> {
 
 type Tls = tokio_rustls::client::TlsStream<TcpStream>;
 
-/// Sends a request head that claims `length` body bytes, then `body`.
-async fn open(port: u16, path: &str, length: usize, body: &[u8]) -> Tls {
+fn client_config() -> Arc<rustls::ClientConfig> {
     let config = rustls::ClientConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
         .unwrap()
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(Trusting))
         .with_no_client_auth();
+    Arc::new(config)
+}
+
+async fn connect(port: u16, config: Arc<rustls::ClientConfig>) -> Tls {
     let tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
         .await
         .unwrap();
     let name = ServerName::IpAddress(std::net::IpAddr::from(Ipv4Addr::LOCALHOST).into());
-    let mut tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+    tokio_rustls::TlsConnector::from(config)
         .connect(name, tcp)
         .await
-        .unwrap();
-    let mut request = format!(
+        .unwrap()
+}
+
+fn head(path: &str, length: usize) -> String {
+    format!(
         "POST /api/localsend/v2/{path} HTTP/1.1\r\nHost: localhost\r\n\
          Content-Length: {length}\r\nConnection: close\r\n\r\n"
     )
-    .into_bytes();
+}
+
+/// Sends a request head that claims `length` body bytes, then `body`.
+async fn open(port: u16, path: &str, length: usize, body: &[u8]) -> Tls {
+    let mut tls = connect(port, client_config()).await;
+    let mut request = head(path, length).into_bytes();
     request.extend_from_slice(body);
     // The server may answer, and close, before all of a bad body is out.
     let _ = tls.write_all(&request).await;
@@ -781,6 +792,8 @@ async fn each_file_ends_on_its_own_by_hand() {
     let wrong = format!("{}x", upload("good"));
     assert_eq!(post(port, &wrong, b"hello").await.0, 403);
     assert_eq!(post(port, &upload("sum"), b"hello").await.0, 422);
+    // Sent again, whole or not: it does not count.
+    assert_eq!(post(port, &upload("sum"), b"hello").await.0, 403);
     assert_eq!(post(port, &upload("more"), b"hello world").await.0, 400);
     assert_eq!(post(port, &upload("less"), b"hell").await.0, 400);
     assert_eq!(post(port, &upload("good"), b"hello").await.0, 200);
@@ -988,10 +1001,9 @@ async fn files_go_four_at_once_over_connections_that_are_kept() {
     assert_eq!(counts.connections.load(Ordering::SeqCst), 4, "connections");
 }
 
-/// The device accepts, then stops reading: far more than the socket buffers
-/// hold, so the sender must wait on reads.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_receiver_that_stops_reading_ends_the_send() {
+/// A device that accepts and then reads no file. With a `status` it answers the
+/// upload at once all the same, and keeps the connection.
+async fn not_reading(status: Option<u16>) -> (Peer, tokio::task::JoinHandle<()>) {
     let fake = fake().await;
     let peer = fake.peer.clone();
     let device_side = tokio::spawn(async move {
@@ -1015,16 +1027,47 @@ async fn a_receiver_that_stops_reading_ends_the_send() {
                 );
                 tls.write_all(answer.as_bytes()).await.unwrap();
                 tls.flush().await.unwrap();
+            } else if let Some(status) = status {
+                let _ = tls.read(&mut [0; 1024]).await.unwrap();
+                let answer = format!("HTTP/1.1 {status} No\r\nContent-Length: 0\r\n\r\n");
+                tls.write_all(answer.as_bytes()).await.unwrap();
+                tls.flush().await.unwrap();
             }
             held.push(tls);
         }
     });
+    (peer, device_side)
+}
+
+async fn send_big(peer: Peer) -> SendReport {
     let a = device(Identity::generate().unwrap());
-    let items = vec![file("big", &vec![7; 64 << 20])];
-    let report = done(send(&a, peer, items, Cancel::never(), Events::default())).await;
+    // Far more than the socket buffers hold.
+    let items = vec![file("big", &vec![7; BIG])];
+    done(send(&a, peer, items, Cancel::never(), Events::default())).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receiver_that_stops_reading_ends_the_send() {
+    let (peer, device_side) = not_reading(None).await;
+    let report = send_big(peer).await;
     assert_eq!(report.error, Some(Error::Timeout));
     assert_eq!(ends(&report), [SendEnd::NotDelivered]);
     device_side.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sender_reads_an_answer_that_comes_while_it_writes() {
+    for (status, end) in [
+        (403, SendEnd::Cancelled),
+        (409, SendEnd::Cancelled),
+        (422, SendEnd::Failed(FailReason::HashMismatch)),
+    ] {
+        let (peer, device_side) = not_reading(Some(status)).await;
+        let report = send_big(peer).await;
+        assert_eq!(ends(&report), [end], "{status}: {report:?}");
+        assert_eq!(report.error, None, "{status}");
+        device_side.abort();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1173,4 +1216,77 @@ async fn a_receive_ends_once_after_its_writes_and_finish_has_the_last_word() {
     assert!(b.finished.try_recv().unwrap().cancelled);
     assert!(b.finished.try_recv().is_err(), "once");
     done(sending).await;
+}
+
+const BIG: usize = 64 << 20;
+
+/// A destination that can open no file.
+struct NoRoom;
+
+impl Destination for NoRoom {
+    fn prepare(&self, _: &[Item]) -> BoxFuture<Result<(), DeclineReason>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn partial(&self, _: &Item) -> BoxFuture<Option<(u64, SourceReader)>> {
+        Box::pin(async { None })
+    }
+    fn open(&self, _: &Item, _: u64) -> BoxFuture<Result<Box<dyn ItemWriter>, FailReason>> {
+        Box::pin(async { Err(FailReason::NotSaved) })
+    }
+    fn dir(&self, item: &Item) -> BoxFuture<ItemResult> {
+        self.text(item)
+    }
+    fn text(&self, item: &Item) -> BoxFuture<ItemResult> {
+        let failed = ItemResult::failed(&item.id, FailReason::NotSaved);
+        Box::pin(async { failed })
+    }
+    fn discard_partials(&self) -> BoxFuture<()> {
+        Box::pin(async {})
+    }
+}
+
+/// A refusal that comes before the file was read still reaches the sender,
+/// also one that is writing far more than the socket buffers hold.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_reaches_a_sender_that_is_still_writing() {
+    let mut b = start("Bravo").await;
+    let upload = accepted(&mut b, json!({ "f": meta("f", "big", BIG as u64) })).await;
+    let port = b.port();
+    let wrong = format!("{}x", upload("f"));
+    let other = upload("f").replace("sessionId=", "sessionId=x");
+    for (path, status) in [(wrong, 403), (other, 403)] {
+        let config = client_config();
+        let tls = connect(port, config).await;
+        let (mut read, mut write) = tokio::io::split(tls);
+        let head = head(&path, BIG);
+        let writing = tokio::spawn(async move {
+            let _ = write.write_all(head.as_bytes()).await;
+            let chunk = vec![7; 64 * 1024];
+            for _ in 0..BIG / chunk.len() {
+                if write.write_all(&chunk).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let mut got = [0; 12];
+        timeout(WAIT, read.read_exact(&mut got))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&got[9..], status.to_string().as_bytes());
+        writing.abort();
+    }
+}
+
+/// The crate on both sides: a file that the destination refuses to open.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_early_refusal_of_a_large_file_is_told_apart() {
+    let mut b = start("Bravo").await;
+    let a = device(Identity::generate().unwrap());
+    let items = vec![file("big", &vec![7; BIG])];
+    let sending = send(&a, b.peer(), items, Cancel::never(), Events::default());
+    let (_, _, answer) = b.offer().await;
+    let _ = answer.send(Ok(Accepted::new(Box::new(NoRoom), Cancel::never())));
+    let report = done(sending).await;
+    assert_eq!(ends(&report), [SendEnd::Failed(FailReason::NotSaved)]);
 }
