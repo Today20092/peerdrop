@@ -18,6 +18,9 @@ from the n0 team under Apache-2.0. Its transport import points here. Module
 paths, documentation and formatting changed, and the unused optional serde
 derives were removed. No application-level Cargo patch is needed.
 
+The adapter can also stop and start advertising while it runs
+(`set_advertise`), by taking its own records out of the transport.
+
 In the parent [mDNS adapter](../mod.rs), PeerDrop registers each listener
 and copies the current passive sightings in one turn. The copy is delivered
 before live changes and does not use the live queue's capacity. Otherwise a
