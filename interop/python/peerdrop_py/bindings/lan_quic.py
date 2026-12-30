@@ -22,6 +22,7 @@ from .lan_tcp import HANDSHAKE, WAITING, _named, is_local
 
 BUFFER = 1 << 20  # bytes of a stream that wait here before `write_all` does
 MOST = 1 << 16
+IDLE, KEEP_ALIVE = 30, 10  # seconds: a person may take minutes to answer (§2.2)
 OVER = "the stream was cut off"
 
 
@@ -136,6 +137,12 @@ class Connection(QuicConnectionProtocol):
         super().datagram_received(data, addr)
         self._changed()  # what was acknowledged makes room to write
 
+    def _keep_alive(self):
+        if not self._reason:
+            self.quic.send_ping(0)
+            self._loop.call_later(KEEP_ALIVE, self._keep_alive)
+            self.transmit()
+
     def _changed(self):
         self._moved.set()
         self._moved = asyncio.Event()
@@ -150,6 +157,7 @@ class Connection(QuicConnectionProtocol):
                     self._reason = str(e)
                     super().close()
                 self._ready.set()
+                self._keep_alive()
                 if self._arrives and self._peer:
                     self._arrives(self)
             case events.StreamDataReceived():
@@ -281,7 +289,7 @@ class Endpoint:
             certificate=identity.certificate(self._key),
             private_key=self._key,
             verify_mode=ssl.CERT_NONE,  # any certificate will do: its key is what counts
-            idle_timeout=30,
+            idle_timeout=IDLE,
         )
 
     @classmethod

@@ -4,7 +4,7 @@
  * interop/web/README.md, docs/benchmarks/android.md and
  * docs/benchmarks/relay.md.
  */
-import { repo, repoTree, siteUrl } from "./site"
+import { install as commands, repo, repoTree, siteUrl } from "./site"
 
 export type Route = {
   /** Anchor on /build. */
@@ -52,9 +52,9 @@ export const routes: Route[] = [
     take: "Link the Rust library",
     why: "The same engine as the command, inside your program. It can keep a connection open and receive through your own code.",
     effort: 2,
-    work: "Add a Git dependency, call async functions on Tokio, and decide what your app does with each result.",
+    work: "Add the dependency, call async functions on Tokio, and decide what your app does with each result.",
     limits: [
-      "It is not on crates.io. The API may still change, so pin the commit you tested.",
+      "Use peerdrop from crates.io and keep Cargo.lock to reproduce the build.",
       "Needs Rust 1.92 or later and a C compiler.",
     ],
     links: [
@@ -76,7 +76,7 @@ export const routes: Route[] = [
       "Every connection goes through a relay, which cannot read the files. A direct-only or local-only transfer is refused.",
       "Speed depends on the relay. Through one on the same PC, a page received about 6 MB/s (15 December 2026). n0's public relay carried 0.12 MB/s between two native peers, and a page did not finish 64 MiB through it in 600 s (20 December 2026). Run your own relay.",
       "There is no npm package.",
-      "Chromium has partial test reports and Firefox a sample. Nobody has tried Safari or a phone browser yet.",
+      "In Chromium no check failed, but some need a person to judge. Firefox had only a sample of the checks. Safari is not supported, and nobody has tried a phone browser.",
     ],
     links: [
       { label: "Web page peer", href: `${repoTree}/interop/web` },
@@ -93,7 +93,8 @@ export const routes: Route[] = [
     work: "Write and maintain the wrapper crate, and build it for each platform you ship.",
     limits: [
       "No wrapper, Maven package or Swift package is published.",
-      "The command was tested on one Android phone and an emulator. Nothing has been tested on iOS.",
+      "Not supported on iPhone and iPad: nobody has tried it there.",
+      "On Android the command was tested on one phone and an emulator. Two phones with each other are not tested.",
       "On Android, set up the app context before the first connection.",
     ],
     links: [
@@ -101,6 +102,7 @@ export const routes: Route[] = [
         label: "UniFFI notes",
         href: "/docs/other-languages#mobile-and-desktop-with-uniffi",
       },
+      { label: "What is supported", href: "/docs/support" },
     ],
   },
   {
@@ -121,7 +123,7 @@ export const routes: Route[] = [
     effort: 4,
     work: "Write the messages, the checks and the storage on iroh bindings for your language, then pass the kit.",
     limits: [
-      "Version 2 is a draft, and its rules may still change. Note the commit you build from.",
+      "Protocol v2.0 is frozen. Use the specification at the v0.3.0 tag.",
       "Your language needs iroh bindings, or another transport that meets the specification.",
     ],
     links: [
@@ -131,8 +133,9 @@ export const routes: Route[] = [
   },
 ]
 
-export const unpublished =
-  "Nothing is published on crates.io, npm, PyPI, Maven or as a Swift package. The npm package named peerdrop is another project. Take the command from the GitHub releases, and the Rust library from the Git repository. The Rust API may still change, so pin the commit you tested."
+/** The site can go live before the packages. */
+export const packageSources =
+  "The installers use the latest published release. For protocol v2.0, check that peerdrop --version reports 0.3.0 or later. For Rust, use the peerdrop crate on crates.io. The npm package named peerdrop belongs to another project. PeerDrop has no official package on npm, PyPI or Maven and no Swift package."
 
 /** What a job that runs by itself must know. Folded on /build, in full in /build.md. */
 export const jobNotes: { title: string; body: string }[] = [
@@ -158,17 +161,10 @@ export const jobNotes: { title: string; body: string }[] = [
   },
 ]
 
-/** Prints the newest commit, to test and then pin. */
-const newestCommit = `git ls-remote ${repo} HEAD`
+export const install = commands.source
 
-export const install = `# COMMIT is the one you tested. This prints the newest:
-${newestCommit}
-cargo install --locked --git ${repo} --rev COMMIT peerdrop-cli`
-
-export const rustDependency = `# COMMIT is the one you tested. This prints the newest:
-# ${newestCommit}
-[dependencies]
-peerdrop = { git = "${repo}", rev = "COMMIT" }
+export const rustDependency = `[dependencies]
+peerdrop = "0.3.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }`
 
 export const agentPrompt = `Add PeerDrop file transfer to this project.
@@ -181,7 +177,7 @@ PeerDrop is an open protocol that sends files directly between two programs. It 
 Then look at this project, tell me which route fits and why, and wait for my answer before you write code.
 
 Rules:
-- No registry has a package. Do not install one named peerdrop from npm, PyPI or crates.io. The command comes from ${repo}/releases: pin its version. The library comes from ${repo}: pin a commit. \`${newestCommit}\` prints the newest.
+- Use PeerDrop 0.3.0 or later for protocol v2.0. Get the command from ${repo}/releases or install peerdrop-cli from crates.io. For Rust, use the peerdrop crate on crates.io. Do not install a package named peerdrop from npm or PyPI.
 - A PeerDrop link is a password. Pass its file by name. Never print, log or commit what is in it.
 - Say a file was delivered only when the receiver confirms it was saved.
 - Finish with a real transfer to or from the peerdrop command. Compare the bytes, then tell me what you tested and what is still open.`

@@ -1,28 +1,28 @@
 # PeerDrop interoperability dashboard
 
-Current draft contract `3da505f2179d1a480ed71509cf920e6496ad600c7e90df074c4203ebabbf3787`. Each label covers one build and role or pair.
+Current contract `4bd5b7981a183a0663c3e8f174b80640c66789b5633cd430b8a9a821d5231f83`. Each label covers one build and role or pair.
 Read the [assessment rules](directory.md) or [try an example](../minimal-v2.md).
 A saved result means the peer committed the file. A handoff cannot confirm a final save.
 
 ## Libraries
 
-Nothing is on a package registry yet. [How each one was tested](../../bindings/packages.md).
+[Where to get each package and how it was tested](../../bindings/packages.md).
 
 | Library | Tested on | Sides | Storage | Limits |
 | --- | --- | --- | --- | --- |
-| [peerdrop (Rust crate)](../../../crates/peerdrop/examples/swap.rs) 0.2.0 | Linux, Windows, macOS | initiator and acceptor | durable, or what the app's own destination says | Mobile apps need their own binding |
-| [peerdrop-web (WebAssembly)](../../../interop/web/README.md) 0.1.0 | Chromium | initiator and acceptor | durable or handed_off | Needs a relay. Firefox and Safari are not tested |
+| [peerdrop (Rust crate)](../../../crates/peerdrop/examples/swap.rs) 0.3.1 | Linux, Windows, macOS | initiator and acceptor | durable, or what the app's own destination says | Mobile apps need their own binding |
+| [peerdrop-web (WebAssembly)](../../../interop/web/README.md) 0.1.0 | Chromium | initiator and acceptor | durable or handed_off | Needs a relay. Firefox was sampled. Safari is untested |
 | [peerdrop-py (Python wheel)](../../../interop/python/examples/packed_pair.py) 0.1.0 | Linux, Windows, macOS | initiator and acceptor | durable | Reference peer, no stable API |
-| [peerdrop-local (Node.js and Bun)](../../../interop/node/swap.mjs) 0.2.0 | Windows | initiator | durable | Starts the installed command. Sends, fetches and checks, no inbox |
+| [peerdrop-local (Node.js and Bun)](../../../interop/node/swap.mjs) 0.3.1 | Linux, Windows | initiator | durable | Starts the installed command. Sends, fetches and checks, no inbox |
 
 ## Role reports
 
-### peerdrop-cli 0.1.0
+### peerdrop-cli 0.3.0
 
 [`manual-pending`](peerdrop-cli.json) · agent-cli · initiator and acceptor · durable
 
-- Tested 2026-12-28 on Windows with iroh. The kit reported `pass`.
-- Build `5fa072613740`, kit 1.1.0, contract `3da505f2179d`.
+- Tested 2026-12-29 on Windows with iroh. The kit reported `pass`.
+- Build `1072094d8a6b`, kit 1.1.0, contract `4bd5b7981a18`.
 - Today20092/peerdrop · MIT OR Apache-2.0
 - Limits: This report is from Windows. No role report from macOS.
 - Manual checks (12): route.fail_closed, route.before_dialling, route.no_relayed_bytes, progress.rate, result.saved, result.no_names, token.storage, receive.remote_strangers, receive.reserve, receive.contained, receive.quarantine, link.policy.
@@ -31,8 +31,8 @@ Nothing is on a package registry yet. [How each one was tested](../../bindings/p
 
 [`manual-pending`](peerdrop-py.json) · full-peer · initiator and acceptor · durable
 
-- Tested 2026-12-28 on Windows with iroh. The kit reported `pass`.
-- Build `5fa072613740`, kit 1.1.0, contract `3da505f2179d`.
+- Tested 2026-12-29 on Windows with iroh. The kit reported `pass`.
+- Build `1072094d8a6b`, kit 1.1.0, contract `4bd5b7981a18`.
 - Today20092/peerdrop · MIT OR Apache-2.0
 - Limits: Reference peer. Asks for ranges only up to 4 MiB.
 - Manual checks (12): route.fail_closed, route.before_dialling, route.no_relayed_bytes, progress.rate, result.saved, result.no_names, token.storage, receive.remote_strangers, receive.reserve, receive.contained, receive.quarantine, link.policy.
@@ -41,8 +41,8 @@ Nothing is on a package registry yet. [How each one was tested](../../bindings/p
 
 [`failed`](clean-room-sender.json) · minimal-sender · initiator · durable
 
-- Tested 2026-12-28 on Windows with iroh. The kit reported `fail`.
-- Build `5fa072613740`, kit 1.1.0, contract `3da505f2179d`.
+- Tested 2026-12-29 on Windows with iroh. The kit reported `fail`.
+- Build `1072094d8a6b`, kit 1.1.0, contract `4bd5b7981a18`.
 - Unmaintained trial · MIT OR Apache-2.0
 - Limits: Failed checks. A trial, not for use.
 - Manual checks (5): route.fail_closed, route.before_dialling, route.no_relayed_bytes, progress.rate, link.policy.
@@ -51,8 +51,8 @@ Nothing is on a package registry yet. [How each one was tested](../../bindings/p
 
 [`failed`](clean-room-receiver.json) · minimal-receiver · acceptor · durable
 
-- Tested 2026-12-28 on Windows with iroh. The kit reported `fail`.
-- Build `5fa072613740`, kit 1.1.0, contract `3da505f2179d`.
+- Tested 2026-12-29 on Windows with iroh. The kit reported `fail`.
+- Build `1072094d8a6b`, kit 1.1.0, contract `4bd5b7981a18`.
 - Unmaintained trial · MIT OR Apache-2.0
 - Limits: Failed checks. A trial, not for use.
 - Manual checks (10): route.fail_closed, route.before_dialling, route.no_relayed_bytes, progress.rate, result.saved, result.no_names, receive.remote_strangers, receive.reserve, receive.contained, receive.quarantine.
@@ -61,8 +61,8 @@ Nothing is on a package registry yet. [How each one was tested](../../bindings/p
 
 [`partial`](browser-durable.json) · browser-peer · initiator and acceptor · durable
 
-- Tested 2026-12-28 on Windows with iroh. The kit reported `partial`.
-- Build `5fa072613740`, kit 1.1.0, contract `3da505f2179d`.
+- Tested 2026-12-29 on Windows with iroh. The kit reported `partial`.
+- Build `1072094d8a6b`, kit 1.1.0, contract `4bd5b7981a18`.
 - Today20092/peerdrop · MIT OR Apache-2.0
 - Limits: Needs a relay. Private browser storage, which the browser may delete.
 - Manual coverage unknown.
@@ -71,8 +71,8 @@ Nothing is on a package registry yet. [How each one was tested](../../bindings/p
 
 [`partial`](browser-handed_off.json) · browser-peer · initiator and acceptor · handed_off
 
-- Tested 2026-12-28 on Windows with iroh. The kit reported `partial`.
-- Build `5fa072613740`, kit 1.1.0, contract `3da505f2179d`.
+- Tested 2026-12-29 on Windows with iroh. The kit reported `partial`.
+- Build `1072094d8a6b`, kit 1.1.0, contract `4bd5b7981a18`.
 - Today20092/peerdrop · MIT OR Apache-2.0
 - Limits: Needs a relay. A download cannot confirm a final save.
 - Manual coverage unknown.

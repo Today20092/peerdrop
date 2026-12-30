@@ -34,7 +34,7 @@ LOAD = """async () => {
   // Keeps what arrives, and says yes to it.
   window.inbox = {};
   window.take = (mux, answer = true) => session.receive(mux, {
-    ask: async (items) => (window.asked = items.map((i) => i.path), answer),
+    ask: async (items) => (window.offered = items, window.asked = items.map((i) => i.path), answer),
     save: async (item, blob) => { inbox[item.path] = new Uint8Array(await blob.arrayBuffer()).toBase64(); },
   });
   window.files = (all) => Object.entries(all).map(([path, data]) => ({ path, file: new Blob([bytes(data)]) }));
@@ -271,10 +271,18 @@ def test_two_browsers():
         answer = await signal_to(b)(None, code)
         data = {n: b64(d) for n, d in FILES.items()}
         out = await a.evaluate(
-            "async ([code, all]) => session.send(await link.finish(code), files(all))", [answer, data]
+            """async ([code, all]) => session.send(await link.finish(code), files(all).map(({path, file}, i) => {
+              const lastModified = [-2000, 0, 2000, 2 ** 53][i];
+              const chosen = new File([file], path, {lastModified});
+              return {path, file: chosen, modified: chosen.lastModified};
+            }))""",
+            [answer, data],
         )
         assert out == {"items": dict.fromkeys(FILES, "received")}
         assert await b.evaluate("inbox") == data
+        old, epoch, recent, large = await b.evaluate("offered")
+        assert "modified_ms" not in old and "modified_ms" not in large
+        assert epoch["modified_ms"] == 0 and recent["modified_ms"] == 2000
 
     in_browser(check, pages=2)
 

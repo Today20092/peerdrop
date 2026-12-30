@@ -53,6 +53,14 @@ export const docSources: DocSource[] = [
     description: "WebAssembly, UniFFI or a C ABI around the Rust library.",
   },
   {
+    slug: "support",
+    source: "docs/support.md",
+    group: "Start",
+    label: "What version 2.0 supports",
+    description:
+      "Systems, browsers and peers with their proof, what is not part of 2.0, and known limits.",
+  },
+  {
     slug: "implement",
     source: "skills/implement-peerdrop/SKILL.md",
     group: "Build a peer",
@@ -118,7 +126,8 @@ export const docSources: DocSource[] = [
     source: "docs/protocol/peerdrop-v2.md",
     group: "Specification",
     label: "Specification",
-    description: "Every rule on the wire for PeerDrop v2. A draft until v2.0.",
+    description:
+      "Version 2 freezes the baseline and seven capabilities. Experiments may change.",
   },
   {
     slug: "versioning",
@@ -201,7 +210,7 @@ export const docSources: DocSource[] = [
     source: "docs/roadmap.md",
     group: "Project",
     label: "Work map",
-    description: "Every v2 ticket, what it blocks and where it stands.",
+    description: "Every v2 ticket and where it stands.",
   },
   {
     slug: "transfer-performance",

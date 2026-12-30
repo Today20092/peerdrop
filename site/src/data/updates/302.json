@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-28",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Send files dated before 1970",
+      "detail": "The browser and the Python peer leave unsupported dates out of the offer. They still include a date of 1 January 1970 at midnight UTC."
+    }
+  ]
+}

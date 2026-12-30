@@ -1,0 +1,17 @@
+{
+  "date": "2026-12-28",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Keep receiving over IPv6 after a restart",
+      "detail": "When a receiver reuses its port, it listens on IPv6 as well as IPv4 where available. This also works on a link that carries only IPv6 traffic.",
+      "href": "/docs/commands"
+    },
+    {
+      "kind": "fixed",
+      "title": "Keep restricted lookups away from proxies",
+      "detail": "Direct-only connections skip web lookups when HTTPS_PROXY or ALL_PROXY applies. For a private lookup, add a directly reachable host to NO_PROXY or leave the lookup out.",
+      "href": "/docs/commands#use-only-your-own-servers"
+    }
+  ]
+}

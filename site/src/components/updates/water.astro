@@ -21,14 +21,6 @@ const ripples = days.map((day, i) => {
   }
 })
 const open = groups.flatMap((g) => g.open)
-const air = [
-  {
-    state: "next",
-    label: "before version 2.0",
-    items: open.filter((o) => o.blocks),
-  },
-  { state: "later", label: "later", items: open.filter((o) => !o.blocks) },
-] as const
 const lift = [2.5, 0.5, 3.5, 1.5]
 ---
 
@@ -45,29 +37,27 @@ const lift = [2.5, 0.5, 3.5, 1.5]
       </p>
     </div>
     <div class="flex items-end gap-8 sm:gap-16 lg:justify-end">
-      {air
-        .filter((a) => a.items.length > 0)
-        .map((a) => (
-          <a
-            href="#next"
-            class="group flex flex-col gap-3 rounded-md text-sm leading-6"
-          >
-            <span class="flex items-end gap-2.5 text-sky sm:gap-5">
-              {a.items.map((_, i) => (
-                <span
-                  class="hanging"
-                  data-state={a.state}
-                  style={`--lift:${lift[i % lift.length]}rem`}
-                >
-                  <Drop state={a.state} class="w-6 sm:w-8" />
-                </span>
-              ))}
-            </span>
-            <span class="underline-offset-4 group-hover:underline">
-              {a.items.length} {a.label}
-            </span>
-          </a>
-        ))}
+      {open.length > 0 && (
+        <a
+          href="#next"
+          class="group flex flex-col gap-3 rounded-md text-sm leading-6"
+        >
+          <span class="flex items-end gap-2.5 text-sky sm:gap-5">
+            {open.map((_, i) => (
+              <span
+                class="hanging"
+                data-state="later"
+                style={`--lift:${lift[i % lift.length]}rem`}
+              >
+                <Drop state="later" class="w-6 sm:w-8" />
+              </span>
+            ))}
+          </span>
+          <span class="underline-offset-4 group-hover:underline">
+            {open.length} later
+          </span>
+        </a>
+      )}
     </div>
   </div>
 
