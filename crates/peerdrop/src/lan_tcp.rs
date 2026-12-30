@@ -54,6 +54,13 @@ impl LanTcp {
 
     /// [`bind`](Self::bind), also on all networks of this device.
     pub(crate) fn listen(key: &[u8; 32], addr: SocketAddr) -> Result<Self, Error> {
+        // Windows permits a per-card bind over a running wildcard server. Check without listening.
+        #[cfg(windows)]
+        if addr.ip().is_unspecified() && addr.port() != 0 {
+            Socket::new(Domain::for_address(addr), Type::STREAM, None)
+                .and_then(|socket| socket.bind(&addr.into()))
+                .map_err(Error::connection)?;
+        }
         let (server, client) = tls(key)?;
         let mut listeners = Listeners {
             addr,

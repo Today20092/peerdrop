@@ -186,17 +186,28 @@ impl Node {
                     drop(node);
                     let mut options = options;
                     options.key = Some(key);
-                    let mut pair = async || {
-                        let tcp = listen(0)?;
+                    let mut pair = async |port| {
+                        let tcp = listen(port)?;
                         options.port = Some(tcp.addr()?.port());
                         let node = Self::start_udp(&options).await?;
                         Ok::<_, Error>((node, tcp))
                     };
-                    // One more attempt if the TCP port was busy for UDP.
-                    match pair().await {
-                        Ok(pair) => pair,
-                        Err(_) => pair().await?,
+                    let mut bound = pair(0).await;
+                    // Windows can give TCP consecutive ports from a range reserved for UDP.
+                    #[cfg(windows)]
+                    for _ in 0..8 {
+                        use rand::RngExt as _;
+                        if bound.is_ok() {
+                            break;
+                        }
+                        let port = rand::rng().random_range(49_152..=u16::MAX);
+                        bound = pair(port).await;
                     }
+                    #[cfg(not(windows))]
+                    if bound.is_err() {
+                        bound = pair(0).await;
+                    }
+                    bound?
                 }
             };
             node.tcp = Some(tcp);
@@ -1136,6 +1147,26 @@ mod tests {
             .map(|n| handshakes.begin(key(n as u8)))
             .collect();
         assert!(after.iter_mut().all(waits), "none of them had to make room");
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "lan-tcp")]
+    async fn an_unavailable_explicit_tcp_port_is_not_replaced() {
+        for ip in [
+            Ipv4Addr::LOCALHOST,
+            #[cfg(windows)]
+            Ipv4Addr::UNSPECIFIED,
+        ] {
+            let busy = std::net::TcpListener::bind((ip, 0)).unwrap();
+            let result = Node::start(NodeOptions {
+                port: Some(busy.local_addr().unwrap().port()),
+                route_policy: RoutePolicy::LocalOnly,
+                lan_tcp: true,
+                ..NodeOptions::default()
+            })
+            .await;
+            assert!(result.is_err(), "TCP port already in use on {ip}");
+        }
     }
 
     #[tokio::test]
