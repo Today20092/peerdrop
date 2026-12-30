@@ -6,6 +6,9 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository = "https://github.com/Today20092/peerdrop"
+readme = "README.md"
+categories = ["network-programming", "filesystem"]
+keywords = ["p2p", "file-transfer", "localsend", "peerdrop"]
 
 [dependencies]
 blake3 = "1"
@@ -15,7 +18,7 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 n0-future = "0.3"
-peerdrop = { path = "../peerdrop", version = "0.3.1" }
+peerdrop = { path = "../peerdrop", version = "0.3.2" }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde.workspace = true
