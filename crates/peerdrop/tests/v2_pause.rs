@@ -86,7 +86,7 @@ async fn only_the_paused_item_comes_again() {
     for (item, path) in items.iter_mut().zip(&paths).take(2) {
         item.source = Some(stuck(path));
     }
-    let [a_id, b_id] = [0, 1].map(|n| items[n].item.id.clone());
+    let [a_id, b_id, c_id] = [0, 1, 2].map(|n| items[n].item.id.clone());
     let canceller = Canceller::default();
     let sizes = || {
         // Beside each is the outboard, with which it can be mended (§7.4).
@@ -98,11 +98,13 @@ async fn only_the_paused_item_comes_again() {
             .collect::<Vec<_>>()
     };
     let (first, ()) = tokio::join!(send(&sender, &link, items, "d", &canceller), async {
-        until("a and b are on the way", || {
-            sizes().iter().filter(|n| **n >= PART as u64 - 32).count() == 2
+        until("c is saved and a and b are on the way", || {
+            inbox.join("c").exists()
+                && sizes().iter().filter(|n| **n >= PART as u64 - 32).count() == 2
         })
         .await;
-        canceller.cancel_items([b_id]);
+        // A request can name both items. Only the unfinished one can stop (§6.7).
+        canceller.cancel_items([b_id, c_id]);
         canceller.pause_items([a_id], PauseReason::UserPaused);
     });
     use SendEnd::{Cancelled, Paused, Saved};

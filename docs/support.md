@@ -34,6 +34,15 @@ The [web page](../interop/web/README.md) always needs a relay.
 | Client built from the specification alone | Archived trial. Three checks still fail across the [sender](protocol/compatibility/clean-room-sender.json) and [receiver](protocol/compatibility/clean-room-receiver.json). [A corrected copy](protocol/compatibility/README.md#progress-in-the-archived-client) passed separately |
 | Programs that speak version 1 | Go on working. Version 1 is frozen |
 
+## Other protocols
+
+| App | State |
+| --- | --- |
+| sendme | The [`peerdrop-sendme`](https://crates.io/crates/peerdrop-sendme) crate 0.1.0 receives from it. Tested with sendme 0.37.3 on one Windows PC. [What was checked](protocol/compatibility/bridges.md#the-sendme-crate) |
+| Magic Wormhole | The [`peerdrop-wormhole`](https://crates.io/crates/peerdrop-wormhole) crate 0.1.0 sends to it and receives from it. Tested with two of its programs on one Windows PC. [What was checked](protocol/compatibility/wormhole.md#the-rust-crate) |
+
+The `peerdrop` command does not use these crates.
+
 ## Not part of 2.0
 
 - **Experiments.** Every `x-` capability, `lan-tcp`, `lan-quic` and `rtc` are off unless somebody turns them on. A test in the Rust library and one in the Python peer check that no `hello` lists one by default. [Where each one is](extensions.md#where-the-experiments-are-now).

@@ -34,7 +34,58 @@ The last two rows are within the spread of the runs.
 
 **Tried and dropped:** 16 to 64 streams, ranges of 4 to 8 MiB, and CUBIC in place of BBR3 (a little faster without loss; not measured with it).
 
-**Not measured:** a real long-distance connection, a relay, a phone, and a slow hard disk. A transfer may now hold 16 MiB in each window, where it held 8.
+The simulation did not cover a real long-distance connection, a relay, a phone or a slow hard disk. A transfer may now hold 16 MiB in each window, where it held 8.
+
+## Real links
+
+On 28 December 2026 UTC, a Windows 11 client and an Ubuntu 26.04 server on different computers completed all five workloads twice. Both ran optimized builds reporting 0.2.0. The client included the new packet counters. The server was the published Linux binary. Each cell below is one observation, with other work running on both computers.
+
+| Temporary storage at the client | 400 MiB send | 200 MiB send | 60 MiB send | 24 × 10 MiB send | 200 MiB fetch | Final round trips |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [SSD](links/6450e8b42e81e8e2.json) | 6.413 s | 4.596 s | 0.706 s | 4.873 s | 3.384 s | 1–6 ms |
+| [Hard disk](links/581e8286a45061cf.json) | 7.758 s | 2.453 s | 0.910 s | 5.321 s | 9.200 s | 2–6 ms |
+
+All ten ended direct under `local_only`.
+
+### Two homes over a VPN
+
+Two Windows 11 computers on different home networks ran the same optimized build on 28 December 2026 UTC. Under `direct_only`, each connection used the shared address in the link. Tailscale reported a direct connection between the homes at the start and end of the run.
+
+| [Report](links/bb1c9c55873fd2fe.json) | 400 MiB send | 200 MiB send | 60 MiB send | 24 × 10 MiB send | 200 MiB fetch | Final round trips |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Direct over Tailscale | 11.656 s | 5.421 s | 1.849 s | 7.212 s | 41.033 s | 5–9 ms |
+
+The four sends used four streams each. All five transfers saved the expected files. The 200 MiB fetch took over seven times as long as the send in the other direction. This single run cannot tell us why. It leaves the case where Tailscale itself needs a relay untested.
+
+The test used `real_network.py` on both computers. A PowerShell launcher started the Windows peer over SSH in a temporary directory. The workload generator, timers, hash checks and report writer were unchanged.
+
+### A private relay on the same LAN
+
+The same two computers ran the workloads again with `private_only`. A separate Linux network namespace gave the receiving service only a loopback interface. An SSH tunnel carried the relay's TLS traffic between the computers. The relay ran on the Linux host with its rate and volume limits off. A fresh `peerdrop doctor` report counted one relay connection and no direct connection or switch to direct for each transfer.
+
+| [Report](links/4e53fd097f7175ea.json) | 400 MiB send | 200 MiB send | 60 MiB send | 24 × 10 MiB send | 200 MiB fetch | Final round trips |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Private relay | 112.983 s | 55.548 s | 2.535 s | 69.737 s | 10.075 s | 3–10 ms |
+
+The five transfers saved the exact files. These are single observations under varying load. The tunnel adds work and can hide packet loss from the transport. Neither throughput nor the zero losses reported by the client describe a public relay.
+
+We still need a direct link at 80 ms or more and a phone. At the short round trips measured here the direct sender normally uses four streams. These samples cannot tell us whether eight streams or BBR3 improve a real long-distance transfer. Keep the simulated results separate until there is a comparison on such a link.
+
+## Measure a real link
+
+Use two computers you control, with at least 1 GiB free in each temporary folder. Install uv and build the same version of the CLI on both. The initiating CLI needs the `packets` trace event. Set up a noninteractive SSH host name for the other computer, with a Unix shell, `mktemp`, `scp` and `uv` on its path. From the repository root, replace `HOST` and the two executable paths below. The remote path starts in the SSH user's home folder.
+
+```sh
+uv run --frozen --project interop/python python scripts/real_network.py HOST --here target/release/peerdrop --there bin/peerdrop --report docs/benchmarks/links
+```
+
+By default both peers restrict traffic to the local network. Add `--route-policy direct_only` for a direct connection beyond it, or `--route-policy auto` to allow public lookup and relays. A relay can carry over 1 GiB in this test. Run it only where that traffic is welcome. The route in each row is the final observed path.
+
+The command sends 400, 200 and 60 MiB, sends 24 files of 10 MiB, then fetches 200 MiB. Each transfer gets new homes and a new connection. Timing covers the CLI invocation through exit. The command checks the saved paths and SHA-256 of every generated file outside the timer. Any mismatch stops the run without a report.
+
+`rtt_ms` is the last round trip in whole milliseconds. `client_sent` and `client_lost` count QUIC packets sent and declared lost by the initiating computer. For a fetch that computer is the receiver, so the counts mostly describe the return traffic. Late packets can still arrive.
+
+`client_sha256` and `server_sha256` identify the two executables, even when they print the same version. `contract_blake3` identifies the protocol files of the checkout running the measurement. The [contribution guide](../../CONTRIBUTING.md#contribute-a-transfer-measurement) explains how to share the one result file.
 
 ## Repeat it
 

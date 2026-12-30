@@ -9,6 +9,7 @@ For example, both 0.3.0 and 0.3.1 speak the frozen protocol v2.0. A faster trans
 | Two peers | [Protocol](#the-protocol) and capabilities both peers offer | `/peerdrop/1` and `/peerdrop/2`, both frozen |
 | A Rust project and its dependencies | [Rust library](#the-rust-library), command package and Git tag | `peerdrop` and `peerdrop-cli` 0.3.1, tag `v0.3.1` |
 | An app and the command it runs | [Command replies and saved transfers](#the-command-and-its-json) | JSON `v: 1`, record requirements in `needs` |
+| An app and an [adapter crate](bindings/adapter-crates.md) | Check each adapter separately | `peerdrop-sendme` and `peerdrop-wormhole` 0.1.0 |
 | A peer and the tests used to describe it | [Verification kit and packages](#kit-and-reports) | Kit 1.1.0, `report_version` 1 |
 | A web page and the source it describes | [Website](#website) | Git commit and Cloudflare deployment |
 
@@ -51,13 +52,15 @@ If a release is broken, withdraw the affected archives and follow the registry c
 ## Registry release checklist
 
 1. From the reviewed commit, run `uv run --frozen --project interop/python scripts/check.py --force` and
-   `cargo package --locked -p peerdrop -p peerdrop-cli`. Check the packaged
+   `cargo package --locked -p peerdrop -p peerdrop-localsend -p peerdrop-cli`. Check the packaged
    discovery test on Windows, Linux and macOS and the archive exchange in
    the package workflow. Keep the release checksums with the support matrix.
 2. After owner approval, publish `peerdrop` first. Wait for its version to
    resolve from the registry. Build the example from a fresh project using
-   that version without a patch. Dry-run `peerdrop-cli` against that library,
-   then publish the CLI and verify a clean install before announcing it.
+   that version without a patch. If `peerdrop-cli` depends on
+   `peerdrop-localsend`, publish that crate next and wait for it the same way.
+   Dry-run `peerdrop-cli` against the published crates, then publish the CLI
+   and verify a clean install before announcing it.
 3. If a check fails, stop the remaining steps. Withdraw affected archives,
    warn users, and yank broken crate versions in reverse dependency order.
    A yank does not repair existing lockfiles. Identify the last good version

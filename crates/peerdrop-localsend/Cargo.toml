@@ -6,7 +6,6 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository = "https://github.com/Today20092/peerdrop"
-publish = false
 
 [dependencies]
 blake3 = "1"

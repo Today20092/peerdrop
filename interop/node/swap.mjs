@@ -19,6 +19,9 @@ if (outcome === "saved") {
 } else if (outcome === "declined") {
   console.log("arrived: false")
   process.exitCode = 3
+} else if (outcome === "cancelled") {
+  console.log(outcome)
+  process.exitCode = 7
 } else if (outcome === "link_damaged") {
   console.log(outcome)
   process.exitCode = 1
