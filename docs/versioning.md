@@ -80,7 +80,9 @@ CI compares the current inputs with this value. If it changes, inspect the chang
 
 The minimum supported Rust version (MSRV) is 1.92, set by `rust-version` in the root `Cargo.toml`. A higher minimum breaks builds on the oldest supported compiler, so mark that pull request with `!` and name the new minimum in the release notes.
 
-CI runs `cargo semver-checks --package peerdrop` against the latest published library. When a Rust API break requires a minor bump before 1.0, put the change and both new versions in the same owner-reviewed release pull request. A `!` in the title alone cannot pass that check. A passing result covers the public Rust API checks the tool understands. Verify command output, stored records and transfers separately.
+CI runs `cargo semver-checks --package peerdrop` against the latest published library. A `!` in the title alone cannot pass that check. For a breaking Rust API change before 1.0, open a release pull request from your own branch for the owner to review. Include the code, both new versions, the updated lockfile and the [refreshed pages](#publish-a-release). The bot can replace changes on its `release-plz-*` branch when it updates a proposal.
+
+The check covers the public Rust API changes the tool understands. Verify command output, stored records and transfers separately. Before shipping a new minor version, test the local clients against it and review their supported versions.
 
 **1.0.0 requires the owner's decision.** First settle [the public transfer API](https://github.com/Today20092/peerdrop/issues/164) and [the Waft integration](https://github.com/Today20092/waft/issues/843). Decide whether to keep exposing types from the iroh networking library, such as the endpoint returned by `Node::endpoint`, or hide them behind PeerDrop types. Record which dependency upgrades can break a caller's build. The API check and the full release check must pass before graduation.
 

@@ -38,7 +38,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ steps.app.outputs.token }}
       - name: Refresh package references on the proposal
-        if: steps.proposal.outputs.pr != ''
+        if: steps.proposal.outputs.prs_created == 'true'
         env:
           BRANCH: ${{ fromJSON(steps.proposal.outputs.pr).head_branch }}
         run: |
@@ -56,7 +56,7 @@ jobs:
           git add -u -- crates/peerdrop/README.md crates/peerdrop-cli/README.md docs/versioning.md \
             docs/bindings/packages.md docs/protocol/compatibility/dashboard.md site/src/data/compare.ts
       - name: Commit the refreshed pages as the release bot
-        if: steps.proposal.outputs.pr != ''
+        if: steps.proposal.outputs.prs_created == 'true'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           BOT: ${{ steps.app.outputs.app-slug }}[bot]
