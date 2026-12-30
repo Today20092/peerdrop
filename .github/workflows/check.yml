@@ -2,10 +2,12 @@ name: check
 
 # Required status check on main: `ci-ok`.
 # PRs run fast path-filtered checks (secrets + Linux check + site + protocol compatibility when touched).
-# Windows/macOS cross-OS checks run on the newest push to main, nightly, or when a PR carries the `full-ci` label.
+# Windows/macOS cross-OS checks run on the newest code push to main, nightly, or when a PR carries the `full-ci` label.
 on:
   push:
     branches: [main]
+    # site.yml builds these. A run for them would replace a waiting run for code, then skip its checks.
+    paths-ignore: ["site/**", "brand/**"]
   pull_request:
   schedule:
     - cron: "17 7 * * *"

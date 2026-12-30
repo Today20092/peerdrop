@@ -52,7 +52,7 @@ Apply labels from [docs/agents/triage-labels.md](agents/triage-labels.md) as app
 
 ## 6. Repository controls
 
-Branch protection on `main` requires `ci-ok` and `pr-title` and keeps **Require branches to be up to date before merging (`strict`) OFF**. `main` runs full 3-OS CI on the newest push (merges close together share one run), so requiring serial rebases before every squash-merge creates unnecessary merge-queue churn on parallel PRs without catching bugs that post-merge CI misses.
+Branch protection on `main` requires `ci-ok` and `pr-title` and keeps **Require branches to be up to date before merging (`strict`) OFF**. `main` runs full 3-OS CI on the newest push that changes more than `site/` or `brand/` (merges close together share one run), so requiring serial rebases before every squash-merge creates unnecessary merge-queue churn on parallel PRs without catching bugs that post-merge CI misses.
 
 ## 7. Releases
 
@@ -68,4 +68,4 @@ git worktree remove ../peerdrop-<slug>
 git branch -d <type>/<slug>
 ```
 
-Confirm the remote branch is deleted and that `main` CI is green after merge.
+Confirm the remote branch is deleted and that `main` CI is green after merge. If a newer merge replaced your waiting `check` run, yours says cancelled: look at the newer run, which includes your commit.
