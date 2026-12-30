@@ -147,7 +147,8 @@ impl DeviceRates {
     }
 
     pub(super) fn identify(&mut self, incoming: &Arc<Incoming>) -> http::HeaderValue {
-        if self.pending.len() >= self.limit {
+        // Prune before the map would grow: the limit itself may be unbounded.
+        if self.pending.len() >= self.pending.capacity() {
             self.pending.retain(|_, socket| socket.strong_count() > 0);
         }
         self.serial += 1;
@@ -158,7 +159,9 @@ impl DeviceRates {
 
     pub(super) fn admit(&mut self, headers: &http::HeaderMap, id: EndpointId) -> Option<()> {
         let socket = self.pending.remove(headers.get(SOCKET)?)?.upgrade()?;
-        if self.devices.len() >= self.limit && !self.devices.contains_key(&id) {
+        if self.devices.len() >= self.limit.min(self.devices.capacity())
+            && !self.devices.contains_key(&id)
+        {
             // Keep rate debt across reconnects, but never accumulate unbounded IDs.
             self.devices
                 .retain(|_, bucket| Arc::strong_count(bucket) > 1 || !bucket.replenished());
@@ -329,6 +332,21 @@ mod tests {
         let replacement = Arc::new(Incoming::default());
         headers.insert(SOCKET, rates.identify(&replacement));
         assert!(rates.admit(&headers, other).is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ended_connections_are_forgotten_without_a_connection_limit() {
+        let mut rates = DeviceRates::new(1000, usize::MAX);
+        let mut headers = http::HeaderMap::new();
+        for _ in 0..1000 {
+            rates.identify(&Arc::new(Incoming::default()));
+            let admitted = Arc::new(Incoming::default());
+            headers.insert(SOCKET, rates.identify(&admitted));
+            let id = iroh::SecretKey::generate().public();
+            rates.admit(&headers, id).unwrap();
+        }
+        assert!(rates.pending.len() < 100, "{}", rates.pending.len());
+        assert!(rates.devices.len() < 100, "{}", rates.devices.len());
     }
 
     #[tokio::test(start_paused = true)]
