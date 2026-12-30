@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use super::{Exit, Reply, Result, Service, tool};
+use super::{Exit, Reply, Result, Service};
 
 const RELAY: &str = "PeerDrop Relay";
 
@@ -15,14 +15,6 @@ fn task_name(service: Service) -> &'static str {
     }
 }
 
-fn relay_command(program: &Path, home: &Path) -> String {
-    format!(
-        "\"{}\" {}",
-        program.display(),
-        arguments(Service::Relay, home)
-    )
-}
-
 fn arguments(service: Service, home: &Path) -> String {
     // Double trailing backslashes before a closing Windows argument quote.
     let home = home.display().to_string();
@@ -31,34 +23,23 @@ fn arguments(service: Service, home: &Path) -> String {
 }
 
 pub(super) fn install(service: Service, program: &Path, home: &Path) -> Result<()> {
-    match service {
-        Service::Relay => {
-            let run = relay_command(program, home);
-            tool(
-                "schtasks",
-                &["/Create", "/F", "/TN", RELAY, "/SC", "ONLOGON", "/TR", &run],
-            )?;
-            tool("schtasks", &["/Run", "/TN", RELAY]).map_err(|e| service.after_install(e))
-        }
-        Service::Serve => {
-            scheduled(service, Some(receiver_xml(program, home)?))?;
-            Ok(())
-        }
-    }
+    scheduled(service, Some(task_xml(service, program, home)?))?;
+    Ok(())
 }
 
 pub(super) fn uninstall(service: Service) -> Result<bool> {
     scheduled(service, None)
 }
 
-fn receiver_xml(program: &Path, home: &Path) -> Result<String> {
+/// The one definition of both tasks, so that their settings cannot differ.
+fn task_xml(service: Service, program: &Path, home: &Path) -> Result<String> {
     // Task Scheduler expands environment variables in both Exec fields.
     for path in [program, home] {
         if path.display().to_string().matches('%').count() > 1 {
             return Err(Reply::fail(
                 Exit::Failed,
                 "service_failed",
-                "the scheduled receiver cannot use paths with multiple percent signs",
+                "the scheduled task cannot use paths with multiple percent signs",
             ));
         }
     }
@@ -68,7 +49,7 @@ fn receiver_xml(program: &Path, home: &Path) -> Result<String> {
             .replace('>', "&gt;")
     };
     let command = escape(&program.display().to_string());
-    let args = escape(&arguments(Service::Serve, home));
+    let args = escape(&arguments(service, home));
     Ok(format!(
         r#"<Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <Triggers>
@@ -78,7 +59,7 @@ fn receiver_xml(program: &Path, home: &Path) -> Result<String> {
     </LogonTrigger>
   </Triggers>
   <Principals>
-    <Principal id="Receiver">
+    <Principal id="User">
       <UserId>current</UserId>
       <LogonType>InteractiveToken</LogonType>
       <RunLevel>LeastPrivilege</RunLevel>
@@ -91,7 +72,7 @@ fn receiver_xml(program: &Path, home: &Path) -> Result<String> {
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
     <RestartOnFailure><Interval>PT1M</Interval><Count>255</Count></RestartOnFailure>
   </Settings>
-  <Actions Context="Receiver">
+  <Actions Context="User">
     <Exec><Command>{command}</Command><Arguments>{args}</Arguments></Exec>
   </Actions>
 </Task>"#
@@ -108,8 +89,10 @@ $scheduler.Connect()
 $folder = $scheduler.GetFolder('\')
 if ($env:PEERDROP_TASK_XML) {
     $xml = $env:PEERDROP_TASK_XML.Replace('<UserId>current</UserId>', "<UserId>$sid</UserId>")
-    # TASK_CREATE, TASK_LOGON_INTERACTIVE_TOKEN. An existing job may use another home.
-    $task = $folder.RegisterTask($name, $xml, 2, $sid, $null, 3)
+    # An existing receiver may use another home: TASK_CREATE. A relay's task is updated: TASK_CREATE_OR_UPDATE.
+    $flags = if ($name -eq 'PeerDrop Relay') { 6 } else { 2 }
+    # TASK_LOGON_INTERACTIVE_TOKEN
+    $task = $folder.RegisterTask($name, $xml, $flags, $sid, $null, 3)
     $null = $task.Run($null)
 } else {
     try { $task = $folder.GetTask($name) } catch {
@@ -127,7 +110,7 @@ if ($env:PEERDROP_TASK_XML) {
 }
 "#;
 
-/// Registers and starts the receiver's task from `xml`, or stops and removes the task of `service`.
+/// Registers and starts the task of `service` from `xml`, or stops and removes it.
 fn scheduled(service: Service, xml: Option<String>) -> Result<bool> {
     let mut command = Command::new("powershell.exe");
     command.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT]);
@@ -144,17 +127,22 @@ fn scheduled(service: Service, xml: Option<String>) -> Result<bool> {
             "could not start Windows PowerShell to manage the scheduled task",
         )
     })?;
-    receiver_result(output.status.code(), xml.is_some())
+    task_result(service, output.status.code(), xml.is_some())
 }
 
-fn receiver_result(code: Option<i32>, installing: bool) -> Result<bool> {
+fn task_result(service: Service, code: Option<i32>, installing: bool) -> Result<bool> {
     match code {
         Some(0) => Ok(true),
         Some(44) if !installing => Ok(false),
-        _ if installing => Err(Service::Serve.after_install(Reply::fail(
+        _ if installing => Err(service.after_install(Reply::fail(
             Exit::Failed,
             "service_failed",
-            "Windows could not register or start the receiver. An existing task may use another home.",
+            match service {
+                Service::Relay => "Windows could not register or start the relay",
+                Service::Serve => {
+                    "Windows could not register or start the receiver. An existing task may use another home."
+                }
+            },
         ))),
         _ => Err(Reply::fail(
             Exit::Failed,
@@ -170,15 +158,17 @@ mod tests {
 
     #[test]
     fn a_failed_install_never_authorizes_removing_an_existing_task() {
-        let reply = receiver_result(Some(1), true).unwrap_err();
+        let reply = task_result(Service::Serve, Some(1), true).unwrap_err();
         let steps = reply.get("next_steps").unwrap();
         assert_eq!(steps[0]["args"][2], "status");
         assert_eq!(steps[1]["args"][2], "uninstall");
         assert_eq!(steps[1]["ready"], false);
         assert_eq!(steps[1]["needs"], serde_json::json!(["approval"]));
-        assert!(receiver_result(Some(44), true).is_err());
-        assert!(!receiver_result(Some(44), false).unwrap());
-        assert!(receiver_result(Some(1), false).is_err());
+        let relay = task_result(Service::Relay, Some(1), true).unwrap_err();
+        assert_eq!(relay.get("next_steps").unwrap()[1]["args"][1], "relay");
+        assert!(task_result(Service::Serve, Some(44), true).is_err());
+        assert!(!task_result(Service::Serve, Some(44), false).unwrap());
+        assert!(task_result(Service::Serve, Some(1), false).is_err());
     }
 
     // The real script with a scheduler that, like Windows, forgets a task before its process ends.
@@ -216,39 +206,35 @@ function New-Object {
     }
 
     #[test]
-    fn relay_keeps_its_command() {
+    fn both_tasks_run_on_battery_without_a_time_limit() {
         assert_eq!(RELAY, "PeerDrop Relay");
-        assert_eq!(
-            relay_command(
-                Path::new(r"C:\Program Files\peerdrop.exe"),
-                Path::new(r"C:\my home\")
-            ),
-            r#""C:\Program Files\peerdrop.exe" --home "C:\my home\\" relay run"#
-        );
-    }
-
-    #[test]
-    fn receiver_is_interactive_and_restarts_without_a_time_limit() {
-        let xml = receiver_xml(
-            Path::new(r"C:\A & B\peerdrop.exe"),
-            Path::new(r"C:\家 $x & 100%\"),
-        )
-        .expect("valid paths");
-        assert!(xml.contains(r"<Command>C:\A &amp; B\peerdrop.exe</Command>"));
-        assert!(xml.contains(
-            r#"<Arguments>--home "C:\家 $x &amp; 100%\\" serve --no-events</Arguments>"#
-        ));
-        assert_eq!(xml.matches("<UserId>current</UserId>").count(), 2);
-        assert!(xml.contains("<LogonType>InteractiveToken</LogonType>"));
-        assert!(xml.contains("<RunLevel>LeastPrivilege</RunLevel>"));
-        assert_eq!(
-            xml.matches("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>")
-                .count(),
-            2
-        );
-        assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
-        assert!(xml.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
-        assert!(xml.contains("<RestartOnFailure><Interval>PT1M</Interval><Count>255</Count>"));
-        assert!(receiver_xml(Path::new(r"C:\p.exe"), Path::new(r"C:\%TEMP%")).is_err());
+        let program = Path::new(r"C:\A & B\peerdrop.exe");
+        let settings = [
+            (Service::Relay, "relay run"),
+            (Service::Serve, "serve --no-events"),
+        ]
+        .map(|(service, command)| {
+            let xml =
+                task_xml(service, program, Path::new(r"C:\家 $x & 100%\")).expect("valid paths");
+            assert!(xml.contains(r"<Command>C:\A &amp; B\peerdrop.exe</Command>"));
+            assert!(xml.contains(&format!(
+                r#"<Arguments>--home "C:\家 $x &amp; 100%\\" {command}</Arguments>"#
+            )));
+            assert_eq!(xml.matches("<UserId>current</UserId>").count(), 2);
+            assert!(xml.contains("<LogonType>InteractiveToken</LogonType>"));
+            assert!(xml.contains("<RunLevel>LeastPrivilege</RunLevel>"));
+            assert!(task_xml(service, program, Path::new(r"C:\%TEMP%")).is_err());
+            let settings = xml.split("<Settings>").nth(1).unwrap();
+            settings.split("</Settings>").next().unwrap().to_owned()
+        });
+        assert_eq!(settings[0], settings[1]);
+        for setting in [
+            "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
+            "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>",
+            "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
+            "<RestartOnFailure><Interval>PT1M</Interval><Count>255</Count>",
+        ] {
+            assert!(settings[0].contains(setting), "{setting}");
+        }
     }
 }
