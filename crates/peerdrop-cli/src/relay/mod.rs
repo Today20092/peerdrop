@@ -463,9 +463,7 @@ impl Running {
         );
         let book = Arc::new(book);
         config.directory = Some(book.clone());
-        let relay = config
-            .start(start.listener)
-            .map_err(|e| usage(e.to_string()))?;
+        let relay = config.start(start.listener)?;
         Ok(Self { url, relay, book })
     }
 }
