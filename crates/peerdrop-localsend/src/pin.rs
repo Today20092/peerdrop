@@ -8,12 +8,15 @@ use hyper::StatusCode;
 
 /// From one address, as many wrong PINs as LocalSend allows.
 const PER_ADDRESS: usize = 3;
-/// From all addresses together: an address is cheap to change.
+/// From all addresses together, since an address is cheap to change: past this,
+/// one more each `LOCK / IN_ALL`.
 const IN_ALL: usize = 20;
 /// How long one counts.
 const LOCK: Duration = Duration::from_secs(10 * 60);
+const SPACING: Duration = Duration::from_secs(LOCK.as_secs() / IN_ALL as u64);
 
-/// What still counts, at most [`IN_ALL`] while [`Tries::locked`] is asked first.
+/// What still counts: at most about twice [`IN_ALL`] while [`Tries::locked`] is
+/// asked first.
 #[derive(Default)]
 pub(crate) struct Tries(Vec<(IpAddr, Instant)>);
 
@@ -22,7 +25,13 @@ impl Tries {
     pub(crate) fn locked(&mut self, ip: IpAddr, now: Instant) -> bool {
         self.0.retain(|(_, at)| now.duration_since(*at) < LOCK);
         let here = self.0.iter().filter(|(from, _)| *from == ip).count();
-        here >= PER_ADDRESS || self.0.len() >= IN_ALL
+        let just_now = |(_, at): &(IpAddr, Instant)| now.duration_since(*at) < SPACING;
+        here >= PER_ADDRESS || self.0.len() >= IN_ALL && self.0.last().is_some_and(just_now)
+    }
+
+    /// What counted against `ip` counts no more.
+    pub(crate) fn forget(&mut self, ip: IpAddr) {
+        self.0.retain(|(from, _)| *from != ip);
     }
 
     pub(crate) fn add(&mut self, ip: IpAddr, now: Instant) {
@@ -45,7 +54,7 @@ impl Tries {
         let given = given.ok_or(StatusCode::UNAUTHORIZED)?;
         // Digests, compared in constant time.
         if blake3::hash(given.as_bytes()) == blake3::hash(required.as_bytes()) {
-            self.0.retain(|(from, _)| *from != ip);
+            self.forget(ip);
             Ok(())
         } else {
             self.add(ip, now);
@@ -59,7 +68,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wrong_tries_lock_an_address_then_everybody_and_run_out() {
+    fn wrong_tries_lock_an_address_then_slow_everybody_and_run_out() {
         let ip = |n: u8| IpAddr::from([10, 0, 0, n]);
         let wrong = Err(StatusCode::UNAUTHORIZED);
         let locked = Err(StatusCode::TOO_MANY_REQUESTS);
@@ -81,8 +90,17 @@ mod tests {
         }
         assert_eq!(try_(ip(99), Some("1234"), now), locked);
         assert_eq!(try_(ip(99), None, now), locked);
-        assert_eq!(tries.0.len(), IN_ALL, "bounded");
-        let later = now + LOCK;
+        // Not shut for good: one more each while, also for the right PIN.
+        let next = now + SPACING;
+        assert_eq!(try_(ip(98), Some("0000"), next), wrong);
+        assert_eq!(try_(ip(99), Some("1234"), next), locked);
+        assert_eq!(try_(ip(99), Some("1234"), next + SPACING), Ok(()));
+        assert_eq!(
+            try_(ip(1), Some("1234"), next + SPACING),
+            locked,
+            "its own three"
+        );
+        let later = next + LOCK;
         assert_eq!(tries.check(ip(1), "1234", Some("1234"), later), Ok(()));
         assert!(tries.0.is_empty());
     }

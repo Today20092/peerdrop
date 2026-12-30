@@ -1329,6 +1329,45 @@ async fn offers_that_end_without_a_yes_are_soon_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_yes_clears_what_ended_without_one() {
+    let mut b = start("Bravo").await;
+    let a = device(Identity::generate().unwrap());
+    for yes in [false, false, true, false, false, true] {
+        let items = vec![file("a.txt", b"a")];
+        let sending = send(&a, b.peer(), items, Cancel::never(), Events::default());
+        let (_, _, answer) = b.offer().await;
+        let _ = answer.send(if yes {
+            Ok(b.yes(Cancel::never()))
+        } else {
+            Err(DeclineReason::UserDeclined)
+        });
+        assert_eq!(done(sending).await.error, None);
+        if yes {
+            b.report().await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_returns_at_once_from_a_device_that_says_nothing() {
+    // It takes connections and never answers on them.
+    let silent = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let peer = Peer {
+        addr: silent.local_addr().unwrap(),
+        fingerprint: "AB".repeat(32),
+    };
+    let a = device(Identity::generate().unwrap());
+    let cancel = Canceller::default();
+    let (events, mut offered) = when(|e| matches!(e, Event::Offered));
+    let items = vec![file("a.txt", b"a")];
+    let sending = send(&a, peer, items, cancel.token(), events);
+    timeout(WAIT, offered.recv()).await.unwrap();
+    cancel.cancel();
+    let report = timeout(IDLE / 2, sending).await.unwrap().unwrap();
+    assert!(report.cancelled);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_sender_that_trickles_is_cut_off() {
     let mut b = start("Bravo").await;
     let upload = accepted(&mut b, json!({ "f": meta("f", "a", 1 << 20) })).await;

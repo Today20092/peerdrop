@@ -18,10 +18,12 @@ const ANNOUNCE_EVERY: Duration = Duration::from_secs(30);
 const REGISTER_TIMEOUT: Duration = Duration::from_secs(15);
 /// Answers at once. A device left out is answered at its next announcement.
 const LOOKUPS: usize = 8;
-/// Anyone can multicast anything. Within this time a device is listed once, one
-/// address as `PER_ADDRESS` devices at most, and `HEARD` in all.
+/// Anyone can multicast anything. Within this time a device is listed `REPEATS`
+/// times at most (LocalSend repeats an announcement in case the answer to one
+/// fails), one address `PER_ADDRESS` times, and `HEARD` in all.
 const QUIET: Duration = Duration::from_secs(5);
-const PER_ADDRESS: usize = 4;
+const REPEATS: usize = 3;
+const PER_ADDRESS: usize = 4 * REPEATS;
 const HEARD: usize = 256;
 
 /// The answers that run, one per device and address. Dropping it ends them.
@@ -43,7 +45,7 @@ impl Heard {
         let here = self.0.iter().filter(|(_, from, _)| *from == ip);
         if self.0.len() >= HEARD
             || here.count() >= PER_ADDRESS
-            || self.0.iter().any(|(known, ..)| *known == key)
+            || self.0.iter().filter(|(known, ..)| *known == key).count() >= REPEATS
         {
             return false;
         }
@@ -214,16 +216,19 @@ mod tests {
         };
         let now = Instant::now();
         let mut heard = Heard::default();
-        for port in 0..PER_ADDRESS as u16 {
-            assert!(heard.news(&peer(1, port), now));
+        for _ in 0..REPEATS {
+            assert!(heard.news(&peer(1, 0), now));
         }
-        assert!(!heard.news(&peer(1, 0), now), "heard lately");
-        assert!(!heard.news(&peer(1, 9), now), "address full");
+        assert!(!heard.news(&peer(1, 0), now), "heard enough lately");
+        for n in REPEATS..PER_ADDRESS {
+            assert!(heard.news(&peer(1, n as u16), now));
+        }
+        assert!(!heard.news(&peer(1, 99), now), "address full");
         for n in 0..HEARD as u16 {
             heard.news(&peer(n + 2, 1), now);
         }
         assert_eq!(heard.0.len(), HEARD);
-        assert!(heard.news(&peer(1, 9), now + QUIET));
+        assert!(heard.news(&peer(1, 99), now + QUIET));
     }
 
     /// An announcement is only a claim, and is answered with `/register` over
@@ -261,8 +266,12 @@ mod tests {
 
         heard(&local, &host, &mut lookups, &message, from);
         heard(&local, &host, &mut lookups, &message, from);
-        assert!(!seen.recv().await.unwrap().proven);
-        assert!(seen.try_recv().is_err(), "once for now");
+        heard(&local, &host, &mut lookups, &message, from);
+        heard(&local, &host, &mut lookups, &message, from);
+        for _ in 0..REPEATS {
+            assert!(!seen.recv().await.unwrap().proven);
+        }
+        assert!(seen.try_recv().is_err(), "enough for now");
         assert_eq!(lookups.tasks.len(), 1, "one answer at a time");
 
         let acceptor = tokio_rustls::TlsAcceptor::from(phone.server_config().unwrap());

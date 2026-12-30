@@ -20,8 +20,9 @@
 //!
 //! # Limits on strangers
 //!
-//! - Three wrong PINs from one address, or twenty from all together, lock offers
-//!   for up to 10 minutes. So do as many offers that end without a yes.
+//! - Three wrong PINs from one address lock its offers for up to 10 minutes;
+//!   after twenty from all together, one more is taken every 30 s. Offers that
+//!   end without a yes count the same way, until that address hears a yes.
 //! - A question stays open for 3 minutes at most ([`Host::answer_within`]).
 //! - An accepted sender moves 16 KiB in each idle period, or the rest of a file.
 //! - A connection of an address without the open session lasts two idle periods

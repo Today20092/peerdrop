@@ -291,6 +291,8 @@ async fn run(
             return;
         }
     };
+    // A yes: what ended without one before it counts no more.
+    lock(&local.shared.noes).forget(session.ip);
     let (report, late) = receive(&local, &session, &offer, theirs, accepted, reply).await;
     // Before the session is free, so a stop returns only after it.
     host.finished(offer.id, report);

@@ -123,7 +123,8 @@ fn decode(value: &str) -> Option<String> {
             out.push(u8::from_str_radix(value.get(i + 1..i + 3)?, 16).ok()?);
             i += 3;
         } else {
-            out.push(bytes[i]);
+            // As forms write a space, and LocalSend does in a PIN.
+            out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
             i += 1;
         }
     }
@@ -151,6 +152,7 @@ mod tests {
         assert_eq!(param(Some(&raw), "sessionId").unwrap(), "s1");
         assert_eq!(param(Some(&raw), "token").unwrap(), token);
         assert_eq!(param(Some("x=%zz"), "x"), None);
+        assert_eq!(param(Some("pin=a+b%2Bc"), "pin").unwrap(), "a b+c");
     }
 
     #[test]

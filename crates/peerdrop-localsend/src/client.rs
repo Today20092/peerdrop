@@ -557,17 +557,20 @@ impl LocalSend {
         let answer = tokio::select! {
             biased;
             () = cancel.cancelled() => {
-                // It ends its question on this, before any session has a name.
-                if !asking.is_finished() {
-                    client.cancel(None, cancel_wait).await;
-                }
-                // A yes that crossed it is cancelled by name. Otherwise the
-                // connection closes with the client.
-                if !asking.is_finished() {
-                    asking.abort();
-                } else if let Ok(Ok(Answer::Accepted(accept))) = asking.await {
-                    client.cancel(Some(&accept.session_id), cancel_wait).await;
-                }
+                // On its own, so that a silent device does not hold the caller.
+                tokio::spawn(async move {
+                    // It ends its question on this, before any session has a name.
+                    if !asking.is_finished() {
+                        client.cancel(None, cancel_wait).await;
+                    }
+                    // A yes that crossed it is cancelled by name. Otherwise the
+                    // connection closes with the client.
+                    if !asking.is_finished() {
+                        asking.abort();
+                    } else if let Ok(Ok(Answer::Accepted(accept))) = asking.await {
+                        client.cancel(Some(&accept.session_id), cancel_wait).await;
+                    }
+                });
                 cancelled(report);
                 return Ok(());
             }
