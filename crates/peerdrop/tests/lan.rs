@@ -8,6 +8,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::process::{Child, Command};
 use std::sync::Arc;
+use std::time::Duration;
 
 use common::{Receiver, SOON, noise, profile};
 use peerdrop::lan_quic::LanQuic;
@@ -555,4 +556,155 @@ async fn a_node_goes_over_tcp_where_udp_does_not_arrive() {
     let here = Node::start(with_tcp(true)).await.unwrap();
     assert!(here.connect_v2(&blocked, within, None).await.is_err());
     assert_eq!(there.host.offers.lock().unwrap().len(), 2);
+}
+
+/// How the way between two peers is now.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    Good,
+    /// 300 ms each way, and every tenth packet is lost.
+    Bad,
+    /// Nothing comes through.
+    Cut,
+}
+
+/// A network between two peers of [`LanQuic`].
+struct Network {
+    addr: SocketAddr,
+    way: tokio::sync::watch::Sender<Way>,
+}
+
+impl Network {
+    async fn to(there: SocketAddr) -> Self {
+        let bind = || tokio::net::UdpSocket::bind("127.0.0.1:0");
+        let near = Arc::new(bind().await.unwrap());
+        let far = Arc::new(bind().await.unwrap());
+        let addr = near.local_addr().unwrap();
+        let (way, now) = tokio::sync::watch::channel(Way::Good);
+        tokio::spawn(async move {
+            let mut here = None;
+            let (mut a, mut b) = (vec![0; 65536], vec![0; 65536]);
+            for packet in 1u64.. {
+                let (bytes, out, to) = tokio::select! {
+                    got = near.recv_from(&mut a) => {
+                        let Ok((len, from)) = got else { continue };
+                        here = Some(from);
+                        (a[..len].to_vec(), &far, there)
+                    }
+                    got = far.recv_from(&mut b) => {
+                        let (Ok((len, _)), Some(here)) = (got, here) else { continue };
+                        (b[..len].to_vec(), &near, here)
+                    }
+                };
+                match *now.borrow() {
+                    Way::Good => drop(out.try_send_to(&bytes, to)),
+                    Way::Bad if packet % 10 > 0 => {
+                        let out = out.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(300)).await;
+                            let _ = out.send_to(&bytes, to).await;
+                        });
+                    }
+                    Way::Bad | Way::Cut => {}
+                }
+            }
+        });
+        Self { addr, way }
+    }
+}
+
+/// Two programs with one key send one delivery, each over a network of its own.
+/// The first one is stuck after [`PART`], and the second waits for its turn.
+struct Rivals {
+    there: Receiver,
+    networks: [Network; 2],
+    first: tokio::task::JoinHandle<(SendReport, u64)>,
+    second: tokio::task::JoinHandle<(SendReport, u64)>,
+    whole: Vec<u8>,
+    _home: tempfile::TempDir,
+}
+
+impl Rivals {
+    async fn start(key: u8) -> Self {
+        let (there, listener) = listening(Quic, key).await;
+        let id = listener.id();
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("big");
+        let whole = noise(1_000_000);
+        std::fs::write(&path, &whole).unwrap();
+        let networks = [
+            Network::to(listener.addr()).await,
+            Network::to(listener.addr()).await,
+        ];
+        let dial = async |to: SocketAddr| {
+            let me = bind(Quic, key + 1);
+            let session = me.connect(&id, &[to], Some(&profile())).await.unwrap();
+            (me, session)
+        };
+        let send = |(me, session): (Lan, Session), stuck| {
+            let path = path.clone();
+            tokio::spawn(async move {
+                let sent = deliver(session, &path, stuck).await;
+                me.close().await;
+                sent
+            })
+        };
+        let first = send(dial(networks[0].addr).await, true);
+        let inbox = there.host.inbox.clone();
+        common::until("the part is on disk", || {
+            let parts = common::partials(&inbox);
+            let mut sizes = parts.iter().flat_map(std::fs::metadata);
+            sizes.any(|m| m.len() as usize >= PART - 32)
+        })
+        .await;
+        let second = send(dial(networks[1].addr).await, false);
+        // Until its offer is there and waits, which nothing tells.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        Self {
+            there,
+            networks,
+            first,
+            second,
+            whole,
+            _home: home,
+        }
+    }
+
+    /// The first one keeps its turn for longer than a dead one would.
+    async fn nobody_ends(&self) {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert!(!self.first.is_finished() && !self.second.is_finished());
+        assert_eq!(self.there.host.offers.lock().unwrap().len(), 1);
+    }
+}
+
+/// A live sender behind a slow network that loses packets keeps its turn. Once
+/// nothing comes from it any more, the retry is let in, and well before the
+/// 30 s after which QUIC gives it up.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_silence_ends_the_turn_of_a_far_sender() {
+    let rivals = Rivals::start(20).await;
+    rivals.networks[0].way.send_replace(Way::Bad);
+    rivals.nobody_ends().await;
+    rivals.networks[0].way.send_replace(Way::Cut);
+    let soon = tokio::time::timeout(Duration::from_secs(15), rivals.second).await;
+    let (report, resumed) = soon.unwrap().unwrap();
+    assert!(report.arrived(), "{report:?}");
+    assert_eq!(resumed as usize, PART - 32);
+    assert!(rivals.there.files() == [("big".to_owned(), rivals.whole)]);
+    rivals.first.abort();
+}
+
+/// When the retry is silent too, the network is at fault, and nobody is dead.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_network_ends_no_turn() {
+    let rivals = Rivals::start(30).await;
+    for way in [Way::Cut, Way::Good] {
+        for network in &rivals.networks {
+            network.way.send_replace(way);
+        }
+        rivals.nobody_ends().await;
+    }
+    rivals.first.abort();
+    rivals.second.abort();
 }
