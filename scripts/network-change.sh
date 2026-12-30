@@ -149,6 +149,14 @@ now_ms() {
     now=${up/./}0
 }
 
+# When a noticed that its attempt was over. It counts the attempt then, and only
+# after that closes the connection.
+note_end() { # file
+    until [ -s home-a/connections.json ]; do sleep 0.01; done
+    now_ms
+    echo "$now" > "$1"
+}
+
 head -c $size /dev/urandom > big
 
 for ns in a b; do up $ns eth; done
@@ -167,9 +175,15 @@ for pair in "local_only local_only" "local_only auto" "auto local_only"; do
     down a eth
     now_ms
     from=$now
+    rm -f ended
+    note_end ended &
+    noting=$!
     wait $sending || true
     now_ms
-    took=$((now - from))
+    closed=$((now - from))
+    sleep 0.1
+    kill $noting 2>/dev/null || true
+    took=$(($(cat ended 2>/dev/null || echo $now) - from))
     check "$name: a says that the way was lost" grep -q '"no_route"' $name.out || cat $name.out
     sleep 1
     stop_capture
@@ -181,7 +195,9 @@ for pair in "local_only local_only" "local_only auto" "auto local_only"; do
     else
         check "$name: a sent $out bytes over wifi and its VPN" [ "$out" = 0 ]
         # It looks every 100 ms (`LOOK` in route.rs).
-        check "$name: a stopped after $took ms" [ $took -lt 600 ]
+        # Closing is not timed: QUIC keeps a closed connection for three of its
+        # timeouts (RFC 9000, 10.2), about 1 s more if a path was just opened.
+        check "$name: a stopped after $took ms, and ended after $closed ms" [ $took -lt 600 ]
     fi
     check "$name: no file looks finished, and the part is kept" [ ! -e b-inbox/big -a "$(arrived)" -gt 20000000 ]
     up a eth

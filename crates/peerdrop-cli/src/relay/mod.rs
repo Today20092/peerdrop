@@ -1344,20 +1344,37 @@ mod tests {
         let store = store(dir.path(), &world, &[]);
         // Three closed names in the same range must not displace a favourite.
         store.measured(&relay.running.url, 2 << 20, Duration::from_secs(1), now());
+        // How late the computer wakes a sleeper says whether it was the
+        // computer that took long, or the probe.
+        let late = Arc::new(AtomicU64::new(0));
+        let latest = Arc::clone(&late);
+        tokio::spawn(async move {
+            let nap = Duration::from_millis(10);
+            loop {
+                let begun = std::time::Instant::now();
+                tokio::time::sleep(nap).await;
+                let over = begun.elapsed().saturating_sub(nap).as_millis() as u64;
+                latest.fetch_max(over, Ordering::Relaxed);
+            }
+        });
+        let in_time = |took: Duration| {
+            let late = late.load(Ordering::Relaxed);
+            let bound = crate::volunteer::PROBE + Duration::from_millis(500);
+            assert!(took <= bound, "{took:?}, and a sleeper woke {late} ms late");
+        };
         let begun = std::time::Instant::now();
         let chosen = store.candidates(now()).await;
         let took = begun.elapsed();
         assert_eq!(chosen, std::slice::from_ref(&relay.running.url));
         assert_eq!(accepted.load(Ordering::Relaxed), 2);
-        let bound = crate::volunteer::PROBE + Duration::from_millis(500);
-        assert!(took <= bound, "{took:?}");
+        in_time(took);
         // If nobody answers, even the previous favourite should keep its score.
         let scores = || std::fs::read(dir.path().join("notes.json")).unwrap();
         let before = scores();
         relay.running.stop().await;
         let begun = std::time::Instant::now();
         assert!(store.candidates(now()).await.is_empty());
-        assert!(begun.elapsed() <= bound, "{:?}", begun.elapsed());
+        in_time(begun.elapsed());
         assert_eq!(accepted.load(Ordering::Relaxed), 4);
         assert_eq!(scores(), before);
     }

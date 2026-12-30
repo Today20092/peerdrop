@@ -159,12 +159,40 @@ impl Serve {
     }
 
     fn until(&mut self, event: &str) -> Value {
+        let mut before = Vec::new();
         loop {
-            let line = self.lines.recv_timeout(SOON).expect(event);
+            let line = match self.lines.recv_timeout(SOON) {
+                Ok(line) => line,
+                Err(e) => panic!("{event}: {e}, after {before:?}"),
+            };
             if line["event"] == event {
                 return line;
             }
+            before.push(line);
         }
+    }
+
+    /// The question that `sending` leads to. A sender that ends without one
+    /// says why.
+    fn asked_by(&mut self, sending: &mut Child) -> Value {
+        let begun = std::time::Instant::now();
+        let mut before = Vec::new();
+        while begun.elapsed() < SOON {
+            match self.lines.recv_timeout(Duration::from_millis(100)) {
+                Ok(line) if line["event"] == "asked" => return line,
+                Ok(line) => before.push(line),
+                Err(_) if sending.try_wait().unwrap().is_some() => break,
+                Err(_) => {}
+            }
+        }
+        let _ = sending.kill();
+        let mut said = String::new();
+        let out = sending.stdout.as_mut().unwrap();
+        std::io::Read::read_to_string(out, &mut said).unwrap();
+        panic!(
+            "nobody was asked in {:?}: the sender said {said:?}, the receiver {before:?}",
+            begun.elapsed()
+        );
     }
 }
 
@@ -2966,8 +2994,8 @@ async fn a_private_network_is_enough_and_no_other_is_used() {
             .unwrap()
     };
     let before = servers.relayed();
-    let sending = asked(&servers.relay, &servers.relay, "over");
-    let offer = serve.until("asked");
+    let mut sending = asked(&servers.relay, &servers.relay, "over");
+    let offer = serve.asked_by(&mut sending);
     a.run(&["approve", offer["id"].as_str().unwrap()]);
     let (code, reply) = ended(&sending.wait_with_output().unwrap());
     assert_eq!(code, 0, "{reply}");
