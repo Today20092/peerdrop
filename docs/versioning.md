@@ -143,7 +143,7 @@ The [verification kit](protocol/conformance.md), `peerdrop_kit`, is at 1.1.0. A 
 | `peerdrop-web` | 0.1.0 | WebAssembly for the browser demo |
 | `peerdrop-py` | 0.1.0 | Build the Python reference peer locally |
 | `peerdrop-local` | 0.3.2 | The private Node.js and Bun example takes the Rust library's version when packed |
-| `peerdrop-localsend` | 0.1.0 | A Rust app can exchange files with LocalSend |
+| `peerdrop-localsend` | 0.1.1 | A Rust app can exchange files with LocalSend |
 | `peerdrop-sendme` | 0.1.1 | A Rust app can exchange files with sendme |
 | `peerdrop-wormhole` | 0.1.1 | A Rust app can exchange files with Magic Wormhole programs |
 

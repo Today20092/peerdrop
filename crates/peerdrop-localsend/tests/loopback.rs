@@ -636,6 +636,102 @@ async fn stop_drops_a_question_that_is_open() {
     assert_ne!(ends(&done(sending).await), [SendEnd::Received]);
 }
 
+async fn returned(b: &mut Device) {
+    let ended = timeout(WAIT, &mut b.running).await.unwrap();
+    assert_eq!(ended.unwrap(), Ok(()));
+    assert_eq!(b.local.port(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receive_finishes_after_hiding_and_nobody_else_gets_in() {
+    let mut b = start("Bravo").await;
+    let port = b.port();
+    let files = json!({ "f": meta("f", "a.txt", 5), "g": meta("g", "b.txt", 5) });
+    let upload = accepted(&mut b, files).await;
+    let mut first = open(port, &upload("f"), 5, b"he").await;
+    b.local.set_open(false);
+
+    // Not even from the address of the sender.
+    let me = info(&"EF".repeat(32)).to_string();
+    assert_eq!(post(port, "register", me.as_bytes()).await.0, 403);
+    let another = offer(json!({ "h": meta("h", "c.txt", 5) }));
+    assert_eq!(post(port, "prepare-upload", &another).await.0, 403);
+    assert!(b.offers.try_recv().is_err() && b.seen.try_recv().is_err());
+
+    // Another address does not even get a handshake. macOS has one loopback only.
+    #[cfg(not(target_os = "macos"))]
+    {
+        let stranger = tokio::net::TcpSocket::new_v4().unwrap();
+        stranger.bind(([127, 0, 0, 2], 0).into()).unwrap();
+        let mut tcp = stranger
+            .connect((Ipv4Addr::LOCALHOST, port).into())
+            .await
+            .unwrap();
+        let read = timeout(IDLE, tcp.read(&mut [0; 1])).await;
+        assert!(!matches!(read.unwrap(), Ok(n) if n > 0));
+    }
+
+    // The file on its way arrives, and so does the one that had not begun.
+    first.write_all(b"llo").await.unwrap();
+    assert_eq!(answer(first).await.0, 200);
+    assert!(!b.running.is_finished());
+    assert_eq!(post(port, &upload("g"), b"hello").await.0, 200);
+    let report = b.report().await;
+    assert_eq!(statuses(&report), [(Status::Saved, None); 2]);
+    assert!(!report.cancelled);
+    assert_eq!(b.files(), ["a.txt", "b.txt"]);
+    returned(&mut b).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hiding_ends_an_open_question_and_a_run_that_does_nothing() {
+    let mut b = start("Bravo").await;
+    let a = device(Identity::generate().unwrap());
+    let items = vec![file("a.txt", b"a")];
+    let sending = send(&a, b.peer(), items, Cancel::never(), Events::default());
+    let (_, gone, _answer) = b.offer().await;
+    b.local.set_open(false);
+    timeout(WAIT, gone.cancelled()).await.unwrap();
+    returned(&mut b).await;
+    assert_ne!(ends(&done(sending).await), [SendEnd::Received]);
+
+    // Hidden, it does not start either.
+    let hidden = start_hidden(&b.local).await;
+    assert_eq!(hidden, Ok(()));
+}
+
+/// Runs a device that is hidden already.
+async fn start_hidden(local: &LocalSend) -> Result<(), Error> {
+    let host = Arc::new(TestHost {
+        alias: "Bravo".into(),
+        pin: None,
+        answer_within: WAIT,
+        offers: mpsc::unbounded_channel().0,
+        finished: mpsc::unbounded_channel().0,
+        seen: mpsc::unbounded_channel().0,
+    });
+    timeout(WAIT, local.run(host, Cancel::never()))
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shown_again_during_a_receive_it_goes_on_and_takes_offers() {
+    let mut b = start("Bravo").await;
+    let port = b.port();
+    let upload = accepted(&mut b, json!({ "f": meta("f", "a.txt", 5) })).await;
+    b.local.set_open(false);
+    b.local.set_open(true);
+    assert_eq!(post(port, &upload("f"), b"hello").await.0, 200);
+    assert!(!b.report().await.cancelled);
+    let upload = accepted(&mut b, json!({ "f": meta("f", "b.txt", 5) })).await;
+    assert_eq!(post(port, &upload("f"), b"hello").await.0, 200);
+    b.report().await;
+    assert_eq!(b.files(), ["a.txt", "b.txt"]);
+    b.stop.cancel();
+    returned(&mut b).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn another_certificate_than_the_expected_one_gets_nothing() {
     let mut b = start("Bravo").await;

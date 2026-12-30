@@ -56,8 +56,8 @@ pub(crate) async fn serve(
             continue;
         };
         let ip = remote.ip().to_canonical();
-        // Not from this network, or full: drop it rather than queue it.
-        if !is_local(ip) {
+        // Not from this network, hidden, or full: drop it rather than queue it.
+        if !is_local(ip) || !local.is_open() && !local.in_session(ip) {
             continue;
         }
         let Some(from_ip) = IpSlot::take(&per_ip, ip) else {
@@ -173,6 +173,11 @@ async fn handle(
             local.port(),
         )
     };
+    // Hidden: only the accepted receive goes on, and nobody learns more.
+    if !local.is_open() && !matches!(path.as_str(), "/upload" | "/cancel") {
+        receive::drain(request.into_body(), local.idle).await;
+        return status(StatusCode::FORBIDDEN);
+    }
     match (method, path.as_str()) {
         (Method::GET, "/info") => json(&me()),
         (Method::POST, "/register") => {

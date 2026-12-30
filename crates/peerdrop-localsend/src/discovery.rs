@@ -246,6 +246,29 @@ mod tests {
         assert!(heard.news(&peer(1, 99), now + QUIET));
     }
 
+    #[test]
+    fn made_up_devices_do_not_crowd_out_a_proven_one() {
+        let local = LocalSend::new(Identity::generate().unwrap());
+        let seen = |n: u16, proven| Seen {
+            peer: Peer {
+                addr: SocketAddr::from(([10, 0, (n >> 8) as u8, n as u8], 1)),
+                fingerprint: "a".into(),
+            },
+            info: Profile {
+                alias: "Alpha".into(),
+                model: None,
+                kind: DeviceKind::Phone,
+            },
+            proven,
+        };
+        for n in 0..HEARD as u16 {
+            assert!(local.news(&seen(n, false)));
+        }
+        let another = HEARD as u16;
+        assert!(!local.news(&seen(another, false)));
+        assert!(local.news(&seen(another, true)));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_device_that_slept_announces_once_and_not_for_every_missed_turn() {
         let local = LocalSend::new(Identity::generate().unwrap());

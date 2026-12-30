@@ -23,7 +23,8 @@
 //! - Three wrong PINs from one address lock its offers for up to 10 minutes;
 //!   after twenty from all together, one more is taken every 30 s. Offers that
 //!   end without a yes count the same way, until that address hears a yes.
-//! - A question stays open for 3 minutes at most ([`Host::answer_within`]).
+//! - A question stays open for 3 minutes, or as long as the app chooses, 10 at
+//!   most ([`Host::answer_within`]). Only one is open at a time.
 //! - An accepted sender moves 16 KiB in each idle period, or the rest of a file.
 //! - A connection of an address without the open session lasts two idle periods
 //!   at most.
@@ -186,7 +187,9 @@ pub trait Host: Send + Sync + 'static {
         None
     }
 
-    /// How long the person has to answer, 3 minutes at most and by default.
+    /// How long the person has to answer: 3 minutes by default, 10 at most. No
+    /// other offer is asked about meanwhile, so with a longer time a stranger who
+    /// lets each question run out can keep others waiting for longer.
     fn answer_within(&self) -> Duration {
         receive::PROMPT
     }
@@ -220,6 +223,8 @@ struct Shared {
     running: AtomicBool,
     /// Set while it stops: no new offer is taken.
     closing: AtomicBool,
+    /// See [`LocalSend::set_open`].
+    open: watch::Sender<bool>,
     /// The one incoming session that LocalSend allows at a time.
     session: watch::Sender<Option<Arc<receive::Session>>>,
     /// Wrong PINs, and offers that ended without a yes. Kept over a stop and a
@@ -242,6 +247,7 @@ impl LocalSend {
                 announce_now: Notify::new(),
                 running: AtomicBool::new(false),
                 closing: AtomicBool::new(false),
+                open: watch::Sender::new(true),
                 session: watch::Sender::new(None),
                 tries: Mutex::default(),
                 noes: Mutex::default(),
@@ -280,16 +286,46 @@ impl LocalSend {
         self.shared.announce_now.notify_one();
     }
 
+    /// With `false`, hides this device but lets the receive that runs finish, as
+    /// when the person switches it off meanwhile. An open question ends, nothing
+    /// is announced, and only the sender of an accepted offer still gets in. Once
+    /// its receive is over, [`run`](Self::run) returns, and until `true` it
+    /// returns at once. With `true` before that, `run` goes on as if nothing
+    /// happened. `true` at first.
+    pub fn set_open(&self, open: bool) {
+        self.shared.open.send_replace(open);
+        // An offer that comes in now sees the new value, or is seen here.
+        if let Some(session) = self.shared.session.borrow().as_ref()
+            && !open
+            && !session.accepted.load(Ordering::SeqCst)
+        {
+            session.stop.cancel();
+        }
+    }
+
+    fn is_open(&self) -> bool {
+        *self.shared.open.borrow()
+    }
+
+    /// Whether a new offer is refused: it stops, or it is not open.
+    fn refuses(&self) -> bool {
+        self.shared.closing.load(Ordering::SeqCst) || !self.is_open()
+    }
+
     /// Listens, announces and receives until `stop` is cancelled. Then it takes
     /// no new offer, cancels the running receive, waits until its unfinished
     /// files are discarded and [`Host::finished`] was called, lets the last
     /// answers out for up to a second, and closes every connection. Sends have
-    /// their own [`Cancel`] and go on.
+    /// their own [`Cancel`] and go on. To let a receive finish instead, see
+    /// [`set_open`](Self::set_open).
     pub async fn run(&self, host: Arc<dyn Host>, stop: Cancel) -> Result<(), Error> {
         if self.shared.running.swap(true, Ordering::SeqCst) {
             return Err(Error::Running);
         }
         let _running = Running(&self.shared);
+        if !self.is_open() {
+            return Ok(());
+        }
         self.shared.closing.store(false, Ordering::SeqCst);
         let listener = self.bind().await.map_err(|e| Error::Listen(e.kind()))?;
         let port = listener
@@ -300,11 +336,13 @@ impl LocalSend {
         self.shared.port.store(port, Ordering::SeqCst);
         let over = Canceller::default();
         let serving = server::serve(self.clone(), listener, tls, host.clone(), over.token());
-        let announcing = discovery::run(self.clone(), host);
-        tokio::pin!(serving, announcing);
+        let announcing = self.announce(host);
+        let hidden = self.hidden();
+        tokio::pin!(serving, announcing, hidden);
         tokio::select! {
             () = &mut serving => return Ok(()),
             () = &mut announcing => {}
+            () = &mut hidden => {}
             () = stop.cancelled() => {}
         }
         // The connections stay until the receive has cleaned up.
@@ -315,6 +353,29 @@ impl LocalSend {
         over.cancel();
         serving.await;
         Ok(())
+    }
+
+    /// Announces and listens for others while it is open.
+    async fn announce(&self, host: Arc<dyn Host>) {
+        let mut open = self.shared.open.subscribe();
+        while open.wait_for(|open| *open).await.is_ok() {
+            tokio::select! {
+                () = discovery::run(self.clone(), host.clone()) => return,
+                _ = open.wait_for(|open| !*open) => {}
+            }
+        }
+    }
+
+    /// Returns once it is not open and nothing is being received.
+    async fn hidden(&self) {
+        let mut open = self.shared.open.subscribe();
+        let mut session = self.shared.session.subscribe();
+        while open.wait_for(|open| !*open).await.is_ok() {
+            tokio::select! {
+                _ = session.wait_for(Option::is_none) => return,
+                _ = open.wait_for(|open| *open) => {}
+            }
+        }
     }
 
     async fn bind(&self) -> std::io::Result<TcpListener> {

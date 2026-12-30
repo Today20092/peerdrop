@@ -26,7 +26,7 @@ use crate::{Error, LocalSend, MAX_FILES, PROGRESS_EVERY, Peer, Profile, Seen, lo
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the person on the other device may take to choose. A receiver built
-/// from this crate gives them 3 minutes; another program may give more.
+/// from this crate gives them 10 minutes at most; another program may give more.
 const CHOOSE_WAIT: Duration = Duration::from_secs(11 * 60);
 /// How long a cancel may take to reach the device.
 const CANCEL_WAIT: Duration = Duration::from_secs(5);
