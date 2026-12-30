@@ -377,8 +377,7 @@ class Endpoint:
     async def close(self):
         for conn in list(self._dialled):
             conn.close(0)  # its CONNECTION_CLOSE goes out before the socket closes, as QuicServer does
-            conn._transport.close()
-        self._dialled.clear()
+            self._ended(conn)
         self._server.close()
         self._arrived = asyncio.Queue(1)
         self._arrived.put_nowait(None)

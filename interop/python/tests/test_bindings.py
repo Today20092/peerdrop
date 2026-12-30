@@ -205,7 +205,8 @@ def test_closing_the_endpoint_stops_a_quic_handshake(tmp_path, monkeypatch):
         with socket.socket(type=socket.SOCK_DGRAM) as silent:
             silent.bind(("127.0.0.1", 0))
             address = "127.0.0.1:%d" % silent.getsockname()[1]
-            addr = SimpleNamespace(id=a.endpoint.id, direct_addresses=lambda: [address])
+            # Twice: the second attempt starts after the close, and must not make a connection.
+            addr = SimpleNamespace(id=a.endpoint.id, direct_addresses=lambda: [address] * 2)
             attempt = asyncio.create_task(a.endpoint.connect(addr, frames.ALPN))
             conn = await started
             await a.endpoint.close()
