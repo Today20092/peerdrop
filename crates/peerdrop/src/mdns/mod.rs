@@ -60,7 +60,7 @@ pub struct MdnsAddressLookup {
     sender: mpsc::Sender<Message>,
     advertise: Arc<Mutex<bool>>,
     /// When `local_addrs` changes, we re-publish our info.
-    local_addrs: Watchable<Option<EndpointData>>,
+    pub(crate) local_addrs: Watchable<Option<EndpointData>>,
 }
 
 enum Message {

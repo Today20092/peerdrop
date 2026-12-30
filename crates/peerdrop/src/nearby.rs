@@ -52,9 +52,12 @@ struct Shared {
 }
 
 impl Shared {
-    fn publish(&self, data: &EndpointData) {
-        let mut data = data.clone();
-        data.set_user_data(lock(&self.details).clone());
+    /// Reads and sets all of it under one lock, so that of two at once the
+    /// newer text and addresses stay.
+    fn publish(&self, data: impl FnOnce() -> EndpointData) {
+        let details = lock(&self.details);
+        let mut data = data();
+        data.set_user_data(details.clone());
         self.mdns.publish(&data);
     }
 }
@@ -68,7 +71,7 @@ struct OnThisNetwork(Weak<Shared>);
 impl AddressLookup for OnThisNetwork {
     fn publish(&self, data: &EndpointData) {
         if let Some(shared) = self.0.upgrade() {
-            shared.publish(data);
+            shared.publish(|| data.clone());
         }
     }
 
@@ -119,7 +122,8 @@ pub enum Sighting {
     /// `link.peer`, on however many networks it shows itself.
     Seen {
         link: Link,
-        /// The newest version of PeerDrop that it speaks.
+        /// The newest version of PeerDrop that it speaks. On an app's own
+        /// service it means nothing: the app's text rarely says.
         protocol: u32,
     },
     /// The id of a peer that left.
@@ -138,7 +142,9 @@ impl Nearby {
 
     /// [`attach`](Self::attach), with a choice of service. An app's own service
     /// runs beside [`SERVICE`] on the same endpoint, and neither sees the
-    /// other's peers.
+    /// other's peers. Not for the endpoint of a `private_only`
+    /// [`Node`](crate::Node): a peer found this way may name a relay that is
+    /// not on its list, and iroh would dial it.
     pub fn attach_with(endpoint: &Endpoint, options: NearbyOptions) -> Result<Self, Error> {
         Self::open(endpoint, options, None)
     }
@@ -199,9 +205,8 @@ impl Nearby {
     }
 
     fn publish(&self) {
-        let addrs = self.endpoint.addr().addrs;
         self.shared
-            .publish(&EndpointData::new(addrs.into_iter().collect()));
+            .publish(|| EndpointData::new(self.endpoint.addr().addrs.into_iter().collect()));
     }
 
     /// Shows this peer from now on, or no longer, while it goes on finding
@@ -591,6 +596,30 @@ mod tests {
         assert_eq!(rev_in(&details("ab", Some(417))), Some("ab"));
         assert_eq!(slot_in(&details("ab", None)), None);
         assert_eq!(slot_in("slot=x"), None);
+    }
+
+    #[tokio::test]
+    async fn the_newest_text_stays_when_the_endpoint_publishes_too() {
+        let builder = Endpoint::builder(iroh::endpoint::presets::Minimal);
+        let builder = builder.relay_mode(iroh::RelayMode::Disabled);
+        let endpoint = builder.bind().await.unwrap();
+        let options = NearbyOptions {
+            advertise: true,
+            service: Some(format!("t-{}", &endpoint.id().to_string()[..8])),
+            user_data: None,
+        };
+        let nearby = Nearby::attach_with(&endpoint, options).unwrap();
+        std::thread::scope(|threads| {
+            nearby.shared.publish(|| {
+                threads.spawn(|| nearby.set_user_data(Some("new".into())).unwrap());
+                // Time for the newer one to go first, if it could.
+                std::thread::sleep(Duration::from_millis(200));
+                EndpointData::default()
+            });
+        });
+        let said = nearby.shared.mdns.local_addrs.get().unwrap();
+        assert_eq!(said.user_data().unwrap().as_ref(), "new");
+        endpoint.close().await;
     }
 
     #[test]

@@ -38,7 +38,7 @@ A program that already has an iroh endpoint needs no `Node`: accept connections 
 - `set_advertise` shows this peer or hides it while finding goes on. A hidden or dropped peer says no goodbye: others report `Sighting::Gone` after about 3 s with one or two peers on the network, and about a second more for each further one.
 - Dropping `Nearby` stops its sockets and tasks. Attach again after a network change.
 - `watch_detailed` adds each peer's `rev`. Ask a peer for its labels again only when `rev` changes, and call `details_changed` when your own change.
-- `attach_with` and `NearbyOptions::service` run a private service beside `peerdrop`, with your own `user_data`. Everyone on the network reads it, so put no names in it.
+- `attach_with` and `NearbyOptions::service` run a private service beside `peerdrop`, with your own `user_data`. Everyone on the network reads it, so put no names in it. Don't use it on the endpoint of a `private_only` `Node`: the relays that peers name are not checked against its list.
 
 ## Send several jobs to the same peer
 

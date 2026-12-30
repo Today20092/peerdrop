@@ -400,10 +400,8 @@ async fn advertising_stops_and_starts_again() {
     next_of(&mut events, &shows, seen).await;
 
     showing.set_advertise(false);
-    let off = std::time::Instant::now();
     republish(&shows);
     next_of(&mut events, &shows, gone).await;
-    eprintln!("gone {:?} after advertising stopped", off.elapsed());
     republish(&shows);
     never_seen(&mut events, &shows).await;
 
