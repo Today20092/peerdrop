@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-30",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Exchange files with sendme and Magic Wormhole from a Rust app",
+      "detail": "Two new crates let an app built on PeerDrop receive from sendme, and send to and receive from Magic Wormhole. Each was tested with the real programs on one Windows computer. The peerdrop command does not use them yet.",
+      "href": "/docs/packages"
+    }
+  ]
+}
