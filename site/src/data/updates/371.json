@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-30",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Start your Windows relay again right away",
+      "detail": "On Windows, peerdrop relay uninstall now waits until the background relay has stopped. You can start one by hand with peerdrop relay run straight after it.",
+      "href": "/docs/commands#run-a-relay-for-others"
+    }
+  ]
+}

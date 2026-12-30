@@ -45,6 +45,8 @@ A peer can have an address whose answers get lost, for example on a phone with a
 
 `Dialer` then tries each address alone from new sockets. It leaves that out for an endpoint that keeps off a network on purpose: one that only uses relays, or is bound to one address.
 
+Use `peerdrop::v2::transport()` for PeerDrop's QUIC settings. If your app sets its own windows or keep-alive interval, pass `peerdrop::v2::congestion()` to the transport builder's `congestion_controller_factory` so idle traffic does not limit the next transfer.
+
 ## Find peers on the local network
 
 `Node::nearby`, or `nearby::Nearby::attach` on your own endpoint, is all the mDNS an app needs.

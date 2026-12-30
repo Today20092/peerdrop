@@ -332,6 +332,55 @@ const FACTS: &[Facts] = &[
         ],
     },
     Facts {
+        command: "peerdrop wormhole send",
+        effect: "write",
+        careful: &[],
+        undo: "stop it before the code is used. After that the other person has a copy",
+        returns: &[
+            (
+                "code",
+                "code: what the other person types, a secret until it is used",
+            ),
+            (
+                "state",
+                "ended: acknowledged, the other program said that it has every item, which is no PeerDrop receipt. Or partial",
+            ),
+            (
+                "items",
+                "ended: total, counts by how they ended, and `not_arrived`",
+            ),
+            ("path", WAY),
+            ("left_out", "ended: what was named and is not sent, and why"),
+        ],
+    },
+    Facts {
+        command: "peerdrop wormhole receive",
+        effect: "write",
+        careful: &[],
+        undo: "delete the files in `saved`",
+        returns: &[
+            ("state", "arrived or partial"),
+            ("items", ITEMS),
+            ("saved", "where the files are"),
+            ("unmarked", "a file has no mark as a download"),
+            ("path", WAY),
+        ],
+    },
+    Facts {
+        command: "peerdrop sendme receive",
+        effect: "write",
+        careful: &[],
+        undo: "delete the files in `saved`",
+        returns: &[
+            ("state", "arrived or partial"),
+            ("items", ITEMS),
+            ("saved", "where the files are"),
+            ("unmarked", "a file has no mark as a download"),
+            ("path", WAY),
+            ("relay", "the relay in the ticket that nobody allowed"),
+        ],
+    },
+    Facts {
         command: "peerdrop doctor",
         effect: "read",
         careful: &[],
@@ -594,7 +643,7 @@ pub fn explain(reason: &str) -> Result<Reply> {
 
 /// The commands that print a line for each event, and the `event`s of theirs.
 /// Every other command prints one line.
-const STREAMS: [(&str, &[&str]); 5] = [
+const STREAMS: [(&str, &[&str]); 6] = [
     (
         "peerdrop serve",
         &[
@@ -616,10 +665,11 @@ const STREAMS: [(&str, &[&str]); 5] = [
         "peerdrop localsend receive",
         &["ready", "asked", "received", "stopped"],
     ),
+    ("peerdrop wormhole send", &["code", "ended"]),
     ("peerdrop relay run", &["ready", "stopped"]),
 ];
 
-/// All of it, or the one command whose name is `only`.
+/// All of it, or the command whose name is `only`, with those under it.
 pub fn describe(root: &Command, only: &str, brief: bool) -> Result<Reply> {
     let mut commands = Vec::new();
     for command in root.get_subcommands() {
@@ -631,8 +681,10 @@ pub fn describe(root: &Command, only: &str, brief: bool) -> Result<Reply> {
         }
     }
     if !only.is_empty() {
-        let name = format!("peerdrop {only}");
-        commands.retain(|c| c["command"].as_str().is_some_and(|c| c.starts_with(&name)));
+        let name = format!("peerdrop {only} ");
+        commands.retain(|c| {
+            (c["command"].as_str()).is_some_and(|c| format!("{c} ").starts_with(&name))
+        });
         if commands.is_empty() {
             let none = Reply::fail(Exit::Usage, "usage", format!("there is no command {only}"));
             let names = FACTS

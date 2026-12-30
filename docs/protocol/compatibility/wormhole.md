@@ -183,6 +183,20 @@ Someone on the same network can keep a direct connection from working. They cann
 
 Not tried: the Rust program, Linux, macOS, two computers and the public transit relay.
 
+### The command
+
+`peerdrop wormhole` uses the crate. On 2026-12-30 (UTC) it met the same Python program 0.25.0 on one Windows 11 computer, with generated files:
+
+| Trial | What was checked |
+| --- | --- |
+| A file, an empty file and a folder, both ways, over loopback with a local mailbox and relay, with `--direct` and without | Every byte and name matched. The command said `acknowledged` or `arrived`, and `path` was direct each time |
+| The real program says no | `user_declined`, nothing written |
+| A wrong code | `code_wrong`, nothing written |
+| The real program is killed during 400 MB, both ways | `connection_lost`. The command leaves no part of the file |
+| One 16 KB file each way over the public mailbox server | Both matched, over a direct connection |
+
+Not tried with the command: two computers, a transfer that needs the relay, Linux and macOS.
+
 ## What still needs a person
 
 - **Where a code is typed.** `peerdrop-adapter/1` carries no invitation across the host, so

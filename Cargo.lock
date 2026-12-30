@@ -2953,10 +2953,13 @@ dependencies = [
  "data-encoding",
  "getrandom 0.4.4",
  "iroh",
+ "iroh-blobs",
  "iroh-relay",
  "n0-future",
  "peerdrop",
  "peerdrop-localsend",
+ "peerdrop-sendme",
+ "peerdrop-wormhole",
  "portmapper",
  "rcgen",
  "reqwest",
@@ -2967,6 +2970,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls-acme",
+ "tokio-websockets",
 ]
 
 [[package]]

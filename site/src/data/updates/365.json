@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-30",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Exchange files with Magic Wormhole",
+      "detail": "The peerdrop command sends to and receives from people who use Magic Wormhole, by a code that one tells the other. It uses the public servers of that project. Tested with its Python program on one Windows computer.",
+      "href": "/docs/commands#exchange-files-with-magic-wormhole"
+    }
+  ]
+}

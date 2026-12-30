@@ -15,12 +15,47 @@ import zipfile
 from pathlib import Path
 
 import pytest
+import registry
+import release_docs
 
 ROOT = Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location("sdk_package", ROOT / "scripts" / "sdk_package.py")
 assert spec and spec.loader
 sdk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sdk)
+
+
+def test_the_library_and_command_ship_together():
+    for path, expected in release_docs.pages().items():
+        assert path.read_text("utf-8") == expected, f"refresh {path.name} with interop/python/release_docs.py"
+
+
+def test_release_pages_require_matching_pre_1_0_versions(tmp_path, monkeypatch):
+    monkeypatch.setattr(registry, "ROOT", tmp_path)
+    for source in [
+        *(ROOT / name for name in release_docs.REFERENCES),
+        ROOT / "interop/python/pyproject.toml",
+        *ROOT.glob("crates/*/Cargo.toml"),
+    ]:
+        target = tmp_path / source.relative_to(ROOT)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+
+    library = tmp_path / "crates/peerdrop/Cargo.toml"
+    cli = tmp_path / "crates/peerdrop-cli/Cargo.toml"
+
+    def propose(version, dependency):
+        library.write_text(f'package.version = "{version}"')
+        cli.write_text(f'package.version = "{version}"\ndependencies.peerdrop.version = "{dependency}"')
+        return release_docs.pages()
+
+    with pytest.raises(ValueError, match="same version"):
+        propose("0.99.1", "0.99.0")
+    pages = propose("0.99.1", "0.99.1")
+    assert all("0.99.1" in page for page in pages.values())
+    assert "tag `v0.99.1`" in pages[tmp_path / "docs/versioning.md"]
+    with pytest.raises(ValueError, match="owner"):
+        propose("1.0.0", "1.0.0")
 
 
 def test_example_explains_how_to_run_before_installing_the_wheel(tmp_path):

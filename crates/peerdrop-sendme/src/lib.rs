@@ -9,8 +9,9 @@
 //! Each piece is checked against the ticket's BLAKE3 hash and then goes straight
 //! to the destination. No second copy is made.
 //!
-//! Tested with sendme 0.37.3 on one Windows computer. **Not yet tested** over a
-//! real network, over a relay, or on other systems.
+//! Tested with sendme 0.37.3 between two Windows computers that connected
+//! directly. **Not yet tested** with files that go over a relay, or on other
+//! systems.
 //!
 //! What it does not do: send, resume, receive a ticket for a single blob that is
 //! no collection (sendme makes none), and browsers. sendme tells the sender

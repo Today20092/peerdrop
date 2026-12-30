@@ -216,6 +216,7 @@ impl Home {
             "connections.json",
             "outboards",
             "relay",
+            "wormhole",
         ];
         let all = all.iter().map(|name| self.0.join(name));
         all.filter(|path| path.exists()).collect()
@@ -230,6 +231,16 @@ impl Home {
     /// count and list. Made on first use.
     pub fn relay(&self) -> Result<PathBuf> {
         let dir = self.0.join("relay");
+        owner_only::create_dir(&dir)?;
+        Ok(dir)
+    }
+
+    /// Where a folder from Magic Wormhole is unpacked before any of it is saved.
+    ///
+    /// shortcut: a receive that is killed leaves its files here; clear old ones
+    /// at the start if that ever fills a disk.
+    pub fn wormhole(&self) -> Result<PathBuf> {
+        let dir = self.0.join("wormhole");
         owner_only::create_dir(&dir)?;
         Ok(dir)
     }

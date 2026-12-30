@@ -124,7 +124,11 @@ only, run `peerdrop serve --route-policy local_only` yourself.
 
 Linux uses a systemd user unit tied to the graphical session. Automatic
 startup requires a desktop that starts `graphical-session.target`. A headless
-login will not start it. Choose a program path without quotes
+login will not start it. Signing out of the desktop stops the receiver. If you
+install it over SSH while no desktop is signed in, it starts now and stops when
+your last session ends. With lingering on, which `peerdrop relay install`
+turns on, it keeps running after that logout, until a desktop session ends,
+the computer restarts or you uninstall it. Choose a program path without quotes
 or backslashes on Linux. macOS uses a launchd user agent and
 Windows uses an interactive scheduled task for your account. Its console
 may appear. Uninstall the task before installing again, even if the old
@@ -347,6 +351,44 @@ peerdrop localsend receive --into ./inbox --name my-server --timeout 10m
 Each offer waits up to 3 minutes for `peerdrop approve ID` or `peerdrop decline ID`, as with `serve --ask`. The name of the sender is only what it says, and `proven` tells whether it showed that the fingerprint is its own. `--pin-file` lets senders ask you only after they gave the PIN. Any device with a private address that reaches this computer can make an offer, so also one elsewhere in an office or VPN network. Public and Tailscale addresses are refused. It uses TCP and UDP port 53317, which a firewall has to let in: when Windows asks about `peerdrop`, allow it. After a no there, senders get no answer until you allow it in the firewall settings. `serve` and `localsend receive` cannot run in one home at the same time.
 
 Times of files and empty folders do not go over. LocalSend's own command line program puts all files that it receives in one folder, whatever folders they came from.
+
+## Exchange files with Magic Wormhole
+
+[Magic Wormhole](https://github.com/magic-wormhole/magic-wormhole) is another program, and speaks another protocol. One person gets a code and tells it to the other, who types it. The two do not have to be on the same network.
+
+```sh
+peerdrop wormhole send ./report.pdf --timeout 10m
+```
+
+The first line holds the `code`. The other person types it into their Magic Wormhole program, such as `wormhole receive`. It works once, and a wrong guess ends it, so give it only to the person who should get the files. Without `--timeout` it waits for a day. The last line, `ended`, tells how it went. `"state":"acknowledged"` means that the other program said it has every item. It is no PeerDrop receipt.
+
+To receive, put the code that you were told in a file, or type it after `--code -`:
+
+```sh
+peerdrop wormhole receive --code code.txt --into ./inbox
+```
+
+Nobody is asked again: the code is the yes. `--max-bytes` refuses more than that. A folder is unpacked and checked in the PeerDrop home first, so for a moment it needs its room twice.
+
+These codes are not PeerDrop's own [spoken codes](#send-with-a-spoken-code-experiment), which stay an experiment that is off by default. No person outside the project has reviewed the security of this command either.
+
+It uses the public servers of the Magic Wormhole project. The mailbox server sees the addresses of both devices, the time and the number in the code, but not its words or the file names. The two devices learn each other's address and connect directly if they can. If not, the encrypted bytes go over a public relay. `--direct` allows no relay. `--server` and `--relay` name other ones, and both sides need the same `--server`.
+
+There is no `check` or `retry`: a transfer that broke starts again with a new code. Empty folders and the times of files do not go over. A folder to send has to be under 4 GB.
+
+## Receive from sendme
+
+[sendme](https://github.com/n0-computer/sendme) is another program, and speaks another protocol. `sendme send` prints a ticket. Whoever has it can fetch the files while that program runs, so it is a secret. Put it in a file, or type it after `--ticket -`:
+
+```sh
+peerdrop sendme receive --ticket ticket.txt --into ./inbox
+```
+
+Nobody is asked again: the ticket is the yes. `--max-bytes` refuses more than that. `"state":"arrived"` means that every file is checked and in the folder. The sender does not hear that. There is no `check` or `retry`, and a transfer that broke starts again from the beginning.
+
+The two devices connect directly if they can. If not, the encrypted bytes go over the relay that the ticket names. The public relays that `fetch` uses are allowed. A ticket that names another one ends with `relay_not_allowed` before anybody is contacted. `relay` in the reply is its address, written by whoever made the ticket. Allow it with `--relay`, or use none with `--direct`.
+
+The command does not send to sendme. No person outside the project has reviewed its security.
 
 ## Stay on this network
 

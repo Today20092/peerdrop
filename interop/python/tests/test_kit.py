@@ -183,6 +183,15 @@ def test_every_check_shows_a_rule_and_every_pattern_finds_a_check():
     assert len({c.id for c in checks.ALL}) == len(checks.ALL)
 
 
+def test_the_contract_matches_the_last_reviewed_inputs():
+    from kit import contract
+
+    versions = (HERE.parents[2] / "docs/versioning.md").read_text("utf-8")
+    pins = re.findall(r"^At the `v0\.3\.0` tag, `contract_blake3` is `([0-9a-f]{64})`\.$", versions, re.M)
+    assert len(pins) == 1, "keep the v0.3.0 contract in docs/versioning.md"
+    assert contract() == pins[0], "review changed inputs against the frozen v2.0 rules before accepting new evidence"
+
+
 def test_the_table_of_the_rules_is_fresh():
     assert matrix.TABLE.read_text("utf-8") == matrix.table(), "run kit.py --write-docs"
 

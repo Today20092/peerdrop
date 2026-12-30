@@ -1686,7 +1686,7 @@ fn an_unconfirmed_item_outranks_a_cancel() {
 }
 
 /// Says which way it went at last: straight to an address, or over a relay.
-fn with_path(reply: Reply, path: Option<&ActivePath>) -> Reply {
+pub fn with_path(reply: Reply, path: Option<&ActivePath>) -> Reply {
     match path {
         // A word of this program beside the address: the trace takes the word.
         Some(path) if crate::volunteer::is_volunteer(path) => reply
