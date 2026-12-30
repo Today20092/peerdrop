@@ -108,6 +108,16 @@ anti-entropy:
    relays help ~90% of native peers punch through NAT and go direct ([Tailscale DERP](https://github.com/tailscale/tailscale/blob/main/derp/README.md)
    model), keeping volunteer bandwidth for the ~10% that truly need relayed bytes and browsers.
 
+**Implementation constraint for #106 (2026-12-28).** `peerdrop relay run` still listens on TCP only.
+In `iroh-relay` 1.7.0, `server::QuicConfig` takes a bind address and TLS configuration.
+`QuicServer::spawn` opens its own UDP socket in `src/quic.rs`. That socket bypasses
+[the TCP listener](../crates/peerdrop-cli/src/relay/front.rs) that enforces the total rate,
+period cap and connection limits. The [router mapping](../crates/peerdrop-cli/src/relay/mod.rs)
+also requests TCP only. A successful TCP mapping says nothing about UDP 7842.
+Before enabling discovery by default, enforce those limits on UDP too and report UDP binding
+and reachability separately. The loopback test `quic_discovery_binds_with_relay_tls_on_loopback`
+checks listener startup with the relay's file TLS configuration. It does not measure NAT traversal.
+
 ### 3. Converging on spoken codes under churn (`#187`)
 
 1. **Rendezvous Hashing (HRW)** ([Thaler & Ravishankar 1998](https://doi.org/10.1109/90.663936)):

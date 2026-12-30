@@ -342,7 +342,9 @@ peerdrop relay check
 peerdrop relay install
 ```
 
-`relay run` prints one `ready` line with the relay's `url`, then runs until you stop it. `--save` keeps the options, so that `relay run` without options and `relay install` use them. `relay install` runs the relay in the background, now and after every start: as a systemd user service on Linux, a launch agent on macOS and a scheduled task on Windows. It takes the place of a relay that you started by hand in the same home. `relay stop` stops the running relay, and `relay uninstall` takes it out of the start again.
+`relay run` prints one `ready` line with the relay's `url`, then runs until you stop it. `--save` keeps the options for `relay run` without options and for `relay install`. Use the same PeerDrop home each time. `relay status` reads the local record and makes no network request.
+
+`relay install` takes over from a relay started by hand in that home. It starts a systemd user service on Linux, a launch agent on macOS or a scheduled task at sign-in on Windows. Check for an existing installation first. Different PeerDrop homes share the same service name. `relay stop` stops this run and keeps automatic startup enabled. `relay uninstall` removes the service. On Linux, installation asks systemd to keep the user's services running after logout. Uninstall leaves that account setting (linger) alone because other services may use it.
 
 **What the relay needs.** One TCP port that the outside can reach, and a way for devices to trust it:
 
@@ -353,7 +355,9 @@ peerdrop relay install
 | Only an IPv4 address | `--address IPV4 --cert FILE --cert-key FILE` | Your own devices, with `--relay` and `--ca` ([above](#use-only-your-own-servers)) |
 | Nothing | `--address IPV4 --insecure-http` | Tests. Everyone on the way can see which devices talk |
 
-The relay listens on port 7443 (`--port`). At start it asks the router to open that port (UPnP, NAT-PMP, PCP). If the router does not answer, the command ends with `no_port_mapping` and says which port to forward by hand; then run it with `--no-port-mapping`. `--public-port` names the outside port when it differs. `carrier_nat` means that the provider shares one address among customers: such a line cannot hold a relay. An IPv6 address without a name is refused with `ipv6_literal`.
+The relay listens on all IPv4 interfaces on port 7443 by default. `--bind` chooses the interface address and `--port` chooses the port. For a test confined to this machine, use `--address 127.0.0.1 --bind 127.0.0.1` with a certificate for that address. `--address` alone sets the address that clients use and leaves the listener open on all IPv4 interfaces by default.
+
+Unless you bind to loopback or pass `--no-port-mapping`, the relay asks the router to open its port (UPnP, NAT-PMP, PCP). If the router does not answer, the command ends with `no_port_mapping` and says which port to forward by hand. Then run it with `--no-port-mapping`. `--public-port` names the outside port when it differs. `carrier_nat` means that the provider shares one address among customers. Such a line cannot hold a public relay. An IPv6 address without a name is refused with `ipv6_literal`.
 
 **Limits.** All of them count bytes per second or bytes. `K`, `M` and `G` are steps of 1024, a plain number is bytes, and `none` takes the limit away:
 
@@ -365,7 +369,7 @@ The relay listens on port 7443 (`--port`). At start it asks the router to open t
 
 The relay also holds at most 1,024 connections at once, and 64 from one address or one IPv6 `/64` network. Connections from the relay's own computer have only the first limit, because a tunnel or proxy there brings everybody. A connection that has not become a relay client after 30 seconds ends.
 
-`relay status` shows the limits, the bytes of this period, the connected devices and whether the relay carries traffic now. It prints numbers and fixed words only, so it is safe to pass on.
+`relay status` shows the limits, the bytes of this period, the connected devices and whether the relay carries traffic now. It prints numbers and fixed words only, so it is safe to pass on. Stopping with `relay stop` and restarting in the same home keeps the counter for the current period. A local HTTPS check also counts towards that total.
 
 **Whether it works.** `relay check URL` reaches any relay from the machine it runs on. The URL starts with `https://`. `relay check` without a URL asks another relay to reach yours from outside and gives the reason if it cannot: `closed`, `certificate`, `not_relay`, `wrong_key` or `private`. Many routers do not lead a home's own public address back inside, so a check from the same network proves nothing. With no other relay to ask, the reason is `no_checker`: run `relay check URL` on a machine elsewhere.
 
@@ -377,9 +381,19 @@ The relay also holds at most 1,024 connections at once, and 64 from one address 
 peerdrop send ./report.pdf --to inbox.secret --experimental-volunteer-relays --relay-seed seed.json
 ```
 
-It works with `--route-policy auto` only; every other policy refuses it, and then nothing is fetched. The device fetches the list at most once an hour and keeps it in `relays` of the home. It tries at most 12 relays, at once and for at most 3 seconds, and gives its transport at most 8 that answered: first those that carried a transfer well before, then others by chance, and at most two from one address range. A relay that carried a megabyte or more at less than 128 KiB/s comes last for a day. If no relay answers, the device uses the public relays as before. The reply then has `"volunteer_relay": true` beside `path`.
+Only `--route-policy auto` allows this switch. Every other policy refuses it before fetching anything. The device refreshes the list at most once an hour and keeps it in `relays` in its home folder.
 
-The program has no seed built in yet, so name one with `--relay-seed FILE`: `{"type":"x-relay-seed","version":1,"made":SECONDS,"relays":["https://relay.example.org/"]}`. The other device needs nothing: it reads the relay from the link. When a relay stops, a running device moves to another of its relays; in a test on one machine that took 50 seconds. A transfer that loses its way in that time ends with `connection_lost` or `no_route`, and `peerdrop retry ID` goes on from what arrived. [Measurements](benchmarks/relay-candidates.md).
+The device checks up to 12 relays in parallel for up to 3 seconds, including at most a second for DNS. Up to 4 past successes without a current penalty get first chance. It tries at most two addresses per network (IPv4 /24 or IPv6 /48), including failed attempts. Recent failed checks lower a relay's priority unless no relay answered that round. Otherwise quicker checks come first, in random order within each 50 ms interval.
+
+The transport gets up to 8 relays. When more qualify, the device compares random pairs with recent file speeds. A relay just outside the list can replace one inside if it carried bytes at least twice as fast and has the same failure penalty. A relay that carried at least 1 MiB below 128 KiB/s is a last resort for a day, unless a later transfer clears it. These observations stay on this device. The transport chooses the live relay.
+
+If no volunteer answers, the device uses the public relays as before. When a volunteer carries the transfer, the reply includes `"volunteer_relay": true` beside `path`.
+
+The program has no seed built in yet. Name one with `--relay-seed FILE`. A seed can look like `{"type":"x-relay-seed","version":1,"made":SECONDS,"relays":["https://relay.example.org/"]}`.
+
+The full link names the current relay first and one other volunteer if available. The other device needs no seed. Following the link can contact both relays, so both operators may see the connection. A QR code takes the first relay that fits. If the current relay's address is too long, the code can name only the backup. Share the full link to keep both.
+
+If a relay stops, a running device can move to another one. In one test on a single Linux machine, a send with three attempts finished 36 seconds after its relay stopped. After `connection_lost` or `no_route`, use `peerdrop retry ID` to continue the same delivery. The original link can reach the other relay if the receiver moved there. An older link or a QR code may name only the lost relay. [Measurements](benchmarks/relay-candidates.md).
 
 **What a relay sees.** Which device ids connect, from which IP addresses, when and how many bytes. It never sees file names or content: those are encrypted between the two devices. A relay that misbehaves can drop or delay traffic, and nothing more. The relay's own key is in `relay/key` of the home: a secret.
 

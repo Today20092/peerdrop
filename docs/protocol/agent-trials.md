@@ -102,7 +102,21 @@ One fresh agent on Linux, with the program, its skill and nothing else, started 
 
 It also said what the user had not asked: that 127.0.0.1 reaches only this machine, and that a program and a home in a temporary folder do not survive a restart.
 
-What changed after it: a limit takes a plain number of bytes, one home runs one relay (`relay_running`), `relay stop` stops it, and `relay install` takes the place of a relay started by hand. The trial has not been run again with these changes, nor with a domain name, a router or `--announce`.
+After this trial the command accepted plain byte counts, limited each home to one relay (`relay_running`), added `relay stop` and let `relay install` take over a relay started by hand.
+
+### Saved settings on Windows, 2026-12-28
+
+A fresh Claude Opus 5.5 agent used the command, its packaged skill and a temporary certificate. The local build combined #283, #304, #285 and #302. The job asked for the same two decimal limits on loopback and a process restart. It excluded service installation, router changes, announcements and outside checks.
+
+All 17 command calls succeeded. After `relay stop`, the agent ran `relay run` without options in the same home. Both runs listened only on loopback, answered HTTPS and reported 1,000,000 bytes per second and 5,000,000 bytes per UTC day. The first check used 2,408 bytes. The second run started at 2,408 and reached 4,816 after its check. The agent stopped both processes.
+
+This verified saved options and accounting. The probes carried no files. Rate enforcement, the cap, automatic startup and public reach were outside this trial.
+
+### Linux user service, 2026-12-28
+
+A fresh Claude Opus 5.5 agent used the command from `8ed5309d`, the skill from `c338a207`, command help and system tools. It had a temporary home and a test certificate. The job required loopback only and no port mapping. The account already kept user services running after logout. No relay service was installed.
+
+HTTPS worked on the first run, on restart with saved settings and under the installed systemd user service. The listeners stayed on loopback. After `relay stop`, systemd showed the service as inactive and still enabled. The first `relay uninstall` removed it. The second returned `uninstalled: false`. A separate check found no unit or startup link. The trial did not log out, reboot or test granting linger.
 
 ## Local CLI trial, 2026-12-18
 
