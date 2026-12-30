@@ -2,29 +2,29 @@
 //! don't have one already.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::connection::{Connection, WeakConnection};
+use crate::connection::Connection;
 use hyper_util::client::proxy::matcher::Matcher;
 use iroh::address_lookup::{DnsAddressLookup, PkarrResolver};
 use iroh::endpoint::{
-    BindOpts, Builder, ConnectError, ConnectOptions, ConnectWithOptsError, ConnectingError,
-    ConnectionError, IncomingAddr, PortmapperConfig, presets,
+    BindOpts, Builder, ConnectError, ConnectOptions, ConnectWithOptsError, IncomingAddr,
+    PortmapperConfig, presets,
 };
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, SecretKey, TransportAddr};
-use n0_future::{FuturesUnordered, StreamExt, join_all};
+use n0_future::{StreamExt, join_all};
 
 use crate::ALPN;
 use crate::client::{Probed, Session};
 use crate::control::Error;
+use crate::dial::{Dialer, unanswered};
 use crate::lan::Lan;
 use crate::link::{Link, Mode};
 use crate::nearby::Nearby;
 use crate::private::Private;
 use crate::serve::{Handshakes, Host, Server, origin};
-use crate::state::{State, lock};
+use crate::state::State;
 use crate::token::Secret;
 use crate::v2::route::{self, Ours};
 use crate::v2::{self, RoutePolicy};
@@ -143,14 +143,7 @@ pub struct Node {
     internet: bool,
     route: Ours,
     volunteers: Arc<[iroh::RelayUrl]>,
-    /// For the endpoints of [`one_by_one`](Self::one_by_one).
-    private: Private,
-    /// Those that carry a connection now.
-    extra: Arc<Mutex<Vec<Extra>>>,
-    /// What this node dialled, and whether it answers others: see
-    /// [`relay_is_free`](Self::relay_is_free).
-    dialled: Arc<Mutex<Vec<WeakConnection>>>,
-    serves: Arc<AtomicBool>,
+    dialer: Dialer,
     follow: Option<Arc<n0_future::task::AbortOnDropHandle<()>>>,
     /// The only networks that its sockets are on, under `local_only`.
     lan: Option<Lan>,
@@ -261,13 +254,10 @@ impl Node {
                 })
                 .transpose()?,
             follow: backup.map(|map| follow_home(&endpoint, map)),
+            dialer: Dialer::with_relays(endpoint.clone(), options.private.clone()),
             endpoint,
             internet: options.internet,
             volunteers: volunteers.into(),
-            private: options.private.clone(),
-            extra: Arc::default(),
-            dialled: Arc::default(),
-            serves: Arc::default(),
             route: Ours {
                 policy,
                 relayless,
@@ -396,7 +386,7 @@ impl Node {
         #[cfg(feature = "lan-tcp")]
         if let Some(tcp) = self.tcp.as_ref().filter(|_| !link.lan_tcp.is_empty()) {
             let other = tokio::time::timeout(left, tcp.reach(&link.peer, &link.lan_tcp));
-            return either(usual, async { other.await.ok()?.ok() }).await;
+            return crate::dial::either(usual, async { other.await.ok()?.ok() }).await;
         }
         usual.await
     }
@@ -565,17 +555,19 @@ impl Node {
         // Nothing of the link is left, so what fails is at most the lookup.
         let nowhere = policy == RoutePolicy::PrivateOnly && addr.is_empty();
         let no_direct_hint = policy == RoutePolicy::DirectOnly && addr.is_empty();
-        let usual = async {
-            match connect(&self.endpoint, addr.clone(), alpns).await {
-                Err(error) if unanswered(&error) => Err(error),
-                // An answer, also if it is a refusal.
-                answer => Ok(answer),
+        let others = alpns[1..].iter().map(|alpn| alpn.to_vec()).collect();
+        let options = ConnectOptions::new().with_additional_alpns(others);
+        let connecting = async {
+            // Its sockets on both sides stay on their own network.
+            // shortcut: no address is tried alone; add it if a device on two networks needs it.
+            if local_only {
+                let connecting = self.endpoint.connect_with_opts(addr, alpns[0], options);
+                return Ok(connecting.await?.await?);
             }
+            self.dialer.connect(addr, alpns[0], options).await
         };
-        let other = async { self.one_by_one(&addr, alpns).await.map(Ok) };
-        let connecting = async { either(usual, other).await.and_then(|answer| answer) };
         let conn = match tokio::time::timeout(within, connecting).await {
-            Ok(Ok(conn)) => conn,
+            Ok(Ok(conn)) => Connection::from(conn),
             Ok(Err(ConnectError::Connect {
                 source: ConnectWithOptsError::NoAddress { .. },
                 ..
@@ -597,83 +589,7 @@ impl Node {
             }
         };
         self.stay_local(&conn);
-        let mut dialled = lock(&self.dialled);
-        dialled.retain(WeakConnection::is_open);
-        dialled.push(conn.weak_handle());
-        drop(dialled);
         Ok(conn)
-    }
-
-    /// Tries each address and relay of `addr` with nothing beside it, and gives
-    /// the first connection.
-    ///
-    /// iroh sends the first packet to all of them at once. The other peer
-    /// answers only where it came in first, and ignores the rest. That answer
-    /// can get lost, such as when a VPN there also has a route to this network,
-    /// and then no other address helps. An endpoint keeps what it knows of a
-    /// peer, so each try needs its own.
-    ///
-    /// shortcut: not under `local_only`, whose sockets on both sides stay on
-    /// their own network; add it if a device on two of them needs it.
-    async fn one_by_one(&self, addr: &EndpointAddr, alpns: &[&[u8]]) -> Option<Connection> {
-        if self.route.policy == RoutePolicy::LocalOnly || addr.addrs.len() < 2 {
-            return None;
-        }
-        let relays = self.relay_is_free();
-        let ways = addr.addrs.iter().filter(|way| relays || !way.is_relay());
-        let ways = ways.take(MOST_WAYS);
-        let mut tries: FuturesUnordered<_> =
-            ways.map(|way| self.alone(addr.id, way, alpns)).collect();
-        while let Some(made) = tries.next().await {
-            let Some((conn, own)) = made else { continue };
-            // Its endpoint has to last as long as the connection does.
-            let mut events = conn.path_events();
-            let endpoint = own.0.clone();
-            let closes = tokio::spawn(async move {
-                while events.next().await.is_some() {}
-                own.0.close().await;
-            });
-            let mut extra = lock(&self.extra);
-            extra.retain(|(_, closes)| !closes.is_finished());
-            extra.push((endpoint, closes));
-            return Some(conn);
-        }
-        None
-    }
-
-    /// A relay sends what is for an identity to its newest connection only. So
-    /// a try with a relay alone would cut off what this node does over that
-    /// relay, for as long as an offline peer does not answer.
-    fn relay_is_free(&self) -> bool {
-        let mut dialled = lock(&self.dialled);
-        dialled.retain(WeakConnection::is_open);
-        dialled.is_empty() && !self.serves.load(Ordering::Relaxed)
-    }
-
-    async fn alone(
-        &self,
-        peer: EndpointId,
-        way: &TransportAddr,
-        alpns: &[&[u8]],
-    ) -> Option<(Connection, Own)> {
-        let minimal = Endpoint::builder(presets::Minimal);
-        let builder = match way {
-            TransportAddr::Relay(relay) => self
-                .private
-                .apply(minimal, std::slice::from_ref(relay))
-                .ok()?,
-            _ => minimal
-                .relay_mode(RelayMode::Disabled)
-                .dns_resolver(iroh::dns::DnsResolver::builder().disable_fallback().build()),
-        };
-        let builder = builder
-            .portmapper_config(PortmapperConfig::Disabled)
-            .secret_key(self.endpoint.secret_key().clone())
-            .transport_config(v2::transport());
-        let own = Own(builder.bind().await.ok()?);
-        let to = EndpointAddr::from_parts(peer, [way.clone()]);
-        let conn = connect(&own.0, to, alpns).await.ok()?;
-        Some((conn, own))
     }
 
     /// Under `local_only`, ends `conn` when the other peer brings it to a path
@@ -710,7 +626,7 @@ impl Node {
 
     /// Answers peers until the endpoint closes.
     pub async fn serve(&self, host: Arc<dyn Host>) {
-        self.serves.store(true, Ordering::Relaxed);
+        self.dialer.serves();
         tokio::spawn(host.state().clone().recover());
         let server = Server::on(self.route.clone());
         #[cfg(feature = "lan-tcp")]
@@ -761,13 +677,7 @@ impl Node {
         if let Some(pinned) = &self.pinned {
             pinned.abort();
         }
-        let extra = std::mem::take(&mut *lock(&self.extra));
-        let extra = join_all(extra.into_iter().map(|(endpoint, closes)| async move {
-            endpoint.close().await;
-            // That returns at once if the task was first.
-            let _ = closes.await;
-        }));
-        let endpoints = async { tokio::join!(extra, self.endpoint.close()) };
+        let endpoints = async { tokio::join!(self.dialer.close(), self.endpoint.close()) };
         #[cfg(feature = "lan-tcp")]
         if let Some(tcp) = &self.tcp {
             tokio::join!(tcp.close(), endpoints);
@@ -775,32 +685,6 @@ impl Node {
         }
         endpoints.await;
     }
-}
-
-/// An endpoint for one connection, and the task that closes it after that.
-type Extra = (Endpoint, tokio::task::JoinHandle<()>);
-
-/// An endpoint for one connection. Dropped, it closes in order.
-struct Own(Endpoint);
-
-impl Drop for Own {
-    fn drop(&mut self) {
-        let endpoint = self.0.clone();
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move { endpoint.close().await });
-        }
-    }
-}
-
-async fn connect(
-    endpoint: &Endpoint,
-    addr: EndpointAddr,
-    alpns: &[&[u8]],
-) -> Result<Connection, ConnectError> {
-    let others = alpns[1..].iter().map(|alpn| alpn.to_vec()).collect();
-    let options = ConnectOptions::new().with_additional_alpns(others);
-    let connecting = endpoint.connect_with_opts(addr, alpns[0], options);
-    Ok(connecting.await?.await?.into())
 }
 
 /// Ask for fresh measurements when a previously working volunteer goes away.
@@ -855,59 +739,12 @@ async fn probe_due(last: &mut Option<n0_future::time::Instant>) {
     *last = Some(Instant::now());
 }
 
-/// How long the usual way has for itself. On a local network it takes a
-/// fraction of this.
-const ALONE: Duration = Duration::from_secs(2);
-
-/// The connection of `usual`, or of `other` if that fails or takes long. The
-/// one that comes second ends before it said anything.
-async fn either<T, E>(
-    usual: impl Future<Output = Result<T, E>>,
-    other: impl Future<Output = Option<T>>,
-) -> Result<T, E> {
-    tokio::pin!(usual, other);
-    match tokio::time::timeout(ALONE, &mut usual).await {
-        Ok(Ok(made)) => return Ok(made),
-        Ok(Err(error)) => return other.await.ok_or(error),
-        Err(_) => {}
-    }
-    tokio::select! {
-        made = &mut usual => match made {
-            Ok(made) => Ok(made),
-            Err(error) => other.await.ok_or(error),
-        },
-        made = &mut other => match made {
-            Some(made) => Ok(made),
-            None => usual.await,
-        },
-    }
-}
-
 /// The paired `peer`, and where to dial it. The call reaches this key or nobody.
 fn trusted(state: &State, peer: &str) -> Result<(v2::PairedPeer, Link), Error> {
     let paired = state.paired(peer)?;
     let paired = paired.ok_or_else(|| Error::Invalid("that peer is not paired".into()))?;
     let link = paired.link()?;
     Ok((paired, link))
-}
-
-/// Whether QUIC gave up on a silent peer, which it does after 30 s: there was
-/// no connection that could be lost.
-fn unanswered(error: &ConnectError) -> bool {
-    use ConnectionError::TimedOut;
-    matches!(
-        error,
-        ConnectError::Connection {
-            source: TimedOut,
-            ..
-        } | ConnectError::Connecting {
-            source: ConnectingError::ConnectionError {
-                source: TimedOut,
-                ..
-            },
-            ..
-        }
-    )
 }
 
 const NO_DIRECT_HINT: Error = Error::NoRoute(
@@ -925,8 +762,6 @@ const NOT_BY_THE_LIST: Error = Error::NoRoute(
 const LOOKUP: Duration = Duration::from_secs(5);
 /// How many names of a link are looked up, so that no link causes a flood.
 const MOST_NAMES: usize = 8;
-/// How many addresses and relays of a link are also tried alone, for the same reason.
-const MOST_WAYS: usize = 16;
 
 /// Sockets on the local networks only. Each takes what is for its own network,
 /// and none is the default, so iroh drops what is for any other address. No
@@ -1245,121 +1080,29 @@ mod tests {
         }
     }
 
+    /// What it dials with is tested in `dial`: this node uses it, and closes it.
     #[tokio::test]
-    async fn a_connection_that_ended_is_not_kept() {
+    async fn a_link_with_an_address_that_does_not_work_still_connects() {
+        use crate::dial::tests::{accept, way_to};
+
         let there = Node::start(NodeOptions::default()).await.unwrap();
-        let here = Node::start(NodeOptions::default()).await.unwrap();
-        let link = there.link(Mode::Push, None).await;
-        let serving = there.clone();
-        tokio::spawn(async move {
-            while let Some(incoming) = serving.endpoint().accept().await {
-                tokio::spawn(async move { Some(incoming.await.ok()?.closed().await) });
-            }
-        });
-        for _ in 0..3 {
-            let within = Duration::from_secs(20);
-            let conn = here.dial(&link, within, &[v2::ALPN]).await.unwrap();
-            conn.close(0u32.into(), b"");
-        }
-        assert_eq!(lock(&here.dialled).len(), 1);
-        here.close().await;
-        there.close().await;
-    }
-
-    /// A second address of `to`, for any number of dialers. What comes in goes
-    /// on after `delay`. The answers go back only if `answers`.
-    async fn way_to(to: SocketAddr, delay: Duration, answers: bool) -> SocketAddr {
-        use std::collections::HashMap;
-        use tokio::net::UdpSocket;
-
-        let any = "127.0.0.1:0";
-        let here = Arc::new(UdpSocket::bind(any).await.unwrap());
-        let at = here.local_addr().unwrap();
-        tokio::spawn(async move {
-            let mut dialers = HashMap::new();
-            let mut packet = [0; 2048];
-            loop {
-                // Windows reports a dialer that closed as an error here.
-                let Ok((n, from)) = here.recv_from(&mut packet).await else {
-                    continue;
-                };
-                if let std::collections::hash_map::Entry::Vacant(new) = dialers.entry(from) {
-                    let there = Arc::new(UdpSocket::bind(any).await.unwrap());
-                    let (back, here) = (there.clone(), here.clone());
-                    tokio::spawn(async move {
-                        let mut packet = [0; 2048];
-                        loop {
-                            if let Ok(n) = back.recv(&mut packet).await
-                                && answers
-                            {
-                                let _ = here.send_to(&packet[..n], from).await;
-                            }
-                        }
-                    });
-                    there.connect(to).await.unwrap();
-                    new.insert(there);
-                }
-                let (there, packet) = (dialers[&from].clone(), packet[..n].to_vec());
-                tokio::spawn(async move {
-                    tokio::time::sleep(delay).await;
-                    let _ = there.send(&packet).await;
-                });
-            }
-        });
-        at
-    }
-
-    /// The first address to arrive wins the handshake at the other peer, so one
-    /// whose answers get lost must not take the others with it (#358).
-    #[tokio::test]
-    async fn an_address_without_a_way_back_does_not_block_the_others() {
-        let there = Node::start(NodeOptions::default()).await.unwrap();
-        let sockets = there.endpoint().bound_sockets();
-        let port = sockets.iter().find(|s| s.is_ipv4()).unwrap().port();
-        let to = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        let serving = there.clone();
-        let accepted = tokio::spawn(async move {
-            let mut open = Vec::new();
-            while let Some(incoming) = serving.endpoint().accept().await {
-                open.push(tokio::spawn(async move {
-                    Some(incoming.await.ok()?.closed().await)
-                }));
-            }
-        });
-
-        let dead = way_to(to, Duration::ZERO, false).await;
-        let slow = way_to(to, Duration::from_millis(50), true).await;
+        let accepted = accept(there.endpoint());
+        let dead = way_to(there.endpoint(), Duration::ZERO, false).await;
+        let slow = way_to(there.endpoint(), Duration::from_millis(50), true).await;
         let here = Node::start(NodeOptions::default()).await.unwrap();
         let mut link = Link::new(there.id(), Mode::Push);
-        let within = Duration::from_secs(20);
 
         link.addrs = vec![dead];
         let short = Duration::from_secs(4);
         let error = here.dial(&link, short, &[v2::ALPN]).await.unwrap_err();
         assert!(matches!(error, Error::Timeout), "{error}");
-        assert!(here.relay_is_free());
 
         link.addrs = vec![dead, slow];
+        let within = Duration::from_secs(20);
         let conn = here.dial(&link, within, &[v2::ALPN]).await.unwrap();
         assert_eq!(conn.remote_id().to_string(), there.id());
-        assert_eq!(lock(&here.extra).len(), 1);
-        assert!(!here.relay_is_free(), "a connection is open");
-        // It lasts after the tries that lost are gone.
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert!(conn.close_reason().is_none());
-
-        // Its endpoint starts to close by itself, and the node waits for the end of that.
-        // A connection that is still open ends too.
-        let addr = [dead, slow].map(TransportAddr::Ip);
-        let addr = EndpointAddr::from_parts(there.endpoint().id(), addr);
-        let open = here.one_by_one(&addr, &[v2::ALPN]).await.unwrap();
-        let own = lock(&here.extra)[0].0.clone();
-        here.endpoint().close().await;
-        conn.close(0u32.into(), b"");
-        own.closed().await;
         here.close().await;
-        assert!(own.is_closed());
-        assert!(open.close_reason().is_some());
+        assert!(conn.close_reason().is_some());
         there.close().await;
         accepted.await.unwrap();
     }

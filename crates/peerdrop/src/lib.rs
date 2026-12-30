@@ -14,6 +14,7 @@ mod connection;
 mod control;
 mod counted;
 mod delivery;
+mod dial;
 #[cfg(not(target_family = "wasm"))]
 mod dir;
 #[cfg(not(target_family = "wasm"))]
@@ -55,6 +56,7 @@ pub use client::{Answer, FetchOptions, Probed, SendOptions, Session, check_id};
 pub use connection::Connection;
 pub use control::{ActivePath, Cancel, Canceller, Error, Event, Events};
 pub use delivery::Intent;
+pub use dial::Dialer;
 #[cfg(not(target_family = "wasm"))]
 pub use folder::{Budget, Folder, FolderDelivery, FolderOptions};
 #[cfg(not(target_family = "wasm"))]
