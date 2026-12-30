@@ -28,7 +28,7 @@ use crate::links::{parse_link, read_code, read_link, write_link};
 use crate::network::{self, Network};
 use crate::reply::{self, Exit, Recovery, Reply, Result, send_end, wire_name};
 use crate::serve::by_name;
-use crate::trace::Trace;
+use crate::trace::{Attempt, Trace};
 
 /// The time one connection gets to come about.
 pub const CONNECT: Duration = Duration::from_secs(30);
@@ -968,6 +968,7 @@ struct Peer {
     connected: AtomicBool,
     /// What an earlier attempt had brought over already.
     kept: Arc<AtomicU64>,
+    attempt: Arc<Mutex<Option<Attempt>>>,
     trace: Trace,
 }
 
@@ -988,6 +989,7 @@ impl Peer {
             number: std::sync::OnceLock::new(),
             connected: AtomicBool::new(false),
             kept: Arc::default(),
+            attempt: Arc::default(),
             trace: Trace::default(),
         })
     }
@@ -1005,6 +1007,13 @@ impl Peer {
 
     fn node(&self) -> Node {
         lock(&self.on).0.clone()
+    }
+
+    fn finish_attempt(&self, home: &Home, error: Option<&Error>) {
+        let done = lock(&self.attempt).take();
+        if let Some(done) = done {
+            let _ = done.record(home.folder(), error);
+        }
     }
 
     /// Starts on the networks that this device is on now, if its node can't
@@ -1033,6 +1042,9 @@ impl Peer {
     async fn dial(&self) -> std::result::Result<Session, Error> {
         let mut session = self.node().connect(&self.dialled(), CONNECT).await?;
         session.greet(&profile("peerdrop")).await?;
+        if let Some(attempt) = lock(&self.attempt).as_mut() {
+            attempt.connected(session.active_path());
+        }
         Ok(session)
     }
 
@@ -1059,6 +1071,9 @@ impl Peer {
             (None, None) => node.connect_v2(&self.dialled(), CONNECT, us.as_ref()).await,
         }?;
         self.connected.store(true, Ordering::Relaxed);
+        if let Some(attempt) = lock(&self.attempt).as_mut() {
+            attempt.connected(session.active_path());
+        }
         Ok(session)
     }
 
@@ -1124,13 +1139,13 @@ async fn run_send(
     }
     let peer = peer;
     let work = async |late: &AtomicBool| {
-        let stopped = || canceller.token().is_cancelled() || late.load(Ordering::Relaxed);
+        let stopped = || stop_reason(&canceller, late);
         let broken: fn(&Tried) -> Option<&Error> = |tried| match tried {
             Tried::Sent(report) if report.items.iter().any(|i| i.end == SendEnd::Skipped) => None,
             Tried::Sent(report) => report.error.as_ref(),
             Tried::Forgotten => None,
         };
-        tries(attempts, &peer, stopped, broken, async || {
+        tries(home, attempts, &peer, stopped, broken, async || {
             let options = send_options(home, &id, &peer, &canceller, trying);
             let result = send_once(
                 &id,
@@ -1139,7 +1154,7 @@ async fn run_send(
                 &mut doubt,
                 options,
                 (outboards.as_ref(), digests),
-                stopped,
+                || stopped().is_some(),
             )
             .await;
             crate::volunteer::ended(matches!(
@@ -1358,12 +1373,12 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
     let peer = peer;
     let mut odd = Odd::default();
     let work = async |late: &AtomicBool| {
-        let stopped = || canceller.token().is_cancelled() || late.load(Ordering::Relaxed);
+        let stopped = || stop_reason(&canceller, late);
         let broken: fn(&ReceiveReport) -> Option<&Error> = |report| match report.arrived() {
             true => None,
             false => report.error.as_ref(),
         };
-        tries(trying.attempts, &peer, stopped, broken, async || {
+        tries(home, trying.attempts, &peer, stopped, broken, async || {
             let options = FetchOptions {
                 delivery_id: record.delivery.clone(),
                 accept_new_delivery: false,
@@ -1458,28 +1473,44 @@ fn resumed(reply: Reply, kept: &AtomicU64) -> Reply {
     }
 }
 
+fn stop_reason(canceller: &Canceller, late: &AtomicBool) -> Option<Error> {
+    if late.load(Ordering::Relaxed) {
+        return Some(Error::Timeout);
+    }
+    canceller.token().is_cancelled().then_some(Error::Cancelled)
+}
+
 /// Runs `once` up to `most` times, while what broke may pass. `broken` says
 /// what broke in an attempt that did not fail as a whole.
 async fn tries<T>(
+    home: &Home,
     most: u32,
     peer: &Peer,
-    stopped: impl Fn() -> bool,
+    stopped: impl Fn() -> Option<Error>,
     broken: fn(&T) -> Option<&Error>,
     mut once: impl AsyncFnMut() -> Result<std::result::Result<T, Error>>,
 ) -> Result<std::result::Result<T, Error>> {
     let mut attempt = 1;
     loop {
+        *lock(&peer.attempt) = Some(Attempt::default());
         let tried = once().await?;
         let broken = match &tried {
             Ok(done) => broken(done),
             Err(error) => Some(error),
         };
+        peer.finish_attempt(home, broken);
         let begun = attempt > 1 || tried.is_ok() || peer.connected.load(Ordering::Relaxed);
-        if stopped() || attempt == most || !broken.is_some_and(|e| passes(e, begun)) {
+        if stopped().is_some() || attempt == most || !broken.is_some_and(|e| passes(e, begun)) {
             return Ok(tried);
         }
         pause(&mut attempt, broken, &peer.trace).await;
-        peer.follow().await;
+        // The deadline or a cancellation can arrive while we wait or change networks.
+        if stopped().is_none() {
+            peer.follow().await;
+        }
+        if let Some(reason) = stopped() {
+            return Ok(Err(reason));
+        }
     }
 }
 
@@ -1533,6 +1564,8 @@ async fn bounded<T>(
         () = tokio::time::sleep(within) => {}
     }
     late.store(true, Ordering::Relaxed);
+    // Closing the node can turn a dial timeout into a generic connection error.
+    peer.finish_attempt(home, Some(&Error::Timeout));
     let node = peer.node();
     let end = async { tokio::join!(node.close(), &mut work).1 };
     match tokio::time::timeout(Duration::from_secs(20), end).await {
@@ -1910,12 +1943,18 @@ fn absolute(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
 /// Progress on stderr, at most once in two seconds. Adds to `kept` what an
 /// earlier attempt had brought over.
 fn progress(wanted: bool, peer: &Peer) -> impl Fn(Event) + Send + Sync + use<> {
+    let attempt = peer.attempt.clone();
     let (kept, trace) = (peer.kept.clone(), peer.trace.clone());
     let last = Mutex::new(None::<Instant>);
     move |event| {
         crate::volunteer::saw(&event);
         trace.event(&event);
         match event {
+            Event::Path(ref path) => {
+                if let Some(current) = lock(&attempt).as_mut() {
+                    current.path(path);
+                }
+            }
             Event::Accepted => kept.store(0, Ordering::Relaxed),
             Event::Resumed(bytes) => drop(kept.fetch_add(bytes, Ordering::Relaxed)),
             _ => {}
@@ -2023,4 +2062,61 @@ impl Record {
             Recovery::Check
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_deadline_during_backoff_does_not_count_another_attempt() {
+    use crate::trace::{Fact, connections};
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(Some(dir.path().to_owned())).unwrap();
+    let mut link = Link::new(crate::peer_id(&[1; 32]), Mode::Push);
+    link.addrs.push("127.0.0.1:1".parse().unwrap());
+    let network = Network {
+        local: true,
+        ..Network::default()
+    };
+    let record = Record::new(
+        Kind::Send,
+        None,
+        &link,
+        network,
+        Protocol::V2,
+        home::new_key(),
+    );
+    let peer = Peer::start(&record).await.unwrap();
+    let canceller = Canceller::default();
+    let work = async |late: &AtomicBool| {
+        tries(
+            &home,
+            3,
+            &peer,
+            || stop_reason(&canceller, late),
+            |_: &()| None,
+            async || Ok(Err(Error::Timeout)),
+        )
+        .await
+    };
+    // Simulate an immediate dial failure. The deadline falls in the two-second wait.
+    let stops = (&Mutex::new(None), &canceller);
+    let (_, late) = bounded(
+        &home,
+        &record.id,
+        stops,
+        Duration::from_secs(1),
+        &peer,
+        &work,
+    )
+    .await
+    .unwrap();
+    assert!(late);
+    assert_eq!(connections(dir.path()).unwrap()["timeout"], Fact::Number(1));
+
+    let on_time = AtomicBool::new(false);
+    let (result, ()) = tokio::join!(work(&on_time), async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        canceller.cancel();
+    });
+    assert!(matches!(result.unwrap(), Err(Error::Cancelled)));
+    assert_eq!(connections(dir.path()).unwrap()["timeout"], Fact::Number(2));
 }

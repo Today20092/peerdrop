@@ -450,9 +450,15 @@ peerdrop send ./backup.tar --to inbox.secret --trace-out trace.jsonl
 
 `doctor` checks this computer and its network, and says what is wrong. `--trace-out` writes what happens in one transfer to a new file; `fetch`, `retry` and `serve` have it too. Both hold only numbers and words from a fixed list. Peers and transfers are numbered. There is no name, address, id, link, token or file name in them, so you can put them in a [bug report](https://github.com/Today20092/peerdrop/blob/main/docs/report-a-bug.md). Don't post other output: it names your files and devices.
 
+`doctor.connections` counts outgoing `send` and `fetch` attempts, including retries, even without a trace. Each connected session counts once under its last observed path (`loopback`, `private`, `shared`, `public`, `relay` or `volunteer_relay`). This includes a retry that checks a receipt and stops before another offer. If the session connected but the path is unknown, it counts under `other`. A failed dial counts under `no_route`, `timeout` or `connection_lost`. A relay that gives way to a direct path adds one to `relay_to_direct` separately.
+
+`direct_percent` is the share of known final paths that were direct, rounded down to a whole percent, or zero if none are known. Failed dials, unknown paths and path changes stay out of the denominator. The owner-only file `$PEERDROP_HOME/connections.json` holds only eleven lifetime counts (at most 232 bytes). Remove it between transfers to start over. If it cannot be read, `connections` is `null`. A failure to save counts leaves the transfer alone. Nothing is sent automatically.
+
 For a `direct_only` transfer to a link, find `dial_hints` in the trace. It counts IP addresses, host names and relays supplied before lookup and route filtering. The `shared` count includes addresses in `100.64.0.0/10`, which some VPNs use. These counts describe the inputs. They cannot tell you which addresses received packets.
 
 `planned` says how the sender spread the accepted files: the round trip in ms, the most streams at once, and how many whole files, ranges and batches it cut them into. [Why it chose that](benchmarks/scheduling.md#what-the-sender-decides).
+
+At the end of a transfer over QUIC, `packets` gives the number of packets this side sent and how many QUIC declared lost. These totals cover the whole connection, including any other transfers on it. A late packet can still arrive. If a path is still active, `rtt_ms` gives its round trip in whole milliseconds.
 
 If both `ips` and `hosts` are zero, ask the other person to create a fresh link after `peerdrop serve` reports `ready`. A link made earlier does not pick up addresses later. If a direct address was supplied, check that the receiving UDP port is reachable from the sending network. A successful VPN ping alone cannot confirm that.
 

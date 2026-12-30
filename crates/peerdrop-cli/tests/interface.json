@@ -603,6 +603,7 @@
         }
       },
       "returns": [
+        "connections",
         "home",
         "network",
         "problems",

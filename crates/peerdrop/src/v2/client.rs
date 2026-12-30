@@ -16,7 +16,7 @@ use super::{
 #[cfg(not(target_family = "wasm"))]
 use crate::client::Probed;
 use crate::client::{Answer, SendOptions};
-use crate::control::{Canceller, Error, follow, unless};
+use crate::control::{ActivePath, Canceller, Error, follow, unless};
 use crate::send::{Outgoing, SendReport, sources};
 use crate::serve::Host;
 use crate::state::State;
@@ -179,6 +179,12 @@ impl Session {
     #[must_use]
     pub fn number(&self) -> Option<&str> {
         self.hub.number.as_deref()
+    }
+
+    /// The selected path now, if known. It can change before the first offer.
+    #[must_use]
+    pub fn active_path(&self) -> Option<ActivePath> {
+        ActivePath::of(&self.hub.conn)
     }
 
     /// Who the other peer is, and what both can do, take and allow.

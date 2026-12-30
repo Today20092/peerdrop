@@ -1,0 +1,60 @@
+{
+  "client": "windows",
+  "client_sha256": "27d945ea295f0ce8e47a80e0166bf8c707945e44dd4abd4c52480e01c30048f8",
+  "contract_blake3": "3da505f2179d1a480ed71509cf920e6496ad600c7e90df074c4203ebabbf3787",
+  "samples": [
+    {
+      "client_lost": 0,
+      "client_sent": 296598,
+      "elapsed_ms": 112983,
+      "file_mib": 400,
+      "files": 1,
+      "operation": "send",
+      "rtt_ms": 4,
+      "way": "relay"
+    },
+    {
+      "client_lost": 0,
+      "client_sent": 148299,
+      "elapsed_ms": 55548,
+      "file_mib": 200,
+      "files": 1,
+      "operation": "send",
+      "rtt_ms": 4,
+      "way": "relay"
+    },
+    {
+      "client_lost": 0,
+      "client_sent": 44540,
+      "elapsed_ms": 2535,
+      "file_mib": 60,
+      "files": 1,
+      "operation": "send",
+      "rtt_ms": 10,
+      "way": "relay"
+    },
+    {
+      "client_lost": 0,
+      "client_sent": 177327,
+      "elapsed_ms": 69737,
+      "file_mib": 10,
+      "files": 24,
+      "operation": "send",
+      "rtt_ms": 3,
+      "way": "relay"
+    },
+    {
+      "client_lost": 0,
+      "client_sent": 7758,
+      "elapsed_ms": 10075,
+      "file_mib": 200,
+      "files": 1,
+      "operation": "fetch",
+      "rtt_ms": 4,
+      "way": "relay"
+    }
+  ],
+  "server": "linux",
+  "server_sha256": "f4589a4584df1f1117e980c9980ba4e9b7355db81d43e6cc5935107d9d0edf80",
+  "version": "0.2.0"
+}
