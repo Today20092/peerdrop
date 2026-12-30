@@ -22,7 +22,7 @@ Send us what `peerdrop doctor` prints and, for a failed transfer, a trace. Both 
 | | `peerdrop doctor` | `--trace-out` |
 | --- | --- | --- |
 | Program | Version, system, type of processor | The same |
-| Network | The route policy, how many relays and addresses of each kind, and whether a relay answers | The policy, and whether the path is local, public or over a relay |
+| Network | The route policy, how many relays and addresses of each kind, and whether a relay answers. Lifetime counts of direct, relayed and failed connections | The policy, whether the path is local, public or over a relay, its round trip, and how many packets were sent and lost |
 | Transfers | The last 20: result, number of items, total bytes and how many minutes ago | One line for each event, with its time from the start, bytes and result |
 | This computer | How many tokens, paired devices and waiting offers there are, and whether other users can read the secrets | Nothing |
 

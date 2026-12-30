@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crate::connection::Connection;
 
-use crate::control::{Cancel, Control, Error, Events, follow};
+use crate::control::{ActivePath, Cancel, Control, Error, Events, follow};
 use crate::delivery::{Key, Side};
 use crate::receive::{self, Destination, ReceiveReport};
 use crate::send::{self, Outgoing, SendReport};
@@ -131,6 +131,12 @@ impl Session {
             theirs: Vec::new(),
             challenge: None,
         })
+    }
+
+    /// The selected path now, if known. It can change before the first offer.
+    #[must_use]
+    pub fn active_path(&self) -> Option<ActivePath> {
+        ActivePath::of(&self.conn)
     }
 
     /// Asks who is there, without starting anything. `None`: it hides.

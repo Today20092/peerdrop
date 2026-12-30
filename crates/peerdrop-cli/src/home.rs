@@ -211,6 +211,7 @@ impl Home {
             "say",
             "serving.json",
             "served.jsonl",
+            "connections.json",
             "outboards",
             "relay",
         ];

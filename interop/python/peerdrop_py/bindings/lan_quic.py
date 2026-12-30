@@ -22,6 +22,9 @@ from .lan_tcp import HANDSHAKE, WAITING, _named, is_local
 
 BUFFER = 1 << 20  # bytes of a stream that wait here before `write_all` does
 MOST = 1 << 16
+# Seconds that sends get to leave before their socket closes. On Windows, closing a socket during a send
+# drops what waits behind it, and Pythons without the fix for gh-156698 then never let the socket go.
+FLUSH = 0.1
 IDLE, KEEP_ALIVE = 30, 10  # seconds: a person may take minutes to answer (§2.2)
 OVER = "the stream was cut off"
 
@@ -289,6 +292,7 @@ class Endpoint:
         self._transport: asyncio.DatagramTransport
         self._arrived = asyncio.Queue(WAITING)
         self._dialled = set()  # connections this endpoint dialled, each on a socket of its own
+        self._closing = False
 
     def _configuration(self, client: bool) -> QuicConfiguration:
         return QuicConfiguration(
@@ -333,7 +337,7 @@ class Endpoint:
             transport, conn = await loop.create_datagram_endpoint(
                 lambda: Connection(quic, ends=self._ended), remote_addr=to
             )
-            if self._transport.is_closing():
+            if self._closing:
                 transport.close()
                 raise Gone("endpoint closed")
             conn._address = to
@@ -353,11 +357,11 @@ class Endpoint:
 
     def _ended(self, conn):
         """A dialled connection is over, after its closing period: its socket goes with it."""
-        conn._transport.close()
         self._dialled.discard(conn)
+        asyncio.get_running_loop().call_later(FLUSH, conn._transport.abort)
 
     def _arrives(self, conn):
-        if not is_local(_named(conn._address)) or self._arrived.full():
+        if self._closing or not is_local(_named(conn._address)) or self._arrived.full():
             return conn.close(0)
 
         async def refuse():
@@ -375,9 +379,18 @@ class Endpoint:
         return await self._arrived.get()
 
     async def close(self):
-        for conn in list(self._dialled):
-            conn.close(0)  # its CONNECTION_CLOSE goes out before the socket closes, as QuicServer does
-            self._ended(conn)
-        self._server.close()
+        self._closing = True
+        dialled = set(self._dialled)
+        for conn in dialled.union(self._server._protocols.values()):
+            conn.close(0)
+        try:
+            await asyncio.sleep(FLUSH)  # each CONNECTION_CLOSE goes out before its socket closes
+        finally:
+            for conn in dialled:
+                conn._transport.abort()
+            self._dialled.clear()
+            self._server.close()
+            self._transport.abort()  # a send that failed can leave others waiting, and `close` waits for them
+        await asyncio.sleep(0)  # the loop closes them on its next turn
         self._arrived = asyncio.Queue(1)
         self._arrived.put_nowait(None)

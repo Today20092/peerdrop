@@ -27,19 +27,29 @@ async def exchange(command, home):
         alpns=[frames.ALPN],
     )
     endpoint = await iroh.Endpoint.bind(options)
-    peer = Peer(endpoint, Store(home / "state"))
+    received = []
+
+    def report(event):
+        if event["event"] == "received":
+            received.append([item["status"] for item in event["items"]])
+
+    peer = Peer(endpoint, Store(home / "state"), report=report)
     peer.inbox = home / "inbox"
     original = home / "example.bin"
     original.write_bytes(os.urandom(65_537))
     invitation = home / "invitation"
-    answers = []
+    plan, answers = ["accept", "decline", "cancel"], []
 
     async def decide(offer):
         [item] = offer["items"]
         if item["path"] != original.name or item["kind"] != "file" or item["size"] != original.stat().st_size:
             return False
-        answers.append(len(answers) == 0)
-        return answers[-1]
+        answer = plan[len(answers)] if len(answers) < len(plan) else "unexpected"
+        answers.append(answer)
+        if answer == "cancel":
+            # Answer yes so the pending stop cancels an accepted offer (§6.7, rule 7).
+            peer.cancel()
+        return answer in ("accept", "cancel")
 
     async def swap(operation, path, mode):
         addresses = endpoint.bound_sockets()
@@ -62,12 +72,14 @@ async def exchange(command, home):
                 await process.wait()
         if (operation == "send") != (mode == "push"):
             if process.returncode == 1 and output.strip() == b"link_damaged":
-                return False
+                return "link_damaged"
             raise RuntimeError(f"the {operation} example did not reject the wrong link")
         if (process.returncode, output.strip()) == (0, b"arrived: true"):
-            return True
-        if process.returncode and output.strip() == b"arrived: false":
-            return False
+            return "saved"
+        if process.returncode in (1, 3) and output.strip() == b"arrived: false":
+            return "declined"
+        if process.returncode in (1, 7) and output.strip() == b"cancelled":
+            return "cancelled"
         raise RuntimeError(f"the {operation} example did not report a result")
 
     peer.ask = decide
@@ -75,15 +87,27 @@ async def exchange(command, home):
     try:
         await swap("send", original, "pull")
         await swap("fetch", home / "wrong", "push")
-        if not await swap("send", original, "push") or await swap("send", original, "push") or answers != [True, False]:
+        sent = [await swap("send", original, "push") for _ in range(2)]
+        if sent != ["saved", "declined"] or answers != plan[:2]:
             raise RuntimeError("the sender and receiver disagree about consent")
         saved = peer.inbox / original.name
         if [p for p in peer.inbox.iterdir() if p.is_file()] != [saved] or saved.read_bytes() != original.read_bytes():
             raise RuntimeError("the receiver did not save exactly one matching file")
         peer.shared = saved
         into = home / "fetched"
-        if not await swap("fetch", into, "pull") or (into / original.name).read_bytes() != original.read_bytes():
+        if await swap("fetch", into, "pull") != "saved" or (into / original.name).read_bytes() != original.read_bytes():
             raise RuntimeError("the fetch did not return the original bytes")
+        # Run this last because cancel stops every transfer on this peer.
+        before = saved.stat()
+        if await swap("send", original, "push") != "cancelled" or answers != plan:
+            raise RuntimeError("the sender did not see the receiver cancel the third send")
+        if received != [["saved"], ["cancelled"]]:
+            raise RuntimeError("the receiver did not confirm the save and cancellation")
+        after = saved.stat()
+        if list(peer.inbox.iterdir()) != [saved] or before.st_ino != after.st_ino:
+            raise RuntimeError("the cancelled send left a second file or replaced the first")
+        if before.st_mtime_ns != after.st_mtime_ns or saved.read_bytes() != original.read_bytes():
+            raise RuntimeError("the cancelled send changed the saved file")
     finally:
         tasks = [serving, *peer.serving]
         for task in tasks:
@@ -105,4 +129,5 @@ if __name__ == "__main__":
         sys.exit("the peer did not come from this installation")
     with tempfile.TemporaryDirectory() as room:
         asyncio.run(exchange(sys.argv[1:], Path(room)))
-    print(json.dumps({"version": version("peerdrop-py"), "send": "saved", "refused": True, "fetch": "saved"}))
+    summary = {"send": "saved", "refused": True, "fetch": "saved", "cancelled": True}
+    print(json.dumps({"version": version("peerdrop-py"), **summary}))

@@ -2,13 +2,14 @@
 
 The [GitHub releases](https://github.com/Today20092/peerdrop/releases) contain the command and checksums for Windows, Linux and macOS. When building from source, record the commit as well as the version.
 
-Three things have versions of their own. A new version of one does not mean a new version of the others.
+Four things have versions of their own. A new version of one does not mean a new version of the others.
 
 | What | Its version | Today |
 | --- | --- | --- |
 | The protocol between two peers | A whole number, in `/peerdrop/1` and `/peerdrop/2` | 1 and 2 are frozen |
 | The Rust library, `peerdrop` | [Cargo's rules](https://doc.rust-lang.org/cargo/reference/semver.html) | `0.3.1` |
 | The command, `peerdrop-cli`, and its JSON output | `peerdrop --version` | `0.3.1` |
+| The [adapter crates](bindings/adapter-crates.md) `peerdrop-sendme` and `peerdrop-wormhole` | Cargo's rules, each crate for itself | `0.1.0` |
 
 PeerDrop 0.3.1 uses the same frozen protocol v2.0 as 0.3.0. The Rust API and command are still on the 0.x release line. Their 1.0 milestone depends on [the public transfer API](https://github.com/Today20092/peerdrop/issues/164) and [the Waft integration](https://github.com/Today20092/waft/issues/843).
 
