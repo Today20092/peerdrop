@@ -55,6 +55,30 @@
       "real_exit": 0
     },
     {
+      "case": "upload-empty-file-relay",
+      "files": 1,
+      "bytes": 0,
+      "real_exit": 0
+    },
+    {
+      "case": "fetch-empty-file-relay",
+      "files": 1,
+      "bytes": 0,
+      "real_exit": 0
+    },
+    {
+      "case": "upload-empty-file-direct",
+      "files": 1,
+      "bytes": 0,
+      "real_exit": 0
+    },
+    {
+      "case": "fetch-empty-file-direct",
+      "files": 1,
+      "bytes": 0,
+      "real_exit": 0
+    },
+    {
       "case": "upload-declined",
       "real_exit": 1
     },

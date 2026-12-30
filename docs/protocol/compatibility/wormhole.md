@@ -157,11 +157,11 @@ refusals in the table. No trial rebuilt an archive on Windows from a real progra
 app needs no helper and no installed program.
 [A runner](../../../interop/studies/wormhole_crate.py) put it against the unchanged Python program
 0.25.0 on Windows 11 on 2026-12-30 (UTC), over loopback, with a local mailbox and relay
-([14 observations](bridges/wormhole-crate-v1.json)).
+([18 observations](bridges/wormhole-crate-v1.json)).
 
 | Trial | What the runner checked |
 | --- | --- |
-| A file and a folder, both ways, through the relay and direct | Every byte and name matched, both programs ended well, and the crate named the route it was told to use. The folder has a level inside it and an empty file |
+| A file, an empty file and a folder, both ways, through the relay and direct | Every byte and name matched, both programs ended well, and the crate named the route it was told to use. The folder has a level inside it and an empty file |
 | The real program says no | The send is `declined` and nothing is written |
 | A wrong code | The receive fails with "the code is wrong" and nothing is written |
 | Either side stops a 400 MB file halfway, both ways | Neither side calls it done. The crate leaves no part of the file. The real receiver leaves one under a temporary or final name |

@@ -26,6 +26,7 @@ import time
 
 SMALL = {"sample.bin": bytes(range(256)) * 65}
 TREE = {"tree/a.txt": b"hello", "tree/deep/b.bin": bytes(range(256)) * 4000, "tree/empty.txt": b""}
+EMPTY = {"empty.bin": b""}
 LARGE = 400 * 1024 * 1024
 WAIT = 20
 CODE = re.compile(r"code is: (\d+-\S+)")
@@ -204,7 +205,8 @@ def run(ours, environment):
                 rows.append({"case": case, **observed})
                 print(json.dumps(rows[-1]), file=sys.stderr)
 
-            for kind, files, what in (("file", SMALL, "sample.bin"), ("folder", TREE, "tree")):
+            kinds = (("file", SMALL, "sample.bin"), ("folder", TREE, "tree"), ("empty-file", EMPTY, "empty.bin"))
+            for kind, files, what in kinds:
                 for route in ("relay", "direct"):
                     for way in ("upload", "fetch"):
                         case = f"{way}-{kind}-{route}"
