@@ -19,7 +19,7 @@ let report = incoming.accept(accepted).await;
 
 It received from the unmodified sendme 0.37.3
 [on one Windows computer](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/compatibility/bridges.md#the-sendme-crate). It is **not yet
-tested** over a real network, over a relay or on other systems, and not published. It does not send, resume or
+tested** over a real network, over a relay or on other systems. It does not send, resume or
 run in browsers.
 
-Try it: `cargo run -p peerdrop-sendme --example receive -- FOLDER`, then paste the ticket.
+Try it from a checkout of the repository: `cargo run -p peerdrop-sendme --example receive -- FOLDER`, then paste the ticket.
