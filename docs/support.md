@@ -39,7 +39,7 @@ The [web page](../interop/web/README.md) always needs a relay.
 | App | State |
 | --- | --- |
 | LocalSend | `peerdrop localsend`, from 0.3.2 on, and the [`peerdrop-localsend`](https://crates.io/crates/peerdrop-localsend) crate 0.1.0. Tested with the LocalSend 1.19.1 command line program on one Windows PC. The phone and desktop apps, and a PIN there, are not tested yet. [What was checked](protocol/compatibility/bridges.md#the-localsend-crate-and-the-command) |
-| sendme | `peerdrop sendme`, from 0.3.2 on, receives only. The [`peerdrop-sendme`](https://crates.io/crates/peerdrop-sendme) crate 0.1.0 receives from it, and 0.1.1 also sends to it. Tested with sendme 0.37.3 between two Windows PCs that connected directly. [What was checked](protocol/compatibility/bridges.md#the-sendme-crate-and-the-command) |
+| sendme | `peerdrop sendme`, from 0.3.2 on, receives only. The [`peerdrop-sendme`](https://crates.io/crates/peerdrop-sendme) crate 0.1.0 receives only. Sending comes with 0.1.1, which is not on crates.io yet. Tested with sendme 0.37.3 between two Windows PCs that connected directly. [What was checked](protocol/compatibility/bridges.md#the-sendme-crate-and-the-command) |
 | Magic Wormhole | `peerdrop wormhole`, from 0.3.2 on. The [`peerdrop-wormhole`](https://crates.io/crates/peerdrop-wormhole) crate 0.1.1 sends to it and receives from it. Tested with two of its programs on one Windows PC. [What was checked](protocol/compatibility/wormhole.md#the-rust-crate) |
 
 ## Not part of 2.0
@@ -67,5 +67,5 @@ These need more devices. Version 2.0 does not wait for them, and [#277](https://
 - Only one phone was tested over mobile data. [What was measured](benchmarks/real-network.md).
 - After a `send` or `fetch` is killed, an immediate `retry` waits about 4 seconds, until the other side is sure that the old program is gone. Over a very slow connection it takes longer. It then goes on from what arrived. If the other side runs version 0.3.1 or older, the wait is about 30 seconds.
 - When a device changes networks in the middle of a transfer, the sender can wait about 50 seconds longer for the answer although the file is there. With a shorter `--timeout` it ends as `unconfirmed`: run `peerdrop check ID` before sending again. [#377](https://github.com/Today20092/peerdrop/issues/377).
-- A send to a phone whose VPN also routes the local network can end with `timeout` when the link holds only a relay. [#358](https://github.com/Today20092/peerdrop/issues/358).
+- With a phone whose VPN also routes the local network, nearby pairing that the phone starts and `--local` sends to the phone still time out. Turn the VPN off, or pair by link. [#358](https://github.com/Today20092/peerdrop/issues/358).
 - One transfer holds at most 250,000 items, and then needs about 500 MiB of memory.
