@@ -29,12 +29,16 @@ GIT = re.compile(r'^peerdrop = \{ git = "[^"]+", rev = "COMMIT" \}$', re.M)
 
 
 def cargo(*rest, cwd, **more):
-    return subprocess.run(["cargo", *rest], cwd=cwd, check=True, **more)
+    done = subprocess.run(["cargo", *rest], cwd=cwd, **more)
+    if done.returncode:  # What a caller captured would be lost with an exception.
+        sys.exit(f"cargo {rest[0]} failed with code {done.returncode}\n{done.stderr or ''}")
+    return done
 
 
 def pack(source, target):
     """The `.crate` file of the library, from the workspace at `source`."""
-    cargo("package", "--locked", "--no-verify", "--allow-dirty", "-p", "peerdrop", "--target-dir", target, cwd=source)
+    package = ["package", "--locked", "--no-verify", "--allow-dirty", "-p", "peerdrop", "--target-dir", target]
+    cargo(*package, cwd=source, stderr=subprocess.PIPE, encoding="utf-8", errors="replace")
     [crate] = (target / "package").glob("peerdrop-[0-9]*.crate")
     return crate
 
