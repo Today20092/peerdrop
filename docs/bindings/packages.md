@@ -4,8 +4,8 @@ The Rust library and command have [release and rollback instructions](../version
 
 | Target | What you can use | Registry or remaining work |
 | --- | --- | --- |
-| Rust library | `scripts/sdk_package.py` builds a separate program on the packed crate | [Registry version](https://crates.io/crates/peerdrop/0.3.0) once published |
-| `peerdrop` command | Archives for Windows, Linux and macOS from `scripts/package.py`. A separate program exchanges files with it in `scripts/peerdrop-clean-room.sh` | [Registry version](https://crates.io/crates/peerdrop-cli/0.3.0) once published |
+| Rust library | `scripts/sdk_package.py` builds a separate program on the packed crate | [`peerdrop` on crates.io](https://crates.io/crates/peerdrop) |
+| `peerdrop` command | Archives for Windows, Linux and macOS from `scripts/package.py`. A separate program exchanges files with it in `scripts/peerdrop-clean-room.sh` | [`peerdrop-cli` on crates.io](https://crates.io/crates/peerdrop-cli) |
 | Browser (WebAssembly) | The [web page](../../interop/web/README.md) of this repository | An npm package |
 | Node.js, Bun | Private `peerdrop-local` package with TypeScript types for send, fetch and check | Stable host API, support on other platforms and npm release |
 | Python | A local `peerdrop-py` wheel. The independent peer exchanges files with the packed Rust crate | Stable SDK interface and PyPI release |
@@ -90,7 +90,7 @@ files and runs the [example](../../interop/node/swap.mjs) with both runtimes. Ea
 saved result needs a second process to confirm the same ID. Tested on Windows x64
 with Node 26.15.1 and Bun 1.5.0. These are measured versions, not minimums.
 
-In your own app, install the tarball you built, for example `pnpm add ./peerdrop-local-0.3.0.tgz`.
+In your own app, install the tarball you built, for example `pnpm add ./peerdrop-local-0.3.1.tgz`.
 Supply absolute paths to a trusted executable, a private home, your file and an
 invitation file. Keep the delivery ID and home across restarts.
 

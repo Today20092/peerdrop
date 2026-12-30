@@ -54,7 +54,7 @@ export const routes: Route[] = [
     effort: 2,
     work: "Add the dependency, call async functions on Tokio, and decide what your app does with each result.",
     limits: [
-      "Pin the v0.3.0 Git tag or use peerdrop 0.3.0 once it appears on crates.io.",
+      "Use peerdrop from crates.io and keep Cargo.lock to reproduce the build.",
       "Needs Rust 1.92 or later and a C compiler.",
     ],
     links: [
@@ -135,7 +135,7 @@ export const routes: Route[] = [
 
 /** The site can go live before the packages. */
 export const packageSources =
-  "The installers use the latest published release. For protocol v2.0, check that peerdrop --version reports 0.3.0 or later. For Rust, use the v0.3.0 Git tag or the matching release on crates.io once it appears. The npm package named peerdrop belongs to another project. PeerDrop has no official package on npm, PyPI or Maven and no Swift package."
+  "The installers use the latest published release. For protocol v2.0, check that peerdrop --version reports 0.3.0 or later. For Rust, use the peerdrop crate on crates.io. The npm package named peerdrop belongs to another project. PeerDrop has no official package on npm, PyPI or Maven and no Swift package."
 
 /** What a job that runs by itself must know. Folded on /build, in full in /build.md. */
 export const jobNotes: { title: string; body: string }[] = [
@@ -164,7 +164,7 @@ export const jobNotes: { title: string; body: string }[] = [
 export const install = commands.source
 
 export const rustDependency = `[dependencies]
-peerdrop = { git = "${repo}", tag = "v0.3.0" }
+peerdrop = "0.3.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }`
 
 export const agentPrompt = `Add PeerDrop file transfer to this project.
@@ -177,7 +177,7 @@ PeerDrop is an open protocol that sends files directly between two programs. It 
 Then look at this project, tell me which route fits and why, and wait for my answer before you write code.
 
 Rules:
-- Use PeerDrop 0.3.0 for protocol v2.0. The command comes from ${repo}/releases. The Rust library comes from the Git tag v0.3.0 of ${repo}, or from crates.io only if it lists peerdrop 0.3.0. If the release or the tag is missing, stop and tell me. Do not install a package named peerdrop from npm or PyPI.
+- Use PeerDrop 0.3.0 or later for protocol v2.0. Get the command from ${repo}/releases or install peerdrop-cli from crates.io. For Rust, use the peerdrop crate on crates.io. Do not install a package named peerdrop from npm or PyPI.
 - A PeerDrop link is a password. Pass its file by name. Never print, log or commit what is in it.
 - Say a file was delivered only when the receiver confirms it was saved.
 - Finish with a real transfer to or from the peerdrop command. Compare the bytes, then tell me what you tested and what is still open.`

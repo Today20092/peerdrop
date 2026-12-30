@@ -1,7 +1,7 @@
 [package]
 name = "peerdrop"
 description = "PeerDrop: an open protocol for sending files straight from one device to another, using iroh"
-version = "0.3.0"
+version = "0.3.1"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
