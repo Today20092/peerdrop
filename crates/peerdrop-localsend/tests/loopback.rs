@@ -630,6 +630,15 @@ async fn register_info_and_probe_say_who_answered() {
     assert_eq!(more, 2);
 }
 
+/// It is refused at once, and not after the time a connection may take.
+#[tokio::test]
+async fn an_address_on_no_local_network_is_not_dialled() {
+    let a = device(Identity::generate().unwrap());
+    let away = "192.0.2.1:9".parse().unwrap();
+    let asked = timeout(Duration::from_secs(5), a.probe(away)).await;
+    assert!(matches!(asked, Ok(Err(Error::Network))), "{asked:?}");
+}
+
 /// A transfer with the longest idle time there is.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_endless_idle_time_is_shortened_and_empty_files_end_once_sent() {

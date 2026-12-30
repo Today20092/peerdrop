@@ -17,7 +17,6 @@ use peerdrop::wire::{DeclineReason, FailReason, Item, ItemKind};
 use peerdrop::{ActivePath, Cancel, Event, Events, Outgoing, SendEnd, Source, SourceReader, path};
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
-use tokio::net::TcpStream;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
@@ -100,7 +99,7 @@ impl Client {
     }
 
     async fn dial(&self) -> Result<Sender, Error> {
-        let tcp = timeout(CONNECT_TIMEOUT, TcpStream::connect(self.peer.addr))
+        let tcp = timeout(CONNECT_TIMEOUT, peerdrop::nearby::dial(self.peer.addr))
             .await
             .map_err(|_| Error::Timeout)?
             .map_err(|_| Error::Network)?;
