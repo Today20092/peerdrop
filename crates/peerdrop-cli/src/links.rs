@@ -11,20 +11,36 @@ use crate::transfer::Protocol;
 
 /// Reads a spoken code: from a file, or from stdin (`-`).
 pub fn read_code(from: &str) -> Result<Code> {
-    if Code::parse(from).is_ok() {
+    let typed = read_secret(from, Code::parse(from).is_ok())?;
+    Code::parse(&typed).map_err(|e| Reply::fail(Exit::Usage, "code_damaged", e.to_string()))
+}
+
+/// The same for a code or link of Magic Wormhole.
+pub fn read_wormhole_code(from: &str) -> Result<peerdrop_wormhole::Code> {
+    let typed = read_secret(from, is_wormhole_code(from))?;
+    let none = "that is no Magic Wormhole code, which looks like 7-guitarist-revenge";
+    let none = || Reply::fail(Exit::Usage, "code_damaged", none);
+    Ok(peerdrop_wormhole::parse_code(&typed).ok_or_else(none)??)
+}
+
+pub fn is_wormhole_code(text: &str) -> bool {
+    peerdrop_wormhole::parse_code(text).is_some()
+}
+
+fn read_secret(from: &str, is_secret: bool) -> Result<String> {
+    if is_secret {
         let message = "others can read a command line; put the code in a file, or pass `-` and \
                        type it";
         return Err(Reply::fail(Exit::Usage, "secret_on_command_line", message));
     }
-    let typed = match from {
+    match from {
         "-" => {
             let mut line = String::new();
             io::stdin().read_line(&mut line)?;
-            line
+            Ok(line)
         }
-        file => std::fs::read_to_string(file)?,
-    };
-    Code::parse(&typed).map_err(|e| Reply::fail(Exit::Usage, "code_damaged", e.to_string()))
+        file => Ok(std::fs::read_to_string(file)?),
+    }
 }
 
 /// A link of v1, or also one of v2 where that is what the transfer speaks.

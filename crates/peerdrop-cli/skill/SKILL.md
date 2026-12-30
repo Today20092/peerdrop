@@ -131,6 +131,15 @@ For a device that has the LocalSend app and no PeerDrop, on the same network. Us
 
 Done when `state` is `acknowledged` (sent: the app says that it has the files, which is no proof that it stored them) or `arrived` (received). There is no `check` or `retry`: after a failure or `unconfirmed`, ask the user to look on the device before you send again.
 
+## Magic Wormhole
+
+For a person who has a Magic Wormhole program and no PeerDrop. Use it when the user names it or has such a code, never as a fallback from a PeerDrop transfer. It uses that project's public servers.
+
+- Send: `peerdrop wormhole send ./report.pdf --timeout 10m`. Give the user the `code` of the first line at once, and nobody else: they tell it to the other person while the command waits.
+- Receive: let the user put the code in a file, then `peerdrop wormhole receive --code code.txt --into ./inbox`.
+
+Done when `state` is `acknowledged` (sent: the other program says that it has the files, which is no proof that it stored them) or `arrived` (received). A code works once: after any failure, start again with a new one. After `unconfirmed`, first ask the user whether the files are there.
+
 ## Run a relay for other people
 
 Only when the user asks to host one. A relay carries other people's encrypted traffic on the user's line, so the limits are the user's choice: ask for them, or keep the defaults and say what they are.

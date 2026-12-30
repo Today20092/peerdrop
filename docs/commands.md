@@ -348,6 +348,30 @@ Each offer waits up to 3 minutes for `peerdrop approve ID` or `peerdrop decline 
 
 Times of files and empty folders do not go over. LocalSend's own command line program puts all files that it receives in one folder, whatever folders they came from.
 
+## Exchange files with Magic Wormhole
+
+[Magic Wormhole](https://github.com/magic-wormhole/magic-wormhole) is another program, and speaks another protocol. One person gets a code and tells it to the other, who types it. The two do not have to be on the same network.
+
+```sh
+peerdrop wormhole send ./report.pdf --timeout 10m
+```
+
+The first line holds the `code`. The other person types it into their Magic Wormhole program, such as `wormhole receive`. It works once, and a wrong guess ends it, so give it only to the person who should get the files. Without `--timeout` it waits for a day. The last line, `ended`, tells how it went. `"state":"acknowledged"` means that the other program said it has every item. It is no PeerDrop receipt.
+
+To receive, put the code that you were told in a file, or type it after `--code -`:
+
+```sh
+peerdrop wormhole receive --code code.txt --into ./inbox
+```
+
+Nobody is asked again: the code is the yes. `--max-bytes` refuses more than that. A folder is unpacked and checked in the PeerDrop home first, so for a moment it needs its room twice.
+
+These codes are not PeerDrop's own [spoken codes](#send-with-a-spoken-code-experiment), which stay an experiment that is off by default. No person outside the project has reviewed the security of this command either.
+
+It uses the public servers of the Magic Wormhole project. The mailbox server sees the addresses of both devices, the time and the number in the code, but not its words or the file names. The two devices learn each other's address and connect directly if they can. If not, the encrypted bytes go over a public relay. `--direct` allows no relay. `--server` and `--relay` name other ones, and both sides need the same `--server`.
+
+There is no `check` or `retry`: a transfer that broke starts again with a new code. Empty folders and the times of files do not go over. A folder to send has to be under 4 GB.
+
 ## Stay on this network
 
 `--local` alone skips public address lookup, router port mapping and relays. It can still dial public or VPN addresses in the link. Use the route policy below to limit which addresses PeerDrop may contact.

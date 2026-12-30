@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use n0_future::boxed::BoxFuture;
 use n0_future::{BufferedStreamExt, StreamExt};
-use peerdrop::wire::{DeclineReason, DeviceKind, Item, ItemKind};
+use peerdrop::wire::{DeclineReason, DeviceKind, Item, ItemKind, ItemResult};
 use peerdrop::{
     Accepted, Budget, Cancel, Canceller, Event, Events, Folder, FolderDelivery, FolderOptions,
     SendEnd, v2,
@@ -43,9 +43,10 @@ pub enum LocalSendCommand {
         #[arg(long, default_value = "6s", value_parser = crate::duration, value_name = "TIME")]
         time: Duration,
     },
-    /// Send files and folders to a device that runs the LocalSend app. Its
-    /// person has to accept. An interrupted send cannot go on: LocalSend has no
-    /// way to
+    /// Send files to a device that runs the LocalSend app. Its person has to
+    /// accept
+    ///
+    /// An interrupted send cannot go on, as LocalSend has no way to.
     ///
     /// Example: peerdrop localsend send ./report.pdf --to 192.168.1.20
     Send {
@@ -67,8 +68,9 @@ pub enum LocalSendCommand {
         #[command(flatten)]
         name: Name,
     },
-    /// Receive files from the LocalSend app into a folder. Each offer waits for
-    /// `approve`. This shows the machine to everyone on the network
+    /// Receive files from the LocalSend app. Each offer waits for `approve`
+    ///
+    /// While it runs, it shows this machine to everyone on the network.
     ///
     /// Example: peerdrop localsend receive --into ./inbox --timeout 10m
     Receive {
@@ -369,31 +371,79 @@ fn sent_reply(report: SendReport) -> Reply {
         Some(error) if !report.items.iter().any(|sent| went(&sent.end)) => return error.into(),
         _ => {}
     }
-    let all: Vec<Ended> = (report.items.into_iter())
-        .map(|sent| {
-            let status = match sent.end {
+    let items = report.items.into_iter().map(|sent| (sent.path, sent.end));
+    acknowledged(items, report.cancelled, "LocalSend")
+}
+
+/// How a send ended to `app`, which speaks another protocol: its yes says that
+/// it has the bytes, and no more.
+pub fn acknowledged(
+    items: impl Iterator<Item = (Option<String>, SendEnd)>,
+    cancelled: bool,
+    app: &str,
+) -> Reply {
+    let all: Vec<Ended> = items
+        .map(|(path, end)| {
+            let status = match end {
                 SendEnd::Received => "acknowledged",
                 SendEnd::Skipped => "skipped",
                 SendEnd::Unconfirmed => "unconfirmed",
                 SendEnd::Cancelled => "cancelled",
                 _ => "failed",
             };
-            (sent.path.unwrap_or_default(), status, None)
+            (path.unwrap_or_default(), status, None)
         })
         .collect();
     let any = |wanted| all.iter().any(|(_, status, _)| *status == wanted);
     let reply = if all.iter().all(|(_, status, _)| *status == "acknowledged") {
         Reply::ok(json!({ "state": "acknowledged" }))
     } else if any("unconfirmed") {
-        let message = "the bytes were sent, but LocalSend did not say that it has them. Look \
-                       there before you send them again";
+        let message = format!(
+            "the bytes were sent, but {app} did not say that it has them. Look there before you \
+             send them again"
+        );
         Reply::fail(Exit::Unconfirmed, "unconfirmed", message)
-    } else if report.cancelled {
+    } else if cancelled {
         Reply::fail(Exit::Cancelled, "cancelled", "the transfer was cancelled")
     } else {
         Reply::incomplete(&all)
     };
     reply.with_items(&all)
+}
+
+/// How a receive from another protocol ended. `items` are the path that each
+/// was offered with, and its result.
+pub fn arrived(
+    items: &[(Option<String>, ItemResult)],
+    cancelled: bool,
+    delivery: Option<&FolderDelivery>,
+) -> Reply {
+    let all: Vec<Ended> = (items.iter())
+        .map(|(path, result)| {
+            let (status, why) = result_end(result);
+            (path.clone().unwrap_or_default(), status, why)
+        })
+        .collect();
+    let reply = if items.iter().all(|(_, result)| result.arrived()) {
+        Reply::ok(json!({ "state": "arrived" }))
+    } else if cancelled {
+        Reply::fail(Exit::Cancelled, "cancelled", "the transfer was cancelled")
+    } else {
+        Reply::incomplete(&all)
+    };
+    let reply = reply
+        .with_items(&all)
+        .untrusted(&["items.not_arrived[].path"]);
+    let Some(delivery) = delivery else {
+        return reply;
+    };
+    let mut odd = Odd::default();
+    let named = items
+        .iter()
+        .map(|(path, result)| (path.as_ref(), &result.id));
+    odd.note(delivery, named);
+    let reply = told(reply, saved(delivery), delivery.saved().len());
+    odd.tell(reply, delivery.unmarked())
 }
 
 impl From<Error> for Reply {
@@ -546,34 +596,11 @@ impl Host for Inbox {
     }
 
     fn finished(&self, id: String, report: ReceiveReport) {
-        let path = |path: &Option<String>| path.clone().unwrap_or_default();
-        let all: Vec<Ended> = (report.items.iter())
-            .map(|item| {
-                let (status, why) = result_end(&item.result);
-                (path(&item.path), status, why)
-            })
+        let items: Vec<_> = (report.items.into_iter())
+            .map(|item| (item.path, item.result))
             .collect();
-        let reply = if report.items.iter().all(|item| item.result.arrived()) {
-            Reply::ok(json!({ "state": "arrived" }))
-        } else if report.cancelled {
-            Reply::fail(Exit::Cancelled, "cancelled", "the transfer was cancelled")
-        } else {
-            Reply::incomplete(&all)
-        };
-        let mut reply = reply
-            .with_items(&all)
-            .untrusted(&["items.not_arrived[].path"]);
-        if let Some(delivery) = lock(&self.running).remove(&id) {
-            let mut odd = Odd::default();
-            let items = report.items.iter();
-            odd.note(
-                &delivery,
-                items.map(|item| (item.path.as_ref(), &item.result.id)),
-            );
-            let count = delivery.saved().len();
-            reply = told(reply, saved(&delivery), count);
-            reply = odd.tell(reply, delivery.unmarked());
-        }
+        let delivery = lock(&self.running).remove(&id);
+        let reply = arrived(&items, report.cancelled, delivery.as_ref());
         let reply = reply
             .with("id", id)
             .with("fingerprint", report.sender.peer.fingerprint);

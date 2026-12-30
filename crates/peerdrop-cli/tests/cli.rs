@@ -2,6 +2,8 @@
 //! exit codes.
 #![allow(clippy::unwrap_used)]
 
+#[path = "../../peerdrop-wormhole/tests/common/mailbox.rs"]
+mod rendezvous;
 #[path = "../../peerdrop/tests/common/private.rs"]
 mod servers;
 
@@ -3111,6 +3113,7 @@ fn the_interface_describes_itself() {
         "peerdrop pair open",
         "peerdrop pair join",
         "peerdrop localsend receive",
+        "peerdrop wormhole send",
         "peerdrop relay run",
     ];
     assert_eq!(streams, wanted);
@@ -3603,4 +3606,90 @@ fn files_go_over_localsend_after_a_yes_and_to_the_named_device_alone() {
     assert_eq!(std::fs::read(inbox.join("photo.jpg")).unwrap(), b"mine");
     let (_, served) = a.run(&["list", "--served"]);
     assert_eq!(served["served"][0]["id"], received["id"]);
+}
+
+/// Both ends of Magic Wormhole's protocol are this program, and the mailbox
+/// server is on loopback. The real one is checked apart
+/// (docs/protocol/compatibility/wormhole.md).
+#[test]
+fn files_go_over_a_wormhole_to_whoever_has_the_code() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mailbox = runtime.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = format!("ws://{}/v1", listener.local_addr().unwrap());
+        let state: Arc<std::sync::Mutex<rendezvous::Rendezvous>> = Arc::default();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(rendezvous::serve_mailbox(stream, state.clone()));
+            }
+        });
+        at
+    });
+    let (a, b) = (Machine::new(), Machine::new());
+    std::fs::create_dir_all(a.path("trip/day 1")).unwrap();
+    std::fs::create_dir_all(a.path("trip/nothing")).unwrap();
+    std::fs::write(a.path("trip/day 1/a.txt"), "hello").unwrap();
+    std::fs::write(a.path("trip/photo.jpg"), noise(3_000_000)).unwrap();
+    std::fs::create_dir_all(b.path("inbox/trip")).unwrap();
+    std::fs::write(b.path("inbox/trip/photo.jpg"), "mine").unwrap();
+    let way = ["--server", &mailbox, "--direct"];
+    let send = [&["wormhole", "send", "trip"], &way[..]].concat();
+    let receive = ["wormhole", "receive", "--code", "code", "--into", "inbox"];
+    let receive = [&receive[..], &way].concat();
+    let code_of = |sending: &mut Serve| {
+        let code = sending.until("code")["code"].as_str().unwrap().to_owned();
+        std::fs::write(b.path("code"), format!("{code}\n")).unwrap();
+        code
+    };
+
+    // More than it may bring: nothing is saved, and the sender hears a no.
+    let mut sending = a.stream(&send);
+    code_of(&mut sending);
+    let (code, reply) = b.run(&[&receive[..], &["--max-bytes", "1000"]].concat());
+    assert_eq!((code, &reply["reason"]), (3, &"too_large".into()));
+    let ended = sending.until("ended");
+    assert_eq!(ended["reason"], "user_declined", "{ended}");
+    assert_eq!(names(&b.path("inbox/trip")), ["photo.jpg"]);
+
+    let mut sending = a.stream(&send);
+    let code = code_of(&mut sending);
+    // Others can read a command line, so a code there is refused and not repeated.
+    for args in [
+        &["wormhole", "receive", "--code", &code, "--into", "inbox"][..],
+        &["wormhole", "receive", &code, "--into", "inbox"],
+    ] {
+        let output = b.command(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let said = [output.stdout, output.stderr].concat();
+        assert!(!String::from_utf8(said).unwrap().contains(&code));
+    }
+    let (exit, received) = b.run(&receive);
+    assert_eq!((exit, &received["state"]), (0, &"arrived".into()));
+    assert_eq!(received["warnings"][0]["reason"], "renamed");
+    let ended = sending.until("ended");
+    assert_eq!(ended["state"], "acknowledged", "{ended}");
+    assert_eq!(ended["items"]["counts"]["acknowledged"], 2);
+    assert_eq!(ended["left_out"][0], "trip/nothing (an empty folder)");
+    let inbox = b.path("inbox/trip");
+    assert_eq!(names(&inbox), ["day 1", "photo (2).jpg", "photo.jpg"]);
+    assert!(std::fs::read(inbox.join("photo (2).jpg")).unwrap() == noise(3_000_000));
+    assert_eq!(std::fs::read(inbox.join("photo.jpg")).unwrap(), b"mine");
+    assert!(owner_only::is_private(&b.path("home/wormhole")).unwrap());
+    assert!(names(&b.path("home/wormhole")).is_empty());
+
+    // The same nameplate with other words.
+    let mut sending = a.stream(&send);
+    let code = code_of(&mut sending);
+    let nameplate = code.split('-').next().unwrap();
+    std::fs::write(b.path("code"), format!("{nameplate}-not-this")).unwrap();
+    let (exit, reply) = b.run(&receive);
+    assert_eq!((exit, &reply["reason"]), (3, &"code_wrong".into()));
+    let ended = sending.until("ended");
+    assert_eq!(ended["reason"], "code_wrong", "{ended}");
+
+    // Nobody types this one.
+    let mut sending = a.stream(&[&send[..], &["--timeout", "1s"]].concat());
+    code_of(&mut sending);
+    let ended = sending.until("ended");
+    assert_eq!(ended["reason"], "timeout", "{ended}");
 }
