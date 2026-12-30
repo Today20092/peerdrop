@@ -378,6 +378,11 @@ impl Home {
         // Another command may be looking for a moment; see `serving`.
         for _ in 0..10 {
             if file.try_lock().is_ok() {
+                // Of an earlier `serve`: the one that runs now writes its own.
+                match std::fs::remove_file(self.0.join("serving.json")) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+                    _ => {}
+                }
                 return Ok(Some(file));
             }
             tokio::time::sleep(POLL).await;
@@ -391,12 +396,18 @@ impl Home {
 
     /// Where the running `serve` is, if one runs.
     pub fn serving(&self) -> Result<Option<Serving>> {
-        // Shared, so that two commands that look at once do not see each other.
-        let lock = File::create(self.0.join("serve.lock"))?;
-        if lock.try_lock_shared().is_ok() {
+        if !self.claimed()? {
             return Ok(None);
         }
         Ok(read(&self.0.join("serving.json"))?)
+    }
+
+    /// Whether a command that asks about offers runs: `serve`, `pair open` or
+    /// `localsend receive`.
+    pub fn claimed(&self) -> Result<bool> {
+        // Shared, so that two commands that look at once do not see each other.
+        let lock = File::create(self.0.join("serve.lock"))?;
+        Ok(lock.try_lock_shared().is_err())
     }
 
     /// Notes what `serve` did, for `list --served`. Only the `serve` that holds

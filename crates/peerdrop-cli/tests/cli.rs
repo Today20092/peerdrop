@@ -3184,12 +3184,17 @@ fn files_go_over_localsend_after_a_yes_and_to_the_named_device_alone() {
     std::fs::write(b.path("trip/photo.jpg"), noise(3_000_000)).unwrap();
     std::fs::create_dir_all(a.path("inbox/trip")).unwrap();
     std::fs::write(a.path("inbox/trip/photo.jpg"), "mine").unwrap();
+    // An earlier `serve` left word of where it was.
+    a.run(&["id"]);
+    let old = serde_json::json!({ "peer": "x", "relays": [], "addrs": ["192.0.2.1:9"] });
+    std::fs::write(a.path("home/serving.json"), old.to_string()).unwrap();
     let receive = ["localsend", "receive", "--into", "inbox", "--port", "0"];
     let mut there = a.stream(&[&receive[..], &["--pin-file", "pin"]].concat());
     let ready = there.until("ready");
     assert!(owner_only::is_private(&a.path("home/localsend.json")).unwrap());
     let (code, busy) = a.run(&["serve", "--local"]);
     assert_eq!((code, &busy["reason"]), (1, &"already_serving".into()));
+    assert_eq!(a.run(&["id"]).1["serving"], false);
     let at = format!("127.0.0.1:{}", ready["port"]);
     let to = format!("{}@{at}", ready["fingerprint"].as_str().unwrap());
     let send = ["localsend", "send", "trip", "--to"];
@@ -3211,6 +3216,8 @@ fn files_go_over_localsend_after_a_yes_and_to_the_named_device_alone() {
             .unwrap();
         let asked = there.until("asked");
         assert_eq!(asked["items"], 2);
+        let (_, pending) = a.run(&["pending"]);
+        assert_eq!(pending["pending"][0]["id"], asked["id"]);
         assert_eq!(a.run(&[word, asked["id"].as_str().unwrap()]).0, 0);
         let (ended, reply) = ended(&sending.wait_with_output().unwrap());
         assert_eq!(ended, code, "{reply}");

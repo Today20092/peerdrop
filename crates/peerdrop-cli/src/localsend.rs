@@ -26,9 +26,10 @@ use crate::reply::{Ended, Exit, Reply, Result, declined, unreadable};
 use crate::serve::{already_serving, note, question, say};
 use crate::transfer::{Odd, lock, nothing, result_end, saved, show, told, with_left_out};
 
-/// How many addresses are asked at once: all of two networks. One where nobody
-/// is takes the whole wait for a dial, so a second round would come too late.
+/// How many addresses are asked at once: all of two networks.
 const ASKED: usize = 512;
+/// How long each has while looking around. One where nobody is takes all of it.
+const GLANCE: Duration = Duration::from_secs(2);
 /// How long an address has to answer who it is, connection included.
 const LOOK: Duration = Duration::from_secs(12);
 
@@ -38,7 +39,7 @@ pub enum LocalSendCommand {
     ///
     /// Example: peerdrop localsend discover
     Discover {
-        /// How long to look. The address of a device that is gone can take 5s
+        /// How long to look. More networks here, such as those of Docker, take longer
         #[arg(long, default_value = "6s", value_parser = crate::duration, value_name = "TIME")]
         time: Duration,
     },
@@ -189,12 +190,12 @@ async fn find(local: &LocalSend, time: Duration) -> Vec<Seen> {
     around.sort_unstable();
     around.dedup();
     let mut asked = n0_future::stream::iter(around)
-        .map(|ip| local.probe(SocketAddr::from((ip, PORT))))
+        .map(|ip| tokio::time::timeout(GLANCE, local.probe(SocketAddr::from((ip, PORT)))))
         .buffered_unordered(ASKED);
     let mut found: Vec<Seen> = Vec::new();
     let all = async {
         while let Some(answer) = asked.next().await {
-            if let Ok(seen) = answer
+            if let Ok(Ok(seen)) = answer
                 && !found
                     .iter()
                     .any(|f| f.peer.fingerprint == seen.peer.fingerprint)

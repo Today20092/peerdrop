@@ -163,7 +163,7 @@ pub const WARNINGS: &[(&str, &str)] = &[
     ),
     (
         "first_contact",
-        "only an address named the device, so whoever answered there got the files. Next time give `to` from this reply",
+        "only an address named the device, so nothing shows that it is the one you meant. Next time give `to` from this reply",
     ),
     (
         "left_out",

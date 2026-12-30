@@ -839,8 +839,9 @@ pub async fn answer(home: &Home, id: &str, action: Action) -> Result<Reply> {
 }
 
 pub fn pending(home: &Home) -> Result<Reply> {
-    if home.serving()?.is_none() {
-        let message = "offers are only asked about while `peerdrop serve` runs";
+    if !home.claimed()? {
+        let message =
+            "offers are only asked about while `peerdrop serve` or `localsend receive` runs";
         return Err(Reply::fail(Exit::Failed, "not_serving", message).next("peerdrop serve"));
     }
     let theirs = ["claims", "names", "paired", "key_changed", "replaces"];
