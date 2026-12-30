@@ -21,7 +21,20 @@ case "$name" in
     handoff) set -- --ro-bind "$(realpath "${2:?provide the PeerDrop executable path}")" /peerdrop ;;
     bridge|installed)
         case "$2" in localsend|sendme) ;; *) exit 2 ;; esac
-        set -- --setenv BRIDGE "$2" --ro-bind "$(realpath "$3")" /app --ro-bind "$(realpath "$4")" /peerdrop
+        mode=$2
+        app=$(realpath "$3")
+        cli=$(realpath "$4")
+        if [ "$name" = installed ] && [ "$#" -ne 4 ]; then
+            [ "$#" -eq 7 ] || [ "$#" -eq 8 ] || exit 2
+            case "$7" in forward|reverse) ;; *) exit 2 ;; esac
+            version=${8-0.2.0}
+            case "$version" in 0.2.0|0.3.0|0.3.1) ;; *) exit 2 ;; esac
+            set -- --ro-bind "$(realpath "$5")" /other --setenv OTHER_SHA256 "$6" --setenv DIRECTION "$7" \
+                --setenv OTHER_VERSION "$version"
+        else
+            set --
+        fi
+        set -- "$@" --setenv BRIDGE "$mode" --ro-bind "$app" /app --ro-bind "$cli" /peerdrop
         if [ "$name" = installed ]; then
             set -- "$@" --ro-bind "$study/../local" /interop/local --ro-bind "$study/../../docs/bindings" /docs/bindings
         fi ;;
@@ -36,17 +49,20 @@ case "$name" in
         else
             set -- --ro-bind "$(realpath "$2")" /peerdrop --ro-bind "$(realpath "$3")" /other --setenv OTHER_SHA256 "$4" \
                 --ro-bind "$study/../local" /interop/local --ro-bind "$study/../../docs/bindings" /docs/bindings
-        fi
-        set -- "$@" --ro-bind "$study/../../docs/protocol" /docs/protocol
-        for file in kit.py live.py live_v2.py pair_matrix.py peerdrop_kit; do
-            set -- "$@" --ro-bind "$study/../python/$file" "/interop/python/$file"
-        done ;;
+        fi ;;
     wormhole|wormhole_stop|wormhole_direct|wormhole_rebuild|wormhole_corrupt)
         : "${STUDY_VENV:?use a separate Wormhole test environment}"
         set -- --ro-bind "$(realpath "$2")" /rs --ro-bind "$STUDY_VENV/bin/wormhole" /wormhole \
             --ro-bind "$STUDY_VENV/bin/twist" /twist --ro-bind "$study/../local" /interop/local \
             --ro-bind "$study/../../docs/bindings" /docs/bindings ;;
     *) echo 'Expected localsend, sendme, bridge, installed, upgrade, slow, wormhole, wormhole_stop, wormhole_direct, wormhole_rebuild, wormhole_corrupt, direct, cross_quic, channel or handoff' >&2; exit 2 ;;
+esac
+case "$name" in
+    installed|upgrade|slow)
+        set -- "$@" --ro-bind "$study/../../docs/protocol" /docs/protocol
+        for file in kit.py live.py live_v2.py pair_matrix.py peerdrop_kit; do
+            set -- "$@" --ro-bind "$study/../python/$file" "/interop/python/$file"
+        done ;;
 esac
 case "$name" in
     sendme|direct|cross_quic|channel|handoff|bridge|installed|upgrade|slow|wormhole|wormhole_stop|wormhole_direct|wormhole_rebuild|wormhole_corrupt)

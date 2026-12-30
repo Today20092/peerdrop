@@ -1,0 +1,155 @@
+{
+  "run_date_utc": "2026-12-29",
+  "host": "Windows Sandbox x86-64",
+  "network": "loopback",
+  "source": "d835a5f81d6ed11bc0404e1bb9b0a8de7c9b1cc2",
+  "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
+  "release_debug": "line-tables-only",
+  "reader": "scripts/windows_samples.py",
+  "reader_sha256": "25b8a1d98826903431baf41af19066207de6d8a3ab8638682d37979086ce617c",
+  "supplied_images": 25,
+  "exe_sha256": "dcae5da679d10fac32c1e57a1706062c139185fe47a0367c8134f1dc141e510c",
+  "pdb_sha256": "1c2ac9b113711218240dfdab194fa355062c9340063d13517116e522d35bbf14",
+  "lost_events": 0,
+  "lost_buffers": 0,
+  "missing": {
+    "pc_not_first": 1606,
+    "no_stack": 474,
+    "unmatched_images": 1
+  },
+  "matched_images": 23,
+  "results": {
+    "large": {
+      "receiver": {
+        "samples": 22027,
+        "cpu_ms": {
+          "kernel": 15109,
+          "user": 6953
+        },
+        "elapsed_ms": 11579,
+        "files": 1,
+        "groups": {
+          "unattributed": 549,
+          "clock": 1011,
+          "file_io": 2637,
+          "copy_alloc": 2002,
+          "other": 3698,
+          "runtime": 5075,
+          "quic": 2625,
+          "udp": 3106,
+          "packet_cipher": 763,
+          "hash": 561
+        },
+        "kernel_by_group": {
+          "unattributed": 539,
+          "clock": 926,
+          "file_io": 2622,
+          "other": 2307,
+          "runtime": 2658,
+          "copy_alloc": 548,
+          "quic": 187,
+          "udp": 2941,
+          "packet_cipher": 1
+        }
+      },
+      "sender": {
+        "samples": 14751,
+        "cpu_ms": {
+          "kernel": 9687,
+          "user": 5093
+        },
+        "elapsed_ms": 11579,
+        "files": 1,
+        "groups": {
+          "unattributed": 376,
+          "copy_alloc": 1569,
+          "other": 800,
+          "runtime": 2958,
+          "quic": 2407,
+          "udp": 3962,
+          "file_io": 957,
+          "packet_cipher": 764,
+          "hash": 478,
+          "clock": 480
+        },
+        "kernel_by_group": {
+          "unattributed": 368,
+          "other": 144,
+          "runtime": 1624,
+          "copy_alloc": 417,
+          "quic": 194,
+          "udp": 3753,
+          "file_io": 956,
+          "clock": 419,
+          "packet_cipher": 2
+        }
+      }
+    },
+    "folder": {
+      "receiver": {
+        "samples": 118162,
+        "cpu_ms": {
+          "kernel": 85187,
+          "user": 41625
+        },
+        "elapsed_ms": 57393,
+        "files": 1000,
+        "groups": {
+          "unattributed": 4531,
+          "copy_alloc": 9428,
+          "other": 23165,
+          "runtime": 30198,
+          "file_io": 20465,
+          "udp": 12565,
+          "quic": 9840,
+          "clock": 3419,
+          "hash": 2072,
+          "packet_cipher": 2479
+        },
+        "kernel_by_group": {
+          "unattributed": 4519,
+          "copy_alloc": 1995,
+          "other": 16968,
+          "runtime": 16434,
+          "file_io": 20410,
+          "udp": 11703,
+          "clock": 3086,
+          "quic": 901,
+          "hash": 2
+        }
+      },
+      "sender": {
+        "samples": 54709,
+        "cpu_ms": {
+          "kernel": 34859,
+          "user": 21640
+        },
+        "elapsed_ms": 57393,
+        "files": 1000,
+        "groups": {
+          "unattributed": 1091,
+          "copy_alloc": 6647,
+          "other": 3409,
+          "runtime": 11879,
+          "file_io": 3858,
+          "hash": 1304,
+          "clock": 2096,
+          "udp": 13467,
+          "quic": 8596,
+          "packet_cipher": 2362
+        },
+        "kernel_by_group": {
+          "unattributed": 1080,
+          "copy_alloc": 1757,
+          "other": 856,
+          "runtime": 6911,
+          "file_io": 3848,
+          "udp": 12709,
+          "clock": 1825,
+          "quic": 365,
+          "packet_cipher": 2
+        }
+      }
+    }
+  }
+}
