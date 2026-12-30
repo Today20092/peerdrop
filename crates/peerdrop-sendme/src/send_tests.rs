@@ -1,6 +1,8 @@
 use std::sync::{Arc, Mutex};
 
-use iroh::endpoint::{Builder, RelayMode, VarInt, presets};
+use iroh::endpoint::{
+    AckFrequencyConfig, Builder, QuicTransportConfig, RelayMode, VarInt, presets,
+};
 use iroh_blobs::protocol::{GetManyRequest, ObserveRequest, PushRequest, Request};
 use peerdrop::{Canceller, Folder, FolderOptions, Outgoing, SendEnd, Source, SourceReader};
 
@@ -55,7 +57,11 @@ struct Sending {
 }
 
 async fn sending(files: Vec<Outgoing>, cancel: Cancel) -> Sending {
-    let offer = offer(files, builder(), &[], cancel).await.unwrap();
+    sending_from(builder(), files, cancel).await
+}
+
+async fn sending_from(builder: Builder, files: Vec<Outgoing>, cancel: Cancel) -> Sending {
+    let offer = offer(files, builder, &[], cancel).await.unwrap();
     let ticket = offer.ticket().expose().parse().unwrap();
     let ended = tokio::spawn(offer.send(Events::default()));
     Sending { ticket, ended }
@@ -176,6 +182,56 @@ async fn asking_for_the_sizes_does_not_end_a_broken_send() {
     )
     .await;
     leave(conn).await;
+    assert_eq!(sending.receive().await, [("a".to_owned(), noise(100_000))]);
+    assert!(sending.ended.await.unwrap().sent());
+}
+
+/// Its place is free once it closed, and what it did not acknowledge is missing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receiver_that_stopped_an_answer_and_left_can_come_back_at_once() {
+    // Acknowledgements are this late, so all of it is written and little arrived.
+    let mut late = AckFrequencyConfig::default();
+    late.ack_eliciting_threshold(VarInt::from_u32(1_000));
+    late.max_ack_delay(Some(Duration::from_millis(300)));
+    let late = QuicTransportConfig::builder().ack_frequency_config(Some(late));
+    let builder = builder().transport_config(late.build());
+    let files = vec![file("a", &held(noise(100_000)))];
+    let sending = sending_from(builder, files, Cancel::never()).await;
+    let from = device().await;
+    let conn = sending.connect(&from).await;
+    let mut lost = write(&conn, GetRequest::all(sending.root()).into()).await;
+    lost.read_exact(&mut [0; 8]).await.unwrap();
+    lost.stop(VarInt::from_u32(0)).unwrap();
+    // The sender knows that the answer was stopped before the connection closes.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    conn.close(0u32.into(), b"");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!sending.ended.is_finished());
+    assert_eq!(sending.receive().await, [("a".to_owned(), noise(100_000))]);
+    let report = sending.ended.await.unwrap();
+    assert!(report.sent(), "{report:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_source_does_not_keep_the_place_of_one_that_left() {
+    let mut slow = file("a", &held(noise(100_000)));
+    let inner = slow.source.take().unwrap();
+    slow.source = Some(Source::new(
+        move || -> BoxFuture<std::io::Result<SourceReader>> {
+            let inner = inner.clone();
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                inner.open().await
+            })
+        },
+    ));
+    let sending = sending(vec![slow], Cancel::never()).await;
+    let from = device().await;
+    let conn = sending.connect(&from).await;
+    let _lost = write(&conn, GetRequest::all(sending.root()).into()).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    conn.close(0u32.into(), b"");
+    tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(sending.receive().await, [("a".to_owned(), noise(100_000))]);
     assert!(sending.ended.await.unwrap().sent());
 }
