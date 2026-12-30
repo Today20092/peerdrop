@@ -7,6 +7,14 @@ use super::{Exit, Reply, Result, Service, tool};
 
 const RELAY: &str = "PeerDrop Relay";
 
+/// The script puts the user's identifier in place of `current`.
+fn task_name(service: Service) -> &'static str {
+    match service {
+        Service::Relay => RELAY,
+        Service::Serve => "PeerDrop Serve current",
+    }
+}
+
 fn relay_command(program: &Path, home: &Path) -> String {
     format!(
         "\"{}\" {}",
@@ -33,7 +41,7 @@ pub(super) fn install(service: Service, program: &Path, home: &Path) -> Result<(
             tool("schtasks", &["/Run", "/TN", RELAY]).map_err(|e| service.after_install(e))
         }
         Service::Serve => {
-            receiver(Some(receiver_xml(program, home)?))?;
+            scheduled(service, Some(receiver_xml(program, home)?))?;
             Ok(())
         }
     }
@@ -41,11 +49,8 @@ pub(super) fn install(service: Service, program: &Path, home: &Path) -> Result<(
 
 pub(super) fn uninstall(service: Service) -> Result<bool> {
     match service {
-        Service::Relay => {
-            let _ = tool("schtasks", &["/End", "/TN", RELAY]);
-            Ok(tool("schtasks", &["/Delete", "/F", "/TN", RELAY]).is_ok())
-        }
-        Service::Serve => receiver(None),
+        Service::Relay => Ok(scheduled(service, None).unwrap_or(false)),
+        Service::Serve => scheduled(service, None),
     }
 }
 
@@ -100,7 +105,7 @@ fn receiver_xml(program: &Path, home: &Path) -> Result<String> {
 const SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
 $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$name = "PeerDrop Serve $sid"
+$name = $env:PEERDROP_TASK_NAME.Replace('current', $sid)
 $scheduler = New-Object -ComObject Schedule.Service
 $scheduler.Connect()
 $folder = $scheduler.GetFolder('\')
@@ -119,15 +124,17 @@ if ($env:PEERDROP_TASK_XML) {
         # SCHED_E_TASK_NOT_RUNNING
         if ($_.Exception.GetBaseException().HResult -ne 0x8004130B) { throw }
     }
-    # Stop returns about a second before the receiver ends, and a new install refuses until then.
+    # Stop returns about a second before the process ends, and a new start refuses until then.
     if ($running) { Wait-Process -Id $running -Timeout 15 -ErrorAction Ignore }
     $folder.DeleteTask($name, 0)
 }
 "#;
 
-fn receiver(xml: Option<String>) -> Result<bool> {
+/// Registers and starts the receiver's task from `xml`, or stops and removes the task of `service`.
+fn scheduled(service: Service, xml: Option<String>) -> Result<bool> {
     let mut command = Command::new("powershell.exe");
     command.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT]);
+    command.env("PEERDROP_TASK_NAME", task_name(service));
     if let Some(xml) = &xml {
         command.env("PEERDROP_TASK_XML", xml);
     } else {
@@ -180,29 +187,34 @@ mod tests {
     // The real script with a scheduler that, like Windows, forgets a task before its process ends.
     #[cfg(windows)]
     #[test]
-    fn uninstall_waits_until_the_receiver_has_ended() {
+    fn uninstall_waits_until_the_process_has_ended() {
         const SCHEDULER: &str = r#"
-$receiver = Start-Process ping.exe '-n 3 127.0.0.1' -WindowStyle Hidden -PassThru
+$process = Start-Process ping.exe '-n 3 127.0.0.1' -WindowStyle Hidden -PassThru
 $task = [pscustomobject]@{} |
-    Add-Member -PassThru ScriptMethod GetInstances { [pscustomobject]@{ EnginePID = $receiver.Id } } |
+    Add-Member -PassThru ScriptMethod GetInstances { [pscustomobject]@{ EnginePID = $process.Id } } |
     Add-Member -PassThru ScriptMethod Stop { }
 $folder = [pscustomobject]@{} |
     Add-Member -PassThru ScriptMethod GetTask { $task } |
-    Add-Member -PassThru ScriptMethod DeleteTask { Write-Host "ended: $($receiver.HasExited)" }
+    Add-Member -PassThru ScriptMethod DeleteTask { Write-Host "$($args[0]) ended: $($process.HasExited)" }
 function New-Object {
     [pscustomobject]@{} |
         Add-Member -PassThru ScriptMethod Connect { } |
         Add-Member -PassThru ScriptMethod GetFolder { $folder }
 }
 "#;
-        let output = Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command"])
-            .arg(format!("{SCHEDULER}{SCRIPT}"))
-            .env_remove("PEERDROP_TASK_XML")
-            .output()
-            .unwrap();
-        let said = String::from_utf8_lossy(&output.stdout);
-        assert_eq!(said.trim(), "ended: True", "{output:?}");
+        for service in [Service::Relay, Service::Serve] {
+            let output = Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command"])
+                .arg(format!("{SCHEDULER}{SCRIPT}"))
+                .env("PEERDROP_TASK_NAME", task_name(service))
+                .env_remove("PEERDROP_TASK_XML")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&output.stdout);
+            let name = task_name(service).trim_end_matches("current");
+            assert!(said.starts_with(name), "{output:?}");
+            assert!(said.trim_end().ends_with(" ended: True"), "{output:?}");
+        }
     }
 
     #[test]
