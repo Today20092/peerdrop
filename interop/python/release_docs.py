@@ -1,11 +1,9 @@
 """Refresh the live package references without rewriting examples from older releases."""
 
+import argparse
 import re
 import tomllib
 
-import registry
-
-ROOT = registry.ROOT
 REFERENCES = {
     "crates/peerdrop/README.md": ("https://crates.io/crates/peerdrop/", 'peerdrop = "'),
     "crates/peerdrop-cli/README.md": ("https://crates.io/crates/peerdrop-cli/", "--tag v", "--version '="),
@@ -16,8 +14,10 @@ REFERENCES = {
 
 
 def pages():
-    library = tomllib.loads((ROOT / "crates/peerdrop/Cargo.toml").read_text("utf-8"))
-    cli = tomllib.loads((ROOT / "crates/peerdrop-cli/Cargo.toml").read_text("utf-8"))
+    import registry
+
+    library = tomllib.loads((registry.ROOT / "crates/peerdrop/Cargo.toml").read_text("utf-8"))
+    cli = tomllib.loads((registry.ROOT / "crates/peerdrop-cli/Cargo.toml").read_text("utf-8"))
     version = library["package"]["version"]
     if not re.fullmatch(r"0\.[0-9]+\.[0-9]+", version):
         raise ValueError("1.0.0 needs the owner's decision in docs/versioning.md")
@@ -26,7 +26,7 @@ def pages():
 
     result = {}
     for name, prefixes in REFERENCES.items():
-        path = ROOT / name
+        path = registry.ROOT / name
         text = path.read_text("utf-8")
         for prefix in prefixes:
             text, count = re.subn(re.escape(prefix) + r"[0-9]+\.[0-9]+\.[0-9]+", prefix + version, text)
@@ -38,6 +38,7 @@ def pages():
 
 
 if __name__ == "__main__":
+    argparse.ArgumentParser(description=__doc__).parse_args()
     for path, content in pages().items():
         if content != path.read_text("utf-8"):
             path.write_text(content, encoding="utf-8", newline="\n")
