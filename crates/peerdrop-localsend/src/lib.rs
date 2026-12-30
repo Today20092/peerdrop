@@ -1,0 +1,280 @@
+//! Exchange files with the [LocalSend](https://github.com/localsend/protocol)
+//! app, protocol version 2.1, with the sources, destinations, cancel button and
+//! progress events of `peerdrop`. The rules this crate keeps are in
+//! `docs/bindings/adapter-crates.md`.
+//!
+//! **Not yet tested against the real LocalSend app:** its tests have this crate,
+//! or a client written by hand after the protocol, on the other side.
+//!
+//! [`LocalSend::run`] listens, announces and receives, and [`LocalSend::send`]
+//! sends. Nothing listens, announces or connects before one of them or
+//! [`LocalSend::register`], [`LocalSend::info`] or [`LocalSend::probe`] is
+//! called. Every connection is HTTPS and direct.
+//!
+//! # Not supported
+//!
+//! - Protocol version 1 and 3, plain HTTP, and the browser "download" direction.
+//! - A PIN, in either direction: a send to a device that asks for one ends with
+//!   [`Error::PinRequired`].
+//! - Text messages: one received is a file, and none can be sent. Folders travel
+//!   as their files' paths, so an empty folder cannot be sent.
+//! - Sending a SHA-256 (a received one is checked), and resuming.
+//! - A device that is not on a private, link-local or loopback address, such as
+//!   one reached over a VPN in `100.64.0.0/10`: the listener drops it.
+//! - Scanning a subnet. Multicast discovery is IPv4.
+//! - Forgetting a device that went quiet: [`Host::seen`] reports sightings, and
+//!   the app expires them (LocalSend devices answer every announcement, 30 s apart).
+//! - Browsers.
+
+#![cfg(not(target_family = "wasm"))]
+
+mod client;
+mod discovery;
+mod receive;
+mod server;
+mod tls;
+mod wire;
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::time::Duration;
+
+use n0_future::boxed::BoxFuture;
+use peerdrop::wire::{DeclineReason, DeviceKind, Item};
+use peerdrop::{Accepted, Cancel};
+use tokio::net::TcpListener;
+use tokio::sync::{Notify, watch};
+
+pub use client::{SendReport, Sent};
+pub use receive::{ReceiveReport, Received};
+pub use tls::Identity;
+
+/// The protocol's port, for HTTPS (TCP) and multicast (UDP).
+pub const PORT: u16 = 53317;
+/// How long a transfer may go without progress.
+const IDLE: Duration = Duration::from_secs(30);
+
+/// How a device describes itself. Never proof of who it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Profile {
+    pub alias: String,
+    pub model: Option<String>,
+    pub kind: DeviceKind,
+}
+
+/// Where a LocalSend device listens, and who it must prove to be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Peer {
+    pub addr: SocketAddr,
+    /// The hex SHA-256 of its certificate, checked in the TLS handshake.
+    pub fingerprint: String,
+}
+
+/// A device that was heard from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seen {
+    pub peer: Peer,
+    /// What it calls itself, cleaned. Display only.
+    pub info: Profile,
+    /// Whether it showed that it holds the key of `peer.fingerprint`. Without
+    /// that it only claims it: never let such a sighting rename or move a
+    /// device that was proven.
+    pub proven: bool,
+}
+
+/// Files that a device wants to send.
+#[derive(Debug, Clone)]
+pub struct Offer {
+    pub id: String,
+    pub sender: Seen,
+    /// Files, each with a checked `path` and a `size`. The names are still the
+    /// sender's words.
+    pub items: Vec<Item>,
+}
+
+/// Why something ended early. No variant holds a name, an address or a token.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    #[error("the device asks for a PIN, which is not supported")]
+    PinRequired,
+    #[error("the device is busy with another transfer")]
+    Busy,
+    #[error("the device refuses more requests for now")]
+    RateLimited,
+    #[error("the device could not be reached, or the connection was lost")]
+    Network,
+    #[error("the device's certificate does not have the expected fingerprint")]
+    WrongDevice,
+    #[error("the device did not answer in time")]
+    Timeout,
+    #[error("the device answered {0}")]
+    Status(u16),
+    #[error("the device's answer is unreadable")]
+    Unreadable,
+    #[error("LocalSend cannot carry this: {0}")]
+    Unsupported(&'static str),
+    #[error("a file could not be read, or is not what was offered")]
+    Source,
+    #[error("the destination refused: {0:?}")]
+    Refused(DeclineReason),
+    #[error("the identity is unusable")]
+    Identity,
+    #[error("this device cannot listen: {0:?}")]
+    Listen(std::io::ErrorKind),
+    #[error("it runs already")]
+    Running,
+}
+
+/// What an app decides.
+pub trait Host: Send + Sync + 'static {
+    /// How this device shows itself. Asked for every message that says it.
+    fn profile(&self) -> Profile;
+
+    /// This device's addresses to announce on, one per network. Empty: no
+    /// multicast at all, and only devices that know the address find it. Asked
+    /// every 30 s and on [`LocalSend::announce_now`].
+    fn interfaces(&self) -> Vec<Ipv4Addr>;
+
+    /// A device announced itself or introduced itself.
+    fn seen(&self, seen: Seen);
+
+    /// Asks the person about an offer. Nothing is accepted without a yes.
+    /// `gone` is cancelled, and the future dropped, when the sender or this
+    /// side gives up meanwhile. [`Accepted::items`] are item ids of the offer,
+    /// and [`Accepted::cancel`] stops the transfer from here.
+    fn incoming(&self, offer: Offer, gone: Cancel) -> BoxFuture<Result<Accepted, DeclineReason>>;
+
+    /// A receive that was accepted is over. Called once for each.
+    fn finished(&self, id: String, report: ReceiveReport);
+}
+
+/// This device as a LocalSend device. Clones share it.
+#[derive(Clone)]
+pub struct LocalSend {
+    shared: Arc<Shared>,
+    listen: Option<SocketAddr>,
+    idle: Duration,
+}
+
+struct Shared {
+    identity: Identity,
+    /// The TCP port while it runs, else 0.
+    port: AtomicU16,
+    announce_now: Notify,
+    running: AtomicBool,
+    /// Set while it stops: no new offer is taken.
+    closing: AtomicBool,
+    /// The one incoming session that LocalSend allows at a time.
+    session: watch::Sender<Option<Arc<receive::Session>>>,
+}
+
+impl LocalSend {
+    #[must_use]
+    pub fn new(identity: Identity) -> Self {
+        Self {
+            shared: Arc::new(Shared {
+                identity,
+                port: AtomicU16::new(0),
+                announce_now: Notify::new(),
+                running: AtomicBool::new(false),
+                closing: AtomicBool::new(false),
+                session: watch::Sender::new(None),
+            }),
+            listen: None,
+            idle: IDLE,
+        }
+    }
+
+    /// Listens here instead of on [`PORT`] on every IPv4 address (or on a free
+    /// port when another program, such as LocalSend, has it).
+    #[must_use]
+    pub fn listen_on(mut self, addr: SocketAddr) -> Self {
+        self.listen = Some(addr);
+        self
+    }
+
+    /// How long a transfer may go without progress before it ends, 30 s by
+    /// default.
+    #[must_use]
+    pub fn idle_timeout(mut self, idle: Duration) -> Self {
+        self.idle = idle;
+        self
+    }
+
+    /// The port it listens on, while it runs.
+    #[must_use]
+    pub fn port(&self) -> Option<u16> {
+        Some(self.shared.port.load(Ordering::SeqCst)).filter(|port| *port != 0)
+    }
+
+    /// Announces at once: the network changed.
+    pub fn announce_now(&self) {
+        self.shared.announce_now.notify_one();
+    }
+
+    /// Listens, announces and receives until `stop` is cancelled. Then it takes
+    /// no new offer, cancels the running receive, waits until its unfinished
+    /// files are discarded and [`Host::finished`] was called, and closes every
+    /// connection. Sends have their own [`Cancel`] and go on.
+    pub async fn run(&self, host: Arc<dyn Host>, stop: Cancel) -> Result<(), Error> {
+        if self.shared.running.swap(true, Ordering::SeqCst) {
+            return Err(Error::Running);
+        }
+        let _running = Running(&self.shared);
+        self.shared.closing.store(false, Ordering::SeqCst);
+        let listener = self.bind().await.map_err(|e| Error::Listen(e.kind()))?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| Error::Listen(e.kind()))?
+            .port();
+        let tls = self.shared.identity.server_config()?;
+        self.shared.port.store(port, Ordering::SeqCst);
+        let serving = server::serve(self.clone(), listener, tls, host.clone());
+        let announcing = discovery::run(self.clone(), host);
+        tokio::pin!(serving, announcing);
+        tokio::select! {
+            () = &mut serving => {}
+            () = &mut announcing => {}
+            () = stop.cancelled() => {}
+        }
+        // The connections stay until the receive has cleaned up.
+        self.close();
+        let mut session = self.shared.session.subscribe();
+        let _ = session.wait_for(Option::is_none).await;
+        Ok(())
+    }
+
+    async fn bind(&self) -> std::io::Result<TcpListener> {
+        if let Some(addr) = self.listen {
+            return TcpListener::bind(addr).await;
+        }
+        match TcpListener::bind((Ipv4Addr::UNSPECIFIED, PORT)).await {
+            Ok(listener) => Ok(listener),
+            // Announcements carry the port.
+            Err(_) => TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await,
+        }
+    }
+
+    fn close(&self) {
+        self.shared.closing.store(true, Ordering::SeqCst);
+        if let Some(session) = self.shared.session.borrow().as_ref() {
+            session.stop.cancel();
+        }
+    }
+}
+
+/// Also when [`LocalSend::run`] is dropped instead of stopped.
+struct Running<'a>(&'a Shared);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.closing.store(true, Ordering::SeqCst);
+        if let Some(session) = self.0.session.borrow().as_ref() {
+            session.stop.cancel();
+        }
+        self.0.port.store(0, Ordering::SeqCst);
+        self.0.running.store(false, Ordering::SeqCst);
+    }
+}
