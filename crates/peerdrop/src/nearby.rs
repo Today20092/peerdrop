@@ -33,9 +33,11 @@ const OTHERS: Duration = Duration::from_secs(2);
 ///
 /// Dropping it stops its sockets and tasks, and ends every stream of
 /// [`watch`](Self::watch). iroh cannot remove a lookup, so an inert one stays
-/// on the endpoint. Peers are not told: they see this one leave as after
-/// [`set_advertise(false)`](Self::set_advertise).
+/// on the endpoint: after a network change, call [`refresh`](Self::refresh)
+/// instead of attaching again. Peers are not told: they see this one leave as
+/// after [`set_advertise(false)`](Self::set_advertise).
 #[derive(Debug)]
+#[must_use = "dropping it stops finding peers and showing this one"]
 pub struct Nearby {
     shared: Arc<Shared>,
     endpoint: Endpoint,
@@ -44,22 +46,52 @@ pub struct Nearby {
 /// What [`Nearby`] owns, and the endpoint's lookup only borrows.
 #[derive(Debug)]
 struct Shared {
-    mdns: MdnsAddressLookup,
+    service: String,
     /// The service is `peerdrop`, whose TXT text this library writes.
     ours: bool,
+    now: Mutex<Now>,
+}
+
+/// All that changes, under one lock: of two changes at once the newer stays,
+/// and a peer hidden during a refresh stays hidden.
+#[derive(Debug)]
+struct Now {
+    mdns: MdnsAddressLookup,
+    /// Counts the refreshes, each of which replaces `mdns`.
+    round: u64,
+    advertise: bool,
     /// The TXT text, for as long as the endpoint publishes.
-    details: Mutex<Option<UserData>>,
+    details: Option<UserData>,
+}
+
+impl Now {
+    fn publish(&self, mut data: EndpointData) {
+        data.set_user_data(self.details.clone());
+        self.mdns.publish(&data);
+    }
 }
 
 impl Shared {
-    /// Reads and sets all of it under one lock, so that of two at once the
-    /// newer text and addresses stay.
+    /// `data` is read under the lock too.
     fn publish(&self, data: impl FnOnce() -> EndpointData) {
-        let details = lock(&self.details);
-        let mut data = data();
-        data.set_user_data(details.clone());
-        self.mdns.publish(&data);
+        let now = lock(&self.now);
+        now.publish(data());
     }
+
+    /// The lookup as it is now, and its round. Not to be kept: it would live on
+    /// after a refresh.
+    fn mdns(&self) -> (MdnsAddressLookup, u64) {
+        let now = lock(&self.now);
+        (now.mdns.clone(), now.round)
+    }
+}
+
+fn mdns(service: &str, advertise: bool, id: EndpointId) -> Result<MdnsAddressLookup, Error> {
+    MdnsAddressLookup::builder()
+        .service_name(service)
+        .advertise(advertise)
+        .build(id)
+        .map_err(Error::connection)
 }
 
 /// mDNS as the endpoint sees it. The endpoint publishes again whenever its
@@ -76,7 +108,7 @@ impl AddressLookup for OnThisNetwork {
     }
 
     fn resolve(&self, id: EndpointId) -> Option<BoxStream<Result<Item, LookupError>>> {
-        let found = self.0.upgrade()?.mdns.resolve(id)?;
+        let found = self.0.upgrade()?.mdns().0.resolve(id)?;
         Some(Box::pin(found.map(|item| {
             item.map(|item| {
                 let (from, at) = (item.provenance(), item.last_updated());
@@ -87,11 +119,10 @@ impl AddressLookup for OnThisNetwork {
     }
 }
 
-/// How [`Nearby::attach_with`] sets itself up. Set the fields you need on
-/// `NearbyOptions::default()`, which looks for PeerDrop peers without showing
-/// this one.
+/// How [`Nearby::attach_with`] sets itself up. The default looks for PeerDrop
+/// peers without showing this one. Make it with `..Default::default()`, as later
+/// versions may add fields.
 #[derive(Debug, Clone, Default)]
-#[non_exhaustive]
 pub struct NearbyOptions {
     /// Show this peer to others.
     pub advertise: bool,
@@ -110,7 +141,7 @@ pub struct Detailed {
     pub sighting: Sighting,
     /// Changes when the peer's name or features do, and not with its addresses
     /// or slot: ask it again only for a new one. `None` if it has none, as a
-    /// peer that left. PeerDrop 0.3 and older change it with the slot too.
+    /// peer that left. PeerDrop 0.3.1 and older change it with the slot too.
     pub rev: Option<String>,
     /// The whole text, which is an app's own service's `user_data`.
     pub user_data: Option<String>,
@@ -179,15 +210,15 @@ impl Nearby {
             None if ours => user_data(details(&new_rev(), None)).ok(),
             None => None,
         };
-        let mdns = MdnsAddressLookup::builder()
-            .service_name(service)
-            .advertise(options.advertise)
-            .build(endpoint.id())
-            .map_err(Error::connection)?;
         let shared = Arc::new(Shared {
-            mdns,
+            service: service.to_owned(),
             ours,
-            details: Mutex::new(text),
+            now: Mutex::new(Now {
+                mdns: mdns(service, options.advertise, endpoint.id())?,
+                round: 0,
+                advertise: options.advertise,
+                details: text,
+            }),
         });
         let lookup = OnThisNetwork(Arc::downgrade(&shared));
         let nearby = Self {
@@ -205,20 +236,38 @@ impl Nearby {
     }
 
     fn publish(&self) {
-        self.shared
-            .publish(|| EndpointData::new(self.endpoint.addr().addrs.into_iter().collect()));
+        self.shared.publish(|| self.addresses());
+    }
+
+    fn addresses(&self) -> EndpointData {
+        EndpointData::new(self.endpoint.addr().addrs.into_iter().collect())
+    }
+
+    /// Starts over on the networks that this device is on now, as after a
+    /// network change. It stays shown or hidden, with the same slot, `rev` and
+    /// `user_data`. Every stream of [`watch`](Self::watch) ends: who was here
+    /// may be gone, so call it again. On an error all stays as it was.
+    pub fn refresh(&self) -> Result<(), Error> {
+        let mut now = lock(&self.shared.now);
+        now.mdns = mdns(&self.shared.service, now.advertise, self.endpoint.id())?;
+        now.round += 1;
+        now.publish(self.addresses());
+        Ok(())
     }
 
     /// Shows this peer from now on, or no longer, while it goes on finding
     /// others. No goodbye is sent: a peer reports [`Sighting::Gone`] once it
     /// has heard nothing for a while, about 3 s with one or two peers on the
-    /// network and about a second more for each further one.
+    /// network and about a second more for each further one. Programs with
+    /// another mDNS library may list this one for up to two minutes.
     // shortcut: expiry only; an mDNS goodbye (TTL 0) that the receiver honours
     // would end the wait on a crowded network.
     pub fn set_advertise(&self, advertise: bool) {
-        self.shared.mdns.set_advertise(advertise);
+        let mut now = lock(&self.shared.now);
+        now.advertise = advertise;
+        now.mdns.set_advertise(advertise);
         if advertise {
-            self.publish();
+            now.publish(self.addresses());
         }
     }
 
@@ -230,7 +279,7 @@ impl Nearby {
             return;
         }
         {
-            let mut text = lock(&self.shared.details);
+            let text = &mut lock(&self.shared.now).details;
             let slot = text.as_ref().and_then(|d| slot_in(d.as_ref()));
             *text = user_data(details(&new_rev(), slot)).ok();
         }
@@ -243,7 +292,8 @@ impl Nearby {
         if self.shared.ours {
             return Err(not_ours());
         }
-        *lock(&self.shared.details) = data.map(user_data).transpose()?;
+        let data = data.map(user_data).transpose()?;
+        lock(&self.shared.now).details = data;
         self.publish();
         Ok(())
     }
@@ -255,7 +305,7 @@ impl Nearby {
             return;
         }
         {
-            let mut text = lock(&self.shared.details);
+            let text = &mut lock(&self.shared.now).details;
             let rev = text.as_ref().and_then(|d| rev_in(d.as_ref()));
             let rev = rev.map_or_else(new_rev, str::to_owned);
             *text = user_data(details(&rev, slot)).ok();
@@ -297,8 +347,20 @@ impl Nearby {
         found: &mut BTreeMap<EndpointId, (u16, Link)>,
         wanted: Option<u16>,
     ) {
-        let mut events = self.shared.mdns.subscribe().await;
-        while let Some(event) = events.next().await {
+        let (mdns, mut round) = self.shared.mdns();
+        let mut events = mdns.subscribe().await;
+        drop(mdns);
+        loop {
+            let Some(event) = events.next().await else {
+                // A refresh ended it: go on with the new one.
+                let (mdns, next) = self.shared.mdns();
+                if next == round {
+                    return;
+                }
+                round = next;
+                events = mdns.subscribe().await;
+                continue;
+            };
             match event {
                 DiscoveryEvent::Discovered { endpoint_info, .. } => {
                     let details = endpoint_info.data.user_data().map(ToString::to_string);
@@ -320,15 +382,16 @@ impl Nearby {
         }
     }
 
-    /// Who is here now, and who comes and goes.
+    /// Who is here now, and who comes and goes, until the next
+    /// [`refresh`](Self::refresh).
     pub async fn watch(&self) -> BoxStream<Sighting> {
-        let events = self.shared.mdns.subscribe().await;
+        let events = self.shared.mdns().0.subscribe().await;
         Box::pin(events.map(sighting))
     }
 
     /// [`watch`](Self::watch), with what else each peer says.
     pub async fn watch_detailed(&self) -> BoxStream<Detailed> {
-        let events = self.shared.mdns.subscribe().await;
+        let events = self.shared.mdns().0.subscribe().await;
         Box::pin(events.map(detailed))
     }
 }
@@ -617,7 +680,7 @@ mod tests {
                 EndpointData::default()
             });
         });
-        let said = nearby.shared.mdns.local_addrs.get().unwrap();
+        let said = nearby.shared.mdns().0.local_addrs.get().unwrap();
         assert_eq!(said.user_data().unwrap().as_ref(), "new");
         endpoint.close().await;
     }

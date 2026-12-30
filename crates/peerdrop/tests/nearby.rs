@@ -336,9 +336,10 @@ async fn endpoint() -> iroh::Endpoint {
 
 /// A service of one test's own, so that nothing else on the network is in it.
 fn service(of: &iroh::Endpoint) -> NearbyOptions {
-    let mut options = NearbyOptions::default();
-    options.service = Some(format!("t-{}", &of.id().to_string()[..8]));
-    options
+    NearbyOptions {
+        service: Some(format!("t-{}", &of.id().to_string()[..8])),
+        ..NearbyOptions::default()
+    }
 }
 
 fn shown(mut options: NearbyOptions) -> NearbyOptions {
@@ -353,6 +354,7 @@ async fn next_of(
     wanted: impl Fn(&Detailed) -> bool,
 ) -> Detailed {
     let id = peer.id().to_string();
+    let mut others = Vec::new();
     let found = async {
         loop {
             let event = events.next().await.expect("the watch ended");
@@ -363,11 +365,11 @@ async fn next_of(
             if *of == id && wanted(&event) {
                 return event;
             }
+            others.push((*of == id, event.user_data));
         }
     };
-    tokio::time::timeout(Duration::from_secs(30), found)
-        .await
-        .expect("no such sighting")
+    let found = tokio::time::timeout(Duration::from_secs(30), found).await;
+    found.unwrap_or_else(|_| panic!("only saw (of this peer, text): {others:?}"))
 }
 
 fn seen(event: &Detailed) -> bool {
@@ -407,6 +409,65 @@ async fn advertising_stops_and_starts_again() {
 
     showing.set_advertise(true);
     next_of(&mut events, &shows, seen).await;
+    tokio::join!(shows.close(), looks.close());
+}
+
+#[tokio::test]
+async fn a_refresh_keeps_the_slot_and_rev_and_ends_watches() {
+    let (shows, looks) = (endpoint().await, endpoint().await);
+    let showing = Nearby::attach(&shows, true).unwrap();
+    let finder = Nearby::attach(&looks, false).unwrap();
+    // Of its key, so that no other test shows it.
+    let slot = u16::from_le_bytes([shows.id().as_bytes()[4], shows.id().as_bytes()[5]]);
+    showing.show_slot(Some(slot));
+    let mut events = finder.watch_detailed().await;
+    let has_slot = |e: &Detailed| {
+        let text = e.user_data.as_deref();
+        text.is_some_and(|text| text.contains(&format!("slot={slot}")))
+    };
+    let before = next_of(&mut events, &shows, has_slot).await;
+
+    // A search goes on, and finds what only the new sockets can have heard.
+    showing.show_slot(None);
+    let without = |e: &Detailed| seen(e) && !has_slot(e);
+    next_of(&mut events, &shows, without).await;
+    let searching = finder.find_slot(slot, Duration::from_secs(20));
+    let refreshing = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        finder.refresh().unwrap();
+        showing.show_slot(Some(slot));
+        showing.refresh().unwrap();
+    };
+    let (found, ()) = tokio::join!(searching, refreshing);
+    assert_eq!(found.unwrap().peer, shows.id().to_string());
+    let ended = async { while events.next().await.is_some() {} };
+    tokio::time::timeout(SOON, ended).await.unwrap();
+    let mut events = finder.watch_detailed().await;
+    let after = next_of(&mut events, &shows, has_slot).await;
+    assert_eq!(after.user_data, before.user_data);
+    tokio::join!(shows.close(), looks.close());
+}
+
+/// On a service of its own: a peer takes longer to leave a crowded one.
+#[tokio::test]
+async fn a_hidden_peer_stays_hidden_through_a_refresh() {
+    let (shows, looks) = (endpoint().await, endpoint().await);
+    let mut own = shown(service(&shows));
+    own.user_data = Some("mine".into());
+    let showing = Nearby::attach_with(&shows, own).unwrap();
+    let finder = Nearby::attach_with(&looks, service(&shows)).unwrap();
+    let mut events = finder.watch_detailed().await;
+    next_of(&mut events, &shows, seen).await;
+
+    showing.set_advertise(false);
+    showing.refresh().unwrap();
+    next_of(&mut events, &shows, gone).await;
+    republish(&shows);
+    never_seen(&mut events, &shows).await;
+
+    showing.set_advertise(true);
+    let after = next_of(&mut events, &shows, seen).await;
+    assert_eq!(after.user_data.as_deref(), Some("mine"));
     tokio::join!(shows.close(), looks.close());
 }
 
@@ -508,8 +569,10 @@ async fn an_apps_own_service_runs_beside_peerdrop() {
 
     assert!(public.set_user_data(Some("mine".into())).is_err());
     assert!(own.set_user_data(Some("x".repeat(246))).is_err());
-    let mut named = NearbyOptions::default();
-    named.user_data = Some("mine".into());
+    let mut named = NearbyOptions {
+        user_data: Some("mine".into()),
+        ..NearbyOptions::default()
+    };
     assert!(Nearby::attach_with(&shows, named.clone()).is_err());
     named.service = Some("a.b".into());
     assert!(Nearby::attach_with(&shows, named).is_err());
