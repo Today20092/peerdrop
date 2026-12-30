@@ -3,9 +3,14 @@
 An adapter crate lets a Rust app exchange files with a program that does not speak PeerDrop, as
 decided in [ADR 0005](../adr/0005-rust-adapter-crates.md). An app that already sends and receives
 with PeerDrop reuses its sources, destinations, cancel button and progress display.
-The first one is [`peerdrop-localsend`](../../crates/peerdrop-localsend/README.md), not yet published.
-[`peerdrop-wormhole`](../../crates/peerdrop-wormhole/README.md) speaks Magic Wormhole; it is unpublished
-and [tested with the real programs](../protocol/compatibility/wormhole.md#the-rust-crate) on one Windows computer only.
+
+| Crate | What it does | Add it | Tested with the real program |
+| --- | --- | --- | --- |
+| [`peerdrop-sendme`](../../crates/peerdrop-sendme/README.md) | Receives from sendme. It does not send to it | `cargo add peerdrop-sendme` | [On one Windows computer](../protocol/compatibility/bridges.md#the-sendme-crate) |
+| [`peerdrop-wormhole`](../../crates/peerdrop-wormhole/README.md) | Sends to and receives from Magic Wormhole programs | `cargo add peerdrop-wormhole` | [On one Windows computer](../protocol/compatibility/wormhole.md#the-rust-crate) |
+| [`peerdrop-localsend`](../../crates/peerdrop-localsend/README.md) | Sends to and receives from LocalSend | Not published yet | See its README |
+
+Each one needs `peerdrop` 0.3.1 or a later 0.3 version. No person outside the project has reviewed their security.
 
 | The app gives | Type | The adapter |
 | --- | --- | --- |

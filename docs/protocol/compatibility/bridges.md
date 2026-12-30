@@ -56,7 +56,8 @@ The [test adapters](../../../interop/studies/bridge.py) connect each external pr
 Each direction uses a temporary inbox and two separate transfers. Both sides of the
 native transfer require `local_only`, a checked identity and a fresh offer. The script
 answers prompts for these specific generated files only. The external leg has its own
-protocol and decision. Neither adapter ships with PeerDrop.
+protocol and decision. Neither of these test adapters
+ships with PeerDrop.
 
 | Direction exercised | How we checked the last destination |
 | --- | --- |
