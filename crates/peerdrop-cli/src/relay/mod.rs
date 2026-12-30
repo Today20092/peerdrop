@@ -887,6 +887,7 @@ pub async fn run(home: &Home, command: RelayCommand) -> Result<Reply> {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::sync::atomic::AtomicU64;
 
     use super::*;
 
@@ -927,6 +928,27 @@ mod tests {
             limits,
             dir,
         }
+    }
+
+    // Keep discovery on loopback in tests until UDP shares Front's limits.
+    #[tokio::test]
+    async fn quic_discovery_binds_with_relay_tls_on_loopback() {
+        use iroh_relay::server::{QuicConfig, Server, ServerConfig};
+
+        let Tls::Files(tls) = place("localhost").await.tls else {
+            panic!("expected the relay's file certificate");
+        };
+        let mut quic = QuicConfig::new((Ipv4Addr::LOCALHOST, 0));
+        quic.server_config = Some(tls.config().as_ref().clone());
+        let mut config = ServerConfig::default();
+        config.quic = Some(quic);
+        let server = Server::spawn(config).await.unwrap();
+        let addr = server.quic_addr().unwrap();
+        assert_eq!(addr.ip(), Ipv4Addr::LOCALHOST);
+        assert_ne!(addr.port(), 0);
+        assert_eq!(server.http_addr(), None);
+        assert_eq!(server.https_addr(), None);
+        server.shutdown().await.unwrap();
     }
 
     /// A world in which these places are where they are, and trusted.
@@ -1235,6 +1257,8 @@ mod tests {
                 .await
                 .expect("a home relay");
             assert!(crate::volunteer::same(&relay.running.url, &home), "{home}");
+            let link = node.link(peerdrop::link::Mode::Push, None).await;
+            assert_eq!(link.relays, [home]);
         }
         assert_eq!(relay.running.relay.devices(), 2);
         // Any other policy refuses such relays, before anything is dialled.
@@ -1260,11 +1284,15 @@ mod tests {
     async fn a_list_that_is_mostly_dead_or_hostile_costs_a_bounded_time() {
         let place = place("localhost").await;
         let mut world = around(&[&place]);
-        let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // Keep the silent names in one range, separate from the working and closed ports.
+        let silent = TcpListener::bind("[::1]:0").await.unwrap();
         let silent_at = silent.local_addr().unwrap();
+        let accepted = Arc::new(AtomicU64::new(0));
+        let count = Arc::clone(&accepted);
         tokio::spawn(async move {
             let mut held = Vec::new();
             while let Ok((stream, _)) = silent.accept().await {
+                count.fetch_add(1, Ordering::Relaxed);
                 held.push(stream);
             }
         });
@@ -1275,7 +1303,7 @@ mod tests {
             .unwrap();
         let mut entries = Vec::new();
         for n in 0..10u8 {
-            let at = if n % 2 == 0 { silent_at } else { closed };
+            let at = if n < 3 { closed } else { silent_at };
             let name = format!("bad{n}.test");
             world.hosts.insert(name.clone(), at);
             let key = SecretKey::from_bytes(&[n + 1; 32]);
@@ -1296,17 +1324,24 @@ mod tests {
         let notes = json!({ "fetched": now() }).to_string();
         std::fs::write(dir.path().join("notes.json"), notes).unwrap();
         let store = store(dir.path(), &world, &[]);
+        // Three closed names in the same range must not displace a favourite.
+        store.measured(&relay.running.url, 2 << 20, Duration::from_secs(1), now());
         let begun = std::time::Instant::now();
         let chosen = store.candidates(now()).await;
         let took = begun.elapsed();
         assert_eq!(chosen, std::slice::from_ref(&relay.running.url));
+        assert_eq!(accepted.load(Ordering::Relaxed), 2);
         let bound = crate::volunteer::PROBE + Duration::from_millis(500);
         assert!(took <= bound, "{took:?}");
-        // Nothing of the list answers at all: the same bound, and no relay.
+        // If nobody answers, even the previous favourite should keep its score.
+        let scores = || std::fs::read(dir.path().join("notes.json")).unwrap();
+        let before = scores();
         relay.running.relay.stop().await;
         let begun = std::time::Instant::now();
         assert!(store.candidates(now()).await.is_empty());
         assert!(begun.elapsed() <= bound, "{:?}", begun.elapsed());
+        assert_eq!(accepted.load(Ordering::Relaxed), 4);
+        assert_eq!(scores(), before);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1328,14 +1363,15 @@ mod tests {
             loop {
                 let link = node.link(peerdrop::link::Mode::Push, None).await;
                 let at_home = |relay: &String| crate::volunteer::same(&left.running.url, relay);
-                if link.relays.iter().any(at_home) {
+                if link.relays.first().is_some_and(at_home) {
                     return;
                 }
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
         };
         let begun = std::time::Instant::now();
-        tokio::time::timeout(Duration::from_secs(150), moved)
+        // iroh alone takes about 50 s. The node asks it to measure again at once.
+        tokio::time::timeout(Duration::from_secs(30), moved)
             .await
             .expect("another home relay");
         eprintln!("moved to the other relay after {:?}", begun.elapsed());
@@ -1396,12 +1432,12 @@ mod tests {
         assert!(took < least, "{took:?}");
     }
 
-    /// How long a peer takes to be at home on a relay, by the number of relays
-    /// it was given. Run it with `--ignored --nocapture`.
+    /// Time and traffic to find a home relay, then how often it changes.
+    /// Run with `--ignored --nocapture`.
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "a measurement"]
     async fn measure_the_time_to_a_home_relay_by_the_number_of_relays() {
-        for count in [1, 5, 20, 50] {
+        for count in [1, 5, 8, 12, 20, 50] {
             let mut relays = Vec::new();
             for _ in 0..count {
                 let place = place("localhost").await;
@@ -1410,20 +1446,54 @@ mod tests {
             }
             let all: Vec<&Named> = relays.iter().collect();
             let mut times = Vec::new();
+            let bytes = |relay: &Named| relay.running.relay.usage().state().0;
+            let mut traffic = Vec::new();
             for _ in 0..5 {
+                let before: Vec<_> = relays.iter().map(bytes).collect();
                 let begun = std::time::Instant::now();
                 let node = peer(&all).await;
-                home_relay(&node, Duration::from_secs(60))
+                let home = home_relay(&node, Duration::from_secs(60))
                     .await
                     .expect("a home relay");
                 times.push(begun.elapsed().as_millis());
+                // Traffic at the other relays measures probes without counting
+                // the home connection. The home relay itself also saw probes.
+                let mut total = 0;
+                let mut selected = None;
+                for (relay, prior) in relays.iter().zip(before) {
+                    let delta = bytes(relay) - prior;
+                    total += delta;
+                    if crate::volunteer::same(&relay.running.url, &home) {
+                        selected = Some(delta);
+                    }
+                }
+                traffic.push((total, total - selected.expect("a relay from the list")));
                 node.endpoint().close().await;
+                tokio::time::sleep(Duration::from_millis(250)).await;
             }
             times.sort_unstable();
             let asked: u64 = relays.iter().map(|r| r.running.relay.accepts()).sum();
             eprintln!(
-                "{count} relays: {times:?} ms to a home relay, {asked} relay connections in 5 starts"
+                "{count} relays: {times:?} ms to a home relay, {asked} relay connections in 5 starts, bytes (all, other) {traffic:?}"
             );
+            let node = peer(&all).await;
+            let mut last = home_relay(&node, Duration::from_secs(60)).await.unwrap();
+            let (mut changes, mut missing) = (0, 0);
+            for _ in 0..60 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let addr = node.endpoint().addr();
+                if let Some(url) = addr.relay_urls().next() {
+                    let current = url.to_string();
+                    if last != current {
+                        changes += 1;
+                        last = current;
+                    }
+                } else {
+                    missing += 1;
+                }
+            }
+            eprintln!("{count} relays: {changes} changes, {missing} missing in 60 samples");
+            node.endpoint().close().await;
             for relay in &relays {
                 relay.running.relay.stop().await;
             }

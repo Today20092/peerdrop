@@ -84,6 +84,24 @@ The first run of the workflow, and the first with a relay that anyone could use:
 - **The relay counted 1,909,598,652 bytes** for 832 MiB of files, each byte once in and once out (1,744,830,464) and the protocol around it.
 - **The page on the runner was slower than a day before** (5.5 to 6.1 MB/s on loopback, against 10.3 to 11.5), with both relays alike: another runner, not the relay.
 
+### Limits in three isolated Linux networks, 28 December 2026
+
+At `983a05cf` two commands with no direct route used a named TLS relay under `private_only`. All three sends saved the same number of bytes, 1,048,579, and matched their generated inputs. We set one limit at a time.
+
+| Limit | Time to receipt |
+| --- | ---: |
+| None | 1.040 s |
+| 128 KiB/s per device | 8.423 s |
+| 256 KiB/s total | 7.602 s |
+
+The total includes both legs. These are single runs on one computer, including startup.
+
+With a 512 KiB daily cap the first send ended `unconfirmed` and left no complete file. A new 4 KiB send timed out both before and after a clean relay restart. Both status readings showed 535,267 bytes, zero remaining and no forwarding. The [relay](../../crates/peerdrop-cli/src/relay/front.rs) counts a read of up to 16 KiB before it decides whether to forward it. The counter can therefore exceed the cap.
+
+In a separate run at `8e5e5285`, the relay reached 538,192 bytes against the same 512 KiB cap. A 4 KiB send timed out and saved nothing. The counter survived a clean restart and another 4 KiB send also timed out. At midnight UTC on 29 December 2026 the running relay returned to zero bytes used and 524,288 available. A new 32 KiB send arrived through the relay and matched the source. The clock ran normally throughout the test.
+
+For a separate test of the command choosing and changing volunteers, see [two volunteers](relay-candidates.md#the-command-with-two-volunteers-28-december-2026). That test used a local seed and a temporary certificate authority. A public trial between two networks remains open.
+
 ## What a volunteer can offer
 
 | The volunteer has | Works for | How |
