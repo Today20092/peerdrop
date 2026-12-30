@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "kit": "1.1.0",
+  "contract_blake3": "04add69337b1800847b24200033839d6b591d1cd21f75d280e09f8627455a8af",
+  "platform": "Linux",
+  "route": "isolated HTTPS volunteer relay",
+  "protocol": 2,
+  "playwright": "1.66.1",
+  "study_blake3": {
+    "volunteer_browser.py": "00f6a7e82e744464d256e4908e8ace5491e23875b493c06235b8a207b769555d",
+    "volunteer_browser.sh": "ccd8263a7cb40ea8d0c32643fd3e37b48d04edc8103f65015c53917883f12021"
+  },
+  "cli_version": "0.2.0",
+  "cli_blake3": "6d9c95816a4c97988c193a7e79d55eef11a6f708117968939e9828aa19f70731",
+  "page_blake3": "deb453e3277dff749a479b0c864541cbf216dc89762ee3c2fa3589024fc99314",
+  "relay_bytes": 9607592,
+  "cells": [
+    {
+      "direction": "cli-to-page",
+      "chromium": "161.0.8219.4",
+      "page_receive_mode": "durable",
+      "route": "private_only",
+      "outcome": "route_policy",
+      "matched_bytes": 0
+    },
+    {
+      "direction": "page-to-cli",
+      "chromium": "161.0.8219.4",
+      "page_receive_mode": "durable",
+      "route": "private_only",
+      "outcome": "route_policy",
+      "matched_bytes": 0
+    },
+    {
+      "direction": "cli-to-page",
+      "chromium": "161.0.8219.4",
+      "page_receive_mode": "downloads",
+      "route": "private_only",
+      "outcome": "route_policy",
+      "matched_bytes": 0
+    },
+    {
+      "direction": "page-to-cli",
+      "chromium": "161.0.8219.4",
+      "page_receive_mode": "downloads",
+      "route": "private_only",
+      "outcome": "route_policy",
+      "matched_bytes": 0
+    },
+    {
+      "direction": "cli-to-page",
+      "chromium": "161.0.8219.4",
+      "page_receive_mode": "durable",
+      "route": "auto_volunteer",
+      "outcome": "saved",
+      "matched_bytes": 1048593
+    },
+    {
+      "direction": "page-to-cli",
+      "chromium": "161.0.8219.4",
+      "page_receive_mode": "durable",
+      "route": "auto_volunteer",
+      "outcome": "saved",
+      "matched_bytes": 1048593
+    },
+    {
+      "direction": "cli-to-page",
+      "chromium": "161.0.8219.4",
+      "page_receive_mode": "downloads",
+      "route": "auto_volunteer",
+      "outcome": "received",
+      "matched_bytes": 1048593
+    },
+    {
+      "direction": "page-to-cli",
+      "chromium": "161.0.8219.4",
+      "page_receive_mode": "downloads",
+      "route": "auto_volunteer",
+      "outcome": "saved",
+      "matched_bytes": 1048593
+    }
+  ]
+}
