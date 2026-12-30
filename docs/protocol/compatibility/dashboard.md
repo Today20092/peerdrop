@@ -1,6 +1,6 @@
 # PeerDrop interoperability dashboard
 
-Current contract `4bd5b7981a183a0663c3e8f174b80640c66789b5633cd430b8a9a821d5231f83`. Each label covers one build and role or pair.
+Current contract `cebdf80616f33c14219a67f0b0da647db9c5b1618949affe90d38370054cb003`. Each label covers one build and role or pair.
 Read the [assessment rules](directory.md) or [try an example](../minimal-v2.md).
 A saved result means the peer committed the file. A handoff cannot confirm a final save.
 
@@ -17,12 +17,12 @@ A saved result means the peer committed the file. A handoff cannot confirm a fin
 
 ## Role reports
 
-### peerdrop-cli 0.3.0
+### peerdrop-cli 0.3.2
 
 [`manual-pending`](peerdrop-cli.json) · agent-cli · initiator and acceptor · durable
 
-- Tested 2026-12-29 on Windows with iroh. The kit reported `pass`.
-- Build `1072094d8a6b`, kit 1.1.0, contract `4bd5b7981a18`.
+- Tested 2026-12-30 on Windows with iroh. The kit reported `pass`.
+- Build `488b8e40f296`, kit 1.1.0, contract `cebdf80616f3`.
 - Today20092/peerdrop · MIT OR Apache-2.0
 - Limits: This report is from Windows. No role report from macOS.
 - Manual checks (12): route.fail_closed, route.before_dialling, route.no_relayed_bytes, progress.rate, result.saved, result.no_names, token.storage, receive.remote_strangers, receive.reserve, receive.contained, receive.quarantine, link.policy.
@@ -31,8 +31,8 @@ A saved result means the peer committed the file. A handoff cannot confirm a fin
 
 [`manual-pending`](peerdrop-py.json) · full-peer · initiator and acceptor · durable
 
-- Tested 2026-12-29 on Windows with iroh. The kit reported `pass`.
-- Build `1072094d8a6b`, kit 1.1.0, contract `4bd5b7981a18`.
+- Tested 2026-12-30 on Windows with iroh. The kit reported `pass`.
+- Build `488b8e40f296`, kit 1.1.0, contract `cebdf80616f3`.
 - Today20092/peerdrop · MIT OR Apache-2.0
 - Limits: Reference peer. Asks for ranges only up to 4 MiB.
 - Manual checks (12): route.fail_closed, route.before_dialling, route.no_relayed_bytes, progress.rate, result.saved, result.no_names, token.storage, receive.remote_strangers, receive.reserve, receive.contained, receive.quarantine, link.policy.
@@ -41,8 +41,8 @@ A saved result means the peer committed the file. A handoff cannot confirm a fin
 
 [`failed`](clean-room-sender.json) · minimal-sender · initiator · durable
 
-- Tested 2026-12-29 on Windows with iroh. The kit reported `fail`.
-- Build `1072094d8a6b`, kit 1.1.0, contract `4bd5b7981a18`.
+- Tested 2026-12-30 on Windows with iroh. The kit reported `fail`.
+- Build `488b8e40f296`, kit 1.1.0, contract `cebdf80616f3`.
 - Unmaintained trial · MIT OR Apache-2.0
 - Limits: Failed checks. A trial, not for use.
 - Manual checks (5): route.fail_closed, route.before_dialling, route.no_relayed_bytes, progress.rate, link.policy.
@@ -51,8 +51,8 @@ A saved result means the peer committed the file. A handoff cannot confirm a fin
 
 [`failed`](clean-room-receiver.json) · minimal-receiver · acceptor · durable
 
-- Tested 2026-12-29 on Windows with iroh. The kit reported `fail`.
-- Build `1072094d8a6b`, kit 1.1.0, contract `4bd5b7981a18`.
+- Tested 2026-12-30 on Windows with iroh. The kit reported `fail`.
+- Build `488b8e40f296`, kit 1.1.0, contract `cebdf80616f3`.
 - Unmaintained trial · MIT OR Apache-2.0
 - Limits: Failed checks. A trial, not for use.
 - Manual checks (10): route.fail_closed, route.before_dialling, route.no_relayed_bytes, progress.rate, result.saved, result.no_names, receive.remote_strangers, receive.reserve, receive.contained, receive.quarantine.
@@ -198,6 +198,7 @@ That list also covers message types and fields.
 | [x-preview](../../extensions.md#where-the-experiments-are-now) | experimental | pictures up to 40 KiB, needs fetch |
 | [x-compress-zstd](../../extensions.md#where-the-experiments-are-now) | experimental | requires zstd |
 | [x-relay-list](../../extensions.md#where-the-experiments-are-now) | experimental | security review pending |
+| [x-peerdrop-hold](../../extensions.md#where-the-experiments-are-now) | experimental | the signed statements only, security review pending |
 | [x-small-batch](../../extensions.md#where-the-experiments-are-now) | experimental | field measurements pending |
 | [x-text-intent](../../extensions.md#where-the-experiments-are-now) | experimental | a hint for apps, no switch in the command |
 | [x-content-reuse](../../extensions.md#where-the-experiments-are-now) | experimental | draft, needs bao_ranges |

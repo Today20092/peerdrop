@@ -57,7 +57,7 @@
  "summary": {
   "pass": 368,
   "fail": 1,
-  "unsupported": 313
+  "unsupported": 425
  },
  "peer": {
   "name": "peerdrop-lite",
@@ -73,18 +73,18 @@
    "python",
    "interop/clean-room/app/adapter.py"
   ],
-  "commit": "1072094d8a6bbb4ad940ceddf95eb1e26998f1c0"
+  "commit": "488b8e40f296678b3f6cb09ca8297cf7c2c12dbc"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0",
-  "contract_blake3": "4bd5b7981a183a0663c3e8f174b80640c66789b5633cd430b8a9a821d5231f83"
+  "contract_blake3": "cebdf80616f33c14219a67f0b0da647db9c5b1618949affe90d38370054cb003"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-29T19:09:32Z"
+  "started": "2026-12-30T22:59:19Z"
  },
  "tools": {
   "python": "3.15.3",
@@ -275,6 +275,13 @@
   {
    "id": "experiment.relay_list",
    "spec_section": "§11.8",
+   "level": "optional",
+   "status": "unsupported",
+   "reason": "see its checks"
+  },
+  {
+   "id": "experiment.hold",
+   "spec_section": "§11.11",
    "level": "optional",
    "status": "unsupported",
    "reason": "see its checks"
@@ -2663,6 +2670,678 @@
    "status": "unsupported",
    "spec_section": "§11.8",
    "reason": "the peer does not implement x-relay-list"
+  },
+  {
+   "test_id": "experiment.hold.permission.for_any_holder",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.for_one_named_holder",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.for_90_days",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.for_a_millisecond_and_a_byte",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.the_largest_values",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.the_largest_values_and_a_later_key_for_sealing",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.exactly_512_bytes",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_field_that_this_version_does_not_know",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_later_field_that_is_null",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.fields_in_another_order_with_spaces",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.more_fields_in_the_statement",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_key_with_a_part_of_order_8_where_the_part_drops_out",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.513_bytes",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.no_holder",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_holder_that_is_null",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.any_in_capitals",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.an_empty_holder",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_list_of_holders",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_holder_in_capitals",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.the_sender_as_holder",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.the_recipient_as_holder",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.the_recipient_as_sender",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.the_sender_s_and_the_recipient_s_ids_swapped",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.another_recipient_in_the_body",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.no_permission_id",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.an_empty_permission_id",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_permission_id_of_65_characters",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_permission_id_with_a_space",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_permission_id_with_a_line_break",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.no_sender",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.no_size",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_size_of_0",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_size_above_2_53_1",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_size_below_0",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_size_as_text",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_size_that_is_true",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_size_written_5_0",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_time_written_0",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.no_signed_ms",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.no_expires_at_ms",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.90_days_and_a_millisecond",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.it_ends_when_it_starts",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.it_ends_before_it_starts",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_later_field_that_is_an_object",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_later_field_that_is_a_list",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_later_field_that_is_true",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_later_field_that_is_a_fraction",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.holder_twice",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.an_unknown_field_twice",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_byte_order_mark",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.half_a_surrogate_pair",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.bytes_that_are_not_utf_8",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_list_of_the_values",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.two_objects",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.signed_by_the_sender",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.signed_under_the_label_of_a_result",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.signed_without_a_label",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_valid_result",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.the_signature_of_another_permission",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.one_bit_of_the_signature_changed",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_signature_in_capitals",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_short_signature",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.no_signature",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.no_body",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.an_empty_body",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_body_with_padding",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_body_in_the_other_base64_alphabet",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_body_with_bits_after_its_bytes",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.an_s_that_is_not_reduced",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.an_r_of_small_order",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_key_of_order_1",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_key_of_order_1_written_too_long",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_key_of_order_2",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_key_of_order_4",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_key_of_order_8",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_key_with_a_part_of_order_8_which_only_the_cofactor_hides",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_recipient_that_is_no_point",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.placement.any_holder",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.placement.the_named_holder",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.placement.another_holder_than_the_named_one",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.placement.the_sender_as_holder",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.placement.the_recipient_as_holder",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.placement.another_sender",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.placement.the_whole_size",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.placement.one_byte_too_many",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.placement.the_last_millisecond",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.placement.at_its_end",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.placement.signed_10_minutes_ahead_of_this_clock",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.placement.signed_more_than_10_minutes_ahead",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.result.saved",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.result.declined",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.result.withdrawn",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.result.a_field_that_this_version_does_not_know",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.result.the_largest_values",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.result.an_outcome_of_a_later_version",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.result.an_outcome_in_capitals",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.result.no_outcome",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.result.an_outcome_that_is_null",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.result.no_signed_ms",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.result.no_hold_id",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.result.another_hold_id",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.result.another_sender",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.result.another_recipient_in_the_body",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.result.another_file",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.result.a_digest_in_capitals",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.result.more_than_512_bytes",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.result.signed_by_the_holder",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.result.signed_by_the_sender",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.result.signed_under_the_label_of_a_permission",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.result.a_valid_permission",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.result.declined_changed_to_saved_after_signing",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.result.for_another_recipient_than_the_one_asked",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
   },
   {
    "test_id": "scenario.a_file_arrives",
