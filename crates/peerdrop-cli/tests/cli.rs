@@ -979,12 +979,8 @@ fn slow(runtime: &tokio::runtime::Runtime, a: &Machine, b: &Machine) -> (Node, A
     (node, host)
 }
 
-/// The receiver may have saved it, so the cancel is only the last problem (§3.2).
-#[test]
-fn a_cancel_without_a_receipt_leaves_a_whole_file_unconfirmed() {
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let (a, b) = (Machine::new(), Machine::new());
-    let (node, _host) = slow(&runtime, &a, &b);
+/// Send a whole file while the slow receiver holds back the receipt.
+fn awaiting_receipt(b: &Machine) -> Child {
     std::fs::write(b.path("small"), noise(10_000)).unwrap();
     let send = ["send", "small", "--to", "peer.link", "--local", "--id", "t"];
     let mut sending = b.command(&[&send[..], &["--progress", "--timeout", "1m"]].concat());
@@ -995,6 +991,16 @@ fn a_cancel_without_a_receipt_leaves_a_whole_file_unconfirmed() {
         .unwrap();
     let mut told = BufReader::new(sending.stderr.take().unwrap()).lines();
     assert!(told.any(|line| line.unwrap().starts_with("all bytes sent")));
+    sending
+}
+
+/// The receiver may have saved it, so the cancel is only the last problem (§3.2).
+#[test]
+fn a_cancel_without_a_receipt_leaves_a_whole_file_unconfirmed() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (a, b) = (Machine::new(), Machine::new());
+    let (node, _host) = slow(&runtime, &a, &b);
+    let sending = awaiting_receipt(&b);
     // The sender waits longer for the receipt than this waits for the sender.
     let (code, reply) = b.run(&["cancel", "t"]);
     assert_eq!((code, &reply["cancelled"]), (0, &true.into()), "{reply}");
@@ -1002,6 +1008,34 @@ fn a_cancel_without_a_receipt_leaves_a_whole_file_unconfirmed() {
     assert_eq!((code, &reply["reason"]), (4, &"unconfirmed".into()));
     assert_eq!(reply["last_problem"], "cancelled", "{reply}");
     runtime.block_on(node.close());
+}
+
+#[test]
+fn timing_out_behind_an_active_delivery_keeps_it_unconfirmed() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (a, b) = (Machine::new(), Machine::new());
+    let (node, _host) = slow(&runtime, &a, &b);
+    let mut sending = awaiting_receipt(&b);
+    sending.kill().unwrap();
+    sending.wait().unwrap();
+    let (_, check) = b.run(&["check", "t"]);
+    assert_eq!(check["state"], "active", "{check}");
+
+    let retry = ["retry", "t", "--attempts", "1", "--timeout", "2s"];
+    let before = b.direct_attempts();
+    let (code, reply) = b.run(&retry);
+    assert_eq!((code, &reply["reason"]), (6, &"timeout".into()), "{reply}");
+    assert_eq!(b.direct_attempts(), before + 1);
+
+    // The next attempt cannot reach the receiver to settle the first send.
+    runtime.block_on(node.close());
+    let (code, reply) = b.run(&retry);
+    assert_eq!(
+        (code, &reply["reason"]),
+        (4, &"unconfirmed".into()),
+        "{reply}"
+    );
+    assert_eq!(reply["last_problem"], "timeout");
 }
 
 #[test]

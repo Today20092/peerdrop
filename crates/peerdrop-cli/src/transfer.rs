@@ -1123,14 +1123,14 @@ async fn run_send(
     }
     // The sender marks acceptance before the first byte. After a crash any
     // item might have arrived, even if the sender never heard back.
-    let mut doubt = HashSet::new();
     let sent_before = home.has_word("sent", &id);
+    let mut doubt = Doubt {
+        check: HashSet::new(),
+        deferred: sent_before,
+    };
     // Without it, files still go as before.
     let outboards = v2.then(|| home.outboards().ok()).flatten();
     let digests = sent_before || record.ranges;
-    if sent_before && !accept_copy {
-        doubt.extend(record.files.iter().map(|f| f.id.clone()));
-    }
     let trace = Trace::open(trying.trace_out.as_deref(), &record.network)?;
     let mut peer = Peer::start(&record).await?;
     peer.trace = trace;
@@ -1150,6 +1150,12 @@ async fn run_send(
             Tried::Forgotten => None,
         };
         tries(home, attempts, &peer, stopped, broken, async || {
+            if doubt.deferred && !accept_copy {
+                doubt
+                    .check
+                    .extend(record.files.iter().map(|f| f.id.clone()));
+                doubt.deferred = false;
+            }
             let options = send_options(home, &id, &peer, &canceller, trying);
             let result = send_once(
                 &id,
@@ -1178,7 +1184,7 @@ async fn run_send(
     let cancelled = matches!(&tried, Some(Ok(Tried::Sent(r))) if r.cancelled);
     let mut last = match tried {
         Some(Ok(Tried::Sent(report))) if report.arrived() => {
-            doubt.clear();
+            doubt = Doubt::default();
             resumed(sent_reply(report), &peer.kept)
         }
         Some(Ok(Tried::Forgotten)) => {
@@ -1199,21 +1205,18 @@ async fn run_send(
     } else if peer.code.is_some() && last.reason() == Some("unauthorized") {
         last = last.with("message", WRONG_CODE);
     }
-    if doubt.is_empty() {
-        // --accept-copy bypassed the check for this run only. A failed retry
-        // tells us nothing about the earlier send.
-        if !sent_before || !accept_copy || last.exit == Exit::Ok {
+    if doubt.check.is_empty() {
+        if !doubt.deferred {
             home.take_word("sent", &id)?;
         }
         return finish(home, &mut record, last, &peer.trace);
     }
     // Whatever went wrong last, these may have arrived before it.
-    let names = record.files.iter().filter(|f| doubt.contains(&f.id));
+    let names = record.files.iter().filter(|f| doubt.check.contains(&f.id));
     let names: Vec<_> = names.map(|f| f.path.clone()).collect();
-    let mut reply =
-        unconfirmed()
-            .with("unconfirmed_items", doubt.len())
-            .cut("unconfirmed", names, SAVED);
+    let mut reply = unconfirmed()
+        .with("unconfirmed_items", doubt.check.len())
+        .cut("unconfirmed", names, SAVED);
     // Keep the cause even when the final attempt itself has an unconfirmed item.
     let problem = last.reason().filter(|r| *r != "unconfirmed");
     if let Some(reason) = problem.or(cancelled.then_some("cancelled")) {
@@ -1263,13 +1266,20 @@ impl Sending {
     }
 }
 
-/// One attempt. Items in `doubt` are asked about before anything is offered
-/// again (§3.7).
+#[derive(Default)]
+struct Doubt {
+    /// Items to ask about before the next offer (§3.7).
+    check: HashSet<String>,
+    /// An earlier send still needs a receipt, even if this offer can go ahead.
+    deferred: bool,
+}
+
+/// One attempt.
 async fn send_once(
     id: &str,
     peer: &Peer,
     mut items: Vec<Outgoing>,
-    doubt: &mut HashSet<String>,
+    doubt: &mut Doubt,
     options: SendOptions,
     (outboards, digests): (Option<&v2::Outboards>, bool),
     stopped: impl Fn() -> bool,
@@ -1279,7 +1289,7 @@ async fn send_once(
         Protocol::V1 => Sending::V1(peer.dial().await?),
     };
     let mut saved = HashSet::new();
-    if !doubt.is_empty() && !settled(session.check(id).await, doubt, &mut saved)? {
+    if !doubt.check.is_empty() && !can_offer(session.check(id).await, doubt, &mut saved)? {
         return Ok(Tried::Forgotten);
     }
     // Read file contents for digests only after connecting, resolving any
@@ -1300,32 +1310,35 @@ async fn send_once(
     let report = session
         .send(items, peer.link.token.as_ref(), options)
         .await?;
-    doubt.extend(unsure(&report));
+    doubt.check.extend(unsure(&report));
     Ok(Tried::Sent(report))
 }
 
-/// Whether the receiver's answer leaves no item in `doubt`.
-fn settled(
+/// Whether it is safe to offer the files again.
+fn can_offer(
     answer: std::result::Result<Answer, Error>,
-    doubt: &mut HashSet<String>,
+    doubt: &mut Doubt,
     saved: &mut HashSet<String>,
 ) -> std::result::Result<bool, Error> {
     match answer {
         Ok(Answer::Ended(results)) => {
             for result in results {
-                doubt.remove(&result.id);
+                doubt.check.remove(&result.id);
                 if result.arrived() {
                     saved.insert(result.id);
                 }
             }
         }
-        // The offer waits for that attempt's end, and hears its results.
-        Ok(Answer::Active) => doubt.clear(),
+        // The offer waits for the earlier attempt, but may time out before it ends.
+        Ok(Answer::Active) => {
+            doubt.check.clear();
+            doubt.deferred = true;
+        }
         // Unknown, or an answer of a later version: nothing is settled.
         Ok(_) | Err(Error::Unsupported(_)) => {}
         Err(error) => return Err(error),
     }
-    Ok(doubt.is_empty())
+    Ok(doubt.check.is_empty())
 }
 
 fn send_options(
