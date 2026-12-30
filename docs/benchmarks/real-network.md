@@ -80,7 +80,7 @@ One run on 27 December 2026: a Galaxy S25 Ultra on a mobile network, and the Ubu
 
 - **The default finds a direct way.** Each transfer that arrived ended on a direct IPv4 path. The reply names only the last path, so the first bytes may have gone over a relay.
 - **`direct_only` did not work between these two networks.** That is what the policy costs: it runs without any relay, and only a relay can help two peers behind routers to find each other ([§5.1](../protocol/peerdrop-v2.md)).
-- **About half of the slow retry is a wait.** [Section 9.4](../protocol/peerdrop-v2.md) allows one attempt of a delivery at a time. The Rust peer waited about 30 s for the old connection to time out. The protocol sets no 30 s timer. In a container at 20 Mbit/s with a 50 ms round trip, an immediate retry took 53.0 s, including 29.7 s before acceptance. Retrying after 40 s took another 23.5 s. A killed `fetch` waited 30.1 s for acceptance.
+- **About half of the slow retry is a wait.** [Section 9.4](../protocol/peerdrop-v2.md) allows one attempt of a delivery at a time. The Rust peer waited about 30 s for the old connection to time out. Section 9.4 sets no time for this wait. In a container at 20 Mbit/s with a 50 ms round trip, an immediate retry took 53.0 s, including 29.7 s before acceptance. Retrying after 40 s took another 23.5 s. A killed `fetch` waited 30.1 s for acceptance.
 
 ## Retrying after a process dies
 
@@ -114,6 +114,21 @@ Both programs in one container on the Ubuntu PC, with `tc netem` on loopback. Th
 | Two at once: 2,000 × 128 KiB | 50.7 s | 51.8 s | | |
 
 All samples passed. The line is the limit in each, not the QUIC windows. [One large file over a long way](long-distance.md) measures the windows and the number of streams at 100 and 200 ms.
+
+## A retry right after a kill
+
+A retry no longer waits for the old connection to time out ([#326](https://github.com/Today20092/peerdrop/issues/326)). Measured on 30 December 2026 with a 16 MiB file: the program that sent or fetched was killed after 4 MiB, and `peerdrop retry` started at once. Both programs in one container on the Ubuntu PC, with `tc netem` on loopback at 20 Mbit/s. Two samples of each, from the start of the retry:
+
+| Network | Direction | 0.3.1: accepted | 0.3.1: file saved | After #353: accepted | After #353: file saved |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 50 ms, no loss | `send` | 30.1, 30.1 s | 36.3, 36.2 s | 4.3, 4.5 s | 10.5, 10.6 s |
+| 50 ms, no loss | `fetch` | 30.1, 30.1 s | 36.6, 36.6 s | 4.3, 4.4 s | 11.3, 14.3 s |
+| 200 ms, 1% loss | `send` | 31.1, 31.3 s | 38.7, 38.7 s | 5.4, 5.8 s | 14.2, 13.4 s |
+| 200 ms, 1% loss | `fetch` | 30.7, 30.8 s | 67.6, 67.2 s | 9.4, 11.6 s | 66.7, 47.7 s |
+
+Every retry went on from what had arrived, and saved one file with the right SHA-256. The other side waits for 4 s of silence, or 8 round trips if that is longer, so a slow link takes longer. A sender and a fetching program that were stopped for 7 s and then went on (200 ms, 0.2% loss) both finished. **Not tested with a phone.**
+
+**On the lossy link a `fetch` that goes on is slow, with 0.3.1 too.** After it was accepted it needed about 36 to 57 s, where the whole file without a kill took 12 to 13 s (four samples, 0.3.1). There the shorter wait does not show that the file is saved sooner. With a queue of 100,000 packets on the same link, four more samples took 39 to 71 s with 0.3.1 and 49 to 71 s after #353.
 
 ## Relay on the LAN
 

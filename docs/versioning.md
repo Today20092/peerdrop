@@ -9,7 +9,7 @@ For example, both 0.3.0 and 0.3.1 speak the frozen protocol v2.0. A faster trans
 | Two peers | [Protocol](#the-protocol) and capabilities both peers offer | `/peerdrop/1` and `/peerdrop/2`, both frozen |
 | A Rust project and its dependencies | [Rust library](#the-rust-library), command package and Git tag | `peerdrop` and `peerdrop-cli` 0.3.1, tag `v0.3.1` |
 | An app and the command it runs | [Command replies and saved transfers](#the-command-and-its-json) | JSON `v: 1`, record requirements in `needs` |
-| An app and an [adapter crate](bindings/adapter-crates.md) | Check each adapter separately | `peerdrop-sendme` and `peerdrop-wormhole` 0.1.0 |
+| An app and an [adapter crate](bindings/adapter-crates.md) | Each adapter has its own version | [Versions in this checkout](#kit-and-reports) |
 | A peer and the tests used to describe it | [Verification kit and packages](#kit-and-reports) | Kit 1.1.0, `report_version` 1 |
 | A web page and the source it describes | [Website](#website) | Git commit and Cloudflare deployment |
 
@@ -130,14 +130,14 @@ For the private Node.js and Bun example, test stable 0.2.x and 0.3.x commands. T
 
 The [verification kit](protocol/conformance.md), `peerdrop_kit`, is at 1.1.0. A new test can change the kit version. A change that breaks a reader of the report raises `report_version`, currently 1. Compare the contract digest and test coverage before comparing two results.
 
-| [Other packages](bindings/packages.md) | Version | How to use it |
+| [Other packages](bindings/packages.md) | Version in this checkout | How to use it |
 | --- | --- | --- |
 | `peerdrop-web` | 0.1.0 | WebAssembly for the browser demo |
 | `peerdrop-py` | 0.1.0 | Build the Python reference peer locally |
 | `peerdrop-local` | 0.3.1 | The private Node.js and Bun example takes the Rust library's version when packed |
 | `peerdrop-localsend` | 0.1.0 | A Rust app can exchange files with LocalSend |
 | `peerdrop-sendme` | 0.1.0 | A Rust app can receive files from sendme |
-| `peerdrop-wormhole` | 0.1.0 | A Rust app can exchange files with Magic Wormhole programs |
+| `peerdrop-wormhole` | 0.1.1 | A Rust app can exchange files with Magic Wormhole programs |
 
 Each adapter speaks another program’s protocol and has its own version. The release proposal updates the adapter’s dependency on `peerdrop` when the library changes. It leaves the adapter’s version alone. Check its manifest and registry entry before telling an app which version it can install.
 

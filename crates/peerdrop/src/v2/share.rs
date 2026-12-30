@@ -102,7 +102,7 @@ impl Serving<'_> {
         };
         // One attempt at a delivery runs at a time (§9.4).
         let key = Key::new(Side::Sender, &peer, &delivery);
-        let Some(_turn) = state.attempt(&key, TURN).await else {
+        let Some(_turn) = state.attempt(&key, TURN, Some(self.conn)).await else {
             return declined(DeclineReason::Busy);
         };
         if let Some(reason) = self.gone(token, &peer, Operation::Fetch)? {

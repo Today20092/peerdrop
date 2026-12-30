@@ -12,6 +12,7 @@ use data_encoding::HEXLOWER;
 use peerdrop::state::{Files, State};
 use peerdrop::v2::{Outboards, PauseReason};
 use peerdrop::{Canceller, Node, check_id, owner_only};
+use peerdrop_localsend::Identity;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -206,6 +207,7 @@ impl Home {
     pub fn secrets(&self) -> Vec<PathBuf> {
         let all = [
             "key",
+            "localsend.json",
             "state",
             "transfers",
             "say",
@@ -253,6 +255,33 @@ impl Home {
             }
         }
         parse_key(&std::fs::read_to_string(&path)?)
+    }
+
+    /// The certificate that LocalSend devices know this machine by, made on
+    /// first use. It has nothing to do with [`key`](Self::key).
+    pub fn localsend(&self) -> Result<Identity> {
+        let path = self.0.join("localsend.json");
+        if !path.exists() {
+            let made = Identity::generate()?;
+            let both = [made.certificate(), made.private_key()].map(|der| HEXLOWER.encode(der));
+            let text = serde_json::to_vec(&both).map_err(io::Error::from)?;
+            match write_new(&path, &text) {
+                // Another process made it first.
+                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e.into()),
+                _ => {}
+            }
+        }
+        let damaged = || {
+            Reply::fail(
+                Exit::Failed,
+                "io",
+                "localsend.json in the PeerDrop home is damaged",
+            )
+        };
+        let both: Option<[String; 2]> = read(&path).map_err(|_| damaged())?;
+        let der = |hex: &String| HEXLOWER.decode(hex.as_bytes()).map_err(|_| damaged());
+        let [certificate, secret] = both.ok_or_else(damaged)?;
+        Identity::from_der(der(&certificate)?, der(&secret)?).map_err(|_| damaged())
     }
 
     /// Starts the peer that others know this machine as, on its own port if that
@@ -350,6 +379,12 @@ impl Home {
         // Another command may be looking for a moment; see `serving`.
         for _ in 0..10 {
             if file.try_lock().is_ok() {
+                // Pairing holds the same lock but publishes no receiver address.
+                if let Err(error) = std::fs::remove_file(self.0.join("serving.json"))
+                    && error.kind() != io::ErrorKind::NotFound
+                {
+                    return Err(error.into());
+                }
                 return Ok(Some(file));
             }
             tokio::time::sleep(POLL).await;
@@ -363,12 +398,18 @@ impl Home {
 
     /// Where the running `serve` is, if one runs.
     pub fn serving(&self) -> Result<Option<Serving>> {
-        // Shared, so that two commands that look at once do not see each other.
-        let lock = File::create(self.0.join("serve.lock"))?;
-        if lock.try_lock_shared().is_ok() {
+        if !self.claimed()? {
             return Ok(None);
         }
         Ok(read(&self.0.join("serving.json"))?)
+    }
+
+    /// Whether a command that asks about offers runs: `serve`, `pair open` or
+    /// `localsend receive`.
+    pub fn claimed(&self) -> Result<bool> {
+        // Shared, so that two commands that look at once do not see each other.
+        let lock = File::create(self.0.join("serve.lock"))?;
+        Ok(lock.try_lock_shared().is_err())
     }
 
     /// Notes what `serve` did, for `list --served`. Only the `serve` that holds
@@ -661,6 +702,24 @@ pub fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_pairing_claim_does_not_advertise_a_previous_receiver() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(Some(root.path().to_owned())).unwrap();
+        let running = home.claim_serving().await.unwrap().unwrap();
+        home.set_serving(&Serving {
+            peer: "previous".into(),
+            relays: vec![],
+            addrs: vec![],
+            lan_tcp: vec![],
+        })
+        .unwrap();
+        assert!(home.serving().unwrap().is_some());
+        drop(running);
+        let _pairing = home.claim_serving().await.unwrap().unwrap();
+        assert!(home.serving().unwrap().is_none());
+    }
 
     #[test]
     fn the_log_of_serve_stays_small_and_keeps_the_newest() {
