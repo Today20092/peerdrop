@@ -753,6 +753,33 @@
     },
     {
       "careful_with": null,
+      "command": "peerdrop sendme receive",
+      "effect": "write",
+      "events": null,
+      "options": {
+        "--direct": {},
+        "--into FOLDER": {
+          "required": true
+        },
+        "--max-bytes BYTES": {},
+        "--quiet": {},
+        "--relay URL": {},
+        "--ticket TICKET_FILE": {
+          "required": true
+        },
+        "--timeout TIME": {}
+      },
+      "returns": [
+        "items",
+        "path",
+        "relay",
+        "saved",
+        "state",
+        "unmarked"
+      ]
+    },
+    {
+      "careful_with": null,
       "command": "peerdrop doctor",
       "effect": "read",
       "events": null,
@@ -1015,12 +1042,14 @@
     "port_in_use",
     "private",
     "protocol",
+    "relay_not_allowed",
     "relay_not_running",
     "relay_running",
     "relay_not_set_up",
     "secret_on_command_line",
     "service_failed",
     "source_changed",
+    "ticket_damaged",
     "timeout",
     "too_many_tries",
     "unconfirmed",

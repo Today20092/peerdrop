@@ -27,9 +27,18 @@ pub fn is_wormhole_code(text: &str) -> bool {
     peerdrop_wormhole::parse_code(text).is_some()
 }
 
+/// The same for a ticket of sendme.
+pub fn read_ticket(from: &str) -> Result<peerdrop_sendme::Ticket> {
+    Ok(read_secret(from, is_ticket(from))?.parse::<peerdrop_sendme::Ticket>()?)
+}
+
+pub fn is_ticket(text: &str) -> bool {
+    text.parse::<peerdrop_sendme::Ticket>().is_ok()
+}
+
 fn read_secret(from: &str, is_secret: bool) -> Result<String> {
     if is_secret {
-        let message = "others can read a command line; put the code in a file, or pass `-` and \
+        let message = "others can read a command line; put the secret in a file, or pass `-` and \
                        type it. If this is the name of a file, write it as ./NAME";
         return Err(Reply::fail(Exit::Usage, "secret_on_command_line", message));
     }

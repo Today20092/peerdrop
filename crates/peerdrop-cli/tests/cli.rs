@@ -4,6 +4,8 @@
 
 #[path = "../../peerdrop-wormhole/tests/common/mailbox.rs"]
 mod rendezvous;
+#[path = "../../peerdrop-sendme/tests/common/sender.rs"]
+mod sendme;
 #[path = "../../peerdrop/tests/common/private.rs"]
 mod servers;
 
@@ -3236,6 +3238,9 @@ fn a_wrong_command_line_says_in_fields_what_is_wrong() {
     assert_eq!(reply["closest"], "inbox.secret");
     let (_, reply) = a.run(&["describe", "sned"]);
     assert_eq!(reply["closest"], "send");
+    // `sendme` starts with the same letters.
+    let (_, reply) = a.run(&["describe", "send"]);
+    assert_eq!(reply["commands"].as_array().unwrap().len(), 1);
     let (_, brief) = a.run(&["describe", "--brief"]);
     assert!(brief.to_string().len() < 5_000, "{brief}");
     assert_eq!(brief["commands"][0]["effect"], "write");
@@ -3745,4 +3750,58 @@ fn files_go_over_a_wormhole_to_whoever_has_the_code() {
     code_of(&mut sending);
     let ended = sending.until("ended");
     assert_eq!(ended["reason"], "timeout", "{ended}");
+}
+
+/// The sender is the library that sendme is made of, on loopback. The real one
+/// is checked apart (docs/protocol/compatibility/bridges.md).
+#[test]
+fn files_come_from_sendme_and_no_other_relay_hears_of_it() {
+    let photo = noise(3_000_000);
+    let sent = [
+        ("trip/photo.jpg", photo.clone()),
+        ("trip/day 1/a.txt", b"hello".to_vec()),
+    ];
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (_sender, direct) = runtime.block_on(sendme::share(&sent));
+    let relay = "https://relay.example./".parse().unwrap();
+    let addr = direct.addr().clone().with_relay_url(relay);
+    let relayed = iroh_blobs::ticket::BlobTicket::new(addr, direct.hash(), direct.format());
+    let (direct, relayed) = (direct.to_string(), relayed.to_string());
+
+    let b = Machine::new();
+    std::fs::create_dir_all(b.path("inbox/trip")).unwrap();
+    std::fs::write(b.path("inbox/trip/photo.jpg"), "mine").unwrap();
+    std::fs::write(b.path("ticket"), format!("{relayed}\n")).unwrap();
+    std::fs::write(b.path("other"), "7-guitarist-revenge").unwrap();
+    let from = |file| ["sendme", "receive", "--ticket", file, "--into", "inbox"];
+    let receive = from("ticket");
+
+    // Others can read a command line, so a ticket there is refused and not repeated.
+    for args in [
+        &from(&direct)[..],
+        &["sendme", "receive", &direct, "--into", "inbox"],
+    ] {
+        let output = b.command(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let said = [output.stdout, output.stderr].concat();
+        assert!(!String::from_utf8(said).unwrap().contains(&direct));
+    }
+    let (exit, reply) = b.run(&from("other"));
+    assert_eq!((exit, &reply["reason"]), (2, &"ticket_damaged".into()));
+
+    let (exit, reply) = b.run(&receive);
+    assert_eq!((exit, &reply["reason"]), (6, &"relay_not_allowed".into()));
+    assert_eq!(reply["relay"], "https://relay.example./");
+    assert_eq!(reply["untrusted"][0], "relay");
+    let (exit, reply) = b.run(&[&receive[..], &["--direct", "--max-bytes", "1000"]].concat());
+    assert_eq!((exit, &reply["reason"]), (3, &"too_large".into()));
+    assert_eq!(names(&b.path("inbox/trip")), ["photo.jpg"]);
+
+    let (exit, reply) = b.run(&[&receive[..], &["--direct"]].concat());
+    assert_eq!((exit, &reply["state"]), (0, &"arrived".into()), "{reply}");
+    assert_eq!(reply["warnings"][0]["reason"], "renamed");
+    let inbox = b.path("inbox/trip");
+    assert_eq!(names(&inbox), ["day 1", "photo (2).jpg", "photo.jpg"]);
+    assert!(std::fs::read(inbox.join("photo (2).jpg")).unwrap() == photo);
+    assert_eq!(std::fs::read(inbox.join("photo.jpg")).unwrap(), b"mine");
 }

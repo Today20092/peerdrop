@@ -32,7 +32,7 @@ Do not promote any external result to a PeerDrop `saved` receipt or merge it wit
 The website shows the progress of each bridge. When a step is finished, raise `done` in
 [how-it-works.ts](../../../site/src/data/how-it-works.ts) in the same pull request.
 
-## The sendme crate
+## The sendme crate and the command
 
 On 2026-12-29 [`peerdrop-sendme`](../../../crates/peerdrop-sendme/README.md) received from the unmodified
 sendme 0.37.3 for Windows, whose download matched the SHA-256 that GitHub shows. Both ran on one Windows 11 PC,
@@ -40,7 +40,13 @@ with relays disabled and a ticket of addresses only. A folder with a 200,000,000
 name with `ö` and `&` arrived with its folders, and every SHA-256 matched. It took 6 seconds with a debug build.
 Version 0.1.0 was released [on crates.io](https://crates.io/crates/peerdrop-sendme/0.1.0) on 2026-12-30.
 
-Not checked: two computers, a relay, other systems, and sending to sendme.
+On 2026-12-30 `peerdrop sendme receive`, built from the source, received a folder with a 20 MiB file and a
+small one from the same sendme release on another Windows PC. Both SHA-256 values matched, and it took about a
+second. The ticket (`--ticket-type relay`) held one of the public relays and no address: with `--direct` the
+command ended with `relay_not_allowed`. The PCs met over that relay and then connected directly, over a VPN that
+both are in, so this does not show that files arrive over a relay.
+
+Not checked: files that go over a relay, other systems, and sending to sendme.
 
 ## The LocalSend crate and the command
 

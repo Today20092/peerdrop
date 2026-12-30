@@ -29,13 +29,13 @@ Choose a policy on **both devices** before connecting. Each device can already h
 
 ## What other protocols change
 
-An app can add a Rust crate that speaks another program's protocol ([rules for these crates](bindings/adapter-crates.md)). PeerDrop's route policies, tokens, pairing and `saved` receipts do not apply there. `peerdrop localsend` and `peerdrop wormhole` use the first two. The `peerdrop` command does not use the third.
+An app can add a Rust crate that speaks another program's protocol ([rules for these crates](bindings/adapter-crates.md)). PeerDrop's route policies, tokens, pairing and `saved` receipts do not apply there. The commands `peerdrop localsend`, `peerdrop wormhole` and `peerdrop sendme` use them.
 
 - **LocalSend** (`peerdrop-localsend`) connects directly over HTTPS on the local network. While it runs, it announces the device's name, model and certificate fingerprint to everyone on that network. A device that was only heard can claim any fingerprint. The best result a sender gets is `received`.
 - **Magic Wormhole** (`peerdrop-wormhole`) meets through a mailbox server, by default the public one of that project. That server sees both devices' addresses, the time and the number in front of the code. It does not see the words, and the file names in the offer are encrypted. Bytes go directly if they can. Otherwise they cross the public transit relay, or one that the other side names, unless the app chooses another setting. A relay sees addresses, timing and volume, and the bytes stay encrypted. Unless the app allows only a relay, the other side learns this device's address.
   - **No identity is proven.** Whoever enters the code first is the other side. A code that this crate makes has two random words, one of 65,536 pairs, and a wrong guess ends it.
   - The best result a sender gets is `received`: the other program said that it has the bytes. That proves nothing about a save.
-- **sendme** (`peerdrop-sendme`) receives only. Whoever has the ticket can fetch the files while the sender runs. It stops as soon as it sees the connection use a relay that the app did not allow. A little encrypted data may have crossed that relay by then. The app's own address lookup, if it has one, may also be asked. The sender hears nothing about what was saved.
+- **sendme** (`peerdrop-sendme`) receives only. Whoever has the ticket can fetch the files while the sender runs. It stops as soon as it sees the connection use a relay that the app did not allow. A little encrypted data may have crossed that relay by then. The app's own address lookup, if it has one, may also be asked. `peerdrop sendme` has none, and uses only the public relays that `fetch` uses unless `--relay` allows another. The sender hears nothing about what was saved.
 
 ## What stays on the device
 

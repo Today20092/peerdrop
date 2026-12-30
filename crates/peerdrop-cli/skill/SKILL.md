@@ -140,6 +140,14 @@ For a person who has a Magic Wormhole program and no PeerDrop. Use it when the u
 
 Done when `state` is `acknowledged` (sent: the other program says that it has the files, which is no proof that it stored them) or `arrived` (received). A code works once: after any failure, start again with a new one. After `unconfirmed`, first ask the user whether the files are there.
 
+## sendme
+
+To receive from a person who has the sendme program and no PeerDrop. Use it when the user names it or has such a ticket. It cannot send.
+
+Let the user put the ticket in a file, then `peerdrop sendme receive --ticket ticket.txt --into ./inbox`. The ticket is a secret: leave the file unread. sendme has to run on the other device meanwhile.
+
+Done when `state` is `arrived`. After `relay_not_allowed`, show the user the `relay` that the ticket names and ask before you allow it with `--relay`. It would see this device's address, but no file. `--direct` uses no relay.
+
 ## Run a relay for other people
 
 Only when the user asks to host one. A relay carries other people's encrypted traffic on the user's line, so the limits are the user's choice: ask for them, or keep the defaults and say what they are.
