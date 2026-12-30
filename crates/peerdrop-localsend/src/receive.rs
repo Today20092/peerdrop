@@ -88,6 +88,8 @@ pub(crate) struct Session {
     pub(crate) stop: Canceller,
     /// The app said yes.
     pub(crate) accepted: AtomicBool,
+    /// Hiding this device ended the question.
+    pub(crate) hidden: AtomicBool,
     /// Once its destination is ready.
     live: Mutex<Option<Arc<Live>>>,
 }
@@ -203,6 +205,7 @@ pub(crate) async fn prepare(
         ip,
         stop: Canceller::default(),
         accepted: AtomicBool::new(false),
+        hidden: AtomicBool::new(false),
         live: Mutex::new(None),
     });
     let mut busy = None;
@@ -272,7 +275,9 @@ async fn run(
             }
             // A no, or nobody waited for the yes: it counts, unless the
             // reason is ours.
-            let ours = declined == Some(DeclineReason::Busy) || local.refuses();
+            let ours = declined == Some(DeclineReason::Busy)
+                || local.refuses()
+                || session.hidden.load(Ordering::SeqCst);
             if !ours {
                 lock(&local.shared.noes).add(session.ip, Instant::now());
             }
@@ -622,4 +627,38 @@ async fn take(
         StatusCode::INTERNAL_SERVER_ERROR
     };
     (code, Some(result))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use n0_future::future::poll_once;
+
+    use super::*;
+    use crate::Identity;
+
+    /// As when the app calls `set_open(true)` in `Host::finished`. More than one
+    /// round, since `select!` picks among what is ready at random.
+    #[tokio::test]
+    async fn shown_again_before_the_session_is_free_it_stays() {
+        let local = LocalSend::new(Identity::generate().unwrap());
+        for _ in 0..32 {
+            local.shared.session.send_replace(Some(Arc::new(Session {
+                id: new_id(),
+                ip: IpAddr::from([127, 0, 0, 1]),
+                stop: Canceller::default(),
+                accepted: AtomicBool::new(true),
+                hidden: AtomicBool::new(false),
+                live: Mutex::new(None),
+            })));
+            local.set_open(false);
+            let mut hidden = std::pin::pin!(local.hidden());
+            assert!(poll_once(hidden.as_mut()).await.is_none());
+            local.set_open(true);
+            local.shared.session.send_replace(None);
+            assert!(poll_once(hidden.as_mut()).await.is_none());
+            local.set_open(false);
+            assert!(poll_once(hidden.as_mut()).await.is_some());
+        }
+    }
 }

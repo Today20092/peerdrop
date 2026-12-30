@@ -732,6 +732,22 @@ async fn shown_again_during_a_receive_it_goes_on_and_takes_offers() {
     returned(&mut b).await;
 }
 
+/// On one thread, so that it is shown again before the question hears of it.
+#[tokio::test]
+async fn a_question_that_hiding_ended_does_not_count_against_the_sender() {
+    let mut b = start("Bravo").await;
+    let port = b.port();
+    for _ in 0..3 {
+        let body = offer(json!({ "f": meta("f", "a.txt", 5) }));
+        let asked = tokio::spawn(async move { post(port, "prepare-upload", &body).await });
+        let _question = b.offer().await;
+        b.local.set_open(false);
+        b.local.set_open(true);
+        assert_eq!(asked.await.unwrap().0, 403);
+    }
+    let _upload = accepted(&mut b, json!({ "f": meta("f", "a.txt", 5) })).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn another_certificate_than_the_expected_one_gets_nothing() {
     let mut b = start("Bravo").await;

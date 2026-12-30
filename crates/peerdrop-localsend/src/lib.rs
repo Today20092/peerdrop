@@ -299,6 +299,7 @@ impl LocalSend {
             && !open
             && !session.accepted.load(Ordering::SeqCst)
         {
+            session.hidden.store(true, Ordering::SeqCst);
             session.stop.cancel();
         }
     }
@@ -372,7 +373,10 @@ impl LocalSend {
         let mut session = self.shared.session.subscribe();
         while open.wait_for(|open| !*open).await.is_ok() {
             tokio::select! {
-                _ = session.wait_for(Option::is_none) => return,
+                // It may have been shown again before the session was free.
+                _ = session.wait_for(Option::is_none) => if !self.is_open() {
+                    return;
+                },
                 _ = open.wait_for(|open| *open) => {}
             }
         }
