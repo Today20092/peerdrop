@@ -80,7 +80,9 @@ CI compares the current inputs with this value. If it changes, inspect the chang
 
 The minimum supported Rust version (MSRV) is 1.92, set by `rust-version` in the root `Cargo.toml`. A higher minimum breaks builds on the oldest supported compiler, so mark that pull request with `!` and name the new minimum in the release notes.
 
-CI runs `cargo semver-checks --package peerdrop` against the latest published library. A `!` in the title alone cannot pass that check. For a breaking Rust API change before 1.0, open a release pull request from your own branch for the owner to review. Include the code, both new versions, the updated lockfile and the [refreshed pages](#publish-a-release). The bot can replace changes on its `release-plz-*` branch when it updates a proposal.
+CI runs `cargo semver-checks --package peerdrop` against the latest published library. Update the Rust toolchain for this step and the checker together because each checker reads a limited set of rustdoc JSON formats. The other tests follow stable Rust.
+
+A `!` in the title alone cannot pass that check. For a breaking Rust API change before 1.0, open a release pull request from your own branch for the owner to review. Include the code, both new versions, the updated lockfile and the [refreshed pages](#publish-a-release). The bot can replace changes on its `release-plz-*` branch when it updates a proposal.
 
 The check covers the public Rust API changes the tool understands. Verify command output, stored records and transfers separately. Before shipping a new minor version, test the local clients against it and review their supported versions.
 
