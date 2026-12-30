@@ -10,6 +10,7 @@
 //! `§` in these docs is a section of it.
 
 mod client;
+mod congestion;
 mod connection;
 mod control;
 mod counted;

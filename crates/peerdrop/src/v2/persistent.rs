@@ -13,7 +13,6 @@ use crate::connection::Connection;
 use n0_future::boxed::BoxFuture;
 use n0_future::time::{Instant, sleep_until, timeout};
 use n0_future::{FuturesUnordered, StreamExt};
-use noq_proto::congestion::Bbr3Config;
 use tokio::sync::{Semaphore, SemaphorePermit, watch};
 
 use super::client::protocol_error;
@@ -79,7 +78,7 @@ pub fn transport() -> QuicTransportConfig {
         // peers with larger windows bounded.
         .send_window(SEND_WINDOW)
         .keep_alive_interval(Duration::from_secs(10))
-        .congestion_controller_factory(Arc::new(Bbr3Config::default()))
+        .congestion_controller_factory(Arc::new(crate::congestion::IdleAware))
         .build()
 }
 

@@ -9,7 +9,6 @@ use iroh::{EndpointId, SecretKey, TransportAddr};
 use n0_future::{FuturesUnordered, StreamExt};
 use noq::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use noq::{PathId, VarInt};
-use noq_proto::congestion::Bbr3Config;
 use rcgen::{CertificateParams, KeyPair, PKCS_ED25519};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, ring, verify_tls13_signature};
@@ -264,7 +263,7 @@ fn transport() -> noq::TransportConfig {
         .send_window(v2::persistent::ROOM.into())
         .keep_alive_interval(Some(Duration::from_secs(10)))
         .datagram_receive_buffer_size(None)
-        .congestion_controller_factory(Arc::new(Bbr3Config::default()));
+        .congestion_controller_factory(Arc::new(crate::congestion::IdleAware));
     config
 }
 
