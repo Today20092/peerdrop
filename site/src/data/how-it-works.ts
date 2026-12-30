@@ -141,7 +141,7 @@ export const bridgeSteps = [
   "Released",
 ]
 
-export const bridgeLab = `On one Linux PC, test adapters moved sample files both ways between PeerDrop ${pins.native.release} and both LocalSend and sendme. Those test adapters do not ship with PeerDrop. The released peerdrop-sendme crate receives from sendme and does not send to it.`
+export const bridgeLab = `On one Linux PC, test adapters moved sample files both ways between PeerDrop ${pins.native.release} and both LocalSend and sendme. Those test adapters do not ship with PeerDrop. The released peerdrop-sendme crate receives from sendme.`
 
 // Raise done only with evidence for each consecutive step in bridges.md.
 export const bridges: {

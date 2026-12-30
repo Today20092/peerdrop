@@ -139,7 +139,7 @@ The [verification kit](protocol/conformance.md), `peerdrop_kit`, is at 1.1.0. A 
 | `peerdrop-py` | 0.1.0 | Build the Python reference peer locally |
 | `peerdrop-local` | 0.3.1 | The private Node.js and Bun example takes the Rust library's version when packed |
 | `peerdrop-localsend` | 0.1.0 | A Rust app can exchange files with LocalSend |
-| `peerdrop-sendme` | 0.1.0 | A Rust app can receive files from sendme |
+| `peerdrop-sendme` | 0.1.1 | A Rust app can exchange files with sendme |
 | `peerdrop-wormhole` | 0.1.1 | A Rust app can exchange files with Magic Wormhole programs |
 
 Each adapter speaks another program’s protocol and has its own version. The release proposal updates the adapter’s dependency on `peerdrop` when the library changes. It leaves the adapter’s version alone. Check its manifest and registry entry before telling an app which version it can install.
