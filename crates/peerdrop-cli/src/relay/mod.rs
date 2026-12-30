@@ -2,31 +2,25 @@
 //! for anybody, within limits that the owner sets. It is iroh's relay, with a
 //! total rate, a data cap and the list of volunteer relays (§11.8) on top.
 
-mod front;
-mod limits;
 pub(crate) mod list;
-mod server;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use iroh::SecretKey;
-use iroh_relay::server::http_server::RelayService;
-use iroh_relay::server::{ClientRateLimit, Metrics, RelayUrls};
+use iroh_relay::tls::{CaTlsConfig, default_provider};
+use n0_future::StreamExt;
+use peerdrop::relay_server::{Access, Config, Limits as Chosen, Period, Relay, Tls};
 use peerdrop::v2::relays::{self, Body, Entry, Limits, Message, Seed};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio_rustls_acme::caches::DirCache;
 
-use self::front::Front;
-use self::limits::{Bucket, Clock, Period, Usage};
-use self::list::{Book, World};
-use self::server::{Server, Tls};
+use self::list::{Book, Clock, World, system_clock};
 use crate::home::Home;
 use crate::reply::{Exit, Reply, Result};
 use crate::service::Service;
@@ -34,12 +28,6 @@ use crate::service::Service;
 /// The port a relay listens on unless another is given: no system keeps it
 /// for administrators, as it does 443.
 const PORT: u16 = 7443;
-/// What one device may send, in bytes per second.
-const DEVICE_RATE: u64 = 2 << 20;
-/// What all traffic together may take, in and out, in bytes per second.
-const TOTAL_RATE: u64 = 4 << 20;
-/// The bytes of one period, in and out.
-const CAP: u64 = 100 << 30;
 /// How long the router has to answer.
 const MAPPING: Duration = Duration::from_secs(8);
 /// How often the running relay writes down what it carried, in seconds.
@@ -141,7 +129,7 @@ pub struct Settings {
     #[arg(long)]
     pub no_port_mapping: bool,
     /// The most one device may send through the relay, in bytes per second,
-    /// such as 500K, 2M or 2000000, or `none` [default: 2M]
+    /// at least 10, such as 500K, 2M or 2000000, or `none` [default: 2M]
     #[arg(long, value_name = "RATE", value_parser = limit)]
     pub device_rate: Option<u64>,
     /// The most all traffic together may take, counted in and out as your
@@ -154,7 +142,7 @@ pub struct Settings {
     #[arg(long, value_name = "SIZE", value_parser = limit)]
     pub cap: Option<u64>,
     /// When the count of --cap starts again, in UTC [default: month]
-    #[arg(long, value_enum, value_name = "PERIOD")]
+    #[arg(long, value_parser = period(), value_name = "PERIOD")]
     pub cap_period: Option<Period>,
     /// Tell other relays of this one, so that strangers' devices can find it.
     /// Needs a name and a certificate. An experiment (x-relay-list): its
@@ -164,6 +152,17 @@ pub struct Settings {
     /// The relays and files to ask first, in place of those built in
     #[arg(long, value_name = "FILE")]
     pub seed: Option<PathBuf>,
+}
+
+fn period() -> impl clap::builder::TypedValueParser<Value = Period> {
+    use clap::builder::TypedValueParser;
+    clap::builder::PossibleValuesParser::new(["day", "month"]).map(|name| {
+        if name == "day" {
+            Period::Day
+        } else {
+            Period::Month
+        }
+    })
 }
 
 /// A rate or a size in bytes, with K, M or G after it for steps of 1024, or
@@ -213,24 +212,14 @@ impl Settings {
     }
 
     fn limits(&self) -> Chosen {
-        let or =
-            |given: Option<u64>, default: u64| Some(given.unwrap_or(default)).filter(|n| *n > 0);
-        Chosen {
-            device_rate: or(self.device_rate, DEVICE_RATE),
-            total_rate: or(self.total_rate, TOTAL_RATE),
-            cap: or(self.cap, CAP),
-            period: self.cap_period.unwrap_or_default(),
-        }
+        let mut limits = Chosen::default();
+        let or = |given: Option<u64>, default| given.or(default).filter(|n| *n > 0);
+        limits.device_rate = or(self.device_rate, limits.device_rate);
+        limits.total_rate = or(self.total_rate, limits.total_rate);
+        limits.cap = or(self.cap, limits.cap);
+        limits.period = self.cap_period.unwrap_or_default();
+        limits
     }
-}
-
-/// The limits in force. `None` is no limit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Chosen {
-    device_rate: Option<u64>,
-    total_rate: Option<u64>,
-    cap: Option<u64>,
-    period: Period,
 }
 
 /// How the relay is reached.
@@ -281,6 +270,10 @@ fn usage(message: impl Into<String>) -> Reply {
 
 /// How the settings say the relay is reached, or what is wrong with them.
 fn reach(settings: &Settings) -> Result<Reach> {
+    settings
+        .limits()
+        .validate()
+        .map_err(|error| usage(error.to_string()))?;
     let address = match &settings.address {
         // iroh 1.6 cannot connect to a relay URL with an IPv6 address in it.
         Some(text) if text.contains(':') => {
@@ -425,11 +418,8 @@ impl Files {
 /// A relay that runs: its servers, and what the status tells of them.
 struct Running {
     url: String,
-    relay: RelayService,
-    metrics: Arc<Metrics>,
-    front: Arc<Front>,
+    relay: Relay,
     book: Arc<Book>,
-    stop: watch::Sender<bool>,
 }
 
 /// What a relay needs to start, apart from its files.
@@ -447,44 +437,19 @@ struct Start {
 }
 
 impl Running {
-    async fn start(start: Start, dir: &Path) -> Result<Self> {
+    fn start(start: Start, dir: &Path) -> Result<Self> {
         let url = start.reach.url(start.public_port);
-        let inner = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-        let metrics = Arc::new(Metrics::default());
         let relay_url = url
             .parse()
             .map_err(|_| usage("the relay's address is no URL"))?;
-        let urls = RelayUrls::new([relay_url]).map_err(|e| usage(e.to_string()))?;
-        let mut relay = RelayService::builder()
-            .metrics(metrics.clone())
-            .relay_urls(urls);
-        let per_device = start
-            .limits
-            .device_rate
-            .map(|rate| rate.min(u32::MAX.into()) as u32);
-        if let Some(rate) = per_device.and_then(NonZeroU32::new) {
-            relay = relay.client_rx_ratelimit(ClientRateLimit::new(rate));
-        }
-        let relay = relay.build().map_err(|e| usage(e.to_string()))?;
-        let usage_file = dir.join("usage.json");
-        let usage = Arc::new(Usage::new(
-            start.limits.cap,
-            start.limits.period,
-            start.clock.clone(),
-        ));
-        usage.load(&usage_file);
-        let front = Arc::new(Front {
-            usage: usage.clone(),
-            bucket: Bucket::new(start.limits.total_rate),
-            inner: inner.local_addr()?,
-            open: AtomicU64::new(0),
-            places: Arc::default(),
-        });
         let limits = start.limits;
+        let mut config = Config::new(relay_url, start.tls, Access::Open, limits);
+        let counter = config.usage().clone();
+        let _ = counter.load(&dir.join("usage.json"));
         let claims = Box::new(move || Limits {
             device_rate: limits.device_rate,
             total_rate: limits.total_rate,
-            cap_left: usage.state().2,
+            cap_left: counter.state().2,
         });
         let listed = start.reach.listable().then(|| url.clone());
         let book = Book::new(
@@ -497,38 +462,37 @@ impl Running {
             start.announce,
         );
         let book = Arc::new(book);
-        let (stop, stopped) = watch::channel(false);
-        let server = Arc::new(Server {
-            relay: relay.clone(),
-            book: book.clone(),
-            tls: start.tls,
-        });
-        tokio::spawn(server.run(inner, stopped.clone()));
-        tokio::spawn(front.clone().run(start.listener, stopped));
-        Ok(Self {
-            url,
-            relay,
-            metrics,
-            front,
-            book,
-            stop,
-        })
+        config.directory = Some(book.clone());
+        let relay = config.start(start.listener)?;
+        Ok(Self { url, relay, book })
     }
+}
 
-    /// The devices that are connected as relay clients now.
-    fn devices(&self) -> u64 {
-        let server = &self.metrics;
-        server
-            .accepts
-            .get()
-            .saturating_sub(server.disconnects.get())
-    }
-
-    /// Ends every connection with the relay's close, so that devices move on.
-    async fn stop(&self) {
-        let _ = self.stop.send(true);
-        let _ = tokio::time::timeout(Duration::from_secs(5), self.relay.shutdown()).await;
-    }
+/// Asks Let's Encrypt for a certificate of `name` by TLS-ALPN-01, which
+/// comes in on the name's port 443. Account and certificate are kept in
+/// `cache`.
+fn acme(name: &str, cache: &Path, staging: bool) -> std::io::Result<Tls> {
+    let client = CaTlsConfig::default().client_config(default_provider())?;
+    let config =
+        tokio_rustls_acme::AcmeConfig::new_with_client_tls_config([name], Arc::new(client))
+            .directory_lets_encrypt(!staging)
+            .cache(DirCache::new(cache.to_owned()));
+    let mut state = config.state();
+    let server = rustls::ServerConfig::builder_with_provider(default_provider())
+        .with_safe_default_protocol_versions()
+        .expect("the provider has the default versions")
+        .with_no_client_auth()
+        .with_cert_resolver(state.resolver());
+    let acceptor = state.acceptor();
+    tokio::spawn(async move {
+        // Orders and renews the certificate for as long as the relay runs.
+        while let Some(event) = state.next().await {
+            if let Err(error) = event {
+                eprintln!("certificate: {error}");
+            }
+        }
+    });
+    Ok(Tls::Acme(acceptor, Arc::new(server)))
 }
 
 /// What the status shows of the limits.
@@ -576,7 +540,7 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
     let _ = std::fs::remove_file(files.0.join("stop"));
     let tls = match (&reach, &settings.cert, &settings.cert_key) {
         (Reach::Plain(_), ..) => Tls::None,
-        (Reach::Acme(name), ..) => Tls::acme(name, &files.0.join("acme"), settings.acme_staging)?,
+        (Reach::Acme(name), ..) => acme(name, &files.0.join("acme"), settings.acme_staging)?,
         (_, Some(cert), Some(key)) => {
             Tls::files(cert, key).map_err(|e| Reply::fail(Exit::Usage, "io", e.to_string()))?
         }
@@ -638,11 +602,11 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
         public_port,
         limits,
         key: files.key()?,
-        clock: limits::system_clock(),
+        clock: system_clock(),
         world: World::default(),
         announce: settings.announce,
     };
-    let running = Running::start(start, &files.0).await?;
+    let running = Running::start(start, &files.0)?;
     let ready = json!({
         "url": running.url,
         "key": running.book.key(),
@@ -672,8 +636,8 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
             continue;
         }
         next_note = now + NOTE_EVERY;
-        let _ = running.front.usage.save(&files.0.join("usage.json"));
-        let (bytes, ends, left) = running.front.usage.state();
+        let _ = running.relay.usage().save(&files.0.join("usage.json"));
+        let (bytes, ends, left) = running.relay.usage().state();
         files.write_note(&json!({
             "at": now,
             "reached_by": reach.kind(),
@@ -682,9 +646,9 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
             "bytes": bytes,
             "period_ends_in_s": ends.saturating_sub(now),
             "cap_left": left,
-            "carries": running.front.usage.open(),
-            "devices": running.devices(),
-            "connections": running.front.open.load(Ordering::Relaxed),
+            "carries": running.relay.usage().open(),
+            "devices": running.relay.devices(),
+            "connections": running.relay.connections(),
             "entries": running.book.count(),
             "announces": settings.announce,
             "announced": running.book.announced.load(Ordering::Relaxed),
@@ -699,8 +663,8 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
             next_look = now + 3600;
         }
     }
-    running.stop().await;
-    let _ = running.front.usage.save(&files.0.join("usage.json"));
+    running.relay.stop().await;
+    let _ = running.relay.usage().save(&files.0.join("usage.json"));
     let _ = std::fs::remove_file(files.0.join("status.json"));
     Ok(Reply::ok(json!({})).with("event", "stopped"))
 }
@@ -903,6 +867,7 @@ pub async fn run(home: &Home, command: RelayCommand) -> Result<Reply> {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::sync::atomic::AtomicU64;
 
     use super::*;
 
@@ -913,13 +878,6 @@ mod tests {
         at: SocketAddr,
         _dir: tempfile::TempDir,
     }
-
-    const FREE: Chosen = Chosen {
-        device_rate: None,
-        total_rate: None,
-        cap: None,
-        period: Period::Month,
-    };
 
     /// A name with a certificate and a port, before its relay runs: the
     /// world of the other relays needs the port.
@@ -938,12 +896,16 @@ mod tests {
         let (cert, key) = (dir.path().join("cert.pem"), dir.path().join("key.pem"));
         std::fs::write(&cert, made.cert.pem()).unwrap();
         std::fs::write(&key, made.signing_key.serialize_pem()).unwrap();
+        let mut limits = Chosen::default();
+        limits.device_rate = None;
+        limits.total_rate = None;
+        limits.cap = None;
         Place {
             name: name.to_owned(),
             listener: TcpListener::bind("127.0.0.1:0").await.unwrap(),
             tls: Tls::files(&cert, &key).unwrap(),
             root: made.cert.der().clone(),
-            limits: FREE,
+            limits,
             dir,
         }
     }
@@ -988,12 +950,12 @@ mod tests {
             public_port: at.port(),
             limits: place.limits,
             key: SecretKey::from_bytes(&crate::home::parse_key(&crate::home::new_key()).unwrap()),
-            clock: limits::system_clock(),
+            clock: system_clock(),
             world,
             announce: true,
         };
         Named {
-            running: Running::start(start, place.dir.path()).await.unwrap(),
+            running: Running::start(start, place.dir.path()).unwrap(),
             root: place.root,
             at,
             _dir: place.dir,
@@ -1046,7 +1008,7 @@ mod tests {
         let other = SecretKey::from_bytes(&[7; 32]).public().to_string();
         let reached = world.reach(&a.running.url, Some(&other), now()).await;
         assert_eq!(reached.unwrap_err(), "wrong_key");
-        a.running.stop().await;
+        a.running.relay.stop().await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1072,7 +1034,7 @@ mod tests {
             .reach("https://localhost:9/", None, now())
             .await;
         assert_eq!(reached.unwrap_err(), "private");
-        a.running.stop().await;
+        a.running.relay.stop().await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1093,7 +1055,7 @@ mod tests {
                 SecretKey::from_bytes(&key),
                 url,
                 claims,
-                limits::system_clock(),
+                system_clock(),
                 both.clone(),
                 file,
                 false,
@@ -1135,8 +1097,8 @@ mod tests {
             panic!("an answer to have");
         };
         assert_eq!((entries, want), (vec![own], Some(Vec::new())));
-        a.running.stop().await;
-        b.running.stop().await;
+        a.running.relay.stop().await;
+        b.running.relay.stop().await;
     }
 
     /// A key that was reached at one address says nothing of another, and one
@@ -1150,7 +1112,7 @@ mod tests {
         let key = SecretKey::from_bytes(&[8; 32]);
         let claims = Box::new(Limits::default);
         let file = a._dir.path().join("other.json");
-        let clock = limits::system_clock();
+        let clock = system_clock();
         around.hosts.insert("elsewhere.test".into(), b.at);
         let book = Book::new(key, None, claims, clock, around, file, true);
         let ask = async |entry: Entry| {
@@ -1175,8 +1137,8 @@ mod tests {
         let other = a.running.book.own().unwrap();
         assert_eq!(ask(other).await.1.as_deref(), Some("busy"));
         assert_eq!(book.count(), 1);
-        a.running.stop().await;
-        b.running.stop().await;
+        a.running.relay.stop().await;
+        b.running.relay.stop().await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1204,8 +1166,8 @@ mod tests {
         // And the other way round: b hears of a when a announces itself.
         assert_eq!(a.running.book.announce(&seed(&[&b.running.url])).await, 1);
         assert_eq!(b.running.book.urls(), std::slice::from_ref(&a.running.url));
-        a.running.stop().await;
-        b.running.stop().await;
+        a.running.relay.stop().await;
+        b.running.relay.stop().await;
     }
 
     /// A peer under `auto` that uses these relays of volunteers.
@@ -1280,7 +1242,7 @@ mod tests {
         }
         // The relay counts a device just after it tells the device that it is in.
         let counted = async {
-            while relay.running.devices() != 2 {
+            while relay.running.relay.devices() != 2 {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         };
@@ -1301,7 +1263,7 @@ mod tests {
             };
             assert!(options.check().is_err(), "{route_policy:?}");
         }
-        relay.running.stop().await;
+        relay.running.relay.stop().await;
     }
 
     /// A list of one relay that works and many that do not: closed ports,
@@ -1352,20 +1314,37 @@ mod tests {
         let store = store(dir.path(), &world, &[]);
         // Three closed names in the same range must not displace a favourite.
         store.measured(&relay.running.url, 2 << 20, Duration::from_secs(1), now());
+        // How late the computer wakes a sleeper says whether it was the
+        // computer that took long, or the probe.
+        let late = Arc::new(AtomicU64::new(0));
+        let latest = Arc::clone(&late);
+        tokio::spawn(async move {
+            let nap = Duration::from_millis(10);
+            loop {
+                let begun = std::time::Instant::now();
+                tokio::time::sleep(nap).await;
+                let over = begun.elapsed().saturating_sub(nap).as_millis() as u64;
+                latest.fetch_max(over, Ordering::Relaxed);
+            }
+        });
+        let in_time = |took: Duration| {
+            let late = late.load(Ordering::Relaxed);
+            let bound = crate::volunteer::PROBE + Duration::from_millis(500);
+            assert!(took <= bound, "{took:?}, and a sleeper woke {late} ms late");
+        };
         let begun = std::time::Instant::now();
         let chosen = store.candidates(now()).await;
         let took = begun.elapsed();
         assert_eq!(chosen, std::slice::from_ref(&relay.running.url));
         assert_eq!(accepted.load(Ordering::Relaxed), 2);
-        let bound = crate::volunteer::PROBE + Duration::from_millis(500);
-        assert!(took <= bound, "{took:?}");
+        in_time(took);
         // If nobody answers, even the previous favourite should keep its score.
         let scores = || std::fs::read(dir.path().join("notes.json")).unwrap();
         let before = scores();
-        relay.running.stop().await;
+        relay.running.relay.stop().await;
         let begun = std::time::Instant::now();
         assert!(store.candidates(now()).await.is_empty());
-        assert!(begun.elapsed() <= bound, "{:?}", begun.elapsed());
+        in_time(begun.elapsed());
         assert_eq!(accepted.load(Ordering::Relaxed), 4);
         assert_eq!(scores(), before);
     }
@@ -1384,7 +1363,7 @@ mod tests {
         } else {
             (&second, &first)
         };
-        gone.running.stop().await;
+        gone.running.relay.stop().await;
         let moved = async {
             loop {
                 let link = node.link(peerdrop::link::Mode::Push, None).await;
@@ -1401,7 +1380,7 @@ mod tests {
             .await
             .expect("another home relay");
         eprintln!("moved to the other relay after {:?}", begun.elapsed());
-        left.running.stop().await;
+        left.running.relay.stop().await;
     }
 
     /// How long 512 KiB take from one device to another over a relay with this
@@ -1443,7 +1422,7 @@ mod tests {
         let ((), got) = tokio::join!(send, take);
         let took = begun.elapsed();
         assert_eq!(got, BYTES);
-        relay.running.stop().await;
+        relay.running.relay.stop().await;
         took
     }
 
@@ -1472,7 +1451,7 @@ mod tests {
             }
             let all: Vec<&Named> = relays.iter().collect();
             let mut times = Vec::new();
-            let bytes = |relay: &Named| relay.running.front.usage.state().0;
+            let bytes = |relay: &Named| relay.running.relay.usage().state().0;
             let mut traffic = Vec::new();
             for _ in 0..5 {
                 let before: Vec<_> = relays.iter().map(bytes).collect();
@@ -1498,7 +1477,7 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
             times.sort_unstable();
-            let asked: u64 = relays.iter().map(|r| r.running.metrics.accepts.get()).sum();
+            let asked: u64 = relays.iter().map(|r| r.running.relay.accepts()).sum();
             eprintln!(
                 "{count} relays: {times:?} ms to a home relay, {asked} relay connections in 5 starts, bytes (all, other) {traffic:?}"
             );
@@ -1521,7 +1500,7 @@ mod tests {
             eprintln!("{count} relays: {changes} changes, {missing} missing in 60 samples");
             node.endpoint().close().await;
             for relay in &relays {
-                relay.running.stop().await;
+                relay.running.relay.stop().await;
             }
         }
     }
@@ -1559,6 +1538,23 @@ mod tests {
     }
 
     #[test]
+    fn device_rate_is_checked_after_loading_saved_settings() {
+        let saved = Settings {
+            name: Some("relay.example.org".into()),
+            device_rate: Some(9),
+            ..Settings::default()
+        };
+        assert!(reach(&saved).is_err());
+        for text in ["10", "none"] {
+            let given = Settings {
+                device_rate: Some(limit(text).unwrap()),
+                ..Settings::default()
+            };
+            assert!(reach(&given.over(saved.clone())).is_ok());
+        }
+    }
+
+    #[test]
     fn saved_settings_fill_in_what_was_not_given() {
         let saved = Settings {
             name: Some("relay.example.org".into()),
@@ -1582,6 +1578,6 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(moved.over(saved).name, None);
-        assert_eq!(Settings::default().limits().total_rate, Some(TOTAL_RATE));
+        assert_eq!(Settings::default().limits().total_rate, Some(4 << 20));
     }
 }

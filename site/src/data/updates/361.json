@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-30",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Reach a device that also uses a VPN",
+      "detail": "A link can hold several addresses of one device. Before, a send could time out when one address did not work, for example on a phone with a VPN. Now PeerDrop also tries each address alone after 2 seconds, and uses the first one that answers. Only the sending side needs the update."
+    }
+  ]
+}

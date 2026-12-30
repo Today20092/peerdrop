@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-30",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Reinstall the Windows receiver right away",
+      "detail": "On Windows, peerdrop serve uninstall now waits until the receiver has stopped. You can run peerdrop serve install straight after it, for example to use another home.",
+      "href": "/docs/commands#receive-at-login"
+    }
+  ]
+}

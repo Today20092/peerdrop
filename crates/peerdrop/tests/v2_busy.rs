@@ -3,7 +3,8 @@
 //! questions strangers may have open (§8.5), and the transfers one peer may
 //! run at once (§4.2). Each limit is reached and exceeded alone, then freed by
 //! an end, a cancel and a lost connection. And a busy delivery: a retry waits
-//! for its turn while the earlier sender lives (§9.4).
+//! for its turn while the earlier sender lives, and gets it soon once that one
+//! is dead (§9.4).
 //!
 //! Use four runtime workers for all handle counts. On a Windows machine
 //! with 32 logical processors, warm-up added 10–12 handles before leveling
@@ -17,15 +18,17 @@ mod process;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::*;
 use peerdrop::link::{Link, Mode};
+use peerdrop::state::{Files, State};
+use peerdrop::token::Grant;
 use peerdrop::v2::{Persistent, Session};
 use peerdrop::wire::{DeclineReason, FailReason};
 use peerdrop::{
-    Canceller, Error, Event, Events, Node, Outgoing, SendEnd, SendOptions, SendReport, Source,
-    SourceReader, v2,
+    Canceller, Error, Event, Events, FetchOptions, Node, Outgoing, SendEnd, SendOptions,
+    SendReport, Source, SourceReader, v2,
 };
 use process::{allocated, handles};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
@@ -537,10 +540,10 @@ async fn deliver(session: Session, path: &Path, source: Option<Source>) -> (Send
     (report, resumed.load(Relaxed))
 }
 
-/// Until the first [`PART`] of a file is on the receiver's disk.
-async fn started(receiver: &Receiver) {
+/// Until the first [`PART`] of a file is on disk in `folder`.
+async fn started(folder: &Path) {
     until("the part is on disk", || {
-        let parts = partials(&receiver.host.inbox);
+        let parts = partials(folder);
         let mut sizes = parts.iter().flat_map(std::fs::metadata);
         sizes.any(|m| m.len() as usize >= PART - 32)
     })
@@ -572,7 +575,7 @@ async fn a_live_sender_that_says_nothing_keeps_its_turn() {
             .unwrap()
     };
     let retry = async {
-        started(&receiver).await;
+        started(&receiver.host.inbox).await;
         let mut sending = Box::pin(deliver(dial(&second).await, &path, None));
         let early = tokio::time::timeout(Duration::from_secs(10), &mut sending).await;
         assert!(early.is_err(), "{early:?}");
@@ -585,6 +588,117 @@ async fn a_live_sender_that_says_nothing_keeps_its_turn() {
     let ((sent, _), (retried, _)) = tokio::join!(first, retry);
     assert!(sent.arrived() && retried.arrived(), "{sent:?} {retried:?}");
     assert!(receiver.files() == [("big".to_owned(), whole)]);
+}
+
+/// Who dies in the tests below, and comes back.
+const MORTAL: [u8; 32] = [26; 32];
+/// Set for a process that is started to be killed: what it does, the link and
+/// its folder.
+const DOOMED: &str = "PEERDROP_TEST_DOOMED";
+/// Far below the 30 s after which the transport gives a silent peer up, with
+/// room for a busy machine.
+const QUICK: Duration = Duration::from_secs(15);
+
+fn carry_on() -> FetchOptions {
+    FetchOptions {
+        carry_on: true,
+        ..FetchOptions::default()
+    }
+}
+
+/// Not a test: the process that [`doom`] starts. It never ends by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn doomed() {
+    let Ok(what) = std::env::var(DOOMED) else {
+        return;
+    };
+    let [role, link, dir] = what.split('\n').collect::<Vec<_>>()[..] else {
+        panic!("{DOOMED}");
+    };
+    let (link, dir) = (v2::link::parse(link).unwrap(), Path::new(dir));
+    let me = node(Some(MORTAL)).await;
+    if role == "send" {
+        let mut items = v2::from_paths(&[dir.join("big")]).unwrap().items;
+        items[0].source = Some(stuck(dir.join("big")));
+        let options = SendOptions {
+            delivery_id: Some("d".into()),
+            ..SendOptions::default()
+        };
+        let session = me.connect_v2(&link, SOON, Some(&profile())).await.unwrap();
+        let _ = session.send(items, None, options).await;
+    } else {
+        let state = Arc::new(State::new(Files::open(dir.join("state")).unwrap()));
+        let (to, token) = (dir.join("to"), link.token.as_ref());
+        let _ = fetch_v2(&me, &link, token, &state, &to, carry_on()).await;
+    }
+}
+
+/// Runs [`doomed`] until a part of the file is in `inbox`, and kills it: it
+/// closes nothing.
+async fn doom(role: &str, link: &Link, dir: &Path, inbox: &Path) {
+    let what = [role, &v2::link::expose(link), dir.to_str().unwrap()].join("\n");
+    let mut process = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "doomed"])
+        .env(DOOMED, what)
+        .spawn()
+        .unwrap();
+    started(inbox).await;
+    process.kill().unwrap();
+    process.wait().unwrap();
+}
+
+/// The receiver does not wait for the transport to give the dead sender up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_killed_sender_is_let_in_again_soon() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("big");
+    let whole = noise(1_000_000);
+    std::fs::write(&path, &whole).unwrap();
+    let receiver = Receiver::start(true).await;
+    let link = receiver.link(Mode::Push, None).await;
+    doom("send", &link, home.path(), &receiver.host.inbox).await;
+
+    let me = node(Some(MORTAL)).await;
+    let start = Instant::now();
+    let session = me.connect_v2(&link, SOON, Some(&profile())).await.unwrap();
+    let (report, resumed) = deliver(session, &path, None).await;
+    let took = start.elapsed();
+    println!("let in after {took:?}");
+    assert!(report.arrived());
+    assert!(took < QUICK, "{took:?}");
+    assert_eq!(resumed as usize, PART - 32);
+    assert!(receiver.files() == [("big".to_owned(), whole)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_killed_fetch_is_let_in_again_soon() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big");
+    let whole = noise(1_000_000);
+    std::fs::write(&path, &whole).unwrap();
+    let sharer = Receiver::start(false).await;
+    let mut item = v2::from_paths(std::slice::from_ref(&path))
+        .unwrap()
+        .items
+        .remove(0);
+    let source = item.source.replace(stuck(path));
+    sharer.host.extra.lock().unwrap().push(item);
+    let token = sharer.token(Grant::Pull("album".into()), None);
+    let link = sharer.link(Mode::Pull, Some(&token)).await;
+    let to = dir.path().join("to");
+    doom("fetch", &link, dir.path(), &to).await;
+
+    sharer.host.extra.lock().unwrap()[0].source = source;
+    let me = node(Some(MORTAL)).await;
+    let state = Arc::new(State::new(Files::open(dir.path().join("state")).unwrap()));
+    let start = Instant::now();
+    let secret = link.token.as_ref();
+    let report = fetch_v2(&me, &link, secret, &state, &to, carry_on()).await;
+    let took = start.elapsed();
+    println!("let in after {took:?}");
+    assert!(report.unwrap().arrived());
+    assert!(took < QUICK, "{took:?}");
+    assert!(files_in(&to) == [("big".to_owned(), whole)]);
 }
 
 /// Rivals on networks that a test can spoil. Over iroh, each would find other
@@ -691,7 +805,7 @@ mod over_a_network {
                 })
             };
             let first = send(dial(networks[0].addr).await, true);
-            started(&there).await;
+            started(&there.host.inbox).await;
             let second = send(dial(networks[1].addr).await, false);
             // Until its offer is there and waits, which nothing tells.
             tokio::time::sleep(Duration::from_secs(2)).await;

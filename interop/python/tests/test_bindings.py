@@ -125,9 +125,13 @@ def test_a_quic_dial_lets_its_socket_go_when_its_connection_ends(tmp_path, monke
             return [t for t in dict.fromkeys(transports) if t not in listeners]
 
         async def released(count):
-            async with asyncio.timeout(10):
-                while len(dialled()) < count or any(map(is_open, dialled())):
-                    await asyncio.sleep(0.05)
+            try:
+                async with asyncio.timeout(10):
+                    while len(dialled()) < count or any(map(is_open, dialled())):
+                        await asyncio.sleep(0.05)
+            except TimeoutError:
+                still = [is_open(t) for t in dialled()]
+                pytest.fail(f"{len(still)} of {count} sockets dialled, {sum(still)} still open: {still}")
             assert not a.endpoint._dialled and not b.endpoint._dialled
             assert all(map(is_open, listeners))
 

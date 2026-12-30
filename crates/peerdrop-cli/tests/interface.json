@@ -692,6 +692,94 @@
     },
     {
       "careful_with": null,
+      "command": "peerdrop wormhole send",
+      "effect": "write",
+      "events": [
+        "code",
+        "ended"
+      ],
+      "options": {
+        "--direct": {},
+        "--quiet": {},
+        "--relay RELAY": {
+          "default": "transit.magic-wormhole.io:4001"
+        },
+        "--server URL": {
+          "default": "wss://relay.magic-wormhole.io/v1"
+        },
+        "--timeout TIME": {},
+        "PATHS": {
+          "required": true
+        }
+      },
+      "returns": [
+        "code",
+        "items",
+        "left_out",
+        "path",
+        "state"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop wormhole receive",
+      "effect": "write",
+      "events": null,
+      "options": {
+        "--code CODE_FILE": {
+          "required": true
+        },
+        "--direct": {},
+        "--into FOLDER": {
+          "required": true
+        },
+        "--max-bytes BYTES": {},
+        "--quiet": {},
+        "--relay RELAY": {
+          "default": "transit.magic-wormhole.io:4001"
+        },
+        "--server URL": {
+          "default": "wss://relay.magic-wormhole.io/v1"
+        },
+        "--timeout TIME": {}
+      },
+      "returns": [
+        "items",
+        "path",
+        "saved",
+        "state",
+        "unmarked"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop sendme receive",
+      "effect": "write",
+      "events": null,
+      "options": {
+        "--direct": {},
+        "--into FOLDER": {
+          "required": true
+        },
+        "--max-bytes BYTES": {},
+        "--quiet": {},
+        "--relay URL": {},
+        "--ticket TICKET_FILE": {
+          "required": true
+        },
+        "--timeout TIME": {}
+      },
+      "returns": [
+        "items",
+        "path",
+        "relay",
+        "saved",
+        "state",
+        "unmarked"
+      ]
+    },
+    {
+      "careful_with": null,
       "command": "peerdrop doctor",
       "effect": "read",
       "events": null,
@@ -927,6 +1015,7 @@
     "certificate",
     "closed",
     "code_damaged",
+    "code_wrong",
     "connection_lost",
     "delivery_gone",
     "failed",
@@ -953,12 +1042,14 @@
     "port_in_use",
     "private",
     "protocol",
+    "relay_not_allowed",
     "relay_not_running",
     "relay_running",
     "relay_not_set_up",
     "secret_on_command_line",
     "service_failed",
     "source_changed",
+    "ticket_damaged",
     "timeout",
     "too_many_tries",
     "unconfirmed",

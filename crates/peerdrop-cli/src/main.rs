@@ -12,12 +12,14 @@ mod network;
 mod pair;
 mod relay;
 mod reply;
+mod sendme;
 mod serve;
 mod service;
 mod tokens;
 mod trace;
 mod transfer;
 mod volunteer;
+mod wormhole;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -34,7 +36,7 @@ use crate::transfer::{FetchArgs, SendArgs, Trying};
 /// Sends and receives files directly between two machines.
 ///
 /// Every command prints one JSON object on stdout (`serve`, `pair`,
-/// `localsend receive` and `relay run` print one per event) and says the rest on stderr. `ok` tells success, `reason` is a stable
+/// `localsend receive`, `wormhole send` and `relay run` print one per event) and says the rest on stderr. `ok` tells success, `reason` is a stable
 /// code to act on, and `next` holds the commands that go on from there.
 /// `peerdrop describe` lists every command, reason and exit code.
 #[derive(Debug, Parser)]
@@ -63,8 +65,9 @@ enum Command {
     ///
     /// Example: peerdrop fetch --from album.secret --into ./album
     Fetch(FetchArgs),
-    /// Ask the receiver whether a transfer arrived. Sends no files. Uses the
-    /// original link and route settings, including `--local`
+    /// Ask the receiver whether a transfer arrived. Sends no files
+    ///
+    /// Uses the original link and route settings, including `--local`.
     ///
     /// Example: peerdrop check nightly-report-3
     Check {
@@ -75,8 +78,9 @@ enum Command {
         #[arg(long, value_parser = duration, value_name = "TIME")]
         wait: Option<Duration>,
     },
-    /// Go on with a transfer that did not finish. What arrived is not sent
-    /// again. Uses the original link and route settings, including `--local`
+    /// Go on with a transfer that did not finish. What arrived is not sent again
+    ///
+    /// Uses the original link and route settings, including `--local`.
     ///
     /// Example: peerdrop retry nightly-report-3
     Retry {
@@ -202,6 +206,16 @@ enum Command {
     /// PeerDrop: it proves no identity that you paired with, and cannot resume
     #[command(subcommand)]
     Localsend(localsend::LocalSendCommand),
+    /// Exchange files with a Magic Wormhole program, by a code that one person
+    /// tells the other. It is not PeerDrop: it uses the public servers of Magic
+    /// Wormhole, and its codes are not those of `serve` and `pair`. Nobody
+    /// outside the project has reviewed its security
+    #[command(subcommand)]
+    Wormhole(wormhole::WormholeCommand),
+    /// Receive files from the sendme program, by its ticket. It is not PeerDrop,
+    /// and nobody outside the project has reviewed its security
+    #[command(subcommand)]
+    Sendme(sendme::SendmeCommand),
     /// Check this machine and its network, and print facts that are safe to pass
     /// on: counts and fixed words, but no name, id, address, link or token
     ///
@@ -267,7 +281,12 @@ async fn command() -> ExitCode {
         Err(error) => {
             // A secret can be in what was typed.
             let clean = |text: &str| {
-                let codes = std::env::args().filter(|arg| Code::parse(arg).is_ok());
+                let wormhole = std::env::args().any(|arg| arg == "wormhole");
+                let codes = std::env::args().filter(|arg| {
+                    Code::parse(arg).is_ok()
+                        || links::is_ticket(arg)
+                        || (wormhole && links::is_wormhole_code(arg))
+                });
                 codes.fold(reply::redact(text), |text, code| text.replace(&code, "***"))
             };
             let message = clean(&error.to_string());
@@ -312,6 +331,10 @@ fn usage(error: &clap::Error, message: String, clean: impl Fn(&str) -> String) -
     ] {
         let words = match error.get(kind) {
             Some(ContextValue::String(word)) => vec![clean(word)],
+            // clap puts the closest one last.
+            Some(ContextValue::Strings(words)) if field == "suggestion" => {
+                words.iter().rev().map(|w| clean(w)).collect()
+            }
             Some(ContextValue::Strings(words)) => words.iter().map(|w| clean(w)).collect(),
             _ => continue,
         };
@@ -408,6 +431,8 @@ async fn dispatch(home: &Home, command: Command) -> Result<Reply> {
         Command::Doctor { network } => doctor::doctor(&home, &network).await,
         Command::Discover { time } => transfer::discover(&home, time).await,
         Command::Localsend(command) => localsend::run(&home, command).await,
+        Command::Wormhole(command) => wormhole::run(&home, command).await,
+        Command::Sendme(command) => sendme::run(command).await,
         Command::Relay(command) => relay::run(&home, command).await,
         Command::Id => {
             let peer = peer_id(&home.key()?);

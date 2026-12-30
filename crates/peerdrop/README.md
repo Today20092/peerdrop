@@ -12,6 +12,7 @@ It speaks version 1 of the protocol, `/peerdrop/1`, and [version 2](https://gith
 | `Folder`           | Saves into one folder: no overwriting, no way out of it, resumes cut-off files     |
 | `token`            | Permission for one program to do one thing, until it expires or you revoke it. It can be for one peer, and for so many uses or bytes |
 | `private`          | Makes files and folders that only this user can read                               |
+| `relay_server`     | Lets a native app run a relay for the devices it allows. Enable the optional `relay-server` feature |
 | `wire`             | The messages alone, with no networking                                             |
 | `v2`               | Version 2: `Node::connect_v2` sends, and `serve` answers it beside version 1       |
 
@@ -30,6 +31,8 @@ You need Rust 1.92 and a C compiler. The library includes the Windows discovery 
 [`examples/swap.rs`](examples/swap.rs) is a whole program that sends to a link and fetches from one. `scripts/peerdrop-clean-room.sh` builds it with the lines above in an empty folder outside this repository, and exchanges files with the `peerdrop` command.
 
 A program that already has an iroh endpoint needs no `Node`: accept connections on `peerdrop::ALPN` and `peerdrop::v2::ALPN`, pass them to `serve`, and start a `Session` on its own connections.
+
+Use `peerdrop::v2::transport()` for PeerDrop's QUIC settings. If your app sets its own windows or keep-alive interval, pass `peerdrop::v2::congestion()` to the transport builder's `congestion_controller_factory` so idle traffic does not limit the next transfer.
 
 ## Find peers on the local network
 

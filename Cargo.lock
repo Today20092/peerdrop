@@ -2908,6 +2908,9 @@ dependencies = [
  "hickory-proto",
  "hkdf 0.13.0",
  "hmac 0.13.0",
+ "http",
+ "http-body-util",
+ "hyper",
  "hyper-util",
  "icu_normalizer",
  "iroh",
@@ -2934,6 +2937,7 @@ dependencies = [
  "thiserror 2.0.27",
  "tokio",
  "tokio-rustls",
+ "tokio-rustls-acme",
  "tokio-stream",
  "tracing",
  "windows-sys 0.101.0",
@@ -2945,19 +2949,17 @@ dependencies = [
 name = "peerdrop-cli"
 version = "0.3.1"
 dependencies = [
- "bytes",
  "clap",
  "data-encoding",
  "getrandom 0.4.4",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
  "iroh",
+ "iroh-blobs",
  "iroh-relay",
  "n0-future",
  "peerdrop",
  "peerdrop-localsend",
+ "peerdrop-sendme",
+ "peerdrop-wormhole",
  "portmapper",
  "rcgen",
  "reqwest",
@@ -2967,8 +2969,8 @@ dependencies = [
  "strsim",
  "tempfile",
  "tokio",
- "tokio-rustls",
  "tokio-rustls-acme",
+ "tokio-websockets",
 ]
 
 [[package]]

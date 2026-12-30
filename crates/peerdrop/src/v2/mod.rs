@@ -149,7 +149,7 @@ pub(crate) use packed::{Pack, Unpack};
 pub use paging::{Gathered, Paging};
 pub use pair::{LinkProof, Pair, PairBy, PairRequest, Pairing};
 pub use pause::{Pause, PauseReason};
-pub use persistent::{Persistent, transport};
+pub use persistent::{Persistent, congestion, transport};
 pub use preview::{PreviewData, PreviewRequest};
 pub use profile::Profile;
 pub use progress::{Phase, Progress, ProgressItem, Waiting};

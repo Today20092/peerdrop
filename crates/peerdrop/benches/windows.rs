@@ -1,13 +1,11 @@
 //! QUIC flow control in isolation. See docs/benchmarks/windows.md.
 #![allow(clippy::unwrap_used, clippy::print_stdout)]
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iroh::endpoint::{Connection, QuicTransportConfig, RelayMode, presets};
 use iroh::{Endpoint, EndpointAddr};
 use n0_future::{FuturesUnordered, StreamExt};
-use noq_proto::congestion::Bbr3Config;
 
 const ALPN: &[u8] = b"peerdrop-window-bench";
 const MIB: u32 = 1 << 20;
@@ -44,7 +42,7 @@ async fn endpoint(case: Case) -> Endpoint {
         .send_window(u64::from(case.send * MIB))
         .receive_window((case.receive * MIB).into())
         .stream_receive_window((case.stream * MIB).into())
-        .congestion_controller_factory(Arc::new(Bbr3Config::default()))
+        .congestion_controller_factory(peerdrop::v2::congestion())
         .build();
     Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)

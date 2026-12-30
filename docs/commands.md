@@ -124,7 +124,11 @@ only, run `peerdrop serve --route-policy local_only` yourself.
 
 Linux uses a systemd user unit tied to the graphical session. Automatic
 startup requires a desktop that starts `graphical-session.target`. A headless
-login will not start it. Choose a program path without quotes
+login will not start it. Signing out of the desktop stops the receiver. If you
+install it over SSH while no desktop is signed in, it starts now and stops when
+your last session ends. With lingering on, which `peerdrop relay install`
+turns on, it keeps running after that logout, until a desktop session ends,
+the computer restarts or you uninstall it. Choose a program path without quotes
 or backslashes on Linux. macOS uses a launchd user agent and
 Windows uses an interactive scheduled task for your account. Its console
 may appear. Uninstall the task before installing again, even if the old
@@ -354,6 +358,44 @@ Each offer waits up to 3 minutes for `peerdrop approve ID` or `peerdrop decline 
 
 Times of files and empty folders do not go over. LocalSend's own command line program puts all files that it receives in one folder, whatever folders they came from.
 
+## Exchange files with Magic Wormhole
+
+[Magic Wormhole](https://github.com/magic-wormhole/magic-wormhole) is another program, and speaks another protocol. One person gets a code and tells it to the other, who types it. The two do not have to be on the same network.
+
+```sh
+peerdrop wormhole send ./report.pdf --timeout 10m
+```
+
+The first line holds the `code`. The other person types it into their Magic Wormhole program, such as `wormhole receive`. It works once, and a wrong guess ends it, so give it only to the person who should get the files. Without `--timeout` it waits for a day. The last line, `ended`, tells how it went. `"state":"acknowledged"` means that the other program said it has every item. It is no PeerDrop receipt.
+
+To receive, put the code that you were told in a file, or type it after `--code -`:
+
+```sh
+peerdrop wormhole receive --code code.txt --into ./inbox
+```
+
+Nobody is asked again: the code is the yes. `--max-bytes` refuses more than that. A folder is unpacked and checked in the PeerDrop home first, so for a moment it needs its room twice.
+
+These codes are not PeerDrop's own [spoken codes](#send-with-a-spoken-code-experiment), which stay an experiment that is off by default. No person outside the project has reviewed the security of this command either.
+
+It uses the public servers of the Magic Wormhole project. The mailbox server sees the addresses of both devices, the time and the number in the code, but not its words or the file names. The two devices learn each other's address and connect directly if they can. If not, the encrypted bytes go over a public relay. `--direct` allows no relay. `--server` and `--relay` name other ones, and both sides need the same `--server`.
+
+There is no `check` or `retry`: a transfer that broke starts again with a new code. Empty folders and the times of files do not go over. A folder to send has to be under 4 GB.
+
+## Receive from sendme
+
+[sendme](https://github.com/n0-computer/sendme) is another program, and speaks another protocol. `sendme send` prints a ticket. Whoever has it can fetch the files while that program runs, so it is a secret. Put it in a file, or type it after `--ticket -`:
+
+```sh
+peerdrop sendme receive --ticket ticket.txt --into ./inbox
+```
+
+Nobody is asked again: the ticket is the yes. `--max-bytes` refuses more than that. `"state":"arrived"` means that every file is checked and in the folder. The sender does not hear that. There is no `check` or `retry`, and a transfer that broke starts again from the beginning.
+
+The two devices connect directly if they can. If not, the encrypted bytes go over the relay that the ticket names. The public relays that `fetch` uses are allowed. A ticket that names another one ends with `relay_not_allowed` before anybody is contacted. `relay` in the reply is its address, written by whoever made the ticket. Allow it with `--relay`, or use none with `--direct`.
+
+The command does not send to sendme. No person outside the project has reviewed its security.
+
 ## Stay on this network
 
 `--local` alone skips public address lookup, router port mapping and relays. It can still dial public or VPN addresses in the link. Use the route policy below to limit which addresses PeerDrop may contact.
@@ -419,6 +461,8 @@ peerdrop relay install
 
 `relay install` takes over from a relay started by hand in that home. It starts a systemd user service on Linux, a launch agent on macOS or a scheduled task at sign-in on Windows. Check for an existing installation first. Different PeerDrop homes share the same service name. `relay stop` stops this run and keeps automatic startup enabled. `relay uninstall` removes the service. On Linux, installation asks systemd to keep the user's services running after logout. Uninstall leaves that account setting (linger) alone because other services may use it.
 
+**Limit access in a Rust app.** The command accepts any device that can reach it. To choose devices, build the library from source with the optional `relay-server` feature. Run `cargo doc -p peerdrop --features relay-server --no-deps --open` in the checkout and open `relay_server` for a working example. Pass `Access::Check` a function that checks the device ID against your list. Remove the ID from the list before you call `Relay::disconnect`. Every device you admit can exchange data with every other one. Even a refused connection counts toward the data cap.
+
 **What the relay needs.** One TCP port that the outside can reach, and a way for devices to trust it:
 
 | You have | Options | Who can use it |
@@ -436,11 +480,13 @@ Unless you bind to loopback or pass `--no-port-mapping`, the relay asks the rout
 
 | Option | Default | What it bounds |
 | --- | --- | --- |
-| `--device-rate` | `2M` | What one device may send through the relay |
+| `--device-rate` | `2M` | Incoming traffic after admission, shared by all connections from one device. Use at least 10 bytes per second or `none` |
 | `--total-rate` | `4M` | All traffic together, counted in and out as your line counts it |
 | `--cap` and `--cap-period day` or `month` | `100G` a month | The bytes of one period, in UTC. Once reached, the relay carries nothing until the next period |
 
 The relay also holds at most 1,024 connections at once, and 64 from one address or one IPv6 `/64` network. Connections from the relay's own computer have only the first limit, because a tunnel or proxy there brings everybody. A connection that has not become a relay client after 30 seconds ends.
+
+Probes and failed connections count toward the total rate and data cap. Anyone who can reach the relay can use up that cap. If the relay is for a private network, limit who can reach its listening port.
 
 `relay status` shows the limits, the bytes of this period, the connected devices and whether the relay carries traffic now. It prints numbers and fixed words only, so it is safe to pass on. Stopping with `relay stop` and restarting in the same home keeps the counter for the current period. A local HTTPS check also counts towards that total.
 

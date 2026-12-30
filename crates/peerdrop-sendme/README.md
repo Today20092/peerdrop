@@ -18,8 +18,8 @@ let report = incoming.accept(accepted).await;
 - sendme tells its sender nothing about what was saved.
 
 It received from the unmodified sendme 0.37.3
-[on one Windows computer](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/compatibility/bridges.md#the-sendme-crate). It is **not yet
-tested** over a real network, over a relay or on other systems. It does not send, resume or
+[between two Windows computers](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/compatibility/bridges.md#the-sendme-crate-and-the-command)
+that met over a relay and then connected directly. It is **not yet tested** with files that go over a relay, or on other systems. It does not send, resume or
 run in browsers.
 
 **No person outside the project has reviewed its security**, only AI models. See
