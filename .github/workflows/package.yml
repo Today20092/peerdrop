@@ -3,6 +3,8 @@ name: package
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "47 6 * * *" # every change under crates/, once a day
   push:
     tags: ["v*"]
   pull_request:
@@ -11,8 +13,9 @@ on:
       - scripts/package.py
       - scripts/install.*
       - scripts/peerdrop-clean-room.sh
-      # What goes in the archives.
-      - crates/**
+      # What can stop the archives from building or running. Other code waits for the nightly run.
+      - crates/**/Cargo.toml
+      - crates/**/build.rs
       - Cargo.lock
       - Cargo.toml
       - docs/commands.md
