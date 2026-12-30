@@ -548,9 +548,6 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn a_dual_stack_server_already_answers_ipv4() {
-        if !Networks::now().holds(&"[::1]:0".parse().unwrap()) {
-            return;
-        }
         let busy = Socket::new(Domain::IPV6, Type::STREAM, None).unwrap();
         busy.set_only_v6(false).unwrap();
         busy.bind(&SocketAddr::from(([0; 8], 0)).into()).unwrap();
