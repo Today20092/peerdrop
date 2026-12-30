@@ -97,6 +97,10 @@ const FACTS: &[Facts] = &[
                 "served",
                 "with --served: what others sent here or fetched, newest first",
             ),
+            (
+                "arrivals",
+                "with --arrivals: at_ms and saved count, newest first, up to 100",
+            ),
         ],
     },
     Facts {
@@ -131,6 +135,34 @@ const FACTS: &[Facts] = &[
             ("path", WAY),
             ("volunteer_relay", "whether a volunteer's relay carried it"),
         ],
+    },
+    Facts {
+        command: "peerdrop serve install",
+        effect: "write",
+        careful: &[],
+        undo: "peerdrop serve uninstall",
+        returns: &[
+            ("installed", "systemd, launchd or scheduled_task"),
+            ("file", "the service definition when held in a file"),
+            ("starts_without_login", "false for the receiver"),
+        ],
+    },
+    Facts {
+        command: "peerdrop serve status",
+        effect: "read",
+        careful: &[],
+        undo: NOTHING,
+        returns: &[("serving", "whether a receiver runs in this home")],
+    },
+    Facts {
+        command: "peerdrop serve uninstall",
+        effect: "destructive",
+        careful: &[],
+        undo: "peerdrop serve install",
+        returns: &[(
+            "uninstalled",
+            "whether the receiver registration was removed",
+        )],
     },
     Facts {
         command: "peerdrop token create",
@@ -615,13 +647,16 @@ fn reasons() -> Vec<Value> {
 
 fn walk(command: &Command, above: &str, all: &mut Vec<Value>) {
     let name = format!("{above} {}", command.get_name());
-    if command.has_subcommands() {
-        for command in command.get_subcommands() {
-            walk(command, &name, all);
-        }
-        return;
+    if !command.is_subcommand_required_set() {
+        describe_command(command, &name, all);
     }
-    let mut line = json!({ "command": &name });
+    for sub in command.get_subcommands() {
+        walk(sub, &name, all);
+    }
+}
+
+fn describe_command(command: &Command, name: &str, all: &mut Vec<Value>) {
+    let mut line = json!({ "command": name });
     if let Some(about) = command.get_about() {
         line["does"] = about.to_string().into();
     }
@@ -631,6 +666,7 @@ fn walk(command: &Command, above: &str, all: &mut Vec<Value>) {
     }
     let args: Vec<_> = command
         .get_arguments()
+        .filter(|a| !a.is_hide_set())
         .filter(|a| !matches!(a.get_id().as_str(), "help" | "version" | "home"))
         .map(option)
         .collect();
@@ -640,7 +676,7 @@ fn walk(command: &Command, above: &str, all: &mut Vec<Value>) {
     if let Some(example) = example(command) {
         line["example"] = example.into();
     }
-    if let Some(facts) = facts(&name) {
+    if let Some(facts) = facts(name) {
         line["effect"] = facts.effect.into();
         if !facts.careful.is_empty() {
             line["careful_with"] = json!(facts.careful);

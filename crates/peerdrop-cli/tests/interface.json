@@ -227,12 +227,14 @@
       "effect": "read",
       "events": null,
       "options": {
+        "--arrivals": {},
         "--limit LIMIT": {
           "default": "20"
         },
         "--served": {}
       },
       "returns": [
+        "arrivals",
         "more",
         "served",
         "transfers",
@@ -303,6 +305,38 @@
         "tokens",
         "unmarked",
         "volunteer_relay"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop serve install",
+      "effect": "write",
+      "events": null,
+      "options": {},
+      "returns": [
+        "file",
+        "installed",
+        "starts_without_login"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop serve status",
+      "effect": "read",
+      "events": null,
+      "options": {},
+      "returns": [
+        "serving"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop serve uninstall",
+      "effect": "destructive",
+      "events": null,
+      "options": {},
+      "returns": [
+        "uninstalled"
       ]
     },
     {
