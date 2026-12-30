@@ -475,6 +475,17 @@ async fn a_cancel_while_the_person_chooses_ends_the_question() {
     assert!(b.finished.try_recv().is_err(), "nothing was accepted");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_that_the_app_drops_ends_the_question() {
+    let mut b = start("Bravo").await;
+    let a = device(Identity::generate().unwrap());
+    let items = vec![file("a.txt", b"a")];
+    let sending = send(&a, b.peer(), items, Cancel::never(), Events::default());
+    let (_, gone, _answer) = b.offer().await;
+    sending.abort();
+    timeout(WAIT, gone.cancelled()).await.unwrap();
+}
+
 /// `/cancel` without a session id, as LocalSend sends it, counts until the yes.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancel_without_a_session_ends_only_an_open_question() {
@@ -1123,6 +1134,23 @@ async fn files_go_four_at_once_over_connections_that_are_kept() {
     assert_eq!(ends(&report), [SendEnd::Received; 6]);
     assert_eq!(counts.most.load(Ordering::SeqCst), 4, "uploads at once");
     assert_eq!(counts.connections.load(Ordering::SeqCst), 4, "connections");
+}
+
+/// Empty files move no bytes, but each answer shows that the device is there.
+#[tokio::test(flavor = "multi_thread")]
+async fn many_empty_files_outlast_the_idle_time() {
+    let script = Script {
+        prepare: 200,
+        session: 1,
+        upload: Some(200),
+    };
+    let (peer, _) = serve(fake().await, script);
+    // Four at once, 100 ms each: 1.5 s in all.
+    let a = device(Identity::generate().unwrap()).idle_timeout(Duration::from_secs(1));
+    let items = (0..60).map(|i| file(&i.to_string(), b"")).collect();
+    let report = done(send(&a, peer, items, Cancel::never(), Events::default())).await;
+    assert_eq!(report.error, None);
+    assert_eq!(ends(&report), [SendEnd::Received; 60]);
 }
 
 /// A device that accepts and then reads no file. With a `status` it answers the

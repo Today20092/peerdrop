@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -11,6 +11,7 @@ use http_body_util::{BodyExt, Full, Limited, StreamBody};
 use hyper::body::{Frame, Incoming};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
+use n0_future::task::AbortOnDropHandle;
 use n0_future::{BufferedStreamExt, StreamExt};
 use peerdrop::wire::{DeclineReason, FailReason, Item, ItemKind};
 use peerdrop::{ActivePath, Cancel, Event, Events, Outgoing, SendEnd, Source, SourceReader, path};
@@ -22,19 +23,17 @@ use tokio::time::timeout;
 
 use crate::tls::fingerprint_of;
 use crate::wire::{API, Info, encode};
-use crate::{Error, LocalSend, Peer, Profile, Seen};
+use crate::{Error, LocalSend, MAX_FILES, PROGRESS_EVERY, Peer, Profile, Seen, lock};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long the person on the other device may take to choose: a little longer
-/// than any receiver built from this crate gives them (3 minutes).
+/// How long the person on the other device may take to choose. A receiver built
+/// from this crate gives them 3 minutes; another program may give more.
 const CHOOSE_WAIT: Duration = Duration::from_secs(11 * 60);
 /// How long a cancel may take to reach the device.
 const CANCEL_WAIT: Duration = Duration::from_secs(5);
-const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 /// Files uploading at once, each on its own connection.
 const UPLOADS_AT_ONCE: usize = 4;
 const MAX_ANSWER: usize = 4 << 20;
-const MAX_FILES: usize = 32 * 1024;
 const CHUNK: usize = 256 * 1024;
 /// The longest session id or token that a receiver may hand out: they go into
 /// the path of every upload.
@@ -59,10 +58,6 @@ pub struct SendReport {
     /// Someone stopped it, here or there. What arrived by then stays.
     pub cancelled: bool,
     pub error: Option<Error>,
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 type Body = UnsyncBoxBody<Bytes, std::io::Error>;
@@ -553,7 +548,9 @@ impl LocalSend {
             .map_err(|_| Error::Unreadable)?;
         events.emit(Event::Offered);
         let cancel_wait = self.idle.min(CANCEL_WAIT);
-        let mut asking = tokio::spawn(prepare(client.clone(), offer, pin.map(str::to_owned)));
+        // The question ends with this future, also when the app drops it.
+        let asking = tokio::spawn(prepare(client.clone(), offer, pin.map(str::to_owned)));
+        let mut asking = AbortOnDropHandle::new(asking);
         let answer = tokio::select! {
             biased;
             () = cancel.cancelled() => {
@@ -565,9 +562,9 @@ impl LocalSend {
                     }
                     // A yes that crossed it is cancelled by name. Otherwise the
                     // connection closes with the client.
-                    if !asking.is_finished() {
-                        asking.abort();
-                    } else if let Ok(Ok(Answer::Accepted(accept))) = asking.await {
+                    if asking.is_finished()
+                        && let Ok(Ok(Answer::Accepted(accept))) = asking.await
+                    {
                         client.cancel(Some(&accept.session_id), cancel_wait).await;
                     }
                 });
@@ -662,6 +659,10 @@ impl LocalSend {
                     let Some((i, (end, error))) = next else { break };
                     waiting.remove(&i);
                     report.items[i].end = end;
+                    if error.is_none() {
+                        // An answer is progress too: empty files move no bytes.
+                        moved = tokio::time::Instant::now();
+                    }
                     if end == SendEnd::Cancelled {
                         report.cancelled = true;
                         break;

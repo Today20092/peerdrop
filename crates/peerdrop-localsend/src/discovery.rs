@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use tokio::net::UdpSocket;
 use tokio::task::JoinSet;
+use tokio::time::MissedTickBehavior;
 
 use crate::wire::{Info, is_local};
 use crate::{Host, LocalSend, PORT, Peer};
@@ -61,6 +62,8 @@ pub(crate) async fn run(local: LocalSend, host: Arc<dyn Host>) {
     let mut joined = Vec::new();
     let mut lookups = Lookups::default();
     let mut tick = tokio::time::interval(ANNOUNCE_EVERY);
+    // A computer that slept announces once, not for every turn it missed.
+    tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut buf = vec![0u8; 16 * 1024];
     loop {
         let heard_from = async {
@@ -185,6 +188,8 @@ async fn announce(socket: &UdpSocket, ours: &[Ipv4Addr], message: &[u8]) {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use n0_future::boxed::BoxFuture;
     use peerdrop::wire::{DeclineReason, DeviceKind};
     use peerdrop::{Accepted, Cancel};
@@ -194,7 +199,8 @@ mod tests {
     use super::*;
     use crate::{Identity, Offer, Profile, ReceiveReport, Seen};
 
-    struct Listening(mpsc::UnboundedSender<Seen>);
+    /// The second value counts the announcements that were due.
+    struct Listening(mpsc::UnboundedSender<Seen>, AtomicUsize);
 
     impl Host for Listening {
         fn profile(&self) -> Profile {
@@ -205,6 +211,7 @@ mod tests {
             }
         }
         fn interfaces(&self) -> Vec<Ipv4Addr> {
+            self.1.fetch_add(1, Ordering::SeqCst);
             Vec::new()
         }
         fn seen(&self, seen: Seen) {
@@ -239,6 +246,19 @@ mod tests {
         assert!(heard.news(&peer(1, 99), now + QUIET));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_device_that_slept_announces_once_and_not_for_every_missed_turn() {
+        let local = LocalSend::new(Identity::generate().unwrap());
+        let host = Arc::new(Listening(mpsc::unbounded_channel().0, AtomicUsize::new(0)));
+        let running = tokio::spawn(run(local, host.clone()));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(host.1.load(Ordering::SeqCst), 1);
+        tokio::time::advance(ANNOUNCE_EVERY * 100).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(host.1.load(Ordering::SeqCst), 2);
+        running.abort();
+    }
+
     /// An announcement is only a claim, and is answered with `/register` over
     /// TLS pinned to it; the device's own, HTTP ones and junk are passed over.
     #[tokio::test]
@@ -248,7 +268,7 @@ mod tests {
         let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let port = server.local_addr().unwrap().port();
         let (tx, mut seen) = mpsc::unbounded_channel();
-        let host: Arc<dyn Host> = Arc::new(Listening(tx));
+        let host: Arc<dyn Host> = Arc::new(Listening(tx, AtomicUsize::new(0)));
         let mut lookups = Lookups::default();
         let from = IpAddr::from(Ipv4Addr::LOCALHOST);
         let announce = |fingerprint: &str, protocol: &str| {

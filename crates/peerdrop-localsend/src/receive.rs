@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use data_encoding::HEXLOWER;
@@ -19,22 +19,15 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{oneshot, watch};
 
 use crate::wire::Info;
-use crate::{Error, Host, LocalSend, Offer, Seen};
+use crate::{Error, Host, LocalSend, MAX_FILES, Offer, PROGRESS_EVERY, Seen, lock};
 
-/// The most files in one offer.
-const MAX_FILES: usize = 32 * 1024;
 const MAX_ID: usize = 128;
 /// The longest a question stays open. Only one is open at a time.
 pub(crate) const PROMPT: Duration = Duration::from_secs(3 * 60);
 /// What a sender must move in each idle period, but for the rest of a file.
 const LEAST: u64 = 16 * 1024;
-const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 /// The most of a refused upload that is still read.
 const DRAIN: usize = 16 << 20;
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// How one file of a receive ended.
 #[derive(Debug, Clone, PartialEq, Eq)]

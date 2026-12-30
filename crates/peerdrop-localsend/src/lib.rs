@@ -59,7 +59,7 @@ mod wire;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use n0_future::boxed::BoxFuture;
@@ -78,6 +78,13 @@ pub const PORT: u16 = 53317;
 const IDLE: Duration = Duration::from_secs(30);
 /// The most an app can set: a clock cannot count to any `Duration`.
 const MOST_IDLE: Duration = Duration::from_secs(24 * 60 * 60);
+const PROGRESS_EVERY: Duration = Duration::from_millis(200);
+/// The most files in one offer.
+const MAX_FILES: usize = 32 * 1024;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// How a device describes itself. Never proof of who it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -319,10 +326,7 @@ impl LocalSend {
         } else {
             &self.shared.heard
         };
-        let mut heard = heard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        heard.news(&seen.peer, std::time::Instant::now())
+        lock(heard).news(&seen.peer, std::time::Instant::now())
     }
 
     /// Whether the open or accepted offer is from `ip`.

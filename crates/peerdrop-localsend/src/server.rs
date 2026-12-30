@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -16,7 +16,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use crate::wire::{API, Info, is_local, param};
-use crate::{Host, LocalSend, receive, tls};
+use crate::{Host, LocalSend, lock, receive, tls};
 
 /// Caps on what a sender may ask: a JSON body (previews make them big), and
 /// connections at once, in all and from one address.
@@ -116,7 +116,7 @@ struct IpSlot {
 
 impl IpSlot {
     fn take(counts: &Arc<Mutex<HashMap<IpAddr, usize>>>, ip: IpAddr) -> Option<Self> {
-        let mut map = counts.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut map = lock(counts);
         let n = map.entry(ip).or_insert(0);
         if *n >= PER_IP {
             return None;
@@ -131,7 +131,7 @@ impl IpSlot {
 
 impl Drop for IpSlot {
     fn drop(&mut self) {
-        let mut map = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut map = lock(&self.counts);
         if let Some(n) = map.get_mut(&self.ip) {
             *n -= 1;
             if *n == 0 {
@@ -181,12 +181,12 @@ async fn handle(
         (Method::POST, "/prepare-upload") => {
             // Before the offer is read, so nothing of it is kept or asked about.
             if let Some(pin) = host.pin().filter(|pin| !pin.is_empty()) {
-                let checked = local
-                    .shared
-                    .tries
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .check(ip, &pin, param("pin").as_deref(), Instant::now());
+                let checked = lock(&local.shared.tries).check(
+                    ip,
+                    &pin,
+                    param("pin").as_deref(),
+                    Instant::now(),
+                );
                 if let Err(code) = checked {
                     receive::drain(request.into_body(), local.idle).await;
                     return status(code);
