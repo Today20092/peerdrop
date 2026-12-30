@@ -159,8 +159,12 @@ pub async fn receive(
         return Err(Error::RelayNotAllowed);
     }
     let dial = endpoint.connect(addr, iroh_blobs::ALPN);
-    let conn = answered(&cancel, dial).await?;
-    let conn = conn.map_err(|_| Error::Unreachable)?;
+    let conn = match answered(&cancel, dial).await {
+        Ok(Ok(conn)) => conn,
+        Err(Error::Cancelled) => return Err(Error::Cancelled),
+        // Nobody answered, so there is no sender yet that could be silent.
+        _ => return Err(Error::Unreachable),
+    };
     on_allowed_way(&conn, relays)?;
     let listed = timeout(LISTING, listing(&conn, ticket.0.hash(), relays, &cancel)).await;
     let (hashes, files) = listed.map_err(|_| Error::TimedOut)??;
@@ -400,6 +404,7 @@ impl Incoming {
     /// Fetches the files that `accepted` takes into its destination.
     ///
     /// The `cancel` of `accepted`, and the one given to [`receive`], stop it.
+    /// Pausing, or cancelling single items, has no effect.
     /// Dropping this future instead closes the connection, but leaves the
     /// destination's unfinished files.
     pub async fn accept(self, accepted: Accepted) -> ReceiveReport {
@@ -415,7 +420,7 @@ impl Incoming {
             })
             .collect();
         for item in &take {
-            place(&mut items, item).result = ItemResult::failed(&item.id, FailReason::NotReceived);
+            items[index(item)].result = ItemResult::failed(&item.id, FailReason::NotReceived);
         }
 
         let mut path = None;
@@ -436,7 +441,7 @@ impl Incoming {
         destination.discard_partials().await;
         if error == Some(Error::Cancelled) {
             for item in &take {
-                let result = &mut place(&mut items, item).result;
+                let result = &mut items[index(item)].result;
                 // One that could not be saved keeps its own reason.
                 if result.reason == Some(FailReason::NotReceived) {
                     *result = ItemResult::new(&item.id, Status::Cancelled);
@@ -583,10 +588,6 @@ impl Incoming {
 /// An id is its item's place.
 fn index(item: &Item) -> usize {
     item.id.parse().expect("this crate numbered the items")
-}
-
-fn place<'a>(items: &'a mut [Received], item: &Item) -> &'a mut Received {
-    &mut items[index(item)]
 }
 
 struct Progress<'a> {

@@ -6,7 +6,7 @@ use iroh::protocol::Router;
 use iroh_blobs::BlobsProtocol;
 use iroh_blobs::format::collection::Collection;
 use iroh_blobs::store::mem::MemStore;
-use peerdrop::{Canceller, Folder, FolderOptions};
+use peerdrop::{Canceller, Destination, Folder, FolderOptions, ItemWriter, SourceReader};
 
 use super::*;
 
@@ -112,6 +112,65 @@ async fn only_the_chosen_files_are_fetched() {
     assert_eq!(status, [Skipped, Saved, Skipped, Saved]);
     let names: Vec<_> = files(to.path()).into_iter().map(|f| f.0).collect();
     assert_eq!(names, ["b", "d"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sender_that_is_gone_is_unreachable() {
+    let (sender, ticket) = share(&[("a", b"a".to_vec())]).await;
+    sender.shutdown().await.unwrap();
+    assert_eq!(ask(&ticket).await.unwrap_err(), Error::Unreachable);
+}
+
+type BoxFuture<T> = std::pin::Pin<Box<dyn Future<Output = T> + Send>>;
+
+/// A folder that refuses the files at first, or cannot hand them over at last.
+struct Refusing(Box<dyn Destination>, Option<DeclineReason>);
+
+impl Destination for Refusing {
+    fn prepare(&self, items: &[Item]) -> BoxFuture<Result<(), DeclineReason>> {
+        match self.1 {
+            Some(reason) => Box::pin(async move { Err(reason) }),
+            None => self.0.prepare(items),
+        }
+    }
+    fn partial(&self, item: &Item) -> BoxFuture<Option<(u64, SourceReader)>> {
+        self.0.partial(item)
+    }
+    fn open(&self, item: &Item, offset: u64) -> BoxFuture<Result<Box<dyn ItemWriter>, FailReason>> {
+        self.0.open(item, offset)
+    }
+    fn dir(&self, item: &Item) -> BoxFuture<ItemResult> {
+        self.0.dir(item)
+    }
+    fn text(&self, item: &Item) -> BoxFuture<ItemResult> {
+        self.0.text(item)
+    }
+    fn discard_partials(&self) -> BoxFuture<()> {
+        self.0.discard_partials()
+    }
+    fn finish(&self, _: bool) -> BoxFuture<Result<(), FailReason>> {
+        let done = self.1.map(|_| ()).ok_or(FailReason::StorageFull);
+        Box::pin(async move { done })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_arrived_when_the_destination_refuses_or_cannot_finish() {
+    let (_sender, ticket) = share(&[("a", b"a".to_vec())]).await;
+    let (full, failed) = (DeclineReason::StorageFull, FailReason::StorageFull);
+    for (refuses, error, reason) in [
+        (Some(full), Error::Declined(full), FailReason::NotReceived),
+        (None, Error::NotSaved(failed), failed),
+    ] {
+        let incoming = ask(&ticket).await.unwrap();
+        let to = tempfile::tempdir().unwrap();
+        let mut accepted = into(to.path(), &incoming.id);
+        accepted.destination = Box::new(Refusing(accepted.destination, refuses));
+        let report = incoming.accept(accepted).await;
+        assert!(!report.arrived());
+        assert_eq!(report.error, Some(error));
+        assert_eq!(report.items[0].result.reason, Some(reason));
+    }
 }
 
 #[tokio::test]
