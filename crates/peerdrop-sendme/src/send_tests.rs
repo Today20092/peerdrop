@@ -223,7 +223,8 @@ impl Controller for Line {
         if self.sent < 30_000 || self.open.load(Ordering::Relaxed) {
             self.initial_window()
         } else {
-            0
+            // Too little for a packet, and 0 is not allowed.
+            1
         }
     }
 
