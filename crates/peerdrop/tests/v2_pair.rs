@@ -1019,12 +1019,24 @@ async fn join(guest: &Endpoint, host: &Endpoint, relay: Option<&RelayUrl>) -> [C
 }
 
 /// Sends a text over `conn`, whose other end `server` serves for `host`.
-async fn say_hi([dialled, accepted]: [Connection; 2], server: &Server, host: &dyn Host) {
+async fn say_hi(conn: [Connection; 2], server: &Server, host: &dyn Host) {
+    say_hi_after(Duration::ZERO, conn, server, host).await;
+}
+
+/// The same, on a connection that was open for `open` before that.
+async fn say_hi_after(
+    open: Duration,
+    [dialled, accepted]: [Connection; 2],
+    server: &Server,
+    host: &dyn Host,
+) {
     let (me, them) = (accepted.remote_id(), dialled.remote_id().to_string());
     let sending = async {
         let session = v2::Session::open(dialled, me.to_string(), Some(&common::profile())).await;
+        let session = session.unwrap();
+        tokio::time::sleep(open).await;
         let items = vec![v2::from_text("hi")];
-        let sent = session.unwrap().send(items, None, SendOptions::default());
+        let sent = session.send(items, None, SendOptions::default());
         assert!(sent.await.unwrap().arrived());
     };
     let (served, ()) = tokio::join!(server.serve(accepted, &them, host), sending);
@@ -1144,6 +1156,33 @@ async fn a_peer_that_was_here_a_moment_ago_is_nearby_at_once_and_no_other_is() {
     say_hi(join(&other, &home_far, Some(&url)).await, &server, &**host).await;
     assert!(!host.offers.lock().unwrap()[2].is_nearby());
     for endpoint in [home, guest, home_far, guest_far, other] {
+        endpoint.close().await;
+    }
+}
+
+/// It counts from when the peer was last here. Counted from the start, a person
+/// whose first files took longer than the 6 s would wait again.
+#[tokio::test]
+async fn a_peer_whose_long_transfer_just_ended_is_still_nearby() {
+    let receiver = Receiver::start(true).await;
+    let host = &receiver.host;
+    let (_relay, url) = relay().await;
+    let (key, server) = (fresh_key(), Server::default());
+    let (home, guest, home_far, guest_far) = tokio::join!(
+        endpoint(fresh_key(), None),
+        endpoint(key, None),
+        endpoint(fresh_key(), Some(&url)),
+        endpoint(key, Some(&url)),
+    );
+    let relayed = join(&guest_far, &home_far, Some(&url)).await;
+    let local = join(&guest, &home, None).await;
+    say_hi_after(Duration::from_secs(7), local, &server, &**host).await;
+    let again = say_hi(relayed, &server, &**host);
+    tokio::time::timeout(PROMPTLY, again)
+        .await
+        .expect("no wait");
+    assert!(host.offers.lock().unwrap()[1].is_nearby());
+    for endpoint in [home, guest, home_far, guest_far] {
         endpoint.close().await;
     }
 }

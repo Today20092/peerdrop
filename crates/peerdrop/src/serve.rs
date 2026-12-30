@@ -95,6 +95,12 @@ impl Incoming {
     }
 }
 
+/// Whether a local path of `conn` is open, or was when it ended.
+fn has_local_path(conn: &Connection) -> bool {
+    let paths = conn.paths();
+    paths.iter().any(|p| v2::route::is_local(&p.remote))
+}
+
 /// Waits until `conn` has a local path. `false`: it ended without one. It has to
 /// run from the start: iroh may keep another path, such as a VPN's, and close
 /// the local one within a millisecond.
@@ -102,8 +108,7 @@ async fn had_local_path(conn: &Connection) -> bool {
     use n0_future::StreamExt;
     use v2::route::is_local;
     let mut events = conn.path_events();
-    let open = || conn.paths().iter().any(|path| is_local(&path.remote));
-    let mut found = open();
+    let mut found = has_local_path(conn);
     while !found {
         found = match events.next().await {
             Some(
@@ -111,7 +116,7 @@ async fn had_local_path(conn: &Connection) -> bool {
                 | PathEvent::Closed { remote_addr, .. }
                 | PathEvent::Selected { remote_addr, .. },
             ) => is_local(&remote_addr),
-            Some(_) => open(), // some events were missed
+            Some(_) => has_local_path(conn), // some events were missed
             None => break,
         };
     }
@@ -544,11 +549,17 @@ impl Server {
             }
             serve_known(conn.clone(), me, host, &slot, nearby).await
         };
-        tokio::select! {
+        let served = tokio::select! {
             biased;
             () = watching => unreachable!("it never ends"),
             served = serving => served,
+        };
+        // The moment counts from here, however long this took. One that timed
+        // out may have left before.
+        if served.is_ok() && has_local_path(&conn) {
+            lock(&self.nearby).insert(peer, Instant::now());
         }
+        served
     }
 
     /// Whether `peer` was on this network a moment ago, and forgets who was there
