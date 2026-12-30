@@ -53,6 +53,8 @@
 
 mod client;
 mod discovery;
+#[cfg(test)]
+mod oracle;
 mod pin;
 mod receive;
 mod server;
