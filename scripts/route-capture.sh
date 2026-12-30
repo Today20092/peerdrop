@@ -184,7 +184,7 @@ interrupted() { # name policy-of-a policy-of-b: blocks the direct way in the mid
     serve "$1.log" "$3"
     a send big --to b.link --protocol 2 --route-policy "$2" --attempts 1 --timeout 60s > "$1.out" 2>/dev/null &
     local sending=$!
-    until [ "$(du -sb b-inbox 2>/dev/null | cut -f1 || echo 0)" -gt 20000000 ]; do
+    until [ "$(du -s --block-size=1 b-inbox 2>/dev/null | cut -f1 || echo 0)" -gt 20000000 ]; do
         kill -0 $sending 2>/dev/null || { cat "$1.out"; echo "FAIL  $1: it never began"; exit 1; }
         sleep 0.02
     done
@@ -277,7 +277,8 @@ silent private
 block up
 
 echo "== private_only goes on over its own relay, and then that goes too"
-arrived() { du -sb b-inbox 2>/dev/null | cut -f1 || echo 0; }
+# The room taken, not the length: a file that comes in ranges is long at once.
+arrived() { du -s --block-size=1 b-inbox 2>/dev/null | cut -f1 || echo 0; }
 until_arrived() { # bytes
     until [ "$(arrived)" -gt "$1" ]; do
         kill -0 $sending 2>/dev/null || { cat cut.out; echo "FAIL  cut: it ended before $1 bytes"; exit 1; }
