@@ -1,6 +1,8 @@
 [workspace]
 release = false
 release_always = false
+# It would build every dependency beside the bot's write token. check.yml runs this check without one.
+semver_check = false
 git_release_enable = false
 git_tag_enable = false
 pr_name = "chore(release): prepare PeerDrop{% if version %} {{ version }}{% endif %}"

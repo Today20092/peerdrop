@@ -59,6 +59,9 @@ If a release is broken, withdraw the affected archives and follow the registry c
    resolve from the registry. Build the example from a fresh project using
    that version without a patch. If `peerdrop-cli` depends on
    `peerdrop-localsend`, publish that crate next and wait for it the same way.
+   crates.io refuses a version it already has. If the adapter or its `peerdrop`
+   requirement changed since that version, raise the adapter's version and the
+   command's requirement on it before you publish `peerdrop`.
    Dry-run `peerdrop-cli` against the published crates, then publish the CLI
    and verify a clean install before announcing it.
 3. If a check fails, stop the remaining steps. Withdraw affected archives,
@@ -83,7 +86,7 @@ CI compares the current inputs with this value. If it changes, inspect the chang
 
 The minimum supported Rust version (MSRV) is 1.92, set by `rust-version` in the root `Cargo.toml`. A higher minimum breaks builds on the oldest supported compiler, so mark that pull request with `!` and name the new minimum in the release notes.
 
-CI runs `cargo semver-checks --package peerdrop` against the latest published library. Each checker reads a limited set of rustdoc JSON formats. When updating the checker, check the Rust toolchain in both `check.yml` and `release-pr.yml`. The other tests follow stable Rust.
+CI runs `cargo semver-checks --package peerdrop` against the latest published library. Each checker reads a limited set of rustdoc JSON formats. When updating the checker, check the Rust toolchain beside it in `check.yml`. The release bot skips this check, because it builds dependencies and the bot holds a token that can write to the repository. The other tests follow stable Rust.
 
 A `!` in the title alone cannot pass that check. For a breaking Rust API change before 1.0, open a release pull request from your own branch for the owner to review. Include the code, both new versions, the updated lockfile and the [refreshed pages](#publish-a-release). The bot can replace changes on its `release-plz-*` branch when it updates a proposal.
 
