@@ -13,7 +13,7 @@ On Windows and Linux, both the Rust command and the Python peer passed all 927 c
 | Linux, arm64 | Archive only | [The package workflow](../.github/workflows/package.yml) builds the archive and tries it |
 | macOS, Apple silicon | Supported | [Hosted checks and trials on a MacBook Pro](benchmarks/release-verification.md) |
 | macOS, Intel | Archive only | The package workflow builds the archive and tries it |
-| Android | Library tested inside an app on one phone. No standalone app | Galaxy S25 Ultra on [18 December](benchmarks/android.md) and [27 December on mobile data](benchmarks/real-network.md#a-phone-on-mobile-data). Both runs used older builds |
+| Android | Library tested inside an app, and the command by itself, on one phone. No standalone app and no archive | Galaxy S25 Ultra on [18 December](benchmarks/android.md), [27 December on mobile data](benchmarks/real-network.md#a-phone-on-mobile-data) and 30 December with the command: [over a VPN](https://github.com/Today20092/peerdrop/issues/277#issuecomment-8233566676), then [on Wi-Fi and on mobile data](https://github.com/Today20092/peerdrop/issues/277#issuecomment-8234477111). All runs used builds from before 0.3.2 |
 | iPhone and iPad | **Not supported** | Nobody has tried it |
 
 ## Browsers
@@ -53,9 +53,8 @@ These need more devices. Version 2.0 does not wait for them, and [#277](https://
 
 - Two Android phones with each other: pairing, discovery, offline transfer and recovery.
 - A phone hotspot with no router.
-- A `fetch` on a phone that is stopped in the middle and then goes on. On a computer it works.
-- The exact release version on a phone. Both phone runs used older builds, the last one `4eb09e16` from the branch of [#246](https://github.com/Today20092/peerdrop/pull/246).
-- Direct Wi-Fi compared with a VPN, and a desktop and a phone that send at the same time.
+- The exact release version on a phone. The last run used [`40051f67`](https://github.com/Today20092/peerdrop/commit/40051f67), two changes before 0.3.2.
+- A fair speed comparison of direct Wi-Fi and a VPN. Both work, but the only times come from a busy computer.
 - The speed and memory of Waft before and after its move to version 2.
 
 ## Known limits
@@ -65,6 +64,7 @@ These need more devices. Version 2.0 does not wait for them, and [#277](https://
 - `local_only` has not been captured on real hardware while a computer changes its network, on Linux and macOS. [Details](protocol/local-only-platforms.md).
 - **`direct_only` can fail across networks.** It failed 6 of 6 times between a phone on mobile data and a home network, where the default found a direct way each time. Use it on one network, or where a peer has a public address.
 - Only one phone was tested over mobile data. [What was measured](benchmarks/real-network.md).
+- **A phone with a VPN that also routes the local network:** pairing with a nearby device times out when the phone starts it, and so does a `local_only` transfer when the other device connects to the phone. Pair by link, or turn the VPN off. [#358](https://github.com/Today20092/peerdrop/issues/358).
 - After a `send` or `fetch` is killed, an immediate `retry` waits about 4 seconds, until the other side is sure that the old program is gone. Over a very slow connection it takes longer. It then goes on from what arrived. If the other side runs version 0.3.1 or older, the wait is about 30 seconds.
 - When a device changes networks in the middle of a transfer, the sender can wait about 50 seconds longer for the answer although the file is there. With a shorter `--timeout` it ends as `unconfirmed`: run `peerdrop check ID` before sending again. [#377](https://github.com/Today20092/peerdrop/issues/377).
 - A send to a phone whose VPN also routes the local network can end with `timeout` when the link holds only a relay. [#358](https://github.com/Today20092/peerdrop/issues/358).
