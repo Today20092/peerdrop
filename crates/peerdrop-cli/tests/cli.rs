@@ -1621,6 +1621,8 @@ fn only_this_user_can_read_what_holds_a_secret() {
     let mut serve = a.serve(&["--trace-out", "serve.trace"]);
     std::fs::write(b.path("a.txt"), "x").unwrap();
     std::fs::write(a.path("album"), "x").unwrap();
+    // A Unix umask of 077 makes even an ordinary file private.
+    let ordinary_is_private = cfg!(unix) && owner_only::is_private(&a.path("album")).unwrap();
     for protocol in ["1", "2"] {
         let once = ["--into", "inbox", "--uses", "1", "--first-peer"];
         link(&a, &b, &[&once[..], &["--protocol", protocol]].concat());
@@ -1681,8 +1683,10 @@ fn only_this_user_can_read_what_holds_a_secret() {
             "{kind}: {checked:?}"
         );
     }
-    // What was received is like every other file here.
-    assert!(!owner_only::is_private(&a.path("inbox/a.txt")).unwrap());
+    assert_eq!(
+        owner_only::is_private(&a.path("inbox/a.txt")).unwrap(),
+        ordinary_is_private
+    );
 }
 
 /// Every string in `value`, names of fields included.
@@ -2068,10 +2072,26 @@ fn a_fetched_file_replaces_one_only_if_told() {
 #[test]
 fn a_home_of_an_earlier_version_becomes_private() {
     let a = Machine::new();
+    #[cfg(unix)]
+    owner_only::protect(a.0.path()).unwrap();
     std::fs::create_dir_all(a.path("home/transfers")).unwrap();
     std::fs::write(a.path("home/key"), "11".repeat(32)).unwrap();
     std::fs::write(a.path("home/mine"), "x").unwrap();
-    assert!(!owner_only::is_private(&a.path("home/key")).unwrap());
+    // Simulate a less restrictive umask within the private test directory.
+    #[cfg(unix)]
+    for (name, mode) in [
+        ("home/transfers", 0o750),
+        ("home/key", 0o640),
+        ("home/mine", 0o640),
+    ] {
+        use std::os::unix::fs::PermissionsExt;
+        let ordinary = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(a.path(name), ordinary).unwrap();
+    }
+    for before in ["key", "transfers", "mine"] {
+        let path = a.path("home").join(before);
+        assert!(!owner_only::is_private(&path).unwrap(), "{before}");
+    }
     assert_eq!(a.run(&["token", "list"]).0, 0);
     for ours in ["key", "transfers", "state"] {
         let path = a.path("home").join(ours);

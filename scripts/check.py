@@ -43,6 +43,12 @@ MULTICAST = (
             "a_peer_nearby_is_dialled_where_it_was_seen",
             "peers_that_never_answer_keep_discover_waiting_once",
             "an_app_shows_its_slot_on_its_own_endpoint",
+            "advertising_stops_and_starts_again",
+            "a_refresh_keeps_the_slot_and_rev_and_ends_watches",
+            "a_hidden_peer_stays_hidden_through_a_refresh",
+            "a_dropped_nearby_is_silent_and_leaves_no_task",
+            "a_new_rev_tells_a_change_from_a_slot",
+            "an_apps_own_service_runs_beside_peerdrop",
             "mdns::swarm::tests::test_change_addresses",
             "mdns::swarm::tests::a_new_peer_finds_others_with_its_first_query",
             "mdns::swarm::tests::a_peer_announces_when_its_addresses_and_txt_arrive",
@@ -301,7 +307,7 @@ def run_changed(args) -> int:
         # Changes to the core `peerdrop` crate (or protocol docs/fixtures) affect
         # `peerdrop-cli` and `peerdrop-web`, so check the whole workspace.
         if not root_or_core:
-            for crate in ("peerdrop-cli", "peerdrop-web"):
+            for crate in ("peerdrop-cli", "peerdrop-sendme", "peerdrop-web"):
                 if any(f.startswith(f"crates/{crate}/") for f in files):
                     touched_crates.append(crate)
             if cli_docs_touched and "peerdrop-cli" not in touched_crates:

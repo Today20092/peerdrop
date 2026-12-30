@@ -44,6 +44,7 @@ To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SK
 - [Magic Wormhole adapter trials and remaining differences from Waft](protocol/compatibility/wormhole.md)
 - [Consent and proposed receive grants](protocol/extensions/receive-grants.md)
 - [Should PeerDrop import files that FreeHole shared over Freenet?](protocol/extensions/freehole-adapter.md)
+- [Should PeerDrop have a standalone browser WebRTC binding?](protocol/extensions/standalone-browser-evaluation.md)
 
 Measurements and trials, each with its date, machine and limits.
 

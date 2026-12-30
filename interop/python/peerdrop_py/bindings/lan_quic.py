@@ -112,14 +112,15 @@ class Stream:
 class Connection(QuicConnectionProtocol):
     """With the calls of iroh's `Connection` that sessions use."""
 
-    def __init__(self, quic: QuicConnection, stream_handler=None, *, arrives=None):
+    def __init__(self, quic: QuicConnection, stream_handler=None, *, arrives=None, ends=None):
         super().__init__(quic, stream_handler)
-        self.quic, self._arrives = quic, arrives
+        self.quic, self._arrives, self._ends = quic, arrives, ends
         self._streams, self._moved = {}, asyncio.Event()
         self._new = {0: asyncio.Queue(), 2: asyncio.Queue()}
         self._opened = {0: 0, 2: 0}
         self._reason, self._peer, self._ready = None, None, asyncio.Event()
         self._ended = asyncio.Event()
+        self._next_ping: asyncio.TimerHandle | None = None
         self._ours = 0 if quic.configuration.is_client else 1
         if self._ours:
             start = quic._initialize
@@ -140,7 +141,7 @@ class Connection(QuicConnectionProtocol):
     def _keep_alive(self):
         if not self._reason:
             self.quic.send_ping(0)
-            self._loop.call_later(KEEP_ALIVE, self._keep_alive)
+            self._next_ping = self._loop.call_later(KEEP_ALIVE, self._keep_alive)
             self.transmit()
 
     def _changed(self):
@@ -173,12 +174,16 @@ class Connection(QuicConnectionProtocol):
                 if stream := self._stream(event.stream_id):
                     stream.sent, stream.stopped_with = True, event.error_code  # aioquic answers it
             case events.ConnectionTerminated():
+                if self._next_ping:
+                    self._next_ping.cancel()
                 by = "peer" if event.frame_type is None else "transport"
                 self._reason = self._reason or f"closed by {by}: {event.error_code}"
                 self._ready.set()
                 self._ended.set()
                 for queue in self._new.values():
                     queue.put_nowait(None)
+                if self._ends:
+                    self._ends(self)
         self._changed()
 
     def _stream(self, id):
@@ -257,7 +262,10 @@ class Connection(QuicConnectionProtocol):
 
     def close(self, code=0, _reason=b""):  # ty: ignore[lost-keyword-for-regular-parameter]
         if not self._reason:
+            if self._next_ping:
+                self._next_ping.cancel()
             self._reason = f"closed by this peer: {code}"
+            self._ready.set()
             self.quic.close(error_code=code)
             self.transmit()
             self._changed()
@@ -280,7 +288,7 @@ class Endpoint:
         self._server: QuicServer
         self._transport: asyncio.DatagramTransport
         self._arrived = asyncio.Queue(WAITING)
-        self._dialled = []
+        self._dialled = set()  # connections this endpoint dialled, each on a socket of its own
 
     def _configuration(self, client: bool) -> QuicConfiguration:
         return QuicConfiguration(
@@ -322,22 +330,31 @@ class Endpoint:
             quic = QuicConnection(configuration=self._configuration(True))
             to = (host.strip("[]"), int(port))
             loop = asyncio.get_running_loop()
-            transport, conn = await loop.create_datagram_endpoint(lambda: Connection(quic), remote_addr=to)
+            transport, conn = await loop.create_datagram_endpoint(
+                lambda: Connection(quic, ends=self._ended), remote_addr=to
+            )
+            if self._transport.is_closing():
+                transport.close()
+                raise Gone("endpoint closed")
             conn._address = to
-            conn.connect(to)
+            self._dialled.add(conn)  # closing the endpoint must also stop a handshake
             try:
+                conn.connect(to)
                 await conn.ready()
                 if conn.remote_id().to_bytes() != wanted:
                     raise Gone("another peer answers there")
             except BaseException:
                 conn.close(0)
-                transport.close()
+                self._ended(conn)
                 raise
             return conn
 
-        conn = await race(dial, filter(is_local, addr.direct_addresses()))
-        self._dialled.append(conn)
-        return conn
+        return await race(dial, filter(is_local, addr.direct_addresses()))
+
+    def _ended(self, conn):
+        """A dialled connection is over, after its closing period: its socket goes with it."""
+        conn._transport.close()
+        self._dialled.discard(conn)
 
     def _arrives(self, conn):
         if not is_local(_named(conn._address)) or self._arrived.full():
@@ -358,8 +375,9 @@ class Endpoint:
         return await self._arrived.get()
 
     async def close(self):
-        for conn in self._dialled:
-            conn.close(0)
+        for conn in list(self._dialled):
+            conn.close(0)  # its CONNECTION_CLOSE goes out before the socket closes, as QuicServer does
+            self._ended(conn)
         self._server.close()
         self._arrived = asyncio.Queue(1)
         self._arrived.put_nowait(None)
