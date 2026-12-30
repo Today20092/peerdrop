@@ -152,7 +152,15 @@ and the command exchanged four files and refused all four disallowed routes.
 The Downloads receiver returned `received`. The other receivers returned `saved`.
 The command and page ran on Ubuntu under WSL at `4f9a4e75`. Their source and Cargo
 lockfile match [the merged candidate](https://github.com/Today20092/peerdrop/commit/e8623c69f9483badda0ea9615fd3a1f80e115e1a).
-The report identifies both study files by digest.
+That run used the draft contract `04add693`.
+
+The [30 December repeat](pairs/2026-12-30-volunteer-browser-linux.json) used the
+[0.3.1 candidate](https://github.com/Today20092/peerdrop/commit/581df93d429dca8a95952a411f7d6951729faedb) on
+Ubuntu under WSL with the frozen v2.0 contract `4bd5b798` and
+[the same study scripts](https://github.com/Today20092/peerdrop/tree/009488ae7baf877371787379fe87d4750f91c4ab/interop/studies).
+All four transfers and all four route refusals had the same outcomes.
+Both reports identify the command, page and study files by digest.
+
 This checks the two peers on one machine. It gives no public relay speed or uptime.
 
 ### Web page
