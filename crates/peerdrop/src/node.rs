@@ -307,6 +307,50 @@ impl Node {
         }
     }
 
+    /// Reopen the UDP endpoint after [a move](Self::moved), keeping this
+    /// node's identity, port and working TCP listeners. Wait for transfers
+    /// to finish and drop other clones first. This consumes the old endpoint
+    /// even if the port is no longer available. Other policies follow the
+    /// network themselves and return the same node.
+    #[cfg(feature = "lan-tcp")]
+    pub async fn rebind_local(mut self) -> Result<Self, Error> {
+        if self.lan.is_none() {
+            return Ok(self);
+        }
+        let tcp = self.tcp.take();
+        let port = match &tcp {
+            Some(tcp) => Some(tcp.addr()?.port()),
+            None => self
+                .endpoint
+                .bound_sockets()
+                .iter()
+                .find(|s| s.is_ipv4())
+                .map(SocketAddr::port),
+        };
+        let options = NodeOptions {
+            key: Some(self.endpoint.secret_key().to_bytes()),
+            route_policy: RoutePolicy::LocalOnly,
+            internet: self.internet,
+            port: port.filter(|port| *port != 0),
+            compress: self.route.compress,
+            small_batch: self.route.small_batch,
+            lan_tcp: tcp.is_some(),
+            ..NodeOptions::default()
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(5), self.close()).await;
+        drop(self);
+        // With no IPv4 address at first startup there may be no port yet.
+        if options.port.is_none() {
+            return Self::start(options).await;
+        }
+        let mut next = Self::start_udp(&options).await?;
+        if let Some(tcp) = &tcp {
+            tcp.refresh();
+        }
+        next.tcp = tcp;
+        Ok(next)
+    }
+
     /// Addresses the experimental TCP listener currently accepts. While
     /// serving, compare these with [`Link::lan_tcp`] to refresh a published
     /// link without restarting the node. Empty when the binding is off.

@@ -87,7 +87,8 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
     };
     home.forget_pending()?;
     let trace = Trace::open(args.trace_out.as_deref(), &args.network)?;
-    let (mut node, mut nearby, mut link) = open(home, &args).await?;
+    let mut node = home.start_as_me(&args.network, args.port).await?;
+    let (mut nearby, mut link) = announce(home, &args, &node).await?;
     let (tell, mut heard) = mpsc::unbounded_channel();
     let host = Arc::new(CliHost {
         home: home.clone(),
@@ -139,10 +140,9 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
                 Reply::ok(json!({}))
             },
             () = moved(home, &node, &host) => {
-                let _ = tokio::time::timeout(Duration::from_secs(5), node.close()).await;
-                // Its port is free once nothing holds it any more.
-                drop((serving, nearby, node));
-                (node, nearby, link) = open(home, &args).await?;
+                drop((serving, nearby));
+                node = home.reopen(node, &args.network, args.port).await?;
+                (nearby, link) = announce(home, &args, &node).await?;
                 if let Some(nearby) = nearby.as_ref().filter(|_| slot.is_some()) {
                     nearby.show_slot(slot);
                 }
@@ -223,10 +223,8 @@ pub fn served(home: &Home, limit: usize) -> Result<Reply> {
     })
 }
 
-/// Starts the peer on the networks that this device is on now, and shows where
-/// it is.
-async fn open(home: &Home, args: &ServeArgs) -> Result<(Node, Option<Nearby>, Link)> {
-    let node = home.start_as_me(&args.network, args.port).await?;
+/// Show where the peer is on the networks that this device is on now.
+async fn announce(home: &Home, args: &ServeArgs, node: &Node) -> Result<(Option<Nearby>, Link)> {
     let nearby = match args.inbox {
         // A code is found only here.
         Some(_) if args.experimental_code => Some(node.nearby(true)?),
@@ -239,7 +237,7 @@ async fn open(home: &Home, args: &ServeArgs) -> Result<(Node, Option<Nearby>, Li
     };
     let link = node.link(Mode::Push, None).await;
     save_link(home, &link)?;
-    Ok((node, nearby, link))
+    Ok((nearby, link))
 }
 
 fn save_link(home: &Home, link: &Link) -> Result<()> {

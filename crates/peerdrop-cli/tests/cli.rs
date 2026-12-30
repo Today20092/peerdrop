@@ -1176,6 +1176,50 @@ fn lan_tcp_replaces_a_saved_port_busy_on_just_one_address() {
     assert_eq!(check(serve.until("ready")), first);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn lan_tcp_keeps_serving_when_a_new_address_is_busy() {
+    use std::net::{TcpListener, TcpStream};
+
+    for fixed in [false, true] {
+        let machine = Machine::new();
+        attach(&machine, HERE);
+        let port = if fixed {
+            TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port()
+        } else {
+            0
+        };
+        let port_arg = port.to_string();
+        let args = [
+            "serve",
+            "--route-policy",
+            "local_only",
+            "--experimental-lan-tcp",
+            "--port",
+            &port_arg,
+        ];
+        let mut serve = Serve::of(Moving::command(&machine, &args), &args);
+        let first = tcp_in_link(serve.until("ready"));
+        assert_eq!(first.len(), 1);
+        if fixed {
+            assert_eq!(first[0].port(), port);
+        }
+        let busy = TcpListener::bind(("127.0.0.2", first[0].port())).unwrap();
+        attach(&machine, "127.0.0.1/8\n127.0.0.2/8");
+        assert_eq!(tcp_in_link(serve.until("ready")), first);
+        TcpStream::connect_timeout(&first[0], Duration::from_secs(2)).unwrap();
+
+        let new = busy.local_addr().unwrap();
+        drop(busy);
+        assert_eq!(tcp_in_link(serve.until("ready")), [first[0], new]);
+        TcpStream::connect_timeout(&new, Duration::from_secs(2)).unwrap();
+    }
+}
+
 /// A receiver and a sender that stay on the local network, each with networks
 /// of its own, and a big file on its way between them.
 struct Moving {

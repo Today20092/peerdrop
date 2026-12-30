@@ -82,6 +82,11 @@ impl Lan {
     pub(crate) fn bindable(mut self) -> Self {
         let link_local = |ip| matches!(ip, IpAddr::V6(ip) if ip.is_unicast_link_local());
         self.0.retain(|(net, _)| !link_local(net.addr()));
+        // UDP binds an address and prefix. Only the TCP listener follows
+        // a card changing index while it keeps the same address.
+        for (_, index) in &mut self.0 {
+            *index = 0;
+        }
         self.0.sort_unstable();
         self.0.dedup();
         self
@@ -160,6 +165,14 @@ pub(crate) fn lan(networks: &[(&str, u32)]) -> Lan {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_card_indices_does_not_change_the_udp_bindings() {
+        let net = "192.168.8.2/24";
+        let previous = lan(&[(net, 2), ("fd00::2/64", 3)]);
+        let now = lan(&[(net, 4), (net, 5), ("fd00::2/64", 6)]);
+        assert_eq!(previous.bindable(), now.bindable());
+    }
 
     #[test]
     fn local_is_private_and_on_a_network_of_this_device() {
