@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use data_encoding::HEXLOWER;
-use iroh::endpoint::PathEvent;
+use iroh::endpoint::{ConnectionError, PathEvent};
 
 use crate::connection::Connection;
 use iroh::{EndpointId, TransportAddr};
@@ -531,10 +531,16 @@ impl Server {
         };
         let peer = conn.remote_id();
         let (found, nearby) = watch::channel(self.was_nearby(&peer));
+        let was_here = AtomicBool::new(false);
         let watching = async {
             if had_local_path(&conn).await {
                 lock(&self.nearby).insert(peer, Instant::now());
                 found.send_replace(true);
+                was_here.store(true, Ordering::Relaxed);
+                // One that ended without a goodbye may have left before. Noted at
+                // once: a session that closes it too replaces the reason.
+                let goodbye = matches!(conn.closed().await, ConnectionError::ApplicationClosed(_));
+                was_here.store(goodbye, Ordering::Relaxed);
             }
             std::future::pending::<()>().await;
         };
@@ -544,11 +550,17 @@ impl Server {
             }
             serve_known(conn.clone(), me, host, &slot, nearby).await
         };
-        tokio::select! {
+        let served = tokio::select! {
             biased;
             () = watching => unreachable!("it never ends"),
             served = serving => served,
+        };
+        // The moment counts from here, however long this took, also where iroh
+        // closed the local path for a VPN's.
+        if served.is_ok() && was_here.into_inner() {
+            lock(&self.nearby).insert(peer, Instant::now());
         }
+        served
     }
 
     /// Whether `peer` was on this network a moment ago, and forgets who was there

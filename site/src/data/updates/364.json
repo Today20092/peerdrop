@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-30",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Sending again after a long transfer no longer waits",
+      "detail": "Somebody near you who sent a transfer of more than 6 seconds, and then sent again at once, could wait up to 6 more seconds before you were asked. Now you are asked straight away."
+    }
+  ]
+}

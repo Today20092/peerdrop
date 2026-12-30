@@ -109,6 +109,7 @@ def answer(step, who):
 class Play:
     def __init__(self, home):
         self.home, self.devices, self.ids, self.all = home, {}, {}, []
+        self.refusals = []  # the reason of each pairing that was declined
 
     async def add(self, who, name):
         device = await Device(name, self.home / str(len(self.all))).start()
@@ -120,7 +121,8 @@ class Play:
 
     async def pair(self, who, ends, step, warned=(), **_):
         to = self.devices[step["with"]]
-        assert await self._pair(step) == ends
+        ended = await self._pair(step)
+        assert ended == ends, self.refusals
         if ends != "key_changed":
             request = to.requests[-1] if to.requests else {"peer": None}
             got = request["peer"] == self.ids[who] and bool(request["key_changed"])
@@ -143,8 +145,9 @@ class Play:
         try:
             async with asyncio.timeout(20):
                 record = await pair(one.peer, to.link, confirm, code)
-        except Declined:
+        except Declined as e:
             ended = "declined"
+            self.refusals.append(e.reason)
         except KeyChanged:
             ended = "key_changed"
         else:
@@ -162,7 +165,7 @@ class Play:
     async def at_once(self, steps, step, wins=None, one_code=False):
         code = self.devices[steps[0]["with"]].peer.codes.open(FOR, 60) if one_code else None
         ended = await asyncio.gather(*(self._pair(one, code) for one in steps))
-        assert ended.count("paired") == (len(steps) if wins is None else wins), ended
+        assert ended.count("paired") == (len(steps) if wins is None else wins), (ended, self.refusals)
 
     async def probe(self, who, of, hears, step):
         one, other = self.devices[who].peer, self.devices[of]
