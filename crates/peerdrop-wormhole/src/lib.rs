@@ -24,6 +24,10 @@
 //! under 4 GB and 65 535 files. Items that are empty folders, texts or links
 //! are refused. No execute bit, date or MIME type goes along, and a source's
 //! `blake3`, if it has one, is checked but not sent.
+//!
+//! The `Debug` output of listings and reports holds file names and addresses:
+//! keep it out of logs that are shared. Names in an offer come from the other
+//! side; show them to a person through [`peerdrop::path::visible`].
 
 mod mailbox;
 mod receive;
@@ -36,7 +40,7 @@ mod zip;
 mod tests;
 
 use std::collections::HashSet;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -112,8 +116,9 @@ pub enum Transit {
     DirectOnly,
     /// Direct connections first, then this relay or one the other side names.
     DirectOrRelay(String),
-    /// No direct connection is offered or tried, so neither side learns the
-    /// other's address from it.
+    /// No direct connection is offered or tried and no relay the other side
+    /// names is used, so neither side learns the other's address from it. Two
+    /// sides that are both `RelayOnly` need the same relay.
     RelayOnly(String),
 }
 
@@ -227,33 +232,77 @@ fn decode(text: &str) -> Option<String> {
     decoded.ok().map(Into::into)
 }
 
-/// Whether a link's mailbox server is reached over TLS and isn't this device
-/// or its LAN: a link could otherwise point an app at local services.
+/// Whether a link's mailbox server is reached over TLS and doesn't name this
+/// device or its LAN: a link could otherwise point an app at local services.
+/// What a name resolves to is checked again when it is dialled.
 fn public_wss(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("wss://") else {
+    let Ok(uri) = url.parse::<http::Uri>() else {
         return false;
     };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = match authority.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or_default(),
-        None => authority.rsplit_once(':').map_or(authority, |(h, _)| h),
+    let (Some(authority), Some(host)) = (uri.authority(), uri.host()) else {
+        return false;
     };
-    let local = match host.parse::<IpAddr>().map(|ip| ip.to_canonical()) {
-        Ok(IpAddr::V4(ip)) => {
-            ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
-        }
-        Ok(IpAddr::V6(ip)) => {
-            ip.is_loopback()
-                || ip.is_unspecified()
-                || ip.is_unique_local()
-                || ip.is_unicast_link_local()
-        }
-        Err(_) => {
-            let host = host.to_ascii_lowercase();
-            host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local")
-        }
+    let plain = authority.as_str() == host
+        || uri
+            .port_u16()
+            .is_some_and(|port| authority.as_str() == format!("{host}:{port}"));
+    if uri.scheme_str() != Some("wss") || !plain {
+        return false;
+    }
+    if let Some(v6) = host.strip_prefix('[') {
+        let v6 = v6
+            .strip_suffix(']')
+            .and_then(|v6| v6.parse::<Ipv6Addr>().ok());
+        return v6.is_some_and(|ip| is_public(ip.into()));
+    }
+    if let Ok(ip) = host.parse::<Ipv4Addr>() {
+        return is_public(ip.into());
+    }
+    let name = host.to_ascii_lowercase();
+    let name = name.strip_suffix('.').unwrap_or(&name);
+    let Some((_, last)) = name.rsplit_once('.') else {
+        return false;
     };
-    !host.is_empty() && !local && !authority.contains('@')
+    // A name ending in a number is an address in another spelling.
+    let numeric = last.bytes().all(|b| b.is_ascii_digit()) || last.starts_with("0x");
+    let local = ["localhost", "local", "lan", "internal"].contains(&last)
+        || name == "home.arpa"
+        || name.ends_with(".home.arpa");
+    let letters = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_');
+    !numeric && !local && name.bytes().all(letters)
+}
+
+/// Whether an address is on the public internet, as far as its number says.
+fn is_public(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => {
+            let [a, b, ..] = ip.octets();
+            // Also "this network", the shared space of carriers and VPNs, and
+            // the reserved top.
+            !(ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || ip.is_multicast()
+                || a == 0
+                || (a == 100 && (64..128).contains(&b))
+                || a >= 240)
+        }
+        IpAddr::V6(ip) => {
+            let s = ip.segments();
+            let v4 = |high: u16, low: u16| {
+                let [a, b] = high.to_be_bytes();
+                let [c, d] = low.to_be_bytes();
+                is_public(Ipv4Addr::new(a, b, c, d).into())
+            };
+            match s {
+                // NAT64 and 6to4 carry an IPv4 address.
+                [0x64, 0xff9b, 0, 0, 0, 0, high, low] => v4(high, low),
+                [0x2002, high, low, ..] => v4(high, low),
+                // Otherwise only global unicast.
+                _ => s[0] & 0xe000 == 0x2000,
+            }
+        }
+    }
 }
 
 /// `<number>-<word>[-<word>…]`.

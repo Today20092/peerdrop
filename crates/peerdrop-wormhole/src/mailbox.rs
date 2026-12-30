@@ -5,21 +5,28 @@
 
 use std::collections::HashSet;
 use std::future::Future;
+use std::io;
+use std::pin::Pin;
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use data_encoding::HEXLOWER;
+use http::Uri;
 use n0_future::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use spake2::{Ed25519Group, Identity, Password, Spake2};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
-use tokio_websockets::{ClientBuilder, Limits, MaybeTlsStream, Message, WebSocketStream};
+use tokio_websockets::{
+    ClientBuilder, Connector, Limits, MaybeTlsStream, Message, WebSocketStream,
+};
 
-use crate::{APPID, Error, open, phase_key, random_bytes, seal, tls_connector};
+use crate::{APPID, Error, is_public, open, phase_key, random_bytes, seal, tls_connector};
 
 type Result<T> = std::result::Result<T, Error>;
 
-type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+type Ws = WebSocketStream<Capped<MaybeTlsStream<TcpStream>>>;
 
 /// How long the server gets for each step that is its own to answer:
 /// connecting, its welcome, a nameplate, a mailbox, the version message. The
@@ -28,6 +35,8 @@ const SERVER_WAIT: Duration = Duration::from_secs(30);
 /// The biggest frame the server may send. Wormhole's messages are small; an
 /// offer with a long name is a few KiB.
 const MAX_FRAME: usize = 1 << 20;
+/// The most bytes read before the WebSocket upgrade is done.
+const MAX_UPGRADE: usize = 16 << 10;
 /// How many of the other side's messages may wait unread.
 const MAX_INBOX: usize = 32;
 /// How long saying goodbye may hold a transfer up.
@@ -70,7 +79,7 @@ pub(crate) struct Pending {
 /// Opens a new nameplate as the sender. Returns its full code (`words` after
 /// the nameplate) and the key exchange, waiting for whoever types it.
 pub(crate) async fn allocate(url: &str, words: &str) -> Result<Pending> {
-    let mut server = Server::connect(url).await?;
+    let mut server = Server::connect(url, false).await?;
     server.send(json!({ "type": "allocate" })).await?;
     let allocated = within(server.expect("allocated")).await?;
     let nameplate = allocated["nameplate"]
@@ -84,8 +93,9 @@ pub(crate) async fn allocate(url: &str, words: &str) -> Result<Pending> {
 }
 
 /// Joins the nameplate `code` names, as the receiver, and runs the PAKE.
-pub(crate) async fn join(url: &str, code: &str) -> Result<Mailbox> {
-    let server = Server::connect(url).await?;
+/// `linked`: a link named `url`, so it must be a public server.
+pub(crate) async fn join(url: &str, code: &str, linked: bool) -> Result<Mailbox> {
+    let server = Server::connect(url, linked).await?;
     Pending {
         server,
         code: code.to_owned(),
@@ -160,20 +170,8 @@ impl Pending {
 }
 
 impl Server {
-    async fn connect(url: &str) -> Result<Self> {
-        let connector = tls_connector();
-        let client = ClientBuilder::new()
-            .uri(url)
-            .map_err(|_| Error::Invalid("the mailbox address is malformed"))?
-            .connector(&connector)
-            .limits(Limits::default().max_payload_len(Some(MAX_FRAME)));
-        let (ws, _) = within(async {
-            client
-                .connect()
-                .await
-                .map_err(|_| Error::Server("it cannot be reached"))
-        })
-        .await?;
+    async fn connect(url: &str, linked: bool) -> Result<Self> {
+        let ws = within(dial(url, linked)).await?;
         let mut server = Self {
             ws: Some(ws),
             side: HEXLOWER.encode(&random_bytes::<5>()),
@@ -233,6 +231,12 @@ impl Server {
     async fn next(&mut self) -> Result<Value> {
         let hung_up = || Error::Server("it hung up");
         loop {
+            // Reading a ping queues its pong: send it before reading more, so
+            // that a server which reads nothing cannot grow the queue.
+            timeout(SERVER_WAIT, self.ws()?.flush())
+                .await
+                .map_err(|_| Error::TimedOut("the mailbox server"))?
+                .map_err(|_| hung_up())?;
             let frame = self
                 .ws()?
                 .next()
@@ -395,6 +399,87 @@ impl Drop for Server {
             })
             .await;
         });
+    }
+}
+
+/// Opens the WebSocket to `url`. If a link named it (`linked`), every address
+/// of the server must be public, and one of those is used.
+async fn dial(url: &str, linked: bool) -> Result<Ws> {
+    let malformed = || Error::Invalid("the mailbox address is malformed");
+    let unreached = || Error::Server("it cannot be reached");
+    let uri: Uri = url.parse().map_err(|_| malformed())?;
+    let host = uri.host().ok_or_else(malformed)?;
+    let host = host.trim_matches(['[', ']']).to_owned();
+    let tls = uri.scheme_str() == Some("wss");
+    let port = uri.port_u16().unwrap_or(if tls { 443 } else { 80 });
+    let found: Vec<_> = tokio::net::lookup_host((host.as_str(), port))
+        .await
+        .map_err(|_| unreached())?
+        .collect();
+    if linked && !found.iter().all(|a| is_public(a.ip())) {
+        return Err(Error::ServerNotAllowed);
+    }
+    let tcp = TcpStream::connect(&found[..])
+        .await
+        .map_err(|_| unreached())?;
+    let connector = if tls {
+        tls_connector()
+    } else {
+        Connector::Plain
+    };
+    let stream = connector.wrap(&host, tcp).await.map_err(|_| unreached())?;
+    let capped = Capped {
+        stream,
+        left: Some(MAX_UPGRADE),
+    };
+    let (mut ws, _) = ClientBuilder::from_uri(uri)
+        .limits(Limits::default().max_payload_len(Some(MAX_FRAME)))
+        .connect_on(capped)
+        .await
+        .map_err(|_| unreached())?;
+    ws.get_mut().left = None;
+    Ok(ws)
+}
+
+/// A stream that fails once more than `left` bytes were read, while set.
+struct Capped<S> {
+    stream: S,
+    left: Option<usize>,
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Capped<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        ready!(Pin::new(&mut self.stream).poll_read(cx, buf))?;
+        if let Some(left) = self.left {
+            let Some(left) = left.checked_sub(buf.filled().len() - before) else {
+                return Poll::Ready(Err(io::ErrorKind::InvalidData.into()));
+            };
+            self.left = Some(left);
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Capped<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, data)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
     }
 }
 

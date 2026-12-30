@@ -167,7 +167,9 @@ impl Drop for Incoming {
 /// Joins the sender that has `code` and reads its offer.
 ///
 /// Connects to the mailbox server of `options` only. A `code` that names
-/// another one is refused with [`Error::ServerNotAllowed`].
+/// another one is refused with [`Error::ServerNotAllowed`], and so is a server
+/// that a link named if any address of it is this device's or a local
+/// network's.
 pub async fn receive(code: Code, options: Options, cancel: Cancel) -> Result<Incoming, Error> {
     options.check()?;
     if code
@@ -178,7 +180,8 @@ pub async fn receive(code: Code, options: Options, cancel: Cancel) -> Result<Inc
         return Err(Error::ServerNotAllowed);
     }
     let work = async {
-        let mut mailbox = mailbox::join(&options.mailbox, &code.code).await?;
+        let linked = code.rendezvous.is_some();
+        let mut mailbox = mailbox::join(&options.mailbox, &code.code, linked).await?;
         let mut theirs = Hints::default();
         loop {
             let message = mailbox.read().await?;
@@ -446,6 +449,10 @@ impl Receiving<'_> {
         {
             return Err(Error::GaveUp);
         }
+        // No program sends one, and it would hold the transfer open for nothing.
+        if record.as_ref().is_ok_and(|r| r.is_empty()) {
+            return Err(Error::Protocol("an empty record"));
+        }
         record
     }
 
@@ -591,6 +598,7 @@ impl Receiving<'_> {
             let mut more = unpack.feed(&record, &mut pieces)?;
             loop {
                 for piece in pieces.drain(..) {
+                    self.check_cancel()?;
                     match piece {
                         zip::Piece::File(name) => {
                             if found.len() as u64 >= files {
@@ -619,7 +627,6 @@ impl Receiving<'_> {
                 if !more {
                     break;
                 }
-                self.check_cancel()?;
                 more = unpack.more(&mut pieces)?;
             }
         }

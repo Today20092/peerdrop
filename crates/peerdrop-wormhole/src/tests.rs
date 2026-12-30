@@ -657,7 +657,7 @@ async fn a_source_that_changed_is_never_delivered() {
 /// A receiver written by hand: takes the offer, reads every byte and answers
 /// with `ack`, or hangs up without a word.
 async fn receiver_by_hand(servers: &Servers, code: &Code, size: usize, ack: Option<Value>) {
-    let mut mailbox = mailbox::join(&servers.mailbox, code.expose())
+    let mut mailbox = mailbox::join(&servers.mailbox, code.expose(), false)
         .await
         .unwrap();
     let mode = Transit::RelayOnly(servers.relay.clone());
@@ -879,6 +879,121 @@ async fn a_server_a_link_names_is_used_only_when_allowed() {
     assert_eq!(error, Some(Error::ServerNotAllowed));
     let dialled = tokio::time::timeout(Duration::from_millis(100), listener.accept()).await;
     assert!(dialled.is_err(), "nothing connects");
+}
+
+/// A link's server is public, however its address is spelled.
+#[test]
+fn a_link_server_that_looks_local_is_refused() {
+    for server in [
+        "127.1",
+        "2130706433",
+        "0x7f.1",
+        "localhost.",
+        "LOCALHOST",
+        "router.local.",
+        "router",
+        "nas.lan",
+        "nas.home.arpa",
+        "nas.internal",
+        "100.100.1.1",
+        "0.0.0.1",
+        "169.254.169.254",
+        "[fe80::1%251]",
+        "[::ffff:10.0.0.1]",
+        "[::127.0.0.1]",
+        "[64:ff9b::a00:1]",
+        "::1",
+        "[::1",
+        "127.0.0.1:1:2",
+        "example.org\\@127.0.0.1",
+    ] {
+        let uri = format!("wormhole-transfer:4-a?rendezvous=wss://{server}");
+        assert!(parse_code(&uri).unwrap().is_err(), "{server}");
+    }
+    for server in [
+        "example.org.",
+        "a.example.org:443",
+        "8.8.8.8",
+        "[2606:4700::1111]",
+    ] {
+        let uri = format!("wormhole-transfer:4-a?rendezvous=wss://{server}");
+        assert!(parse_code(&uri).unwrap().is_ok(), "{server}");
+    }
+    for ip in ["10.0.0.1", "127.0.0.1", "::1", "fd00::1", "2002:7f00:1::"] {
+        assert!(!is_public(ip.parse().unwrap()), "{ip}");
+    }
+    assert!(is_public("64:ff9b::808:808".parse().unwrap()));
+}
+
+/// A server a link named is checked again at the addresses its name has.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_server_at_a_local_address_is_not_dialled() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let options = at(format!("ws://{}/v1", listener.local_addr().unwrap()));
+    let code = Code {
+        code: "4-a-b".to_owned(),
+        rendezvous: Some(options.mailbox.clone()),
+    };
+    let error = join(&code, options).await.err();
+    assert_eq!(error, Some(Error::ServerNotAllowed));
+    let dialled = tokio::time::timeout(Duration::from_millis(100), listener.accept()).await;
+    assert!(dialled.is_err(), "nothing connects");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_endless_upgrade_answer_is_cut_off() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let options = at(format!("ws://{}/v1", listener.local_addr().unwrap()));
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let _ = stream.write_all(b"HTTP/1.1 101 x\r\na: ").await;
+        while stream.write_all(&[b'a'; 4096]).await.is_ok() {}
+    });
+    let code = parse_code("1-a-b").unwrap().unwrap();
+    let joined = tokio::time::timeout(Duration::from_secs(5), join(&code, options)).await;
+    let error = joined.expect("the answer was read on and on").err();
+    assert!(matches!(error, Some(Error::Server(_))), "{error:?}");
+}
+
+/// A server that pings and never reads is not read on and on, as each ping
+/// would leave a pong waiting.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_only_pings_is_no_longer_read() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let options = at(format!("ws://{}/v1", listener.local_addr().unwrap()));
+    let code = parse_code("1-a-b").unwrap().unwrap();
+    let server = async {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (_, ws) = ServerBuilder::new().accept(stream).await.unwrap();
+        let mut stream = ws.into_inner();
+        // Pings of 125 bytes, as raw frames: 32 MiB of them.
+        let mut ping = vec![0x89, 125];
+        ping.resize(127, 0);
+        let pings = ping.repeat(500);
+        let flood = async {
+            for _ in 0..500 {
+                if stream.write_all(&pings).await.is_err() {
+                    break;
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(3), flood).await
+    };
+    tokio::select! {
+        sent = server => assert!(sent.is_err(), "every ping was read"),
+        joined = join(&code, options) => panic!("{:?}", joined.err()),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_record_is_refused() {
+    let inbox = Inbox::new();
+    let records = vec![Vec::new(), b"x".to_vec()];
+    let (received, _) = from_hand(a_file("a", 1), records, &inbox).await;
+    let received = received.unwrap();
+    assert!(!received.arrived(), "{received:?}");
+    assert!(matches!(received.error, Some(Error::Protocol(_))));
+    assert_eq!(saved(inbox.dir.path()), []);
 }
 
 #[tokio::test]

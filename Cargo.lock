@@ -2773,6 +2773,7 @@ dependencies = [
  "flate2",
  "getrandom 0.4.3",
  "hkdf 0.12.4",
+ "http",
  "n0-future",
  "peerdrop",
  "percent-encoding",
