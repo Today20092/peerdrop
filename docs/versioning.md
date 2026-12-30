@@ -2,12 +2,12 @@
 
 The [GitHub releases](https://github.com/Today20092/peerdrop/releases) contain the command and checksums for Windows, Linux and macOS. When building from source, record the commit as well as the version.
 
-For example, both 0.3.0 and 0.3.1 speak the frozen protocol v2.0. A faster transfer or a Windows fix can change the package version while peers keep using the same rules.
+For example, both 0.3.1 and 0.3.2 speak the frozen protocol v2.0. A faster transfer or a Windows fix can change the package version while peers keep using the same rules.
 
 | What needs to work together | What to check | Current value |
 | --- | --- | --- |
 | Two peers | [Protocol](#the-protocol) and capabilities both peers offer | `/peerdrop/1` and `/peerdrop/2`, both frozen |
-| A Rust project and its dependencies | [Rust library](#the-rust-library), command package and Git tag | `peerdrop` and `peerdrop-cli` 0.3.1, tag `v0.3.1` |
+| A Rust project and its dependencies | [Rust library](#the-rust-library), command package and Git tag | `peerdrop` and `peerdrop-cli` 0.3.2, tag `v0.3.2` |
 | An app and the command it runs | [Command replies and saved transfers](#the-command-and-its-json) | JSON `v: 1`, record requirements in `needs` |
 | An app and an [adapter crate](bindings/adapter-crates.md) | Each adapter has its own version | [Versions in this checkout](#kit-and-reports) |
 | A peer and the tests used to describe it | [Verification kit and packages](#kit-and-reports) | Kit 1.1.0, `report_version` 1 |
@@ -17,9 +17,9 @@ For example, both 0.3.0 and 0.3.1 speak the frozen protocol v2.0. A faster trans
 
 Use a [Conventional Commit](https://www.conventionalcommits.org/) title for the pull request. The squash merge keeps that title. Before 1.0.0, choose the larger increase required by either package and give both the same version.
 
-| Example change from 0.3.1 | Example title | Next release |
+| Example change from 0.3.2 | Example title | Next release |
 | --- | --- | --- |
-| Fix, speed improvement or compatible addition | `fix(cli): retry a lost connection` or `feat(cli): add a progress event` | 0.3.2 |
+| Fix, speed improvement or compatible addition | `fix(cli): retry a lost connection` or `feat(cli): add a progress event` | 0.3.3 |
 | An app must change its code, compiler or handling of command output | `feat(cli)!: replace a command option` | 0.4.0 |
 | Only the website changed | `docs(site): clarify when to approve a file` | Deploy the site |
 
@@ -47,7 +47,7 @@ An annotated tag on GitHub starts publication of the command archives. The two c
    ```
 3. The `package` workflow builds and tries the archive of every system. Only if all pass does it publish them, with the two installers. Done when `gh release view vVERSION` shows 12 files.
 
-If a release is broken, withdraw the affected archives and follow the registry checklist below for any published crates. Removing the GitHub release makes the latest installer use the preceding release. For `0.3.1` that is `0.3.0`, which speaks the same frozen protocol. Rolling back `0.3.0` to `0.2.0` returns to the draft. Publish the fix under a new version and keep the old tag intact.
+If a release is broken, withdraw the affected archives and follow the registry checklist below for any published crates. Removing the GitHub release makes the latest installer use the preceding release. For `0.3.2` that is `0.3.1`, which speaks the same frozen protocol. Rolling back `0.3.0` to `0.2.0` returns to the draft. Publish the fix under a new version and keep the old tag intact.
 
 ## Registry release checklist
 
@@ -137,7 +137,7 @@ The [verification kit](protocol/conformance.md), `peerdrop_kit`, is at 1.1.0. A 
 | --- | --- | --- |
 | `peerdrop-web` | 0.1.0 | WebAssembly for the browser demo |
 | `peerdrop-py` | 0.1.0 | Build the Python reference peer locally |
-| `peerdrop-local` | 0.3.1 | The private Node.js and Bun example takes the Rust library's version when packed |
+| `peerdrop-local` | 0.3.2 | The private Node.js and Bun example takes the Rust library's version when packed |
 | `peerdrop-localsend` | 0.1.0 | A Rust app can exchange files with LocalSend |
 | `peerdrop-sendme` | 0.1.0 | A Rust app can receive files from sendme |
 | `peerdrop-wormhole` | 0.1.1 | A Rust app can exchange files with Magic Wormhole programs |

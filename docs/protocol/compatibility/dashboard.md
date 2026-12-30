@@ -10,10 +10,10 @@ A saved result means the peer committed the file. A handoff cannot confirm a fin
 
 | Library | Tested on | Sides | Storage | Limits |
 | --- | --- | --- | --- | --- |
-| [peerdrop (Rust crate)](../../../crates/peerdrop/examples/swap.rs) 0.3.1 | Linux, Windows, macOS | initiator and acceptor | durable, or what the app's own destination says | Mobile apps need their own binding |
+| [peerdrop (Rust crate)](../../../crates/peerdrop/examples/swap.rs) 0.3.2 | Linux, Windows, macOS | initiator and acceptor | durable, or what the app's own destination says | Mobile apps need their own binding |
 | [peerdrop-web (WebAssembly)](../../../interop/web/README.md) 0.1.0 | Chromium | initiator and acceptor | durable or handed_off | Needs a relay. Firefox was sampled. Safari is untested |
 | [peerdrop-py (Python wheel)](../../../interop/python/examples/packed_pair.py) 0.1.0 | Linux, Windows, macOS | initiator and acceptor | durable | Reference peer, no stable API |
-| [peerdrop-local (Node.js and Bun)](../../../interop/node/swap.mjs) 0.3.1 | Linux, Windows | initiator | durable | Starts the installed command. Sends, fetches and checks, no inbox |
+| [peerdrop-local (Node.js and Bun)](../../../interop/node/swap.mjs) 0.3.2 | Linux, Windows | initiator | durable | Starts the installed command. Sends, fetches and checks, no inbox |
 
 ## Role reports
 

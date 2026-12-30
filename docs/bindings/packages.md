@@ -6,7 +6,7 @@ The Rust library and command have [release and rollback instructions](../version
 | --- | --- | --- |
 | Rust library | `scripts/sdk_package.py` builds a separate program on the packed crate | [`peerdrop` on crates.io](https://crates.io/crates/peerdrop) |
 | `peerdrop` command | Archives for Windows, Linux and macOS from `scripts/package.py`. A separate program exchanges files with it in `scripts/peerdrop-clean-room.sh` | [`peerdrop-cli` on crates.io](https://crates.io/crates/peerdrop-cli) |
-| Rust adapters for sendme and Magic Wormhole | [What each one does](adapter-crates.md) and what it was tested with | [`peerdrop-sendme`](https://crates.io/crates/peerdrop-sendme) and [`peerdrop-wormhole`](https://crates.io/crates/peerdrop-wormhole) on crates.io |
+| Rust adapters for LocalSend, sendme and Magic Wormhole | [What each one does](adapter-crates.md) and what it was tested with | [`peerdrop-localsend`](https://crates.io/crates/peerdrop-localsend), [`peerdrop-sendme`](https://crates.io/crates/peerdrop-sendme) and [`peerdrop-wormhole`](https://crates.io/crates/peerdrop-wormhole) on crates.io |
 | Browser (WebAssembly) | The [web page](../../interop/web/README.md) of this repository | An npm package |
 | Node.js, Bun | Private `peerdrop-local` package with TypeScript types for send, fetch and check | Stable host API, support on other platforms and npm release |
 | Python | A local `peerdrop-py` wheel. The independent peer exchanges files with the packed Rust crate | Stable SDK interface and PyPI release |
@@ -118,7 +118,7 @@ saved result needs a separate check of the same ID. Tests used Node 26.15.1
 on Windows x64, Node 26.13.1 on Linux x64 and Bun 1.5.0 on both systems.
 These versions record the trials. They do not set minimums.
 
-In your own app, install the tarball you built, for example `pnpm add ./peerdrop-local-0.3.1.tgz`.
+In your own app, install the tarball you built, for example `pnpm add ./peerdrop-local-0.3.2.tgz`.
 Supply absolute paths to a trusted executable, a private home, your file and an
 invitation file. Keep the delivery ID and home across restarts.
 
