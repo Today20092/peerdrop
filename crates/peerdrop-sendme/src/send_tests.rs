@@ -1,10 +1,11 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use iroh::endpoint::{Builder, QuicTransportConfig, RelayMode, VarInt, presets};
 use iroh_blobs::protocol::{GetManyRequest, ObserveRequest, PushRequest, Request};
 use noq_proto::congestion::{Controller, ControllerFactory};
 use peerdrop::{Canceller, Folder, FolderOptions, Outgoing, SendEnd, Source, SourceReader};
+use tokio::io::AsyncReadExt;
 
 use super::*;
 
@@ -269,27 +270,43 @@ async fn a_receiver_that_stopped_an_answer_and_left_can_come_back_at_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_slow_source_does_not_keep_the_place_of_one_that_left() {
-    let mut slow = file("a", &held(noise(100_000)));
-    let inner = slow.source.take().unwrap();
-    slow.source = Some(Source::new(
+async fn a_stuck_source_does_not_keep_the_place_of_one_that_left() {
+    let mut stuck = file("a", &held(noise(100_000)));
+    let inner = stuck.source.take().unwrap();
+    let opened = AtomicUsize::new(0);
+    stuck.source = Some(Source::new(
         move || -> BoxFuture<std::io::Result<SourceReader>> {
             let inner = inner.clone();
+            // The first is for the hash, and the second gives four blocks and then nothing.
+            let sticks = opened.fetch_add(1, Ordering::Relaxed) == 1;
             Box::pin(async move {
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                inner.open().await
+                let all = inner.open().await?;
+                if !sticks {
+                    return Ok(all);
+                }
+                let (nothing, open) = tokio::io::duplex(1);
+                std::mem::forget(open);
+                Ok(Box::pin(all.take(64 << 10).chain(nothing)) as SourceReader)
             })
         },
     ));
-    let sending = sending(vec![slow], Cancel::never()).await;
+    let sending = sending(vec![stuck], Cancel::never()).await;
     let from = device().await;
     let conn = sending.connect(&from).await;
-    let _lost = write(&conn, GetRequest::all(sending.root()).into()).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    conn.close(0u32.into(), b"");
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(sending.receive().await, [("a".to_owned(), noise(100_000))]);
-    assert!(sending.ended.await.unwrap().sent());
+    let mut cut = write(&conn, GetRequest::all(sending.root()).into()).await;
+    cut.read_exact(&mut vec![0; 64 << 10]).await.unwrap();
+    leave(conn).await;
+    // It has the four blocks, and asks for the rest.
+    let rest = ChunkRanges::from(bao_tree::ChunkNum(64)..);
+    let none = ChunkRanges::empty;
+    let ranges = ChunkRangesSeq::from_ranges([none(), none(), rest]);
+    let back = timeout(SILENCE, sending.connect(&from)).await;
+    let conn = back.expect("its place is still taken");
+    get(&conn, sending.root(), ranges).await;
+    leave(conn).await;
+    let report = timeout(SILENCE, sending.ended).await;
+    let report = report.expect("it still waits").unwrap();
+    assert_eq!(report.error, Some(Error::Unproven));
 }
 
 #[tokio::test(flavor = "multi_thread")]

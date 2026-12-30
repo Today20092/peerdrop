@@ -447,6 +447,7 @@ impl Shared {
                 return Err(match error {
                     Some(error) => error,
                     None if spent => Error::TooMuch,
+                    None if receiver_left(conn, &wrong) => Error::ConnectionLost,
                     None => {
                         debug_assert!(at >= FIRST_FILE, "{wrong}");
                         let reason = match wrong {
@@ -539,6 +540,12 @@ impl Shared {
             path: self.path,
         }
     }
+}
+
+/// Whether a read ended because `conn` closed, and not because of the source.
+fn receiver_left(conn: &Connection, wrong: &EncodeError) -> bool {
+    matches!(wrong, EncodeError::Io(error) if error.kind() == io::ErrorKind::ConnectionAborted)
+        && conn.close_reason().is_some()
 }
 
 /// Takes `bytes` from what may still be moved.
@@ -688,9 +695,9 @@ struct Reader<'a, 'b> {
     progress: Option<(&'a mut Progress<'b>, ChunkRanges, u64)>,
 }
 
-impl AsyncSliceReader for Reader<'_, '_> {
+impl Reader<'_, '_> {
     /// An error too when the source goes on after its last byte.
-    async fn read_at(&mut self, offset: u64, len: usize) -> io::Result<Bytes> {
+    async fn read(&mut self, offset: u64, len: usize) -> io::Result<Bytes> {
         if let Some((progress, new, before)) = &mut self.progress
             && progress.shown.elapsed() >= PROGRESS_EVERY
         {
@@ -733,6 +740,23 @@ impl AsyncSliceReader for Reader<'_, '_> {
         }
         self.last = (offset, bytes.into());
         Ok(self.last.1.clone())
+    }
+}
+
+impl AsyncSliceReader for Reader<'_, '_> {
+    /// Ends when the receiver leaves, as a source can take any time.
+    async fn read_at(&mut self, offset: u64, len: usize) -> io::Result<Bytes> {
+        let Some(conn) = self.progress.as_ref().map(|(progress, ..)| progress.conn) else {
+            return self.read(offset, len).await;
+        };
+        tokio::select! {
+            biased;
+            read = self.read(offset, len) => return read,
+            _ = conn.closed() => {}
+        }
+        // What comes before this block went out.
+        self.last = (offset, Bytes::new());
+        Err(io::ErrorKind::ConnectionAborted.into())
     }
 
     async fn size(&mut self) -> io::Result<u64> {
