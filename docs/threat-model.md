@@ -2,7 +2,9 @@
 
 ## What version 2 protects today
 
-PeerDrop encrypts the transfer between two programs and checks the key at each end. You decide whose key to trust. If a nearby name or a QR code is all you have, compare fingerprints face to face or by phone. See [version 2, §§2 and 8.1](protocol/peerdrop-v2.md).
+This page covers transfers in PeerDrop's own protocol, version 2. [What other protocols change](#what-other-protocols-change) covers LocalSend and sendme. Experiments are off by default. **No person outside the project has reviewed the security of PeerDrop**, and that includes the cryptography of spoken codes and pairing. See [what was reviewed](../SECURITY.md#what-nobody-outside-the-project-has-reviewed).
+
+PeerDrop encrypts the transfer between two programs and checks the key at each end. You decide whose key to trust. If a nearby name or a QR code is all you have, compare fingerprints face to face or by phone. A fingerprint has only about 40 bits. It helps two people check a key they already have, and software must compare the whole endpoint ID. See [version 2, §§2 and 8.1](protocol/peerdrop-v2.md).
 
 **Anyone who sees a secret link** can use its token within the issuer's limits to offer files to one destination or fetch from one share. A browser leaves the fragment out of the request to the web server. A compromised page or app that opens the link can still copy the token or substitute another destination. The messaging app, browser extensions and synced history may also have a copy. See [§§8.2 and 10.1](protocol/peerdrop-v2.md).
 
@@ -19,11 +21,18 @@ A lookup service sees the address of a device that asks and the endpoint ID it a
 Choose a policy on **both devices** before connecting. Each device can already have made lookups before it learns the other's policy. The session uses only paths both allow and stops sending files if none remain. See [§5](protocol/peerdrop-v2.md) for the exact rules.
 
 - `auto` is the default. It allows public services and relayed transfers.
-- `direct_only` keeps file bytes off relays. The policy permits public lookup and relay signalling. The Rust library and command still ask the public lookup service, but publish nothing there. They disable relays altogether, including for signalling.
-- `private_only` limits lookup and relays to the owner's list. System DNS still sees those servers' names unless you [supply a `dns://` resolver](commands.md#use-only-your-own-servers). Direct paths can still cross the internet.
+- `direct_only` keeps file bytes off relays. The policy permits public lookup and relay signalling. The Rust library and command still ask the public lookup service, but publish nothing there. With an HTTPS proxy set, they ask only the system's DNS. They disable relays altogether, including for signalling.
+- `private_only` limits lookup and relays to the owner's list. If you put `dht` on that list, strangers run it and can look up the relay of a device whose ID they know. System DNS still sees those servers' names unless you [supply a `dns://` resolver](commands.md#use-only-your-own-servers). Direct paths can still cross the internet.
 - `local_only` limits connections to local paths and excludes lookup services and relays. The command's [`--local` option alone](commands.md#stay-on-this-network) still allows nonlocal addresses in a link.
 
 [Platform limits](protocol/local-only-platforms.md#what-differs-by-platform) matter even with `local_only`. On macOS, encrypted packets can take another route until the next network check, which runs about every 100 ms during a transfer. A VPN that looks like a network card can count as local. The OS chooses the interface for nearby discovery, which can be a VPN.
+
+## What other protocols change
+
+An app can add a Rust crate that speaks another program's protocol ([rules for these crates](bindings/adapter-crates.md)). PeerDrop's route policies, tokens, pairing and `saved` receipts do not apply there. The `peerdrop` command does not use these crates.
+
+- **LocalSend** (`peerdrop-localsend`) connects directly over HTTPS on the local network. While it runs, it announces the device's name, model and certificate fingerprint to everyone on that network. A device that was only heard can claim any fingerprint. The best result a sender gets is `received`.
+- **sendme** (`peerdrop-sendme`) receives only. Whoever has the ticket can fetch the files while the sender runs. It uses a relay only if the app allows that relay. The sender hears nothing about what was saved.
 
 ## What stays on the device
 
