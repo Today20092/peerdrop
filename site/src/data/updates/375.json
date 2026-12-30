@@ -4,7 +4,7 @@
     {
       "kind": "fixed",
       "title": "Your Windows relay keeps running on battery",
-      "detail": "A relay set up with peerdrop relay install on Windows no longer stops on battery power or after 3 days. If you installed it with 0.3.1 or older, update PeerDrop and run peerdrop relay install again.",
+      "detail": "A relay set up with peerdrop relay install on Windows no longer stops on battery power or after 3 days. If you installed it with 0.3.1 or older, update PeerDrop and run peerdrop relay install again in a terminal opened as administrator.",
       "href": "/docs/commands#run-a-relay-for-others"
     }
   ]

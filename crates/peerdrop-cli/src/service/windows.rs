@@ -138,7 +138,10 @@ fn task_result(service: Service, code: Option<i32>, installing: bool) -> Result<
             Exit::Failed,
             "service_failed",
             match service {
-                Service::Relay => "Windows could not register or start the relay",
+                // 0.3.1 and older could install the relay only as administrator, who then owns the task.
+                Service::Relay => {
+                    "Windows could not register or start the relay. To replace a task that an administrator installed, use a terminal opened as administrator."
+                }
                 Service::Serve => {
                     "Windows could not register or start the receiver. An existing task may use another home."
                 }
@@ -202,6 +205,33 @@ function New-Object {
             assert!(said.starts_with(name), "{output:?}");
             assert!(!said.contains("current"), "{output:?}");
             assert!(said.trim_end().ends_with(" ended: True"), "{output:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn install_updates_a_relay_but_never_replaces_a_receiver() {
+        const SCHEDULER: &str = r#"
+$task = [pscustomobject]@{} | Add-Member -PassThru ScriptMethod Run { }
+$folder = [pscustomobject]@{} |
+    Add-Member -PassThru ScriptMethod RegisterTask { Write-Host "flags $($args[2])"; $task }
+function New-Object {
+    [pscustomobject]@{} |
+        Add-Member -PassThru ScriptMethod Connect { } |
+        Add-Member -PassThru ScriptMethod GetFolder { $folder }
+}
+"#;
+        for (service, flags) in [(Service::Relay, "flags 6"), (Service::Serve, "flags 2")] {
+            let output = Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command"])
+                .arg(format!("{SCHEDULER}{SCRIPT}"))
+                .env("PEERDROP_TASK_NAME", task_name(service))
+                .env("PEERDROP_TASK_XML", "<Task/>")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let said = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(said.trim(), flags, "{output:?}");
         }
     }
 
