@@ -291,29 +291,33 @@ impl Listeners {
         }
         let mut last = std::io::Error::from(std::io::ErrorKind::AddrNotAvailable);
         for own in targets {
-            if self.sockets.iter().any(|listener| listener.own == own) {
-                continue;
-            }
             let mut here = self.addr;
             if ip.is_unspecified() {
                 here.set_ip(own.0);
             }
-            let socket = match listen(here, own) {
-                Ok(socket) => socket,
-                Err(error) => {
-                    last = error;
-                    continue;
-                }
-            };
-            let port = socket.local_addr()?.port();
-            self.addr.set_port(port);
-            self.sockets.push(Listener { own, socket });
+            let bound = self.sockets.iter().filter(|l| l.own == own).count();
+            if bound == 0 {
+                let socket = match listen(here, own) {
+                    Ok(socket) => socket,
+                    Err(error) => {
+                        last = error;
+                        continue;
+                    }
+                };
+                self.addr.set_port(socket.local_addr()?.port());
+                self.sockets.push(Listener { own, socket });
+            }
             // Linux delivers a connection to this device's own LAN address
-            // over loopback. A socket kept to the LAN card won't hear it.
+            // over loopback. This second socket can fail independently. We
+            // only open it after the first and retire both together.
             #[cfg(any(target_os = "linux", target_os = "android"))]
-            if !own.0.is_loopback() {
-                here.set_port(port);
-                if let Ok(socket) = listen(here, (IpAddr::from([127, 0, 0, 1]), 0)) {
+            if bound < 2
+                && !own.0.is_loopback()
+                && let Some(local) = networks.interfaces().find(|(ip, _)| ip.is_loopback())
+                && local.1 != own.1
+            {
+                here.set_port(self.addr.port());
+                if let Ok(socket) = listen(here, local) {
                     self.sockets.push(Listener { own, socket });
                 }
             }
@@ -449,6 +453,35 @@ mod tests {
         assert_eq!(bound.ip(), addr.ip());
         let _client = TcpStream::connect(bound).await.unwrap();
         assert_eq!(here.accept().await.unwrap().0.local_addr().unwrap(), bound);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn retries_loopback_when_the_lan_listener_is_already_open() {
+        let nets = Networks::now();
+        let Some((_, lo)) = nets.interfaces().find(|(addr, _)| addr.is_loopback()) else {
+            return;
+        };
+        let Some((ip, _)) = nets
+            .interfaces()
+            .find(|(ip, index)| ip.is_ipv4() && *index != lo)
+        else {
+            return;
+        };
+        let local = (IpAddr::from([127, 0, 0, 1]), 0);
+        let taken = listen(SocketAddr::new(ip, 0), local).unwrap();
+        let bound = taken.local_addr().unwrap();
+        let here = LanTcp::bind(&[1; 32], bound).unwrap();
+        assert_eq!(here.reachable(), [bound]);
+        drop(taken);
+        here.refresh();
+        // The kernel can deliver a local connection to the first socket
+        // too. Check that the port on loopback is actually occupied again.
+        let error = listen(bound, local).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
+        let _client = TcpStream::connect(bound).await.unwrap();
+        assert_eq!(here.accept().await.unwrap().0.local_addr().unwrap(), bound);
+        assert!(!here.link_changed());
     }
 
     #[cfg(target_os = "linux")]
