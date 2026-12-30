@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-30",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Reach more devices from your own app",
+      "detail": "A Rust app with its own iroh endpoint can now connect with Dialer. If a device does not answer within 2 seconds, it also tries each direct address alone, as PeerDrop itself does."
+    }
+  ]
+}

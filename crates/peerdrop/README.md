@@ -7,6 +7,7 @@ It speaks version 1 of the protocol, `/peerdrop/1`, and [version 2](https://gith
 | Module             | What it does                                                                       |
 | ------------------ | ---------------------------------------------------------------------------------- |
 | `Node`             | A peer on its own iroh endpoint: makes links, connects, serves, finds peers nearby |
+| `Dialer`           | Connects from an iroh endpoint of your own, also when only one address of the peer works |
 | `Session`          | The asking side: send, fetch, ask what became of a delivery                        |
 | `Host` and `serve` | The answering side: who may send, and where files land                             |
 | `Folder`           | Saves into one folder: no overwriting, no way out of it, resumes cut-off files     |
@@ -30,7 +31,19 @@ You need Rust 1.92 and a C compiler. The library includes the Windows discovery 
 
 [`examples/swap.rs`](examples/swap.rs) is a whole program that sends to a link and fetches from one. `scripts/peerdrop-clean-room.sh` builds it with the lines above in an empty folder outside this repository, and exchanges files with the `peerdrop` command.
 
-A program that already has an iroh endpoint needs no `Node`: accept connections on `peerdrop::ALPN` and `peerdrop::v2::ALPN`, pass them to `serve`, and start a `Session` on its own connections.
+A program that already has an iroh endpoint needs no `Node`: accept connections on `peerdrop::ALPN` and `peerdrop::v2::ALPN`, pass them to `serve`, and start a `Session` on its own connections. Make those with `Dialer`, not with the endpoint, as `Node` does:
+
+```rust,ignore
+let dialer = peerdrop::Dialer::new(endpoint.clone()); // one for as long as the endpoint
+let conn = dialer.connect(peer, peerdrop::v2::ALPN, ConnectOptions::new()).await?;
+// At the end, so that the last messages get out:
+dialer.close().await;
+endpoint.close().await;
+```
+
+A peer can have an address whose answers get lost, for example on a phone with a VPN. The endpoint alone then never connects, although another address works.
+
+`Dialer` then tries each address alone from new sockets. It leaves that out for an endpoint that keeps off a network on purpose: one that only uses relays, or is bound to one address.
 
 Use `peerdrop::v2::transport()` for PeerDrop's QUIC settings. If your app sets its own windows or keep-alive interval, pass `peerdrop::v2::congestion()` to the transport builder's `congestion_controller_factory` so idle traffic does not limit the next transfer.
 
