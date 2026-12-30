@@ -172,7 +172,7 @@ async fn handle(
             // Nothing can be sent to one that takes plain HTTP only.
             if !http
                 && seen.peer.fingerprint != local.shared.identity.fingerprint()
-                && (seen.proven || local.news(&seen.peer))
+                && local.news(&seen)
             {
                 host.seen(seen);
             }

@@ -27,6 +27,8 @@
 //! - An accepted sender moves 16 KiB in each idle period, or the rest of a file.
 //! - A connection of an address without the open session lasts two idle periods
 //!   at most.
+//! - [`Host::seen`] hears of one device three times in 5 s at most, and of one
+//!   address twelve times.
 //!
 //! `Debug` of offers, reports and sightings prints names and addresses: keep it
 //! out of logs that leave the device.
@@ -74,6 +76,8 @@ pub use tls::Identity;
 pub const PORT: u16 = 53317;
 /// How long a transfer may go without progress.
 const IDLE: Duration = Duration::from_secs(30);
+/// The most an app can set: a clock cannot count to any `Duration`.
+const MOST_IDLE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// How a device describes itself. Never proof of who it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,7 +113,8 @@ pub struct Offer {
     pub id: String,
     pub sender: Seen,
     /// Files, each with a checked `path` and a `size`. The names are still the
-    /// sender's words.
+    /// sender's words, and hidden characters can make a program look like a
+    /// picture: show them through [`peerdrop::path::visible`].
     pub items: Vec<Item>,
 }
 
@@ -210,7 +215,10 @@ struct Shared {
     /// new run.
     tries: Mutex<pin::Tries>,
     noes: Mutex<pin::Tries>,
+    /// What was heard lately, from devices that did not prove who they are and
+    /// from those that did, so that made-up ones cannot crowd these out.
     heard: Mutex<discovery::Heard>,
+    proven: Mutex<discovery::Heard>,
 }
 
 impl LocalSend {
@@ -227,6 +235,7 @@ impl LocalSend {
                 tries: Mutex::default(),
                 noes: Mutex::default(),
                 heard: Mutex::default(),
+                proven: Mutex::default(),
             }),
             listen: None,
             idle: IDLE,
@@ -242,10 +251,10 @@ impl LocalSend {
     }
 
     /// How long a transfer may go without progress before it ends, 30 s by
-    /// default.
+    /// default and a day at most.
     #[must_use]
     pub fn idle_timeout(mut self, idle: Duration) -> Self {
-        self.idle = idle;
+        self.idle = idle.min(MOST_IDLE);
         self
     }
 
@@ -303,11 +312,17 @@ impl LocalSend {
         }
     }
 
-    /// Whether an unproven sighting of `peer` is passed on now.
-    fn news(&self, peer: &Peer) -> bool {
-        let heard = self.shared.heard.lock();
-        let mut heard = heard.unwrap_or_else(std::sync::PoisonError::into_inner);
-        heard.news(peer, std::time::Instant::now())
+    /// Whether `seen` is passed on now.
+    fn news(&self, seen: &Seen) -> bool {
+        let heard = if seen.proven {
+            &self.shared.proven
+        } else {
+            &self.shared.heard
+        };
+        let mut heard = heard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        heard.news(&seen.peer, std::time::Instant::now())
     }
 
     /// Whether the open or accepted offer is from `ip`.

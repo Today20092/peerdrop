@@ -33,7 +33,7 @@ struct Lookups {
     asking: HashSet<String>,
 }
 
-/// Who was listed lately without proving who it is.
+/// Who was listed lately.
 #[derive(Default)]
 pub(crate) struct Heard(Vec<(String, IpAddr, Instant)>);
 
@@ -57,6 +57,8 @@ impl Heard {
 /// Runs until dropped.
 pub(crate) async fn run(local: LocalSend, host: Arc<dyn Host>) {
     let mut socket = None;
+    // The networks that `socket` is on.
+    let mut joined = Vec::new();
     let mut lookups = Lookups::default();
     let mut tick = tokio::time::interval(ANNOUNCE_EVERY);
     let mut buf = vec![0u8; 16 * 1024];
@@ -73,13 +75,15 @@ pub(crate) async fn run(local: LocalSend, host: Arc<dyn Host>) {
                 lookups.asking.remove(&key(&peer));
             }
             _ = tick.tick() => {
-                let ours: Vec<_> = host
-                    .interfaces()
-                    .into_iter()
-                    .filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
-                    .collect();
-                if ours.is_empty() {
+                let mut ours = host.interfaces();
+                ours.retain(|ip| !ip.is_loopback() && !ip.is_unspecified());
+                ours.sort_unstable();
+                // A new socket leaves the networks that the app took off.
+                if ours != joined {
                     socket = None;
+                    joined.clone_from(&ours);
+                }
+                if ours.is_empty() {
                     continue;
                 }
                 // No multicast here: the server still answers who finds it.
@@ -96,7 +100,11 @@ pub(crate) async fn run(local: LocalSend, host: Arc<dyn Host>) {
                 announce(socket, &ours, &message).await;
             }
             got = heard_from => {
-                let Ok((n, from)) = got else { continue };
+                let Ok((n, from)) = got else {
+                    // It may fail again at once.
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                };
                 heard(&local, &host, &mut lookups, &buf[..n], from.ip().to_canonical());
             }
         }
@@ -130,10 +138,10 @@ fn heard(
     if seen.peer.fingerprint == local.shared.identity.fingerprint() {
         return;
     }
-    let peer = seen.peer.clone();
-    if !local.news(&peer) {
+    if !local.news(&seen) {
         return;
     }
+    let peer = seen.peer.clone();
     host.seen(seen);
     if !announced || lookups.tasks.len() >= LOOKUPS || !lookups.asking.insert(key(&peer)) {
         return;

@@ -106,7 +106,29 @@ async fn start_with(alias: &str, pin: Option<&str>) -> Device {
 
 async fn start_as(alias: &str, pin: Option<&str>, answer_within: Duration) -> Device {
     let identity = Identity::generate().unwrap();
-    let local = device(identity.clone());
+    start_local(
+        alias,
+        pin,
+        answer_within,
+        identity.clone(),
+        device(identity),
+    )
+    .await
+}
+
+async fn start_idle(alias: &str, idle: Duration) -> Device {
+    let identity = Identity::generate().unwrap();
+    let local = device(identity.clone()).idle_timeout(idle);
+    start_local(alias, None, WAIT, identity, local).await
+}
+
+async fn start_local(
+    alias: &str,
+    pin: Option<&str>,
+    answer_within: Duration,
+    identity: Identity,
+    local: LocalSend,
+) -> Device {
     let (offers_tx, offers) = mpsc::unbounded_channel();
     let (finished_tx, finished) = mpsc::unbounded_channel();
     let (seen_tx, seen) = mpsc::unbounded_channel();
@@ -587,6 +609,32 @@ async fn register_info_and_probe_say_who_answered() {
     assert_eq!(caller.info.alias, "Alpha");
     assert_eq!(a.info(&b.peer()).await.unwrap(), registered);
     assert_eq!(a.probe(b.peer().addr).await.unwrap(), registered);
+    // One device is passed on only so often, whatever it calls itself.
+    for n in 0..5 {
+        a.register(&profile(&format!("Alpha {n}")), &b.peer())
+            .await
+            .unwrap();
+    }
+    let more = std::iter::from_fn(|| b.seen.try_recv().ok()).count();
+    assert_eq!(more, 2);
+}
+
+/// A transfer with the longest idle time there is.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_endless_idle_time_is_shortened_and_empty_files_end_once_sent() {
+    let mut b = start_idle("Bravo", Duration::MAX).await;
+    let a = device(Identity::generate().unwrap()).idle_timeout(Duration::MAX);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let events = Events::new({
+        let seen = seen.clone();
+        move |event| seen.lock().unwrap().push(event)
+    });
+    let sending = send(&a, b.peer(), vec![file("a", b"")], Cancel::never(), events);
+    b.accept().await;
+    assert_eq!(ends(&done(sending).await), [SendEnd::Received]);
+    assert_eq!(statuses(&b.report().await), [(Status::Saved, None)]);
+    let sent = |e: &&Event| **e == Event::AllSent;
+    assert_eq!(seen.lock().unwrap().iter().filter(sent).count(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

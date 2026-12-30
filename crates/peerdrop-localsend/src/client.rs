@@ -627,8 +627,10 @@ impl LocalSend {
                 .sum::<u64>()
         };
         let mut told = 0;
-        let mut all_sent = false;
-        let mut tell = |now: u64| {
+        // Nothing is, if the device took no file.
+        let mut all_sent = meters.is_empty();
+        // Bytes do not tell when empty files are over: `over` does.
+        let mut tell = |now: u64, over: bool| {
             if now != told {
                 told = now;
                 events.emit(Event::Progress {
@@ -636,7 +638,7 @@ impl LocalSend {
                     total: Some(total),
                 });
             }
-            if now == total && !all_sent {
+            if now == total && (total > 0 || over) && !all_sent {
                 all_sent = true;
                 events.emit(Event::AllSent);
             }
@@ -680,7 +682,7 @@ impl LocalSend {
                         abandon = true;
                         break;
                     }
-                    tell(now);
+                    tell(now, false);
                 }
             }
         }
@@ -696,7 +698,7 @@ impl LocalSend {
             };
             report.items[*i].end = unanswered(meter, *size, otherwise);
         }
-        tell(sent());
+        tell(sent(), waiting.is_empty() && report.error.is_none());
         Ok(())
     }
 }
