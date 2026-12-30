@@ -156,7 +156,7 @@ export const peerdrop: Project = {
   choose:
     "you want unrelated apps to exchange files under one protocol, with consent and resume written into it.",
   licence: "MIT or Apache 2.0",
-  release: "PeerDrop 0.3.0, protocol v2.0 frozen",
+  release: "PeerDrop 0.3.1, protocol v2.0 frozen",
   releaseSources: [
     { label: "Status", href: "/status" },
     { label: "Versions", href: "/docs/versioning" },
@@ -171,7 +171,7 @@ export const peerdrop: Project = {
     library: {
       mark: "part",
       answer: "Rust",
-      note: "From the Git tag v0.3.0, or from crates.io after it lists 0.3.0. Other language bindings are still experimental.",
+      note: "The Rust library is on crates.io. Other language bindings are still experimental.",
       sources: [
         { label: "Rust library", href: "/docs/rust" },
         { label: "Status", href: "/status" },
@@ -717,7 +717,7 @@ export const behind: { title: string; body: string; sources: Source[] }[] = [
   },
   {
     title: "Language packages outside Rust are experimental",
-    body: "Download the command from GitHub. Get the Rust library from Git or from crates.io once it lists 0.3.0. The Node and Python packages are local examples.",
+    body: "Download the command from GitHub or install peerdrop-cli from crates.io. The Rust library is on crates.io as peerdrop. The Node and Python packages are local examples.",
     sources: [{ label: "The release, #45", href: `${repo}/issues/45` }],
   },
   {

@@ -8,7 +8,7 @@
 
 ## Install the command
 
-The installers use the latest published release. For protocol v2.0, use [v0.3.0](https://github.com/Today20092/peerdrop/releases/tag/v0.3.0) and confirm the result with `peerdrop --version`.
+The installers use the latest published release. Check `peerdrop --version` after installation. [Version 0.3.0](https://github.com/Today20092/peerdrop/releases/tag/v0.3.0) was the first release to implement the frozen v2.0 rules.
 
 On Linux and macOS:
 
@@ -27,10 +27,10 @@ This puts the program for your system into `~/.local/bin`, after it compared the
 There are archives for Windows (x86_64), Linux (x86_64, aarch64) and macOS (arm64, x86_64). For another system, build it with [Rust](https://rustup.rs) and a C compiler:
 
 ```sh
-cargo install --locked --git https://github.com/Today20092/peerdrop --tag v0.3.0 peerdrop-cli
+cargo install --locked peerdrop-cli
 ```
 
-For a registry install, use `cargo install --locked --version '=0.3.0' peerdrop-cli` once [the crate](https://crates.io/crates/peerdrop-cli/0.3.0) is available. Check `peerdrop --version` before switching an app or a job. To build a different revision, replace `--tag v0.3.0` with `--rev COMMIT`. See [upgrading and rolling back](versioning.md#move-to-version-2).
+This installs the latest [command on crates.io](https://crates.io/crates/peerdrop-cli). To build a particular revision, run `cargo install --locked --git https://github.com/Today20092/peerdrop --rev COMMIT peerdrop-cli` with the commit you tested. See [upgrading and rolling back](versioning.md#move-to-version-2).
 
 To do it by hand, take an archive and its checksum from [the releases](https://github.com/Today20092/peerdrop/releases). Compare them, unpack the archive, and put the folder on your `PATH`:
 

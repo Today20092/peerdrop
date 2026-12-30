@@ -1,6 +1,6 @@
 # What version 2.0 supports
 
-See the [release checks](benchmarks/release-verification.md#version-20-checks) for the revisions, platforms and test results behind this list. Each archive has a SHA-256 checksum. Wait for the [v0.3.0 downloads](https://github.com/Today20092/peerdrop/releases/tag/v0.3.0) before switching and check `peerdrop --version`.
+See the [release checks](benchmarks/release-verification.md#version-20-checks) for the revisions, platforms and test results behind this list. Each archive has a SHA-256 checksum. Choose a [download for your system](https://github.com/Today20092/peerdrop/releases/latest) and check that `peerdrop --version` reports 0.3.0 or later.
 
 On Windows and Linux, both the Rust command and the Python peer passed all 927 checks at [`e8623c69`](https://github.com/Today20092/peerdrop/commit/e8623c69f9483badda0ea9615fd3a1f80e115e1a) before the freeze. The [published reports](protocol/compatibility/dashboard.md) identify each tested build and the exact contract it ran against.
 

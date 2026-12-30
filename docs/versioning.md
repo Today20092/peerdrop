@@ -7,10 +7,10 @@ Three things have versions of their own. A new version of one does not mean a ne
 | What | Its version | Today |
 | --- | --- | --- |
 | The protocol between two peers | A whole number, in `/peerdrop/1` and `/peerdrop/2` | 1 and 2 are frozen |
-| The Rust library, `peerdrop` | [Cargo's rules](https://doc.rust-lang.org/cargo/reference/semver.html) | `0.3.0` |
-| The command, `peerdrop-cli`, and its JSON output | `peerdrop --version` | `0.3.0` |
+| The Rust library, `peerdrop` | [Cargo's rules](https://doc.rust-lang.org/cargo/reference/semver.html) | `0.3.1` |
+| The command, `peerdrop-cli`, and its JSON output | `peerdrop --version` | `0.3.1` |
 
-PeerDrop 0.3.0 implements the frozen protocol v2.0. The Rust API and command are still on the 0.x release line. Their 1.0 milestone depends on [the public transfer API](https://github.com/Today20092/peerdrop/issues/164) and [the Waft integration](https://github.com/Today20092/waft/issues/843).
+PeerDrop 0.3.1 uses the same frozen protocol v2.0 as 0.3.0. The Rust API and command are still on the 0.x release line. Their 1.0 milestone depends on [the public transfer API](https://github.com/Today20092/peerdrop/issues/164) and [the Waft integration](https://github.com/Today20092/waft/issues/843).
 
 ## Move to version 2
 
@@ -30,7 +30,7 @@ An annotated tag on GitHub starts publication of the command archives. The two c
    ```
 3. The `package` workflow builds and tries the archive of every system. Only if all pass does it publish them, with the two installers. Done when `gh release view vVERSION` shows 12 files.
 
-If a release is broken, withdraw the affected archives and follow the registry checklist below for any published crates. Removing the GitHub release makes the latest installer use the preceding release. For `0.3.0` that is `0.2.0`, which speaks a draft. Publish the fix under a new version and keep the old tag intact.
+If a release is broken, withdraw the affected archives and follow the registry checklist below for any published crates. Removing the GitHub release makes the latest installer use the preceding release. For `0.3.1` that is `0.3.0`, which speaks the same frozen protocol. Rolling back `0.3.0` to `0.2.0` returns to the draft. Publish the fix under a new version and keep the old tag intact.
 
 ## Registry release checklist
 

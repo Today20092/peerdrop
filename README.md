@@ -27,7 +27,7 @@ PeerDrop gives apps, browsers and AI agents an open protocol for sending files a
 
 ## Send a file
 
-Install the command on both computers. The installers use the latest published release. For protocol v2.0, check that `peerdrop --version` reports `0.3.0` before switching. On Linux and macOS:
+Install the command on both computers. The installers use the latest published release. For protocol v2.0, check that `peerdrop --version` reports `0.3.0` or later before switching. On Linux and macOS:
 
 ```sh
 curl -fsSL https://github.com/Today20092/peerdrop/releases/latest/download/install.sh | sh
