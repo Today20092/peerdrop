@@ -19,9 +19,9 @@ pub(crate) use alone::unanswered;
 ///
 /// Those tries have new sockets on all networks, so they are left out where the
 /// endpoint has none, such as one that only uses relays or is bound to one
-/// network. They have the [transport settings](crate::v2::transport) of
-/// PeerDrop, unless the options of the dial have others, and no other setting
-/// of the endpoint.
+/// network. They skip what else you set on your endpoint, such as its hooks. If
+/// those keep peers out, dial with the endpoint. They have the [transport
+/// settings](crate::v2::transport) of PeerDrop, unless the options have others.
 ///
 /// Keep one for as long as the endpoint, and [`close`](Self::close) it with it.
 /// In a browser, which only has relays, it dials like the endpoint.
@@ -224,11 +224,11 @@ mod alone {
             alpn: &[u8],
             options: &ConnectOptions,
         ) -> Option<Connection> {
-            let relays = self.relays.as_deref().filter(|relays| relays.free());
             let mut tried = BTreeSet::new();
             let mut tries = FuturesUnordered::new();
             let learn = Instant::now() + LEARN;
             loop {
+                let relays = self.relays.as_deref().filter(|relays| relays.free());
                 let found = endpoint.remote_info(addr.id).await;
                 let found = found.into_iter().flat_map(|info| info.into_addrs());
                 let found: BTreeSet<TransportAddr> = found.map(Into::into).collect();
@@ -602,5 +602,38 @@ pub(crate) mod tests {
         here.close().await;
         there.close().await;
         accepted.await.unwrap();
+    }
+
+    /// A lookup can find a second address long after the first look.
+    #[tokio::test]
+    async fn a_relay_that_came_into_use_meanwhile_is_not_tried() {
+        let there = endpoint(MemoryLookup::new()).await;
+        let dead = way_to(&there, Duration::ZERO, false).await;
+        for used in [false, true] {
+            let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", relay.local_addr().unwrap());
+            let url: iroh::RelayUrl = url.parse().unwrap();
+            let here = endpoint(MemoryLookup::new()).await;
+            let dialer = Dialer::with_relays(here.clone(), Private::default());
+            let addr = EndpointAddr::new(there.id()).with_relay_url(url);
+            let options = ConnectOptions::new();
+            let tries = dialer.alone.one_by_one(&here, &addr, v2::ALPN, &options);
+            let found = async {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                if used {
+                    dialer.serves();
+                }
+                let found = EndpointAddr::new(there.id()).with_ip_addr(dead);
+                let _ = here.connect(found, v2::ALPN).await;
+            };
+            let tried = tokio::select! {
+                _ = async { tokio::join!(tries, found) } => unreachable!("nobody answers"),
+                came = relay.accept() => came.is_ok(),
+                () = tokio::time::sleep(Duration::from_secs(4)) => false,
+            };
+            assert_eq!(tried, !used);
+            here.close().await;
+        }
+        there.close().await;
     }
 }
