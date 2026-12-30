@@ -42,6 +42,8 @@ pub const MAX_FILES: usize = 100_000;
 const MAX_NAMES: u64 = 16 << 20;
 /// How long the sender may be silent.
 const SILENCE: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
+/// How long the whole list may take, as nobody sees progress before it is here.
+const LISTING: Duration = Duration::from_secs(300);
 /// How much goes to the destination at once.
 const PIECE: usize = 256 * 1024;
 /// How often a receive reports progress, at most.
@@ -56,8 +58,7 @@ pub enum Error {
     NotATicket,
     #[error("{0} is not supported")]
     Unsupported(&'static str),
-    /// The ticket has no address of the sender, only relays that the app did not
-    /// allow.
+    /// The sender is reached only over a relay that the app did not allow.
     #[error("the sender can be reached only over a relay that was not allowed")]
     RelayNotAllowed,
     #[error("the sender could not be reached")]
@@ -141,9 +142,9 @@ impl Ticket {
 /// Asks the sender of `ticket` for the names and the sizes of its files.
 ///
 /// Of the relays that the ticket names only those in `relays` are used, so an
-/// empty list means direct connections. The endpoint is the app's: one with an
-/// address lookup may also ask that where the sender is, and its own relays are
-/// its own choice.
+/// empty list means direct connections. The endpoint is the app's, and one with
+/// an address lookup may also ask that where the sender is. A connection that
+/// then takes another relay ends with [`Error::RelayNotAllowed`].
 pub async fn receive(
     endpoint: &Endpoint,
     ticket: &Ticket,
@@ -151,10 +152,7 @@ pub async fn receive(
     cancel: Cancel,
 ) -> Result<Incoming, Error> {
     let named = ticket.0.addr();
-    let allowed = named.addrs.iter().filter(|addr| match addr {
-        TransportAddr::Relay(url) => relays.contains(url),
-        _ => true,
-    });
+    let allowed = named.addrs.iter().filter(|addr| permitted(addr, relays));
     let addr = EndpointAddr::from_parts(named.id, allowed.cloned());
     if addr.is_empty() && !named.is_empty() {
         return Err(Error::RelayNotAllowed);
@@ -162,7 +160,10 @@ pub async fn receive(
     let dial = endpoint.connect(addr, iroh_blobs::ALPN);
     let conn = answered(&cancel, dial).await?;
     let conn = conn.map_err(|_| Error::Unreachable)?;
-    let (hashes, files) = listing(&conn, ticket.0.hash(), &cancel).await?;
+    on_allowed_way(&conn, relays)?;
+    let listed = timeout(LISTING, listing(&conn, ticket.0.hash(), &cancel)).await;
+    let (hashes, files) = listed.map_err(|_| Error::TimedOut)??;
+    on_allowed_way(&conn, relays)?;
     Ok(Incoming {
         id: peerdrop::token::new_id(),
         files,
@@ -170,8 +171,50 @@ pub async fn receive(
         root: ticket.0.hash(),
         hashes,
         cancel,
+        relays: relays.to_vec(),
         _endpoint: endpoint.clone(),
     })
+}
+
+fn permitted(way: &TransportAddr, relays: &[RelayUrl]) -> bool {
+    !matches!(way, TransportAddr::Relay(url) if !relays.contains(url))
+}
+
+/// An error when `conn` uses a relay that the app did not allow, which an
+/// address lookup or the endpoint's own settings can bring.
+fn on_allowed_way(conn: &Connection, relays: &[RelayUrl]) -> Result<(), Error> {
+    let paths = conn.paths();
+    let mut used = paths.iter().filter(|path| path.is_selected());
+    if used.all(|path| permitted(path.remote_addr(), relays)) {
+        Ok(())
+    } else {
+        Err(Error::RelayNotAllowed)
+    }
+}
+
+/// The names in `meta`, which has to hold `count` of them. The number comes
+/// first, so that a false one costs no memory.
+fn names(meta: &[u8], count: usize) -> Result<CollectionMeta, Error> {
+    let malformed = |_| Error::Protocol("malformed names");
+    let ((_, said), _) = postcard::take_from_bytes::<([u8; 13], u64)>(meta).map_err(malformed)?;
+    if said != count as u64 {
+        return Err(Error::Protocol("another number of names than files"));
+    }
+    let meta: CollectionMeta = postcard::from_bytes(meta).map_err(malformed)?;
+    if meta.check_header() {
+        Ok(meta)
+    } else {
+        Err(Error::Protocol("malformed names"))
+    }
+}
+
+/// `size` as a sender claims it. bao-tree cannot count further than a `usize`
+/// before it proves one.
+fn countable(size: u64) -> Result<u64, Error> {
+    match usize::try_from(size) {
+        Ok(_) => Ok(size),
+        Err(_) => Err(Error::Unsupported("a file this large on this system")),
+    }
 }
 
 /// What `work` with the sender gives, unless the app stops it or the sender is
@@ -202,17 +245,13 @@ async fn listing(
     let (end, list) = whole(at.next(), most, cancel).await?;
     let list = HashSeq::new(list).ok_or(Error::Protocol("a malformed list"))?;
     let mut hashes = list.iter();
-    let names = hashes.next().ok_or(Error::Protocol("an empty list"))?;
+    let of_names = hashes.next().ok_or(Error::Protocol("an empty list"))?;
     let hashes: Vec<Hash> = hashes.collect();
     let EndBlobNext::MoreChildren(at) = end.next() else {
         return Err(Error::Protocol("no names"));
     };
-    let (mut end, meta) = whole(at.next(names), MAX_NAMES, cancel).await?;
-    let meta: CollectionMeta =
-        postcard::from_bytes(&meta).map_err(|_| Error::Protocol("malformed names"))?;
-    if !meta.check_header() || meta.names().len() != hashes.len() {
-        return Err(Error::Protocol("malformed names"));
-    }
+    let (mut end, meta) = whole(at.next(of_names), MAX_NAMES, cancel).await?;
+    let meta = names(&meta, hashes.len())?;
 
     let mut files = Vec::with_capacity(hashes.len());
     let mut total = 0u64;
@@ -224,6 +263,7 @@ async fn listing(
             return Err(Error::Protocol("a file is missing"));
         };
         let (mut at, size) = answered(cancel, at.next(*hash).next()).await??;
+        let size = countable(size)?;
         end = loop {
             match answered(cancel, at.next()).await? {
                 BlobContentNext::More((next, piece)) => {
@@ -318,6 +358,7 @@ pub struct Incoming {
     root: Hash,
     hashes: Vec<Hash>,
     cancel: Cancel,
+    relays: Vec<RelayUrl>,
     /// The connection ends with the last handle to its endpoint.
     _endpoint: Endpoint,
 }
@@ -369,7 +410,8 @@ impl Incoming {
         if error == Some(Error::Cancelled) {
             for item in &take {
                 let result = &mut place(&mut items, item).result;
-                if !result.arrived() {
+                // One that could not be saved keeps its own reason.
+                if result.reason == Some(FailReason::NotReceived) {
                     *result = ItemResult::new(&item.id, Status::Cancelled);
                 }
             }
@@ -472,7 +514,12 @@ impl Incoming {
             // A cancel ends only the wait for the sender, never a write.
             let next = answered(&self.cancel, at.next());
             let (next, got) = match self.unless(accepted, next).await {
-                Ok(BlobContentNext::More((next, Ok(got)))) => (next, got),
+                Ok(BlobContentNext::More((next, Ok(got)))) => {
+                    if let Err(error) = on_allowed_way(&self.conn, &self.relays) {
+                        break Err(error);
+                    }
+                    (next, got)
+                }
                 Ok(BlobContentNext::More((_, Err(error)))) => break Err(error.into()),
                 Ok(BlobContentNext::Done(end)) => break Ok(end),
                 Err(error) => break Err(error),

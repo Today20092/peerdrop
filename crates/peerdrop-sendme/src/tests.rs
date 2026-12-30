@@ -121,9 +121,24 @@ async fn a_relay_is_used_only_when_the_app_allows_it() {
     let addr = EndpointAddr::new(id).with_relay_url(relay.clone());
     let ticket = BlobTicket::new(addr, Hash::new(b""), BlobFormat::HashSeq);
     let ticket: Ticket = ticket.to_string().parse().unwrap();
-    assert_eq!(ticket.relays(), [relay]);
+    assert_eq!(ticket.relays(), std::slice::from_ref(&relay));
+    let way = TransportAddr::Relay(relay.clone());
+    assert!(permitted(&way, &[relay]) && !permitted(&way, &[]));
     assert_eq!(ask(&ticket).await.unwrap_err(), Error::RelayNotAllowed);
     assert_eq!(format!("{ticket:?}"), "Ticket(…)");
+}
+
+#[test]
+fn a_false_number_of_names_is_refused_before_they_are_read() {
+    let two = [("a", Hash::new(b"a")), ("b", Hash::new(b"b"))];
+    let meta = two.into_iter().collect::<Collection>().to_blobs();
+    let meta = meta.into_iter().next().unwrap();
+    assert_eq!(names(&meta, 2).unwrap().names(), ["a", "b"]);
+    let wrong = Err(Error::Protocol("another number of names than files"));
+    assert_eq!(names(&meta, 1), wrong);
+    let many = [&meta[..13], &[0xff, 0xff, 0xff, 0x7f], &[0; 64]].concat();
+    assert_eq!(names(&many, 2), wrong);
+    assert!(names(&meta[..5], 2).is_err());
 }
 
 #[test]
