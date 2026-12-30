@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-28",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Keep saving while another program cleans up",
+      "detail": "Windows receivers now wait a little longer when another program is removing the folder used for unfinished transfers. This can prevent a file from being reported as not saved.",
+      "href": "/docs/commands#when-it-did-not-arrive"
+    }
+  ]
+}

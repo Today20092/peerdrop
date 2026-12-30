@@ -1,6 +1,6 @@
 # PeerDrop v2: peer-to-peer file transfer protocol
 
-- **Status:** Draft for implementation. It is frozen with the v2.0 release. Until then, a change to a rule changes this file, the [schema](schema/peerdrop-v2.schema.json) and the [vectors](fixtures) together.
+- **Status:** Frozen at 2.0 for `/peerdrop/2`. This covers the baseline and seven capabilities (§4.3), including their [schema](schema/peerdrop-v2.schema.json) and [test vectors](fixtures). The `x-` experiments (§4.4 and §11) and their vectors may change.
 - **Wire name (ALPN):** `/peerdrop/2`. **Link:** `peerdrop://v2/...`. **`protocol`:** `2`.
 - **Licence:** CC0-1.0, or MIT OR Apache-2.0, at your option.
 

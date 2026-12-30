@@ -27,7 +27,7 @@ digest. Each names the program, its version, the assessment and the test date, s
 when a later build has another result. Link it to the report, not to this project's home page.
 
 ```md
-[![peerdrop-cli 0.1.0: historical](badges/peerdrop-cli.svg)](peerdrop-cli.json)
+[![peerdrop-cli 0.3.0: manual-pending](badges/peerdrop-cli.svg)](peerdrop-cli.json)
 ```
 
 Only `verified-role` and `reproduced-pair` are green. Every partial, stale, expired, withdrawn or
@@ -37,8 +37,8 @@ self-reported result is grey, and a failed one is red. Write the badges again wi
 
 | Collection | Source and limits |
 | --- | --- |
-| `libraries` | What an app can build on today, with an example each. None is on a package registry. `platforms` names where a [package check](../../bindings/packages.md) or the test suite ran, not every system that may work. |
-| `roles` | Six [kit reports](README.md). The two clean-room roles failed. Both browser storage modes ran subsets. A download handoff cannot establish durable storage. The Python and CLI passes used an earlier contract. |
+| `libraries` | What an app can build on today, with an example each. `platforms` names where a [package check](../../bindings/packages.md) or the test suite ran, not every system that may work. |
+| `roles` | Six [kit reports](README.md). The two clean-room roles failed. Both browser storage modes ran subsets. A download handoff cannot establish durable storage. The Python and CLI passes still need their manual checks. |
 | `pairs` | [Linux](../../audits/2026-12-26-pair.json) and [Windows](../../audits/2026-12-26-pair-windows.json) file exchanges, then the six Windows cases with the [released](pairs/2026-12-27-v0.1.0-windows.json) and [development](pairs/2026-12-27-windows.json) commands. Version 1 omitted test dates and package versions, so these remain unknown. |
 | `bridges` | [Pinned external applications](bridges/targets.json), with named versions, directions, paths and protocols. The [loopback trials](bridges.md) ran on one machine. |
 | `capabilities` | Stable names and requirements from the [draft profiles](../conformance/profiles.json) plus [experiment status](../../extensions.md). A role's advertised names, a pair's negotiated names and evidence of behavior are different claims. |

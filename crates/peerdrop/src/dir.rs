@@ -396,8 +396,8 @@ mod sys {
         FILE_SYNCHRONOUS_IO_NONALERT, FileRenameInformation, NtCreateFile, NtSetInformationFile,
     };
     use windows_sys::Win32::Foundation::{
-        GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS, OBJ_CASE_INSENSITIVE,
-        RtlNtStatusToDosError, UNICODE_STRING,
+        ERROR_DELETE_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS,
+        OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, STATUS_DELETE_PENDING, UNICODE_STRING,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         DELETE, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
@@ -423,8 +423,13 @@ mod sys {
         if status >= 0 {
             return Ok(());
         }
-        // SAFETY: takes any status.
-        let code = unsafe { RtlNtStatusToDosError(status) };
+        let code = if status == STATUS_DELETE_PENDING {
+            // Windows would call it "access denied", but this one passes.
+            ERROR_DELETE_PENDING
+        } else {
+            // SAFETY: takes any status.
+            unsafe { RtlNtStatusToDosError(status) }
+        };
         Err(io::Error::from_raw_os_error(code as i32))
     }
 

@@ -3,10 +3,12 @@
 - **Move files from a script or a terminal:** [the `peerdrop` command](#install-the-command).
 - **Let an AI agent do it:** [the skill](#give-it-to-an-ai-agent) that comes with the command.
 - **Build it into a Rust program:** [the library](https://github.com/Today20092/peerdrop/tree/main/crates/peerdrop).
-- **Write your own, in any language:** [the version 2 draft](protocol/peerdrop-v2.md), [frozen v1](protocol/peerdrop-v1.md) and [the test cases](#write-your-own).
+- **Write your own, in any language:** [version 2](protocol/peerdrop-v2.md), [frozen v1](protocol/peerdrop-v1.md) and [the test cases](#write-your-own).
 - **Report a problem:** [the issue tracker](https://github.com/Today20092/peerdrop/issues).
 
 ## Install the command
+
+The installers use the latest published release. Check `peerdrop --version` after installation. [Version 0.3.0](https://github.com/Today20092/peerdrop/releases/tag/v0.3.0) was the first release to implement the frozen v2.0 rules.
 
 On Linux and macOS:
 
@@ -25,10 +27,10 @@ This puts the program for your system into `~/.local/bin`, after it compared the
 There are archives for Windows (x86_64), Linux (x86_64, aarch64) and macOS (arm64, x86_64). For another system, build it with [Rust](https://rustup.rs) and a C compiler:
 
 ```sh
-cargo install --locked --git https://github.com/Today20092/peerdrop peerdrop-cli
+cargo install --locked peerdrop-cli
 ```
 
-If an app or a job depends on it, add `--rev COMMIT` to keep the version you tested. `git ls-remote https://github.com/Today20092/peerdrop HEAD` prints the newest commit.
+This installs the latest [command on crates.io](https://crates.io/crates/peerdrop-cli). To build a particular revision, run `cargo install --locked --git https://github.com/Today20092/peerdrop --rev COMMIT peerdrop-cli` with the commit you tested. See [upgrading and rolling back](versioning.md#move-to-version-2).
 
 To do it by hand, take an archive and its checksum from [the releases](https://github.com/Today20092/peerdrop/releases). Compare them, unpack the archive, and put the folder on your `PATH`:
 
@@ -159,7 +161,10 @@ Use one argument per path. A directory selects only the directory entry.
 An unknown or ambiguous name leaves the question open and returns
 `not_found`. If the question has expired, check `pending` again.
 Without `--item`, approval takes the whole offer. Use `peerdrop decline
-QUESTION` to take nothing.
+QUESTION` to take nothing. Before stopping a temporary server, wait for
+`decline` to return. The server gives the sender two seconds to close the
+connection after a refusal. The command can take a little longer to report
+the local decision. If the connection broke, the sender may still be unsure.
 
 An intentional subset gives the sender a `partial` result. Check
 `items.counts.saved` and `items.counts.skipped`. Skipped files stay on
@@ -280,6 +285,23 @@ This needs Waft 0.16.0 or later. Waft 0.15.0 reads only links of version 1: add 
 
 `--local` alone skips public address lookup, router port mapping and relays. It can still dial public or VPN addresses in the link. Use the route policy below to limit which addresses PeerDrop may contact.
 
+When `serve` reuses the saved UDP port or you choose one with `--port`,
+it also tries to listen on that port over IPv6. If IPv6 is unavailable
+or that IPv6 port is busy, the IPv4 listener still works. Get a fresh
+link after a restart if the previous address or port no longer works.
+
+On an IPv6-only network, ask for a link with a reachable IPv6 address.
+An IPv4 address alone can time out even when a gateway translates between
+IPv6 and IPv4. See the [NAT64 trial](benchmarks/real-network.md#ipv6-and-an-ipv4-receiver).
+
+With `--route-policy direct_only`, a proxy in `HTTPS_PROXY` or `ALL_PROXY`
+(including lowercase spellings) turns off HTTPS address lookup and fallback
+DNS servers for that peer. The command still uses the addresses in the link
+and the system's DNS servers. This restriction also applies if `NO_PROXY`
+lists an exception, unless that is `*`. If the only address was available through
+HTTPS, a direct transfer may now report `no_route`. Ask for a new link
+with a reachable address.
+
 With `--route-policy local_only` on both machines, PeerDrop uses no relay and no lookup, and connects only over the network that both devices are on. It does not go over a VPN, and it ignores devices that call from elsewhere. If the other device is not on this network, the transfer stops with `no_route`.
 
 What it cannot promise everywhere ([evidence](protocol/local-only-platforms.md)):
@@ -302,6 +324,11 @@ peerdrop send ./report.pdf --to inbox.secret --route-policy private_only --relay
 - `--ca FILE`: the certificate of your own authority, if your servers use one.
 
 All three are optional, and the first two can be given more than once. Without any, only the addresses in the link are tried. If your servers don't answer, the transfer stops with `no_route` and uses no others. The names of your servers are looked up in the system's DNS, unless you give a `dns://` server.
+
+If a private HTTP or HTTPS lookup would use an environment proxy, PeerDrop
+stops before it contacts the service. Add the lookup host to `NO_PROXY` if
+you can reach it directly, or omit that lookup. A proxy in the environment
+does not configure a relay. Use a direct HTTPS endpoint for private lookups.
 
 In the reply, `path` says which way a transfer went: `{"direct": "192.168.1.5:4000"}` or `{"relay": "https://relay.example/"}`.
 
@@ -482,7 +509,7 @@ On GitHub, the `package` workflow runs this on Windows (x86_64), Linux (x86_64, 
 
 ## Write your own
 
-[The specification of version 2](protocol/peerdrop-v2.md) is a draft, and [version 1](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md) is frozen. Both are written to be implemented without our code. It is free to use: CC0-1.0, or MIT OR Apache-2.0.
+[Version 2](protocol/peerdrop-v2.md) and [version 1](protocol/peerdrop-v1.md) are frozen. You can implement either without our code. Use the specifications under CC0-1.0 or MIT OR Apache-2.0.
 
 - [The test cases](https://github.com/Today20092/peerdrop/tree/main/docs/protocol/fixtures) are plain JSON, and [this guide](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/conformance.md) shows how to run them against any program.
 - [A small Python version](https://github.com/Today20092/peerdrop/tree/main/interop/python) was written from the specification alone and exchanges files with the command.
@@ -498,6 +525,6 @@ On GitHub, the `package` workflow runs this on Windows (x86_64), Linux (x86_64, 
 
 [What version 2.0 supports](support.md) lists each system with its proof. No person outside the project has [reviewed the security](../SECURITY.md) yet.
 
-The command writes links of version 2, which is a draft, and reads both. For a program that knows only version 1, create the token with `--protocol 1`. `serve` answers both.
+The command writes version 2 links and reads both versions. For a program that knows only version 1, create the token with `--protocol 1`. `serve` answers both.
 
 Version 1 is frozen: what speaks it today will still work with later programs. Programs built on the draft (version 0) can't connect to it. [How to update one](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md#7-version-1-and-later).

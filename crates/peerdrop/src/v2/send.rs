@@ -1023,8 +1023,6 @@ impl Run<'_> {
                 meter.resumed(size.saturating_sub(coverage.bytes(size)));
             }
         }
-        // The read may fail before `lost` hears of the close.
-        let error = error.map(|error| why_closed(self.conn, self.ours, error));
         if error.is_some() {
             // Of results in pages, those that came are known.
             ledger.results = std::mem::take(&mut self.heard.complete.entries);
@@ -1083,7 +1081,8 @@ impl Run<'_> {
             items: items.collect(),
             declined: None,
             cancelled: false,
-            error,
+            // The read may fail before `lost` hears of the close.
+            error: error.map(|error| why_closed(self.conn, self.ours, error)),
             path: None,
         }
     }

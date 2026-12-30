@@ -1,24 +1,32 @@
 # PeerDrop v2 release evidence
 
-Evidence for [#95](https://github.com/Today20092/peerdrop/issues/95), starting with [048c957](https://github.com/Today20092/peerdrop/commit/048c9574fe4d97f5e6fb6ba3910effe411236de4) on 18 December 2026. **Release approval remains open.** Each pass covers only the named revision and conditions.
+The [release checks](https://github.com/Today20092/peerdrop/issues/44) cover the systems on the [support list](../support.md). The older trials below date back to [18 December 2026](https://github.com/Today20092/peerdrop/commit/048c9574fe4d97f5e6fb6ba3910effe411236de4) and apply only to the revisions and conditions named in each trial.
 
-## What still gates the candidate
+## Version 2.0 checks
 
-[Ticket #44](https://github.com/Today20092/peerdrop/issues/44) calls for one
-full check after the specification, documentation and site changes land.
-Record the exact commit, the contract digest, the full check and the hosted
-Windows, Linux, macOS and route jobs together. Recheck the peer reports
-against that digest. The runs below use different revisions.
+[The final check](https://github.com/Today20092/peerdrop/issues/44) passed on 29 December 2026 at [`e8623c69`](https://github.com/Today20092/peerdrop/commit/e8623c69f9483badda0ea9615fd3a1f80e115e1a). The draft contract digest was `04add69337b1800847b24200033839d6b591d1cd21f75d280e09f8627455a8af`. The freeze changed the status line and the rules table version. It left the messages, schema and fixtures unchanged. The [new reports](../protocol/compatibility/dashboard.md) give the frozen digest and the build used for each peer.
+
+Both Windows and Linux ran `uv run --frozen --project interop/python python scripts/check.py --force --real-timeouts` from a clean checkout. All 20 stages passed on each system.
 
 | Check | Evidence and limits |
 | --- | --- |
-| Native peers and Chromium | On draft `3da505f2179d`, the command and Python each passed 921 automated checks on Windows. Chromium passed 654 with durable storage and 594 with downloads. No check failed. [Unsupported and manual checks](../protocol/compatibility/README.md#full-browser-run-27-december-2026) limit both browser claims. |
-| Archived build trial | Keep the [original client](../protocol/agent-build-trial.md) unchanged. Its three accepted failures cover malformed progress in both roles and `no_answer` on send. The [corrected copy](../protocol/compatibility/README.md#progress-in-the-archived-client) passed separately. |
-| Programs working together | [Windows and Linux release pairs](../protocol/compatibility/pairs.md#published-windows-and-linux-commands-28-december-2026) cover 0.1.0 and 0.2.0. The local relay refusal between the command and browser counts as unsupported. [The native library](../protocol/compatibility/pairs.md#native-rust-library-and-browser) transferred files both ways with Chromium, Firefox and WebKit on Linux and Windows. [Upgrade and rollback](../protocol/compatibility/local-programs.md#switch-between-two-published-commands) used two released programs. |
-| Recovery and scale | See the [recovery trials](recovery.md), [25,000 and 250,000 entries](paging.md) and [real and simulated networks](real-network.md). The older [Windows follow-up](https://github.com/Today20092/peerdrop/issues/95#issuecomment-7821995152) covers v1 and receiver cleanup. |
-| Routes and platforms | [Hosted checks at `abbf1ce`](https://github.com/Today20092/peerdrop/actions/runs/50230123861) covered Windows, Linux and macOS. [Linux captures and network changes at `d8e84d6e`](https://github.com/Today20092/peerdrop/actions/runs/52245462305) passed. The [agent's hand checks](../protocol/compatibility/hand-checks.md) cover `231cf5bd`. No person repeated them. |
-| Agents | The [seven jobs and their variants](../protocol/agent-trials.md) ran on Windows at `d55d18c`. They predate later changes to the command and its skill. |
-| Security and experiments | [Two independent AI reviews](../audits/2026-12-27-ai-security-reviews.md) covered `625924ec`. The findings were triaged. No outside person reviewed PeerDrop. [Experimental capabilities](../extensions.md#where-the-experiments-are-now) stay out of the default greeting. |
+| Hosted checks | [Windows, Linux and macOS](https://github.com/Today20092/peerdrop/actions/runs/52520362502) and [four network jobs](https://github.com/Today20092/peerdrop/actions/runs/52520882757) passed. The [site check](https://github.com/Today20092/peerdrop/actions/runs/52500457366) ran on the parent. The only later change was [a browser cancellation test](https://github.com/Today20092/peerdrop/pull/319). |
+| Applications and browsers | Windows passed 193 app and peer tests and 95 browser tests. Twelve browser tests skipped because Windows WebKit lacked the required file storage. Linux under WSL passed 193 app and peer tests and 107 browser tests. |
+| Command and Python | Each passed 927 checks on Windows and again on Linux. All 20 greeting checks passed. None of the 107 stable rules requires an experiment. |
+| Browser roles | [Chromium and Firefox](../protocol/compatibility/README.md#full-browser-run-29-december-2026) agreed on the 918 checks per storage mode. Neither mode is complete. |
+| Frame readers | Python, Node, Bun, Go, Dart and Swift each gave the expected answers to all 114 [control frame cases](../../interop/python/tests/test_lexical.py) on Linux. This checks frame syntax only. |
+| Archived build trial | The [original client](../protocol/agent-build-trial.md) still fails two sender checks and one receiver check. It mishandles progress in both roles and `no_answer` when sending. The [corrected copy](../protocol/compatibility/README.md#progress-in-the-archived-client) passed all 262 supported sender checks and 369 supported receiver checks. |
+| Programs working together | The [live matrix](../protocol/compatibility/pairs.md#published-windows-and-linux-commands-28-december-2026) passed 74 checks on each system with no lost claims. It included 0.1.0 and 0.2.0. A browser refusing a local relay still counts as unsupported. |
+| Routes and discovery | All 76 local network checks passed. Two simulated network changes each stopped transmission in 160 ms with zero bytes on the excluded interfaces. A software QR image and manual entry each led to a verified 256 KiB transfer. Refusal, cancellation and isolation also passed. These were software tests without a camera or phone. |
+| Recovery and scale | All 60 Linux [recovery cases](recovery.md) passed with matching hashes and no duplicates. The [paging test](paging.md) covered 25,000 and 250,000 entries. The larger manifest took 3.5 seconds and peaked at 277 MiB of heap. |
+| Agents | The seven fixed command sequences passed three times. The [earlier trials with agents](../protocol/agent-trials.md) predate later changes to the command and its skill. No new paid trial ran. |
+| Review | [Two AI models](../audits/2026-12-27-ai-security-reviews.md) reviewed `625924ec`. The findings were triaged. No outside person reviewed PeerDrop. Spoken codes, pairing and [experiments](../extensions.md#where-the-experiments-are-now) stay off by default. |
+
+### Windows recovery and endurance, 29 December 2026
+
+Both processes stopped halfway through a 50 GiB loopback transfer. After damage to the partial file, recovery retransmitted 32 KiB. The receiver saved one file with the expected BLAKE3 digest and no duplicate. Recovery took 3,854.14 seconds. This run tested correctness on a local NTFS hard drive. It cannot measure network throughput.
+
+The [three-hour soak](soak.md) used seed 345 and a 256 MiB storage limit. Over 10,825 seconds it completed 3,781 cycles with 1,232 dropped connections and 1,248 restarts of peer B. No unfinished bytes remained. The resource samples cover peer A only.
 
 The [support list](../support.md) separates the Android runs on older builds
 from untested platforms including iOS. The owner moved the remaining device
@@ -55,6 +63,12 @@ separate WebKit-to-Chromium round trips the longest wait for WebKit's
 receipt was 1.814 seconds. These timing runs used the page from
 `47455bad` with the native helper from the combined checkout. They
 measure the wait separately from the single-revision check above.
+
+On 29 December we repeated both tests on Windows with the integrated source
+tree `9768c5ce709b` and Playwright 1.66.1.
+All 16 native and 16 browser round trips passed. The longest receipt wait
+after `all_sent` was 32.766 seconds with Rust and 0.913 seconds between
+pages. WebKit on Windows does not establish Safari support.
 
 ## Windows and Linux on a real network, 27 December 2026
 
@@ -229,9 +243,8 @@ The [QUIC window experiment](windows.md) isolates flow control from file handlin
 - [ ] **Network controls (#34).** The same Windows comparison measured simulated 50/100 ms delays, 100 ms with 1% loss and a local relay. Keep [compression](compression.md), [reuse](content-reuse.md) and [mixed sends](recovery.md) separate from physical results. Set memory and success limits before repeating. Vary aggregate send, connection receive and stream receive windows independently, then stream count. Check loss disconnects. [LAN, relay and simulated lossy links](real-network.md) are measured. Direct WAN is not.
 - [ ] **Fault coverage.** The [CLI report](../protocol/compatibility/peerdrop-cli.json) at `867a37e` passes all four mandatory cancellation rules in §6.7. The [Android trial](android.md#recovery-26) covers pause and storage faults. Verify expiry and cleanup of the unrelated 25 MiB partial that survived retries after an earlier timeout.
 - [ ] **Flaky checks ([#89](https://github.com/Today20092/peerdrop/issues/89)).** The [receipt test fix](https://github.com/Today20092/peerdrop/pull/119) held across the Mac repeats. Verify the paused-fetch fix under load and investigate the Windows pause-close and recent-peer failures, the original paged-decline reset and intermittent speed drops.
-- [ ] **Release materials (#45).** Run the [integration example](../../crates/peerdrop/examples/share.rs) from a clean project. Freeze the reviewed specification, regenerate all reports against one contract, and attach migration notes, support limits and archive checksums for that revision.
 - [ ] **One Android phone (#26).** [#100](https://github.com/Today20092/peerdrop/pull/100) used `867a37e` plus the trial host and pause changes. Five outputs matched SHA-256 after backgrounding, force-stops, directory denial and injected quota failure. [Direct LAN](android.md#direct-lan-samples-34) covered one 10k directory and three 48 MiB sends. Repeat with provider permission revocation, controlled Wi-Fi with VPN off/on and concurrent phone and desktop sends.
 
-## Missing sign-offs and trials
+## Release record
 
-- [ ] **Owner decision (#45).** Obtain approval for the exact artifacts, record signed-off checksums, verify registry publication and clean installs in release order, then record the Waft release pin for [Waft #651](https://github.com/Today20092/waft/issues/651). Track [Waft #652](https://github.com/Today20092/waft/pull/652) separately.
+The [release record](https://github.com/Today20092/peerdrop/issues/45) tracks the [archive checksums](https://github.com/Today20092/peerdrop/releases/tag/v0.3.0), clean installs of both registry packages and the [Waft version pin](https://github.com/Today20092/waft/issues/634). The [Waft integration trial](https://github.com/Today20092/waft/pull/652) used an earlier build. [Waft #651](https://github.com/Today20092/waft/issues/651) tracks the app's own platform checks and release.

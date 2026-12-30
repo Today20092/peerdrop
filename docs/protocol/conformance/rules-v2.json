@@ -1,6 +1,6 @@
 {
   "about": "Every rule of peerdrop-v2.md and what it is for each role. docs/protocol/conformance.md explains the fields. After a change, run `uv run --project interop/python python interop/python/kit.py --write-docs`.",
-  "version": "2.0-draft.1",
+  "version": "2.0",
   "roles": {
     "minimal-sender": {"sides": ["initiator"], "about": "Connects, offers and sends. It has no capability"},
     "minimal-receiver": {"sides": ["acceptor"], "about": "Is connected to, and receives. It has no capability"},

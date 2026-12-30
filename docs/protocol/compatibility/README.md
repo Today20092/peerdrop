@@ -5,7 +5,7 @@ For a small Rust and Python exchange in each direction, see [pair evidence](pair
 See the [interoperability dashboard](dashboard.md) or [search the implementation directory](directory.md)
 for role reports, measured pairs and capability status.
 
-These reports show what three version 2 peers of this repository do when the [verification kit](../conformance.md#check-a-version-2-peer) tests them. Version 2 is a [draft](../../versioning.md#the-protocol), so a report is true for one contract and one commit only.
+These reports show what three version 2 peers of this repository do when the [verification kit](../conformance.md#check-a-version-2-peer) tests them. [Version 2 is frozen at 2.0](../../versioning.md#the-protocol). Each report names the contract and commit it tested. Earlier reports describe drafts.
 
 | Report | Peer |
 | --- | --- |
@@ -27,6 +27,17 @@ uv run --frozen --project interop/python python interop/python/compatibility.py 
 ```
 
 This runs the native checks and both browser storage modes. It builds a separate page under `target/web-kit` with the `kit-vectors` feature. The browser loads that WebAssembly module to evaluate public link, route and fingerprint fixtures. Normal builds omit the test export. A passing route calculation does not establish that the browser can dial directly. It still uses a relay. Inspect each report for unsupported checks and manual requirements before making a support claim.
+
+### Full browser run, 29 December 2026
+
+The [final candidate](https://github.com/Today20092/peerdrop/commit/e8623c69f9483badda0ea9615fd3a1f80e115e1a) used draft contract `04add69337b1`. Chromium on Windows and Linux and Firefox on Linux gave the same results in each mode.
+
+| Storage | Passed | Failed | Unsupported | Total |
+| --- | ---: | ---: | ---: | ---: |
+| Durable | 658 | 0 | 260 | 918 |
+| Download handoff | 598 | 0 | 320 | 918 |
+
+Both verdicts are incomplete. Ten rules have a manual check. Seven require manual checks alone. Three also have automated checks (`result.saved`, `result.no_names` and `link.policy`). A download hands the file to the browser and cannot confirm that it was saved. The published Chromium samples above use a smaller set so that pull requests can compare the same cases with the base branch.
 
 ### Full browser run, 27 December 2026
 
@@ -164,14 +175,14 @@ To compare a change with what is published, give `docs/protocol/compatibility` a
 
 ## Results
 
-Kit 1.1.0, rules 2.0-draft.1, contract `3da505f2179d`. Commit `5fa072613740`, Windows 11, 2026-12-28.
+Kit 1.1.0, rules 2.0, contract `4bd5b7981a18`. Commit `1072094d8a6b`, Windows 11, 2026-12-29.
 
 | Report | Role | Verdict | Checks: pass | fail | unsupported | Rules: pass | fail | unsupported | by hand only |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [peerdrop-cli](peerdrop-cli.json) | `agent-cli` | **pass** | 921 | 0 | 0 | 96 | 0 | 0 | 11 |
-| [peerdrop-py](peerdrop-py.json) | `full-peer` | **pass** | 921 | 0 | 0 | 96 | 0 | 0 | 11 |
-| [clean-room-sender](clean-room-sender.json) | `minimal-sender` | **fail** | 260 | 2 | 182 | 39 | 2 | 13 | 5 |
-| [clean-room-receiver](clean-room-receiver.json) | `minimal-receiver` | **fail** | 366 | 1 | 310 | 55 | 1 | 21 | 10 |
+| [peerdrop-cli](peerdrop-cli.json) | `agent-cli` | **pass** | 927 | 0 | 0 | 96 | 0 | 0 | 11 |
+| [peerdrop-py](peerdrop-py.json) | `full-peer` | **pass** | 927 | 0 | 0 | 96 | 0 | 0 | 11 |
+| [clean-room-sender](clean-room-sender.json) | `minimal-sender` | **fail** | 260 | 2 | 183 | 39 | 2 | 13 | 5 |
+| [clean-room-receiver](clean-room-receiver.json) | `minimal-receiver` | **fail** | 368 | 1 | 313 | 55 | 1 | 21 | 10 |
 
 ### What peerdrop-cli did not show
 

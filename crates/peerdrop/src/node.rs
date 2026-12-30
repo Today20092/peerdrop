@@ -1,11 +1,12 @@
 //! A PeerDrop peer on its own iroh endpoint (spec §4): for programs that
 //! don't have one already.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::connection::Connection;
+use hyper_util::client::proxy::matcher::Matcher;
 use iroh::address_lookup::{DnsAddressLookup, PkarrResolver};
 use iroh::endpoint::{
     BindOpts, Builder, ConnectError, ConnectOptions, ConnectWithOptsError, ConnectingError,
@@ -37,6 +38,10 @@ pub struct NodeOptions {
     /// each other. Without it only the addresses in a link are tried. The
     /// route policy limits it: `direct_only` leaves the lookup of addresses,
     /// `local_only` leaves nothing, and `private_only` what is in `private`.
+    /// With a proxy for HTTPS, `direct_only` uses only the system DNS servers
+    /// for lookup, without HTTP or fallback servers. The proxy can come from the
+    /// environment, and from the settings of Windows or macOS in an app that
+    /// turns on `system-proxy` of `reqwest`.
     pub internet: bool,
     /// Which paths this peer allows, over v1 too. It holds before the endpoint
     /// exists, so another policy takes another node (v2 §5.1).
@@ -55,7 +60,7 @@ pub struct NodeOptions {
     /// They count as public relays, and lookup stays as it is. `private`
     /// may then hold `authorities` for them, and nothing else.
     pub volunteers: Vec<String>,
-    /// The UDP port to listen on; `None` takes any.
+    /// The UDP port to listen on. `None` takes any. IPv6 is optional.
     pub port: Option<u16>,
     /// Lists `x-compress-zstd` over v2 (§11.6): files that shrink go packed to
     /// a peer that lists it too, and packed files from it are taken. An
@@ -114,6 +119,7 @@ impl NodeOptions {
             ));
         }
         self.private.relays()?;
+        self.private.check_lookup_proxies()?;
         self.private.certificates()?;
         Ok(())
     }
@@ -140,6 +146,14 @@ pub struct Node {
     /// Ends with the last clone of this node.
     #[cfg(target_os = "linux")]
     pinned: Option<Arc<n0_future::task::AbortOnDropHandle<()>>>,
+}
+
+/// Whether HTTPS requests to public servers would go through a proxy.
+fn https_proxy_is_set() -> bool {
+    // An exception names some hosts, but the lookups ask several. Only `*` exempts this one.
+    "https://any.invalid/"
+        .parse()
+        .is_ok_and(|any| Matcher::from_system().intercept(&any).is_some())
 }
 
 impl Node {
@@ -182,11 +196,18 @@ impl Node {
                 builder = builder.ca_tls_config(trusted);
             }
         } else if policy == RoutePolicy::DirectOnly {
-            // It asks, and does not publish its own IP addresses there: a link
-            // has them.
-            builder = builder
-                .address_lookup(PkarrResolver::n0_dns())
-                .address_lookup(DnsAddressLookup::n0_dns());
+            // Both pkarr and fallback DNS can make HTTPS requests through
+            // an ambient proxy. Keep the host's DNS without changing its env.
+            if https_proxy_is_set() {
+                let dns = iroh::dns::DnsResolver::builder()
+                    .with_system_defaults()
+                    .disable_fallback()
+                    .build();
+                builder = builder.dns_resolver(dns);
+            } else {
+                builder = builder.address_lookup(PkarrResolver::n0_dns());
+            }
+            builder = builder.address_lookup(DnsAddressLookup::n0_dns());
         }
         builder = builder
             .secret_key(key.unwrap_or_else(SecretKey::generate))
@@ -196,10 +217,15 @@ impl Node {
         if let Some(lan) = &lan {
             builder = on_the_lan(builder, lan, options.port.unwrap_or(0))?;
         } else if let Some(port) = options.port {
-            let any = SocketAddr::from(([0, 0, 0, 0], port));
+            // Reusing a saved port must keep the default optional IPv6 socket.
             builder = builder
                 .clear_ip_transports()
-                .bind_addr(any)
+                .bind_addr((Ipv4Addr::UNSPECIFIED, port))
+                .map_err(Error::connection)?
+                .bind_addr_with_opts(
+                    (Ipv6Addr::UNSPECIFIED, port),
+                    BindOpts::default().set_is_required(false),
+                )
                 .map_err(Error::connection)?;
         }
         let endpoint = builder.bind().await.map_err(Error::connection)?;
@@ -865,6 +891,23 @@ mod tests {
             .map(|n| handshakes.begin(key(n as u8)))
             .collect();
         assert!(after.iter_mut().all(waits), "none of them had to make room");
+    }
+
+    #[tokio::test]
+    async fn requesting_a_port_keeps_ipv6_when_available() {
+        let node = Node::start(NodeOptions {
+            // Let the OS choose so parallel tests cannot take the port between binds.
+            port: Some(0),
+            ..NodeOptions::default()
+        })
+        .await
+        .unwrap();
+        let sockets = node.endpoint.bound_sockets();
+        assert!(sockets.iter().any(SocketAddr::is_ipv4));
+        if std::net::UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).is_ok() {
+            assert!(sockets.iter().any(SocketAddr::is_ipv6));
+        }
+        node.close().await;
     }
 
     /// `internet` is set by hand, so that this reaches no public server.

@@ -1,11 +1,11 @@
 # Packages, and what each one was tested with
 
-Nothing is on a package registry yet. Both Rust crates [package and build](https://github.com/Today20092/peerdrop/issues/41), and [#45](https://github.com/Today20092/peerdrop/issues/45) decides when to publish. This page says which package works today outside this repository.
+The Rust library and command have [release and rollback instructions](../versioning.md#move-to-version-2). The other packages below are local examples. None of them is a stable language binding.
 
-| Target | Today | Remaining |
+| Target | What you can use | Registry or remaining work |
 | --- | --- | --- |
-| Rust library | `scripts/sdk_package.py` builds a separate program on the packed crate | Publishing |
-| `peerdrop` command | Archives for Windows, Linux and macOS from `scripts/package.py`. A separate program exchanges files with it in `scripts/peerdrop-clean-room.sh` | Publishing the crate |
+| Rust library | `scripts/sdk_package.py` builds a separate program on the packed crate | [`peerdrop` on crates.io](https://crates.io/crates/peerdrop) |
+| `peerdrop` command | Archives for Windows, Linux and macOS from `scripts/package.py`. A separate program exchanges files with it in `scripts/peerdrop-clean-room.sh` | [`peerdrop-cli` on crates.io](https://crates.io/crates/peerdrop-cli) |
 | Browser (WebAssembly) | The [web page](../../interop/web/README.md) of this repository | An npm package |
 | Node.js, Bun | Private `peerdrop-local` package with TypeScript types for send, fetch and check | Stable host API, support on other platforms and npm release |
 | Python | A local `peerdrop-py` wheel. The independent peer exchanges files with the packed Rust crate | Stable SDK interface and PyPI release |
@@ -66,8 +66,7 @@ Look for `ok: true`, `send: saved`, `refused: true` and `fetch: saved` in the
 JSON result. With `--out`, compare the two SHA-256 values in `report.json`
 with the archives before reusing them. This tests a fresh install, without
 claiming compatibility with an earlier release. Keep the previous pair of
-archives and its dependency lock together for rollback. No registry name is
-reserved. Python uses the native iroh wheel in process, so a pure Python wheel
+archives and its dependency lock together for rollback. The Python package has no reserved registry name. Python uses the native iroh wheel in process, so a pure Python wheel
 alone cannot establish support for another OS or CPU.
 
 ## Use the command from Node.js or Bun
@@ -91,7 +90,7 @@ files and runs the [example](../../interop/node/swap.mjs) with both runtimes. Ea
 saved result needs a second process to confirm the same ID. Tested on Windows x64
 with Node 26.15.1 and Bun 1.5.0. These are measured versions, not minimums.
 
-In your own app, install the tarball you built, for example `pnpm add ./peerdrop-local-0.2.0.tgz`.
+In your own app, install the tarball you built, for example `pnpm add ./peerdrop-local-0.3.1.tgz`.
 Supply absolute paths to a trusted executable, a private home, your file and an
 invitation file. Keep the delivery ID and home across restarts.
 

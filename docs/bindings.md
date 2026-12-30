@@ -4,7 +4,7 @@ For a host driving the command, see the [draft application contract and executab
 To try the Rust crate, independent Python wheel or TypeScript client for Node and Bun,
 run the [local package checks](bindings/packages.md).
 
-There are two ways: bind the [Rust library](../crates/peerdrop), or write a peer on the iroh bindings of your language. This project publishes no bindings before v2.0, because the Rust API still changes. Keep your wrapper in your own app and pin one commit.
+There are two ways: bind the [Rust library](../crates/peerdrop), or write a peer on the iroh bindings of your language. The 2.0 release covers the Rust library and command. Keep your language wrapper in your app and pin the version you test.
 
 | You build | Take |
 | --- | --- |

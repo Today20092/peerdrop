@@ -1,4 +1,4 @@
-# The rules of PeerDrop v2 by role, version 2.0-draft.1
+# The rules of PeerDrop v2 by role, version 2.0
 
 Made from [`rules-v2.json`](rules-v2.json) by `kit.py --write-docs`. [The guide](../conformance.md#check-a-version-2-peer) says how to read it.
 

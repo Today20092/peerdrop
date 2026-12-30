@@ -19,7 +19,7 @@ Every page of this site is also Markdown: add .md to its address, or ask for it 
 
 ## Move files
 
-- Install the \`peerdrop\` command: \`${install.unix}\`. On Windows, in PowerShell: \`${install.windows}\`
+- Install the latest release with \`${install.unix}\` or, in Windows PowerShell, \`${install.windows}\`. Run \`peerdrop --version\` to confirm which release you installed.
 - Install both skills: \`${install.skills}\`
 ${line("agent-skill")}
 ${line("commands")}
@@ -42,7 +42,7 @@ ${line("verification-kit")}
 - [Features](/features.md): guarantees, the baseline, seven capabilities and experiments
 - [Performance](/performance.md): measured numbers with their sources
 - [Security](/security.md): what is protected and what is not reviewed
-- [Status](/status.md): what is left before v2.0
+- [Status](/status.md): what version 2.0 promises, and the work that comes after it
 - [What's new](/whats-new.md): what each day of changes brought
 
 ## Optional
