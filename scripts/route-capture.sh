@@ -179,12 +179,14 @@ done
 check "local_only: b sent $out packets back" [ "$out" = 0 ]
 quiet off
 
+# The room taken, not the length: a file that comes in ranges is long at once.
+arrived() { du -s --block-size=1 b-inbox 2>/dev/null | cut -f1 || echo 0; }
 interrupted() { # name policy-of-a policy-of-b: blocks the direct way in the middle of big
     capture "$1"
     serve "$1.log" "$3"
     a send big --to b.link --protocol 2 --route-policy "$2" --attempts 1 --timeout 60s > "$1.out" 2>/dev/null &
     local sending=$!
-    until [ "$(du -s --block-size=1 b-inbox 2>/dev/null | cut -f1 || echo 0)" -gt 20000000 ]; do
+    until [ "$(arrived)" -gt 20000000 ]; do
         kill -0 $sending 2>/dev/null || { cat "$1.out"; echo "FAIL  $1: it never began"; exit 1; }
         sleep 0.02
     done
@@ -211,9 +213,11 @@ interrupted() { # name policy-of-a policy-of-b: blocks the direct way in the mid
     echo "      a sent $sent bytes to the internet, b $(bytes_away "$1-b.pcap")"
 }
 
-echo "== control: auto goes on over a relay"
+# Over a relay, or by the router's public address, which looks the same from here.
+echo "== control: auto goes on by the internet"
 interrupted relay auto auto
-check "auto: the capture sees the file on the relay" [ "$sent" -gt 2000000 ]
+echo "      a ended with $(grep -oE '"(ok|reason|last_problem)":[^,}]*' relay.out | paste -sd' ')"
+check "auto: the capture sees the file leave the network" [ "$sent" -gt 2000000 ]
 check "auto: the capture sees that a looks for relays" asked_for_a_relay relay-a.pcap
 
 for pair in "direct_only direct_only" "auto direct_only" "direct_only auto" "local_only local_only"; do
@@ -222,8 +226,11 @@ for pair in "direct_only direct_only" "auto direct_only" "direct_only auto" "loc
     [ "$1" != local_only ] || quiet on
     interrupted "$1-$2" "$1" "$2"
     [ "$1" != local_only ] || quiet off
-    # Looking for the other device takes some; the file has 200000000.
-    check "$1 to $2: nothing of the file took a relay" [ "$sent" -lt 100000 ]
+    # Looking for the other device takes some: `auto` to `direct_only` sent
+    # 65-75 kB in 50 runs with iroh 1.6, and 93-100 kB in 5 with 1.7, whose
+    # handshakes are larger. The file has 200 MB, and in the control at least
+    # 2.2 MB of it left, mostly over 180 MB. So a leak still shows.
+    check "$1 to $2: nothing of the file took a relay" [ "$sent" -lt 300000 ]
     for side in "a $1" "b $2"; do
         case "$side" in
             *direct_only) check "$1 to $2: ${side% *} looked for no relay" not asked_for_a_relay "$1-$2-${side% *}.pcap" ;;
@@ -277,8 +284,6 @@ silent private
 block up
 
 echo "== private_only goes on over its own relay, and then that goes too"
-# The room taken, not the length: a file that comes in ranges is long at once.
-arrived() { du -s --block-size=1 b-inbox 2>/dev/null | cut -f1 || echo 0; }
 until_arrived() { # bytes
     until [ "$(arrived)" -gt "$1" ]; do
         kill -0 $sending 2>/dev/null || { cat cut.out; echo "FAIL  cut: it ended before $1 bytes"; exit 1; }

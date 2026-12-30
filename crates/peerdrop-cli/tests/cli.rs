@@ -183,6 +183,7 @@ impl Serve {
             match self.lines.recv_timeout(Duration::from_millis(100)) {
                 Ok(line) if line["event"] == "asked" => return line,
                 Ok(line) => before.push(line),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(_) if sending.try_wait().unwrap().is_some() => break,
                 Err(_) => {}
             }
