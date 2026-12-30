@@ -1,0 +1,20 @@
+# peerdrop-localsend
+
+Exchange files with the [LocalSend](https://localsend.org) app (protocol v2.1) from a Rust app
+that uses [`peerdrop`](../peerdrop): the same sources, destinations, cancel button and progress
+events. **Not yet tested against the real LocalSend app.**
+
+An app implements `Host` (its profile, the addresses to announce on, consent and results), makes
+an `Identity` once and stores it with its secrets, then:
+
+```rust,ignore
+let localsend = LocalSend::new(Identity::from_der(certificate, private_key)?);
+tokio::spawn({
+    let localsend = localsend.clone();
+    async move { localsend.run(host, stop).await }
+});
+let report = localsend.send(&me, &seen.peer, items, cancel, events).await;
+```
+
+What is not supported is listed in the crate's documentation (`cargo doc -p peerdrop-localsend
+--open`). The rules the crate keeps: [write or use an adapter crate](../../docs/bindings/adapter-crates.md).
