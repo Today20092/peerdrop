@@ -48,10 +48,7 @@ pub(super) fn install(service: Service, program: &Path, home: &Path) -> Result<(
 }
 
 pub(super) fn uninstall(service: Service) -> Result<bool> {
-    match service {
-        Service::Relay => Ok(scheduled(service, None).unwrap_or(false)),
-        Service::Serve => scheduled(service, None),
-    }
+    scheduled(service, None)
 }
 
 fn receiver_xml(program: &Path, home: &Path) -> Result<String> {
@@ -144,7 +141,7 @@ fn scheduled(service: Service, xml: Option<String>) -> Result<bool> {
         Reply::fail(
             Exit::Failed,
             "service_failed",
-            "could not start Windows PowerShell to manage the receiver task",
+            "could not start Windows PowerShell to manage the scheduled task",
         )
     })?;
     receiver_result(output.status.code(), xml.is_some())
@@ -162,7 +159,7 @@ fn receiver_result(code: Option<i32>, installing: bool) -> Result<bool> {
         _ => Err(Reply::fail(
             Exit::Failed,
             "service_failed",
-            "Windows could not stop or remove the receiver task",
+            "Windows could not stop or remove the scheduled task",
         )),
     }
 }
@@ -213,6 +210,7 @@ function New-Object {
             let said = String::from_utf8_lossy(&output.stdout);
             let name = task_name(service).trim_end_matches("current");
             assert!(said.starts_with(name), "{output:?}");
+            assert!(!said.contains("current"), "{output:?}");
             assert!(said.trim_end().ends_with(" ended: True"), "{output:?}");
         }
     }
