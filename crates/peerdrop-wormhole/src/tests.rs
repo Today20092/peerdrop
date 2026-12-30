@@ -1599,6 +1599,7 @@ struct Shelved {
     open: usize,
     ends: Vec<bool>,
     full_after: Option<usize>,
+    fail_commit: bool,
 }
 
 impl Shelf {
@@ -1676,6 +1677,9 @@ impl ItemWriter for Shelving {
     fn commit(self: Box<Self>, _: Intent) -> BoxFuture<ItemResult> {
         let mut shelf = self.shelf.0.lock().unwrap();
         shelf.open -= 1;
+        if shelf.fail_commit {
+            return Box::pin(async { ItemResult::failed("", FailReason::StorageFull) });
+        }
         shelf.files.insert(self.id.clone(), self.bytes.clone());
         Box::pin(async { ItemResult::new("", Status::Received) })
     }
@@ -1740,6 +1744,18 @@ async fn a_private_destination_that_is_full_ends_the_receive() {
     shelf.0.lock().unwrap().full_after = Some(300_000);
     let (sent, received) = photos_to(&shelf, None).await;
     let full = Some(Error::NotSaved(FailReason::NotSaved));
+    assert_eq!(received.error, full);
+    assert!(!sent.arrived(), "{sent:?}");
+    shelf.has_ended(false);
+    assert!(shelf.0.lock().unwrap().names.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_destination_that_cannot_commit_ends_the_receive() {
+    let shelf = Shelf::default();
+    shelf.0.lock().unwrap().fail_commit = true;
+    let (sent, received) = photos_to(&shelf, None).await;
+    let full = Some(Error::NotSaved(FailReason::StorageFull));
     assert_eq!(received.error, full);
     assert!(!sent.arrived(), "{sent:?}");
     shelf.has_ended(false);

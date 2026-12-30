@@ -108,8 +108,9 @@ impl Staging {
     /// with an id (`"0"`, `"1"` and so on, in the order of the zip) and neither
     /// path nor size. It hears the real names in `prepare`, once, after every
     /// file is committed and the whole zip is checked. It must show nothing
-    /// before the report says [`ReceiveReport::arrived`], and drop what it
-    /// holds when it does not, or when `prepare` leaves the file out.
+    /// before the [`ReceiveReport`], then keep only the files whose `result`
+    /// there arrived and drop the others. When the app chose only some files,
+    /// [`ReceiveReport::arrived`] is false though those are here.
     pub fn in_destination(max_bytes: u64, max_entries: u64) -> Self {
         Self {
             root: None,
