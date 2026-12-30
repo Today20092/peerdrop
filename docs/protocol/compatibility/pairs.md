@@ -78,9 +78,15 @@ a minute on a Windows PC. No job is scheduled.
 
 ## Other peers
 
-Two more peers have their own runs, so that the six jobs and their comparisons keep their
-meaning. Each prints its own report, which `--compare` does not take. Each report lists
+Two more peers have their own reports. Compare two runs of the same kind with
+`--compare BASE CANDIDATE`. The runner checks the roles, builds, storage, network,
+contract and both directions. It rejects a mixed pair of reports. Each report lists
 what it leaves out under `outside_focus`. `--only JOB` makes a partial run.
+
+For the browser, two unchanged route refusals give `unsupported` and exit 0. That
+confirms the route policy held. It gives no evidence of a successful transfer.
+A missing direction, an unexpected delivery or a refusal without an empty inbox
+gives `alert` and exits 1. Only the six-job report counts toward the Python matrix.
 
 | Cell | Observed on Windows, 28 December 2026 (UTC) |
 | --- | --- |
@@ -128,6 +134,53 @@ It exits 0 then, and 1 on anything else, a delivery included.
 So no file has passed between the command and a page here. Under the default policy the two
 would meet on public relays, which this runner does not contact. The role reports check the
 page against the [scripted peer](README.md) with real bytes.
+
+### Native Rust library and browser
+
+The [browser suite](../../../interop/python/browser/test_browser.py) tests
+the library separately in both storage modes. Both peers use only the same loopback relay. The
+native [web tool](../../../crates/peerdrop-web/examples/web.rs) sends a
+1,048,579-byte generated file to a page. The test accepts the offer, checks
+the receipt and reads the bytes again after a reload, or checks the download
+in download mode. If the browser has no private storage, the durable case
+is skipped and the download case still runs. The page then sends to a fresh native
+receiver that expects its peer ID. It checks the saved receipt and the file
+on disk.
+
+On 28 December 2026 both directions passed in Chromium, Firefox and WebKit on
+Linux and Windows. On Windows, Chromium and Firefox passed with private
+storage and with downloads. WebKit passed with downloads and skipped
+the durable case because the page could not open private storage.
+Some [Windows WebKit receipts](../../benchmarks/release-verification.md#windows-webkit-receipts-28-december-2026)
+took over 40 seconds. This covers a local relay, with no claim about Safari, a public relay
+or the command's private relay policy. With the page and web tool built and
+`PEERDROP_WEB` and `PEERDROP_WEB_TOOL` set as in the browser suite, run
+
+```sh
+uv run --frozen --project interop/python python -m pytest -q interop/python/browser/test_browser.py -k native_library
+```
+
+## Published Windows and Linux commands, 28 December 2026
+
+Both x86-64 releases ran on Windows 11 and Ubuntu 26.04.1 with kit 1.1.0
+and contract `3da505f2179d`. The Python jobs kept every negotiated feature.
+Use the BLAKE3 digest in each report to identify the peer. The Linux reports
+use checkout `8ed5309d`. The Windows reports record `6fca02ed` before
+a rebase that changed only extension docs.
+
+| Peer | 0.1.0 | 0.2.0 | Comparison |
+| --- | --- | --- | --- |
+| Windows, Python | [6 passed](pairs/2026-12-28-releases/v0.1.0-python.json) | [6 passed](pairs/2026-12-28-releases/v0.2.0-python.json) | Pass |
+| Windows, archived client | [2 passed](pairs/2026-12-28-releases/v0.1.0-clean-room.json) | [2 passed](pairs/2026-12-28-releases/v0.2.0-clean-room.json) | Pass |
+| Windows, browser over local relay | [2 refusals](pairs/2026-12-28-releases/v0.1.0-browser.json) | [2 refusals](pairs/2026-12-28-releases/v0.2.0-browser.json) | Unsupported |
+| Linux, Python | [6 passed](pairs/2026-12-28-linux/v0.1.0-python.json) | [6 passed](pairs/2026-12-28-linux/v0.2.0-python.json) | Pass |
+| Linux, archived client | [2 passed](pairs/2026-12-28-linux/v0.1.0-clean-room.json) | [2 passed](pairs/2026-12-28-linux/v0.2.0-clean-room.json) | Pass |
+
+To reproduce the last column, use the [offline comparison](#compare-two-reports-offline)
+at `8ed5309d` with both files from one row. The comparison checks the local
+contract too. It returns `alert` with a different draft. Rerun the pairs
+on that draft before drawing a conclusion. See also the
+[upgrade and rollback results](local-programs.md#switch-between-two-published-commands).
 
 ## Windows release comparison, 27 December 2026
 

@@ -50,7 +50,7 @@ peer" cannot be expressed as a token for the command's own users
 In the Rust library, the token's policy is advice to the application: `Host::incoming`
 decides ([serve.rs:181](../../../crates/peerdrop/src/serve.rs#L181)). The command follows the
 policy. The Python peer's tokens have no policy; it asks its application whenever one is set
-([receive.py:514](../../../interop/python/peerdrop_py/v2/receive.py#L514)).
+([receive.py:512](../../../interop/python/peerdrop_py/v2/receive.py#L512)).
 
 ## Separate finding, recognizing and accepting
 

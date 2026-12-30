@@ -11,6 +11,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use bytes::Bytes;
 use n0_future::boxed::BoxFuture;
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::{ERROR_DELETE_PENDING, ERROR_SHARING_VIOLATION};
 
 use crate::delivery::Intent;
 use crate::dir::{Dir, Unpublished, taken};
@@ -398,15 +400,31 @@ impl Delivery {
         };
         // Another process that saves here too may be in its `tidy`, which
         // takes the outer folder away, or on Windows holds it for a moment.
-        for _ in 0..20 {
+        let mut retries = 0;
+        loop {
             match enter() {
                 Err(e) if make || e.kind() != io::ErrorKind::NotFound => {
+                    let retry = retries < 20;
+                    // A Windows remover can be descheduled while it holds
+                    // DELETE access, before or after it marks the folder
+                    // deleted. Only these two errors get extra time.
+                    #[cfg(windows)]
+                    let retry = retry
+                        || (retries < 100
+                            && matches!(
+                                e.raw_os_error().map(|code| code as u32),
+                                Some(ERROR_SHARING_VIOLATION | ERROR_DELETE_PENDING)
+                            ));
+                    if !retry {
+                        return Err(e);
+                    }
+                    retries += 1;
+                    self.step(|| "retry folder".into())?;
                     std::thread::sleep(Duration::from_millis(1));
                 }
                 entered => return entered,
             }
         }
-        enter()
     }
 
     /// The names of `path` on this system, short enough for this place.
@@ -1597,6 +1615,50 @@ mod tests {
         assert!(lost.is_empty(), "{} of 500: {lost:?}", lost.len());
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_cleanup_that_holds_the_folder_open_does_not_lose_a_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_DELETE_ON_CLOSE,
+        };
+
+        let (root, folder) = folder(u64::MAX, None);
+        let to = folder.delivery("peer", "delivery");
+        let parts = root.path().join(PARTIALS);
+        fs::create_dir(&parts).unwrap();
+        // A second program is partway through removing the empty folder.
+        let open = move |flags| {
+            fs::File::options()
+                .access_mode(DELETE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | flags)
+                .open(&parts)
+                .unwrap()
+        };
+        let held = open(0);
+        let error = to.0.dir.enter_temp(PARTIALS, true).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION as i32));
+
+        // Mark it deleted after the usual 20 retries, and let it go 21 later,
+        // independent of the scheduler.
+        let held = Mutex::new(Some(held));
+        let retries = AtomicU64::new(0);
+        let release = move |step: &str| {
+            if step == "retry folder" {
+                match retries.fetch_add(1, Ordering::Relaxed) {
+                    20 => drop(open(FILE_FLAG_DELETE_ON_CLOSE)),
+                    41 => drop(lock(&held).take()),
+                    _ => {}
+                }
+            }
+            Ok(())
+        };
+        assert!(to.0.watch.set(Box::new(release)).is_ok());
+        let saved = save(&to, &file("1", "x.txt", Some(1)), b"x").await;
+        assert_eq!(saved.status, Status::Saved, "{saved:?}");
+        assert_eq!(fs::read(root.path().join("x.txt")).unwrap(), b"x");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn saved_comes_after_the_name_is_on_disk_and_names_sync_together() {
         let (dir, folder) = folder(1 << 20, None);
@@ -2122,36 +2184,62 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "no half path");
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[tokio::test]
     async fn a_file_is_marked_before_it_has_its_name() {
+        #[cfg(windows)]
+        fn marked(path: &Path) -> bool {
+            fs::read_to_string(format!("{}:Zone.Identifier", path.display()))
+                .unwrap()
+                .contains("ZoneId=3")
+        }
+
+        #[cfg(target_os = "macos")]
+        fn marked(path: &Path) -> bool {
+            let mark = std::process::Command::new("/usr/bin/xattr")
+                .args(["-p", "com.apple.quarantine"])
+                .arg(path)
+                .output()
+                .unwrap();
+            mark.status.success() && mark.stdout.starts_with(b"0081;")
+        }
+
         let (dir, folder) = folder(1 << 20, None);
         let to = folder.delivery("p", "d");
         let item = file("1", "setup.exe", Some(1));
-        let file = to.0.open_partial(&item, 0).unwrap();
-        assert!(file.mark().unwrap());
-        let mark = |path: &Path| fs::read_to_string(format!("{}:Zone.Identifier", path.display()));
         let partial = dir
             .path()
             .join(PARTIALS)
             .join(&to.0.key)
             .join(partial_name(&item));
-        assert!(mark(&partial).unwrap().contains("ZoneId=3"));
-        drop(file);
+        let (before, check) = std::sync::mpsc::channel();
+        let hook = move |step: &str| {
+            if step == "publish 1" {
+                before.send(marked(&partial)).unwrap();
+            }
+            Ok(())
+        };
+        assert!(to.0.watch.set(Box::new(hook)).is_ok());
 
         let saved = save(&to, &item, b"x").await;
         assert_eq!(saved.status, Status::Saved);
-        assert!(
-            mark(&dir.path().join("setup.exe"))
-                .unwrap()
-                .contains("ZoneId=3")
-        );
+        assert!(check.try_recv().unwrap());
+        assert!(marked(&dir.path().join("setup.exe")));
         assert!(!to.unmarked());
+    }
 
-        // Nothing gets a name without it.
-        let item = self::file("2", "two.exe", Some(1));
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_file_that_cannot_be_marked_never_gets_a_name() {
+        let (dir, folder) = folder(1 << 20, None);
+        let to = folder.delivery("p", "d");
+        let item = file("2", "two.exe", Some(1));
         let writer = to.open(&item, 0).await.unwrap();
-        let partial = partial.with_file_name(partial_name(&item));
+        let partial = dir
+            .path()
+            .join(PARTIALS)
+            .join(&to.0.key)
+            .join(partial_name(&item));
         let stream = format!("{}:Zone.Identifier", partial.display());
         use std::os::windows::fs::OpenOptionsExt;
         let mut held = fs::File::options();

@@ -35,7 +35,12 @@ def stored(host):
 
 @pytest.mark.parametrize(
     "scope, refusal",
-    [("other-peer", "token_invalid"), ("expired", "token_expired"), ("too-large", "token_used_up")],
+    [
+        ("other-peer", "token_invalid"),
+        ("expired", "token_expired"),
+        ("other-peer-expired", "token_invalid"),
+        ("too-large", "token_used_up"),
+    ],
 )
 def test_no_paired_fallback_or_prompt_for_an_ineligible_grant(tmp_path, scope, refusal):
     async def go():
@@ -43,6 +48,7 @@ def test_no_paired_fallback_or_prompt_for_an_ineligible_grant(tmp_path, scope, r
             limits = {
                 "other-peer": {"peer": host.peer.id},
                 "expired": {"expires_at": 1},
+                "other-peer-expired": {"peer": host.peer.id, "expires_at": 1},
                 "too-large": {"max_total_bytes": 4},
             }
             result = await push(guest.peer, invitation(host, **limits[scope]), text="first")

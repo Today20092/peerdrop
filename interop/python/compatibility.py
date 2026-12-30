@@ -61,6 +61,12 @@ def published(report, adapter, commit) -> dict:
     """The report without what differs each time or is about this computer."""
     role = report["role"]
     report["peer"] |= {"adapter": adapter, "commit": commit}
+    # WSL appends a fourth number to the kernel version. Separate it before checking for addresses.
+    env = report["environment"]
+    if env["system"] == "Linux":
+        wsl = re.fullmatch(r"([0-9]+\.[0-9]+\.[0-9]+)\.([0-9]+)-microsoft-standard-WSL2", env["release"])
+        if wsl:
+            env["release"] = f"{wsl[1]} (WSL2 build {wsl[2]})"
     for check in report["checks"]:
         check.pop("seconds", None)
         if check["status"] == "fail":
@@ -76,10 +82,8 @@ def published(report, adapter, commit) -> dict:
             }
     Draft202012Validator(REPORT).validate(report)
     text = json.dumps({**report, "kit": report["kit"] | {"contract_blake3": ""}})
-    if found := PRIVATE.search(text):
-        raise ValueError(
-            f"{role}: not published, as it holds {found[0]!r} at {text[max(0, found.start() - 80) :][:160]}"
-        )
+    if PRIVATE.search(text):
+        raise ValueError(f"{role}: not published, as the report may hold private data")
     return report
 
 

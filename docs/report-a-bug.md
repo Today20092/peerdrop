@@ -15,7 +15,7 @@ Send us what `peerdrop doctor` prints and, for a failed transfer, a trace. Both 
 
    `fetch`, `retry` and `serve` have `--trace-out` too. A trace from each side helps most.
 3. Read both outputs before you send them. They are short.
-4. [Open an issue](https://github.com/Today20092/peerdrop/issues/new?template=bug.yml). Say what you did, what you expected and what happened. Give the commit that you built from, because the version alone does not say it yet.
+4. [Open an issue](https://github.com/Today20092/peerdrop/issues/new?template=bug.yml). Say what you did, what you expected and what happened. Give the version that `peerdrop --version` prints. If you built it yourself, give the commit too, because the version does not show it.
 
 ## What they hold
 

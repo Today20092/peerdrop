@@ -11,6 +11,7 @@ import secrets
 import shutil
 import struct
 import time
+import weakref
 from contextlib import AsyncExitStack, suppress
 from pathlib import Path
 
@@ -188,6 +189,7 @@ class Run:
         self.driver = driver or IrohDriver()
         self.v2 = v2
         self.role, self.steps = scenario["role"], scenario["steps"]
+        self.expires = scenario.get("name") == "a_sender_that_tells_nothing_new_gets_none"
         self.setup = scenario["setup"]
         self.folder, self.inbox, self.home = folder, folder / "inbox", folder / "home"
         self.names = {}  # what "$name" stands for
@@ -205,7 +207,14 @@ class Run:
         self.peer = await self.driver.peer(self.home, self.role == "acceptor")
         self.peer.attempts = 1
         self.peer.max_bytes = self.setup.get("max_bytes")
-        self.peer.ask = self.ask
+        # Sessions keep this callback. A bound method would keep the script's streams alive too.
+        owner = weakref.ref(self)
+
+        async def ask(offer):
+            run = owner()
+            return await run.ask(offer) if run is not None else False
+
+        self.peer.ask = ask
         if self.setup.get("unknown_peers") != "refuse":
             self.peer.inbox = self.inbox
         if self.role == "acceptor":
@@ -298,7 +307,7 @@ class Run:
             transfer = await self.value(want["transfer_id"], "a")
             number = want["stream"] if "stream" in want else await connection.number()
             fields = (direction, want["operation"], number, transfer)
-            mac = v2_token.mac(secret, challenge, issuer, holder, *fields)
+            mac = want.get("mac") or v2_token.mac(secret, challenge, issuer, holder, *fields)
             return {"token_id": v2_token.token_id(secret), "mac": mac}
         mac = rules.token_mac(secret, challenge, issuer, holder, want["operation"])
         return {"token_id": rules.token_id(secret), "mac": mac}
@@ -382,7 +391,13 @@ class Run:
         out += data[offset:][: s.get("send")]
         if "send" not in s:
             out += bytes(32) if s.get("trailer") == "wrong" else blake3(data).digest()
-        stream = await connection.conn.open_uni()
+        try:
+            stream = await connection.conn.open_uni()
+        except iroh.IrohError:
+            # At 80 s the receiver may have closed. The next step still checks not_received.
+            if self.expires and s.get("offset") == "$offset" and connection.conn.close_reason() == "closed by peer: 0":
+                return
+            raise
         connection.streams.append(stream)
         with suppress(iroh.IrohError):  # the receiver may stop it
             if not s.get("before_header"):

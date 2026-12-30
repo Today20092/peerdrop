@@ -30,6 +30,11 @@ class Negotiated:
         """Whether both peers have it (§4.3)."""
         return all(capability in h["capabilities"] for h in (self.ours, self.theirs))
 
+    def most_in_one_frame(self) -> int:
+        """The most items of a whole offer or delivery status in one frame (§4.5)."""
+        most = self.limits["max_items_per_page"]
+        return min(most, self.limits["max_total_items"]) if self.has("paged_manifest") else most
+
     def require(self, capability: str):
         """Stops an operation that needs it. Ask before its offer or fetch (§4.4)."""
         if not self.has(capability):

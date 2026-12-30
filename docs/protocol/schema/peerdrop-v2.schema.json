@@ -159,7 +159,7 @@
           "maximum": 2097152
         },
         "max_items_per_page": {"description": "Items in one frame.", "type": "integer", "minimum": 1, "maximum": 10000},
-        "max_total_items": {"description": "Items in one transfer, over all pages.", "type": "integer", "minimum": 1, "maximum": 250000},
+        "max_total_items": {"description": "Items in one transfer, over all pages or in one frame. Without paged_manifest only max_items_per_page applies.", "type": "integer", "minimum": 1, "maximum": 250000},
         "max_concurrent_streams": {"description": "Open data streams per transfer.", "type": "integer", "minimum": 1, "maximum": 64},
         "max_concurrent_transfers": {
           "anyOf": [

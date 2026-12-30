@@ -5,7 +5,7 @@
     uv run --frozen --project interop/python scripts/check.py --real-timeouts --no-live
 
 The web page also needs Rust's wasm32-unknown-unknown target, a clang that can build for it, and
-Chromium (`uv run playwright install chromium` in interop/python). Without one of them its steps
+Chromium (`uv run playwright install --only-shell chromium` in interop/python). Without one of them its steps
 are skipped, and the last line says so. GitHub (CI=true) skips nothing.
 
 A clean commit whose files already passed is not checked again (--force does).
@@ -134,11 +134,16 @@ def web():
         "bundle page", tool, "bundle", str(target / WASM / "release" / "peerdrop_web.wasm"), str(target / "web")
     ):
         return False, None
-    find = "from playwright.sync_api import sync_playwright as p\nwith p() as it: print(it.chromium.executable_path)"
-    if not os.path.exists(output("uv", "run", "--frozen", "python", "-c", find, cwd=PYTHON)):
-        return not os.environ.get(
-            "CI"
-        ), "the web page in a browser (no Chromium: uv run playwright install chromium, in interop/python)"
+    # executable_path names the full browser, which a headless install need not have.
+    launch = "from playwright.sync_api import sync_playwright\nwith sync_playwright() as p: p.chromium.launch().close()"
+    probe = subprocess.run(["uv", "run", "--frozen", "python", "-c", launch], cwd=PYTHON, capture_output=True)
+    if probe.returncode:
+        if b"Executable doesn't exist" in probe.stderr:
+            return not os.environ.get(
+                "CI"
+            ), "the web page in a browser (uv run playwright install --only-shell chromium, in interop/python)"
+        print(probe.stderr.decode("utf-8", "replace"))
+        return False, None
     # Each one starts browsers, so only two at once. Their times show where one system is slow.
     where = {"PEERDROP_WEB": str(target / "web"), "PEERDROP_WEB_TOOL": tool}
     tests = ("uv", "run", "--frozen", "pytest", "browser", "-q", "-n", "2", "--durations=8")
