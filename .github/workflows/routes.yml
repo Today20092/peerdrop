@@ -9,6 +9,7 @@ on:
       - ".github/workflows/routes.yml"
       - "scripts/route-capture.sh"
       - "scripts/network-change.sh"
+      - "scripts/ipv6-only.sh"
       - "scripts/far-copy.sh"
       - "crates/peerdrop/benches/windows.rs"
       - "crates/peerdrop/src/lan.rs"
@@ -85,3 +86,6 @@ jobs:
           sudo bash scripts/route-capture.sh target/debug/peerdrop target/debug/examples/private-servers
       - if: matrix.test == 'network-change'
         run: sudo bash scripts/network-change.sh target/debug/peerdrop
+      - if: matrix.test == 'network-change'
+        name: IPv6 sends before and after a restart
+        run: sudo bash scripts/ipv6-only.sh target/debug/peerdrop

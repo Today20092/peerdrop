@@ -285,6 +285,23 @@ This needs Waft 0.16.0 or later. Waft 0.15.0 reads only links of version 1: add 
 
 `--local` alone skips public address lookup, router port mapping and relays. It can still dial public or VPN addresses in the link. Use the route policy below to limit which addresses PeerDrop may contact.
 
+When `serve` reuses the saved UDP port or you choose one with `--port`,
+it also tries to listen on that port over IPv6. If IPv6 is unavailable
+or that IPv6 port is busy, the IPv4 listener still works. Get a fresh
+link after a restart if the previous address or port no longer works.
+
+On an IPv6-only network, ask for a link with a reachable IPv6 address.
+An IPv4 address alone can time out even when a gateway translates between
+IPv6 and IPv4. See the [NAT64 trial](benchmarks/real-network.md#ipv6-and-an-ipv4-receiver).
+
+With `--route-policy direct_only`, a proxy in `HTTPS_PROXY` or `ALL_PROXY`
+(including lowercase spellings) turns off HTTPS address lookup and fallback
+DNS servers for that peer. The command still uses the addresses in the link
+and the system's DNS servers. This restriction also applies if `NO_PROXY`
+lists an exception, unless that is `*`. If the only address was available through
+HTTPS, a direct transfer may now report `no_route`. Ask for a new link
+with a reachable address.
+
 With `--route-policy local_only` on both machines, PeerDrop uses no relay and no lookup, and connects only over the network that both devices are on. It does not go over a VPN, and it ignores devices that call from elsewhere. If the other device is not on this network, the transfer stops with `no_route`.
 
 What it cannot promise everywhere ([evidence](protocol/local-only-platforms.md)):
@@ -307,6 +324,11 @@ peerdrop send ./report.pdf --to inbox.secret --route-policy private_only --relay
 - `--ca FILE`: the certificate of your own authority, if your servers use one.
 
 All three are optional, and the first two can be given more than once. Without any, only the addresses in the link are tried. If your servers don't answer, the transfer stops with `no_route` and uses no others. The names of your servers are looked up in the system's DNS, unless you give a `dns://` server.
+
+If a private HTTP or HTTPS lookup would use an environment proxy, PeerDrop
+stops before it contacts the service. Add the lookup host to `NO_PROXY` if
+you can reach it directly, or omit that lookup. A proxy in the environment
+does not configure a relay. Use a direct HTTPS endpoint for private lookups.
 
 In the reply, `path` says which way a transfer went: `{"direct": "192.168.1.5:4000"}` or `{"relay": "https://relay.example/"}`.
 
