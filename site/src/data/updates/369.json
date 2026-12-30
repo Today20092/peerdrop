@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-30",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Receive files from sendme",
+      "detail": "The peerdrop command takes the ticket of a sendme user and saves the files. It stops when the ticket names a relay that is not one of the usual public ones, until you allow it. Tested between two Windows computers that connected directly.",
+      "href": "/docs/commands#receive-from-sendme"
+    }
+  ]
+}
