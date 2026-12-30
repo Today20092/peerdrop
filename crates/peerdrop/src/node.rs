@@ -1082,6 +1082,33 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(feature = "lan-tcp")]
+    async fn rebinding_waits_for_the_last_udp_handle_without_losing_tcp() {
+        let node = Node::start(NodeOptions {
+            route_policy: RoutePolicy::LocalOnly,
+            lan_tcp: true,
+            ..NodeOptions::default()
+        })
+        .await
+        .unwrap();
+        let before = node.lan_tcp_addresses();
+        let port = before.first().unwrap().port();
+        // A background task can keep the old sockets alive past close().
+        let old = node.endpoint().clone();
+        let release = tokio::spawn(async move {
+            old.closed().await;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            drop(old);
+        });
+        let next = node.rebind_local().await.unwrap();
+        release.await.unwrap();
+        assert_eq!(next.lan_tcp_addresses(), before);
+        let local = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        assert!(next.endpoint().bound_sockets().contains(&local));
+        next.close().await;
+    }
+
+    #[tokio::test]
     async fn requesting_a_port_keeps_ipv6_when_available() {
         let node = Node::start(NodeOptions {
             // Let the OS choose so parallel tests cannot take the port between binds.

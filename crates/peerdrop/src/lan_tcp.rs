@@ -375,6 +375,29 @@ mod tests {
     use crate::lan::lan;
 
     #[tokio::test]
+    #[cfg(windows)]
+    async fn two_cards_with_one_address_share_a_windows_listener() {
+        let mut listeners = Listeners {
+            addr: "0.0.0.0:0".parse().unwrap(),
+            sockets: Vec::new(),
+        };
+        let both = lan(&[("127.0.0.1/8", 1), ("127.0.0.1/8", 2)]);
+        listeners.follow(&both).unwrap();
+        let [addr] = listeners.reachable()[..] else {
+            panic!("expected one address")
+        };
+        let client = TcpStream::connect(addr).await.unwrap();
+        listeners.follow(&lan(&[("127.0.0.1/8", 2)])).unwrap();
+        assert_eq!(listeners.reachable(), [addr]);
+        let (server, _) =
+            tokio::time::timeout(Duration::from_secs(2), listeners.sockets[0].socket.accept())
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(server.peer_addr().unwrap(), client.local_addr().unwrap());
+    }
+
+    #[tokio::test]
     async fn listeners_come_and_go_on_one_port() {
         let mut listeners = Listeners {
             addr: "0.0.0.0:0".parse().unwrap(),
