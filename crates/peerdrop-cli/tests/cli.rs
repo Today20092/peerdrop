@@ -3766,7 +3766,11 @@ fn files_come_from_sendme_and_no_other_relay_hears_of_it() {
     let relay = "https://relay.example./".parse().unwrap();
     let addr = direct.addr().clone().with_relay_url(relay);
     let relayed = iroh_blobs::ticket::BlobTicket::new(addr, direct.hash(), direct.format());
+    // sendme makes none for a single blob, but other programs do.
+    let raw = iroh_blobs::BlobFormat::Raw;
+    let single = iroh_blobs::ticket::BlobTicket::new(direct.addr().clone(), direct.hash(), raw);
     let (direct, relayed) = (direct.to_string(), relayed.to_string());
+    let single = single.to_string();
 
     let b = Machine::new();
     std::fs::create_dir_all(b.path("inbox/trip")).unwrap();
@@ -3777,14 +3781,16 @@ fn files_come_from_sendme_and_no_other_relay_hears_of_it() {
     let receive = from("ticket");
 
     // Others can read a command line, so a ticket there is refused and not repeated.
-    for args in [
-        &from(&direct)[..],
-        &["sendme", "receive", &direct, "--into", "inbox"],
-    ] {
-        let output = b.command(args).output().unwrap();
-        assert_eq!(output.status.code(), Some(2));
-        let said = [output.stdout, output.stderr].concat();
-        assert!(!String::from_utf8(said).unwrap().contains(&direct));
+    for secret in [&direct, &single] {
+        for args in [
+            &from(secret)[..],
+            &["sendme", "receive", secret, "--into", "inbox"],
+        ] {
+            let output = b.command(args).output().unwrap();
+            assert_eq!(output.status.code(), Some(2));
+            let said = [output.stdout, output.stderr].concat();
+            assert!(!String::from_utf8(said).unwrap().contains(secret));
+        }
     }
     let (exit, reply) = b.run(&from("other"));
     assert_eq!((exit, &reply["reason"]), (2, &"ticket_damaged".into()));
