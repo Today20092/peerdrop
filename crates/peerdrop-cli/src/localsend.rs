@@ -13,7 +13,7 @@ use n0_future::{BufferedStreamExt, StreamExt};
 use peerdrop::wire::{DeclineReason, DeviceKind, Item, ItemKind, ItemResult};
 use peerdrop::{
     Accepted, Budget, Cancel, Canceller, Event, Events, Folder, FolderDelivery, FolderOptions,
-    SendEnd, v2,
+    Outgoing, SendEnd, v2,
 };
 use peerdrop_localsend::{
     Error, Host, LocalSend, Offer, PORT, Peer, Profile, ReceiveReport, Seen, SendReport,
@@ -293,12 +293,7 @@ async fn send(
     quiet: bool,
     name: &str,
 ) -> Result<Reply> {
-    for path in paths {
-        if let Err(error) = std::fs::symlink_metadata(path) {
-            return Err(unreadable(path, &error).with("reason", "nothing_to_send"));
-        }
-    }
-    let found = v2::from_paths(paths).map_err(nothing)?;
+    let (files, left_out) = files_alone(paths)?;
     let pin = pin(pin_file)?;
     if !is_local(to.addr) {
         let message = "that address is not on a local IPv4 network of this machine";
@@ -322,18 +317,6 @@ async fn send(
         addr: to.addr,
         fingerprint: seen.peer.fingerprint,
     };
-    // LocalSend has no folders, only files with a path.
-    let (files, folders): (Vec<_>, Vec<_>) =
-        (found.items.into_iter()).partition(|outgoing| outgoing.item.kind != ItemKind::Dir);
-    let folders = folders.into_iter().filter_map(|folder| folder.item.path);
-    let left_out = found.skipped.iter().map(ToString::to_string);
-    let left_out = left_out.chain(folders.map(|path| format!("{path} (an empty folder)")));
-    let left_out: Vec<_> = left_out.collect();
-    if files.is_empty() {
-        let message = "LocalSend carries no empty folder, and there is no file";
-        let reply = Reply::fail(Exit::Usage, "nothing_to_send", message);
-        return Err(with_left_out(reply, left_out));
-    }
     let last = Mutex::new(None);
     let events = Events::new(move |event: Event| {
         if !quiet {
@@ -358,6 +341,29 @@ async fn send(
         reply = reply.warn("first_contact", json!({}));
     }
     Ok(with_left_out(reply, left_out))
+}
+
+/// The files in `paths`, for a protocol that has no folders, only files with a
+/// path. And what is left out, empty folders with it.
+pub fn files_alone(paths: &[PathBuf]) -> Result<(Vec<Outgoing>, Vec<String>)> {
+    for path in paths {
+        if let Err(error) = std::fs::symlink_metadata(path) {
+            return Err(unreadable(path, &error).with("reason", "nothing_to_send"));
+        }
+    }
+    let found = v2::from_paths(paths).map_err(nothing)?;
+    let (files, folders): (Vec<_>, Vec<_>) =
+        (found.items.into_iter()).partition(|outgoing| outgoing.item.kind != ItemKind::Dir);
+    let folders = folders.into_iter().filter_map(|folder| folder.item.path);
+    let left_out = found.skipped.iter().map(ToString::to_string);
+    let left_out = left_out.chain(folders.map(|path| format!("{path} (an empty folder)")));
+    let left_out: Vec<_> = left_out.collect();
+    if files.is_empty() {
+        let message = "an empty folder is not sent, and there is no file";
+        let reply = Reply::fail(Exit::Usage, "nothing_to_send", message);
+        return Err(with_left_out(reply, left_out));
+    }
+    Ok((files, left_out))
 }
 
 /// LocalSend's 200 says that it has a file, and no more.

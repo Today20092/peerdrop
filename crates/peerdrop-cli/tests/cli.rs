@@ -3687,6 +3687,17 @@ fn files_go_over_a_wormhole_to_whoever_has_the_code() {
     let ended = sending.until("ended");
     assert_eq!(ended["reason"], "code_wrong", "{ended}");
 
+    // A link with a server of its own, in a file whose name looks like a code.
+    let link = "wormhole-transfer:7-not-this?rendezvous=wss%3A%2F%2Fexample.org";
+    std::fs::write(b.path("7-link.txt"), link).unwrap();
+    let from = |file| ["wormhole", "receive", "--code", file, "--into", "inbox"];
+    let (_, reply) = b.run(&from("7-link.txt"));
+    assert_eq!(reply["reason"], "secret_on_command_line");
+    assert!(reply["message"].as_str().unwrap().contains("./NAME"));
+    let (exit, reply) = b.run(&from("./7-link.txt"));
+    assert_eq!((exit, &reply["reason"]), (2, &"usage".into()));
+    assert!(reply["message"].as_str().unwrap().contains("/v1"));
+
     // Nobody types this one.
     let mut sending = a.stream(&[&send[..], &["--timeout", "1s"]].concat());
     code_of(&mut sending);

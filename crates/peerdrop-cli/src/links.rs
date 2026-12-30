@@ -30,7 +30,7 @@ pub fn is_wormhole_code(text: &str) -> bool {
 fn read_secret(from: &str, is_secret: bool) -> Result<String> {
     if is_secret {
         let message = "others can read a command line; put the code in a file, or pass `-` and \
-                       type it";
+                       type it. If this is the name of a file, write it as ./NAME";
         return Err(Reply::fail(Exit::Usage, "secret_on_command_line", message));
     }
     match from {

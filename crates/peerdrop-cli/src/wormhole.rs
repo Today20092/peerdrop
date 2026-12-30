@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use peerdrop::wire::{DeclineReason, ItemKind};
-use peerdrop::{Accepted, Cancel, Canceller, Event, Events, Folder, FolderOptions, SendEnd, v2};
+use peerdrop::wire::DeclineReason;
+use peerdrop::{Accepted, Cancel, Canceller, Event, Events, Folder, FolderOptions, SendEnd};
 use peerdrop_wormhole::{
     Error, Listing, Options, PUBLIC_MAILBOX, PUBLIC_RELAY, SendReport, Staging, Transit, allocate,
 };
@@ -16,10 +16,10 @@ use serde_json::json;
 
 use crate::home::Home;
 use crate::links::read_wormhole_code;
-use crate::localsend::{acknowledged, arrived};
-use crate::reply::{Exit, Reply, Result, declined, unreadable};
+use crate::localsend::{acknowledged, arrived, files_alone};
+use crate::reply::{Exit, Reply, Result, declined};
 use crate::serve::say;
-use crate::transfer::{nothing, show, with_left_out, with_path};
+use crate::transfer::{show, with_left_out, with_path};
 
 /// The most files of a folder that is received: their names are held in memory.
 const MAX_FILES: u64 = 100_000;
@@ -126,7 +126,12 @@ impl How {
         };
         let cut_off = |reply: &Reply| timed_out && reply.reason() == Some("cancelled");
         match ended {
-            Ok(reply) | Err(reply) if cut_off(&reply) => Err(peerdrop::Error::Timeout.into()),
+            // The rest of the reply stays: it says what was saved by then.
+            Ok(mut reply) | Err(mut reply) if cut_off(&reply) => {
+                reply.exit = Exit::Unreachable;
+                let message = peerdrop::Error::Timeout.to_string();
+                Err(reply.with("reason", "timeout").with("message", message))
+            }
             ended => ended,
         }
     }
@@ -159,24 +164,7 @@ pub async fn run(home: &Home, command: WormholeCommand) -> Result<Reply> {
 }
 
 async fn send(paths: &[PathBuf], how: &How, stop: Cancel) -> Result<Reply> {
-    for path in paths {
-        if let Err(error) = std::fs::symlink_metadata(path) {
-            return Err(unreadable(path, &error).with("reason", "nothing_to_send"));
-        }
-    }
-    let found = v2::from_paths(paths).map_err(nothing)?;
-    // An empty folder has no place in what the adapter sends.
-    let (files, folders): (Vec<_>, Vec<_>) =
-        (found.items.into_iter()).partition(|outgoing| outgoing.item.kind != ItemKind::Dir);
-    let folders = folders.into_iter().filter_map(|folder| folder.item.path);
-    let left_out = found.skipped.iter().map(ToString::to_string);
-    let left_out = left_out.chain(folders.map(|path| format!("{path} (an empty folder)")));
-    let left_out: Vec<_> = left_out.collect();
-    if files.is_empty() {
-        let message = "an empty folder is not sent, and there is no file";
-        let reply = Reply::fail(Exit::Usage, "nothing_to_send", message);
-        return Err(with_left_out(reply, left_out));
-    }
+    let (files, left_out) = files_alone(paths)?;
     let pending = allocate(files, how.options(), stop).await?;
     say("code", &Reply::ok(json!({ "code": pending.code.expose() })));
     let report = pending.send(how.events()).await;
@@ -254,8 +242,8 @@ impl From<Error> for Reply {
         match error {
             Error::Invalid(_) => Self::fail(Exit::Usage, "usage", message),
             Error::ServerNotAllowed => {
-                let message =
-                    "the link names another mailbox server. If you trust it, give it with --server";
+                let message = "the link names another mailbox server. If you trust it, give it \
+                               with --server, and /v1 at its end";
                 Self::fail(Exit::Usage, "usage", message)
             }
             Error::Unsupported(_) => declined(DeclineReason::Unsupported).with("message", message),
@@ -282,4 +270,25 @@ impl From<Error> for Reply {
             _ => Self::fail(Exit::Failed, "failed", message),
         }
     }
+}
+
+#[tokio::test]
+async fn a_timeout_still_says_what_was_saved() {
+    let how = How {
+        server: String::new(),
+        relay: String::new(),
+        direct: true,
+        timeout: Some(Duration::ZERO),
+        quiet: true,
+    };
+    let work = async |stop: Cancel| {
+        stop.cancelled().await;
+        Ok(Reply::from(Error::Cancelled).with("saved", vec!["a.txt"]))
+    };
+    let reply = how.run(work).await.expect_err("it was cut off");
+    assert_eq!(
+        (reply.exit, reply.reason()),
+        (Exit::Unreachable, Some("timeout"))
+    );
+    assert_eq!(reply.get("saved"), Some(&json!(["a.txt"])));
 }
