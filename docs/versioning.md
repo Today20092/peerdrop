@@ -57,11 +57,16 @@ If a release is broken, withdraw the affected archives and follow the registry c
    the package workflow. Keep the release checksums with the support matrix.
 2. After owner approval, publish `peerdrop` first. Wait for its version to
    resolve from the registry. Build the example from a fresh project using
-   that version without a patch. If `peerdrop-cli` depends on
-   `peerdrop-localsend`, publish that crate next and wait for it the same way.
-   crates.io refuses a version it already has. If the adapter or its `peerdrop`
-   requirement changed since that version, raise the adapter's version and the
-   command's requirement on it before you publish `peerdrop`.
+   that version without a patch. Then publish every
+   [adapter crate](bindings/adapter-crates.md) that `peerdrop-cli` depends on and
+   whose version is not on crates.io yet, and wait for each the same way.
+   crates.io refuses a version it already has. Compare each adapter with its
+   published source first. If its code or its `peerdrop` requirement changed, raise
+   its version, and raise the command's requirement if the command needs the
+   change. Run `cargo package -p ADAPTER` on its own: it builds against the
+   published `peerdrop`. If that fails because an API is missing, raise the
+   adapter's `peerdrop` requirement to the new version. Do all this before you publish
+   `peerdrop`.
    Dry-run `peerdrop-cli` against the published crates, then publish the CLI
    and verify a clean install before announcing it.
 3. If a check fails, stop the remaining steps. Withdraw affected archives,
