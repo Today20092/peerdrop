@@ -27,8 +27,8 @@
 //! - An accepted sender moves 16 KiB in each idle period, or the rest of a file.
 //! - A connection of an address without the open session lasts two idle periods
 //!   at most.
-//! - [`Host::seen`] hears of one device three times in 5 s at most, and of one
-//!   address twelve times.
+//! - [`Host::seen`] hears of one device, or of one address, only a few times in
+//!   5 s.
 //!
 //! `Debug` of offers, reports and sightings prints names and addresses: keep it
 //! out of logs that leave the device.
