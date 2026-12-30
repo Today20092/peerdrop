@@ -124,7 +124,11 @@ only, run `peerdrop serve --route-policy local_only` yourself.
 
 Linux uses a systemd user unit tied to the graphical session. Automatic
 startup requires a desktop that starts `graphical-session.target`. A headless
-login will not start it. Choose a program path without quotes
+login will not start it. Signing out of the desktop stops the receiver. If you
+install it over SSH while no desktop is signed in, it starts now and stops when
+your last session ends. With lingering on, which `peerdrop relay install`
+turns on, it keeps running after that logout, until a desktop session ends,
+the computer restarts or you uninstall it. Choose a program path without quotes
 or backslashes on Linux. macOS uses a launchd user agent and
 Windows uses an interactive scheduled task for your account. Its console
 may appear. Uninstall the task before installing again, even if the old

@@ -114,10 +114,13 @@ if ($env:PEERDROP_TASK_XML) {
         if ($_.Exception.GetBaseException().HResult -eq 0x80070002) { exit 44 }
         throw
     }
+    $running = @($task.GetInstances(0) | ForEach-Object { $_.EnginePID })
     try { $task.Stop(0) } catch {
         # SCHED_E_TASK_NOT_RUNNING
         if ($_.Exception.GetBaseException().HResult -ne 0x8004130B) { throw }
     }
+    # Stop returns about a second before the receiver ends, and a new install refuses until then.
+    if ($running) { Wait-Process -Id $running -Timeout 15 -ErrorAction Ignore }
     $folder.DeleteTask($name, 0)
 }
 "#;
@@ -172,6 +175,34 @@ mod tests {
         assert!(receiver_result(Some(44), true).is_err());
         assert!(!receiver_result(Some(44), false).unwrap());
         assert!(receiver_result(Some(1), false).is_err());
+    }
+
+    // The real script with a scheduler that, like Windows, forgets a task before its process ends.
+    #[cfg(windows)]
+    #[test]
+    fn uninstall_waits_until_the_receiver_has_ended() {
+        const SCHEDULER: &str = r#"
+$receiver = Start-Process ping.exe '-n 3 127.0.0.1' -WindowStyle Hidden -PassThru
+$task = [pscustomobject]@{} |
+    Add-Member -PassThru ScriptMethod GetInstances { [pscustomobject]@{ EnginePID = $receiver.Id } } |
+    Add-Member -PassThru ScriptMethod Stop { }
+$folder = [pscustomobject]@{} |
+    Add-Member -PassThru ScriptMethod GetTask { $task } |
+    Add-Member -PassThru ScriptMethod DeleteTask { Write-Host "ended: $($receiver.HasExited)" }
+function New-Object {
+    [pscustomobject]@{} |
+        Add-Member -PassThru ScriptMethod Connect { } |
+        Add-Member -PassThru ScriptMethod GetFolder { $folder }
+}
+"#;
+        let output = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(format!("{SCHEDULER}{SCRIPT}"))
+            .env_remove("PEERDROP_TASK_XML")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(said.trim(), "ended: True", "{output:?}");
     }
 
     #[test]
