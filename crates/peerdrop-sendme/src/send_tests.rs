@@ -1,9 +1,9 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use iroh::endpoint::{
-    AckFrequencyConfig, Builder, QuicTransportConfig, RelayMode, VarInt, presets,
-};
+use iroh::endpoint::{Builder, QuicTransportConfig, RelayMode, VarInt, presets};
 use iroh_blobs::protocol::{GetManyRequest, ObserveRequest, PushRequest, Request};
+use noq_proto::congestion::{Controller, ControllerFactory};
 use peerdrop::{Canceller, Folder, FolderOptions, Outgoing, SendEnd, Source, SourceReader};
 
 use super::*;
@@ -90,6 +90,8 @@ impl Sending {
         let delivery = folder.delivery("sendme", &incoming.id);
         let accepted = Accepted::new(Box::new(delivery), Cancel::never());
         let report = incoming.accept(accepted).await;
+        // Without this, its last acknowledgement may never go out.
+        device.close().await;
         assert!(report.arrived(), "{report:?}");
         let read = |path: String| {
             let bytes = std::fs::read(to.path().join(&path)).unwrap();
@@ -186,28 +188,81 @@ async fn asking_for_the_sizes_does_not_end_a_broken_send() {
     assert!(sending.ended.await.unwrap().sent());
 }
 
+/// A line that takes 30 kB and then nothing, until it is `open`.
+#[derive(Debug, Clone, Default)]
+struct Line {
+    open: Arc<AtomicBool>,
+    sent: u64,
+}
+
+impl ControllerFactory for Line {
+    fn build(self: Arc<Self>, _: std::time::Instant, _: u16) -> Box<dyn Controller> {
+        self.clone_box()
+    }
+}
+
+impl Controller for Line {
+    fn on_sent(&mut self, _: std::time::Instant, bytes: u64, _: u64) {
+        self.sent += bytes;
+    }
+
+    fn on_congestion_event(
+        &mut self,
+        _: std::time::Instant,
+        _: std::time::Instant,
+        _: bool,
+        _: bool,
+        _: u64,
+        _: u64,
+    ) {
+    }
+
+    fn on_mtu_update(&mut self, _: u16) {}
+
+    fn window(&self) -> u64 {
+        if self.sent < 30_000 || self.open.load(Ordering::Relaxed) {
+            self.initial_window()
+        } else {
+            0
+        }
+    }
+
+    fn clone_box(&self) -> Box<dyn Controller> {
+        Box::new(self.clone())
+    }
+
+    fn initial_window(&self) -> u64 {
+        15_000
+    }
+
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+        self
+    }
+}
+
 /// Its place is free once it closed, and what it did not acknowledge is missing.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_receiver_that_stopped_an_answer_and_left_can_come_back_at_once() {
-    // Acknowledgements are this late, so all of it is written and little arrived.
-    let mut late = AckFrequencyConfig::default();
-    late.ack_eliciting_threshold(VarInt::from_u32(1_000));
-    late.max_ack_delay(Some(Duration::from_millis(300)));
-    let late = QuicTransportConfig::builder().ack_frequency_config(Some(late));
-    let builder = builder().transport_config(late.build());
-    let files = vec![file("a", &held(noise(100_000)))];
+    let line = Line::default();
+    let config = QuicTransportConfig::builder()
+        .congestion_controller_factory(Arc::new(line.clone()))
+        .build();
+    let builder = builder().transport_config(config);
+    let files = vec![file("a", &held(noise(500_000)))];
     let sending = sending_from(builder, files, Cancel::never()).await;
     let from = device().await;
     let conn = sending.connect(&from).await;
     let mut lost = write(&conn, GetRequest::all(sending.root()).into()).await;
     lost.read_exact(&mut [0; 8]).await.unwrap();
+    // The sender wrote all of it, and then hears that nobody reads, before the end.
+    tokio::time::sleep(Duration::from_millis(200)).await;
     lost.stop(VarInt::from_u32(0)).unwrap();
-    // The sender knows that the answer was stopped before the connection closes.
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
     conn.close(0u32.into(), b"");
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(!sending.ended.is_finished());
-    assert_eq!(sending.receive().await, [("a".to_owned(), noise(100_000))]);
+    line.open.store(true, Ordering::Relaxed);
+    assert_eq!(sending.receive().await, [("a".to_owned(), noise(500_000))]);
     let report = sending.ended.await.unwrap();
     assert!(report.sent(), "{report:?}");
 }
