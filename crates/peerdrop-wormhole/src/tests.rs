@@ -465,6 +465,26 @@ async fn direct_only_neither_offers_nor_uses_a_relay() {
     }
 }
 
+/// The default mode meets a peer that only relays.
+#[tokio::test(flavor = "multi_thread")]
+async fn direct_or_relay_uses_the_relay_when_that_is_the_way() {
+    let servers = Servers::start().await;
+    let (_keep, items) = files(&[("a.txt", b"either way")]);
+    let either = servers.options(Transit::DirectOrRelay(servers.relay.clone()));
+    let pending = offered(items, either).await;
+    let code = pending.code.clone();
+    let inbox = Inbox::new();
+    let (sent, received) = tokio::join!(pending.send(Events::default()), async {
+        let incoming = join(&code, servers.relayed()).await.unwrap();
+        let yes = inbox.yes(&incoming.id);
+        incoming.accept(yes, None).await
+    });
+    assert!(
+        sent.arrived() && received.arrived(),
+        "{sent:?} {received:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_declined_or_dropped_offer_ends_the_send() {
     let servers = Servers::start().await;

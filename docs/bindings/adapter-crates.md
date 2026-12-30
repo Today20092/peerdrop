@@ -3,6 +3,8 @@
 An adapter crate lets a Rust app exchange files with a program that does not speak PeerDrop, as
 decided in [ADR 0005](../adr/0005-rust-adapter-crates.md). An app that already sends and receives
 with PeerDrop reuses its sources, destinations, cancel button and progress display.
+[`peerdrop-wormhole`](../../crates/peerdrop-wormhole/README.md) speaks Magic Wormhole; it is unpublished
+and not yet tested against the real programs.
 
 | The app gives | Type | The adapter |
 | --- | --- | --- |

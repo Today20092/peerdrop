@@ -19,8 +19,10 @@
 //! browsers, which cannot open the TCP connections of transit. A Wormhole
 //! proves no identity: the other side is only someone who knows the code.
 //!
-//! What it sends: files with a known size. A file's execute bit, date and type
-//! are not sent; folders, texts and links are refused as items.
+//! What it sends: files of a known size, one as a file and several as a folder
+//! under 4 GB and 65 535 files. Items that are empty folders, texts or links
+//! are refused. No execute bit, date or MIME type goes along, and a source's
+//! `blake3`, if it has one, is checked but not sent.
 
 mod mailbox;
 mod receive;
