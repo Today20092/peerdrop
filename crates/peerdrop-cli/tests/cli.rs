@@ -3237,6 +3237,9 @@ fn a_wrong_command_line_says_in_fields_what_is_wrong() {
     assert_eq!(reply["closest"], "inbox.secret");
     let (_, reply) = a.run(&["describe", "sned"]);
     assert_eq!(reply["closest"], "send");
+    // `sendme` starts with the same letters.
+    let (_, reply) = a.run(&["describe", "send"]);
+    assert_eq!(reply["commands"].as_array().unwrap().len(), 1);
     let (_, brief) = a.run(&["describe", "--brief"]);
     assert!(brief.to_string().len() < 5_000, "{brief}");
     assert_eq!(brief["commands"][0]["effect"], "write");
