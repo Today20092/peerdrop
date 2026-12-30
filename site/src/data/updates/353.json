@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-30",
+  "notes": [
+    {
+      "kind": "faster",
+      "title": "Retry sooner after a program was killed",
+      "detail": "If a send or fetch is killed in the middle, a retry now goes on after about 4 seconds instead of 30. Measured on one Linux PC with a simulated 20 Mbit/s network and a 50 ms round trip. The other device needs this version.",
+      "href": "/docs/commands#when-it-did-not-arrive"
+    }
+  ]
+}

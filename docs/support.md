@@ -66,5 +66,5 @@ These need more devices. Version 2.0 does not wait for them, and [#277](https://
 - `local_only` has not been captured on real hardware while a computer changes its network, on Linux and macOS. [Details](protocol/local-only-platforms.md).
 - **`direct_only` can fail across networks.** It failed 6 of 6 times between a phone on mobile data and a home network, where the default found a direct way each time. Use it on one network, or where a peer has a public address.
 - Only one phone was tested over mobile data. [What was measured](benchmarks/real-network.md).
-- After a `send` or `fetch` is killed, a `retry` in the first 30 seconds waits until the other side drops the old connection. It then goes on from what arrived.
+- After a `send` or `fetch` is killed, an immediate `retry` waits about 4 seconds, until the other side is sure that the old program is gone. Over a very slow connection it takes longer. It then goes on from what arrived. If the other side runs version 0.3.1 or older, the wait is about 30 seconds.
 - One transfer holds at most 250,000 items, and then needs about 500 MiB of memory.

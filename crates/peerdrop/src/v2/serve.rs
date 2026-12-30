@@ -650,7 +650,10 @@ impl Serving<'_> {
         };
         // An attempt that broke off, and did not notice, may still write.
         let name = Pages::name(&peer, &first, &manifest);
-        let Some(_turn) = state.attempt(&Key::pages(&name), TURN).await else {
+        let Some(_turn) = state
+            .attempt(&Key::pages(&name), TURN, Some(self.conn))
+            .await
+        else {
             return Ok(Handled::Declined(DeclineReason::Busy));
         };
         let (mut pages, mut intake) = Pages::open(&state, &name, &manifest)?;
@@ -796,7 +799,7 @@ impl Serving<'_> {
             self.slot.keep();
         }
         let key = Key::new(Side::Receiver, &peer, offer.delivery());
-        let Some(_turn) = state.attempt(&key, TURN).await else {
+        let Some(_turn) = state.attempt(&key, TURN, Some(self.conn)).await else {
             return Ok(Handled::Declined(DeclineReason::Busy));
         };
         if let Some(reason) = self.gone(token.as_ref(), &peer, Operation::Offer)? {
