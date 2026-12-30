@@ -417,6 +417,12 @@ mod tests {
         assert_eq!(addr.ip(), IpAddr::from([127, 0, 0, 1]));
         assert_ne!(addr.port(), 0);
         assert_eq!(listeners.sockets[0].socket.local_addr().unwrap(), addr);
+        // An unusable card must not send remote peers to their own loopback.
+        let no_card = lan(&[("127.0.0.1/8", 0), ("192.0.2.1/24", u32::MAX)]);
+        listeners.follow(&no_card).unwrap();
+        assert!(listeners.reachable().iter().all(|a| !a.ip().is_loopback()));
+        listeners.follow(&here).unwrap();
+        assert_eq!(listeners.reachable(), [addr]);
         listeners.follow(&away).unwrap();
         assert!(listeners.reachable().is_empty());
         let taken = std::net::TcpListener::bind(addr).unwrap();

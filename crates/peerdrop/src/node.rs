@@ -1159,6 +1159,29 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(all(feature = "lan-tcp", target_os = "linux"))]
+    async fn a_failed_move_releases_the_tcp_port_even_with_a_clone() {
+        let node = Node::start(NodeOptions {
+            route_policy: RoutePolicy::LocalOnly,
+            lan_tcp: true,
+            ..NodeOptions::default()
+        })
+        .await
+        .unwrap();
+        let pending = node.tcp.as_ref().unwrap().clone();
+        let port = pending.addr().unwrap().port();
+        let local = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        // Keep the required UDP port occupied past the reopening deadline.
+        let old = node.endpoint().clone();
+        let busy = (!old.bound_sockets().contains(&local))
+            .then(|| std::net::UdpSocket::bind(local).unwrap());
+        assert!(node.rebind_local().await.is_err());
+        drop((busy, old));
+        assert!(pending.reachable().is_empty());
+        std::net::TcpListener::bind(local).unwrap();
+    }
+
+    #[tokio::test]
     async fn requesting_a_port_keeps_ipv6_when_available() {
         let node = Node::start(NodeOptions {
             // Let the OS choose so parallel tests cannot take the port between binds.
