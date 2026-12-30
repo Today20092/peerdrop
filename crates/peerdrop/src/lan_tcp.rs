@@ -58,6 +58,7 @@ impl LanTcp {
         let mut listeners = Listeners {
             addr,
             sockets: Vec::new(),
+            announced: None,
         };
         listeners
             .follow(&Networks::now())
@@ -86,9 +87,28 @@ impl LanTcp {
     ///
     /// shortcut: IPv4 only, until somebody has a local network without it.
     pub(crate) fn reachable(&self) -> Vec<SocketAddr> {
+        self.refresh();
         let mut listeners = lock(&self.listeners);
-        let _ = listeners.follow(&Networks::now());
-        listeners.reachable()
+        let addrs = listeners.reachable();
+        listeners.announced = Some(addrs.clone());
+        addrs
+    }
+
+    /// A bind can succeed after an interface first appears. Compare the
+    /// listeners that actually opened with the addresses in the last link.
+    pub(crate) fn link_changed(&self) -> bool {
+        let listeners = lock(&self.listeners);
+        listeners
+            .announced
+            .as_ref()
+            .is_some_and(|last| listeners.reachable() != *last)
+    }
+
+    fn refresh(&self) {
+        let mut listeners = lock(&self.listeners);
+        if !*self.closed.borrow() {
+            let _ = listeners.follow(&Networks::now());
+        }
     }
 
     /// Connects to `peer` at the first of `addrs` that answers, and greets it.
@@ -173,7 +193,7 @@ impl LanTcp {
             let (stream, from) = tokio::select! {
                 _ = over(&mut closed) => return,
                 _ = check.tick() => {
-                    let _ = lock(&self.listeners).follow(&Networks::now());
+                    self.refresh();
                     continue;
                 }
                 came = self.accept() => match came {
@@ -225,6 +245,8 @@ impl LanTcp {
     /// Ends every connection, and waits a moment so that the peers hear it.
     pub async fn close(&self) {
         self.closed.send_replace(true);
+        // A pending handshake can still own a clone when the next node binds.
+        lock(&self.listeners).sockets.clear();
         let _ = tokio::time::timeout(Duration::from_secs(3), self.closed.closed()).await;
     }
 }
@@ -234,6 +256,7 @@ struct Listeners {
     /// An explicit binding, or an unspecified address for a node. All share a port.
     addr: SocketAddr,
     sockets: Vec<Listener>,
+    announced: Option<Vec<SocketAddr>>,
 }
 
 #[derive(Debug)]
@@ -364,6 +387,7 @@ mod tests {
         let mut listeners = Listeners {
             addr: "0.0.0.0:0".parse().unwrap(),
             sockets: Vec::new(),
+            announced: None,
         };
         let here = lan(&[("127.0.0.1/8", 0)]);
         let away = lan(&[("::1/128", 0)]);
@@ -383,6 +407,35 @@ mod tests {
         listeners.follow(&here).unwrap();
         assert_eq!(listeners.reachable(), [addr]);
         TcpStream::connect(addr).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn closing_releases_the_port_even_with_a_clone() {
+        let addr = "127.0.0.1:0".parse().unwrap();
+        let first = LanTcp::bind(&[1; 32], addr).unwrap();
+        let bound = first.addr().unwrap();
+        let pending = first.clone();
+        first.close().await;
+        assert!(pending.reachable().is_empty());
+        let next = LanTcp::bind(&[2; 32], bound).unwrap();
+        assert_eq!(next.addr().unwrap(), bound);
+    }
+
+    #[tokio::test]
+    async fn a_late_bind_needs_one_fresh_link() {
+        let addr = "127.0.0.1:0".parse().unwrap();
+        let here = LanTcp::bind(&[1; 32], addr).unwrap();
+        let bound = here.addr().unwrap();
+        let absent = lan(&[("::1/128", 0)]);
+        lock(&here.listeners).follow(&absent).unwrap_err();
+        let taken = std::net::TcpListener::bind(bound).unwrap();
+        assert!(here.reachable().is_empty());
+        assert!(!here.link_changed());
+        drop(taken);
+        here.refresh();
+        assert!(here.link_changed());
+        assert_eq!(here.reachable(), [bound]);
+        assert!(!here.link_changed());
     }
 
     #[tokio::test]

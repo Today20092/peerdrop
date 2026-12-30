@@ -95,7 +95,7 @@ Use `--no-labels` with v2 `send` or `fetch` to omit the optional app and device 
 
 ## Let someone send to you, or fetch from you
 
-1. Start `peerdrop serve` in the background. It prints `"event":"ready"`, then a line for each transfer. With `--route-policy local_only` it prints another `ready` when this computer changes networks: the newest one has the link that works. `--once` ends it after one transfer, `--timeout 1h` after a time.
+1. Start `peerdrop serve` in the background. It prints `"event":"ready"`, then a line for each transfer. Expect another `ready` when a `local_only` network changes or when `--experimental-lan-tcp` starts or stops listening on an address. Use the newest link. `--once` ends the server after one transfer, `--timeout 1h` after a time.
 2. Give one permission, as narrow as the task:
    - into one folder: `peerdrop token create --into ./inbox --uses 1 --link-file inbox.secret`
    - one file or folder to fetch: `peerdrop token create --share ./album --uses 1 --link-file album.secret`

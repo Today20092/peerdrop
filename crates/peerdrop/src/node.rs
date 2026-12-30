@@ -139,7 +139,7 @@ pub struct Node {
     endpoint: Endpoint,
     internet: bool,
     route: Ours,
-    /// The initial networks for local-only sockets or LAN TCP links.
+    /// The only networks that its sockets are on, under `local_only`.
     lan: Option<Lan>,
     #[cfg(feature = "lan-tcp")]
     tcp: Option<crate::lan_tcp::LanTcp>,
@@ -230,13 +230,9 @@ impl Node {
         }
         let endpoint = builder.bind().await.map_err(Error::connection)?;
         private.look_up(&endpoint, &relays)?;
-        #[cfg(target_os = "linux")]
-        let pinned = lan.is_some().then(|| keep_pinned(&endpoint)).transpose()?;
-        #[cfg(feature = "lan-tcp")]
-        let lan = lan.or_else(|| options.lan_tcp.then(|| Lan::now().bindable()));
         Ok(Self {
             #[cfg(target_os = "linux")]
-            pinned,
+            pinned: lan.is_some().then(|| keep_pinned(&endpoint)).transpose()?,
             lan,
             #[cfg(feature = "lan-tcp")]
             tcp: options
@@ -270,11 +266,15 @@ impl Node {
         &self.endpoint
     }
 
-    /// Whether the networks have changed since this node started. A
-    /// `local_only` node needs new sockets. A node with LAN TCP follows the
-    /// networks itself but needs a fresh link to advertise the new addresses.
+    /// A `local_only` node needs new sockets when its networks change.
+    /// A serving LAN TCP node also needs a fresh link if the addresses it
+    /// listens on differ from its last link.
     #[must_use]
     pub fn has_moved(&self) -> bool {
+        #[cfg(feature = "lan-tcp")]
+        if self.tcp.as_ref().is_some_and(|tcp| tcp.link_changed()) {
+            return true;
+        }
         let lan = self.lan.as_ref();
         lan.is_some_and(|lan| Lan::now().bindable() != *lan)
     }
