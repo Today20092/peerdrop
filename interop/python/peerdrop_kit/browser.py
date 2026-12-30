@@ -13,7 +13,7 @@ from contextlib import suppress
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urljoin
 
 from peerdrop_py.v2 import link as links
 from playwright.async_api import Error as PlaywrightError
@@ -37,6 +37,25 @@ SEND = """async ([link, delivery, named]) => {
   const { call } = await import("./page.js");
   const files = [...document.getElementById("chosen").files].map((file) => ({ path: file.name, file }));
   return call("send", { link, files, delivery, named });
+}"""
+
+
+# Only a dedicated worker can open the page's storage.
+EDIT_STORAGE = """async ([opfs, edit, args]) => {
+  const code = `import { Opfs } from ${JSON.stringify(opfs)};
+    const store = await Opfs.start(() => {}, () => {});
+    postMessage((${edit})(store, ${JSON.stringify(args)}));`;
+  const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+  const worker = new Worker(url, { type: "module" });
+  try {
+    return await new Promise((resolve, reject) => {
+      worker.onmessage = ({ data }) => resolve(data);
+      worker.onerror = () => reject(new Error("could not edit the browser test records"));
+    });
+  } finally {
+    worker.terminate(); // which lets go of the storage for the page
+    URL.revokeObjectURL(url);
+  }
 }"""
 
 
@@ -131,6 +150,20 @@ class WebPeer:
                     if wanted(said):
                         return said
                 await asyncio.sleep(0.02)
+
+    async def edit_storage(self, edit, args=None):
+        """Run a test fixture on the page's records with the peer stopped, then reopen the same peer."""
+        before = self.id
+        opfs = urljoin(self.url, "/opfs.js")
+        async with asyncio.timeout(30):
+            # Release the storage locks without leaving the origin.
+            await self.page.goto(opfs)
+            result = await self.page.evaluate(EDIT_STORAGE, [opfs, edit, args])
+            self.events.clear()
+            await self.page.goto(self.url)
+            if not await self.started() or not self.ready["durable"] or self.id != before:
+                raise RuntimeError("the page did not come back with the same durable identity")
+            return result
 
     async def call(self, what, **more):
         return await self.page.evaluate(CALL, [what, more])
