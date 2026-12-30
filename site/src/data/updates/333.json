@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-30",
+  "notes": [
+    {
+      "kind": "improved",
+      "title": "Install PeerDrop from crates.io",
+      "detail": "Run cargo install --locked peerdrop-cli to install the command. Rust apps can use the peerdrop package from the same registry.",
+      "href": "/docs/commands#install-the-command"
+    }
+  ]
+}
