@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -41,6 +41,17 @@ pub struct LanTcp {
     id: EndpointId,
     /// Whether it is over. Each connection holds a receiver until it is gone.
     closed: watch::Sender<bool>,
+}
+
+/// Where a [`LanTcp`] listens, without keeping its sockets open.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Listening(Weak<Mutex<Listeners>>);
+
+impl Listening {
+    pub(crate) fn addrs(&self) -> Vec<SocketAddr> {
+        let listeners = self.0.upgrade();
+        listeners.map_or_else(Vec::new, |all| lock(&all).reachable())
+    }
 }
 
 impl LanTcp {
@@ -102,6 +113,10 @@ impl LanTcp {
     /// shortcut: IPv4 only, until somebody has a local network without it.
     pub(crate) fn reachable(&self) -> Vec<SocketAddr> {
         lock(&self.listeners).reachable()
+    }
+
+    pub(crate) fn listening(&self) -> Listening {
+        Listening(Arc::downgrade(&self.listeners))
     }
 
     pub(crate) fn refresh(&self) {

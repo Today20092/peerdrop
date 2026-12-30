@@ -1,10 +1,152 @@
 {
- "about": "Draft, not part of v2.0. Each case is what an initiator sends to a fresh acceptor that reads nothing and answers nothing by itself: `hex`, then that many zero bytes, all of it `times` times. `streams` is what each stream then holds, and how it ended. A case of `refused` makes the acceptor close with code 1.",
+ "about": "Draft, not part of v2.0. Each case is what an initiator sends to a fresh acceptor that reads nothing and answers nothing by itself: `hex`, then that many zero bytes, all of it `times` times. `streams` is what each stream then holds, and how it ended. A case of `refused` makes the acceptor close with code 1. `pairing` is `x-pair` with `x-lan-tcp`, for a peer that has `lan-tcp`. `user_data` is what mDNS says, and the port for TCP in it.",
  "certificates": [
   {
    "name": "expired, with any name: only the key counts",
    "peer_id": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
    "certificate_hex": "3081c7307ba003020102020101300506032b6570300e310c300a06035504030c03616e79301e170d3030303130313030303030305a170d3031303130313030303030305a300e310c300a06035504030c03616e79302a300506032b657003210003a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8300506032b65700341004e5d7041be8bf1801150683d4be57b5c4bb62834f40bb3a736810ff2f1c4ebc7f761117bed7ce3fab8075b97658ee0432fbf547679ca35ac06c0a738b666f20a"
+  }
+ ],
+ "pairing": {
+  "valid": [
+   {
+    "name": "two addresses",
+    "message": {
+     "type": "x-pair",
+     "x-lan-tcp": [
+      "192.0.2.7:4000",
+      "[2001:db8::1]:4000"
+     ]
+    }
+   },
+   {
+    "name": "16 addresses",
+    "message": {
+     "type": "x-pair",
+     "x-lan-tcp": [
+      "192.0.2.0:4000",
+      "192.0.2.1:4000",
+      "192.0.2.2:4000",
+      "192.0.2.3:4000",
+      "192.0.2.4:4000",
+      "192.0.2.5:4000",
+      "192.0.2.6:4000",
+      "192.0.2.7:4000",
+      "192.0.2.8:4000",
+      "192.0.2.9:4000",
+      "192.0.2.10:4000",
+      "192.0.2.11:4000",
+      "192.0.2.12:4000",
+      "192.0.2.13:4000",
+      "192.0.2.14:4000",
+      "192.0.2.15:4000"
+     ]
+    }
+   }
+  ],
+  "malformed": [
+   {
+    "name": "17 addresses",
+    "message": {
+     "type": "x-pair",
+     "x-lan-tcp": [
+      "192.0.2.0:4000",
+      "192.0.2.1:4000",
+      "192.0.2.2:4000",
+      "192.0.2.3:4000",
+      "192.0.2.4:4000",
+      "192.0.2.5:4000",
+      "192.0.2.6:4000",
+      "192.0.2.7:4000",
+      "192.0.2.8:4000",
+      "192.0.2.9:4000",
+      "192.0.2.10:4000",
+      "192.0.2.11:4000",
+      "192.0.2.12:4000",
+      "192.0.2.13:4000",
+      "192.0.2.14:4000",
+      "192.0.2.15:4000",
+      "192.0.2.16:4000"
+     ]
+    }
+   },
+   {
+    "name": "no port",
+    "message": {
+     "type": "x-pair",
+     "x-lan-tcp": [
+      "192.0.2.7"
+     ]
+    }
+   },
+   {
+    "name": "port 0",
+    "message": {
+     "type": "x-pair",
+     "x-lan-tcp": [
+      "192.0.2.7:0"
+     ]
+    }
+   },
+   {
+    "name": "a host name",
+    "message": {
+     "type": "x-pair",
+     "x-lan-tcp": [
+      "nas.example:4000"
+     ]
+    }
+   },
+   {
+    "name": "a zone",
+    "message": {
+     "type": "x-pair",
+     "x-lan-tcp": [
+      "[fe80::1%4]:4000"
+     ]
+    }
+   },
+   {
+    "name": "no list",
+    "message": {
+     "type": "x-pair",
+     "x-lan-tcp": "192.0.2.7:4000"
+    }
+   }
+  ]
+ },
+ "user_data": [
+  {
+   "text": "v=2 rev=ab slot=417 x-lan-tcp=4001",
+   "port": 4001
+  },
+  {
+   "text": "v=2 x-lan-tcp=65535 later=1",
+   "port": 65535
+  },
+  {
+   "text": "v=2 rev=ab",
+   "port": null
+  },
+  {
+   "text": "v=2 rev=ab x-lan-tcp=",
+   "port": null
+  },
+  {
+   "text": "v=2 rev=ab x-lan-tcp=0",
+   "port": null
+  },
+  {
+   "text": "v=2 rev=ab x-lan-tcp=04001",
+   "port": null
+  },
+  {
+   "text": "v=2 rev=ab x-lan-tcp=+4001",
+   "port": null
+  },
+  {
+   "text": "v=2 rev=ab x-lan-tcp=65536",
+   "port": null
   }
  ],
  "accepted": [

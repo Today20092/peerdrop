@@ -212,6 +212,7 @@ impl Node {
                     bound?
                 }
             };
+            node.route.lan_tcp = tcp.listening();
             node.tcp = Some(tcp);
             return Ok(node);
         }
@@ -314,6 +315,8 @@ impl Node {
                 dns: private.has_dns(),
                 compress: options.compress && cfg!(not(target_family = "wasm")),
                 small_batch: options.small_batch,
+                #[cfg(feature = "lan-tcp")]
+                lan_tcp: crate::lan_tcp::Listening::default(),
                 strays: route::Strays::default(),
             },
         })
@@ -411,6 +414,9 @@ impl Node {
             }
         }
         let mut next = next?;
+        if let Some(tcp) = &tcp {
+            next.route.lan_tcp = tcp.listening();
+        }
         next.tcp = tcp;
         Ok(next)
     }
@@ -750,7 +756,11 @@ impl Node {
     pub fn nearby(&self, advertise: bool) -> Result<Nearby, Error> {
         let private_only = self.route.policy == RoutePolicy::PrivateOnly;
         let relays = private_only.then(|| self.route.relays.clone());
-        Nearby::start(&self.endpoint, advertise, relays)
+        #[cfg(feature = "lan-tcp")]
+        let tcp = self.tcp.as_ref().and_then(|tcp| tcp.addr().ok());
+        #[cfg(not(feature = "lan-tcp"))]
+        let tcp: Option<SocketAddr> = None;
+        Nearby::start(&self.endpoint, advertise, relays, tcp.map(|at| at.port()))
     }
 
     /// Answers peers until the endpoint closes.

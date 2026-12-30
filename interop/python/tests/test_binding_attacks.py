@@ -11,8 +11,9 @@ import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from OpenSSL import SSL
+from peerdrop_py import nearby, rules
 from peerdrop_py.bindings import Gone, identity, lan_tcp, mux
-from peerdrop_py.v2 import frames
+from peerdrop_py.v2 import frames, hello
 
 FOLDER = Path(__file__).resolve().parents[3] / "docs/protocol/fixtures"
 VECTORS = json.loads((FOLDER / "bindings-draft.json").read_text("utf-8"))
@@ -64,6 +65,22 @@ def test_the_vectors_are_what_the_generator_makes():
 def test_certificate(case):
     shown = x509.load_der_x509_certificate(bytes.fromhex(case["certificate_hex"]))
     assert str(identity.peer_id(shown)) == case["peer_id"]
+
+
+@pytest.mark.parametrize("kind", ["valid", "malformed"])
+def test_a_pairing_says_where_a_device_listens(kind):
+    for case in VECTORS["pairing"][kind]:
+        said = frames.parse(json.dumps(case["message"]).encode())
+        if kind == "valid":
+            assert hello.pair(said) == case["message"]
+        else:
+            with pytest.raises(rules.Malformed, match="bad list|no address and port"):
+                hello.pair(said)
+
+
+def test_mdns_says_the_port_for_tcp():
+    for case in VECTORS["user_data"]:
+        assert nearby.tcp_port(case["text"].split(" ")) == case["port"], case
 
 
 def sent(case, size=None):

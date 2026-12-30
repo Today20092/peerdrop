@@ -34,10 +34,12 @@ use serde_json::Value;
 const MINUTE: Duration = Duration::from_secs(60);
 
 fn fixture() -> Value {
-    let file = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../docs/protocol/fixtures/pairing-v2.json"
-    );
+    load("pairing-v2")
+}
+
+fn load(name: &str) -> Value {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/protocol/fixtures");
+    let file = format!("{folder}/{name}.json");
     serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
 }
 
@@ -224,6 +226,11 @@ impl Device {
             port,
             ..NodeOptions::default()
         };
+        Self::start_with(name, home, options).await
+    }
+
+    async fn start_with(name: &str, home: Arc<tempfile::TempDir>, options: NodeOptions) -> Self {
+        let (key, port) = (options.key.unwrap(), options.port);
         let start = async || loop {
             match Node::start(options.clone()).await {
                 // The last connections of the old process may hold it still.
@@ -315,6 +322,55 @@ async fn pair_as(guest: &Device, host: &Device, theirs: Answer) -> Result<Paired
     let pairing = guest.node.pair(&link, SOON, guest.state(), None).await;
     let (profile, how) = (guest.person.profile(), PairAs::default());
     pairing?.confirm(guest.state(), &profile, how).await
+}
+
+/// Where the record of a paired peer says that it is.
+#[cfg(feature = "lan-tcp")]
+fn kept(on: &Device, peer: &Device) -> Link {
+    let record = on.state().paired(&peer.node.id()).unwrap().unwrap();
+    let record = serde_json::to_value(record).unwrap();
+    v2::link::parse(text(&record["link"])).unwrap()
+}
+
+/// UDP reaches nobody here. Two devices pair over TCP, and then each still
+/// reaches the other by its id, though one never had a link of the other.
+#[cfg(feature = "lan-tcp")]
+#[tokio::test(flavor = "multi_thread")]
+async fn paired_devices_reach_each_other_over_tcp() {
+    let device = async |name: &str, lan_tcp| {
+        let options = NodeOptions {
+            key: Some(fresh_key()),
+            lan_tcp,
+            ..NodeOptions::default()
+        };
+        Device::start_with(name, Arc::new(tempfile::tempdir().unwrap()), options).await
+    };
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let (host, guest) = (device("desk", true).await, device("laptop", true).await);
+    host.open(PairBy::Code);
+    let code = host.open_code();
+    let answers = &host.person.answers;
+    answers
+        .lock()
+        .unwrap()
+        .insert(guest.node.id(), Answer::default());
+    let mut link = host.link().await;
+    link.addrs = vec![silent.local_addr().unwrap()];
+    let pairing = guest.node.pair(&link, SOON, guest.state(), Some(&code));
+    let (profile, how) = (guest.person.profile(), PairAs::default());
+    let pairing = pairing.await.unwrap();
+    pairing.confirm(guest.state(), &profile, how).await.unwrap();
+    for (one, other) in [(&host, &guest), (&guest, &host)] {
+        assert_eq!(kept(one, other).lan_tcp, other.node.lan_tcp_addresses());
+        let to = other.node.id();
+        let session = one.node.connect_paired(one.state(), &to, SOON, &profile);
+        session.await.unwrap().close();
+    }
+    // A pairing over the usual way tells it too, and only who has it on.
+    let phone = device("phone", false).await;
+    pair_as(&phone, &host, Answer::default()).await.unwrap();
+    assert_eq!(kept(&phone, &host).lan_tcp, host.node.lan_tcp_addresses());
+    assert!(kept(&host, &phone).lan_tcp.is_empty());
 }
 
 #[tokio::test]
@@ -591,13 +647,14 @@ fn read(message: &Value) -> Result<Message, String> {
 
 #[test]
 fn its_message_is_read_as_the_fixture_says() {
-    let messages = &fixture()["messages"];
-    for case in list(&messages["valid"]) {
-        let message = read(&case["message"]).unwrap();
-        assert_eq!(serde_json::to_value(message).unwrap(), case["message"]);
-    }
-    for case in list(&messages["malformed"]) {
-        assert!(read(&case["message"]).is_err(), "{}", case["name"]);
+    for messages in [&fixture()["messages"], &load("bindings-draft")["pairing"]] {
+        for case in list(&messages["valid"]) {
+            let message = read(&case["message"]).unwrap();
+            assert_eq!(serde_json::to_value(message).unwrap(), case["message"]);
+        }
+        for case in list(&messages["malformed"]) {
+            assert!(read(&case["message"]).is_err(), "{}", case["name"]);
+        }
     }
 }
 

@@ -46,6 +46,9 @@ pub(crate) struct Ours {
     pub(crate) compress: bool,
     /// Lists `x-small-batch` (§11.9).
     pub(crate) small_batch: bool,
+    /// Where this peer listens for TCP, to tell a peer that pairs with it.
+    #[cfg(feature = "lan-tcp")]
+    pub(crate) lan_tcp: crate::lan_tcp::Listening,
     /// The connections that left the networks this end allows.
     pub(crate) strays: Strays,
 }

@@ -55,6 +55,21 @@ async def probe(peer, link) -> dict | None:
         return identity.labels(answer) if answer["type"] == "profile" else None
 
 
+def _over_tcp(peer) -> bool:
+    return getattr(peer.endpoint, "binding", None) == "lan-tcp"
+
+
+def _yes(peer) -> dict:
+    """This side's `x-pair`. With `lan-tcp`, it says where this device listens."""
+    at = {"x-lan-tcp": peer.endpoint.bound_sockets()[:16]} if _over_tcp(peer) else {}
+    return {"type": "x-pair", **peer.about, **at}
+
+
+def _where(peer, theirs: dict, seen) -> list[str]:
+    """Where to dial the other device from now on: an address means something to one binding alone."""
+    return _over_tcp(peer) and theirs.get("x-lan-tcp") or list(seen)
+
+
 async def _hear(control) -> dict | None:
     """The other side's `x-pair`, once its person decided, or None if that was a no."""
     message = await control.hear(frames.WAIT)
@@ -81,7 +96,7 @@ async def pair(peer, link, confirm, code=None) -> dict:
         ours = meet.greeting(hello.ours(route_policy=peer.route_policy), FOR)
         negotiated = await greet(conn, control, ours)
         negotiated.require(FOR)
-        them, number, ours = negotiated.peer_id, None, {"type": "x-pair", **peer.about}
+        them, number, ours = negotiated.peer_id, None, _yes(peer)
         if code:
             number = await meet.join(control, peer.codes, peer.id, them, code, w)
         elif link.token and (challenge := negotiated.theirs.get("challenge")):
@@ -103,7 +118,7 @@ async def pair(peer, link, confirm, code=None) -> dict:
         if message["type"] != "x-pair":
             raise Malformed("not expected in a pairing")
         name = identity.labels(message).get("device_name", "")
-        return peer.trust.pin(them, link.addrs, name, **how)
+        return peer.trust.pin(them, _where(peer, message, link.addrs), name, **how)
 
 
 async def answer(peer, conn, control, number, theirs=None, challenge=None):
@@ -140,8 +155,8 @@ async def answer(peer, conn, control, number, theirs=None, challenge=None):
         return await control.say(NO)
     addrs = [p.remote_addr for p in conn.paths() if p.is_ip]
     try:
-        record = peer.trust.pin(from_id, addrs, name, **said)
+        record = peer.trust.pin(from_id, _where(peer, theirs, addrs), name, **said)
     except KeyChanged:
         return await control.say({"type": "decline", "reason": "unauthorized"})
     peer.report({"event": "paired", "from": from_id, "label": record["label"]})
-    await control.say({"type": "x-pair", **peer.about})
+    await control.say(_yes(peer))

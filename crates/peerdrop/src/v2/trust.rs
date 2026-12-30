@@ -34,7 +34,8 @@ pub struct PairedPeer {
     pub trust: Trust,
     pub paired_ms: u64,
     pub revoked_ms: Option<u64>,
-    /// Where it was when the two paired, as a link without a token.
+    /// Where it was when the two paired, and where it said that it listens for
+    /// TCP, as a link without a token.
     ///
     /// shortcut: never brought up to date; a peer that moved is found by its id
     /// with mDNS or a lookup.

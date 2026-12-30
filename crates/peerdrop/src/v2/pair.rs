@@ -4,6 +4,7 @@
 //!
 //! Experimental, like the cryptography behind the code.
 
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use crate::connection::Connection;
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::client::{close, greet};
 use super::hello::described;
+use super::link::address;
 use super::meet;
 use super::route::Ours;
 use super::session::{Control, alone};
@@ -24,6 +26,9 @@ use crate::serve::{ANSWER, Host, Questions};
 use crate::state::State;
 use crate::token::{Operation, Secret};
 use crate::wire::{DeclineReason, Profile};
+
+/// How many addresses `x-pair` may name.
+const MOST_ADDRS: usize = 16;
 
 /// `x-pair`: this side's person said yes. Only now it says its name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,10 +47,14 @@ pub struct Pair {
     /// scanned, if that link had one. Only by QR code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<Auth>,
+    /// Where this device listens for TCP on its local networks, if its person
+    /// turned that on.
+    #[serde(rename = "x-lan-tcp", default, skip_serializing_if = "Option::is_none")]
+    pub lan_tcp: Option<Vec<String>>,
 }
 
 impl Pair {
-    fn ours(profile: &Profile, auth: Option<Auth>) -> Message {
+    fn ours(profile: &Profile, auth: Option<Auth>, route: &Ours) -> Message {
         let hello = Hello::ours(Some(profile));
         Message::Pair(Self {
             app: hello.app,
@@ -53,7 +62,19 @@ impl Pair {
             device_name: hello.device_name,
             device_kind: hello.device_kind,
             auth,
+            lan_tcp: listens(route),
         })
+    }
+
+    /// `link`, with where the other device says that it listens. That is newer
+    /// than what a link said.
+    fn placed(&self, mut link: Link) -> Link {
+        let named = self.lan_tcp.iter().flatten();
+        let addrs: Vec<SocketAddr> = named.filter_map(|text| address(text)).collect();
+        if !addrs.is_empty() {
+            link.lan_tcp = addrs;
+        }
+        link
     }
 
     fn labels(&self) -> Labels {
@@ -63,8 +84,21 @@ impl Pair {
 
     pub(crate) fn valid(&self) -> bool {
         let names = [&self.app, &self.app_version, &self.device_name];
+        let addrs = self.lan_tcp.as_deref().unwrap_or_default();
         described(names, self.device_kind.as_ref(), &[])
+            && addrs.len() <= MOST_ADDRS
+            && addrs.iter().all(|addr| address(addr).is_some())
     }
+}
+
+/// Where this device listens for TCP, or `None` if that is off.
+fn listens(route: &Ours) -> Option<Vec<String>> {
+    #[cfg(feature = "lan-tcp")]
+    let addrs = route.lan_tcp.addrs();
+    #[cfg(not(feature = "lan-tcp"))]
+    let (addrs, _) = (Vec::<SocketAddr>::new(), route);
+    let named = addrs.iter().map(ToString::to_string).take(MOST_ADDRS);
+    (!addrs.is_empty()).then(|| named.collect())
 }
 
 /// How a host lets others pair with it at the moment.
@@ -153,6 +187,7 @@ pub struct Pairing {
     number: Option<String>,
     /// For the secret of `link`, if it had one.
     auth: Option<Auth>,
+    route: Ours,
 }
 
 impl Pairing {
@@ -210,6 +245,7 @@ impl Pairing {
                 link: link.clone(),
                 number,
                 auth,
+                route,
                 conn,
             }),
             Err(error) => Err(close(&conn, error)),
@@ -242,11 +278,11 @@ impl Pairing {
     ) -> Result<PairedPeer, Error> {
         let (control, link, auth) = (&mut self.control, &self.link, self.auth.take());
         let agreeing = async {
-            control.say(&Pair::ours(profile, auth)).await?;
+            control.say(&Pair::ours(profile, auth, &self.route)).await?;
             match hear(control).await? {
                 Ok(theirs) => {
                     let name = theirs.labels().device_name.unwrap_or_default();
-                    state.pin(link.clone(), &name, &how)
+                    state.pin(theirs.placed(link.clone()), &name, &how)
                 }
                 Err(reason) => Err(Error::Declined(reason)),
             }
@@ -295,6 +331,7 @@ pub(super) async fn answer(
     control: &mut Control,
     host: &dyn Host,
     questions: &Questions,
+    route: &Ours,
     number: Option<String>,
     first: Option<(Pair, &str, &str)>,
 ) -> Result<(), Error> {
@@ -354,7 +391,7 @@ pub(super) async fn answer(
         Ok(yes) => yes,
         Err(reason) => return control.say(&decline(reason)).await,
     };
-    let paired = match state.pin(here(conn, peer), &name, &how) {
+    let paired = match state.pin(theirs.placed(here(conn, peer)), &name, &how) {
         Ok(paired) => paired,
         Err(Error::KeyChanged(_)) => {
             return control.say(&decline(DeclineReason::Unauthorized)).await;
@@ -362,7 +399,7 @@ pub(super) async fn answer(
         Err(error) => return Err(error),
     };
     host.paired(paired);
-    control.say(&Pair::ours(&profile, None)).await
+    control.say(&Pair::ours(&profile, None, route)).await
 }
 
 fn gone(conn: &Connection) {

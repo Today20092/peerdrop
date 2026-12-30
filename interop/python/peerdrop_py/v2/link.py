@@ -44,7 +44,7 @@ def parse(text: str) -> Link:
         elif name == "r":
             out.relays.append(_relay(value))
         elif name == "a":
-            out.addrs.append(_address(value))
+            out.addrs.append(address(value))
         elif name == "h":
             out.hosts.append(_host(value))
     return out
@@ -55,7 +55,7 @@ def write(link: rules.Link) -> str:
     address that only means something on this device."""
     query = [f"m={link.mode}"]
     hosts = getattr(link, "hosts", [])  # one that came as a v1 link has none
-    for name, check, values in (("r", _relay, link.relays), ("a", _address, link.addrs), ("h", _host, hosts)):  # fmt: skip
+    for name, check, values in (("r", _relay, link.relays), ("a", address, link.addrs), ("h", _host, hosts)):  # fmt: skip
         for value in values:
             try:
                 query.append(f"{name}={quote(check(value), safe=':/')}")
@@ -150,7 +150,7 @@ def _port(text):
         raise ValueError("bad port in the link")
 
 
-def _address(value) -> str:
+def address(value) -> str:
     ip, _, port = value.rpartition(":")
     _port(port)
     if "%" in ip:  # a zone names an interface of one device

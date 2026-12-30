@@ -79,21 +79,28 @@ Each of these ends the connection with `CLOSE` and code 1:
 
 A peer keeps a finished stream only as part of a count, so its memory does not grow with their number. It has a limit of its own on connections whose handshake is not over, and on how long that takes. The Python peer waits 20 seconds.
 
-[`bindings-draft.json`](../fixtures/bindings-draft.json) holds a certificate, frames to accept with what they leave, and all of the above to refuse, from a [script](../fixtures/generate_bindings.py) that shares no code with an implementation.
+[`bindings-draft.json`](../fixtures/bindings-draft.json) holds a certificate, frames to accept with what they leave, all of the above to refuse, and the pairing messages and mDNS texts of section 5, from a [script](../fixtures/generate_bindings.py) that shares no code with an implementation.
 
 ## 5. Where a peer listens
 
 A link names it with `x-lan-tcp=` or `x-lan-quic=`, once for each address, written like [`a=`](../peerdrop-v2.md#101-links). A reader without this binding passes over it. The address of such a listener MUST NOT go into `a=`, which means an iroh endpoint. A link that only has these hints is for peers with this binding. They do not go into the short link for a QR code.
 
+Two peers that did not use such a link learn it in one of these ways. A peer uses them only while its person has `lan-tcp` on.
+
+- **Pairing** ([§11.3](../peerdrop-v2.md#113-pairing-x-pake-pair)). Each side's `x-pair` has `x-lan-tcp`, a list of at most 16 addresses where it listens. The addresses are written like `a=`. A peer with this binding reads any other value as malformed, and every other peer ignores the field. It is sent only after that side's person said yes. The other side stores the list with the paired peer, in place of an earlier one, and dials it later by `peer_id`. It stays as it was at the pairing: a peer that has another address or port since then is not found this way until both pair again. A peer SHOULD therefore keep its port.
+- **The local network** ([§10.2](../peerdrop-v2.md#102-the-local-network)). The `user-data` has `x-lan-tcp=<port>`, 1 to 65535 without a leading zero. The peer listens there on the addresses of the same record. So a device that finds a [spoken code](../peerdrop-v2.md#112-meeting-by-code-x-short-code-and-x-pake-pair) by its slot can go on over TCP. A reader passes over a value that is no port. mDNS itself runs over UDP: where a network blocks that too, the other device needs a link.
+
+The rules of sections 1 and 2 stay the same: an address from either place proves nothing, and one outside the local network is never dialled.
+
 A dialler SHOULD NOT wait for one address to fail before it tries the next. It gives each a head start of about 250 milliseconds, and goes on at once when one fails. It MUST limit how many it tries at the same time: 8 is enough. The first connection that proves the wanted `peer_id` stays. The dialler ends the others before it sends any message there.
 
 A peer that also has iroh SHOULD give the usual way a head start, and use `lan-tcp` when that fails or takes long. The Rust library waits 2 seconds, then tries both, and keeps the first connection that proves the wanted `peer_id`. So `lan-tcp` costs nothing where UDP works.
 
-There is no announcement on the local network yet.
+A peer that listens only with `lan-tcp` has no record on the local network yet, as that names a port for UDP.
 
 ## 6. Try it
 
-**With the command.** Both devices turn it on, and the link has to come from a `serve` with the option:
+**With the command.** Both devices turn it on, and the link, the spoken code or the pairing has to be made with the option on:
 
 ```sh
 peerdrop serve --experimental-lan-tcp
