@@ -1889,6 +1889,14 @@ fn version_2_sends_with_a_token_and_without_one() {
     assert_eq!(reply["next_steps"][0]["needs"][0], "approval", "{reply}");
     assert_eq!(b.direct_attempts(), before + 1);
     assert_eq!(names(&a.path("inbox")), saved);
+
+    // Refusing this new offer says nothing about the one that may have arrived.
+    let (code, refused) = b.run(&["retry", "job", "--accept-copy"]);
+    assert_eq!(code, 3, "{refused}");
+    let (code, reply) = b.run(&["check", "job"]);
+    assert_eq!(code, 4, "{reply}");
+    assert_eq!(reply["recovery"], "confirm_copy", "{reply}");
+    assert_eq!(names(&a.path("inbox")), saved);
 }
 
 #[test]

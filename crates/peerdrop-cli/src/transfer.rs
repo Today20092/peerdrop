@@ -1096,14 +1096,14 @@ pub fn profile(name: &str) -> Profile {
 
 async fn run_send(
     home: &Home,
-    mut record: Record,
+    record: Record,
     mut first: Option<Vec<Outgoing>>,
     code: Option<v2::Code>,
     accept_copy: bool,
     trying: &Trying,
     seen: Vec<SocketAddr>,
 ) -> Result<Reply> {
-    let id = record.id.clone();
+    let id = record.id.as_str();
     let v2 = record.protocol == Protocol::V2;
 
     let canceller = Canceller::default();
@@ -1123,7 +1123,7 @@ async fn run_send(
     }
     // The sender marks acceptance before the first byte. After a crash any
     // item might have arrived, even if the sender never heard back.
-    let sent_before = home.has_word("sent", &id);
+    let sent_before = home.has_word("sent", id);
     let mut doubt = Doubt {
         check: HashSet::new(),
         deferred: sent_before,
@@ -1156,9 +1156,9 @@ async fn run_send(
                     .extend(record.files.iter().map(|f| f.id.clone()));
                 doubt.deferred = false;
             }
-            let options = send_options(home, &id, &peer, &canceller, trying);
+            let options = send_options(home, id, &peer, &canceller, trying);
             let result = send_once(
-                &id,
+                id,
                 &peer,
                 items()?,
                 &mut doubt,
@@ -1179,8 +1179,22 @@ async fn run_send(
     let files = record.files.iter();
     let files = v2.then(|| files.map(|f| (f.path.clone(), f.id.clone())).collect());
     let stops = (&Mutex::new(files), &canceller);
-    let (tried, late) = bounded(home, &id, stops, trying.timeout, &peer, work).await?;
+    let (tried, late) = bounded(home, id, stops, trying.timeout, &peer, work).await?;
     peer.close().await;
+    finish_send(home, record, &peer, doubt, tried, late)
+}
+
+fn finish_send(
+    home: &Home,
+    mut record: Record,
+    peer: &Peer,
+    mut doubt: Doubt,
+    tried: Option<std::result::Result<Tried, Error>>,
+    late: bool,
+) -> Result<Reply> {
+    let id = record.id.clone();
+    // Shutdown can time out after acceptance but before we get a report.
+    let reported = matches!(&tried, Some(Ok(Tried::Sent(_))));
     let cancelled = matches!(&tried, Some(Ok(Tried::Sent(r))) if r.cancelled);
     let mut last = match tried {
         Some(Ok(Tried::Sent(report))) if report.arrived() => {
@@ -1206,7 +1220,7 @@ async fn run_send(
         last = last.with("message", WRONG_CODE);
     }
     if doubt.check.is_empty() {
-        if !doubt.deferred {
+        if reported && !doubt.deferred {
             home.take_word("sent", &id)?;
         }
         return finish(home, &mut record, last, &peer.trace);
@@ -2096,12 +2110,8 @@ impl Record {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_deadline_during_backoff_does_not_count_another_attempt() {
-    use crate::trace::{Fact, connections};
-
-    let dir = tempfile::tempdir().unwrap();
-    let home = Home::open(Some(dir.path().to_owned())).unwrap();
+#[cfg(test)]
+async fn local_sender() -> (Record, Peer) {
     let mut link = Link::new(crate::peer_id(&[1; 32]), Mode::Push);
     link.addrs.push("127.0.0.1:1".parse().unwrap());
     let network = Network {
@@ -2117,6 +2127,50 @@ async fn a_deadline_during_backoff_does_not_count_another_attempt() {
         home::new_key(),
     );
     let peer = Peer::start(&record).await.unwrap();
+    (record, peer)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_deadline_without_a_report_preserves_acceptance() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(Some(dir.path().to_owned())).unwrap();
+    let (record, peer) = local_sender().await;
+    let id = record.id.clone();
+    let work = async |_: &AtomicBool| {
+        home.say("sent", &id)?;
+        std::future::pending().await
+    };
+    let stops = (&Mutex::new(None), &Canceller::default());
+    let (tried, late) = bounded(&home, &id, stops, Duration::from_secs(1), &peer, work)
+        .await
+        .unwrap();
+    assert!(late && tried.is_none());
+    // Neither a dropped future nor a timeout returned during shutdown is a report.
+    for outcome in [tried, Some(Err(Error::Timeout))] {
+        let reply = finish_send(
+            &home,
+            record.clone(),
+            &peer,
+            Doubt::default(),
+            outcome,
+            late,
+        )
+        .unwrap();
+        assert_eq!(reply.reason(), Some("timeout"));
+        assert!(
+            home.has_word("sent", &id),
+            "a timeout cannot rule out a saved copy"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_deadline_during_backoff_does_not_count_another_attempt() {
+    use crate::trace::{Fact, connections};
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(Some(dir.path().to_owned())).unwrap();
+    let (record, peer) = local_sender().await;
     let canceller = Canceller::default();
     let work = async |late: &AtomicBool| {
         tries(
