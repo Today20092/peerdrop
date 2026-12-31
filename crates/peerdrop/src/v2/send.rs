@@ -955,6 +955,32 @@ impl Run<'_> {
                     }
                     Err(error) => break Some(error),
                 },
+                // Before the files: those not started yet then send nothing.
+                stop = cancel.next(&mut seen), if stopping != Some(Halt::Cancel) => {
+                    // Only a cancel still goes behind a pause of it all.
+                    let late = stopping.is_some() && stop.halt != Halt::Cancel;
+                    let Some(stop) = stop.within(&offered).filter(|_| !late) else {
+                        continue;
+                    };
+                    let whole = stop.items.is_none();
+                    if !can_pause && stop.halt != Halt::Cancel && whole {
+                        stops.stop(stop);
+                        break Some(Error::Paused);
+                    }
+                    if !can_pause && !whole {
+                        skips.stop(stop);
+                        continue;
+                    }
+                    if whole && stopping.is_none() {
+                        deadline.as_mut().reset(Instant::now() + LAST_WORD);
+                    }
+                    stops.stop(stop.clone());
+                    // A connection that is gone says so itself.
+                    let said = self.control.say_stop(&transfer_id, &stop);
+                    if timeout(LAST_WORD, said).await.is_err() {
+                        break Some(Error::Timeout);
+                    }
+                }
                 done = jobs.next(), if sending => match done {
                     Some(JobDone::One { id, range: part, mut sent, small }) => {
                         ended += 1;
@@ -982,31 +1008,6 @@ impl Run<'_> {
                         }
                     }
                 },
-                stop = cancel.next(&mut seen), if stopping != Some(Halt::Cancel) => {
-                    // Only a cancel still goes behind a pause of it all.
-                    let late = stopping.is_some() && stop.halt != Halt::Cancel;
-                    let Some(stop) = stop.within(&offered).filter(|_| !late) else {
-                        continue;
-                    };
-                    let whole = stop.items.is_none();
-                    if !can_pause && stop.halt != Halt::Cancel && whole {
-                        stops.stop(stop);
-                        break Some(Error::Paused);
-                    }
-                    if !can_pause && !whole {
-                        skips.stop(stop);
-                        continue;
-                    }
-                    if whole && stopping.is_none() {
-                        deadline.as_mut().reset(Instant::now() + LAST_WORD);
-                    }
-                    stops.stop(stop.clone());
-                    // A connection that is gone says so itself.
-                    let said = self.control.say_stop(&transfer_id, &stop);
-                    if timeout(LAST_WORD, said).await.is_err() {
-                        break Some(Error::Timeout);
-                    }
-                }
                 () = &mut deadline, if stopping.is_some() => break Some(Error::Timeout),
                 _ = look.tick(), if stopping.is_none() => {
                     meter.flush();
