@@ -3,8 +3,9 @@
 [Issue #203](https://github.com/Today20092/peerdrop/issues/203) tracks this study.
 An unchanged editor transferred generated files in both directions through a local helper.
 **Keep Waft's existing adapter.** The [18 observations](bridges/wormhole-v1.json)
-and the later ones below cover isolated trials. A released public helper, independent consumer sign-off and
-a rollback rehearsal still gate [Waft #843](https://github.com/Today20092/waft/issues/843).
+and the later ones below cover isolated trials. The released command now has an independent
+app example and rollback rehearsal [below](#from-an-independent-app). A released public helper
+and an outside app's sign-off still gate [Waft #843](https://github.com/Today20092/waft/issues/843).
 
 ## Application contract
 
@@ -195,16 +196,81 @@ Not tried: the Rust program, Linux, macOS, two computers and the public transit 
 | The real program is killed during 400 MB, both ways | `connection_lost`. The command leaves no part of the file |
 | One 16 KB file each way over the public mailbox server | Both matched, over a direct connection |
 
-Not tried with the command: two computers, a transfer that needs the relay, Linux and macOS.
+The [independent app trial](#from-an-independent-app) below also ran the command on Linux
+through the loopback relay. Not tried with the command: two computers and macOS.
+
+## From an independent app
+
+The [example app](../../../interop/python/examples/wormhole_app.py) uses only the released
+`peerdrop 0.3.2` program and its documented JSON output. It uses no Waft, no study helper and
+no crate. It shows the code on `send`, prompts for a typed code and passes it with `--code -`
+on `receive`, offers `cancel` on its input while a transfer runs, and maps the final JSON to
+what is confirmed and what is not. Its [offline test](../../../interop/python/tests/test_wormhole_app.py)
+uses a fake program and no network:
+
+```sh
+uv run --frozen --project interop/python pytest -q -W error interop/python/tests/test_wormhole_app.py
+```
+
+A runner outside this repository drove the unchanged app on 2026-12-31 (UTC) inside the
+study's isolated Linux network namespace (`bwrap --unshare-net`, only `lo`), with the pinned
+Python 0.25.0 program, mailbox 0.8.0 and transit relay 0.5.0 on `127.0.0.1`. It used the Linux
+`x86_64-unknown-linux-gnu` release archives after checking their published `.sha256` files
+(binary SHA-256 `7797afdff1e9344c771112f21f7255cf3b723a5d0197504192d6b968b08ab672` for
+0.3.2 and `fb944c893abbed134e553049ab06bbe0e616b03599762955f7e0301bb8d796ce` for 0.3.1)
+with CPython 3.13.18 and the [33 pinned wheels](../../../interop/studies/wormhole-requirements.txt).
+Each trial used a fresh temporary `PEERDROP_HOME` and generated files. The test program typed
+every code and every `cancel` through the app's input as a person would; no person typed one.
+
+| Trial | What the runner checked |
+| --- | --- |
+| App sends a file and a folder | The app showed the code; the test program gave it to Python 0.25.0. A 16,640-byte file and a four-file folder (nested, non-ASCII name, empty file) matched. The app said confirmed and no PeerDrop receipt. The path was the loopback relay; both exited 0. |
+| App receives a file and a folder | Python 0.25.0 sent; the test program typed its code at the app's prompt. The same bytes and names arrived. The app said confirmed and saved. The path was the loopback relay; both exited 0. |
+| Wrong code | The test program typed a wrong code at the app's prompt. The app refused with `code_wrong`, exited 3 and wrote nothing. The Python sender exited 1. |
+| Cancel a send during 256 MB | After progress, the test program typed `cancel` on the app's input. The app signalled peerdrop, exited 7 and said cancelled, not confirmed. The Python receiver exited 1 and left one partial file. |
+| Cancel a receive during 256 MB | After progress, the test program typed `cancel` on the app's input. The app exited 7 and said cancelled, nothing published. The destination was empty; the temporary home held only empty `say/`, `transfers/` and `wormhole/` folders. The Python sender exited 1. |
+| Roll back to 0.3.1 | The same unchanged app ran with 0.3.1 for send and receive. Before prompting or starting anything it called `peerdrop describe --brief wormhole`, saw no Wormhole commands and exited 2 with `refused: ... Nothing was started.` Sentinel files in the temporary home and destination, and a missing new inbox, were unchanged. The same refusal left state unchanged with the 0.3.1 Windows archive. |
+
+`acknowledged` from a send is only the other program's word, not a PeerDrop receipt. `arrived`
+from a receive is checked files in the folder. A cancel on the sending side cannot confirm what
+the other side kept. The app does not retry or start a second offer.
+
+To roll back, keep the app unchanged and put the prior `peerdrop` binary back. Its first call
+is `peerdrop describe --brief wormhole`; 0.3.1 answers with `ok:false`, `reason:"usage"` and
+`there is no command wormhole`, so the app exits 2 before prompting, before reading a code,
+and before creating a destination or home file. A Wormhole code makes no PeerDrop native job,
+so nothing is left to reconcile; restore a reviewed 0.3.2 before new transfers.
+
+Limits:
+
+- No person typed a code; a program supplied the codes on the app's input. One computer and one
+  Linux system under WSL 2 were used. No Windows live transfer, real network, public server,
+  mobile or firewall was tried.
+- The 0.3.2 command has no `--relay-only` or `--no-listen` option, so `--relay` still opens a
+  direct listener. On Windows a probe with loopback `--server` and `--relay` still reported a
+  direct path at this PC's LAN address (`path.direct`), so the live trials used the isolated
+  network namespace. This option is what the app would need for loopback-only use on Windows.
+- Cancellation uses SIGINT on Linux. On Windows the example kills the process tree, so it
+  cannot show the CLI's final JSON and says not confirmed; only the offline fake checks that
+  path on Windows.
+- The folder was four files, one nested, with a non-ASCII name and an empty file. Empty folders
+  and file times do not cross (as the command documents). No large successful transfer was
+  tried.
+- After these trials the app learned to name what was saved when a receive stops partway, and to
+  count saved files the reply does not list. Only the offline test covers that.
+- Rollback used 0.3.1, which has no Wormhole commands. It was not tried with a build that keeps
+  the commands but changes their output or route.
 
 ## What still needs a person
 
-- **Where a code is typed.** `peerdrop-adapter/1` carries no invitation across the host, so
-  an application has no way to show a code or to take a typed one. Somebody has to decide
-  whether the helper or the application asks for it. No trial had a person type a code.
+- **Code entry by a person.** The released command takes a typed code through `--code -`, and
+  the example app prompts for it. In the trials a program typed the code through the app's
+  input; no person has typed one yet. `peerdrop-adapter/1` still carries no code across the
+  host, so somebody has to decide whether a helper or its application asks for it.
 - **A released public helper.** Publishing is the owner's step. The helper in this study is
   a test fixture.
-- **A second application** without Waft that signs off, and a rollback rehearsal in it.
+- **An outside app's sign-off.** The example app passed the trials and rollback above, but it
+  was written for this study and no separate product has adopted it or reviewed its security.
 - **Real networks,** a public relay, firewalls and mobile.
 
 To try code entry by hand, make the [Windows lab](#reproduce) and go into the `lab` folder
