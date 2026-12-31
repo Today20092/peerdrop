@@ -13,11 +13,13 @@ A clean commit whose files already passed is not checked again (--force does).
 """
 
 import argparse
+import contextlib
 import os
 import pathlib
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -68,29 +70,59 @@ def git(*args):
     return subprocess.run(["git", *args], cwd=ROOT, text=True, capture_output=True, check=True).stdout.strip()
 
 
-def step(name, *command, cwd=ROOT, env=None, shown=0):
-    """Runs one step. `shown`: how many of its last lines to print when it passes too."""
+def step(name, *command, cwd=ROOT, env=None, shown=0, limit=None):
+    """Runs one step. `shown`: how many of its last lines to print when it passes too.
+    `limit`: the seconds after which it is stopped and fails."""
     start = time.monotonic()
-    done = subprocess.run(
-        command, cwd=cwd, env=os.environ | (env or {}), stdout=subprocess.PIPE, stderr=subprocess.STDOUT
-    )
     log = pathlib.Path(tempfile.gettempdir()) / f"peerdrop-check-{os.getpid()}-{name.replace(' ', '-')}.log"
-    log.write_bytes(done.stdout)
-    ok = done.returncode == 0
+    with log.open("wb") as out:
+        code = run_to(out, command, cwd, os.environ | (env or {}), limit)
+    ok = code == 0
     print(f"{'ok  ' if ok else 'FAIL'} {name} ({time.monotonic() - start:.0f}s)", flush=True)
-    lines = done.stdout.decode("utf-8", "replace").splitlines()
+    lines = log.read_text("utf-8", "replace").splitlines()
     if ok and shown:
         print("\n".join(lines[-shown:]), flush=True)
     if not ok:
-        # A panic is printed where it happened, often far above the end.
-        panics = [n for n, line in enumerate(lines) if "panicked at" in line][:5]
-        tail = [line for n in panics for line in lines[n : n + 8]] + lines[-60:]
         print(
-            "\n".join(tail),
+            "\n".join(told(lines)),
             f"\nfull log: {log}\nrerun only this, in {cwd}: {subprocess.list2cmdline(command)}",
             flush=True,
         )
     return ok
+
+
+def run_to(out, command, cwd, env, limit):
+    """The exit code of a command, or None if it was stopped at its limit."""
+    group = limit is not None and os.name == "posix"  # so that a stop reaches what it started
+    child = subprocess.Popen(
+        command, cwd=cwd, env=env, stdout=out, stderr=subprocess.STDOUT, process_group=0 if group else None
+    )
+    try:
+        return child.wait(limit)
+    except subprocess.TimeoutExpired:
+        if group:
+            # Each pytest process writes its stack. One after another, or the texts mix. Workers first: they are the newest.
+            for pid in reversed(output("pgrep", "-g", str(child.pid)).split()):
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(int(pid), signal.SIGABRT)
+                    time.sleep(0.3)
+        return None
+    finally:
+        if child.returncode is None:
+            os.killpg(child.pid, signal.SIGKILL) if group else child.kill()
+            child.wait()
+
+
+def told(lines):
+    """The lines that explain a failure. A panic is printed where it happened, often far above the end."""
+    hung = [n for n, line in enumerate(lines) if re.search(r"HANG in |Timeout \(\d+:|Python error: Aborted", line)]
+    if hung:  # The stacks matter up to the first line of the test. Below it is only pytest.
+        rest = [
+            line for line in lines[hung[0] :] if not re.search(r"[/\\]site-packages[/\\]|Binary file .*/python", line)
+        ]
+        return rest if len(rest) < 200 else rest[:140] + ["..."] + rest[-60:]
+    panics = [n for n, line in enumerate(lines) if "panicked at" in line][:5]
+    return [line for n in panics for line in lines[n : n + 8]] + lines[-60:]
 
 
 def output(*command, cwd=ROOT):
@@ -452,8 +484,10 @@ def benches() -> bool:
 
 
 def python_unit_tests() -> bool:
-    tests = ("uv", "run", "--frozen", "pytest", "-q", "-rs", "-n", "8")
-    return step("python tests", *tests, cwd=PYTHON, env={"PEERDROP_CLI": ""}, shown=30)
+    # A test that hangs names itself, writes its stack and fails. A hang outside a test ends at the limit.
+    hangs = ("-o", "faulthandler_timeout=240", "-o", "faulthandler_exit_on_timeout=true")
+    tests = ("uv", "run", "--frozen", "pytest", "-q", "-rs", "-n", "8", *hangs)
+    return step("python tests", *tests, cwd=PYTHON, env={"PEERDROP_CLI": ""}, shown=30, limit=15 * 60)
 
 
 def cli_and_live(args, *, wait_for=None) -> bool:
