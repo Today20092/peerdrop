@@ -47,7 +47,7 @@ def pages():
             peer = tomllib.loads((registry.ROOT / "interop/python/pyproject.toml").read_text("utf-8"))
             text = with_version(text, "| `peerdrop-py` | ", peer["project"]["version"], name)
         if name == "docs/protocol/minimal-v2.md":
-            text = re.sub(r"\b0\.[0-9]+\.[0-9]+\b", version, text)
+            text = re.sub(r"(?<![0-9.])0\.[0-9]+\.[0-9]+\b", version, text)
         result[path] = text
     result[registry.OUT / "dashboard.md"] = "\n".join(registry.table(registry.directory())) + "\n"
     return result

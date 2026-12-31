@@ -81,13 +81,14 @@ def receiver(built_cli, tmp_path, monkeypatch):
 
 def test_the_first_guide_moves_a_file(receiver):
     _install, _serve, send, check, interrupt = shown("Move files")
-    done = shell(send + check, receiver)
-    assert done.returncode == 0, done.stderr
-    replies = [json.loads(line) for line in done.stdout.splitlines()]
+    # Each block runs in its own shell, as an agent runs them.
+    sent, checked = shell(send, receiver), shell(check, receiver)
+    assert (sent.returncode, checked.returncode) == (0, 0), sent.stderr + checked.stderr
+    replies = [json.loads(line) for line in (sent.stdout + checked.stdout).splitlines()]
     assert [reply.get("state") for reply in replies] == [None, "arrived", "arrived"]
     assert [path.name for path in (receiver / "inbox").iterdir()] == ["sample.bin"]
     # `check` may fail here: the receiver has not settled the cut yet. The last line compares the files.
-    done = shell("export PEERDROP_HOME=$PWD/sender; set +e\n" + interrupt, receiver)
+    done = shell("set +e\n" + interrupt, receiver)
     assert done.returncode == 0, done.stderr
     _token, cut, retried = [json.loads(line) for line in done.stdout.splitlines()]
     assert cut["id"] == "big" and cut["state"] != "arrived"

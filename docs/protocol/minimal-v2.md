@@ -50,6 +50,7 @@ Expect `"state": "arrived"` with one `saved` item. `cmp` prints nothing when the
 **Check it.** Ask the receiver again. This sends no file, and it is also the first step after an interruption:
 
 ```sh
+export PEERDROP_HOME="$PWD/sender"
 peerdrop check first
 ```
 
@@ -59,6 +60,7 @@ Expect `arrived` again.
 
 ```sh
 PEERDROP_HOME="$PWD/receiver" peerdrop token create --into inbox --expires 1h --uses 1 --link-file big.secret
+export PEERDROP_HOME="$PWD/sender"
 head -c 20000000 /dev/urandom > big.bin
 peerdrop send big.bin --to big.secret --local --max-rate 4M --id big &
 sleep 2; kill -9 $!
