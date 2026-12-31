@@ -208,6 +208,44 @@ def native_case(home, app, first, decision, second):
     return {"from": first, "to": second, "case": decision, "outcome": outcome["outcome"], "prompts": 1}
 
 
+def compatibility_checks(root, app):
+    checks = []
+    for revision in ("oldest", "previous"):
+        home = root / f"newer-on-{revision}"
+        home.mkdir()
+        engine = Replay(home, revision, RECORD, TRACES)
+        assert ask(app, engine.ready, {"op": "external"}) == {"stop": "unsupported"}
+        assert ask(app, engine.ready, dict(engine.send, mandatory="later")) == {"stop": "unsupported"}
+        assert not engine.record.exists() and not engine.prompts.exists() and not engine.inbox.exists()
+        checks.append(
+            {
+                "case": "newer-app-unsupported-op",
+                "direction": f"newer-app-to-{revision}",
+                "app": engine.ready["app"],
+                "status": "unsupported",
+                "outcome": "refused_before_offer",
+                "prompts": 0,
+            }
+        )
+    home = root / "incompatible-major"
+    home.mkdir()
+    engine = Replay(home, "current", RECORD, TRACES)
+    assert ask(app, engine.ready | {"app": "peerdrop-app/2"}, engine.send) == {"stop": "unsupported"}
+    assert ask(app, engine.ready | {"required": ["later"]}, engine.send) == {"stop": "unsupported"}
+    assert not engine.record.exists() and not engine.prompts.exists() and not engine.inbox.exists()
+    checks.append(
+        {
+            "case": "incompatible-major",
+            "direction": "incompatible-major-to-current",
+            "app": "peerdrop-app/2",
+            "status": "unsupported",
+            "outcome": "refused_before_offer",
+            "prompts": 0,
+        }
+    )
+    return checks
+
+
 def run():
     if not __debug__:
         raise RuntimeError("checks require assertions")
@@ -221,6 +259,7 @@ def run():
             for decision in ("accept", "decline", "cancel", "lose"):
                 for second in RECORD["revisions"] if decision == "lose" else [first]:
                     results.append(native_case(root / str(len(results)), app, first, decision, second))
+        compatibility = compatibility_checks(root, app)
         helpers = []
         for info, program in ((UPLOAD, "upload.py"), (FETCH, "fetch.py")):
             helpers.append(helper_trial(root / "local", app, info, (HERE / program).read_bytes()))
@@ -235,6 +274,7 @@ def run():
             "direction": "host-to-engine",
             "wire": None,
             "native": results,
+            "compatibility": compatibility,
             "helpers": helpers,
             "helper_status": "simulated",
         }

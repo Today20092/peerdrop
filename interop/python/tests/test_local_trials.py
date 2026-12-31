@@ -36,6 +36,11 @@ def test_unmodified_editor_across_three_recordings(lab):
     assert {(r["from"], r["to"]) for r in report["native"] if r["case"] == "lose"} == {
         (first, second) for first in revisions for second in revisions
     }
+    assert [(r["direction"], r["status"], r["outcome"]) for r in report["compatibility"]] == [
+        ("newer-app-to-oldest", "unsupported", "refused_before_offer"),
+        ("newer-app-to-previous", "unsupported", "refused_before_offer"),
+        ("incompatible-major-to-current", "unsupported", "refused_before_offer"),
+    ]
     assert [r["outcome"] for r in report["helpers"]] == ["acknowledged", "received"]
 
 
@@ -59,11 +64,29 @@ def test_the_guide_works_in_a_folder_of_its_own(lab, tmp_path):
     subprocess.run(command, cwd=tmp_path, env={}, check=True, timeout=30)
 
 
-@pytest.mark.parametrize("change", [{"app": "peerdrop-app/2"}, {"required": ["later"]}, {"operations": ["fetch"]}])
+@pytest.mark.parametrize("revision", ["oldest", "previous"])
+def test_newer_host_on_older_program_refuses_new_op_before_offer(lab, tmp_path, revision):
+    engine = lab.Replay(tmp_path, revision, lab.RECORD, lab.TRACES)
+    assert lab.ask(lab.APP, engine.ready, {"op": "external"}) == {"stop": "unsupported"}
+    assert lab.ask(lab.APP, engine.ready, dict(engine.send, mandatory="later")) == {"stop": "unsupported"}
+    assert not engine.record.exists() and not engine.prompts.exists() and not engine.inbox.exists()
+    command = lab.ask(lab.APP, engine.ready, engine.send)
+    assert command == {"request": engine.send}
+    events = engine.run(command["request"], "accept")
+    assert lab.editor(lab.APP, event=events[-1], delivery=engine.send["delivery"]) == {
+        "outcome": "saved",
+        "next": "stop",
+    }
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"app": "peerdrop-app/2"}, {"app": "peerdrop-app/0"}, {"required": ["later"]}, {"operations": ["fetch"]}],
+)
 def test_no_offer_with_new_requirements_or_unsupported_program(lab, tmp_path, change):
     engine = lab.Replay(tmp_path, "current", lab.RECORD, lab.TRACES)
     assert lab.ask(lab.APP, engine.ready | change, engine.send) == {"stop": "unsupported"}
-    assert not engine.record.exists() and not engine.prompts.exists()
+    assert not engine.record.exists() and not engine.prompts.exists() and not engine.inbox.exists()
 
 
 def test_older_program_keeps_native_and_refuses_a_new_operation(lab):

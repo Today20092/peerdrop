@@ -285,3 +285,83 @@ def test_pair_review_requires_exact_current_observations_and_both_builds(pair, t
     assert judge() == "failed"
     pair["os"] = "private-example"
     assert judge() == "unknown"
+
+
+def test_local_program_window_results_distinguish_unsupported_skipped_and_failed():
+    data = registry.directory()
+    (row,) = data["local_programs"]
+    assert row["interface"] == "peerdrop-app/1" and row["interface_status"] == "draft"
+    assert row["assessment"] in {"historical", "draft-self-reported"}
+    assert {slot: prog["version"] for slot, prog in row["programs"].items()} == {
+        "oldest": "0.3.0",
+        "previous": "0.3.1",
+        "current": "0.3.2",
+    }
+    assert row["summary"] == {"pass": 15, "unsupported": 5, "skipped": 2, "fail": 0}
+    assert (OUT / row["report"]).is_file()
+    assert row["report"] in "\n".join(registry.table(data))
+    assert registry.directory(search="0.3.2")["local_programs"] == [row]
+
+
+@pytest.fixture
+def window():
+    return registry.read(OUT / registry.LOCAL_PROGRAM_REPORTS[0])
+
+
+def judge_window(report, *, current=None, review=None, today=date(2026, 12, 31)):
+    report["summary"] = {s: sum(c["status"] == s for c in report["cases"]) for s in registry.LOCAL_PROGRAM_STATUSES}
+    return registry.local_program_entry(report, current or report["contract_blake3"], review, today)
+
+
+def test_local_program_window_needs_every_case_and_a_current_contract(window):
+    assert judge_window(window)["assessment"] == "draft-self-reported"
+    assert judge_window(window, current="0" * 64)["assessment"] == "historical"
+    assert judge_window(window, today=date(2026, 12, 30))["assessment"] == "unknown"
+    withdrawn = {"report_blake3": registry.fingerprint(window), "withdrawn": True}
+    assert judge_window(window, review=withdrawn)["assessment"] == "withdrawn"
+
+    window["cases"][0] |= {"status": "skipped", "outcome": "external_binaries_not_run_here", "prompts": 0}
+    assert judge_window(window)["assessment"] == "incomplete"
+    window["cases"][0] |= {"status": "fail", "outcome": "unconfirmed"}
+    assert judge_window(window)["assessment"] == "failed"
+    del window["cases"][0]
+    assert judge_window(window)["assessment"] == "incomplete"
+    window["summary"]["pass"] += 1
+    assert registry.local_program_entry(window, "0" * 64, None, date(2026, 12, 31))["assessment"] == "unknown"
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("id", "private-example"),
+        ("case", "private-example"),
+        ("direction", "private-example"),
+        ("adapter_version", "private-example"),
+        ("outcome", "private-example"),
+        ("outcome", []),
+        ("outcome", "failed"),
+        ("from_program", "9.9.9"),
+        ("status", "unsupported"),
+        ("prompts", 0),
+        ("checked", True),
+        ("private-example", 1),
+    ],
+)
+def test_local_program_case_must_match_the_window(window, field, value):
+    window["cases"][0][field] = value
+    entry = judge_window(window)
+    assert entry["assessment"] == "unknown" and "private-example" not in json.dumps(entry)
+
+
+def test_local_program_window_refuses_other_apps_builds_and_status(window):
+    def judge(**change):
+        entry = judge_window(window | change)
+        assert "private-example" not in json.dumps(entry)
+        return entry["assessment"]
+
+    assert judge(app_build=window["app_build"] | {"file": "interop/private-example"}) == "unknown"
+    assert judge(programs=dict.fromkeys(window["programs"], window["programs"]["current"])) == "unknown"
+    assert judge(cases=[*window["cases"], window["cases"][0]]) == "unknown"
+    assert judge(interface="peerdrop-app/2") == "unknown"
+    if registry.APP_INTERFACE["status"] == "draft":
+        assert judge(interface_status="stable") == "unknown"

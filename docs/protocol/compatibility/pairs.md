@@ -265,7 +265,8 @@ To reproduce the last column, use the [offline comparison](#compare-two-reports-
 at `8ed5309d` with both files from one row. The comparison checks the local
 contract too. It returns `alert` with a different draft. Rerun the pairs
 on that draft before drawing a conclusion. See also the
-[upgrade and rollback results](local-programs.md#switch-between-two-published-commands).
+[upgrade and rollback results](local-programs.md#switch-between-two-published-commands)
+and the [three-release window on 0.3.0, 0.3.1 and 0.3.2](local-programs.md#three-release-window-on-030-031-and-032).
 
 ## Windows release comparison, 27 December 2026
 

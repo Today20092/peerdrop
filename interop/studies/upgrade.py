@@ -1,6 +1,10 @@
 """upgrade.py - Drop only the final reply from a generated transfer, then check with a different CLI.
 
-sh interop/studies/isolated.sh upgrade "$CLI" "$OTHER" "$OTHER_SHA256"
+Two builds:
+  sh interop/studies/isolated.sh upgrade "$CLI" "$OTHER" "$OTHER_SHA256"
+
+Three-release window (oldest supported, previous, current). The last line is the report for registry.py --local-program:
+  sh interop/studies/isolated.sh upgrade "$OLDEST" "$OLDEST_SHA256" "$PREVIOUS" "$PREVIOUS_SHA256" "$CURRENT" "$CURRENT_SHA256"
 """
 
 import sys
@@ -10,10 +14,14 @@ if __name__ == "__main__" and {"-h", "--help"}.intersection(sys.argv[1:]):
     raise SystemExit(0)
 
 import asyncio
+from collections import Counter
+from datetime import UTC, datetime
 from hashlib import file_digest
+from itertools import permutations
 import json
 import os
 from pathlib import Path
+import platform
 from unittest.mock import patch
 
 from lab import check_binary, check_lab
@@ -112,18 +120,122 @@ async def exchange(root, first, second, outcome):
         await receiver.endpoint.close()
 
 
+async def run_window(fixed, driver):
+    paths = {slot: "/" + slot for slot in ("oldest", "previous", "current")}
+    programs, described, cases = {}, {}, []
+    for slot, binary in paths.items():
+        expected = os.environ[slot.upper() + "_SHA256"]
+        check_binary(binary, expected)
+        code, doc = await invoke(binary, Path(f"describe-{slot}"), "describe")
+        assert code == 0 and doc["ok"] and doc["v"] == 1 and "/peerdrop/2" in doc["protocols"]
+        programs[slot] = {"version": doc["version"], "binary_sha256": expected, "commands": len(doc["commands"])}
+        described[slot] = doc
+    assert len({program["binary_sha256"] for program in programs.values()}) == 3
+
+    def record(name, case, direction, first, second, **seen):
+        assert trials.digest(APP.read_bytes()) == fixed
+        row = {
+            "id": name,
+            "case": case,
+            "direction": direction,
+            "from_program": programs[first]["version"],
+            "to_program": programs[second]["version"],
+            "app_interface": "peerdrop-app/1",
+            "adapter_version": None,
+            "wire": "/peerdrop/2",
+            "status": "unsupported",
+            "outcome": "refused_before_offer",
+            "prompts": 0,
+            "checked": False,
+        }
+        cases.append(row | seen)
+        print(json.dumps(cases[-1]), flush=True)
+
+    jobs = [(f"{slot}-{case}", slot, slot, case) for slot in paths for case in ("accept", "decline", "cancel")]
+    jobs += [(f"{first}-to-{second}-lose", first, second, "lose") for first, second in permutations(paths, 2)]
+    for name, first, second, case in jobs:
+        async with asyncio.timeout(30):
+            seen = await exchange(Path(name), paths[first], paths[second], case)
+        record(
+            name,
+            case,
+            f"{first}-to-{second}",
+            first,
+            second,
+            status="pass",
+            **{k: seen[k] for k in seen if k != "case"},
+        )
+
+    # Newer app against an older program: discover operations and refuse unsupported ones before any offer.
+    for slot in ("oldest", "previous"):
+        ready = trials.describe(described[slot])
+        assert "external" not in ready["operations"]
+        assert trials.ask(APP, ready, {"op": "external"}) == {"stop": "unsupported"}
+        assert trials.ask(APP, ready, dict(REQUESTS["send"], mandatory="later")) == {"stop": "unsupported"}
+        record(f"newer-app-on-{slot}", "newer-app-unsupported-op", f"newer-app-to-{slot}", slot, slot)
+
+    # Incompatible app major or CLI JSON major: refused before any offer or transfer.
+    ready = trials.describe(described["current"])
+    assert trials.ask(APP, ready | {"app": "peerdrop-app/2"}, REQUESTS["send"]) == {"stop": "unsupported"}
+    assert trials.ask(APP, ready | {"required": ["later"]}, REQUESTS["send"]) == {"stop": "unsupported"}
+    record(
+        "incompatible-app-major",
+        "incompatible-major",
+        "incompatible-major-to-current",
+        "current",
+        "current",
+        app_interface="peerdrop-app/2",
+    )
+    try:
+        trials.describe(described["current"] | {"v": 2})
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("CLI JSON v2 must not be wrapped as peerdrop-app/1")
+    record("incompatible-cli-v", "incompatible-cli-v", "incompatible-cli-v-to-current", "current", "current")
+
+    report = {
+        "format": "peerdrop-local-window/1",
+        "observed": datetime.now(UTC).date().isoformat(),
+        "platform": "linux-" + platform.machine(),
+        "python": platform.python_version(),
+        "scope": "loopback",
+        "interface": "peerdrop-app/1",
+        "interface_status": "draft",
+        "cli_v": 1,
+        "wire": "/peerdrop/2",
+        "contract_blake3": kit.contract(),
+        "app_build": {
+            "file": "interop/local/app.py",
+            "sha256": fixed,
+            "driver": "interop/studies/upgrade.py",
+            "driver_sha256": driver,
+        },
+        "programs": programs,
+        "newer_commands_in_current": sorted(
+            set(ready["operations"]) - set(trials.describe(described["oldest"])["operations"])
+        ),
+        "cases": cases,
+        "summary": dict.fromkeys(("pass", "unsupported", "skipped", "fail"), 0) | Counter(c["status"] for c in cases),
+    }
+    print(json.dumps(report))
+
+
 async def run():
     check_lab()
+    APP.write_bytes(trials.APP.read_bytes())
+    fixed = trials.digest(APP.read_bytes())
+    with open(__file__, "rb") as code:
+        driver = file_digest(code, "sha256").hexdigest()
+    if "OLDEST_SHA256" in os.environ:
+        await run_window(fixed, driver)
+        return
     pins = json.loads(Path("/targets.json").read_bytes())
     first = pins["native"]["binary_sha256"]
     other = os.environ["OTHER_SHA256"]
     assert other != first
     check_binary("/peerdrop", first)
     check_binary("/other", other)
-    APP.write_bytes(trials.APP.read_bytes())
-    fixed = trials.digest(APP.read_bytes())
-    with open(__file__, "rb") as code:
-        driver = file_digest(code, "sha256").hexdigest()
     common = {
         "version": 1,
         "scope": "loopback",

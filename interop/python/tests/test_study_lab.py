@@ -1,14 +1,19 @@
 """Exercise the optional lab helpers without external programs, browsers or a network."""
 
+import asyncio
+from datetime import UTC, datetime
 from hashlib import sha256
 from importlib import import_module
+import json
 from pathlib import Path
 import platform
 from subprocess import PIPE, run
 import sys
 from types import SimpleNamespace
 
+import kit
 import pytest
+import registry
 
 
 @pytest.fixture
@@ -26,6 +31,36 @@ def test_lab_rejects_a_different_build_before_running_it(tmp_path, study):
     binary.write_bytes(b"other")
     with pytest.raises(RuntimeError, match="unexpected release binary"):
         lab.check_binary(binary, expected)
+
+
+def test_the_upgrade_window_prints_a_report_that_the_directory_reads(tmp_path, study, monkeypatch, capsys):
+    monkeypatch.syspath_prepend(str(registry.ROOT / "interop/local"))
+    monkeypatch.chdir(tmp_path)
+    upgrade = study("upgrade")
+    app = tmp_path / "editor.py"
+    app.write_bytes(upgrade.trials.APP.read_bytes())
+
+    async def describe(program, home, *args):
+        version = {"/oldest": "0.3.0", "/previous": "0.3.1", "/current": "0.3.2"}[program]
+        commands = [{"command": "peerdrop send"}, {"command": "peerdrop check"}]
+        return 0, {"ok": True, "v": 1, "version": version, "protocols": ["/peerdrop/2"], "commands": commands}
+
+    async def exchange(root, first, second, case):
+        outcome = {"decline": "declined", "cancel": "cancelled"}.get(case, "saved")
+        return {"case": case, "outcome": outcome, "prompts": 1, "checked": case == "lose"}
+
+    monkeypatch.setattr(upgrade, "APP", app)
+    monkeypatch.setattr(upgrade, "invoke", describe)
+    monkeypatch.setattr(upgrade, "exchange", exchange)
+    monkeypatch.setattr(upgrade, "check_binary", lambda *_: None)
+    monkeypatch.setattr(upgrade.platform, "machine", lambda: "x86_64")
+    for number, slot in enumerate(("OLDEST", "PREVIOUS", "CURRENT")):
+        monkeypatch.setenv(slot + "_SHA256", str(number) * 64)
+    asyncio.run(upgrade.run_window(upgrade.trials.digest(app.read_bytes()), "0" * 64))
+    report = json.loads(capsys.readouterr().out.splitlines()[-1])
+    row = registry.local_program_entry(report, kit.contract(), None, datetime.now(UTC).date())
+    assert row["assessment"] == "draft-self-reported"
+    assert row["summary"] == {"pass": 15, "unsupported": 4, "skipped": 0, "fail": 0}
 
 
 def test_slow_evidence_times_bytes_instead_of_setup_or_a_final_wait(study, monkeypatch):
