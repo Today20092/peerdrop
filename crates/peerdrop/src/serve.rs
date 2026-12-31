@@ -1146,8 +1146,8 @@ impl Serving<'_> {
         let Some(_turn) = state.attempt(&key, TURN, Some(self.conn)).await else {
             return Ok(Err(DeclineReason::Busy));
         };
-        if self.revoked(token.as_ref())? {
-            return Ok(Err(DeclineReason::TokenInvalid));
+        if let Some(reason) = ways.withdrawn(&state)? {
+            return Ok(Err(reason));
         }
         let reserved = token.as_ref().map(|t| state.reserve(t, &key, &items));
         let mut reserved = match reserved.transpose() {
@@ -1157,10 +1157,7 @@ impl Serving<'_> {
         let canceller = Canceller::default();
         let mut journal = None;
         let mut begin = || -> Result<(), Error> {
-            // `stopped` below looks only once a second.
-            if let Some(id) = &token_id
-                && state.token(id)?.is_none()
-            {
+            if ways.withdrawn(&state)?.is_some() {
                 canceller.cancel();
                 return Ok(());
             }

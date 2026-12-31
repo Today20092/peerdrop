@@ -4,7 +4,7 @@
     {
       "kind": "fixed",
       "title": "A withdrawn share stops at once",
-      "detail": "If you withdraw a share while the other person still decides, nothing is sent any more. Before, a yes within the next second still got the files.",
+      "detail": "If you withdraw a share or unpair a device while the other person still decides, nothing is sent any more. Before, a yes within the next second still got the files.",
       "href": "/docs/commands"
     }
   ]

@@ -124,6 +124,9 @@ impl Serving<'_> {
         let Some(_turn) = state.attempt(&key, TURN, Some(self.conn)).await else {
             return declined(DeclineReason::Busy);
         };
+        if let Some(reason) = ways.withdrawn(&state)? {
+            return declined(reason);
+        }
         if let Some(reason) = self.gone(token, &peer, Operation::Fetch)? {
             return declined(reason);
         }
@@ -145,10 +148,7 @@ impl Serving<'_> {
         let canceller = Canceller::default();
         // Spent, and on disk, before a byte leaves (§8.4).
         let spend = |accepted: &[AcceptItem]| {
-            // `over` below looks only once a second.
-            if let Some(token) = token
-                && state.token(&token.id())?.is_none()
-            {
+            if ways.withdrawn(&state)?.is_some() {
                 canceller.cancel();
                 return Ok(());
             }

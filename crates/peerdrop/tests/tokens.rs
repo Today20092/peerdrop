@@ -158,37 +158,90 @@ async fn revoking_a_token_stops_what_it_started() {
 #[tokio::test]
 async fn a_share_withdrawn_before_the_yes_sends_nothing() {
     let receiver = Receiver::start(false).await;
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("a"), "album").unwrap();
-    *receiver.host.share.lock().unwrap() = vec![dir.path().join("a")];
+    let host = &receiver.host;
+    host.shares_openly.store(true, Ordering::Relaxed);
+    // In memory, so all of it is ready at the first look.
+    let flow = Arc::new(Flow::default());
+    *host.extra.lock().unwrap() = vec![Generated::file("a", 5, &flow)];
     let me = node(None).await;
-    for v2 in [false, true] {
-        let token = receiver.token(Grant::Pull("album".into()), Some(1));
-        let link = receiver.link(Mode::Pull, Some(&token)).await;
+    for (v2, by_token) in [(false, true), (true, true), (false, false), (true, false)] {
+        let say = format!("v2: {v2}, by token: {by_token}");
+        let token = by_token.then(|| receiver.token(Grant::Pull("album".into()), Some(1)));
+        if !by_token {
+            let mine = me.link(Mode::Push, None).await;
+            host.state.import_paired(mine, "Phone", 1).unwrap();
+        }
+        let link = receiver.link(Mode::Pull, token.as_ref()).await;
         let state = Arc::new(State::new(Memory::default()));
         let to = tempfile::tempdir().unwrap();
         let folder = Folder::open(to.path(), FolderOptions::default()).unwrap();
         let destination: Box<dyn Destination> = Box::new(folder.delivery(&link.peer, "d"));
-        let (issuer, id) = (receiver.host.state.clone(), token.id());
+        let (issuer, id, holder) = (host.state.clone(), token.map(|t| t.id()), me.id());
+        let spent = id.clone();
+        let withdraw = move || match id {
+            Some(id) => assert!(issuer.revoke(&id).unwrap()),
+            None => assert!(issuer.unpair(&holder).unwrap()),
+        };
         let (secret, options) = (link.token.as_ref(), FetchOptions::default());
         let fetched = if v2 {
             let session = me.connect_v2(&link, SOON, Some(&profile())).await.unwrap();
             let choose = move |offer: Incoming| -> BoxFuture<Chosen> {
-                issuer.revoke(&id).unwrap();
+                withdraw();
                 Box::pin(async move { Ok((offer.items, destination)) })
             };
             session.fetch(&state, secret, options, choose).await
         } else {
             let choose = async move |_: &Offer, items: Vec<Item>| {
-                issuer.revoke(&id).unwrap();
+                withdraw();
                 Ok((items, destination))
             };
             let session = dial(&me, &link).await;
             session.fetch(&state, secret, options, choose).await
         };
-        assert!(!fetched.is_ok_and(|report| report.arrived()), "v2: {v2}");
-        assert!(files_in(to.path()).is_empty(), "v2: {v2}");
-        assert_eq!(receiver.host.state.uses(&token.id()).unwrap(), 0);
+        assert!(!fetched.is_ok_and(|report| report.arrived()), "{say}");
+        assert!(files_in(to.path()).is_empty(), "{say}");
+        until("the issuer knows", || {
+            !host.shared.lock().unwrap().is_empty()
+        })
+        .await;
+        let sent = host.shared.lock().unwrap().pop().unwrap();
+        assert!(sent.cancelled, "{say}: {sent:?}");
+        assert_eq!(sent.items[0].end, SendEnd::Cancelled, "{say}");
+        assert_eq!(flow.made.load(Ordering::Relaxed), 0, "{say}");
+        if let Some(id) = spent {
+            assert_eq!(host.state.uses(&id).unwrap(), 0, "{say}");
+        }
+    }
+}
+
+/// The offer of v1 holds the text itself, and that of v2 the names.
+#[tokio::test]
+async fn a_peer_unpaired_before_the_offer_gets_none() {
+    let receiver = Receiver::start(false).await;
+    let host = &receiver.host;
+    host.shares_openly.store(true, Ordering::Relaxed);
+    *host.text.lock().unwrap() = Some("a note".into());
+    let me = node(None).await;
+    let link = receiver.link(Mode::Pull, None).await;
+    let state = Arc::new(State::new(Memory::default()));
+    for v2 in [false, true] {
+        let mine = me.link(Mode::Push, None).await;
+        host.state.import_paired(mine, "Phone", 1).unwrap();
+        *host.unpairs.lock().unwrap() = Some(me.id());
+        let options = FetchOptions::default();
+        let fetched = if v2 {
+            let session = me.connect_v2(&link, SOON, Some(&profile())).await.unwrap();
+            let choose = |_: Incoming| -> BoxFuture<Chosen> { panic!("an offer came") };
+            session.fetch(&state, None, options, choose).await
+        } else {
+            let session = dial(&me, &link).await;
+            let choose = async |_: &Offer, _: Vec<Item>| panic!("an offer came");
+            session.fetch(&state, None, options, choose).await
+        };
+        assert!(
+            matches!(fetched, Err(Error::Declined(DeclineReason::Unauthorized))),
+            "v2: {v2}: {fetched:?}"
+        );
     }
 }
 

@@ -224,12 +224,17 @@ impl State {
         let Some(paired) = paired else {
             return std::future::pending().await;
         };
-        let same = |now: &PairedPeer| now.paired_ms == paired.paired_ms;
         // shortcut: asks the store once a second, as another process may have
         // done it; watch the store if that ever costs too much.
-        while !matches!(self.paired(&paired.peer), Ok(now) if !now.as_ref().is_some_and(same)) {
+        while !matches!(self.still_paired(paired), Ok(false)) {
             n0_future::time::sleep(Duration::from_secs(1)).await;
         }
+    }
+
+    /// Whether `paired` is neither unpaired nor paired anew.
+    pub(crate) fn still_paired(&self, paired: &PairedPeer) -> Result<bool> {
+        let now = self.paired(&paired.peer)?;
+        Ok(now.is_some_and(|now| now.paired_ms == paired.paired_ms))
     }
 }
 
