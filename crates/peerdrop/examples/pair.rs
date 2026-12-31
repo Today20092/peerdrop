@@ -9,6 +9,7 @@
 //! ```
 
 use std::collections::HashSet;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -114,7 +115,7 @@ fn key(home: &Path) -> std::io::Result<[u8; 32]> {
         return Ok(key);
     }
     let key = iroh::SecretKey::generate().to_bytes();
-    std::fs::write(&file, key)?;
+    peerdrop::owner_only::create_file(&file)?.write_all(&key)?;
     Ok(key)
 }
 

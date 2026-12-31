@@ -428,7 +428,8 @@ impl Parcel {
     }
 }
 
-/// Offers the file to the recipient itself. `copy` is paused once they take it.
+/// Offers the file to the recipient itself. `copy` is paused once they take it or
+/// say no: a file that they refused must not go on to the holder.
 async fn offer(at: Res<Persistent>, parcel: &Parcel, copy: &Canceller) -> &'static str {
     let at = match at {
         Ok(at) => at,
@@ -437,25 +438,30 @@ async fn offer(at: Res<Persistent>, parcel: &Parcel, copy: &Canceller) -> &'stat
             return "open";
         }
     };
-    let copy = copy.clone();
+    let taken = copy.clone();
     let options = SendOptions {
         delivery_id: Some(parcel.item.delivery_id.clone()),
         events: Events::new(move |event| {
             // Not a cancel, after which the holder would delete what it has.
             if matches!(event, Event::Accepted) {
-                copy.pause(PauseReason::UserPaused);
+                taken.pause(PauseReason::UserPaused);
             }
         }),
         ..SendOptions::default()
     };
     let sent = at.send(vec![parcel.outgoing.clone()], None, options).await;
-    at.end().await;
-    match sent {
+    let ended = match sent {
         Ok(sent) if sent.arrived() => "saved",
         Ok(sent) if sent.declined == Some(DeclineReason::UserDeclined) => "declined",
         Ok(sent) if sent.items.iter().any(|i| i.end == SendEnd::Unconfirmed) => "unconfirmed",
         _ => "open",
+    };
+    // Also after a `saved` that needed no bytes, as the recipient had the file.
+    if matches!(ended, "saved" | "declined") {
+        copy.pause(PauseReason::UserPaused);
     }
+    at.end().await;
+    ended
 }
 
 /// The sender: hands a copy to the holder. With `direct` it tries the recipient

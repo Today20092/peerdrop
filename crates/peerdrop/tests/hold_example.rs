@@ -1,7 +1,9 @@
 //! Three processes of `examples/hold.rs` on this computer: a file goes through
 //! the holder while its sender is gone, or straight to the recipient.
 //!
-//! `cargo test --features unstable-hold --example hold --test hold_example`
+//! `cargo test` for the whole package builds the example too. For this test alone:
+//! `cargo build --features unstable-hold --example hold`, and then
+//! `cargo test --features unstable-hold --test hold_example`.
 #![allow(clippy::unwrap_used)]
 
 use std::io::{BufRead, BufReader, Write};
@@ -23,7 +25,13 @@ fn example(args: &[&str]) -> Command {
     let name = format!("examples/hold{}", std::env::consts::EXE_SUFFIX);
     let mut found = here.ancestors().map(|folder| folder.join(&name));
     let found = found.find(|path| path.is_file());
-    let mut command = Command::new(found.expect("build it with `--example hold`"));
+    let program = found.expect("no example: see the top of this test");
+    // `cargo test --test hold_example` leaves an old one as it is.
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/hold.rs");
+    let changed = |path: &Path| path.metadata().unwrap().modified().unwrap();
+    let old = changed(&program) < changed(&source);
+    assert!(!old, "an old example: see the top of this test");
+    let mut command = Command::new(program);
     command.args(args).env("PEERDROP_TEST_LOOPBACK", "1");
     command
 }
@@ -46,11 +54,15 @@ impl Run {
         writeln!(self.typed, "{text}").unwrap();
     }
 
-    /// Its last line, once it ended well.
-    fn last(mut self) -> Value {
-        let last = std::iter::from_fn(|| self.lines.recv_timeout(SOON).ok()).last();
+    /// The rest of its lines, once it ended well.
+    fn rest(mut self) -> Vec<Value> {
+        let rest = std::iter::from_fn(|| self.lines.recv_timeout(SOON).ok()).collect();
         assert!(self.child.wait().unwrap().success());
-        last.unwrap()
+        rest
+    }
+
+    fn last(self) -> Value {
+        self.rest().pop().unwrap()
     }
 }
 
@@ -142,7 +154,7 @@ fn a_file_goes_through_the_holder_or_straight() {
     r.paired_with([&s, &h]);
     s.paired_with([&r, &h]);
     h.paired_with([&r, &s]);
-    let holding = h.run(&["keep", "10000000"]);
+    let holding = h.run(&["keep", "100000000"]);
     let to_h = holding.next()["link"].as_str().unwrap().to_owned();
     let bytes: Vec<u8> = (0..300_000_u32).map(|i| (i % 251) as u8).collect();
     let first = s.file("first.bin", &bytes);
@@ -195,6 +207,16 @@ fn a_file_goes_through_the_holder_or_straight() {
         assert_eq!(sent["may_disconnect"], true);
     }
     assert_eq!(r.inbox(), ["first.bin", "second"]);
+
+    // A no while a large file is still on its way to the holder ends that too.
+    let large = s.file("large", &vec![7; 64 << 20]);
+    let sending = s.run(&["send", text(&large), &to_h, &to_r, "--direct"]);
+    there.next();
+    there.answers("no");
+    let said = sending.rest();
+    assert_eq!(said.last().unwrap()["outcome"], "declined");
+    let whole = said.iter().any(|line| line["placement"] == "standby");
+    assert!(!whole, "the holder got all of a refused file: {said:?}");
 
     // A link of somebody else, though everything but its key is right.
     let other = Device::new(4);

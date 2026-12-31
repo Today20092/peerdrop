@@ -37,7 +37,8 @@ cargo test --locked -p peerdrop --features unstable-hold --lib v2::hold::room::u
 uv run --frozen --project interop/python pytest interop/python/tests/test_v2_hold_model.py -q
 
 # Three processes of the example program. On loopback, as it is a debug build.
-cargo test --locked -p peerdrop --features unstable-hold --example hold --test hold_example
+cargo build --locked -p peerdrop --features unstable-hold --example hold
+cargo test --locked -p peerdrop --features unstable-hold --test hold_example
 
 # Long random runs (nightly job hold-model-nightly in check.yml). Set
 # HOLD_MODEL_SECONDS=540 to repeat rounds with the next seeds for 9 minutes;
