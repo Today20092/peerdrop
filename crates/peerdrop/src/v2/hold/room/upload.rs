@@ -7,7 +7,7 @@ use crate::v2::hold::{
     seal::{Context, Evidence, original_bytes},
 };
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -92,6 +92,9 @@ impl State {
         let before = shelf.removing.len();
         shelf.removing.retain(|p| {
             let Some(u) = &p.upload else { return false };
+            let mut uploads = lock(&self.uploads);
+            uploads.writing.remove(&u.file);
+            drop(uploads);
             let Ok(path) = self.upload_path(u.file) else {
                 return true;
             };
@@ -295,6 +298,15 @@ pub(crate) struct Stage {
     state: Arc<State>,
     placement: (String, String),
     file: FileId,
+    batch: std::sync::Mutex<Option<Batch>>,
+}
+
+const WINDOW: u64 = 8 * 1024 * 1024;
+struct Batch {
+    output: fs::File,
+    offset: u64,
+    credit: u64,
+    dirty: bool,
 }
 
 impl Drop for Stage {
@@ -358,6 +370,7 @@ impl State {
         let stage = Stage {
             state: self.clone(),
             placement: (from.into(), p.hold_id.clone()),
+            batch: Default::default(),
             file,
         };
         let path = self.upload_path(file)?;
@@ -413,71 +426,109 @@ impl Stage {
     }
 
     fn start(&self, offset: u64, now: u64) -> Result<()> {
+        let mut batch = lock(&self.batch);
         self.update(now, |u, _| {
             if offset != 0 && offset != u.prefix {
                 return Err(StateError::new("different upload offset"));
             }
-            if offset == 0 {
-                OpenOptions::new()
-                    .write(true)
-                    .open(self.path()?)
-                    .and_then(|f| f.set_len(0))
-                    .map_err(StateError::new)?;
-            }
             u.prefix = offset;
             u.digest = None;
             Ok(())
-        })
+        })?;
+        let mut output = OpenOptions::new()
+            .write(true)
+            .open(self.path()?)
+            .map_err(StateError::new)?;
+        output.set_len(offset).map_err(StateError::new)?;
+        output
+            .seek(SeekFrom::Start(offset))
+            .map_err(StateError::new)?;
+        *batch = Some(Batch {
+            output,
+            offset,
+            credit: 0,
+            dirty: false,
+        });
+        Ok(())
     }
 
-    fn append(&self, bytes: &[u8], now: u64) -> Result<()> {
-        if bytes.is_empty() {
-            return Ok(());
+    // Charge ahead. A crash may waste the rest of one window but never
+    // restores spent credit. Only a synced prefix is safe to advertise.
+    fn checkpoint(
+        &self,
+        b: &mut Batch,
+        now: u64,
+        more: bool,
+        digest: Option<blake3::Hash>,
+    ) -> Result<()> {
+        if b.dirty || digest.is_some() {
+            b.output.sync_all().map_err(StateError::new)?;
         }
-        let n = bytes.len() as u64;
+        let mut credit = 0;
         self.update(now, |u, size| {
-            if n > size.saturating_sub(u.prefix) {
-                return Err(StateError::new("upload limit"));
+            if b.offset > size || digest.is_some() && b.offset != size {
+                return Err(StateError::new("wrong upload length"));
             }
-            if n > (3 * size).saturating_sub(u.received) {
-                u.idle_ms = RESERVE_MS;
-            } else {
-                u.received += n;
+            u.received -= b.credit;
+            if more {
+                credit = WINDOW.min(size - b.offset).min(3 * size - u.received);
+                u.received += credit;
+            }
+            u.progress(b.offset);
+            u.digest = digest.map(|t| t.to_hex().to_string());
+            if b.dirty {
+                lock(&self.state.uploads)
+                    .counted
+                    .insert(self.file, Instant::now());
             }
             Ok(())
         })?;
-        self.update(now, |u, _| {
-            let mut file = OpenOptions::new()
-                .append(true)
-                .open(self.path()?)
-                .map_err(StateError::new)?;
-            if file.metadata().map_err(StateError::new)?.len() != u.prefix {
-                return Err(StateError::new("different upload length"));
-            }
-            file.write_all(bytes)
-                .and_then(|()| file.sync_data())
-                .map_err(StateError::new)?;
-            u.progress(u.prefix + n);
-            lock(&self.state.uploads)
-                .counted
-                .insert(self.file, Instant::now());
-            Ok(())
-        })
+        b.dirty = false;
+        b.credit = credit;
+        Ok(())
     }
 
-    fn finish(&self, digest: blake3::Hash, now: u64) -> Result<()> {
-        self.update(now, |u, size| {
-            if u.prefix != size {
-                return Err(StateError::new("short upload"));
+    fn append(&self, mut bytes: &[u8], now: u64) -> Result<()> {
+        let mut batch = lock(&self.batch);
+        let b = batch
+            .as_mut()
+            .ok_or_else(|| StateError::new("upload not started"))?;
+        while !bytes.is_empty() {
+            if !lock(&self.state.uploads).writing.contains(&self.file) {
+                return Err(StateError::new("upload ended"));
             }
-            OpenOptions::new()
-                .write(true)
-                .open(self.path()?)
-                .and_then(|f| f.sync_all())
-                .map_err(StateError::new)?;
-            u.digest = Some(digest.to_hex().to_string());
-            Ok(())
-        })
+            if b.credit == 0 {
+                self.checkpoint(b, now, true, None)?;
+            }
+            let n = bytes.len().min(b.credit as usize);
+            if n == 0 {
+                return Err(StateError::new("upload limit"));
+            }
+            b.output.write_all(&bytes[..n]).map_err(StateError::new)?;
+            b.offset += n as u64;
+            b.credit -= n as u64;
+            b.dirty = true;
+            bytes = &bytes[n..];
+            if b.credit == 0 {
+                self.checkpoint(b, now, false, None)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn sync(&self, now: u64, end: bool, digest: Option<blake3::Hash>) -> Result<()> {
+        let mut batch = lock(&self.batch);
+        if let Some(b) = batch.as_mut() {
+            if b.dirty || digest.is_some() || end && b.credit != 0 {
+                self.checkpoint(b, now, false, digest)?;
+            }
+            if end {
+                *batch = None
+            }
+        } else if digest.is_some() {
+            return Err(StateError::new("upload not started"));
+        }
+        Ok(())
     }
 }
 
@@ -594,12 +645,25 @@ mod tests {
         assert_eq!(state.hold_rate(&sender, "a"), Some(16384));
         state.set_hold_rate(None, None).unwrap();
         assert_eq!(state.hold_rate(&sender, "a"), Some(20000));
+        // A crash loses the unsynced suffix but cannot refund the window.
+        let stage = start(&state, now).unwrap();
+        stage.start(0, now).unwrap();
+        stage.append(&bytes[..7], now).unwrap();
+        drop(stage);
+        let restarted = reopen();
+        let stage = start(&restarted, now).unwrap();
+        assert_eq!(fs::metadata(stage.path().unwrap()).unwrap().len(), 0);
+        assert_eq!(restarted.hold_received(&sender, "a").unwrap(), Some(100));
+        drop(stage);
+        assert_eq!(answer(&state, &msg(STOP), now), STOPPED);
+        assert_eq!(answer(&state, &reserve, now), RESERVED);
         // Keep restarting at zero and reconnect between attempts.
         for i in 1..=6 {
             let state = reopen();
             let stage = start(&state, now).unwrap();
             stage.start(0, now).unwrap();
             stage.append(&bytes[..50], now).unwrap();
+            stage.sync(now, true, None).unwrap();
             assert_eq!(state.hold_received(&sender, "a").unwrap(), Some(i * 50));
         }
         assert_eq!(answer(&state, &msg(STATUS), now), UNKNOWN);
@@ -609,6 +673,7 @@ mod tests {
         let path = stage.path().unwrap();
         stage.start(0, now).unwrap();
         stage.append(&bytes[..50], now).unwrap();
+        stage.sync(now, true, None).unwrap();
         drop(stage);
         drop(state);
         for time in [now - 1, earlier] {
@@ -622,7 +687,7 @@ mod tests {
         let stage = start(&state, now).unwrap();
         stage.start(50, now).unwrap();
         stage.append(&bytes[50..], now).unwrap();
-        stage.finish(t, now).unwrap();
+        stage.sync(now, true, Some(t)).unwrap();
         drop(stage);
         assert_eq!(answer(&state, &commit, earlier), "partial");
         fs::write(&path, [0; 101]).unwrap();

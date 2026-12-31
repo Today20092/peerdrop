@@ -12,6 +12,19 @@ use crate::wire::{DeclineReason, FailReason, Item, ItemResult, Status};
 use bytes::Bytes;
 use n0_future::boxed::BoxFuture;
 
+impl Stage {
+    async fn on_disk(
+        self: &Arc<Self>,
+        f: impl FnOnce(&Stage) -> Result<()> + Send + 'static,
+    ) -> std::result::Result<(), FailReason> {
+        let stage = self.clone();
+        tokio::task::spawn_blocking(move || f(&stage))
+            .await
+            .map_err(|_| FailReason::NotSaved)?
+            .map_err(|_| FailReason::NotSaved)
+    }
+}
+
 impl Hub {
     pub(in crate::v2) async fn receive_upload(
         &self,
@@ -31,13 +44,19 @@ impl Hub {
         {
             return Ok(Handled::Declined(DeclineReason::Unauthorized));
         }
-        let stage = match host.state().stage_upload(
-            reservation,
-            &self.me,
-            &peer,
+        let (state, asked, me, from, free) = (
+            host.state().clone(),
+            reservation.clone(),
+            self.me.clone(),
+            peer.clone(),
             host.hold_free(),
-            crate::now_ms,
-        ) {
+        );
+        let stage = match tokio::task::spawn_blocking(move || {
+            state.stage_upload(&asked, &me, &from, free, crate::now_ms)
+        })
+        .await
+        .map_err(|_| Error::Cancelled)?
+        {
             Ok(stage) => Arc::new(stage),
             Err(Error::Declined(reason)) => return Ok(Handled::Declined(reason)),
             Err(error) => return Err(error),
@@ -53,24 +72,39 @@ impl Hub {
             None,
         )?;
         let mut streams = self.streams(&offer.transfer_id);
-        let outcome = receive::Run {
-            conn: &self.conn,
-            negotiated: &self.negotiated,
-            ours: &self.ours,
-            control,
-            streams: &mut streams,
-            offer,
-            limits: *limits,
-            take: &items,
-            prove: &[],
-            destination: Some(&stage),
-            journal: &mut journal,
-            resume: true,
-            cancel: Cancel::never(),
-            events: Events::default(),
-        }
-        .go()
-        .await;
+        let outcome = {
+            let work = receive::Run {
+                conn: &self.conn,
+                negotiated: &self.negotiated,
+                ours: &self.ours,
+                control,
+                streams: &mut streams,
+                offer,
+                limits: *limits,
+                take: &items,
+                prove: &[],
+                destination: Some(&stage),
+                journal: &mut journal,
+                resume: true,
+                cancel: Cancel::never(),
+                events: Events::default(),
+            }
+            .go();
+            tokio::pin!(work);
+            let mut tick = n0_future::time::interval(std::time::Duration::from_secs(1));
+            loop {
+                tokio::select! {
+                    outcome=&mut work=>break outcome,
+                    _=tick.tick()=>{
+                        stage.on_disk(|s|s.sync(crate::now_ms(),false,None)).await.map_err(|_|Error::Cancelled)?;
+                    }
+                }
+            }
+        };
+        stage
+            .on_disk(|s| s.sync(crate::now_ms(), true, None))
+            .await
+            .map_err(|_| Error::Cancelled)?;
         drop(stage);
         if let Some(error) = outcome.lost {
             return Err(error);
@@ -110,8 +144,8 @@ impl Destination for Arc<Stage> {
         let stage = self.clone();
         Box::pin(async move {
             stage
-                .start(offset, crate::now_ms())
-                .map_err(|_| FailReason::NotSaved)?;
+                .on_disk(move |s| s.start(offset, crate::now_ms()))
+                .await?;
             Ok(Box::new(stage) as Box<dyn ItemWriter>)
         })
     }
@@ -151,14 +185,19 @@ impl ItemWriter for Arc<Stage> {
                 left -= n;
             }
             stage
-                .append(&bytes, crate::now_ms())
-                .map_err(|_| FailReason::NotSaved)
+                .on_disk(move |s| s.append(&bytes, crate::now_ms()))
+                .await
         })
     }
     fn commit(self: Box<Self>, intent: Intent) -> BoxFuture<ItemResult> {
         Box::pin(async move {
             match intent.digest() {
-                Some(digest) if Stage::finish(&self, digest, crate::now_ms()).is_ok() => {
+                Some(digest)
+                    if self
+                        .on_disk(move |s| s.sync(crate::now_ms(), true, Some(digest)))
+                        .await
+                        .is_ok() =>
+                {
                     ItemResult::new("0", Status::Saved)
                 }
                 _ => ItemResult::failed("0", FailReason::NotSaved),
@@ -166,11 +205,19 @@ impl ItemWriter for Arc<Stage> {
         })
     }
     fn keep(self: Box<Self>) -> BoxFuture<()> {
-        Box::pin(async {})
+        Box::pin(async move {
+            let _ = self.on_disk(|s| s.sync(crate::now_ms(), true, None)).await;
+        })
     }
     fn discard(self: Box<Self>) -> BoxFuture<()> {
         Box::pin(async move {
-            let _ = self.start(0, crate::now_ms());
+            let _ = self
+                .on_disk(|s| {
+                    let now = crate::now_ms();
+                    s.sync(now, true, None)?;
+                    s.start(0, now)
+                })
+                .await;
         })
     }
 }
