@@ -1,4 +1,4 @@
-"""Model tests for §11.11. The seven rules are in docs/agents/hold-model-rules.md."""
+"""Model tests for §11.11. The rules are in docs/agents/hold-model-rules.md."""
 
 import asyncio
 import base64
@@ -612,6 +612,22 @@ def test_hold_model(tmp_path, monkeypatch):
     HolderMachine.base_dir = tmp_path
     HolderMachine.shared_proxy = proxy
     run_state_machine_as_test(HolderMachine, settings=TRIALS)
+
+
+def test_a_restart_keeps_the_idle_time(tmp_path, monkeypatch):
+    proxy = ClockProxy()
+    patch_time(monkeypatch, proxy)
+    HolderMachine.base_dir = tmp_path
+    HolderMachine.shared_proxy = proxy
+    m = HolderMachine()
+    m.action("reserve_a")
+    m.action("upload_partial")
+    proxy.advance(600_000)
+    assert m.holder.taken(proxy.wall())[0] == 1
+    m.action("restart")
+    m.action("upload_partial")  # the same bytes again are no progress
+    proxy.advance(600_000)
+    assert m.holder.taken(proxy.wall())[0] == 0, "budget-kept: a restart gave back idle time"
 
 
 def test_hold_sender_model(tmp_path, monkeypatch):

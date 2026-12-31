@@ -105,7 +105,7 @@ iroh = { version = "1.6", default-features = false, features = ["tls-ring"] }
 [dev-dependencies]
 bao-tree = { version = "0.17", default-features = false }
 iroh-relay = { version = "1.7", features = ["server"] }
-proptest = "1.12.0"
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 rcgen = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 tempfile = "3"

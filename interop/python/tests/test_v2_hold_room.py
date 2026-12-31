@@ -236,25 +236,27 @@ def test_unpairing_one_sender_keeps_the_records_of_another(tmp_path):
     assert ask(kept, {"op": "status", "hold_id": "a", "sender": S}) == "dropped"
 
 
+def held(kept, sender, name, file):
+    """A placement whose file came whole and was committed."""
+    assert ask(kept, reserve(sender, name)) == "reserved"
+    totals, placed = kept._load()
+    p = next(x for x in placed if x["sender"] == sender and x["hold_id"] == name)
+    p |= {"file": f"{file:032x}", "offset": 100, "evidence": {}, "digest": "00"}
+    kept.path(p).write_bytes(bytes(100))
+    kept._store(totals, placed)
+
+
 def test_unpair_trims_records_that_become_strangers(tmp_path):
     kept = opened(tmp_path, known=(H2,), strangers=10_000)
     kept.open(Totals(10_000, 2, 10_000))
     stranger = peer_id(12)
 
-    def held(sender, name, file):
-        assert ask(kept, reserve(sender, name)) == "reserved"
-        totals, placed = kept._load()
-        p = next(x for x in placed if x["sender"] == sender and x["hold_id"] == name)
-        p |= {"file": f"{file:032x}", "offset": 100, "evidence": {}, "digest": "00"}
-        kept.path(p).write_bytes(bytes(100))
-        kept._store(totals, placed)
-
     for n in range(2):
-        held(H2, f"b{n}", n)
+        held(kept, H2, f"b{n}", n)
         kept.free(H2)
-    held(stranger, "c", 2)
+    held(kept, stranger, "c", 2)
     kept.free(stranger)
-    held(H2, "live", 3)
+    held(kept, H2, "live", 3)
     kept.trust.unpair(H2)
     assert len(kept._read("room")["ended"]) == 2
 
@@ -263,18 +265,10 @@ def test_holding_off_and_on_trims_ended_records(tmp_path):
     kept = opened(tmp_path, known=(S,), strangers=10_000)
     kept.open(Totals(10_000, 2, 10_000))
 
-    def held(name, file):
-        assert ask(kept, reserve(S, name)) == "reserved"
-        totals, placed = kept._load()
-        p = next(x for x in placed if x["sender"] == S and x["hold_id"] == name)
-        p |= {"file": f"{file:032x}", "offset": 100, "evidence": {}, "digest": "00"}
-        kept.path(p).write_bytes(bytes(100))
-        kept._store(totals, placed)
-
-    held("old", 0)
+    held(kept, S, "old", 0)
     kept.free(S)
-    held("live1", 1)
-    held("live2", 2)
+    held(kept, S, "live1", 1)
+    held(kept, S, "live2", 2)
     kept.open(None)
     kept.open(Totals(10_000, 2, 10_000))
     assert len(kept._read("room")["ended"]) == 2

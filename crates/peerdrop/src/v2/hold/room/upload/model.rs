@@ -579,10 +579,10 @@ impl HolderModel {
         self.after(Some(&p.sender), "upload")
     }
 
-    fn idle_tick(&mut self) {
+    fn idle_tick(&mut self, seconds: u64) {
         let mut shelf = self.shelf();
         self.state
-            .count_idle(&mut shelf, Instant::now() + Duration::from_secs(100));
+            .count_idle(&mut shelf, Instant::now() + Duration::from_secs(seconds));
         self.state.save_shelf(&mut shelf).unwrap();
     }
 
@@ -598,7 +598,7 @@ impl HolderModel {
             .start(0, self.clock_ms)
             .map_err(|e| format!("slow-upload-kept: {e:?}"))?;
         for chunk in p.raw.chunks(32) {
-            self.idle_tick();
+            self.idle_tick(100);
             stage
                 .append(chunk, self.clock_ms)
                 .map_err(|e| format!("slow-upload-kept: append: {e:?}"))?;
@@ -902,6 +902,23 @@ proptest! {
             return Err(TestCaseError::fail(error));
         }
     }
+}
+
+#[test]
+fn a_restart_keeps_the_idle_time() {
+    let mut model = HolderModel::new();
+    model.apply("reserve_a", 0).unwrap();
+    model.apply("upload_partial", 0).unwrap();
+    model.idle_tick(600);
+    model.apply("restart", 0).unwrap();
+    // The same bytes again are no progress.
+    model.apply("upload_partial", 0).unwrap();
+    model.idle_tick(600);
+    let shelf = model.state.live_shelf(model.clock_ms).unwrap();
+    assert!(
+        shelf.placed.is_empty(),
+        "budget-kept: a restart gave back idle time"
+    );
 }
 
 // ---- sender side: rule 7 and sealing isolation ----

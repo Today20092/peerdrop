@@ -188,7 +188,7 @@ class Room(Records):
 
     def _store(self, totals, placed):
         def save():
-            if totals:
+            if totals and len(self._ended) > totals.placements:
                 counts = Counter()
                 limit = totals.placements
                 for e in reversed(self._ended.copy()):

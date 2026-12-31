@@ -1,6 +1,6 @@
 # Hold model rules
 
-The same seven rules are checked by the Rust and Python hold model tests for
+The same rules are checked by the Rust and Python hold model tests for
 §11.11 (`x-peerdrop-hold`). Assertion names match in both tests.
 
 1. `held-complete`: A holder never says `held` unless the complete file is on
@@ -21,5 +21,3 @@ The same seven rules are checked by the Rust and Python hold model tests for
 8. `other-isolated`: What one sender or the holder does to sender B never
    changes what sender A is told: A's live and terminal placement replies stay
    the same.
-
-Rules and assertions were written before any defect was planted.
