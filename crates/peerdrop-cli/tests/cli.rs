@@ -4715,3 +4715,25 @@ fn files_go_to_sendme_by_a_ticket_that_only_its_file_holds() {
     let (_, reply) = a.run(&["sendme", "send", "gone", "--ticket-out", "nowhere/ticket"]);
     assert_eq!(reply["reason"], "io", "{reply}");
 }
+
+/// These open sockets of their own on all addresses, so nothing would hold them.
+#[cfg(debug_assertions)]
+#[test]
+fn the_loopback_switch_refuses_what_it_cannot_hold() {
+    let machine = Machine::new();
+    for args in [
+        &["localsend", "receive", "--into", "inbox"][..],
+        &["wormhole", "receive", "--code", "code", "--into", "inbox"],
+        &["sendme", "send", "file", "--ticket-out", "ticket"],
+        &["relay", "run", "--port", "0"],
+    ] {
+        let mut command = machine.command(args);
+        let output = command.env("PEERDROP_TEST_LOOPBACK", "1").output();
+        let (code, reply) = ended(&output.unwrap());
+        assert_eq!((code, &reply["reason"]), (2, &"usage".into()), "{reply}");
+        assert!(
+            reply.to_string().contains("PEERDROP_TEST_LOOPBACK"),
+            "{reply}"
+        );
+    }
+}

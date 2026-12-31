@@ -271,8 +271,7 @@ impl MdnsAddressLookup {
         let lookup_duration = lookup_duration(cadence);
         let (send, mut recv) = mpsc::channel(64);
         // Discovery opens its own multicast sockets, independent of the endpoint bind.
-        #[cfg(debug_assertions)]
-        if std::env::var_os("PEERDROP_TEST_LOOPBACK").is_some() {
+        if crate::lan::loopback_only() {
             return Ok(Self {
                 handle: Arc::new(AbortOnDropHandle::new(task::spawn(async {}))),
                 sender: send,
