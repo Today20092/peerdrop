@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import os
 import tempfile
 from io import BytesIO
 from pathlib import Path
@@ -108,6 +109,7 @@ class HolderMachine(RuleBasedStateMachine):
         "holding": 1,
         "pair": 8,
         "unpair": 20,
+        "stranger_probe": 4,
     }
 
     def __init__(self):
@@ -529,9 +531,33 @@ class HolderMachine(RuleBasedStateMachine):
             if before is not None:
                 self.check_a_same(before)
             return
+        if name == "stranger_probe":
+            rec = self.record()
+            others = [x["hold_id"] for x in rec["placed"] + rec.get("ended", []) if x["sender"] != C]
+            if not others:
+                return
+            existing, missing = others[0], f"absent{self.next_id}"
+
+            def norm(reply):
+                return None if not reply else tuple(sorted((k, v) for k, v in reply.items() if k != "hold_id"))
+
+            for op in ("status", "stop"):
+                req = {"type": holding.TYPE, "op": op, "hold_id": existing, "sender": C}
+                same, _ = self.answer(req, C)
+                missing_req = req | {"hold_id": missing}
+                none, _ = self.answer(missing_req, C)
+                if norm(same) != norm(none):
+                    raise AssertionError(
+                        f"stranger-isolated: {op} on {existing} differed from missing; steps={self.trace}"
+                    )
+            self.after(C)
+            return
 
     def choices(self) -> list[str]:
         names = ["restart", "time_day", "clock_back", "holding"]
+        rec = self.record()
+        if any(x["sender"] != C for x in rec["placed"] + rec.get("ended", [])):
+            names.append("stranger_probe")
         if self.on and len(self.record()["placed"]) < PLACEMENTS:
             for sender, name in ((A, "reserve_a"), (B, "reserve_b"), (C, "reserve_c")):
                 if sender != B or self.trust.paired(B):
@@ -579,11 +605,12 @@ class HolderMachine(RuleBasedStateMachine):
         self.action(data.draw(st.sampled_from(self.choices())))
 
 
+LONG = os.environ.get("HOLD_MODEL_LONG") == "1"
 TRIALS = settings(
-    max_examples=20,
-    stateful_step_count=40,
+    max_examples=1_000_000 if LONG else 20,
+    stateful_step_count=180 if LONG else 40,
     deadline=None,
-    derandomize=True,
+    derandomize=not LONG,
     database=None,
     phases=(Phase.generate, Phase.explain),
     suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large],
@@ -628,6 +655,16 @@ def test_a_restart_keeps_the_idle_time(tmp_path, monkeypatch):
     m.action("upload_partial")  # the same bytes again are no progress
     proxy.advance(600_000)
     assert m.holder.taken(proxy.wall())[0] == 0, "budget-kept: a restart gave back idle time"
+
+
+def test_stranger_does_not_learn_another_senders_hold_id(tmp_path, monkeypatch):
+    proxy = ClockProxy()
+    patch_time(monkeypatch, proxy)
+    HolderMachine.base_dir = tmp_path
+    HolderMachine.shared_proxy = proxy
+    m = HolderMachine()
+    m.action("reserve_a")
+    m.action("stranger_probe")
 
 
 def test_hold_sender_model(tmp_path, monkeypatch):

@@ -145,6 +145,49 @@ jobs:
           tool: nextest
       - run: uv run --no-project python scripts/check.py --real-timeouts --only rust
 
+  hold-model-nightly:
+    needs: [changes]
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+        shell: bash
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: check-linux
+          save-if: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Build the long Rust hold model
+        run: cargo test --locked -p peerdrop --features unstable-hold --lib v2::hold::room::upload::model::holder_state_machine_long --no-run
+      - name: Long random hold models (10 minutes each, side by side)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rust_seed=$(( (RANDOM << 15) ^ RANDOM ))
+          py_seed=$(( (RANDOM << 15) ^ RANDOM ))
+          echo "Rust replay: HOLD_MODEL_SEED=$rust_seed cargo test --locked -p peerdrop --features unstable-hold --lib v2::hold::room::upload::model::holder_state_machine_long -- --ignored --exact --nocapture"
+          echo "Python replay: HOLD_MODEL_LONG=1 uv run --frozen --project interop/python pytest --hypothesis-seed=$py_seed interop/python/tests/test_v2_hold_model.py::test_hold_model -q"
+          set +e
+          HOLD_MODEL_SEED=$rust_seed timeout 600s cargo test --locked -p peerdrop --features unstable-hold --lib v2::hold::room::upload::model::holder_state_machine_long -- --ignored --exact --nocapture > rust.log 2>&1 &
+          rust_pid=$!
+          HOLD_MODEL_LONG=1 timeout 600s uv run --frozen --project interop/python pytest --hypothesis-seed=$py_seed interop/python/tests/test_v2_hold_model.py::test_hold_model -q > py.log 2>&1 &
+          py_pid=$!
+          wait "$rust_pid"; rust_code=$?
+          wait "$py_pid"; py_code=$?
+          set -e
+          cat rust.log
+          cat py.log
+          if [ "$rust_code" -ne 0 ] && [ "$rust_code" -ne 124 ]; then exit 1; fi
+          if [ "$py_code" -ne 0 ] && [ "$py_code" -ne 124 ]; then exit 1; fi
+
   check-python:
     needs: [changes]
     if: >-
