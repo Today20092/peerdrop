@@ -24,7 +24,8 @@ from iroh import iroh_ffi as iroh
 from live import check, digests, exe, exe_serves, exe_token, same, until
 from peerdrop_kit.script import on_the_lan
 from peerdrop_py import nearby, rules
-from peerdrop_py.peer import Peer
+from peerdrop_py.bindings import lan_tcp
+from peerdrop_py.peer import Peer, Store
 from peerdrop_py.v2 import capability, code, frames, hello, route
 from peerdrop_py.v2 import link as links
 from peerdrop_py.v2.data import Header
@@ -429,7 +430,7 @@ def multicast_leaves():
 async def own_says_the_peers_code():
     """An experiment that is off by default (§11.2). Each side finds the other by the slot alone."""
     into = live.WORK / "v2-code-exe-in"
-    serve = exe("v2-code-r", "serve", "--local", "--inbox", into, "--experimental-code")
+    serve = exe("v2-code-r", "serve", "--local", "--inbox", into, "--experimental-code", "--experimental-lan-tcp")
 
     def event(name):
         return next((e for e in serve.lines() if e.get("event") == name), None)
@@ -439,6 +440,11 @@ async def own_says_the_peers_code():
     said = code.parse(shown["code"].upper().replace("-", " "))
     link = await nearby.find_slot(me.id, said.slot)
     check("v2: own finds the peer by the slot of its code", True)
+    store = Store(live.WORK / "v2-code-own-tcp")
+    tcp = Peer(await lan_tcp.Endpoint.bind(store.secret_key()), store)
+    out = await push(tcp, await nearby.find_slot(tcp.id, said.slot, lan_tcp=True), text="no code")
+    check("v2: own reaches it over TCP where the slot says", out.get("declined") == "unauthorized", out)
+    await tcp.endpoint.close()
     out = await push(me, link, text="no code")
     check("v2: own -> peer, no code", out.get("declined") == "unauthorized", out)
     other = "zoo" if not said.text.endswith("zoo") else "zone"

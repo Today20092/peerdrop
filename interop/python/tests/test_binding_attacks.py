@@ -11,8 +11,9 @@ import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from OpenSSL import SSL
+from peerdrop_py import nearby, rules
 from peerdrop_py.bindings import Gone, identity, lan_tcp, mux
-from peerdrop_py.v2 import frames
+from peerdrop_py.v2 import frames, hello
 
 FOLDER = Path(__file__).resolve().parents[3] / "docs/protocol/fixtures"
 VECTORS = json.loads((FOLDER / "bindings-draft.json").read_text("utf-8"))
@@ -64,6 +65,22 @@ def test_the_vectors_are_what_the_generator_makes():
 def test_certificate(case):
     shown = x509.load_der_x509_certificate(bytes.fromhex(case["certificate_hex"]))
     assert str(identity.peer_id(shown)) == case["peer_id"]
+
+
+@pytest.mark.parametrize("kind", ["valid", "malformed"])
+def test_a_pairing_says_where_a_device_listens(kind):
+    for case in VECTORS["pairing"][kind]:
+        said = frames.parse(json.dumps(case["message"]).encode())
+        if kind == "valid":
+            assert hello.pair(said) == case["message"]
+        else:
+            with pytest.raises(rules.Malformed, match="bad list|no address and port"):
+                hello.pair(said)
+
+
+def test_mdns_says_the_port_for_tcp():
+    for case in VECTORS["user_data"]:
+        assert nearby.tcp_port(case["text"].split(" ")) == case["port"], case
 
 
 def sent(case, size=None):
@@ -253,9 +270,44 @@ def test_nothing_is_dialled_outside_the_local_network(monkeypatch):
     run(check())
 
 
+def test_only_networks_of_this_device_are_local(monkeypatch):
+    def card(ip, prefix):
+        return SimpleNamespace(ips=[SimpleNamespace(ip=ip, network_prefix=prefix)])
+
+    cards = [card("192.168.8.2", 24), card(("fd00:1::2", 0, 4), 64), card("192.0.2.1", 24)]
+    monkeypatch.setattr(lan_tcp.ifaddr, "get_adapters", lambda: cards)
+    for address in ("127.0.0.1:1", "192.168.8.9:1", "[::ffff:192.168.8.9]:1", "[fd00:1::9]:1"):
+        assert lan_tcp.is_local(address), address
+    for address in ("192.168.9.9:1", "10.0.0.1:1", "[fd00:2::9]:1", "192.0.2.7:1", "8.8.8.8:1"):
+        assert not lan_tcp.is_local(address), address
+
+
 def test_another_peer_at_the_address_is_refused():
     async def check():
         a, b = [await lan_tcp.Endpoint.bind(secrets.token_bytes(32)) for _ in range(2)]
+
+        async def accept():
+            with pytest.raises(Gone):  # it does not learn who dialled
+                await (await (await b.accept_next()).accept()).connect()
+
+        accepting = asyncio.create_task(accept())
+        with pytest.raises(Gone, match="another peer"):
+            await a.connect(at(b, a.id()), frames.ALPN)
+        await accepting
+        await asyncio.gather(a.close(), b.close())
+
+    run(check())
+
+
+@pytest.mark.parametrize("callback", [True, False], ids=["both checks", "after the handshake alone"])
+def test_the_certificate_of_the_wanted_peer_behind_ones_own_proves_nothing(callback, monkeypatch):
+    if not callback:
+        monkeypatch.setattr(SSL.Connection, "set_verify", lambda *_: None)
+
+    async def check():
+        a, b = [await lan_tcp.Endpoint.bind(secrets.token_bytes(32)) for _ in range(2)]
+        wanted = Ed25519PrivateKey.generate()
+        b._context[True].add_extra_chain_cert(identity.certificate(wanted))
 
         async def accept():
             made = await (await (await b.accept_next()).accept()).connect()
@@ -263,8 +315,10 @@ def test_another_peer_at_the_address_is_refused():
 
         accepting = asyncio.create_task(accept())
         with pytest.raises(Gone, match="another peer"):
-            await a.connect(at(b, a.id()), frames.ALPN)
-        await accepting
+            await a.connect(at(b, identity.PeerId(identity.raw(wanted.public_key()))), frames.ALPN)
+        ended = await asyncio.gather(accepting, return_exceptions=True)
+        # Only the callback comes before the certificate of the dialler.
+        assert isinstance(ended[0], Gone) == callback
         await asyncio.gather(a.close(), b.close())
 
     run(check())

@@ -182,7 +182,7 @@ To compare a change with what is published, give `docs/protocol/compatibility` a
 
 ## Results
 
-Kit 1.1.0, rules 2.0, contract `79affababd50`. Commit `fad3ace7194e`, Windows 11, 2026-12-31.
+Kit 1.1.0, rules 2.0, contract `81dc7671d695`. Commit `2c5d541cc12b`, Windows 11, 2026-12-31.
 
 | Report | Role | Verdict | Checks: pass | fail | unsupported | Rules: pass | fail | unsupported | by hand only |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |

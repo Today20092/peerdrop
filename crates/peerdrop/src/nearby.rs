@@ -49,6 +49,8 @@ struct Shared {
     service: String,
     /// The service is `peerdrop`, whose TXT text this library writes.
     ours: bool,
+    /// The port where this peer listens for TCP, an experiment (`x-lan-tcp`).
+    tcp: Option<u16>,
     now: Mutex<Now>,
 }
 
@@ -168,7 +170,7 @@ impl Nearby {
     /// itself, and the slot of [`show_slot`](Self::show_slot), to them. Keep
     /// the result while it should; one per endpoint and service.
     pub fn attach(endpoint: &Endpoint, advertise: bool) -> Result<Self, Error> {
-        Self::start(endpoint, advertise, None)
+        Self::start(endpoint, advertise, None, None)
     }
 
     /// [`attach`](Self::attach), with a choice of service. An app's own service
@@ -177,25 +179,27 @@ impl Nearby {
     /// [`Node`](crate::Node): a peer found this way may name a relay that is
     /// not on its list, and iroh would dial it.
     pub fn attach_with(endpoint: &Endpoint, options: NearbyOptions) -> Result<Self, Error> {
-        Self::open(endpoint, options, None)
+        Self::open(endpoint, options, None, None)
     }
 
     pub(crate) fn start(
         endpoint: &Endpoint,
         advertise: bool,
         relays: Option<Arc<[RelayUrl]>>,
+        tcp: Option<u16>,
     ) -> Result<Self, Error> {
         let options = NearbyOptions {
             advertise,
             ..NearbyOptions::default()
         };
-        Self::open(endpoint, options, relays)
+        Self::open(endpoint, options, relays, tcp)
     }
 
     fn open(
         endpoint: &Endpoint,
         options: NearbyOptions,
         relays: Option<Arc<[RelayUrl]>>,
+        tcp: Option<u16>,
     ) -> Result<Self, Error> {
         let service = options.service.as_deref().unwrap_or(SERVICE);
         let letter = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
@@ -207,12 +211,13 @@ impl Nearby {
         let text = match options.user_data {
             Some(_) if ours => return Err(not_ours()),
             Some(data) => Some(user_data(data)?),
-            None if ours => user_data(details(&new_rev(), None)).ok(),
+            None if ours => user_data(details(&new_rev(), None, tcp)).ok(),
             None => None,
         };
         let shared = Arc::new(Shared {
             service: service.to_owned(),
             ours,
+            tcp,
             now: Mutex::new(Now {
                 mdns: mdns(service, options.advertise, endpoint.id())?,
                 round: 0,
@@ -281,7 +286,7 @@ impl Nearby {
         {
             let text = &mut lock(&self.shared.now).details;
             let slot = text.as_ref().and_then(|d| slot_in(d.as_ref()));
-            *text = user_data(details(&new_rev(), slot)).ok();
+            *text = user_data(details(&new_rev(), slot, self.shared.tcp)).ok();
         }
         self.publish();
     }
@@ -308,7 +313,7 @@ impl Nearby {
             let text = &mut lock(&self.shared.now).details;
             let rev = text.as_ref().and_then(|d| rev_in(d.as_ref()));
             let rev = rev.map_or_else(new_rev, str::to_owned);
-            *text = user_data(details(&rev, slot)).ok();
+            *text = user_data(details(&rev, slot, self.shared.tcp)).ok();
         }
         self.publish();
     }
@@ -370,7 +375,7 @@ impl Nearby {
                         found.remove(&id);
                         continue;
                     };
-                    found.insert(id, (slot, link(endpoint_info.into_endpoint_addr())));
+                    found.insert(id, (slot, link(endpoint_info)));
                     if wanted == Some(slot) {
                         return;
                     }
@@ -536,17 +541,21 @@ fn sighting(event: DiscoveryEvent) -> Sighting {
     match event {
         DiscoveryEvent::Discovered { endpoint_info, .. } => Sighting::Seen {
             protocol: protocol(endpoint_info.data.user_data()),
-            link: link(endpoint_info.into_endpoint_addr()),
+            link: link(endpoint_info),
         },
         DiscoveryEvent::Expired { endpoint_id } => Sighting::Gone(endpoint_id.to_string()),
     }
 }
 
-fn link(addr: EndpointAddr) -> Link {
-    let addr = on_this_network(addr);
+fn link(info: EndpointInfo) -> Link {
+    let tcp = info.data.user_data().and_then(|d| tcp_in(d.as_ref()));
+    let addr = on_this_network(info.into_endpoint_addr());
+    let addrs: Vec<_> = addr.ip_addrs().copied().collect();
+    let over_tcp = |port| addrs.iter().map(move |at| SocketAddr::new(at.ip(), port));
     Link {
         relays: addr.relay_urls().map(ToString::to_string).collect(),
-        addrs: addr.ip_addrs().copied().collect(),
+        lan_tcp: tcp.into_iter().flat_map(over_tcp).collect(),
+        addrs,
         ..Link::new(addr.id.to_string(), Mode::Push)
     }
 }
@@ -573,11 +582,12 @@ fn at(mut addr: EndpointAddr, lan: &Lan) -> EndpointAddr {
 }
 
 /// The TXT text: the newest major version, a word that changes with this peer's
-/// name or features, and where there is one, the slot of a code. Everyone on
-/// the network reads it, so it names nobody.
-fn details(rev: &str, slot: Option<u16>) -> String {
-    let slot = slot.map(|slot| format!(" slot={slot}"));
-    format!("v={} rev={rev}{}", v2::PROTOCOL, slot.unwrap_or_default())
+/// name or features, and where there is one, the slot of a code and the port for
+/// TCP. Everyone on the network reads it, so it names nobody.
+fn details(rev: &str, slot: Option<u16>, tcp: Option<u16>) -> String {
+    let slot = slot.map_or_else(String::new, |slot| format!(" slot={slot}"));
+    let tcp = tcp.map_or_else(String::new, |port| format!(" x-lan-tcp={port}"));
+    format!("v={} rev={rev}{slot}{tcp}", v2::PROTOCOL)
 }
 
 fn new_rev() -> String {
@@ -607,6 +617,12 @@ fn rev_in(details: &str) -> Option<&str> {
 fn slot_in(details: &str) -> Option<u16> {
     let mut parts = details.split(' ');
     parts.find_map(|part| part.strip_prefix("slot=")?.parse().ok())
+}
+
+fn tcp_in(details: &str) -> Option<u16> {
+    let mut parts = details.split(' ');
+    let port = parts.find_map(|part| part.strip_prefix("x-lan-tcp="))?;
+    v2::link::port(port).then(|| port.parse().ok())?
 }
 
 #[cfg(test)]
@@ -669,10 +685,31 @@ mod tests {
 
     #[test]
     fn a_slot_is_shown_beside_the_other_details() {
-        assert_eq!(slot_in(&details("ab", Some(417))), Some(417));
-        assert_eq!(rev_in(&details("ab", Some(417))), Some("ab"));
-        assert_eq!(slot_in(&details("ab", None)), None);
+        assert_eq!(slot_in(&details("ab", Some(417), None)), Some(417));
+        assert_eq!(rev_in(&details("ab", Some(417), None)), Some("ab"));
+        assert_eq!(slot_in(&details("ab", None, None)), None);
         assert_eq!(slot_in("slot=x"), None);
+    }
+
+    #[test]
+    fn a_port_for_tcp_is_read_with_the_addresses_of_the_record() {
+        let id = iroh::SecretKey::generate().public();
+        let seen = |text: &str| {
+            let mut data = EndpointData::from(addr(id, &["192.0.2.7:4000"]));
+            data.set_user_data(Some(text.parse().unwrap()));
+            link(EndpointInfo::from_parts(id, data)).lan_tcp
+        };
+        let text = details("ab", Some(417), Some(4001));
+        assert_eq!(text, "v=2 rev=ab slot=417 x-lan-tcp=4001");
+        assert_eq!(slot_in(&text), Some(417));
+        assert_eq!(seen(&text), ["192.0.2.7:4001".parse().unwrap()]);
+        let file = "../../docs/protocol/fixtures/bindings-draft.json";
+        let all = std::fs::read_to_string(file).unwrap();
+        let all: serde_json::Value = serde_json::from_str(&all).unwrap();
+        for case in all["user_data"].as_array().unwrap() {
+            let port = tcp_in(case["text"].as_str().unwrap());
+            assert_eq!(port.map(u64::from), case["port"].as_u64(), "{case}");
+        }
     }
 
     #[tokio::test]
@@ -740,7 +777,7 @@ mod tests {
 
     #[test]
     fn what_everyone_reads_has_a_version_and_names_nobody() {
-        let text = details(&new_rev(), None);
+        let text = details(&new_rev(), None, None);
         let rev = text.strip_prefix("v=2 rev=").unwrap();
         assert!(rev.len() == 8 && rev.bytes().all(|b| b.is_ascii_hexdigit()));
         let version = |text: &str| protocol(Some(&text.parse().unwrap()));

@@ -61,6 +61,10 @@ def certificate(seed):
     }
 
 
+def pair(name, places):
+    return {"name": name, "message": {"type": "x-pair", "x-lan-tcp": places}}
+
+
 def streams(**ends):
     return {name.lstrip("_"): value for name, value in ends.items()}
 
@@ -69,8 +73,30 @@ hello = frame(DATA, 0, b"hello")
 VECTORS = {
     "about": "Draft, not part of v2.0. Each case is what an initiator sends to a fresh acceptor that reads "
     "nothing and answers nothing by itself: `hex`, then that many zero bytes, all of it `times` times. `streams` is what each stream then holds, and how it ended. "
-    "A case of `refused` makes the acceptor close with code 1.",
+    "A case of `refused` makes the acceptor close with code 1. `pairing` is `x-pair` with `x-lan-tcp`, for a peer that "
+    "has `lan-tcp`. `user_data` is what mDNS says, and the port for TCP in it.",
     "certificates": [certificate(bytes(range(32)))],
+    "pairing": {
+        "valid": [
+            pair("two addresses", ["192.0.2.7:4000", "[2001:db8::1]:4000"]),
+            pair("it listens nowhere now", []),
+            pair("16 addresses", [f"192.0.2.{n}:4000" for n in range(16)]),
+        ],
+        "malformed": [
+            pair("17 addresses", [f"192.0.2.{n}:4000" for n in range(17)]),
+            pair("no port", ["192.0.2.7"]),
+            pair("port 0", ["192.0.2.7:0"]),
+            pair("a host name", ["nas.example:4000"]),
+            pair("a zone", ["[fe80::1%4]:4000"]),
+            pair("no list", "192.0.2.7:4000"),
+        ],
+    },
+    "user_data": [
+        {"text": "v=2 rev=ab slot=417 x-lan-tcp=4001", "port": 4001},
+        {"text": "v=2 x-lan-tcp=65535 later=1", "port": 65535},
+        *({"text": f"v=2 rev=ab{end}", "port": None}
+          for end in ("", " x-lan-tcp=", " x-lan-tcp=0", " x-lan-tcp=04001", " x-lan-tcp=+4001", " x-lan-tcp=65536")),
+    ],
     "accepted": [
         good("a control stream", [hello], streams(_0={"data": "hello", "end": None})),
         good("two frames and an end", [hello, frame(DATA, 0, b"!"), frame(FIN, 0)],

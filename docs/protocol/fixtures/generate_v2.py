@@ -45,6 +45,7 @@ FILES["experiments-v2.json"] = {
         "x-content-reuse",
         "x-exec",
         "x-exec-mode",
+        "x-lan-tcp",
         "x-pair",
         "x-pake-confirm",
         "x-pake-pair",

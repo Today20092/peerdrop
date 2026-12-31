@@ -203,7 +203,7 @@ fn relay(value: &str) -> bool {
         && path.bytes().all(|b| b.is_ascii_graphic())
 }
 
-fn address(value: &str) -> Option<SocketAddr> {
+pub(super) fn address(value: &str) -> Option<SocketAddr> {
     let (ip, number) = value.rsplit_once(':')?;
     // A zone names an interface of one device.
     let fine = port(number) && !ip.contains('%');
@@ -231,7 +231,7 @@ fn host(value: &str) -> bool {
 }
 
 /// 1 to 65535, as a number is written.
-fn port(text: &str) -> bool {
+pub(crate) fn port(text: &str) -> bool {
     let plain = text.bytes().all(|b| b.is_ascii_digit()) && !text.starts_with('0');
     plain && text.parse::<u16>().is_ok()
 }

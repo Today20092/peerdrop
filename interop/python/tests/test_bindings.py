@@ -19,8 +19,9 @@ from peerdrop_py import rules
 from peerdrop_py import bindings
 from peerdrop_py.bindings import hints, lan_quic, lan_tcp, with_hints
 from peerdrop_py.peer import Peer, Store
-from peerdrop_py.v2 import frames
+from peerdrop_py.v2 import capability, frames
 from peerdrop_py.v2 import link as links
+from peerdrop_py.v2 import pair as pairing
 from peerdrop_py.v2.send import push
 
 
@@ -56,6 +57,33 @@ def test_a_folder_goes_both_ways(tmp_path, binding):
             out = await push(sender, invitation(receiver), [source])
             assert {i["status"] for i in out["items"]} == {"saved"}, out
             assert {f.name: f.read_bytes() for f in (receiver.inbox / "src").iterdir()} == files
+        for task in serving:
+            task.cancel()
+        for p in (a, b):
+            await p.endpoint.close()
+
+    asyncio.run(asyncio.wait_for(check(), 60))
+
+
+def test_paired_devices_know_where_the_other_listens(tmp_path):
+    """§11.3: the one that answered never had a link of the other, only a connection from a port
+    where nobody listens."""
+
+    async def check():
+        a, b = await peer(tmp_path / "a"), await peer(tmp_path / "b")
+
+        async def yes(*_):
+            return {}
+
+        for p in (a, b):
+            p.confirm, p.pairing = yes, "code"
+        serving = [asyncio.create_task(p.serve()) for p in (a, b)]
+        code = a.codes.open(capability.X_PAKE_PAIR, 60)
+        await pairing.pair(b, invitation(a), yes, code)
+        for one, other in ((a, b), (b, a)):
+            link = one.trust.link(other.id)
+            assert link.addrs == other.endpoint.bound_sockets()
+            assert await pairing.probe(one, link)
         for task in serving:
             task.cancel()
         for p in (a, b):

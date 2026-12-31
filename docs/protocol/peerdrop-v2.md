@@ -1236,6 +1236,8 @@ Anyone who can reach the acceptor can use up the three guesses. That stops the m
 
 **Finding the other device** needs no server. While the code works, the acceptor adds ` slot=<n>` to its `user-data` (§10.2). The initiator looks for that slot on the local network. If two peers show it, one of them may be after the code: it connects to neither, and its person asks for a new code. With a link, the code works over any route that the policies allow.
 
+With the [draft TCP binding](extensions/lan-bindings.md#5-where-a-peer-listens) on, the acceptor can also announce its TCP port in the same record. The slot and the proof of the code stay the same.
+
 **Names.** Until step 4 is over, no side shows or sends a label: not in `hello` (§4.1), and not in a `profile` to a peer that asks meanwhile.
 
 **The number that people compare** belongs to one session, unlike a fingerprint (§8.1). It comes from `Ke`, after both MACs passed. Never from `K`, `Ka`, `KcA` or `KcB`: RFC 9382 keeps these for the confirmation.
@@ -1257,6 +1259,8 @@ Two people let their devices know each other from now on. Each device pins the f
 **What it gives.** A paired peer may `probe` and `offer` from any network (§9.1, §10.2), and its offers still ask the person. **It gives access to no folder and no share.** Those have grants of their own, which no pairing makes and no unpairing takes back. A peer MUST keep the two apart.
 
 A pairing is alone on its connection: after both `hello`s listed `x-pake-pair`, one of the two ways below, and no `offer`. There is one new message, `x-pair`. It means "my person said yes". Its fields are the four labels of §4.1 (`app`, `app_version`, `device_name`, `device_kind`), each optional and with the same lengths, and an optional `auth` (below).
+
+The [draft TCP binding](extensions/lan-bindings.md#5-where-a-peer-listens) adds an optional `x-lan-tcp` field to `x-pair` for the addresses where that device listens. It grants no access and never goes in a greeting.
 
 **By code.** The acceptor shows a code for `x-pake-pair`, and both run the exchange of §11.2. Then both devices show the number, and people compare it:
 

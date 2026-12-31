@@ -3,7 +3,9 @@
 import asyncio
 import base64
 import ipaddress
+import re
 import secrets
+from collections.abc import Sequence
 from contextlib import asynccontextmanager
 
 from zeroconf import ServiceInfo
@@ -27,6 +29,12 @@ def _peer_id(name: str) -> str | None:
     except ValueError:
         return None
     return key.hex() if len(key) == 32 else None
+
+
+def tcp_port(details: Sequence[str]) -> int | None:
+    """Where a peer listens with `lan-tcp`, as its record says (lan-bindings.md, section 5)."""
+    port = next((d[10:] for d in details if d.startswith("x-lan-tcp=")), "")
+    return int(port) if re.fullmatch(r"[1-9][0-9]{0,4}", port) and int(port) < 65536 else None
 
 
 def _local(addrs):
@@ -54,9 +62,10 @@ async def showing(peer, slot: int):
         await (await zeroconf.async_unregister_service(info))
 
 
-async def slots(me: str, within: float, wanted: int | None = None) -> dict[str, tuple]:
+async def slots(me: str, within: float, wanted: int | None = None, lan_tcp=False) -> dict[str, tuple]:
     """The peers here that show a code: id -> (slot, link). With `wanted`, it ends soon after the
-    first peer in that slot."""
+    first peer in that slot. With `lan_tcp`, the links hold where the peers listen with that binding,
+    and no address if they do not. To save such a link, use `bindings.with_hints`: `a=` is for iroh."""
     found, first, asking = {}, asyncio.Event(), set()
 
     async def look(zeroconf, service, name):
@@ -68,7 +77,11 @@ async def slots(me: str, within: float, wanted: int | None = None) -> dict[str, 
         peer_id = _peer_id(name)
         if not peer_id or peer_id == me or not (slot.isascii() and slot.isdigit()):
             return
-        addrs = [f"[{a}]:{info.port}" if ":" in a else f"{a}:{info.port}" for a in info.parsed_addresses()]
+        port = info.port
+        if lan_tcp:
+            port = tcp_port(details)
+        ips = info.parsed_addresses() if port else []
+        addrs = [f"[{a}]:{port}" if ":" in a else f"{a}:{port}" for a in ips]
         found[peer_id] = int(slot), rules.Link(peer_id, "push", [], _local(addrs), None)
         if int(slot) == wanted:
             first.set()
@@ -93,10 +106,10 @@ async def slots(me: str, within: float, wanted: int | None = None) -> dict[str, 
     return found
 
 
-async def find_slot(me: str, slot: int, within: float = 30):
+async def find_slot(me: str, slot: int, within: float = 30, lan_tcp=False):
     """The link of the one peer here that shows a code in `slot`. If two do, one of them may be
     after the code, so it is neither."""
-    here = [link for shown, link in (await slots(me, within, slot)).values() if shown == slot]
+    here = [link for shown, link in (await slots(me, within, slot, lan_tcp)).values() if shown == slot]
     if not here:
         raise Lost("nobody here shows a code with this number")
     if len(here) > 1:

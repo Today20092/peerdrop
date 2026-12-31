@@ -4,7 +4,7 @@
 - **Issue:** [#165](https://github.com/Today20092/peerdrop/issues/165). The [study](direct-lan-study.md) has the reasons and the libraries.
 - **Built in:** the Python peer has both. The Rust library has both too, behind the Cargo features `lan-quic` and `lan-tcp`. Nobody outside the project has reviewed it.
 
-An iroh endpoint stays the [common binding](../conformance/profiles.md) that every full peer needs. This page describes two other ways to connect for devices on one local network where iroh does not fit. `lan-quic` is plain QUIC (RFC 9000), and `lan-tcp` is TLS 1.3 over TCP. Prefer `lan-quic`: it already has the streams that `lan-tcp` needs section 3 for, and a lost packet holds back only its own stream. They replace only what [§2.1](../peerdrop-v2.md#21-what-a-transport-must-give) asks of a transport. Everything above it, from `hello` to receipts, stays byte for byte the same.
+An iroh endpoint stays the [common binding](../conformance/profiles.md) that every full peer needs. This page describes two other ways to connect for devices on one local network where iroh does not fit. `lan-quic` is plain QUIC (RFC 9000), and `lan-tcp` is TLS 1.3 over TCP. Prefer `lan-quic`: it already has the streams that `lan-tcp` needs section 3 for, and a lost packet holds back only its own stream. They replace only what [§2.1](../peerdrop-v2.md#21-what-a-transport-must-give) asks of a transport. The messages are the same over all three transports. The optional address list in section 5 belongs to `x-pake-pair` and needs no separate capability.
 
 MUST, MUST NOT and SHOULD have the meaning of RFC 2119.
 
@@ -15,7 +15,7 @@ These rules are the same for both bindings.
 1. Both peers use TLS 1.3. An older version MUST be refused. There is no 0-RTT and no session resumption, so each connection proves both keys again.
 2. Both peers show an X.509 certificate for their Ed25519 key: the key of their `peer_id`. A server MUST refuse a client that shows none, and either MUST refuse a key of another kind.
 3. The certificate signs itself. Names, dates, extensions and the issuer MUST NOT decide anything. The `peer_id` is the 32 bytes of the public key, and the TLS handshake proves that the peer holds its private half. An implementation that replaces its library's certificate check MUST keep the check of that handshake signature.
-4. The dialler MUST compare this `peer_id` with the one it wanted, before it sends anything. Another one ends the attempt.
+4. The dialler MUST compare this `peer_id` with the one it wanted, before it sends any message. Another one ends the attempt. It SHOULD compare inside the handshake, when the acceptor shows its certificate: TLS then ends before the dialler shows its own, so another peer at that address does not learn who dialled.
 5. ALPN is `/peerdrop/2`. A peer that does not select it is refused. There is no version 1 here.
 
 The accepting peer learns the dialler's `peer_id` the same way, and treats it as it would over iroh. A connection grants nothing by itself.
@@ -79,21 +79,28 @@ Each of these ends the connection with `CLOSE` and code 1:
 
 A peer keeps a finished stream only as part of a count, so its memory does not grow with their number. It has a limit of its own on connections whose handshake is not over, and on how long that takes. The Python peer waits 20 seconds.
 
-[`bindings-draft.json`](../fixtures/bindings-draft.json) holds a certificate, frames to accept with what they leave, and all of the above to refuse, from a [script](../fixtures/generate_bindings.py) that shares no code with an implementation.
+[`bindings-draft.json`](../fixtures/bindings-draft.json) holds a certificate, frames to accept with what they leave, all of the above to refuse, and the pairing messages and mDNS texts of section 5, from a [script](../fixtures/generate_bindings.py) that shares no code with an implementation.
 
 ## 5. Where a peer listens
 
 A link names it with `x-lan-tcp=` or `x-lan-quic=`, once for each address, written like [`a=`](../peerdrop-v2.md#101-links). A reader without this binding passes over it. The address of such a listener MUST NOT go into `a=`, which means an iroh endpoint. A link that only has these hints is for peers with this binding. They do not go into the short link for a QR code.
 
+Two peers that did not use such a link learn it in one of these ways. A peer uses them only while its person has `lan-tcp` on.
+
+- **Pairing** ([§11.3](../peerdrop-v2.md#113-pairing-x-pake-pair)). Each side's `x-pair` has `x-lan-tcp`, a list of at most 16 addresses where it listens. The addresses are written like `a=`. A peer that listens nowhere at the moment sends an empty list. A peer that implements this binding reads any other value as malformed, also while its person has it off, and every other peer ignores the field. It is sent only after that side's person said yes. The other side stores the list with the paired peer, in place of an earlier one, also when it is empty, and dials it later by `peer_id`. It stays as it was at the pairing: a peer that has another address or port since then is not found this way until both pair again. A peer SHOULD therefore keep its port.
+- **The local network** ([§10.2](../peerdrop-v2.md#102-the-local-network)). The `user-data` has `x-lan-tcp=<port>`, 1 to 65535 without a leading zero. The peer listens at that port on addresses of the same record, but not always on all of them: the Rust library listens on IPv4 alone. A reader tries each, as in the rules below. So a device that finds a [spoken code](../peerdrop-v2.md#112-meeting-by-code-x-short-code-and-x-pake-pair) by its slot can go on over TCP. A reader passes over a value that is no port. mDNS itself runs over UDP: where a network blocks that too, the other device needs a link.
+
+The rules of sections 1 and 2 stay the same: an address from either place proves nothing, and one outside the local network is never dialled.
+
 A dialler SHOULD NOT wait for one address to fail before it tries the next. It gives each a head start of about 250 milliseconds, and goes on at once when one fails. It MUST limit how many it tries at the same time: 8 is enough. The first connection that proves the wanted `peer_id` stays. The dialler ends the others before it sends any message there.
 
 A peer that also has iroh SHOULD give the usual way a head start, and use `lan-tcp` when that fails or takes long. The Rust library waits 2 seconds, then tries both, and keeps the first connection that proves the wanted `peer_id`. So `lan-tcp` costs nothing where UDP works.
 
-There is no announcement on the local network yet.
+A peer that listens only with `lan-tcp` has no record on the local network yet, as that names a port for UDP.
 
 ## 6. Try it
 
-**With the command.** Both devices turn it on, and the link has to come from a `serve` with the option:
+**With the command.** Both devices turn it on, and the link, the spoken code or the pairing has to be made with the option on:
 
 ```sh
 peerdrop serve --experimental-lan-tcp
@@ -148,5 +155,6 @@ An app calls `peerdrop::lan_quic::LanQuic` or `peerdrop::lan_tcp::LanTcp`. With 
 - One Ed25519 key signs TLS handshakes here and in iroh. Both are TLS 1.3 `CertificateVerify` over their own transcript. Is there a way to use one in the other?
 - One lost packet holds back every stream of `lan-tcp`, as TCP keeps the order.
 - iroh proves the same key as a raw public key, and here a certificate carries it. An iroh endpoint and a `lan-quic` one refuse each other in the handshake.
-- Anybody on the network sees the certificates' sizes and times, not the certificates. A dialler shows its key to whoever answers at the address, before it knows who that is. iroh does the same.
+- Anybody on the network sees the certificates' sizes and times, not the certificates. Whoever dials an acceptor learns its key. A dialler shows its key only to the peer that it wanted, as with iroh, if it compares inside the handshake. The Rust library does, and the Python peer does over `lan-tcp`. Its `lan-quic` compares afterwards, as aioquic has no place for it.
+- A paired peer can name addresses of other devices, or of a program on this one, up to 16, and a forged mDNS record can name a port. When this device next looks for that peer, and the usual way does not answer in time, it opens a TCP connection there and sends the start of a TLS handshake, which names neither device. It goes only to addresses on a local network of this device. The Python peer cannot tell a VPN with private addresses from one. A link can cause the same.
 - What still has to happen: this review.

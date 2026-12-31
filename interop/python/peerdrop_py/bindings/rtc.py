@@ -18,9 +18,9 @@ from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
-from ..v2 import frames
+from ..v2 import frames, route
 from . import Gone, identity
-from .lan_tcp import _named, is_local
+from .lan_tcp import _named
 from .mux import HEAD, MOST, Mux
 
 DOMAIN = b"peerdrop/rtc/v1\0"
@@ -180,7 +180,7 @@ class Channel:
                 {
                     "ip": ip,
                     "port": int(port),
-                    "priority": int(priority) - (0 if is_local(_named((ip, port))) else FAR),
+                    "priority": int(priority) - (0 if route.kind(_named((ip, port)), True) == "lan_direct" else FAR),
                     "type": kind,
                 }
                 for priority, ip, port, kind in found[:CANDIDATES]

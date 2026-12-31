@@ -95,7 +95,7 @@ pub struct Network {
     pub relay_seed: Option<PathBuf>,
     /// Also listen for TCP on this local network, and try it if the other
     /// device does not answer soon: some networks block UDP. Both devices need
-    /// this option, and a link made with it. An experiment (x-lan-tcp): it has
+    /// this option, and a link, code or pairing made with it. An experiment (x-lan-tcp): it has
     /// had no outside review
     #[arg(long)]
     #[serde(default)]

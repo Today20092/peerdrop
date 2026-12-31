@@ -74,6 +74,7 @@ const RESERVED: &[&str] = &[
     "x-pake-share",
     "x-pake-confirm",
     "x-pair",
+    "x-lan-tcp",
     X_PEERDROP_HOLD,
     "x-preview_request",
     "x-preview_data",

@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-30",
+  "notes": [
+    {
+      "kind": "improved",
+      "title": "Reach a paired device where the network blocks UDP",
+      "detail": "Pairings and spoken codes now also work over TCP on the same local network. This is an experiment that is off by default. Turn on --experimental-lan-tcp on both devices, and pair again to add it to an older pairing.",
+      "href": "/docs/commands"
+    }
+  ]
+}
