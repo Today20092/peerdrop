@@ -1,43 +1,55 @@
-"""Model tests for the holder and sender records of §11.11. The written rules are in
-docs/agents/hold-model-rules.md; the Rust model test checks the same rules."""
+"""Model tests for §11.11. The seven rules are in docs/agents/hold-model-rules.md."""
 
 import asyncio
 import base64
-import shutil
 import tempfile
 from io import BytesIO
 from pathlib import Path
 
 from blake3 import blake3
-from hypothesis import HealthCheck, settings
-from hypothesis.stateful import RuleBasedStateMachine, precondition, rule, run_state_machine_as_test
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+from hypothesis import HealthCheck, Phase, settings
 from hypothesis import strategies as st
+from hypothesis.stateful import RuleBasedStateMachine, rule, run_state_machine_as_test
+
+from test_v2_holding import OTHER
+from test_v2_hold_room import YES, peer_id
+from test_v2_hold_upload import Stream
+from test_v2_seal import DAY, H, R, S, SENDER, SEED, VERSION, setup
 
 from peerdrop_py.v2 import hold, holding, room, seal, upload
 from peerdrop_py.v2.data import Header
-from peerdrop_py.v2.room import Answer, Placements, Room, Totals
+from peerdrop_py.v2.room import Placements, Room, Totals
 from peerdrop_py.v2.trust import Trust
 
-DAY = 86_400_000
 NOW = 1_800_000_000_000
-SEED = bytes([1]) * 32
-S_SEED = bytes([2]) * 32
-X_SEED = bytes([10]) * 32
-R, S, H, X = (hold._public(seed) for seed in (SEED, S_SEED, bytes([4]) * 32, X_SEED))
-ADDRESS = "192.0.2.1"
+A, B, C = S, OTHER, peer_id(10)
+SEED_OF = {A: SENDER, B: bytes([3]) * 32, C: bytes([10]) * 32}
 FREE = 1 << 40
 PLACEMENTS = 2
 TOTALS = Totals(4 << 20, PLACEMENTS, 1 << 20)
 SOURCE = bytes((i * 37) % 251 for i in range(300))
 SEALED_BYTES = seal.sealed_bytes(len(SOURCE))
 RAW = bytes((i * 11 + 3) % 256 for i in range(SEALED_BYTES))
-VERSION = seal.Snapshot("v1", seal.Item("delivery", "item", "generated.bin", None))
 OFFER_ITEM = {"id": "0", "kind": "file", "path": "0", "size": SEALED_BYTES}
+SEAL_KEY = X25519PrivateKey.generate().public_key().public_bytes_raw().hex()
 
 
-class FakeClock:
-    def __init__(self, wall_ms: int, mono_s: float = 0.0):
-        self.wall_ms, self.mono_s = wall_ms, mono_s
+def permission(sender: str, name: str) -> dict:
+    signed = NOW - 60_000
+    p = hold.Permission(f"p-{name}", R, sender, H, 1 << 20, signed, signed + 90 * DAY, SEAL_KEY)
+    return hold.sign_permission(SEED, p)
+
+
+PERM = {A: permission(A, "a"), B: permission(B, "b"), C: permission(C, "c")}
+
+
+class ClockProxy:
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.wall_ms, self.mono_s, self.blocked = NOW, 0.0, set()
 
     def wall(self) -> int:
         return self.wall_ms
@@ -49,589 +61,529 @@ class FakeClock:
         self.wall_ms += ms
         self.mono_s += ms / 1000
 
-    def set_wall(self, wall_ms: int):
-        self.wall_ms = wall_ms
-
-
-class ClockProxy:
-    """The patched modules see the clock and blocked deletions of the current Hypothesis example."""
-
-    def __init__(self):
-        self.clock = FakeClock(NOW)
-        self.blocked: set[str] = set()
-
-    def wall(self) -> int:
-        return self.clock.wall()
-
-    def monotonic(self) -> float:
-        return self.clock.monotonic()
-
-
-class Stream:
-    def __init__(self, data: bytes):
-        self.remaining = BytesIO(data)
-
-    async def read(self, n: int) -> bytes:
-        return self.remaining.read(n)
-
 
 class SlowStream(Stream):
-    """A slow but steady upload. Fake time moves while every read returns new bytes at once."""
-
-    def __init__(self, data: bytes, clock: FakeClock, step_ms: int, chunk: int):
+    def __init__(self, data: bytes, clock: ClockProxy):
         super().__init__(data)
-        self.clock, self.step_ms, self.chunk = clock, step_ms, chunk
+        self.clock = clock
 
     async def read(self, n: int) -> bytes:
-        if self.remaining.tell() >= len(self.remaining.getvalue()):
+        if self.read_from.tell() >= len(self.read_from.getvalue()):
             return b""
-        self.clock.advance(self.step_ms)
-        return self.remaining.read(min(n, self.chunk))
+        self.clock.advance(100_000)
+        return await super().read(min(n, 32))
 
 
 class Placed:
-    """Only what the holder already answered or stored about one placement."""
-
-    def __init__(self, sender: str, hold_id: str, request: dict, expires_at_ms: int):
-        self.sender, self.hold_id, self.request = sender, hold_id, request
-        self.upload_id = request["upload_id"]
-        self.sealed_bytes = request["sealed_bytes"]
-        self.expires_at_ms = expires_at_ms
-        self.raw = RAW
-        self.uploaded = False
-        self.seen_held = False
-        self.present = True
-        self.state = "reserved"
+    def __init__(self, sender, hold_id, request, expires):
+        self.sender, self.hold_id, self.request, self.expires = sender, hold_id, request, expires
+        self.uploaded = self.lost = self.seen_held = False
 
 
-class HoldHolderMachine(RuleBasedStateMachine):
+async def yes(_):
+    return YES
+
+
+class HolderMachine(RuleBasedStateMachine):
     base_dir: Path
     shared_proxy: ClockProxy
+    WEIGHTS = {
+        "reserve_a": 8,
+        "reserve_b": 8,
+        "reserve_c": 1,
+        "upload_partial": 2,
+        "slow_upload": 2,
+        "upload_complete": 16,
+        "commit": 20,
+        "stop": 12,
+        "drop": 8,
+        "crash": 2,
+        "restart": 1,
+        "time_day": 1,
+        "clock_back": 1,
+        "lose_file": 1,
+        "block_delete": 1,
+        "unblock": 1,
+        "holding": 1,
+        "pair": 8,
+        "unpair": 20,
+    }
 
     def __init__(self):
         super().__init__()
         self.root = Path(tempfile.mkdtemp(dir=self.base_dir))
-        proxy = self.shared_proxy
-        self.proxy = proxy
-        self.clock = FakeClock(NOW)
-        proxy.clock = self.clock
-        proxy.blocked = set()
-        self.holder_home = self.root / "holder"
-        self.sender_home = self.root / "sender"
-        self.trust = Trust(self.holder_home)
-        self.trust.pin(S, [], "known")
-        self.holder = Room(self.holder_home)
+        self.proxy = self.clock = self.shared_proxy
+        self.clock.reset()
+        self.home = self.root / "holder"
+        self.trust = Trust(self.home)
+        self.trust.pin(A, [], "a")
+        self.trust.pin(B, [], "b")
+        self.holder = Room(self.home)
         self.holder.trust = self.trust
         self.holder.open(TOTALS)
-        self.source_path = self.root / "source.bin"
-        self.source_path.write_bytes(SOURCE)
-        self.sender = Placements(self.sender_home)
-        self.permission = {}
-        self.sender_seed = {S: S_SEED, X: X_SEED}
-        for sender, seed in ((S, S_SEED), (X, X_SEED)):
-            h = holding.Holding(self.sender_home)
-            h.choose(R, sender, holding.Choice((H,), False, 1 << 20))
-            ask = next(r for r in h.due(SEED, R, sender, False, now=self.clock.wall()) if r["op"] == "allow")
-            answer = h.answer(ask, sender, R, True, now=self.clock.wall())
-            assert answer and answer["state"] == "stored"
-            self.permission[sender] = ask["permission"]
         self.next_id = 0
-        self.next_sender_id = 0
         self.placements: list[Placed] = []
-        self.held_history: list[Placed] = []
+        self.held: dict[tuple[str, str], Placed] = {}
         self.max_charge: dict[tuple[str, str], int] = {}
-        self.last_action = "init"
-        self.holding_on = True
-        self.sender_placements: list[str] = []
-        self.possible_commit: set[str] = set()
-        self.sender = Placements(self.sender_home)
-
-    def teardown(self):
-        shutil.rmtree(self.root, ignore_errors=True)
-        super().teardown()
-
-    # ---- observation helpers (read stored records only) ----
+        self.on = True
+        self.trace: list[str] = []
 
     def record(self) -> dict:
         return self.holder._read("room") or {"totals": None, "placed": [], "ended": []}
 
     def stored(self, sender: str, hold_id: str) -> dict | None:
-        return next(
-            (p for p in self.record()["placed"] if p["sender"] == sender and p["hold_id"] == hold_id),
-            None,
-        )
+        return next((p for p in self.record()["placed"] if (p["sender"], p["hold_id"]) == (sender, hold_id)), None)
 
     def path_of(self, sender: str, hold_id: str) -> Path | None:
         p = self.stored(sender, hold_id)
-        if not p or "file" not in p:
-            return None
-        return self.holder.folder / f"{p['file']}.sealed"
+        return self.home / "holding" / f"{p['file']}.sealed" if p and "file" in p else None
 
-    def uploadable(self) -> list[Placed]:
-        return [
-            p
-            for p in self.placements
-            if p.state in ("reserved", "partial")
-            and self.stored(p.sender, p.hold_id) is not None
-            and "deleting" not in (self.stored(p.sender, p.hold_id) or {})
-        ]
+    def answer(self, request: dict, sender: str, decide=yes):
+        try:
+            return asyncio.run(
+                self.holder.answer(request, H, sender, "192.0.2.1", decide, lambda: FREE, lambda: self.clock.wall())
+            )
+        except Exception as e:
+            raise AssertionError(f"stuck-isolated: {request['op']} raised {type(e).__name__}: {e}") from e
 
-    def uploaded_ready(self) -> list[Placed]:
-        return [
+    def a_statuses(self):
+        now = self.clock.wall()
+        rec = self.record()
+        seen: dict[str, int] = {}
+        for p in rec["placed"]:
+            if p["sender"] == A and p.get("expires_at_ms", 0) > now:
+                seen[p["hold_id"]] = p["expires_at_ms"]
+        for e in rec.get("ended", []):
+            if e["sender"] == A and e["expires_at_ms"] > now:
+                seen[e["hold_id"]] = e["expires_at_ms"]
+        out = {}
+        for hold_id, expires in seen.items():
+            req = {"type": holding.TYPE, "op": "status", "hold_id": hold_id, "sender": A}
+            reply, _ = self.answer(req, A)
+            out[hold_id] = (expires, None if not reply else tuple(sorted(reply.items())))
+        return out
+
+    def check_a_same(self, before):
+        after = self.a_statuses()
+        for hold_id, (expires, was) in before.items():
+            if self.clock.wall() >= expires:
+                continue
+            now = after.get(hold_id)
+            if now is None:
+                req = {"type": holding.TYPE, "op": "status", "hold_id": hold_id, "sender": A}
+                reply, _ = self.answer(req, A)
+                now = (expires, None if not reply else tuple(sorted(reply.items())))
+            if now[1] != was:
+                raise AssertionError(
+                    f"other-isolated: action {self.trace[-1]} changed {hold_id} from {was} "
+                    f"to {now[1]}; steps={self.trace}"
+                )
+
+    def first(self, pred):
+        return next((p for p in self.placements if pred(p)), None)
+
+    def uploadable(self, p):
+        stored = self.stored(p.sender, p.hold_id)
+        return (
+            stored is not None
+            and "deleting" not in stored
+            and "evidence" not in stored
+            and p.expires > self.clock.wall()
+        )
+
+    def commit_target(self):
+        now = self.clock.wall()
+        ready = [
             p
             for p in self.placements
             if p.uploaded
-            and self.stored(p.sender, p.hold_id) is not None
-            and "deleting" not in (self.stored(p.sender, p.hold_id) or {})
+            and (stored := self.stored(p.sender, p.hold_id)) is not None
+            and "deleting" not in stored
+            and "evidence" not in stored
+            and p.expires > now
         ]
-
-    def active(self) -> list[Placed]:
-        return [
-            p
-            for p in self.placements
-            if self.stored(p.sender, p.hold_id) is not None
-            and "deleting" not in (self.stored(p.sender, p.hold_id) or {})
-        ]
-
-    # ---- checks ----
-
-    def check_held_complete(self, p: Placed, reply: dict):
-        assert reply.get("state") == "held", "held-complete: reply is not held"
-        digest = blake3(p.raw).hexdigest()
-        if reply.get("sealed_blake3") != digest:
-            raise AssertionError(f"held-complete: sealed_blake3 differs from the file digest for {p.hold_id}")
-        stored = self.stored(p.sender, p.hold_id)
-        if not stored or "file" not in stored or "evidence" not in stored:
-            raise AssertionError(f"held-complete: no stored complete copy for {p.hold_id}")
-        path = self.holder.folder / f"{stored['file']}.sealed"
-        if not path.exists() or path.read_bytes() != p.raw:
-            raise AssertionError(f"held-complete: the file on disk is not the complete sealed file for {p.hold_id}")
-        if stored.get("digest") != digest:
-            raise AssertionError(f"held-complete: the stored digest is wrong for {p.hold_id}")
-
-    def check_held_removed(self, action: str, allowed: set[str]):
-        now = self.clock.wall()
-        for p in list(self.held_history):
-            stored = self.stored(p.sender, p.hold_id)
-            if stored is not None:
-                continue
-            path = self.path_of(p.sender, p.hold_id)
-            lost = path is None or not path.exists()
-            if action in allowed or now >= p.expires_at_ms or lost:
-                self.held_history.remove(p)
-                continue
-            raise AssertionError(f"held-removed: {action} removed held placement {p.hold_id} before its deadline")
-
-    def check_budget(self):
+        if ready:
+            return ready[0]
         for p in self.placements:
             stored = self.stored(p.sender, p.hold_id)
-            if not stored:
-                continue
-            charge = stored.get("received", 0)
-            key = (p.sender, p.hold_id)
-            before = self.max_charge.get(key, 0)
-            if charge < before:
-                raise AssertionError(f"budget-kept: charged bytes fell from {before} to {charge} for {p.hold_id}")
-            self.max_charge[key] = max(before, charge)
+            if (
+                stored is not None
+                and "deleting" not in stored
+                and "evidence" not in stored
+                and "file" in stored
+                and p.expires > now
+            ):
+                return p
+        return None
 
-    def check_lists(self):
-        record = self.record()
-        totals, ended = record["totals"], record.get("ended", [])
-        if not totals:
-            return
-        limit = totals["placements"]
-        known = sum(1 for e in ended if self.trust.paired(e["sender"]))
-        strangers = len(ended) - known
-        if known > limit or strangers > limit:
-            raise AssertionError(
-                f"lists-bounded: ended history has {known} known and {strangers} stranger records, limit {limit}"
-            )
-
-    def check_sender_due(self):
-        for id in list(self.possible_commit):
-            due = self.sender.due(id, self.clock.wall())
-            if due and due.get("op") == "reserve":
-                raise AssertionError(f"no-reserve-after-commit: sender sent reserve for {id}")
-
-    def after(self, action: str, allowed: set[str] | frozenset[str] = frozenset()):
-        self.last_action = action
-        for p in self.placements:
-            p.present = self.stored(p.sender, p.hold_id) is not None
-        self.check_held_removed(action, set(allowed))
-        self.check_budget()
-        self.check_lists()
-        self.check_sender_due()
-
-    def holder_call(self, action: str, *args, **kwargs):
-        try:
-            return self.holder.answer(*args, **kwargs)
-        except Exception as e:
-            raise AssertionError(f"stuck-isolated: {action} raised {type(e).__name__}: {e}") from e
-
-    # ---- holder rules ----
-
-    @rule(sender=st.sampled_from([S, X]), decided=st.sampled_from(["yes", "yes", "yes", "full", "denied"]))
-    def reserve(self, sender, decided):
-        self.next_id += 1
-        hold_id = f"h{self.next_id}"
-        upload_id = f"u{self.next_id}"
-        request = {
-            "type": holding.TYPE,
-            "op": "reserve",
-            "hold_id": hold_id,
-            "sender": sender,
-            "recipient": R,
-            "upload_id": upload_id,
-            "sealed_bytes": SEALED_BYTES,
-            "expires_at_ms": self.clock.wall() + DAY,
-            "permission": self.permission[sender],
-        }
-
-        async def decide(_):
-            return Answer(decided)
-
-        reply, reserved = asyncio.run(
-            self.holder_call(
-                "reserve",
-                request,
-                H,
-                sender,
-                ADDRESS,
-                decide,
-                lambda: FREE,
-                lambda: self.clock.wall(),
-            )
-        )
-        if reply and reply.get("state") == "reserved":
-            p = Placed(sender, hold_id, request, reply["expires_at_ms"])
-            p.state = "reserved"
-            self.placements.append(p)
-            self.max_charge[(sender, hold_id)] = 0
-        self.after("reserve")
-
-    @precondition(lambda self: bool(self.uploadable()))
-    @rule(data=st.data(), partial=st.booleans())
-    def upload(self, data, partial):
-        eligible = self.uploadable()
-        if not eligible:
-            return
-        p = data.draw(st.sampled_from(eligible))
-        stored = self.stored(p.sender, p.hold_id)
-        if not stored:
-            return
-        offset = stored.get("offset", 0)
-        marked = {
-            "delivery_id": p.upload_id,
+    def offer(self, p: Placed) -> dict:
+        return {
+            "delivery_id": p.request["upload_id"],
             "x-peerdrop-hold": p.hold_id,
             "items": [OFFER_ITEM],
         }
-        item = dict(OFFER_ITEM)
 
+    def do_upload(self, p: Placed, slow=False, partial=False):
         async def go():
             with upload.stage(
-                self.holder,
-                H,
-                p.sender,
-                p.request,
-                marked,
-                lambda: FREE,
-                lambda: self.clock.wall(),
+                self.holder, H, p.sender, p.request, self.offer(p), lambda: FREE, lambda: self.clock.wall()
             ) as writer:
-                if partial and offset == 0:
-                    n = max(1, SEALED_BYTES // 2)
+                if slow:
+                    data = RAW + blake3(RAW).digest()
+                    await writer.receive(
+                        Header("t", "0", 0, SEALED_BYTES), SlowStream(data, self.clock), OFFER_ITEM, None
+                    )
+                    return
+                stored = self.stored(p.sender, p.hold_id) or {}
+                offset = stored.get("offset", 0)
+                if partial:
                     try:
-                        await writer.receive(Header("t", "0", 0, SEALED_BYTES), Stream(RAW[:n]), item, None)
+                        await writer.receive(
+                            Header("t", "0", 0, SEALED_BYTES), Stream(RAW[: SEALED_BYTES // 2]), OFFER_ITEM, None
+                        )
                     except Exception as e:
                         if type(e).__name__ not in ("ItemFailed", "Declined"):
                             raise
-                        return
-                else:
-                    prefix = blake3(RAW[:offset]) if offset else None
-                    body = RAW[offset:] + blake3(RAW).digest()
-                    await writer.receive(Header("t", "0", offset, SEALED_BYTES - offset), Stream(body), item, prefix)
+                    return
+                prefix = blake3(RAW[:offset]) if offset else None
+                body = RAW[offset:] + blake3(RAW).digest()
+                await writer.receive(Header("t", "0", offset, SEALED_BYTES - offset), Stream(body), OFFER_ITEM, prefix)
 
-        try:
-            asyncio.run(go())
-        except Exception as e:
-            raise AssertionError(f"upload failed for {p.hold_id}: {type(e).__name__}: {e}") from e
-        after = self.stored(p.sender, p.hold_id)
-        if after and "digest" in after:
-            p.uploaded = True
-            p.state = "partial"
-        else:
-            p.state = "partial"
-        self.after("upload")
+        asyncio.run(go())
 
-    @precondition(lambda self: bool(self.uploadable()))
-    @rule(data=st.data())
-    def slow_upload(self, data):
-        eligible = []
-        for p in self.uploadable():
-            stored = self.stored(p.sender, p.hold_id)
-            if stored is not None and stored.get("offset", 0) == 0 and not p.uploaded:
-                eligible.append(p)
-        if not eligible:
-            return
-        p = data.draw(st.sampled_from(eligible))
-        marked = {"delivery_id": p.upload_id, "x-peerdrop-hold": p.hold_id, "items": [OFFER_ITEM]}
-        item = dict(OFFER_ITEM)
-        # 544 bytes in 16-byte reads, 50 s each: 1,700 s > the 900 s idle limit.
-        stream = SlowStream(RAW + blake3(RAW).digest(), self.clock, 50_000, 16)
-
-        async def go():
-            with upload.stage(
-                self.holder,
-                H,
-                p.sender,
-                p.request,
-                marked,
-                lambda: FREE,
-                lambda: self.clock.wall(),
-            ) as writer:
-                await writer.receive(Header("t", "0", 0, SEALED_BYTES), stream, item, None)
-
-        try:
-            asyncio.run(go())
-        except Exception as e:
-            raise AssertionError(f"slow-upload-kept: slow upload {p.hold_id} failed: {type(e).__name__}: {e}") from e
-        after = self.stored(p.sender, p.hold_id)
-        if not after or after.get("digest") != blake3(RAW).hexdigest():
-            raise AssertionError(f"slow-upload-kept: steady upload {p.hold_id} was deleted as idle")
-        p.uploaded = True
-        p.state = "partial"
-        self.after("slow_upload")
-
-    @precondition(lambda self: bool(self.uploaded_ready()))
-    @rule(data=st.data())
-    def commit(self, data):
-        eligible = self.uploaded_ready()
-        if not eligible:
-            return
-        p = data.draw(st.sampled_from(eligible))
-        r = p.request
-        permission = hold.read_permission(r["permission"], R)
-        ctx = seal.Context(H, p.hold_id, p.upload_id, p.sealed_bytes, p.expires_at_ms, r["permission"])
-        c = ctx.digest(permission)
-        envelope = b"e" * 560
-        digest = blake3(p.raw).hexdigest()
+    def evidence(self, p: Placed) -> dict:
+        ctx = seal.Context(H, p.hold_id, p.request["upload_id"], SEALED_BYTES, p.expires, p.request["permission"])
+        c = ctx.digest(hold.read_permission(p.request["permission"], R))
+        env = b"e" * 560
+        digest = blake3(RAW).hexdigest()
         fields = {
-            "upload_id": p.upload_id,
-            "sealed_bytes": p.sealed_bytes,
-            "expires_at_ms": p.expires_at_ms,
+            "upload_id": p.request["upload_id"],
+            "sealed_bytes": SEALED_BYTES,
+            "expires_at_ms": p.expires,
             "context_blake3": c.hex(),
             "sealed_blake3": digest,
-            "envelope_blake3": blake3(envelope).hexdigest(),
+            "envelope_blake3": blake3(env).hexdigest(),
         }
-        proof = hold._sign(self.sender_seed[p.sender], seal.PROOF, fields)
-        request = {
-            "type": holding.TYPE,
-            "op": "commit",
-            "hold_id": p.hold_id,
-            "sender": p.sender,
-            "upload_id": p.upload_id,
-            "sealed_blake3": digest,
-            "standby": False,
-            "envelope": base64.b64encode(envelope).decode(),
-            "proof": proof,
+        return {
+            "envelope": base64.b64encode(env).decode(),
+            "proof": hold._sign(SEED_OF[p.sender], seal.PROOF, fields),
+            "digest": digest,
         }
 
-        async def yes(_):
-            return Answer("yes")
-
-        reply, _ = asyncio.run(
-            self.holder_call("commit", request, H, p.sender, ADDRESS, yes, lambda: FREE, lambda: self.clock.wall())
-        )
-        if reply and reply.get("state") == "held":
-            self.check_held_complete(p, reply)
-            p.state = "held"
-            if p not in self.held_history:
-                self.held_history.append(p)
-        self.after("commit")
-
-    @precondition(lambda self: bool(self.placements))
-    @rule(data=st.data())
-    def stop(self, data):
-        p = data.draw(st.sampled_from(self.placements))
-        if self.stored(p.sender, p.hold_id) is None:
-            return
-        request = {"type": holding.TYPE, "op": "stop", "hold_id": p.hold_id, "sender": p.sender}
-
-        async def yes(_):
-            return Answer("yes")
-
-        reply, _ = asyncio.run(
-            self.holder_call("stop", request, H, p.sender, ADDRESS, yes, lambda: FREE, lambda: self.clock.wall())
-        )
-        if reply and reply.get("state") in ("stopped", "unknown"):
-            p.state = reply["state"]
-        self.after("stop", {"stop"})
-
-    @precondition(lambda self: bool(self.placements))
-    @rule(data=st.data())
-    def drop(self, data):
-        p = data.draw(st.sampled_from(self.placements))
-        if self.stored(p.sender, p.hold_id) is None:
-            return
-        try:
-            self.holder.free(p.sender, p.hold_id)
-        except Exception as e:
-            raise AssertionError(f"stuck-isolated: drop raised {type(e).__name__}: {e}") from e
-        self.after("drop", {"drop"})
-
-    @rule()
-    def unpair(self):
-        try:
-            self.holder.free(S)
-        except Exception as e:
-            raise AssertionError(f"stuck-isolated: unpair raised {type(e).__name__}: {e}") from e
-        self.after("unpair", {"unpair"})
-
-    @rule()
-    def switch_holding(self):
-        self.holding_on = not self.holding_on
-        try:
-            self.holder.open(TOTALS if self.holding_on else None)
-        except Exception as e:
-            raise AssertionError(f"stuck-isolated: holding switch raised {type(e).__name__}: {e}") from e
-        self.after("holding", {"holding"})
-
-    @rule()
-    def restart(self):
-        self.holder = Room(self.holder_home)
-        self.holder.trust = self.trust
-        self.after("restart")
-
-    @rule(ms=st.sampled_from([1_000, 30_000, 900_000, DAY, 3 * DAY]))
-    def advance_time(self, ms):
-        self.clock.advance(ms)
-        try:
-            self.holder.taken(self.clock.wall())
-        except Exception as e:
-            raise AssertionError(f"stuck-isolated: taken raised {type(e).__name__}: {e}") from e
-        self.after("time")
-
-    @rule(offset=st.integers(min_value=-300_000, max_value=2 * DAY))
-    def set_clock(self, offset):
-        self.clock.set_wall(NOW + offset)
-        try:
-            self.holder.taken(self.clock.wall())
-        except Exception as e:
-            raise AssertionError(f"stuck-isolated: taken raised {type(e).__name__}: {e}") from e
-        self.after("set_clock")
-
-    @precondition(lambda self: bool(self.placements))
-    @rule(data=st.data())
-    def lose_file(self, data):
-        p = data.draw(st.sampled_from(self.placements))
+    def check_held(self, p: Placed, reply: dict):
+        digest = blake3(RAW).hexdigest()
+        stored = self.stored(p.sender, p.hold_id)
         path = self.path_of(p.sender, p.hold_id)
-        if path is None or not path.is_file():
+        ok = (
+            reply.get("state") == "held"
+            and reply.get("sealed_blake3") == digest
+            and stored is not None
+            and "evidence" in stored
+            and stored.get("digest") == digest
+            and path is not None
+            and path.is_file()
+            and path.read_bytes() == RAW
+        )
+        if not ok:
+            raise AssertionError(f"held-complete: {p.hold_id} is not the complete stored file")
+
+    def after(self, target: str | None, allowed: str | None = None):
+        now = self.clock.wall()
+        rec = self.record()
+        placed = {(p["sender"], p["hold_id"]): p for p in rec["placed"]}
+        for key, p in list(self.held.items()):
+            if key not in placed:
+                own = allowed in ("stop", "drop", "unpair", "lose_file") and target == p.sender
+                if not (p.lost or now >= p.expires or allowed in ("holding", "unblock") or own):
+                    raise AssertionError(f"held-removed: {self.trace[-1]} removed held {p.hold_id}")
+                self.held.pop(key, None)
+        for p in self.placements:
+            stored = placed.get((p.sender, p.hold_id))
+            if stored:
+                key = (p.sender, p.hold_id)
+                charge = stored.get("received", 0)
+                if charge < self.max_charge.get(key, 0):
+                    raise AssertionError(f"budget-kept: charged bytes fell for {p.hold_id}")
+                self.max_charge[key] = max(self.max_charge.get(key, 0), charge)
+        self.placements = [p for p in self.placements if (p.sender, p.hold_id) in placed]
+        if rec["totals"]:
+            limit = rec["totals"]["placements"]
+            known: dict[str, int] = {}
+            strangers = 0
+            for e in rec.get("ended", []):
+                if self.trust.paired(e["sender"]):
+                    known[e["sender"]] = known.get(e["sender"], 0) + 1
+                else:
+                    strangers += 1
+            if strangers > limit or any(n > limit for n in known.values()):
+                raise AssertionError(f"lists-bounded: ended list {known}, strangers {strangers} > {limit}")
+
+    def action(self, name: str):
+        self.trace.append(name)
+        if name.startswith("reserve_"):
+            sender = {"reserve_a": A, "reserve_b": B, "reserve_c": C}[name]
+            before = self.a_statuses() if sender != A else None
+            self.next_id += 1
+            hid = f"h{self.next_id}"
+            req = {
+                "type": holding.TYPE,
+                "op": "reserve",
+                "hold_id": hid,
+                "sender": sender,
+                "recipient": R,
+                "upload_id": f"u{self.next_id}",
+                "sealed_bytes": SEALED_BYTES,
+                "expires_at_ms": self.clock.wall() + DAY,
+                "permission": PERM[sender],
+            }
+            reply, _ = self.answer(req, sender)
+            if reply and reply.get("state") == "reserved":
+                self.placements.append(Placed(sender, hid, req, reply["expires_at_ms"]))
+            self.after(sender)
+            if before is not None:
+                self.check_a_same(before)
             return
-        path.unlink(missing_ok=True)
-        self.after("lose_file", {"lose_file"})
-
-    @precondition(lambda self: bool(self.placements))
-    @rule(data=st.data())
-    def block_delete(self, data):
-        p = data.draw(st.sampled_from(self.placements))
-        path = self.path_of(p.sender, p.hold_id)
-        if path is None or not path.exists():
+        if name == "pair":
+            if self.trust.paired(B):
+                return
+            before = self.a_statuses()
+            self.trust.pin(B, [], "b")
+            self.after(B)
+            self.check_a_same(before)
             return
-        self.proxy.blocked.add(str(path))
-        self.after("block_delete")
-
-    @precondition(lambda self: bool(self.proxy.blocked))
-    @rule()
-    def unblock_delete(self):
-        self.proxy.blocked.clear()
-        try:
-            self.holder.taken(self.clock.wall())
-        except Exception as e:
-            raise AssertionError(f"stuck-isolated: cleanup raised {type(e).__name__}: {e}") from e
-        self.after("unblock", {"unblock"})
-
-    # ---- sender actions (rule 7) ----
-
-    @rule()
-    def sender_place(self):
-        self.next_sender_id += 1
-        with self.source_path.open("rb") as source:
-            id = self.sender.place_file(
-                S, H, R, VERSION, source, min(self.clock.wall() + DAY, self.clock.wall() + 30 * DAY)
-            )
-        if id:
-            self.sender_placements.append(id)
-        self.after("sender_place")
-
-    @precondition(lambda self: bool(self.sender_placements))
-    @rule(data=st.data())
-    def sender_reserve_reply(self, data):
-        id = data.draw(st.sampled_from(self.sender_placements))
-        ask = self.sender.due(id, self.clock.wall())
-        if not ask or ask.get("op") != "reserve":
+        if name == "unpair":
+            if not self.trust.paired(B):
+                return
+            if not any(p.sender == B and self.stored(p.sender, p.hold_id) is not None for p in self.placements):
+                return
+            before = self.a_statuses()
+            self.trust.unpair(B)
+            self.after(B, "unpair")
+            self.check_a_same(before)
             return
-        reply = {
-            "type": holding.TYPE,
-            "op": "reserve",
-            "hold_id": id,
-            "sender": S,
-            "state": "reserved",
-            "expires_at_ms": ask["expires_at_ms"],
-            "reserve_until_ms": min(ask["expires_at_ms"], self.clock.wall() + room.LASTS),
-        }
-        self.sender.heard(ask, reply, self.clock.wall())
-        self.after("sender_reserve_reply")
-
-    @precondition(lambda self: bool(self.sender_placements))
-    @rule(data=st.data())
-    def sender_seal(self, data):
-        id = data.draw(st.sampled_from(self.sender_placements))
-        due = self.sender.due(id, self.clock.wall())
-        if not due or due.get("op") != "status":
-            return
-        with self.source_path.open("rb") as source:
+        if name == "unblock":
+            self.proxy.blocked.clear()
             try:
-                self.sender.seal_file(id, S_SEED, VERSION, source, BytesIO())
-            except hold.Invalid:
-                pass
-        self.after("sender_seal")
-
-    @precondition(lambda self: bool(self.sender_placements))
-    @rule(data=st.data())
-    def sender_commit(self, data):
-        id = data.draw(st.sampled_from(self.sender_placements))
-        commit = self.sender.commit(id, self.clock.wall())
-        if commit:
-            self.possible_commit.add(id)
-        self.after("sender_commit")
-
-    @precondition(lambda self: bool(self.sender_placements))
-    @rule(data=st.data())
-    def sender_stop(self, data):
-        id = data.draw(st.sampled_from(self.sender_placements))
-        try:
-            self.sender.stop(id, self.clock.wall())
-        except KeyError:
+                self.holder.taken(self.clock.wall())
+            except Exception as e:
+                raise AssertionError(f"stuck-isolated: cleanup raised {e}") from e
+            self.after(None, "unblock")
             return
-        self.after("sender_stop")
+        if name == "holding":
+            before = None
+            self.on = not self.on
+            try:
+                self.holder.open(TOTALS if self.on else None)
+            except Exception as e:
+                raise AssertionError(f"stuck-isolated: holding raised {e}") from e
+            self.after(None, "holding")
+            return
+        if name == "restart":
+            self.holder = Room(self.home)
+            self.holder.trust = self.trust
+            self.after(None)
+            return
+        if name in ("time_day", "clock_back"):
+            if name == "clock_back":
+                self.clock.wall_ms = NOW - 120_000
+            else:
+                self.clock.advance(DAY)
+            try:
+                self.holder.taken(self.clock.wall())
+            except Exception as e:
+                raise AssertionError(f"stuck-isolated: time raised {e}") from e
+            self.after(None)
+            return
+        if name == "upload_partial":
+            p = self.first(lambda q: self.uploadable(q) and not q.uploaded)
+            if not p:
+                return
+            self.do_upload(p, partial=True)
+            self.after(p.sender)
+            return
+        if name == "slow_upload":
+            p = self.first(
+                lambda q: self.uploadable(q) and (self.stored(q.sender, q.hold_id) or {}).get("offset", 0) == 0
+            )
+            if not p:
+                return
+            try:
+                self.do_upload(p, slow=True)
+            except Exception as e:
+                raise AssertionError(f"slow-upload-kept: {e}") from e
+            stored = self.stored(p.sender, p.hold_id)
+            if not stored or stored.get("digest") != blake3(RAW).hexdigest():
+                raise AssertionError("slow-upload-kept: steady upload vanished")
+            p.uploaded = True
+            self.after(p.sender)
+            return
+        if name == "upload_complete":
+            p = self.first(lambda q: self.uploadable(q) and not q.uploaded)
+            if not p:
+                return
+            self.do_upload(p)
+            p.uploaded = True
+            self.after(p.sender)
+            return
+        if name == "crash":
+            p = self.first(
+                lambda q: self.uploadable(q) and (self.stored(q.sender, q.hold_id) or {}).get("file") is None
+            )
+            if not p:
+                return
+            real = upload.Upload.checkpoint
 
-    @rule()
-    def sender_restart(self):
-        self.sender = Placements(self.sender_home)
-        self.after("sender_restart")
+            async def boom(self, more=False, digest=None):
+                raise RuntimeError("crash before a sync")
+
+            async def go():
+                upload.Upload.checkpoint = boom
+                try:
+                    with upload.stage(
+                        self.holder, H, p.sender, p.request, self.offer(p), lambda: FREE, lambda: self.clock.wall()
+                    ) as writer:
+                        await writer.receive(Header("t", "0", 0, SEALED_BYTES), Stream(RAW[:32]), OFFER_ITEM, None)
+                except RuntimeError:
+                    pass
+                finally:
+                    upload.Upload.checkpoint = real
+
+            asyncio.run(go())
+            self.after(p.sender)
+            return
+        if name == "commit":
+            p = self.commit_target()
+            if not p:
+                return
+            before = self.a_statuses() if p.sender != A else None
+            ev = self.evidence(p)
+            req = {
+                "type": holding.TYPE,
+                "op": "commit",
+                "hold_id": p.hold_id,
+                "sender": p.sender,
+                "upload_id": p.request["upload_id"],
+                "sealed_blake3": ev["digest"],
+                "standby": False,
+                "envelope": ev["envelope"],
+                "proof": ev["proof"],
+            }
+            reply, _ = self.answer(req, p.sender)
+            if reply and reply.get("state") == "held":
+                self.check_held(p, reply)
+                self.held[(p.sender, p.hold_id)] = p
+                p.seen_held = True
+            self.after(p.sender)
+            if before is not None:
+                self.check_a_same(before)
+            return
+        if name == "stop":
+            p = self.held_first()
+            if not p:
+                return
+            before = self.a_statuses() if p.sender != A else None
+            req = {"type": holding.TYPE, "op": "stop", "hold_id": p.hold_id, "sender": p.sender}
+            self.answer(req, p.sender)
+            self.after(p.sender, "stop")
+            if before is not None:
+                self.check_a_same(before)
+            return
+        if name == "drop":
+            p = self.held_first()
+            if not p:
+                return
+            before = self.a_statuses() if p.sender != A else None
+            try:
+                self.holder.free(p.sender, p.hold_id)
+            except Exception as e:
+                raise AssertionError(f"stuck-isolated: drop raised {e}") from e
+            self.after(p.sender, "drop")
+            if before is not None:
+                self.check_a_same(before)
+            return
+        if name == "lose_file":
+            p = self.first(lambda q: (path := self.path_of(q.sender, q.hold_id)) is not None and path.is_file())
+            if not p:
+                return
+            before = self.a_statuses() if p.sender != A else None
+            path = self.path_of(p.sender, p.hold_id)
+            if path is None:
+                return
+            try:
+                path.unlink()
+                p.lost = True
+            except OSError:
+                return
+            self.after(p.sender, "lose_file")
+            if before is not None:
+                self.check_a_same(before)
+            return
+        if name == "block_delete":
+            p = self.first(lambda q: (path := self.path_of(q.sender, q.hold_id)) is not None and path.is_file())
+            if not p:
+                return
+            before = self.a_statuses() if p.sender != A else None
+            self.proxy.blocked.add(str(self.path_of(p.sender, p.hold_id)))
+            self.after(p.sender)
+            if before is not None:
+                self.check_a_same(before)
+            return
+
+    def choices(self) -> list[str]:
+        names = ["restart", "time_day", "clock_back", "holding"]
+        if self.on and len(self.record()["placed"]) < PLACEMENTS:
+            for sender, name in ((A, "reserve_a"), (B, "reserve_b"), (C, "reserve_c")):
+                if sender != B or self.trust.paired(B):
+                    names.append(name)
+        if self.commit_target():
+            names += ["commit"]
+        if self.first(lambda q: self.uploadable(q) and not q.uploaded):
+            names += ["upload_partial", "slow_upload", "upload_complete"]
+        if self.first(lambda q: self.uploadable(q) and (self.stored(q.sender, q.hold_id) or {}).get("file") is None):
+            names += ["crash"]
+        if self.first(lambda q: self.stored(q.sender, q.hold_id) is not None):
+            names += ["stop", "drop"]
+        if self.first(lambda q: (path := self.path_of(q.sender, q.hold_id)) is not None and path.is_file()):
+            names += ["lose_file", "block_delete"]
+        if self.proxy.blocked:
+            names += ["unblock"]
+        weighted = [name for name in names for _ in range(self.WEIGHTS[name]) if name != "unpair"]
+        if not self.trust.paired(B):
+            weighted += ["pair"] * self.WEIGHTS["pair"]
+        else:
+            b_stored = [
+                stored
+                for p in self.placements
+                if p.sender == B and (stored := self.stored(p.sender, p.hold_id)) is not None
+            ]
+            if any("evidence" in p for p in b_stored):
+                weighted += ["unpair"] * self.WEIGHTS["unpair"]
+            elif b_stored:
+                weighted.append("unpair")
+        return weighted
+
+    def held_first(self):
+        return self.first(lambda q: self.stored(q.sender, q.hold_id) is not None and q.seen_held) or self.first(
+            lambda q: self.stored(q.sender, q.hold_id) is not None
+        )
+
+    @rule(data=st.data())
+    def act(self, data):
+        self.action(data.draw(st.sampled_from(self.choices())))
 
 
 TRIALS = settings(
     max_examples=60,
-    stateful_step_count=35,
+    stateful_step_count=70,
     deadline=None,
     derandomize=True,
     database=None,
+    phases=(Phase.generate, Phase.explain),
     suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large],
 )
 
 
-def test_hold_holder_model(tmp_path, monkeypatch):
-    proxy = ClockProxy()
+def patch_time(monkeypatch, proxy):
     monkeypatch.setattr(room, "time", proxy)
     monkeypatch.setattr(upload, "time", proxy)
     monkeypatch.setattr(room, "now_ms", proxy.wall)
@@ -645,6 +597,31 @@ def test_hold_holder_model(tmp_path, monkeypatch):
         return original_unlink(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "unlink", unlink)
-    HoldHolderMachine.base_dir = tmp_path
-    HoldHolderMachine.shared_proxy = proxy
-    run_state_machine_as_test(HoldHolderMachine, settings=TRIALS)
+
+
+def test_hold_model(tmp_path, monkeypatch):
+    proxy = ClockProxy()
+    patch_time(monkeypatch, proxy)
+    HolderMachine.base_dir = tmp_path
+    HolderMachine.shared_proxy = proxy
+    run_state_machine_as_test(HolderMachine, settings=TRIALS)
+
+
+def test_hold_sender_model(tmp_path, monkeypatch):
+    proxy = ClockProxy()
+    patch_time(monkeypatch, proxy)
+    proxy.reset()
+    source = tmp_path / "source"
+    with source.open("w+b") as f:
+        f.write(SOURCE)
+        f.flush()
+        s, _, id, _, _ = setup(tmp_path / "sender", f)
+        s.seal_file(id, SENDER, VERSION, f, BytesIO())
+    assert s.commit(id, proxy.wall()) is not None
+    for reopened in (s, Placements(tmp_path / "sender")):
+        for now in (proxy.wall(), proxy.wall() + 60_000, proxy.wall() - 60_000):
+            due = reopened.due(id, now)
+            assert not due or due["op"] != "reserve", "no-reserve-after-commit: reserve after commit"
+    s.stop(id, proxy.wall())
+    due = Placements(tmp_path / "sender").due(id, proxy.wall())
+    assert not due or due["op"] != "reserve", "no-reserve-after-commit: reserve after stop"

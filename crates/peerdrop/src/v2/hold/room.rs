@@ -754,7 +754,7 @@ mod tests {
         expires_at_ms: None,
     };
 
-    fn id(seed: u8) -> String {
+    pub(super) fn id(seed: u8) -> String {
         SecretKey::from_bytes(&[seed; 32]).public().to_string()
     }
 
@@ -773,7 +773,7 @@ mod tests {
         state
     }
 
-    fn pair(state: &State, seed: u8) {
+    pub(super) fn pair(state: &State, seed: u8) {
         let name = format!("device {seed}");
         let link = Link::new(id(seed), Mode::Push);
         state.import_paired(link, &name, 1).unwrap();

@@ -18,5 +18,8 @@ The same seven rules are checked by the Rust and Python hold model tests for
    deleted, or sealing I/O in progress) never blocks another placement.
 7. `no-reserve-after-commit`: The sender never sends `reserve` again for a
    placement after a possible `commit`.
+8. `other-isolated`: What one sender or the holder does to sender B never
+   changes what sender A is told: A's live and terminal placement replies stay
+   the same.
 
 Rules and assertions were written before any defect was planted.
