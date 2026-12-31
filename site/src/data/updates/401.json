@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-30",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Keep the warning about a second copy after a retry",
+      "detail": "After an interrupted send, check and retry explain when delivery is uncertain. If an approved retry times out, PeerDrop asks again before risking another copy.",
+      "href": "/docs/commands#when-it-did-not-arrive"
+    }
+  ]
+}

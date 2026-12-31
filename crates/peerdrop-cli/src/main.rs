@@ -87,8 +87,8 @@ enum Command {
         /// The `id` that `send` or `fetch` printed
         #[arg(value_parser = id)]
         id: String,
-        /// Send even if the receiver no longer knows what arrived. It may then
-        /// save a second copy, so ask the user first
+        /// Allow this retry to send even if the receiver no longer knows what
+        /// arrived. Ask the user each time because it may save a second copy
         #[arg(long)]
         accept_copy: bool,
         /// Send no faster than RATE, as `send --max-rate`: for example 500K,
