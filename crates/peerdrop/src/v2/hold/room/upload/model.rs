@@ -519,7 +519,7 @@ impl HolderModel {
         let stored = self.stored(&p.sender, &p.hold_id);
         let upload = stored.as_ref().and_then(|s| s.upload.clone());
         let path = self.path_of(&p.sender, &p.hold_id);
-        let ok = reply.state.as_deref() == Some("held")
+        let ok = matches!(reply.state.as_deref(), Some("held" | "standby"))
             && reply.sealed_blake3.as_deref() == Some(digest.as_str())
             && upload.is_some_and(|u| {
                 u.committed.is_some() && u.digest.as_deref() == Some(digest.as_str())
@@ -657,7 +657,7 @@ impl HolderModel {
             sealed_blake3: Some(p.digest.to_hex().to_string()),
             envelope: Some(p.evidence.envelope.clone()),
             proof: Some(p.evidence.proof.clone()),
-            standby: Some(false),
+            standby: Some(index % 2 == 1),
             ..HoldMessage::ask("commit", &p.hold_id, &p.sender)
         };
         let reply = self.answer(
@@ -668,7 +668,7 @@ impl HolderModel {
             },
         )?;
         if let Some(reply) = reply
-            && reply.state.as_deref() == Some("held")
+            && matches!(reply.state.as_deref(), Some("held" | "standby"))
         {
             self.check_held(&p, &reply)?;
             self.placements[index].seen_held = true;
@@ -1138,7 +1138,13 @@ fn sender_never_reserves_after_commit() {
             .unwrap()
             .is_some()
     );
-    assert!(f.state.hold_commit(&f.me, &id, f.base).unwrap().is_some());
+    f.state.hold_uploaded(&id).unwrap();
+    assert!(
+        f.state
+            .hold_commit(&f.me, &id, f.base, false)
+            .unwrap()
+            .is_some()
+    );
     f.check_due(&f.state, &id, f.base);
     let reopened = Arc::new(State::new(Files::open(f.root.path()).unwrap()));
     for now in [f.base, f.base + 60_000, f.base - 60_000] {

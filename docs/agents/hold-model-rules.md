@@ -3,7 +3,7 @@
 The same rules are checked by the Rust and Python hold model tests for
 §11.11 (`x-peerdrop-hold`). Assertion names match in both tests.
 
-1. `held-complete`: A holder never says `held` unless the complete file is on
+1. `held-complete`: A holder never says `held` or `standby` unless the complete file is on
    disk and its BLAKE3 digest is the `sealed_blake3` it recorded.
 2. `held-removed`: After `held`, only `stop`, unpair, `drop`, turning holding
    off, a lost file or the deadline removes the placement.

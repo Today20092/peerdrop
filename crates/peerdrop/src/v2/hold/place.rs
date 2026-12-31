@@ -34,6 +34,10 @@ pub enum HoldState {
         reserve_until_ms: u64,
         expires_at_ms: u64,
     },
+    /// As `Held`, but the holder does not bring it to the recipient while this
+    /// peer renews that with
+    /// [`Persistent::commit_hold`](crate::v2::Persistent::commit_hold).
+    Standby,
     /// The holder confirmed this sealed copy, not a recipient save.
     Held,
     /// A commit may have reached the holder, but the file cannot be confirmed.
@@ -78,6 +82,12 @@ pub struct HoldPlacement {
     // Digest and effective deadline. Store this before the first commit attempt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) commit: Option<(String, u64)>,
+    /// The holder said that it can keep a copy on standby.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    knows_standby: bool,
+    /// The holder has every byte, though it was not told yet that they are all.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    uploaded: bool,
 }
 
 impl HoldPlacement {
@@ -138,7 +148,7 @@ impl HoldPlacement {
         }
         let state = reply.state.as_deref().unwrap_or_default();
         let next = match (op, state) {
-            (RESERVE | STATUS | "commit", "partial" | "held") => {
+            (RESERVE | STATUS | "commit", "partial" | "held" | "standby") => {
                 if self.is_over() || reply.upload_id.as_ref() != Some(&self.upload_id) {
                     return false;
                 }
@@ -151,17 +161,23 @@ impl HoldPlacement {
                 }
                 if self.state == Stopping {
                     Stopping
-                } else if state == "held" {
+                } else if state != "partial" {
                     if self.commit.is_none()
                         || reply.sealed_blake3.as_ref()
                             != self.commit.as_ref().map(|(digest, _)| digest)
                     {
                         return false;
                     }
-                    HoldState::Held
-                } else if self.state == HoldState::Held {
+                    match (state, self.state) {
+                        ("held", _) => HoldState::Held,
+                        // There is no way back.
+                        (_, HoldState::Held) => return false,
+                        _ => HoldState::Standby,
+                    }
+                } else if matches!(self.state, HoldState::Held | HoldState::Standby) {
                     HoldState::Unconfirmed
                 } else {
+                    self.knows_standby = reply.standby == Some(true);
                     self.state
                 }
             }
@@ -185,10 +201,13 @@ impl HoldPlacement {
                     Expired => Expired,
                     _ if self.commit.is_some() && op == STATUS => HoldState::Unconfirmed,
                     _ if self.commit.is_some() => self.state,
-                    _ => Reserved {
-                        reserve_until_ms,
-                        expires_at_ms,
-                    },
+                    _ => {
+                        self.knows_standby = reply.standby == Some(true);
+                        Reserved {
+                            reserve_until_ms,
+                            expires_at_ms,
+                        }
+                    }
                 }
             }
             (RESERVE, "full" | DENIED) => match self.state {
@@ -375,6 +394,8 @@ impl State {
             result: None,
             upload_id: crate::token::new_id(),
             commit: None,
+            knows_standby: false,
+            uploaded: false,
             permission,
         };
         let mut sent = self.holds_sent(now)?;
@@ -614,20 +635,43 @@ impl State {
         })
     }
 
-    pub(crate) fn hold_commit(&self, me: &str, id: &str, now: u64) -> Result<Option<HoldMessage>> {
+    /// The holder confirmed the transport of the whole sealed file.
+    pub(crate) fn hold_uploaded(&self, id: &str) -> Result<()> {
+        let _peers = self.alone()?;
+        self.change_sent(id, now_ms(), |placement| placement.uploaded = true)?;
+        Ok(())
+    }
+
+    /// `None`: not now. Never before the whole upload, which could not go on
+    /// after a commit. Nor on standby at a holder that did not say that it knows
+    /// that.
+    pub(crate) fn hold_commit(
+        &self,
+        me: &str,
+        id: &str,
+        now: u64,
+        standby: bool,
+    ) -> Result<Option<HoldMessage>> {
         let _peers = self.alone()?;
         let mut sent = self.holds_sent(now)?;
         let Some(entry) = sent.iter_mut().find(|s| s.placement.hold_id == id) else {
             return Ok(None);
         };
         let p = &mut entry.placement;
-        let HoldState::Reserved { expires_at_ms, .. } = p.state else {
-            return Ok(None);
+        let waits = p.state == HoldState::Standby;
+        let expires_at_ms = match (p.state, &p.commit) {
+            (HoldState::Reserved { expires_at_ms, .. }, _) => expires_at_ms,
+            (HoldState::Standby, Some((_, end))) => *end,
+            _ => return Ok(None),
         };
+        let whole = p.uploaded || p.commit.is_some();
+        if !whole || (standby && !waits && !p.knows_standby) {
+            return Ok(None);
+        }
         if self.withdrawn(&p.recipient, &p.permission)? {
             return Ok(None);
         }
-        let Some(file) = entry.file.as_ref().filter(|f| !f.confirmed) else {
+        let Some(file) = entry.file.as_ref().filter(|f| waits || !f.confirmed) else {
             return Ok(None);
         };
         let Some(e) = &file.evidence else {
@@ -642,7 +686,7 @@ impl State {
             sealed_blake3: Some(t.clone()),
             proof: Some(e.proof.clone()),
             envelope: Some(e.envelope.clone()),
-            standby: Some(false),
+            standby: Some(standby),
             ..HoldMessage::ask("commit", id, me)
         };
         if p.commit.is_none() {
@@ -703,7 +747,7 @@ impl State {
                 {
                     placement.state = HoldState::Stopping;
                 }
-                if placement.state == HoldState::Held {
+                if matches!(placement.state, HoldState::Held | HoldState::Standby) {
                     file.confirmed = true;
                 }
                 if !matches!(
@@ -753,9 +797,10 @@ impl State {
             }
             let due = match placement.state {
                 HoldState::Reserving | HoldState::Full => Some(placement.reserve(me)),
-                HoldState::Reserved { .. } | HoldState::Held | HoldState::Unconfirmed => {
-                    Some(HoldMessage::ask(STATUS, hold_id, me))
-                }
+                HoldState::Reserved { .. }
+                | HoldState::Standby
+                | HoldState::Held
+                | HoldState::Unconfirmed => Some(HoldMessage::ask(STATUS, hold_id, me)),
                 HoldState::Stopping => Some(HoldMessage::ask(STOP, hold_id, me)),
                 HoldState::Denied
                 | HoldState::Gone
@@ -857,6 +902,13 @@ impl HoldPlacement {
                         item,
                         file: &mut file,
                     };
+                    // A paused upload may still seal the rest of its segment.
+                    for _ in 0..200 {
+                        if !lock(&state.sealing).contains(id) {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                    }
                     // EOF without evidence can never lead to commit.
                     let _ = state.seal_to(id, key, &mut snapshot, &mut pipe, None, |p| p.closed);
                 });

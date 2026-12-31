@@ -486,8 +486,10 @@ impl Hub {
             }
             answer
         };
+        // A sender renews its standby as long as its direct attempt runs.
+        let renewed = asked.op == "commit" && answer.state.as_deref() == Some("standby");
         control.say(&Message::Hold(Box::new(answer))).await?;
-        Ok(match done {
+        Ok(match done || renewed {
             true => Handled::Over,
             false => Handled::Refused,
         })
@@ -986,7 +988,15 @@ impl Persistent {
 
     /// Upload or resume the immutable file of [`State::place_hold_file`].
     /// Call again only with consent to resume. Only [`super::hold::HoldState::Held`]
-    /// confirms custody. On silence or connection loss use [`Self::settle_hold`].
+    /// and [`super::hold::HoldState::Standby`] confirm custody. On silence or
+    /// connection loss use [`Self::settle_hold`].
+    ///
+    /// `standby`: this peer tries the recipient directly meanwhile. It goes on
+    /// with [`Self::commit_hold`], also after
+    /// [`super::hold::HoldState::Reserved`]: then the holder has all bytes but
+    /// does not know standby, so it was not told yet that they are whole.
+    /// `cancel` ends this upload alone. After a pause the holder keeps what
+    /// arrived for 15 idle minutes, after a cancel nothing.
     #[cfg(feature = "unstable-hold")]
     pub async fn upload_hold(
         &self,
@@ -994,6 +1004,8 @@ impl Persistent {
         key: &iroh::SecretKey,
         hold_id: &str,
         snapshot: &super::hold::Snapshot<'_>,
+        standby: bool,
+        cancel: crate::Cancel,
     ) -> Result<Option<super::hold::HoldPlacement>, Error> {
         use super::hold::HoldState::{Reserved, Stopping};
         self.hub.negotiated.require(capability::X_PEERDROP_HOLD)?;
@@ -1049,6 +1061,7 @@ impl Persistent {
         let file = p.outgoing(state, key, snapshot)?;
         let options = SendOptions {
             delivery_id: Some(p.upload_id),
+            cancel,
             ..Default::default()
         };
         let sent = self
@@ -1060,14 +1073,45 @@ impl Persistent {
         if !matches!(sent.items.as_slice(), [item] if item.end == crate::SendEnd::Saved) {
             return Ok(None);
         }
-        let Some(commit) = state.hold_commit(me, hold_id, crate::now_ms())? else {
+        state.hold_uploaded(hold_id)?;
+        self.commit_hold(state, hold_id, standby).await
+    }
+
+    /// After an upload, tells the holder what to do with the whole file. Of a
+    /// file that is not there whole it only asks how that is. With
+    /// `standby` it does not bring it to the recipient for 60 seconds, so call
+    /// this about every 20 while the direct attempt runs. Without, it brings it
+    /// from now on, and there is no way back.
+    ///
+    /// After a direct save, or a no of the recipient's person, call
+    /// [`State::stop_hold`] and [`Self::settle_hold`] instead. The direct offer
+    /// needs the delivery, item id, name and time of the snapshot: otherwise the
+    /// recipient takes the two for different files.
+    #[cfg(feature = "unstable-hold")]
+    pub async fn commit_hold(
+        &self,
+        state: &State,
+        hold_id: &str,
+        standby: bool,
+    ) -> Result<Option<super::hold::HoldPlacement>, Error> {
+        self.hub.negotiated.require(capability::X_PEERDROP_HOLD)?;
+        let holder = self.hub.negotiated.peer().to_string();
+        let place = state.hold_placement(hold_id)?;
+        if place.is_none_or(|place| place.holder != holder) {
+            return Err(Error::Unsupported("a placement at another holder"));
+        }
+        let now = crate::now_ms();
+        let Some(commit) = state.hold_commit(&self.hub.me, hold_id, now, standby)? else {
             return self.settle_hold(state, hold_id).await;
         };
         let Some(answer) = self.ask_hold(&commit).await? else {
             return Ok(None);
         };
         let heard = state.hold_heard(&commit, &answer, crate::now_ms())?;
-        if heard.as_ref().is_some_and(|p| p.state == Stopping) {
+        if heard
+            .as_ref()
+            .is_some_and(|p| p.state == super::hold::HoldState::Stopping)
+        {
             return self.settle_hold(state, hold_id).await;
         }
         Ok(heard)
@@ -1107,7 +1151,8 @@ impl Persistent {
             let mut heard = state.hold_heard(&asked, &answer, crate::now_ms())?;
             if answer.state.as_deref() == Some("partial")
                 && heard.as_ref().is_some_and(|p| p.commit.is_some())
-                && let Some(commit) = state.hold_commit(&self.hub.me, hold_id, crate::now_ms())?
+                && let Some(commit) =
+                    state.hold_commit(&self.hub.me, hold_id, crate::now_ms(), false)?
             {
                 let Some(reply) = self.ask_hold(&commit).await? else {
                     return Ok(None);

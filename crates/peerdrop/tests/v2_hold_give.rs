@@ -23,11 +23,12 @@ use peerdrop::v2::hold::{
     HeldOffer, HoldAnswer, HoldPlacement, HoldRequest, HoldRoom, HoldState, Holder, HolderChoice,
     Outcome,
 };
-use peerdrop::v2::{self, PathKind, Persistent, RoutePolicy, Session};
-use peerdrop::wire::{DeclineReason, FailReason, Item, ItemResult, Profile};
+use peerdrop::v2::{self, PathKind, PauseReason, Persistent, RoutePolicy, Session};
+use peerdrop::wire::{DeclineReason, FailReason, Item, ItemKind, ItemResult, Profile};
 use peerdrop::{
-    Accepted, Cancel, Destination, Error, Folder, FolderOptions, Host, Incoming, Intent,
-    ItemWriter, NodeOptions, ReceiveReport, Server, SourceReader,
+    Accepted, Cancel, Canceller, Destination, Error, Folder, FolderOptions, Host, Incoming, Intent,
+    ItemWriter, NodeOptions, Outgoing, ReceiveReport, SendOptions, SendReport, Server, Source,
+    SourceReader,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{oneshot, watch};
@@ -58,6 +59,8 @@ struct App {
     /// What a holder brought, and how this app answers: `None` takes it.
     brought: Mutex<Vec<HeldOffer>>,
     refuses: Mutex<Option<DeclineReason>>,
+    /// How this app answers an offer that the sender brings itself.
+    direct: Mutex<Result<(), DeclineReason>>,
     gate: Arc<Gate>,
     reports: Mutex<Vec<ReceiveReport>>,
 }
@@ -166,8 +169,12 @@ impl Host for App {
         None
     }
 
-    fn incoming(&self, _: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>> {
-        Box::pin(async { Err(DeclineReason::Unauthorized) })
+    fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>> {
+        let answer = *self.direct.lock().unwrap();
+        let to = self.inbox.delivery(&offer.peer, &offer.delivery_id);
+        let to: Box<dyn Destination> = Box::new(to);
+        let yes = Accepted::new(Box::new(Gated(to, self.gate.clone())), Cancel::never());
+        Box::pin(async move { answer.map(|()| yes) })
     }
 
     fn received(&self, report: ReceiveReport) {
@@ -261,21 +268,13 @@ impl Device {
             inbox: Folder::open(home.path().join("inbox"), FolderOptions::default()).unwrap(),
             brought: Mutex::default(),
             refuses: Mutex::default(),
+            direct: Mutex::new(Err(DeclineReason::Unauthorized)),
             gate: Gate::new(),
             reports: Mutex::default(),
         });
         let serving = tokio::spawn({
             let (endpoint, app) = (endpoint.clone(), app.clone());
-            async move {
-                let server = Server::default();
-                while let Some(incoming) = endpoint.accept().await {
-                    let (server, app) = (server.clone(), app.clone());
-                    tokio::spawn(async move {
-                        let conn: Connection = incoming.await.unwrap();
-                        let _ = server.serve(conn, &id(seed), &*app).await;
-                    });
-                }
-            }
+            async move { Server::default().accept(&endpoint, app).await }
         });
         Self {
             seed,
@@ -291,6 +290,8 @@ impl Device {
     async fn restart(self, fault: Option<Fault>) -> Self {
         self.serving.abort();
         self.endpoint.close().await;
+        // Its tasks run on here, and would write to the same home.
+        self.dead.store(true, Ordering::SeqCst);
         Self::on(self.home, self.seed, true, fault).await
     }
 
@@ -633,7 +634,14 @@ async fn a_held_file_survives_restart_until_the_sender_stops_it() {
         h.endpoint.close().await;
     };
     let sender_key = key(S);
-    let sending = first.upload_hold(s.state(), &sender_key, name, &snapshot);
+    let sending = first.upload_hold(
+        s.state(),
+        &sender_key,
+        name,
+        &snapshot,
+        false,
+        Cancel::never(),
+    );
     let (interrupted, ()) = tokio::join!(sending, cut);
     assert!(!matches!(interrupted, Ok(Some(p)) if p.state == HoldState::Held));
     drop(first);
@@ -648,7 +656,7 @@ async fn a_held_file_survives_restart_until_the_sender_stops_it() {
     assert!((1..placed.sealed_bytes).contains(&kept));
     let (session, _) = s.meet(&h).await;
     let result = session
-        .upload_hold(s.state(), &key(S), name, &snapshot)
+        .upload_hold(s.state(), &key(S), name, &snapshot, false, Cancel::never())
         .await
         .unwrap()
         .unwrap();
@@ -696,7 +704,16 @@ async fn an_upload_without_an_allowed_path_leaves_the_reservation_as_it_was() {
         .unwrap()
         .unwrap();
     let sender_key = key(S);
-    let upload = || session.upload_hold(s.state(), &sender_key, &placed.hold_id, &snapshot);
+    let upload = || {
+        session.upload_hold(
+            s.state(),
+            &sender_key,
+            &placed.hold_id,
+            &snapshot,
+            false,
+            Cancel::never(),
+        )
+    };
 
     let sender = s.endpoint.id();
     v2::see_paths_as(sender, Some(PathKind::PublicRelay));
@@ -957,6 +974,18 @@ impl Device {
 
 /// R, S and H, which holds these `bytes` of S for R.
 async fn a_held_file(bytes: &[u8]) -> (Device, Device, Device, String) {
+    a_file_at_the_holder(bytes, false).await
+}
+
+async fn a_file_at_the_holder(bytes: &[u8], standby: bool) -> (Device, Device, Device, String) {
+    let (r, s, h) = three().await;
+    let (at_s, _at_h) = s.meet(&h).await;
+    let hold_id = place_over(&at_s, &s, &id(HOLDER), &id(R), bytes, standby).await;
+    (r, s, h, hold_id)
+}
+
+/// R, S and H, which S may use.
+async fn three() -> (Device, Device, Device) {
     let (r, s, h) = (
         Device::new(R).await,
         Device::new(S).await,
@@ -969,13 +998,12 @@ async fn a_held_file(bytes: &[u8]) -> (Device, Device, Device, String) {
     let (at_r, _at_s) = r.meet(&s).await;
     assert!(at_r.settle_holding(r.state(), &key(R)).await.unwrap());
     h.state().open_hold_room(Some(room(1 << 30))).unwrap();
-    let hold_id = place_file(&s, &h, bytes).await;
-    (r, s, h, hold_id)
+    (r, s, h)
 }
 
 async fn place_file(s: &Device, h: &Device, bytes: &[u8]) -> String {
     let (at_s, _at_h) = s.meet(h).await;
-    place_over(&at_s, s, &id(h.seed), &id(R), bytes).await
+    place_over(&at_s, s, &id(h.seed), &id(R), bytes, false).await
 }
 
 /// S leaves a file for `recipient` with `holder`, over their session.
@@ -985,6 +1013,7 @@ async fn place_over(
     holder: &str,
     recipient: &str,
     bytes: &[u8],
+    standby: bool,
 ) -> String {
     let mut file = tempfile::tempfile().unwrap();
     file.write_all(bytes).unwrap();
@@ -1000,11 +1029,22 @@ async fn place_over(
         .unwrap()
         .unwrap();
     let held = at_s
-        .upload_hold(s.state(), &key(S), &placed.hold_id, &snapshot)
+        .upload_hold(
+            s.state(),
+            &key(S),
+            &placed.hold_id,
+            &snapshot,
+            standby,
+            Cancel::never(),
+        )
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(held.state, HoldState::Held);
+    let wanted = match standby {
+        true => HoldState::Standby,
+        false => HoldState::Held,
+    };
+    assert_eq!(held.state, wanted);
     placed.hold_id
 }
 
@@ -1300,6 +1340,292 @@ async fn die_in_a_pick_up(seed: u8, fault: Fault) {
     assert_eq!(s.settle(&h, &hold_id).await, HoldState::Saved, "{what}");
 }
 
+/// Direct first (§11.11): S offers the file to R itself while H has its copy on standby.
+impl Device {
+    async fn send_direct(&self, r: &Self, bytes: &[u8]) -> SendReport {
+        let (at_s, _at_r) = self.meet(r).await;
+        let (bytes, named) = (Bytes::copy_from_slice(bytes), upload_item());
+        let item = Item {
+            id: named.item_id,
+            path: Some(named.name),
+            kind: ItemKind::File,
+            size: Some(bytes.len() as u64),
+            ..Default::default()
+        };
+        let source = Source::new(move || {
+            let reader = std::io::Cursor::new(bytes.clone());
+            Box::pin(async { Ok(Box::pin(reader) as SourceReader) })
+        });
+        let source = Some(source);
+        let options = SendOptions {
+            delivery_id: Some(named.delivery_id),
+            ..Default::default()
+        };
+        let sent = at_s.send(vec![Outgoing { item, source }], None, options);
+        sent.await.unwrap()
+    }
+
+    fn answers_direct(&self, answer: Result<(), DeclineReason>) {
+        *self.app.direct.lock().unwrap() = answer;
+    }
+
+    async fn commit(&self, holder: &Self, hold_id: &str, standby: bool) -> HoldState {
+        let (at_s, _at_h) = self.meet(holder).await;
+        let said = at_s.commit_hold(self.state(), hold_id, standby).await;
+        said.unwrap().unwrap().state
+    }
+}
+
+/// Moves on the elapsed time that everything here counts.
+async fn elapse(seconds: u64) {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(seconds)).await;
+    tokio::time::resume();
+}
+
+#[tokio::test]
+async fn a_copy_on_standby_waits_as_long_as_the_sender_renews_it() {
+    let (r, s, h, hold_id) = a_file_at_the_holder(b"secret", true).await;
+    // Real time goes on as well, so no step comes close to 60 seconds.
+    for _ in 0..3 {
+        elapse(40).await;
+        assert_eq!(s.commit(&h, &hold_id, true).await, HoldState::Standby);
+        assert_eq!(h.deliver(&r, &hold_id).await.unwrap(), None);
+        assert!(h.state().held_for(&id(R)).unwrap().is_empty());
+    }
+    // Longer than the 64 operations without a result that a session may have.
+    let (at_s, _at_h) = s.meet(&h).await;
+    for _ in 0..70 {
+        let said = at_s.commit_hold(s.state(), &hold_id, true).await;
+        assert_eq!(said.unwrap().unwrap().state, HoldState::Standby);
+    }
+    // Only a renewal is free. Anything else still ends the session.
+    let mut asked = 0;
+    while let Ok(Some(said)) = at_s.settle_hold(s.state(), &hold_id).await {
+        assert_eq!(said.state, HoldState::Standby);
+        asked += 1;
+        assert!(asked <= 64);
+    }
+    assert_eq!(s.settle(&h, &hold_id).await, HoldState::Standby);
+    // After a restart the holder counts from the start.
+    elapse(40).await;
+    let (s, h) = (s.restart(None).await, h.restart(None).await);
+    for seconds in [0, 40] {
+        elapse(seconds).await;
+        assert_eq!(h.deliver(&r, &hold_id).await.unwrap(), None);
+    }
+    elapse(20).await;
+    assert_eq!(h.state().held_for(&id(R)).unwrap().len(), 1);
+    // There is no way back.
+    assert_eq!(s.commit(&h, &hold_id, true).await, HoldState::Held);
+    assert_eq!(h.deliver(&r, &hold_id).await.unwrap(), Some(Outcome::Saved));
+    assert_eq!(s.settle(&h, &hold_id).await, HoldState::Saved);
+}
+
+/// Also when the holder never hears the `stop`.
+#[tokio::test]
+async fn a_file_that_arrived_directly_is_not_saved_again() {
+    for stop_arrives in [true, false] {
+        let (r, s, h, hold_id) = a_file_at_the_holder(b"secret", true).await;
+        r.answers_direct(Ok(()));
+        assert!(s.send_direct(&r, b"secret").await.arrived());
+        assert!(s.state().stop_hold(&hold_id).unwrap());
+        if stop_arrives {
+            assert_eq!(s.settle(&h, &hold_id).await, HoldState::Gone);
+        } else {
+            let came = r.app.gate.seen.load(Ordering::SeqCst);
+            elapse(60).await;
+            assert_eq!(h.deliver(&r, &hold_id).await.unwrap(), Some(Outcome::Saved));
+            assert_eq!(r.app.gate.seen.load(Ordering::SeqCst), came);
+            assert_eq!(s.settle(&h, &hold_id).await, HoldState::Saved);
+        }
+        assert_eq!((h.held(), h.private_files()), (0, 0));
+        assert!(r.app.brought.lock().unwrap().is_empty(), "asked twice");
+        assert_eq!(r.inbox(), [("private.txt".into(), b"secret".to_vec())]);
+    }
+}
+
+#[tokio::test]
+async fn a_direct_offer_that_fails_leaves_it_to_the_holder_and_a_no_ends_both() {
+    for reason in [DeclineReason::Busy, DeclineReason::UserDeclined] {
+        let (r, s, h, hold_id) = a_file_at_the_holder(b"secret", true).await;
+        r.answers_direct(Err(reason));
+        assert_eq!(s.send_direct(&r, b"secret").await.declined, Some(reason));
+        if reason == DeclineReason::UserDeclined {
+            assert!(s.state().stop_hold(&hold_id).unwrap());
+            assert_eq!(s.settle(&h, &hold_id).await, HoldState::Gone);
+            elapse(60).await;
+            let said = h.deliver(&r, &hold_id).await;
+            assert!(matches!(said, Err(Error::Unsupported(_))), "{said:?}");
+            assert!(r.app.brought.lock().unwrap().is_empty(), "asked twice");
+            assert!(r.inbox().is_empty());
+        } else {
+            assert_eq!(s.commit(&h, &hold_id, false).await, HoldState::Held);
+            assert_eq!(h.deliver(&r, &hold_id).await.unwrap(), Some(Outcome::Saved));
+            assert_eq!(r.inbox().len(), 1);
+        }
+    }
+}
+
+/// The holder presents the file too early, in the middle of the direct attempt.
+#[tokio::test(flavor = "multi_thread")]
+async fn both_ways_at_once_save_one_file() {
+    let bytes = content(4 << 20);
+    let (r, s, h, hold_id) = a_held_file(&bytes).await;
+    r.answers_direct(Ok(()));
+    r.app.gate.most.store(2 << 20, Ordering::SeqCst);
+    let early = async {
+        r.app.gate.reached().await;
+        assert_eq!(h.deliver(&r, &hold_id).await.unwrap(), None);
+        r.app.gate.open.send_replace(true);
+    };
+    let (sent, ()) = tokio::join!(s.send_direct(&r, &bytes), early);
+    assert!(sent.arrived());
+    assert_eq!(h.deliver(&r, &hold_id).await.unwrap(), Some(Outcome::Saved));
+    assert!(r.app.brought.lock().unwrap().is_empty(), "asked twice");
+    assert!(r.inbox() == [("private.txt".into(), bytes)]);
+}
+
+/// R takes the direct offer when half of the file is at H.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paused_upload_goes_on_or_is_stopped() {
+    let bytes = content(8 << 20);
+    for direct in [true, false] {
+        let (r, s, h) = three().await;
+        h.state().set_hold_rate(None, Some(2 << 20)).unwrap();
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&bytes).unwrap();
+        let (placed, item) = (place(&s, &file), upload_item());
+        let (name, sender_key) = (&placed.hold_id, key(S));
+        let snapshot = v2::hold::Snapshot {
+            file: &mut file,
+            version: "v1",
+            item: &item,
+        };
+        let stops = Canceller::default();
+        let received = || h.state().hold_received(&id(S), name).unwrap().unwrap_or(0);
+        let (at_s, _at_h) = s.meet(&h).await;
+        let half = async {
+            until("half of the upload", || received() >= 3 << 20).await;
+            stops.pause(PauseReason::UserPaused);
+        };
+        let upload = at_s.upload_hold(s.state(), &sender_key, name, &snapshot, true, stops.token());
+        let (paused, ()) = tokio::join!(upload, half);
+        assert_eq!(paused.unwrap(), None);
+        assert!((3 << 20..placed.sealed_bytes).contains(&received()));
+        if direct {
+            r.answers_direct(Ok(()));
+            assert!(s.send_direct(&r, &bytes).await.arrived());
+            assert!(s.state().stop_hold(name).unwrap());
+            assert_eq!(s.settle(&h, name).await, HoldState::Gone);
+            assert_eq!(h.private_files(), 0);
+        } else {
+            h.state().set_hold_rate(None, None).unwrap();
+            let never = Cancel::never();
+            let upload = at_s.upload_hold(s.state(), &sender_key, name, &snapshot, false, never);
+            assert_eq!(upload.await.unwrap().unwrap().state, HoldState::Held);
+            assert_eq!(received(), placed.sealed_bytes, "it began again");
+            assert_eq!(h.deliver(&r, name).await.unwrap(), Some(Outcome::Saved));
+        }
+        assert!(r.inbox() == [("private.txt".into(), bytes.clone())]);
+    }
+}
+
+/// S hands a file over on standby and then ends that, while one of the two dies
+/// before or after one of its writes. In the end R gets the file once.
+#[tokio::test(flavor = "multi_thread")]
+async fn either_peer_may_die_at_every_write_of_a_hand_off_on_standby() {
+    let mut cases = tokio::task::JoinSet::new();
+    let mut died = [0; 3];
+    for nth in 1..=12 {
+        for after in [false, true] {
+            for (at, key) in ["hold-sent", "hold-room"].into_iter().enumerate() {
+                if cases.len() == 8 {
+                    died[cases.join_next().await.unwrap().unwrap()] += 1;
+                }
+                let fault = Fault { key, nth, after };
+                cases.spawn(async move {
+                    // More than there are writes counts for neither.
+                    if die_in_a_hand_off(at, fault).await {
+                        at
+                    } else {
+                        2
+                    }
+                });
+            }
+        }
+    }
+    while let Some(case) = cases.join_next().await {
+        died[case.unwrap()] += 1;
+    }
+    // Each at more than the reservation, the commit and the end of standby, and
+    // at its last write too.
+    assert!(died[..2].iter().all(|n| (8..24).contains(n)), "{died:?}");
+}
+
+/// Whether the device got as far as that write.
+async fn die_in_a_hand_off(at: usize, fault: Fault) -> bool {
+    let what = format!("{} {} {}", fault.key, fault.nth, fault.after);
+    let bytes = content(5000);
+    let (r, mut s, mut h) = three().await;
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(&bytes).unwrap();
+    let hold_id = place(&s, &file).hold_id;
+    match at {
+        0 => s = s.restart(Some(fault)).await,
+        _ => h = h.restart(Some(fault)).await,
+    }
+    let mut died = false;
+    let mut done = false;
+    for _ in 0..3 {
+        let (at_s, _at_h) = s.meet(&h).await;
+        let (state, name) = (s.state().clone(), hold_id.clone());
+        let mut file = file.try_clone().unwrap();
+        // A task of its own, because a write that kills it panics.
+        let act = tokio::spawn(async move {
+            let snapshot = v2::hold::Snapshot {
+                file: &mut file,
+                version: "v1",
+                item: &upload_item(),
+            };
+            let (never, ours) = (Cancel::never(), key(S));
+            let upload = at_s.upload_hold(&state, &ours, &name, &snapshot, true, never);
+            upload.await?;
+            at_s.commit_hold(&state, &name, false).await
+        });
+        let act = tokio::time::timeout(Duration::from_secs(5), act).await;
+        let dead = [&s, &h].map(|d| d.dead.load(Ordering::SeqCst));
+        done = matches!(act, Ok(Ok(Ok(Some(p)))) if p.state == HoldState::Held);
+        if done && dead == [false; 2] {
+            break;
+        }
+        died |= dead[at];
+        (s, h) = (s.restart(None).await, h.restart(None).await);
+    }
+    assert!(done, "{what}: {:?}", s.placement(&hold_id));
+    // Its death at a later write is no case of this test.
+    let (s, h) = (s.restart(None).await, h.restart(None).await);
+    let said = h.deliver(&r, &hold_id).await.unwrap();
+    assert_eq!(said, Some(Outcome::Saved), "{what}");
+    assert!(r.inbox() == [("private.txt".into(), bytes)], "{what}");
+    assert_eq!((h.held(), h.private_files()), (0, 0), "{what}");
+    assert_eq!(s.settle(&h, &hold_id).await, HoldState::Saved, "{what}");
+    died
+}
+
+/// S places this file at H for R, and has not asked yet.
+fn place(s: &Device, file: &std::fs::File) -> HoldPlacement {
+    let snapshot = v2::hold::Snapshot {
+        file: &mut file.try_clone().unwrap(),
+        version: "v1",
+        item: &upload_item(),
+    };
+    let ends = now_ms() + 86_400_000;
+    let state = s.state();
+    let placed = state.place_hold_file(&id(S), &id(HOLDER), &id(R), &snapshot, ends);
+    placed.unwrap().unwrap()
+}
+
 /// How many bytes are in the files below `path`.
 fn walk(path: &Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(path) else {
@@ -1382,13 +1708,15 @@ async def main():
         elif order == "held":
             said = peer.room.held()
         elif order == "upload":
-            holder, recipient, ends = args
+            holder, recipient, ends, standby = args
             snapshot = seal.Snapshot("v1", seal.Item("delivery", "item", "private.txt", None))
             with (Path(sys.argv[1]) / "generated").open("w+b") as source:
                 source.write(b"x" * 2048)
                 source.flush()
                 name = peer.placements.place_file(peer.id, holder, recipient, snapshot, source, ends)
-                said = await session.upload_hold(name, snapshot, source)
+                said = await session.upload_hold(name, snapshot, source, standby=standby)
+        elif order == "commit":
+            said = await session.commit_hold(args[0], standby=args[1])
         elif order == "place":
             said = peer.placements.place(peer.id, *args)
         elif order == "stop":
@@ -1614,7 +1942,7 @@ async fn rust_and_python_ask_each_other_for_room() {
             }
             assert_eq!(rust.state().hold_usage().unwrap().placements, 1);
             assert_eq!(
-                python.order(&json!(["upload", id(HOLDER), id(R), ends])),
+                python.order(&json!(["upload", id(HOLDER), id(R), ends, false])),
                 json!("held")
             );
             assert_eq!(rust.state().hold_usage().unwrap().held, 1);
@@ -1663,7 +1991,14 @@ async fn rust_and_python_ask_each_other_for_room() {
                 .unwrap()
                 .unwrap();
             let outcome = session
-                .upload_hold(rust.state(), &key(S), &placed.hold_id, &snapshot)
+                .upload_hold(
+                    rust.state(),
+                    &key(S),
+                    &placed.hold_id,
+                    &snapshot,
+                    false,
+                    Cancel::never(),
+                )
                 .await
                 .unwrap()
                 .unwrap();
@@ -1718,7 +2053,7 @@ async fn python_picks_up() {
 
     let bytes = content((1 << 20) + 5);
     let (at_s, _at_h) = s.meet(&h).await;
-    let hold_id = place_over(&at_s, &s, &id(HOLDER), &python.id, &bytes).await;
+    let hold_id = place_over(&at_s, &s, &id(HOLDER), &python.id, &bytes, false).await;
     let at_h = python.meets(&h).await;
     let sender = id(S);
     let deliver = || at_h.deliver_hold(h.state(), &sender, &hold_id);
@@ -1749,9 +2084,14 @@ async fn python_holds() {
 
     let bytes = content((1 << 20) + 5);
     let at_s = python.meets(&s).await;
-    let hold_id = place_over(&at_s, &s, &python.id, &id(R), &bytes).await;
+    let hold_id = place_over(&at_s, &s, &python.id, &id(R), &bytes, true).await;
     python.meets(&r).await;
     let deliver = json!(["deliver", id(S), hold_id]);
+    assert_eq!(python.order(&deliver), json!("later"));
+    for (standby, state) in [(true, HoldState::Standby), (false, HoldState::Held)] {
+        let said = at_s.commit_hold(s.state(), &hold_id, standby).await;
+        assert_eq!(said.unwrap().unwrap().state, state);
+    }
     assert_eq!(python.order(&deliver), json!("saved"));
     assert!(r.inbox() == [("private.txt".into(), bytes)]);
     assert_eq!(python.order(&json!(["held"])), json!(0));
@@ -1776,16 +2116,21 @@ async fn python_sends() {
     assert!(at_r.settle_holding(r.state(), &key(R)).await.unwrap());
     python.meets(&h).await;
     let ends = now_ms() + 3_600_000;
-    let upload = json!(["upload", id(HOLDER), id(R), ends]);
-    assert_eq!(python.order(&upload), json!("held"));
+    let upload = json!(["upload", id(HOLDER), id(R), ends, true]);
+    assert_eq!(python.order(&upload), json!("standby"));
     let hold_id = python.order(&json!(["placed"]))[0]
         .as_str()
         .unwrap()
         .to_owned();
 
     let (at_h, _at_r) = h.meet(&r).await;
-    let said = at_h.deliver_hold(h.state(), &there, &hold_id).await;
-    assert_eq!(said.unwrap(), Some(Outcome::Saved));
+    let deliver = || at_h.deliver_hold(h.state(), &there, &hold_id);
+    assert_eq!(deliver().await.unwrap(), None);
+    for (standby, state) in [(true, "standby"), (false, "held")] {
+        let commit = json!(["commit", hold_id, standby]);
+        assert_eq!(python.order(&commit), json!(state));
+    }
+    assert_eq!(deliver().await.unwrap(), Some(Outcome::Saved));
     assert_eq!(r.inbox(), [("private.txt".into(), vec![b'x'; 2048])]);
     let settle = json!(["settle_hold", hold_id]);
     assert_eq!(python.order(&settle), json!("saved"));

@@ -31,19 +31,22 @@ impl Drop for Delivery {
 
 impl State {
     /// The files that this peer holds for `recipient`, by sender and `hold_id`.
+    /// Not those on standby, which their senders try to bring themselves.
     /// Bring each with [`Persistent::deliver_hold`](crate::v2::Persistent::deliver_hold)
     /// when the two meet.
     pub fn held_for(&self, recipient: &str) -> Result<Vec<(String, String)>> {
         let _peers = self.alone()?;
         let shelf = self.live_shelf(crate::now_ms())?;
         let held = shelf.placed.into_iter().filter(|p| {
-            let whole = p.upload.as_ref().is_some_and(|u| u.committed.is_some());
+            let whole = |u: &Upload| u.committed.is_some() && !u.standby;
+            let whole = p.upload.as_ref().is_some_and(whole);
             whole && !p.stopping && p.recipient == recipient
         });
         Ok(held.map(|p| (p.sender, p.hold_id)).collect())
     }
 
-    /// Starts to bring a held file to `recipient`. `None`: a delivery of it runs.
+    /// Starts to bring a held file to `recipient`. `None`: a delivery of it runs,
+    /// or it is on standby.
     pub(crate) fn begin_delivery(
         self: &Arc<Self>,
         sender: &str,
@@ -55,11 +58,15 @@ impl State {
         let whole = shelf.placed.iter().find_map(|p| {
             let upload = p.upload.as_ref()?;
             let fits = p.is(sender, hold_id) && p.recipient == recipient && !p.stopping;
-            fits.then_some((p, upload.file, upload.committed.as_ref()?, &upload.digest))
+            fits.then_some((p, upload, upload.committed.as_ref()?))
         });
-        let Some((placed, file, evidence, digest)) = whole else {
+        let Some((placed, upload, evidence)) = whole else {
             return Err(Error::Unsupported("a file that is not held for this peer"));
         };
+        if upload.standby {
+            return Ok(None);
+        }
+        let file = upload.file;
         let cancel = Canceller::default();
         {
             let mut uploads = lock(&self.uploads);
@@ -84,7 +91,7 @@ impl State {
             hold_id: hold_id.into(),
             recipient: recipient.into(),
             sealed_bytes: placed.sealed_bytes,
-            sealed_blake3: digest.clone().unwrap_or_default(),
+            sealed_blake3: upload.digest.clone().unwrap_or_default(),
             expires_at_ms: placed.expires_at_ms,
             cancel,
         }))

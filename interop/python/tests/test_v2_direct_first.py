@@ -8,6 +8,7 @@ import pytest
 from test_v2_holding import meet
 from test_v2_pickup import B, run, trio
 
+from peerdrop_py.rules import Lost
 from peerdrop_py.v2 import room, upload
 from peerdrop_py.v2.pause import Stop, Stops
 
@@ -65,6 +66,8 @@ def test_standby_lasts_as_long_as_it_is_renewed(tmp_path, monkeypatch):
                 clock.at += 59
                 assert await t.deliver(id) == "later"
                 assert await ours.commit_hold(id, standby=True) == "standby"
+            for _ in range(70):  # more than the operations without a result that a session may have
+                assert await ours.commit_hold(id, standby=True) == "standby"
             assert stored.read_bytes() == before and not t.asked
             assert await ours.settle_hold(id) == "standby"
             clock.at += 60
@@ -81,6 +84,31 @@ def test_standby_lasts_as_long_as_it_is_renewed(tmp_path, monkeypatch):
             assert t.s.placements.commit(id, standby=True) is None
             assert await t.deliver(id) == "saved"
             await ours.end()
+
+    run(go())
+
+
+def test_only_a_renewal_is_free(tmp_path):
+    """Any other answer to a `commit` counts as an operation that came to nothing."""
+
+    async def go():
+        async with trio(tmp_path) as t, t.sender() as s:
+            path = t.source()
+            id, snapshot = t.place(s, path)
+            ours, _ = await meet(s, t.h)
+            with path.open("rb") as source:
+                assert await ours.upload_hold(id, snapshot, source, standby=True) == "standby"
+            commit = t.s.placements.commit(id, standby=True)
+            assert commit
+            denied = 0
+            with pytest.raises(Lost):
+                while denied <= 64:
+                    said = await ours._ask_hold(commit | {"envelope": "another"})
+                    if not said:
+                        raise Lost
+                    assert said["state"] == "denied"
+                    denied += 1
+            assert 0 < denied <= 64 and state(t, id) == "standby"
 
     run(go())
 
@@ -174,6 +202,9 @@ def test_the_recipient_accepts_directly_in_the_middle_of_the_upload(tmp_path, mo
                 [p] = t.h[0].room._load()[1]
                 kept = p["offset"]
                 assert state(t, id) == "partial" and 0 < kept < p["sealed_bytes"]
+                # A commit now would be the end of this upload, so none is sent.
+                assert await ours.commit_hold(id) == "reserved"
+                assert "commit_sent" not in t.s.placements._load(1)[id]
                 if arrives:
                     lets_in(t)
                     assert [i["status"] for i in (await direct(t, s, path))["items"]] == ["saved"]

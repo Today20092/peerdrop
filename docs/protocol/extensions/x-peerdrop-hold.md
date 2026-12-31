@@ -5,11 +5,10 @@ Settled for building in [#263](https://github.com/Today20092/peerdrop/issues/263
 [the five rules](#the-five-rules), [what others can learn](#what-a-holder-and-a-stranger-can-learn-or-do)
 and [the slices](#build-it-in-slices).
 [ADR 0003](../../adr/0003-offline-delivery.md) accepts the experiment. Nothing here is
-required for v2.0. [Slices 1 to 6](#build-it-in-slices) cover signed permissions and results,
+required for v2.0. [Slices 1 to 7](#build-it-in-slices) cover signed permissions and results,
 giving and withdrawing permission, reserving space, sealing and opening a file locally,
-hand-off through `held`, and the pickup ([§11.11](../peerdrop-v2.md#1111-holding-on-a-chosen-device-x-peerdrop-hold)).
-They end with the pickup: R fetches the file from H while S is away, and signs how it ended.
-Direct delivery beside a held copy is still open. No person outside the project has reviewed
+hand-off through `held`, the pickup, and trying R directly while H keeps its copy on standby
+([§11.11](../peerdrop-v2.md#1111-holding-on-a-chosen-device-x-peerdrop-hold)). No person outside the project has reviewed
 the cryptography.
 The [v2 specification](../peerdrop-v2.md) still governs every ordinary transfer. See [alternatives and precedents](../../research-holding-2026-12-27.md).
 
@@ -243,7 +242,7 @@ answer is `full`. Free space is what the disk has now, less what is reserved and
 and not a question to a person. After that nothing is reserved and H gives no answer.
 
 **Strangers.** A holder that takes unknown senders says so in its app, off by default. It lets
-a stranger open a session for `reserve`, `commit`, `activate`, `status`, `stop` and the one reserved upload.
+a stranger open a session for `reserve`, `commit`, `status`, `stop` and the one reserved upload.
 Its ordinary inbox stays closed to them. A permission doesn't protect H from abuse:
 anybody can make two keys and sign one. H is protected by its limits in all, by
 address and for each sender, which hold before anything is stored. Limits for each
@@ -372,7 +371,7 @@ peers, generated files and a temporary `PEERDROP_HOME`.
 | **4**, built | **Seal and open.** The key for sealing in the permission, the segments, the proof and the envelope, as functions without network. Several AI models review it, each on its own | Vectors for both peers. Empty, one segment, exact edges. Start again at a segment without reading the ones before it. Changed source, moved, missing and cut segments, wrong recipient |
 | **5**, built | **Hand off.** Upload, resume, `commit`, speed limit and cleanup, up to `held` | Cut at 50 %, restart H, lose the answer to `commit`. Set H's clock back and forward during an upload: the placement stays. A changed file is refused. No second full copy at S |
 | **6**, built | **Pick up.** `present` from a holder that R doesn't know, resume, save, result, deadline and stop during a pickup | S is off after hand-off. All five rules end to end, each table row above. One S with many holder keys gets no more prompts. No unknown holder gets in after the last `any` has ended. A permission for another holder, sender or size is refused, also while `any` is on for another S. A save whose reply was lost stays `saved` after R takes the permission back. One saved file and its digest. Both peers in all three roles |
-| 7 | **Direct delivery first.** Standby, `activate`, and one record for both ways | Accept directly at 50 % and just after `commit`. Direct failure. Never two saved files |
+| **7**, built | **Direct delivery first.** Standby, how it ends, and one record for both ways | Accept directly at 50 % and just after `commit`. Direct failure, and a no. A missed renewal, a restart, a lost `stop`, and an H without standby. Never two saved files |
 | 8 | **Show it outside.** An example program that uses only the public library, and the measured 10 GB run on a phone and a desktop | [The trial below](#how-to-decide-whether-to-build-it) |
 
 Slice 1 comes first because it is useful alone: an app that already carries its own messages
@@ -493,8 +492,7 @@ names are proposed extension fields and states only. They add no v2 result codes
 | `revoke` | R to S with `permission_id` | S stops using it and replies `revoked`, also for one that it doesn't have. It remembers the ID, because an `allow` can arrive after its `revoke`. |
 | `reserve` | S to H with `recipient`, `upload_id`, `sealed_bytes`, `expires_at_ms` and `permission` | [Check, ask the app, then](#3-the-holders-app-decides-first) atomically charge quota and reserve space. Return `reserved` with `reserve_until_ms`, `expires_at_ms` and optional `max_rate`, `full`, `denied` or the current state on replay. |
 | Ordinary upload | S to H on a separate v2 operation after H echoes `upload_id` | Set `x-peerdrop-hold` to `hold_id` and `delivery_id` to `upload_id`. Accept exactly one opaque file named `0` of the reserved size from that sender. H rechecks space and authority, verifies and durably stages it. |
-| `commit` | S to H with `upload_id`, `sealed_blake3`, `envelope`, `proof` and `standby` | Check stored file, sender evidence and deadline. Persist the file and recovery record before answering `held` or `standby`. Incomplete data stays `partial`. |
-| `activate` | S to H | Move a complete standby to `held`. Only an active holder can offer pickup. |
+| `commit` | S to H with `upload_id`, `sealed_blake3`, `envelope`, `proof` and `standby` | Check stored file, sender evidence and deadline. Persist the file and recovery record before answering `held` or `standby`. Incomplete data stays `partial`. The same `commit` again renews a standby, or ends it with `standby: false`. |
 | `present` | H to R with `pickup_id`, `permission`, `proof` and `envelope` | R makes [its checks](#1-the-recipients-permission), then reads its delivery record. H sends it again after every end of the pickup, and so gets the result or asks for a lost one. Return `ready`, `later`, or `ended` with a signed `result`. Silence never means refusal. |
 | Ordinary pickup | H to R on a separate v2 operation | Bind `pickup_id` as above. R reserves working and final space, asks for consent as needed and accepts the matching offer only. Verify, decrypt and commit under [storage rules](../../bindings/storage.md). |
 | A result | No operation of its own. It is in the replies `ended` to `present`, and to whatever S asks H or R | H and S store it before they act on it. S verifies R's signature even when H forwards it. |
@@ -544,15 +542,16 @@ paths, timestamps and other plaintext hints in outer offers. A transport-level
 ## Races and recovery
 
 **Direct acceptance halfway through.** Stop reading for H immediately. After
-upload acceptance use §6.6 `pause` when negotiated. Otherwise cancel the whole
-upload under §6.7 and reconcile its outcome. A paused prefix remains charged
+upload acceptance use §6.6 `pause` when negotiated. Otherwise end the session. A
+`cancel` would delete the prefix. A paused prefix remains charged
 until its idle deadline. On direct failure revalidate and resume, or reserve
 again if the partial was removed. On direct save send `stop`, including to an
 unconfirmed holder. Never delete a committed recipient file.
 
 **The hand-off wins the race.** While a direct offer is outstanding, commit as
-standby. S renews suppression with a repeated identical standby commit while the
-direct attempt is live. On direct failure S activates it. After a missed heartbeat
+standby, if H [says that it knows that](../peerdrop-v2.md#direct-first). S renews
+suppression with the same commit while the direct attempt is live. On direct failure
+S sends it with `standby: false`. After R's person declined the direct offer, S sends `stop`. After a missed heartbeat
 H can present it when authorized, even if S went offline. Never turn a held
 copy back into standby on replay. R serializes direct and held attempts against
 one durable original item record before prompting or writing. If one is in
@@ -589,7 +588,7 @@ discard files. It must never gain plaintext or the ability to forge a save.
 
 The public PeerDrop host interface should let any app supply an eligible source,
 choose a holder, apply permissions and quotas, observe placement separately from
-recipient results, pause, activate, reconcile and stop. The app owns device
+recipient results, pause, commit, reconcile and stop. The app owns device
 selection, notifications, retention preferences and history. Demonstrate this
 from a standalone client before [Waft adoption](https://github.com/Today20092/waft/issues/843)
 of a released interface. A second replica would require explicit authorization

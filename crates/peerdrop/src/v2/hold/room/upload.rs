@@ -26,6 +26,8 @@ pub(crate) struct Uploads {
     /// The files that are on their way to their recipients.
     pub(super) sending: HashMap<FileId, crate::control::Canceller>,
     counted: HashMap<FileId, Instant>,
+    /// When each standby was renewed, or this process first saw it.
+    renewed: HashMap<FileId, Instant>,
     running: bool,
     total: Option<crate::control::Pace>,
     rates: HashMap<(String, String), crate::control::Pace>,
@@ -117,7 +119,9 @@ impl State {
             {
                 return true;
             }
-            lock(&self.uploads).counted.remove(&u.file);
+            let mut uploads = lock(&self.uploads);
+            uploads.counted.remove(&u.file);
+            uploads.renewed.remove(&u.file);
             false
         });
         if shelf.removing.len() != before {
@@ -189,6 +193,20 @@ impl State {
         changed
     }
 
+    /// A copy whose sender went silent is held from now on, for good.
+    pub(super) fn end_standby(&self, shelf: &mut Shelf, now: Instant) -> bool {
+        let mut uploads = lock(&self.uploads);
+        let mut changed = false;
+        for u in shelf.placed.iter_mut().filter_map(|p| p.upload.as_mut()) {
+            if u.standby {
+                let last = *uploads.renewed.entry(u.file).or_insert(now);
+                u.standby = now.saturating_duration_since(last) < STANDBY;
+                changed |= !u.standby;
+            }
+        }
+        changed
+    }
+
     pub(crate) fn recover_uploads(self: &Arc<Self>) {
         if std::mem::replace(&mut lock(&self.uploads).running, true) {
             return;
@@ -255,7 +273,7 @@ impl State {
             let over = shelf.terminal("commit", from, id);
             return Ok(over.unwrap_or_else(|| say(UNKNOWN)));
         };
-        if standby || *upload != p.upload_id {
+        if *upload != p.upload_id {
             return Ok(say(DENIED));
         }
         let Some(u) = &p.upload else {
@@ -266,11 +284,21 @@ impl State {
             proof: proof.clone(),
         };
         if let Some(saved) = &u.committed {
-            return Ok(if saved == &evidence && u.digest.as_ref() == Some(t) {
-                p.reply("commit")
-            } else {
-                say(DENIED)
-            });
+            if saved != &evidence || u.digest.as_ref() != Some(t) {
+                return Ok(say(DENIED));
+            }
+            let ends = u.standby && !standby;
+            if u.standby && standby {
+                lock(&self.uploads).renewed.insert(u.file, Instant::now());
+            }
+            if ends && let Some(u) = &mut p.upload {
+                u.standby = false;
+            }
+            let reply = p.reply("commit");
+            if ends {
+                self.save_shelf(&mut shelf)?;
+            }
+            return Ok(reply);
         }
         let Ok(permission) = Permission::read(&p.permission, &p.recipient) else {
             return Ok(say(DENIED));
@@ -305,7 +333,12 @@ impl State {
             return Ok(say(DENIED));
         }
         // The receiver hashed the resumed prefix and every new byte before sync.
-        p.upload.as_mut().ok_or(Error::Unexpected)?.committed = Some(evidence);
+        let u = p.upload.as_mut().ok_or(Error::Unexpected)?;
+        u.committed = Some(evidence);
+        u.standby = standby;
+        if standby {
+            lock(&self.uploads).renewed.insert(u.file, Instant::now());
+        }
         let reply = p.reply("commit");
         self.save_shelf(&mut shelf)?;
         Ok(reply)

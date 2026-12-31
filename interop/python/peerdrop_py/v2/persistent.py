@@ -305,6 +305,8 @@ class Session:
                 elif message["op"] == "stop":
                     self._reserved.pop(message["hold_id"], None)
                 await control.say(reply)
+                # A sender renews its standby as long as its direct attempt runs.
+                reserved |= (reply["op"], reply["state"]) == ("commit", "standby")
             return reserved
         known = bool(peer.trust.paired(recipient))
         reply = peer.holds.answer(message, peer.id, recipient, known)
@@ -447,10 +449,11 @@ class Session:
         await sending.attempt(self.run_sending(sending, wishes=wishes))
         if not sending.whole.get("0") or sending.results.get("0", {}).get("status") != "saved":
             return None
+        placements.uploaded(id)
         return await self.commit_hold(id, standby=standby)
 
     async def commit_hold(self, id, *, standby=False) -> str | None:
-        """As the sender, after the upload: what the holder does with the whole file. With `standby` it
+        """As the sender, after the whole upload: what the holder does with the file. With `standby` it
         does not present it for 60 seconds, so call this about every 20 while the direct attempt runs.
         Without, it presents it from now on, and that is for good. Its state after that, or None
         without a reply. After a direct save, or a no of the recipient's person, stop it instead."""

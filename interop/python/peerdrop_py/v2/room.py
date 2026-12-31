@@ -753,9 +753,17 @@ class Placements(Records):
             self._store(sent)
 
     @whole
+    def uploaded(self, id):
+        """The holder confirmed the transport of the whole sealed file."""
+        sent = self._load(now_ms())
+        sent[id]["uploaded"] = True
+        self._store(sent)
+
+    @whole
     def commit(self, id, now=None, *, standby=False):
         """Record a possible hand-off before the first byte of commit can leave. None if it can't be sent
-        now, also on standby to a holder that did not say that it knows that."""
+        now: never before the whole upload, which could not go on after it, nor on standby to a holder
+        that did not say that it knows that."""
         now = now_ms() if now is None else now
         if (self.due(id, now) or {}).get("op") != "status":
             return None
@@ -764,7 +772,8 @@ class Placements(Records):
         waits = p["state"] == "standby"
         if not (waits or p["state"] == "reserved" and not p.get("confirmed")) or not p.get("evidence"):
             return None
-        if standby and not (waits or p.get("has_standby")):
+        whole = p.get("uploaded") or p.get("commit_sent")
+        if not whole or standby and not (waits or p.get("has_standby")):
             return None
         r = p["request"]
         proof = seal.verify(r["recipient"], p["holder"], id, r["sender"], r["permission"], p["evidence"])

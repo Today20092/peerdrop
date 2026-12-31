@@ -2055,7 +2055,7 @@ S may offer the file to R itself while H gets or has its copy. A direct save nee
 
 **Commit on standby.** H checks and stores a `commit` with `standby: true` like any other, stores that the file is on standby, and answers `standby`. For the deadline, the quota, `status`, `stop`, a drop and the cleanup, the placement is a held one.
 
-**Renewal.** While its direct attempt runs, S repeats the `commit` with `standby: true` about every 20 seconds. H counts 60 seconds of elapsed time from the last one, or from its own start after a restart. A renewal changes nothing else: not the deadline, not the retry budget, nothing on disk.
+**Renewal.** While its direct attempt runs, S repeats the `commit` with `standby: true` about every 20 seconds. H counts 60 seconds of elapsed time from the last one, or from its own start after a restart. So a renewal is no operation that came to nothing (§4.2). It changes nothing else: not the deadline, not the retry budget, nothing on disk.
 
 **The end of standby.** The copy becomes held when S sends the same `commit` with `standby: false`, or when the 60 seconds are over. H stores that before it says `held` or presents the file. **A held copy never goes back to standby**: a later `standby: true` gets `held`.
 
