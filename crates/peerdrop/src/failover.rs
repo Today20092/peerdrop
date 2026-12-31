@@ -44,6 +44,8 @@ struct Suspect {
     relay: RelayUrl,
     /// It has been silent for so long that it may be dead.
     dead: bool,
+    /// How long an answer over it may take.
+    patience: Duration,
 }
 
 impl Watched {
@@ -84,6 +86,7 @@ impl Watched {
         Some((self.quiet >= limit / 2).then(|| Suspect {
             relay,
             dead: self.quiet >= limit,
+            patience: (SILENT / 2).max(far * ROUND_TRIPS),
         }))
     }
 
@@ -145,7 +148,7 @@ pub(crate) fn watch_dialled(node: &Node, conn: &Connection, addr: EndpointAddr) 
             let Some(look) = watched.look() else {
                 return;
             };
-            let Some(Suspect { relay, dead }) = look else {
+            let Some(Suspect { relay, dead, .. }) = look else {
                 asked = None;
                 continue;
             };
@@ -208,7 +211,8 @@ pub(crate) fn watch_served(node: &Node, server: &Server) -> AbortOnDropHandle<()
                 }
                 let question = &asked[&suspect.relay];
                 // Another peer's silence may have asked it only just now.
-                let unanswered = !question.answered.is_finished() && question.age >= SILENT / 2;
+                let unanswered =
+                    !question.answered.is_finished() && question.age >= suspect.patience;
                 if suspect.dead && unanswered {
                     let another = |s: &RelayStatus| *s.url() != suspect.relay;
                     if homes.iter().any(|s| s.is_connected() && another(s)) {
