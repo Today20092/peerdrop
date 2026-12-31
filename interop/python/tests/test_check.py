@@ -1,11 +1,16 @@
 """scripts/check.py when a build fails: ticket 7 of docs/audits/2026-12-15-peerdrop.md."""
 
+import asyncio
 import importlib.util
+import os
 import re
+import sys
 import types
+import weakref
 from pathlib import Path
 
 import pytest
+from conftest import waiting
 
 ROOT = Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location("check", ROOT / "scripts" / "check.py")
@@ -324,3 +329,41 @@ def test_only_cannot_combine_with_changed(monkeypatch):
     with pytest.raises(SystemExit) as exc:
         check.main()
     assert exc.value.code == 2
+
+
+def test_a_step_that_hangs_ends_at_its_limit_and_shows_where_it_was(capsys):
+    program = "import subprocess, sys, time\ndef waits(): time.sleep(60)\n"
+    child = f"{program}waits()"
+    parent = f"{program}subprocess.Popen([sys.executable, '-X', 'faulthandler', '-c', {child!r}])\nwaits()"
+    assert not check.step("hangs", sys.executable, "-X", "faulthandler", "-c", parent, limit=2)
+    shown = capsys.readouterr().out
+    assert shown.startswith("FAIL hangs")
+    if os.name == "posix":
+        assert shown.count("in waits") == 2  # what it started is stopped too
+
+
+def test_a_hang_shows_the_lines_of_a_library_but_not_of_pytest():
+    library, runner = (
+        '  File "/x/site-packages/iroh/iroh_ffi.py", line 3928',
+        '  File "/x/site-packages/_pytest/python.py", line 1',
+    )
+    assert check.told(["....", "HANG in test_x", library, runner]) == ["HANG in test_x", library]
+
+
+def test_a_hang_says_where_each_task_waits():
+    async def stuck():
+        await asyncio.Event().wait()
+
+    async def main():
+        async with asyncio.TaskGroup() as group:
+            task = group.create_task(stuck(), name="reader")
+            await asyncio.sleep(0)
+            told = waiting("test_x")
+            task.cancel()
+        return told
+
+    gone = weakref.proxy(lambda: None)  # a dead one must not end the search
+    told = asyncio.run(main())
+    del gone
+    assert "HANG in test_x" in told
+    assert re.search(r"reader waits in\n.*test_check\.py.* in stuck\n.*locks\.py.* in wait\n", told)
