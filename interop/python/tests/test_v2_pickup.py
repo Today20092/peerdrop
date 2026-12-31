@@ -388,6 +388,24 @@ def test_it_goes_on_after_a_cut_also_inside_a_tag(tmp_path, monkeypatch, cut):
     run(go())
 
 
+def test_a_withdrawal_after_a_cut_leaves_the_partial_to_the_usual_cleanup(tmp_path, monkeypatch):
+    async def go():
+        async with trio(tmp_path) as t:
+            id, r = await t.hand_off(t.source(os.urandom(2 * B))), t.r[0]
+            with monkeypatch.context() as patch:
+                cut_at(patch, STRIDE)
+                assert await t.deliver(id) is None
+            r.holds.choose(r.id, t.s_id, None)
+            assert await t.deliver(id) == "withdrawn"
+            assert not r.store.read("segments", [t.s_id, "album", "1"])
+            [partial] = (tmp_path / "inbox").rglob("*.part")
+            os.utime(partial, (0, 0))
+            r._prune_partials(tmp_path / "inbox")
+            assert not t.saved()
+
+    run(go())
+
+
 @pytest.mark.parametrize("damage", ["flip", "short", "gone", "digests", "other"])
 def test_it_never_goes_on_from_a_damaged_partial(tmp_path, monkeypatch, damage):
     async def go():
@@ -908,10 +926,25 @@ def test_a_record_goes_30_days_after_its_deadline(shown):
     assert kept.result(S, "short") and kept.result(S, "long")
     # Whenever it binds another one, and when it starts.
     third = shown.request("third", days=32)
-    assert shown.ask("third", request=third, at=31 * DAY) == "ended"
+    assert shown.ask("third", request=third, at=31 * DAY + room.HOUR) == "ended"
     assert not kept.result(S, "short") and kept.result(S, "long")
     kept.forget(shown.now + 32 * DAY)
     assert not kept.result(S, "long") and kept.result(S, "third")
+
+
+def test_it_looks_for_old_records_once_an_hour(shown):
+    shown.peer.trust.pin(H, [], "a holder")
+    shown.peer.holds.choose(R, S, None)
+    kept, day = shown.peer.holds, 31 * DAY
+    kept.forget(shown.now + day - 1)
+    old = shown.request("old", days=1)
+    assert shown.ask("old", request=old) == "ended"  # with a clock that was behind
+    kept.forget(shown.now + day - 1)
+    for id, at in (("second", day), ("third", day + room.HOUR - 2)):
+        assert shown.ask(id, request=shown.request(id, days=40), at=at) == "ended"
+        assert kept.result(S, "old")
+    assert shown.ask("p", request=shown.request("p", days=40), at=day + room.HOUR) == "ended"
+    assert not kept.result(S, "old")
 
 
 # --- Several processes on one home ---

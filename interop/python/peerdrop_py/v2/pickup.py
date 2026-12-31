@@ -85,6 +85,9 @@ class Pickups:
     def _settle(self, verified, outcome, now) -> dict:
         result = self.holds.settle(self.peer.store.secret_key(), verified, outcome, now)
         self._ready.pop(_key(verified), None)
+        record = self.holds._binding(verified)[1]
+        if "delivery" in record:  # nothing goes on from a cut attempt; the partial goes with the others
+            self.peer.store.remove("segments", [verified.p.sender, record["delivery"], record["item"]])
         return result
 
     async def answer(self, request, asker, address, clock=now_ms) -> tuple[dict | None, seal.Verified | None]:

@@ -6,7 +6,7 @@ use super::{
     seal::{Context, Evidence, Item, Verified},
 };
 use crate::now_ms;
-use crate::state::{Result, State, StateError};
+use crate::state::{Result, State, StateError, lock};
 use crate::v2::Trust;
 use iroh::SecretKey;
 use serde::{Deserialize, Serialize};
@@ -32,6 +32,7 @@ pub enum Opening {
 const ACCEPTED: &str = "hold-accepted-";
 /// How long a placement stays bound after its deadline: 30 days.
 const REMEMBERED_MS: u64 = 2_592_000_000;
+const HOUR_MS: u64 = 3_600_000;
 
 /// What this recipient keeps of a placement: digests and ids, and no name, path
 /// or key. While it is there, no other placement has this pair of sender and
@@ -128,8 +129,16 @@ impl State {
         Ok(())
     }
 
-    /// Forgets the placements whose deadline is 30 days over. Hold `peers`.
+    /// Forgets the placements whose deadline is 30 days over, at most once an
+    /// hour, as it reads the record of each. Hold `peers`.
     pub(super) fn forget_accepted(&self, now_ms: u64) -> Result<()> {
+        {
+            let mut last = lock(&self.forgot_ms);
+            if now_ms == 0 || (*last..last.saturating_add(HOUR_MS)).contains(&now_ms) {
+                return Ok(());
+            }
+            *last = now_ms;
+        }
         for name in self.storage().list(ACCEPTED)? {
             // One that can't be read binds its pair for good.
             let Ok(Some(record)) = self.get::<Record>(&name) else {
@@ -234,5 +243,41 @@ impl State {
             return Err(StateError::new(Invalid));
         }
         Ok(Opening::Verified(item))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::Memory;
+
+    /// Else each new placement would read all the others while pairing waits.
+    #[test]
+    fn it_looks_for_old_placements_once_an_hour() {
+        const NOW: u64 = 1_800_000_000_000;
+        let state = State::new(Memory::default());
+        let keep = |id: &str, ends: u64, now| {
+            let record = Record {
+                placement: [0; 32],
+                sealed: [0; 32],
+                envelope: [0; 32],
+                expires_at_ms: ends,
+                original: None,
+                result: None,
+            };
+            state
+                .keep_accepted(&accepted("s", id), &record, now)
+                .unwrap();
+        };
+        let has = |id: &str| state.get::<Record>(&accepted("s", id)).unwrap().is_some();
+        // It doesn't know the time, and that is no look.
+        keep("old", NOW - REMEMBERED_MS, 0);
+        keep("new", NOW, NOW);
+        assert!(!has("old"));
+        keep("old", NOW - REMEMBERED_MS, NOW);
+        keep("second", NOW, NOW + HOUR_MS - 1);
+        assert!(has("old"));
+        keep("third", NOW, NOW + HOUR_MS);
+        assert!(!has("old") && has("new") && has("second"));
     }
 }

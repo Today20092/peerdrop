@@ -16,11 +16,10 @@ from typing import NamedTuple
 from . import hold, seal
 from .code import Records, whole
 from .frames import Malformed
-from .holding import DAY, KEPT, TYPE, Holding, now_ms
+from .holding import DAY, HOUR, KEPT, TYPE, Holding, now_ms
 from .pause import Stop, Stops
 
 OPS = ("reserve", "status", "stop", "commit")
-HOUR = 3_600_000
 LASTS = 900_000  # a reservation without an upload: 15 minutes
 LONGEST = 30 * DAY  # from a reservation to its deadline
 ANSWER = 10  # seconds that the app has

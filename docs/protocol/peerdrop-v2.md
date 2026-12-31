@@ -2127,7 +2127,7 @@ S checks the result against its own record, and stores it. H's word alone never 
 
 For all H that its person doesn't know: 60 `present` from one address in an hour, counted as for `reserve`. The limits of §9.1 on sessions hold as well.
 
-**What R keeps.** For each placement that it bound: the digests that bind it, the original ids, the digest M of the file, its deadline and the result. No name, path or key. It deletes the record 30 days after the deadline, once it knows the time: when it starts, and whenever it binds another placement. Until then it never binds or signs the pair again.
+**What R keeps.** For each placement that it bound: the digests that bind it, the original ids, the digest M of the file, its deadline and the result. No name, path or key. It deletes the record 30 days after the deadline, once it knows the time: when it starts, and when it binds another placement, but then at most once an hour. It may keep one longer, and as long as it does, it never binds or signs the pair again. If it signs `withdrawn` or `declined` after an attempt broke off, it forgets the segment digests at once. The partial file of that attempt stays until the usual cleanup of partials (§9.2, rule 6), because a direct transfer of S may still resume from it.
 
 **What a signature doesn't hide.** A permission shows any reader that this recipient lets this sender use a holder. A result shows how a file ended. H can show anyone the permission, proof and placement fields. They can verify that S prepared a sealed file of this exact size for R. The result is also publicly verifiable.
 

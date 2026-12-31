@@ -22,7 +22,7 @@ ANY = "any"
 ROOM = 32  # live permissions of one recipient that a sender keeps, so also the most that it gets
 NAMED = ROOM // 2 - 1  # holders for one sender: with `any`, the newest and the one before it fit the room
 REMEMBERED = 64  # ids of one recipient that were taken back
-DAY = 86_400_000
+HOUR, DAY = 3_600_000, 86_400_000
 KEPT = 30 * DAY  # a result, after the deadline of its placement
 NOES = 3  # of the person to one sender within a day: then a day of quiet
 
@@ -100,6 +100,7 @@ class Holding(Records):
     file, so that each act of its person is one stored step. `from-<peer>`: what one recipient gave."""
 
     kind = "holding"
+    _forgot = 0  # when `forget` last looked
 
     # --- The recipient ---
 
@@ -273,7 +274,8 @@ class Holding(Records):
         self._bind(name, record | original, now)
 
     def _bind(self, name, record, now):
-        if not (self.folder / f"{name}.json").exists():
+        # At most once an hour, as it reads the record of each.
+        if not (self.folder / f"{name}.json").exists() and not self._forgot <= now < self._forgot + HOUR:
             self.forget(now)
         self._write(name, record)
 
@@ -306,7 +308,10 @@ class Holding(Records):
         keeps thousands.
         """
         now = now_ms() if now is None else now
-        for file in self.folder.glob("accepted-*.json") if now else ():
+        if not now:
+            return
+        self._forgot = now
+        for file in self.folder.glob("accepted-*.json"):
             if record := self._read(file.stem):
                 if record["deadline"] + KEPT <= now:
                     file.unlink(missing_ok=True)
