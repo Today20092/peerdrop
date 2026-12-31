@@ -837,10 +837,11 @@ impl Node {
             // Its sockets on both sides stay on their own network.
             // shortcut: no address is tried alone; add it if a device on two networks needs it.
             if local_only {
-                let connecting = self.endpoint.connect_with_opts(addr, alpns[0], options);
+                let to = addr.clone();
+                let connecting = self.endpoint.connect_with_opts(to, alpns[0], options);
                 return Ok(connecting.await?.await?);
             }
-            self.dialer.connect(addr, alpns[0], options).await
+            self.dialer.connect(addr.clone(), alpns[0], options).await
         };
         let conn = match tokio::time::timeout(within, connecting).await {
             Ok(Ok(conn)) => Connection::from(conn),
@@ -849,7 +850,14 @@ impl Node {
                 ..
             })) if no_direct_hint => return Err(NO_DIRECT_HINT),
             Ok(Err(error)) if incompatible(&error) => {
-                return Err(Error::Unsupported("this version of PeerDrop"));
+                // Another way may still lead to the peer, so a retry may help.
+                let all =
+                    (!local_only || addr.addrs.len() == 1) && self.dialer.tried_all(&addr).await;
+                return Err(if all {
+                    Error::Incompatible
+                } else {
+                    Error::connection(error)
+                });
             }
             Ok(Err(error)) if !nowhere && !unanswered(&error) => {
                 return Err(Error::connection(error));
@@ -1488,7 +1496,7 @@ mod tests {
             match newest {
                 Some(newest) => assert_eq!(version.unwrap(), newest),
                 // Not a lost connection, after which a retry might help.
-                None => assert!(matches!(version, Err(Error::Unsupported(_))), "{version:?}"),
+                None => assert!(matches!(version, Err(Error::Incompatible)), "{version:?}"),
             }
             host.close().await;
         }

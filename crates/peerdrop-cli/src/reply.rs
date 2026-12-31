@@ -565,7 +565,9 @@ impl From<Error> for Reply {
             Error::DeliveryGone => Self::fail(Exit::Conflict, "delivery_gone", message),
             Error::State(error) => error.into(),
             Error::Invalid(_) => Self::fail(Exit::Failed, "link_damaged", message),
-            Error::Unsupported(_) => declined(DeclineReason::Unsupported).with("message", message),
+            Error::Unsupported(_) | Error::Incompatible => {
+                declined(DeclineReason::Unsupported).with("message", message)
+            }
             Error::Protocol(_) | Error::Unexpected => Self::fail(Exit::Failed, "protocol", message),
             _ => Self::fail(Exit::Failed, "failed", message),
         }

@@ -78,7 +78,7 @@ Every transfer has an `id`. Continue with that ID to avoid a second copy. `check
 | `connection_lost`, `timeout`, `items_failed`, `paused` | If `recovery` is `retry`, use `peerdrop retry ID`. `resumed_bytes` is what was there already |
 | `unconfirmed`, or your own process died before it answered | Run `peerdrop check ID`. It asks the receiver and sends nothing. Stop at `arrived`. For `confirm_copy` ask the user before allowing a duplicate with `--accept-copy` |
 | `no_route` | Neither side can establish a permitted route. Keep the policy. Tell the user and retry with the same ID when the network returns |
-| `unsupported` | The app there cannot do this, or speaks no common PeerDrop version. Tell the user to start or update PeerDrop there. Then use `peerdrop retry ID` |
+| `unsupported` | `message` says why: what answered there speaks no common PeerDrop version, or the other device cannot do this. The first can also be another program at an old address, so never say that the device is out of date. Ask the user to start or update PeerDrop there. Then use `peerdrop retry ID` |
 | `source_changed` | A file was written again since the first attempt, even if its bytes are the same. Run `peerdrop check ID` first. If it says `arrived`, the earlier version was delivered: report that. Send under a new ID only when the user wants the new version too |
 | `delivery_gone`, `delivery_conflict` | The content is another one now. Start a new transfer, and say so to the user |
 | `token_invalid`, `token_expired`, `token_used_up` | The permission is over. Ask its owner for a new link, then start a new transfer with it; trying again cannot help |
