@@ -722,6 +722,17 @@ mod tests {
         drop(stage);
         assert_eq!(answer(&state, &msg(STOP), now), STOPPED);
         assert_eq!(answer(&state, &reserve, now), RESERVED);
+        // The stop overtakes the first commit of a whole upload.
+        let stage = start(&state, now).unwrap();
+        stage.start(0, now).unwrap();
+        stage.append(&bytes, now).unwrap();
+        stage.sync(now, true, Some(t)).unwrap();
+        let path = stage.path().unwrap();
+        drop(stage);
+        assert_eq!(answer(&state, &msg(STOP), now), STOPPED);
+        assert_eq!(answer(&state, &commit, now), UNKNOWN);
+        assert!(!path.exists() && state.shelf().unwrap().placed.is_empty());
+        assert_eq!(answer(&state, &reserve, now), RESERVED);
         // Keep restarting at zero and reconnect between attempts.
         for i in 1..=6 {
             let state = reopen();
@@ -766,8 +777,9 @@ mod tests {
             assert_eq!(answer(&state, &commit, time), "held");
             assert_eq!(fs::read(&path).unwrap(), bytes);
         }
-        commit.envelope = Some("wrong".into());
+        let envelope = commit.envelope.replace("wrong".into());
         assert_eq!(answer(&reopen(), &commit, now), DENIED);
+        commit.envelope = envelope;
         // Simulate a crash after blocking access. A directory at the file
         // name makes unlink fail on every platform.
         let state = reopen();
@@ -795,6 +807,9 @@ mod tests {
         assert!(!path.exists());
         assert_eq!(answer(&reopen(), &msg(STOP), now), STOPPED);
         assert_eq!(answer(&reopen(), &reserve, now), STOPPED);
+        // The stop overtook a repeat of the commit.
+        assert_eq!(answer(&reopen(), &commit, now), STOPPED);
+        assert!(reopen().shelf().unwrap().placed.is_empty());
         assert_eq!(answer(&reopen(), &commit, ctx.expires_at_ms), UNKNOWN);
     }
 }

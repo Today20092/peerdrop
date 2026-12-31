@@ -413,6 +413,18 @@ impl State {
         self.save_shelf(&mut shelf)
     }
 
+    /// The free bytes now on the disk where this peer would hold files, for
+    /// [`Host::hold_free`](crate::Host::hold_free). `None` if its storage has no
+    /// folder for them, or if the system does not say.
+    #[cfg(not(target_family = "wasm"))]
+    #[must_use]
+    pub fn hold_free(&self) -> Option<u64> {
+        let folder = self.storage().hold_directory()?;
+        // Before the first upload it is not there, and nothing can be measured.
+        crate::owner_only::create_dir(&folder).ok()?;
+        crate::folder::free_space(&folder)
+    }
+
     /// Drop a reservation, upload or held copy. Returns false if absent.
     /// A file still awaiting deletion stays charged and cannot be served.
     pub fn drop_hold(&self, sender: &str, id: &str) -> Result<bool> {

@@ -227,6 +227,13 @@ def test_upload_and_commit(tmp_path, monkeypatch):
         assert await answer(ask) == "reserved"
         with pytest.raises(Declined), stage(request=None):
             pass
+        # The stop overtakes the first commit of a whole upload.
+        with stage() as writer:
+            await writer.receive(header(), Stream(raw + digest.digest()), item, None)
+        assert await answer(stop) == "stopped"
+        assert await answer(commit) == "unknown"
+        assert not writer.path.exists() and restart().taken(now) == (0, 0)
+        assert await answer(ask) == "reserved"
         half = len(raw) // 2
         for attempt in range(6):
             with stage() as writer, pytest.raises(ItemFailed):
@@ -264,14 +271,15 @@ def test_upload_and_commit(tmp_path, monkeypatch):
             assert await answer(stop) == "pending"
             assert restart().taken(now) == (1, len(raw))
         assert await answer(stop) == "stopped"
-        assert not path.exists()
+        assert await answer(commit) == "stopped"  # the stop overtook a repeat
+        assert not path.exists() and restart().taken(now) == (0, 0)
         assert await answer(stop) == "stopped"
         assert await answer(commit, reply["expires_at_ms"]) == "unknown"
 
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("stop", ["revoke", "cancel", "denied", "lost"])
+@pytest.mark.parametrize("stop", ["revoke", "cancel", "denied", "lost", "overtook"])
 def test_restart_after_commit(tmp_path, stop):
     from peerdrop_py.v2 import hold
 
@@ -304,6 +312,16 @@ def test_restart_after_commit(tmp_path, stop):
         assert reopened.heard(status, reply | {"op": "status"})
         assert reopened.all()[id]["state"] == "unconfirmed"
         assert (reopened.due(id) or {})["op"] == "status"
+        return
+    if stop == "overtook":
+        s.stop(id)
+        assert s.commit(id) is None
+        held = reply | {"op": "commit", "state": "held", "upload_id": ask["upload_id"]}
+        held["sealed_blake3"] = commit["sealed_blake3"]
+        assert s.heard(commit, held) and s.all()[id]["state"] == "stopping"
+        asked = s.due(id)
+        assert s.heard(asked, asked | {"state": "stopped"}) and not s.heard(commit, held)
+        assert s.all()[id]["state"] == "gone"
         return
     if stop == "denied":
         assert reopened.heard(commit, reply | {"op": "commit", "state": "denied"})

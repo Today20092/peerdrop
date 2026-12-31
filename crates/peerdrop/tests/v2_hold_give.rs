@@ -17,7 +17,7 @@ use iroh::endpoint::{Connection, PortmapperConfig, RelayMode, presets};
 use iroh::{Endpoint, EndpointAddr, SecretKey};
 use n0_future::boxed::BoxFuture;
 use peerdrop::link::{Link, Mode};
-use peerdrop::state::State;
+use peerdrop::state::{Files, Memory, State};
 use peerdrop::v2::capability::X_PEERDROP_HOLD;
 use peerdrop::v2::hold::{
     HeldOffer, HoldAnswer, HoldPlacement, HoldRequest, HoldRoom, HoldState, Holder, HolderChoice,
@@ -674,6 +674,38 @@ async fn a_held_file_survives_restart_until_the_sender_stops_it() {
     let result = session.settle_hold(s.state(), name).await.unwrap().unwrap();
     assert_eq!(result.state, HoldState::Gone);
     assert_eq!(h.state().hold_usage().unwrap().bytes, 0);
+}
+
+/// By its id a paired device is found with experiments too, and an unpaired one
+/// is not asked at all.
+#[tokio::test]
+async fn a_paired_peer_is_reached_with_experiments() {
+    let (s, h) = (Device::new(S).await, Device::new(HOLDER).await);
+    let mut link = Link::new(id(HOLDER), Mode::Push);
+    link.addrs = h.endpoint.bound_sockets();
+    s.state().import_paired(link, "holder", 1).unwrap();
+    h.pair(S);
+    let node = routed(Some([S; 32]), RoutePolicy::DirectOnly).await;
+    let (holder, me) = (id(HOLDER), profile());
+    for lists in [&[X_PEERDROP_HOLD][..], &[]] {
+        let session = node.connect_paired_with(s.state(), &holder, SOON, Some(&me), lists);
+        let session = session.await.unwrap();
+        let both = session.negotiated().has(X_PEERDROP_HOLD);
+        assert_eq!(both, !lists.is_empty());
+        session.close();
+    }
+    assert!(s.state().unpair(&holder).unwrap());
+    let refused = node.connect_paired_with(s.state(), &holder, SOON, Some(&me), &[]);
+    assert!(matches!(refused.await, Err(Error::Invalid(_))));
+}
+
+/// What an app gives as [`Host::hold_free`], also before the first upload.
+#[test]
+fn free_space_is_that_of_the_folder_for_held_files() {
+    let home = tempfile::tempdir().unwrap();
+    let state = State::new(Files::open(home.path().join("state")).unwrap());
+    assert!(state.hold_free().unwrap() > 0);
+    assert_eq!(State::new(Memory::default()).hold_free(), None);
 }
 
 /// §5.2, step 2: the holder has only a relay to S, which may carry control but
