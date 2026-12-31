@@ -285,3 +285,54 @@ def test_pair_review_requires_exact_current_observations_and_both_builds(pair, t
     assert judge() == "failed"
     pair["os"] = "private-example"
     assert judge() == "unknown"
+
+
+def test_local_program_window_results_distinguish_unsupported_skipped_and_failed():
+    data = registry.directory()
+    assert len(data["local_programs"]) == 1
+    (row,) = data["local_programs"]
+    assert row["interface"] == "peerdrop-app/1" and row["interface_status"] == "draft"
+    assert row["assessment"] == "draft-self-reported"
+    assert row["wire"] == "/peerdrop/2" and row["contract_blake3"] == kit.contract()
+    assert {slot: prog["version"] for slot, prog in row["programs"].items()} == {
+        "oldest": "0.3.0",
+        "previous": "0.3.1",
+        "current": "0.3.2",
+    }
+    assert row["summary"] == {"pass": 15, "unsupported": 5, "skipped": 2, "fail": 0}
+    assert (OUT / row["report"]).is_file()
+    assert row["report"] in "\n".join(registry.table(data))
+    assert registry.directory(search="0.3.2")["local_programs"] == [row]
+
+
+def test_local_program_entry_rejects_failures_stale_contracts_and_private_text():
+    sample = registry.read(OUT / "trials/local-programs-2026-12-31.json")
+    today = date(2026, 12, 31)
+    assert registry.local_program_entry(sample, kit.contract(), today)["assessment"] == "draft-self-reported"
+    assert registry.local_program_entry(sample, "0" * 64, today)["assessment"] == "historical"
+    assert registry.local_program_entry(sample, kit.contract(), date(2026, 12, 30))["assessment"] == "unknown"
+
+    failed = json.loads(json.dumps(sample))
+    failed["cases"][0]["status"] = "fail"
+    failed["summary"]["pass"] -= 1
+    failed["summary"]["fail"] += 1
+    assert registry.local_program_entry(failed, kit.contract(), today)["assessment"] == "failed"
+
+    no_passes = json.loads(json.dumps(sample))
+    no_passes["cases"] = [c for c in no_passes["cases"] if c["status"] != "pass"]
+    no_passes["summary"]["pass"] = 0
+    assert registry.local_program_entry(no_passes, kit.contract(), today)["assessment"] == "incomplete"
+
+    bad_summary = json.loads(json.dumps(sample))
+    bad_summary["summary"]["pass"] += 1
+    assert registry.local_program_entry(bad_summary, kit.contract(), today)["assessment"] == "unknown"
+
+    leaked_path = json.loads(json.dumps(sample))
+    leaked_path["app_build"]["file"] = "/home/private-example/app.py"
+    entry = registry.local_program_entry(leaked_path, kit.contract(), today)
+    assert entry["assessment"] == "unknown" and "private-example" not in json.dumps(entry)
+
+    leaked_outcome = json.loads(json.dumps(sample))
+    leaked_outcome["cases"][0]["outcome"] = "private-example"
+    entry = registry.local_program_entry(leaked_outcome, kit.contract(), today)
+    assert entry["assessment"] == "unknown" and "private-example" not in json.dumps(entry)

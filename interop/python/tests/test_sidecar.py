@@ -508,3 +508,204 @@ def test_reconnect(env, tmp_path, case, monkeypatch):
     monkeypatch.setattr(receive.Serving, "_say_all", at_receipt)
     monkeypatch.setattr(receive.Serving, "_take_streams", hold_data)
     asyncio.run(run())
+
+
+class FakeStdin:
+    def __init__(self):
+        self.frames = []
+
+    def write(self, data):
+        self.frames.append(json.loads(data))
+
+    async def drain(self):
+        return None
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"event": "error", "reason": "unsupported_version"},
+        {
+            "event": "ready",
+            "v": 1,
+            "app": "peerdrop-app/2",
+            "operations": ["send_sample", "consent", "cancel", "shutdown", "send"],
+            "max_frame": host.MAX_FRAME,
+            "max_pending": 1,
+        },
+        {
+            "event": "ready",
+            "v": 2,
+            "app": "peerdrop-app/1",
+            "operations": ["send_sample", "consent", "cancel", "shutdown", "send"],
+            "max_frame": host.MAX_FRAME,
+            "max_pending": 1,
+        },
+    ],
+)
+def test_host_refuses_incompatible_major_before_sending_a_job(reply):
+    async def check():
+        stdin = FakeStdin()
+        stdout = asyncio.StreamReader()
+        stdout.feed_data(json.dumps(reply, separators=(",", ":")).encode() + b"\n")
+        stdout.feed_eof()
+        process = SimpleNamespace(stdin=stdin, stdout=stdout)
+        with pytest.raises(ValueError):
+            await host.begin(process, "send", "j1", delivery="d1")
+        assert stdin.frames == [{"op": "hello", "v": 1}]
+
+    asyncio.run(check())
+
+
+def test_newer_host_on_older_child_refuses_unknown_op_before_sending_a_job():
+    older_ready = {
+        "event": "ready",
+        "v": 1,
+        "app": "peerdrop-app/1",
+        "operations": ["send_sample", "consent", "cancel", "shutdown", "send", "check"],
+        "max_frame": host.MAX_FRAME,
+        "max_pending": 1,
+    }
+
+    async def check():
+        for unsupported in ("fetch", "pause", "external"):
+            stdin = FakeStdin()
+            stdout = asyncio.StreamReader()
+            stdout.feed_data(json.dumps(older_ready, separators=(",", ":")).encode() + b"\n")
+            stdout.feed_eof()
+            process = SimpleNamespace(stdin=stdin, stdout=stdout)
+            with pytest.raises(ValueError):
+                await host.begin(process, unsupported, "j1", delivery="d1")
+            assert stdin.frames == [{"op": "hello", "v": 1}]
+
+        stdin = FakeStdin()
+        stdout = asyncio.StreamReader()
+        stdout.feed_data(json.dumps(older_ready, separators=(",", ":")).encode() + b"\n")
+        stdout.feed_data(b'{"event":"started","job":"j1","attempt":1,"delivery":"d1"}\n')
+        stdout.feed_eof()
+        process = SimpleNamespace(stdin=stdin, stdout=stdout)
+        started = await host.begin(process, "send", "j1", delivery="d1")
+        assert started["event"] == "started" and len(stdin.frames) == 2 and stdin.frames[1]["op"] == "send"
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    "described",
+    [
+        {"ok": True, "v": 2, "commands": [{"command": "peerdrop " + c} for c in sidecar_cli.COMMANDS]},
+        {
+            "ok": True,
+            "v": 1,
+            "commands": [{"command": "peerdrop " + c} for c in sidecar_cli.COMMANDS if c != "fetch"],
+            "recovery_actions": API["recovery"],
+        },
+    ],
+)
+def test_sidecar_cli_refuses_incompatible_program_before_offer(monkeypatch, described):
+    seen = []
+
+    async def call(program, home, *args):
+        seen.append(args)
+        if args == ("describe",):
+            if described["v"] != 1:
+                raise ValueError
+            return described
+        pytest.fail(f"unexpected CLI call after failed describe: {args}")
+
+    monkeypatch.setattr(sidecar_cli, "call", call)
+    with pytest.raises(ValueError):
+        asyncio.run(
+            sidecar_cli.execute(
+                None,
+                None,
+                {"op": "send", "delivery": "d1", "source": "/tmp/a", "link": "/tmp/b"},
+                lambda *_, **__: None,
+                None,
+                asyncio.Event(),
+            )
+        )
+    assert seen == [("describe",)]
+
+
+def test_unchanged_host_across_three_release_window(tmp_path, built_cli, monkeypatch):
+    oldest_env = os.getenv("PEERDROP_OLDEST_CLI")
+    previous_env = os.getenv("PEERDROP_PREVIOUS_CLI")
+    if not oldest_env or not previous_env:
+        pytest.skip("set PEERDROP_OLDEST_CLI and PEERDROP_PREVIOUS_CLI to test the three-release window")
+    oldest = Path(oldest_env).resolve(strict=True)
+    previous = Path(previous_env).resolve(strict=True)
+    current = built_cli
+    assert not filecmp.cmp(oldest, previous, shallow=False)
+    assert not filecmp.cmp(previous, current, shallow=False)
+    assert not filecmp.cmp(oldest, current, shallow=False)
+
+    def env_for(program, home):
+        return os.environ | {
+            "PEERDROP_CLI": str(program),
+            "PEERDROP_HOME": str(home),
+            "TEMP": str(tmp_path),
+            "TMP": str(tmp_path),
+            "TMPDIR": str(tmp_path),
+        }
+
+    # Unchanged host sends and recovers a lost receipt across oldest -> previous -> current and back.
+    source = tmp_path / "window.bin"
+    source.write_bytes(bytes(range(256)) * 16)
+    original = receive.Serving._say_all
+
+    async def swap_lost_receipt(name, first_cli, second_cli):
+        case_dir = tmp_path / name
+        home, inbox = case_dir / "sender", case_dir / "in"
+        home.mkdir(parents=True)
+        prompts = 0
+        dropped = False
+
+        async def consent(offer):
+            nonlocal prompts
+            prompts += 1
+            assert [i["path"] for i in offer["items"]] == [source.name]
+            return True
+
+        async def lose(session, message, entries, offer):
+            nonlocal dropped
+            if message["type"] == "complete":
+                assert (inbox / source.name).read_bytes() == source.read_bytes()
+                dropped = True
+                session.conn.close(frames.DONE, b"")
+                return
+            await original(session, message, entries, offer)
+
+        peer = await pair_matrix.Receiver.open(case_dir / "receiver", True)
+        try:
+            monkeypatch.setattr(receive.Serving, "_say_all", lose)
+            async with pair_matrix.listening(case_dir, peer, inbox, consent) as invitation:
+                sent = await host.run(
+                    env_for(first_cli, home),
+                    "send",
+                    delivery="window",
+                    link=str(invitation),
+                    source=str(source),
+                )
+                assert dropped and sent[-1]["outcome"] == "unconfirmed" and sent[-1]["recovery"] == "check"
+                checked = await host.run(env_for(second_cli, home), "check", delivery="window")
+                assert checked[-1]["outcome"] in ("arrived", "saved")
+                assert prompts == 1
+                assert list(inbox.iterdir()) == [inbox / source.name]
+                assert (inbox / source.name).read_bytes() == source.read_bytes()
+        finally:
+            monkeypatch.setattr(receive.Serving, "_say_all", original)
+            await peer.endpoint.close()
+
+    async def run_all():
+        for name, first_cli, second_cli in (
+            ("oldest-to-previous", oldest, previous),
+            ("previous-to-current", previous, current),
+            ("oldest-to-current", oldest, current),
+            ("current-to-previous", current, previous),
+            ("previous-to-oldest", previous, oldest),
+            ("current-to-oldest", current, oldest),
+        ):
+            await swap_lost_receipt(name, first_cli, second_cli)
+
+    asyncio.run(run_all())

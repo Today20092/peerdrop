@@ -73,7 +73,10 @@ and homes after each example. For a separate program that also fetches, see
 
 Read `v`, commands, streams, exit codes, reasons and recovery actions from the **full** description.
 Use the filtered description for arguments only. Select a supported app major and CLI version
-before starting work. Ignore extra fields. Preserve unknown values in typed results and stop
+before starting work. See the
+[per-major support rules](../protocol/compatibility/local-programs.md#support-rules-for-the-draft)
+for the oldest-supported, previous and current local program window, newer-app
+downgrades and refusing an incompatible major before any data moves. Ignore extra fields. Preserve unknown values in typed results and stop
 automatic action on unknown states. Removing a field or changing its meaning requires a new
 major. Probe and explicit shutdown are proposed host methods. Today stop only the process the
 host started. Sender `--progress` is for stderr. Never parse it as a stream of CLI JSON events.

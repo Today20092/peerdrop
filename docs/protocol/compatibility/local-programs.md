@@ -10,28 +10,109 @@ PeerDrop or Waft code.
 
 ## Support rules for the draft
 
-[peerdrop-app/1](../../bindings/application.md) is the only draft major under
-test. There are no released versions of that interface in this matrix. Retain
-recordings for the oldest supported, previous and current revision of each major.
-Whenever an app major ships, test those three real builds too, including the
-newest host against the oldest program. When there are fewer builds, identify
-which ones are missing. Do not infer support for another major from the CLI JSON
-version, the native wire version or an adapter version.
+[peerdrop-app/1](../../bindings/application.md) is the only app interface major
+under test, and it remains **draft**. The rules below are proposed for every
+app interface major; declaring `peerdrop-app/1` stable is the owner's decision.
+Do not treat a draft window or a CLI release series as a stable app interface
+major.
 
-- Ask for the supported operations before sharing data. A different major,
-  unsupported operation or unrecognized required restriction stops before the
-  offer. The example requires an explicit `required` list in the opening record.
-- A reader can ignore new descriptive fields in a reply, such as a label.
-  A request writer sends only supported fields. The [stdio example](../../bindings/stdio.md)
-  and [local helper](../../bindings/local-adapters.md) keep strict request shapes.
-  New restrictions require support from the reader before any bytes move.
-- An unfamiliar outcome, reason, recovery action or required result leaves the
-  caller uncertain. A stale delivery ID cannot complete the current job. Retain
-  the original record privately. Never launch a command from a response.
-- After a lost result, check the same delivery at the same peer. Keep the same
-  home when replacing the program. An unreadable or newer record stays intact.
-  Stop and restore a compatible reader or ask the recipient before any new
-  delivery. A source file or destination filename alone cannot prove a receipt.
+| App interface major | Status | Local program support window (oldest supported / previous / current) | Newer app on older program (same major) | Incompatible major |
+| --- | --- | --- | --- | --- |
+| `peerdrop-app/1` (recorded) | `draft` | `draft-1` / `draft-2` / `draft-3` | Native `send` and `check` keep working; newer `external` or extra required fields stop with `unsupported` before any offer | `peerdrop-app/2` or unknown `required` stops with `unsupported` before any offer |
+| `peerdrop-app/1` (published CLI, JSON `v: 1`, wire `/peerdrop/2` 2.0) | `draft` | `0.3.0` / `0.3.1` / `0.3.2` (`0.2.0` speaks draft v2; `0.1.0` is outside the window) | Discover operations via `describe`; native `send` and `check` keep working; commands absent from the older `describe` stop before any offer | Mismatched `app` major, `hello` `v != 1` or CLI JSON `v != 1` stops before any offer or home creation |
+
+Rules for every app interface major (`peerdrop-app/N`):
+
+- **Three-program support window:** every app major tests an unchanged app
+  against the **oldest supported**, **previous** and **current** local program
+  releases in that major, including upgrades and rollbacks across all ordered
+  pairs and lost-reply recovery with the same home and delivery ID. Retain
+  recordings for all three revisions of each major. When fewer real builds
+  exist, identify which ones are missing. Local programs older than the oldest
+  supported release (such as `0.1.0`, which ignores `needs` and drops unknown
+  record fields) are `unsupported`, not silently downgraded. Do not infer
+  support for another app major from CLI JSON `v`, wire `/peerdrop/2` or an
+  adapter version.
+- **Newer app against an older program (same major):** discover supported
+  operations before sharing data (`hello` / `ready.operations` on stdio or
+  `describe` on the CLI). Operations advertised by the older program keep
+  working when the request uses only fields and options that program supports.
+  Newer operations absent from the older program's list (such as `external`, or
+  bridge commands added in `0.3.2` when running `0.3.0` or `0.3.1`) and
+  requests with new required restrictions are refused locally with
+  `unsupported` before any offer, prompt or transfer.
+- **Refusing an incompatible major before any data moves:** on the stdio
+  sidecar, the host sends `{"op":"hello","v":N}`; an unsupported `v` gets
+  `{"event":"error","reason":"unsupported_version"}` and exit 2, and a
+  mismatched `ready.app` major (such as `peerdrop-app/2`) or `ready.v` makes
+  the host stop before sending any job request. On a CLI wrapper, a different
+  `app` major, different CLI JSON `v`, unsupported CLI release or unrecognized
+  `required` entry stops with `unsupported` before creating a home, opening a
+  socket or prompting a receiver.
+- **Fields and restrictions:** a reader may ignore new descriptive fields in a
+  reply, such as a label. A request writer sends only supported fields. The
+  [stdio example](../../bindings/stdio.md) and
+  [local helper](../../bindings/local-adapters.md) keep strict request shapes.
+  The example requires an explicit `required` list in the opening record. New
+  restrictions require support from the reader before any bytes move.
+- **Unknown results and recovery:** an unfamiliar outcome, reason, recovery
+  action or required result leaves the caller uncertain. A stale delivery ID
+  cannot complete the current job. Retain the original record privately. Never
+  launch a command from a response.
+- **Lost replies and unreadable records:** after a lost result, check the same
+  delivery at the same peer. Keep the same home when replacing the program. An
+  unreadable or newer record (including an unknown entry in `needs`) stays
+  intact. Stop and restore a compatible reader or ask the recipient before any
+  new delivery. A source file or destination filename alone cannot prove a
+  receipt.
+
+## Three-release window on 0.3.0, 0.3.1 and 0.3.2
+
+On 31 December 2026, the unchanged editor (`interop/local/app.py`, SHA-256
+`654ea948afb7c179ed0590a4615326955f4a6de9d8d50358cddaad09e0b6abd5`) ran in a
+loopback-only Linux namespace against the published x86-64 archives for
+[0.3.0](https://github.com/Today20092/peerdrop/releases/tag/v0.3.0) (oldest
+supported), [0.3.1](https://github.com/Today20092/peerdrop/releases/tag/v0.3.1)
+(previous) and [0.3.2](https://github.com/Today20092/peerdrop/releases/tag/v0.3.2)
+(current). Every download matched both its published `.sha256` file and its
+GitHub release asset digest. The machine-readable record
+[local-programs-2026-12-31.json](trials/local-programs-2026-12-31.json) feeds
+the [interoperability dashboard](dashboard.md) and directory builder
+(`interop/python/registry.py`) under `local_programs`.
+
+| Role in window | Release | Archive SHA-256 (prefix) | Binary SHA-256 (prefix) | `describe` commands |
+| --- | --- | --- | --- | ---: |
+| Oldest supported | `0.3.0` | `a9c70de3830a` | `df1e00b1f16a` | 29 |
+| Previous | `0.3.1` | `46ed56372b9f` | `fb944c893abb` | 29 |
+| Current | `0.3.2` | `5f48833216c8` | `7797afdff1e9` | 38 |
+
+Summary on contract `737f4b97255a`, wire `/peerdrop/2`, draft `peerdrop-app/1`
+(unsupported, skipped and failed stay separate):
+
+- **15 passed:** `accept`, `decline` and `cancel` on each of `0.3.0`, `0.3.1`
+  and `0.3.2` (9 runs), plus all 6 cross-version lost-reply upgrade and
+  rollback checks (`0.3.0` → `0.3.1`, `0.3.0` → `0.3.2`, `0.3.1` → `0.3.0`,
+  `0.3.1` → `0.3.2`, `0.3.2` → `0.3.0`, `0.3.2` → `0.3.1`). Every run prompted
+  once, kept the unchanged app digest and saved one verified file on `accept`
+  and `lose`.
+- **5 unsupported (refused as required):** a newer app asking `0.3.0` or
+  `0.3.1` for an operation absent from `describe` (`external`, or a new
+  required field) stopped with `unsupported` before any offer (`0` prompts);
+  `peerdrop-app/2`, an unknown `required` entry and CLI JSON `v: 2` stopped
+  before any offer (`0` prompts); POSIX descriptor passing on Windows and
+  browsers remains `unsupported`.
+- **2 skipped:** a stable `peerdrop-app/1` major (awaits the owner's stability
+  decision) and re-running the third-party installed helpers (`localsend` and
+  `sendme`) across the `0.3.x` window (external archives were not fetched in
+  this run; earlier `0.1.0` / `0.2.0` helper runs are in
+  [helpers-upgrade-2026-12-28.json](trials/helpers-upgrade-2026-12-28.json)).
+- **0 failed.**
+
+The unchanged [stdio host tests](../../../interop/python/tests/test_sidecar.py)
+also passed all 6 cross-version lost-receipt swaps across `0.3.0`, `0.3.1` and
+`0.3.2` (`test_unchanged_host_across_three_release_window`), plus offline checks
+that the host refuses `peerdrop-app/2`, `v: 2`, `unsupported_version` and
+operations absent from an older child's `ready.operations` before sending a job.
 
 ## What ran
 
@@ -173,11 +254,20 @@ digests in a disposable environment with only loopback available.
 sh interop/studies/isolated.sh installed localsend "$LOCALSEND" "$CLI"
 sh interop/studies/isolated.sh installed sendme "$SENDME" "$CLI"
 sh interop/studies/isolated.sh upgrade "$CLI" "$OTHER" "$OTHER_SHA256"
+sh interop/studies/isolated.sh upgrade "$OLDEST" "$OLDEST_SHA256" "$PREVIOUS" "$PREVIOUS_SHA256" "$CURRENT" "$CURRENT_SHA256"
+```
+
+To repeat the three-release stdio host window test, set `PEERDROP_OLDEST_CLI`
+(`0.3.0`), `PEERDROP_PREVIOUS_CLI` (`0.3.1`) and `PEERDROP_CLI` (`0.3.2`) to
+the verified Linux executables and run:
+
+```sh
+uv run --frozen --project interop/python pytest -q interop/python/tests/test_sidecar.py -k three_release_window
 ```
 
 To replace the command during an `installed` trial, append `"$OTHER" "$OTHER_SHA256" forward`.
 Use `reverse` to start with the second command. The trial expects the second
-executable to report 0.2.0. For a 0.3.0 or 0.3.1 command, add its version after the direction.
+executable to report 0.2.0. For a 0.3.0, 0.3.1 or 0.3.2 command, add its version after the direction.
 
 A successful install run prints the native verification and one helper record.
 The upgrade command prints eight outcomes and the build identifiers. Keep only

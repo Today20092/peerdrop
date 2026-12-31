@@ -34,6 +34,23 @@ PAIR_REPORTS = (
     "pairs/2026-12-27-v0.1.0-windows.json",
     "pairs/2026-12-27-windows.json",
 )
+LOCAL_PROGRAM_REPORTS = ("trials/local-programs-2026-12-31.json",)
+LOCAL_PROGRAM_STATUSES = ("pass", "unsupported", "skipped", "fail")
+LOCAL_PROGRAM_OUTCOMES = frozenset(
+    {
+        "saved",
+        "received",
+        "arrived",
+        "declined",
+        "cancelled",
+        "unconfirmed",
+        "failed",
+        "refused_before_offer",
+        "unsupported_platform",
+        "awaiting_owner_stability_decision",
+        "external_binaries_not_run_here",
+    }
+)
 ROOT = Path(__file__).resolve().parents[2]
 # What the tests of each program did not show. The reports say what they did.
 LIMITS = {
@@ -252,6 +269,139 @@ def pair_entry(report, current, review, today, source=None):
     }
 
 
+def local_program_entry(report, current, today, source=None):
+    row = {"name": "peerdrop-app local window", "report": source, "assessment": "unknown"}
+    if not isinstance(report, dict) or report.get("format") != "peerdrop-local-window/1":
+        return row
+    try:
+        tested = date.fromisoformat(report["observed"])
+    except (KeyError, TypeError, ValueError):
+        return row
+    if tested > today:
+        return row
+    interface = report.get("interface")
+    interface_status = report.get("interface_status")
+    contract = report.get("contract_blake3")
+    wire = report.get("wire")
+    platform = report.get("platform")
+    scope = report.get("scope")
+    if (
+        not isinstance(interface, str)
+        or not re.fullmatch(r"peerdrop-app/[1-9][0-9]*", interface)
+        or interface_status not in ("draft", "stable")
+        or not isinstance(contract, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", contract)
+        or wire not in ("/peerdrop/1", "/peerdrop/2")
+        or platform not in ("linux-x86_64", "linux-aarch64", "windows-x86_64", "darwin-arm64", "darwin-x86_64")
+        or scope != "loopback"
+    ):
+        return row
+    app_build = report.get("app_build")
+    if (
+        not isinstance(app_build, dict)
+        or not isinstance(app_build.get("file"), str)
+        or not re.fullmatch(r"interop/[a-zA-Z0-9._/-]+", app_build["file"])
+        or ".." in app_build["file"]
+        or not isinstance(app_build.get("sha256"), str)
+        or not re.fullmatch(r"[0-9a-f]{64}", app_build["sha256"])
+    ):
+        return row
+    programs = report.get("programs")
+    if not isinstance(programs, dict) or set(programs) != {"oldest", "previous", "current"}:
+        return row
+    clean_programs = {}
+    for slot in ("oldest", "previous", "current"):
+        info = programs[slot]
+        if (
+            not isinstance(info, dict)
+            or not isinstance(info.get("version"), str)
+            or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", info["version"])
+            or not isinstance(info.get("binary_sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", info["binary_sha256"])
+        ):
+            return row
+        clean_programs[slot] = {"version": info["version"], "binary_sha256": info["binary_sha256"]}
+    raw_cases = report.get("cases")
+    if not isinstance(raw_cases, list) or not raw_cases:
+        return row
+    cases = []
+    for item in raw_cases:
+        if not isinstance(item, dict):
+            return row
+        status = item.get("status")
+        adapter_version = item.get("adapter_version")
+        case_wire = item.get("wire")
+        if (
+            status not in LOCAL_PROGRAM_STATUSES
+            or not isinstance(item.get("id"), str)
+            or not re.fullmatch(r"[a-z0-9-]+", item["id"])
+            or not isinstance(item.get("case"), str)
+            or not re.fullmatch(r"[a-z0-9-]+", item["case"])
+            or not isinstance(item.get("direction"), str)
+            or not re.fullmatch(r"[a-z0-9-]+", item["direction"])
+            or not isinstance(item.get("from_program"), str)
+            or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", item["from_program"])
+            or not isinstance(item.get("to_program"), str)
+            or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", item["to_program"])
+            or not isinstance(item.get("app_interface"), str)
+            or not re.fullmatch(r"peerdrop-app/[1-9][0-9]*", item["app_interface"])
+            or (
+                adapter_version is not None
+                and (not isinstance(adapter_version, str) or not re.fullmatch(r"[a-zA-Z0-9._>-]+", adapter_version))
+            )
+            or case_wire not in (None, "/peerdrop/1", "/peerdrop/2")
+            or item.get("outcome") not in LOCAL_PROGRAM_OUTCOMES
+            or type(item.get("prompts")) is not int
+            or item["prompts"] < 0
+            or type(item.get("checked")) is not bool
+        ):
+            return row
+        cases.append(
+            {
+                "id": item["id"],
+                "case": item["case"],
+                "direction": item["direction"],
+                "from_program": item["from_program"],
+                "to_program": item["to_program"],
+                "app_interface": item["app_interface"],
+                "adapter_version": adapter_version,
+                "wire": case_wire,
+                "status": status,
+                "outcome": item["outcome"],
+                "prompts": item["prompts"],
+                "checked": item["checked"],
+            }
+        )
+    summary = {s: sum(c["status"] == s for c in cases) for s in LOCAL_PROGRAM_STATUSES}
+    if report.get("summary") != summary:
+        return row
+    if summary["fail"] > 0:
+        status = "failed"
+    elif summary["pass"] == 0:
+        status = "incomplete"
+    elif contract != current:
+        status = "historical"
+    elif interface_status == "draft":
+        status = "draft-self-reported"
+    else:
+        status = "self-reported"
+    return row | {
+        "report_blake3": fingerprint(report),
+        "tested": tested.isoformat(),
+        "platform": platform,
+        "scope": scope,
+        "interface": interface,
+        "interface_status": interface_status,
+        "app_build": {"file": app_build["file"], "sha256": app_build["sha256"]},
+        "programs": clean_programs,
+        "wire": wire,
+        "contract_blake3": contract,
+        "summary": summary,
+        "assessment": status,
+        "cases": cases,
+    }
+
+
 def libraries():
     for name, about in LIBRARIES.items():
         manifest = tomllib.loads((ROOT / about["manifest"]).read_text("utf-8"))
@@ -305,7 +455,7 @@ def read(path):
         return None
 
 
-def directory(folder=OUT, *, pairs=(), reviews=None, today=None, search=""):
+def directory(folder=OUT, *, pairs=(), local_programs=(), reviews=None, today=None, search=""):
     current, today = kit.contract(), today or datetime.now(UTC).date()
 
     def review(report):
@@ -316,13 +466,20 @@ def directory(folder=OUT, *, pairs=(), reviews=None, today=None, search=""):
         report = read(folder / f"{name}.json")
         roles.append(entry(name, report, current, review(report), today))
     history = []
+    local_history = []
     if folder.resolve() == OUT.resolve():
         for source in PAIR_REPORTS:
             report = read(OUT / source)
             history.append(pair_entry(report, current, review(report), today, source))
+        for source in LOCAL_PROGRAM_REPORTS:
+            report = read(OUT / source)
+            local_history.append(local_program_entry(report, current, today, source))
     for path in pairs:
         report = read(path)
         history.append(pair_entry(report, current, review(report), today))
+    for path in local_programs:
+        report = read(path)
+        local_history.append(local_program_entry(report, current, today))
     features = [
         {
             "name": name,
@@ -348,6 +505,7 @@ def directory(folder=OUT, *, pairs=(), reviews=None, today=None, search=""):
         "libraries": list(libraries()),
         "roles": roles,
         "pairs": history,
+        "local_programs": local_history,
         "bridges": [{"name": name, **pin, "report": "bridges/targets.json"} for name, pin in TARGETS.items()],
         "capabilities": features,
     }
@@ -363,6 +521,7 @@ def directory(folder=OUT, *, pairs=(), reviews=None, today=None, search=""):
             "extensions": "../../extensions.md",
             "reservations": "../fixtures/experiments-v2.json",
             "review": "directory.md",
+            "local_programs": "local-programs.md",
             "measurements": "../../benchmarks/perf.md",
             "trials": "../../benchmarks/trials.md",
             "trial_records": ["../../benchmarks/transfer-example.json", "../../benchmarks/agent-example.json"],
@@ -442,6 +601,40 @@ def table(data):
             for job, reason in row["outside_focus"].items():
                 yield f"- {job} ({reason})"
             yield ""
+    yield "## App interface and local program upgrades"
+    yield ""
+    yield "Read the [draft support rules and trial notes](local-programs.md). Unsupported, skipped and failed cases stay separate."
+    for row in data["local_programs"]:
+        yield ""
+        label = row.get("report_blake3", "unknown")[:12]
+        ref = f"[{label}]({row['report']})" if row["report"] else label
+        yield f"### {row.get('interface', 'unknown')} ({row.get('interface_status', 'unknown')}) · {row.get('platform', 'unknown')} · {label}"
+        yield ""
+        yield f"Report {ref} · `{row['assessment']}`"
+        if "programs" not in row:
+            continue
+        yield ""
+        summary = row["summary"]
+        yield (
+            f"Tested {row['tested']} over {row['scope']} with wire `{row['wire']}`, contract `{row['contract_blake3'][:12]}`, "
+            f"app `{row['app_build']['file']}` (`{row['app_build']['sha256'][:12]}`). "
+            f"Pass: {summary['pass']}, unsupported: {summary['unsupported']}, skipped: {summary['skipped']}, fail: {summary['fail']}."
+        )
+        yield ""
+        for slot in ("oldest", "previous", "current"):
+            prog = row["programs"][slot]
+            yield f"- {slot}: `peerdrop` {prog['version']} (`{prog['binary_sha256'][:12]}`)"
+        yield ""
+        yield "| Case | Direction | Programs | Interface | Adapter | Wire | Status | Outcome |"
+        yield "| --- | --- | --- | --- | --- | --- | --- | --- |"
+        for item in row["cases"]:
+            adapter_label = item["adapter_version"] or "native"
+            wire_label = item["wire"] or "none"
+            yield (
+                f"| {item['id']} | {item['direction']} | {item['from_program']} -> {item['to_program']} | "
+                f"{item['app_interface']} | {adapter_label} | {wire_label} | {item['status']} | {item['outcome']} |"
+            )
+    yield ""
     yield "## External targets"
     yield ""
     for row in data["bridges"]:

@@ -28,7 +28,7 @@ case "$name" in
             [ "$#" -eq 7 ] || [ "$#" -eq 8 ] || exit 2
             case "$7" in forward|reverse) ;; *) exit 2 ;; esac
             version=${8-0.2.0}
-            case "$version" in 0.2.0|0.3.0|0.3.1) ;; *) exit 2 ;; esac
+            case "$version" in 0.2.0|0.3.0|0.3.1|0.3.2) ;; *) exit 2 ;; esac
             set -- --ro-bind "$(realpath "$5")" /other --setenv OTHER_SHA256 "$6" --setenv DIRECTION "$7" \
                 --setenv OTHER_VERSION "$version"
         else
@@ -46,7 +46,14 @@ case "$name" in
                 *) echo 'Expected smoke, short-source, silent-source, rust-to-python or python-to-rust' >&2; exit 2 ;;
             esac
             set -- --ro-bind "$(realpath "$2")" /peerdrop --setenv DIRECTION "$3"
+        elif [ "$#" -eq 7 ]; then
+            limit=240
+            set -- --ro-bind "$(realpath "$2")" /oldest --setenv OLDEST_SHA256 "$3" \
+                --ro-bind "$(realpath "$4")" /previous --setenv PREVIOUS_SHA256 "$5" \
+                --ro-bind "$(realpath "$6")" /current --setenv CURRENT_SHA256 "$7" \
+                --ro-bind "$study/../local" /interop/local --ro-bind "$study/../../docs/bindings" /docs/bindings
         else
+            [ "$#" -eq 4 ] || exit 2
             set -- --ro-bind "$(realpath "$2")" /peerdrop --ro-bind "$(realpath "$3")" /other --setenv OTHER_SHA256 "$4" \
                 --ro-bind "$study/../local" /interop/local --ro-bind "$study/../../docs/bindings" /docs/bindings
         fi ;;
