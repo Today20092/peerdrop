@@ -24,8 +24,9 @@ The Rust model drives the public `peerdrop` command and the public receiver
 4. `no-inheritance`: A changed source file, a forgotten delivery or another
    peer with the same `delivery_id` never inherits a result or a partial file.
    A changed re-offer declines `delivery_conflict` or fails `hash_mismatch`
-   and keeps the saved file. Another peer's check is `unknown`; its own file
-   gets its own name and bytes and a forgotten partial is not resumed.
+   and keeps the saved file; the command itself stops earlier with
+   `source_changed`. Another peer's check is `unknown`; its own file gets its
+   own name and bytes and a forgotten partial is not resumed.
 5. `stop-stays-stopped`: A refused offer saves nothing and leaves no partial
    bytes. A cancelled item stays cancelled on later offers, its partial is
    removed, and it never appears as saved.

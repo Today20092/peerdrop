@@ -7,7 +7,7 @@ use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, UNIX_EPOCH};
 
 use bytes::Bytes;
@@ -26,6 +26,21 @@ const DELIVERY: &str = "d";
 const SIZE: usize = 4 * 1024 * 1024;
 const CUT_LIMIT: usize = 512 * 1024;
 const BASE_SECS: u64 = 1_800_000_000;
+/// The other peer's bytes: `change_file` never gets this far, so no file of the
+/// main sender passes for one of the other peer.
+const STRANGER: u8 = 250;
+
+/// Keeps the receiver here and the commands, which inherit it, on loopback.
+fn runtime() -> tokio::runtime::Runtime {
+    static LOOPBACK: Once = Once::new();
+    // SAFETY: set once, before the first runtime of this process has threads.
+    LOOPBACK.call_once(|| unsafe { std::env::set_var("PEERDROP_TEST_LOOPBACK", "1") });
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap()
+}
 
 fn pattern(tag: u8) -> Vec<u8> {
     let head: Vec<u8> = (0..256)
@@ -270,15 +285,10 @@ impl Host for ModelHost {
     fn received(&self, _: ReceiveReport) {}
 }
 
-#[allow(dead_code)]
 struct Receiver {
-    home: PathBuf,
-    key: [u8; 32],
-    port: u16,
     node: Node,
     host: Arc<ModelHost>,
     task: tokio::task::JoinHandle<()>,
-    gate: Arc<Gate>,
 }
 
 fn free_port() -> u16 {
@@ -301,7 +311,7 @@ impl Receiver {
         let host = Arc::new(ModelHost {
             state,
             inbox: home.join("inbox"),
-            gate: gate.clone(),
+            gate,
             decline,
             hold,
             canceller: Canceller::default(),
@@ -317,15 +327,7 @@ impl Receiver {
             let (node, host) = (node.clone(), host.clone());
             async move { node.serve(host).await }
         });
-        Self {
-            home,
-            key,
-            port,
-            node,
-            host,
-            task,
-            gate,
-        }
+        Self { node, host, task }
     }
 
     async fn link(&self) -> peerdrop::link::Link {
@@ -400,7 +402,7 @@ impl Model {
         let stranger_src = base.join("other").join("big");
         let content = pattern(0);
         write_source(&src, &content, BASE_SECS);
-        write_source(&stranger_src, &pattern(0), BASE_SECS);
+        write_source(&stranger_src, &pattern(STRANGER), BASE_SECS);
         let dead = Arc::new(AtomicBool::new(false));
         let gate = Arc::new(Gate::new(dead));
         let decline = Arc::new(AtomicBool::new(false));
@@ -539,20 +541,10 @@ impl Model {
     }
 
     async fn run_cli(&self, home: PathBuf, args: Vec<String>) -> (i32, serde_json::Value) {
-        let program = env!("CARGO_BIN_EXE_peerdrop").to_owned();
-        let cwd = self.root.path().to_path_buf();
-        tokio::task::spawn_blocking(move || {
-            let output = Command::new(program)
-                .args(args)
-                .env("PEERDROP_HOME", &home)
-                .current_dir(cwd)
-                .stdin(Stdio::null())
-                .output()
-                .unwrap();
-            Self::parse(&output)
-        })
-        .await
-        .unwrap()
+        let mut command = self.command(&home, &args);
+        tokio::task::spawn_blocking(move || Self::parse(&command.output().unwrap()))
+            .await
+            .unwrap()
     }
 
     fn link_arg(&self) -> String {
@@ -623,9 +615,6 @@ impl Model {
                     "a reply claims a saved file that is not there",
                 ));
             }
-            if !self.cancelled_item || action == "check" {
-                // a cancelled delivery never reports saved below
-            }
         }
         if interrupted_early && (arrived || saved > 0 || text.contains("unconfirmed")) {
             return Err(self.fail(
@@ -649,23 +638,14 @@ impl Model {
                 return Err(self.fail("stop-stays-stopped", "a cancelled item reported saved"));
             }
         }
-        if let Some(saved_snapshot) = &self.saved_snapshot
-            && saved_snapshot != expected
+        if !before_files.iter().all(|file| files.contains(file)) {
+            return Err(self.fail("no-inheritance", "a saved file was changed or removed"));
+        }
+        if (arrived || saved > 0)
             && !allow_any
+            && (self.saved_snapshot.as_ref()).is_some_and(|saved| saved != expected)
         {
-            let before: Vec<(String, Vec<u8>)> = before_files.to_vec();
-            let same = before
-                .iter()
-                .all(|(name, data)| files.iter().any(|(n, d)| n == name && d == data));
-            if arrived || saved > 0 {
-                if !expected_present {
-                    return Err(
-                        self.fail("no-inheritance", "a changed file inherited the old result")
-                    );
-                }
-            } else if !same {
-                return Err(self.fail("no-inheritance", "a changed-file retry changed saved files"));
-            }
+            return Err(self.fail("no-inheritance", "a changed file was reported as saved"));
         }
         if reply["declined"] == "user_declined" || reply["reason"] == "user_declined" {
             let after: Vec<_> = files.iter().map(|(name, _)| name.clone()).collect();
@@ -691,8 +671,9 @@ impl Model {
             self.uncertain_receiver = false;
             self.expect_approval = false;
         }
-        if arrived || saved > 0 {
-            self.saved_snapshot = Some(expected.to_vec());
+        // The first offer fixes the items of a delivery (§9.4).
+        if (arrived || saved > 0) && self.saved_snapshot.is_none() {
+            self.saved_snapshot = self.sent_snapshots.first().cloned();
         }
         Ok(())
     }
@@ -709,8 +690,7 @@ impl Model {
         };
         let before = self.files();
         let before_partial = self.partial_bytes();
-        let (code, reply) = self.run_cli(home, self.send_args(&source)).await;
-        let _ = code;
+        let (_, reply) = self.run_cli(home, self.send_args(&source)).await;
         if stranger {
             self.stranger_started = true;
             let was = self.stranger_saved;
@@ -818,7 +798,7 @@ impl Model {
             }
             if self.stranger_saved && reply["state"] == "arrived" {
                 let contents = self.contents();
-                if !contents.contains(&pattern(0)) {
+                if !contents.contains(&pattern(STRANGER)) {
                     return Err(self.fail(
                         "complete-is-intact",
                         "another peer's saved result has no file",
@@ -872,10 +852,8 @@ impl Model {
             .spawn()
             .unwrap();
         let started_at = std::time::Instant::now();
-        let mut exited = false;
         while !self.gate.tripped.load(SeqCst) {
             if child.try_wait().unwrap().is_some() {
-                exited = true;
                 break;
             }
             if started_at.elapsed() > Duration::from_secs(20) {
@@ -888,16 +866,19 @@ impl Model {
         self.started = true;
         self.sent_snapshots.push(self.content.clone());
         if mode == GateMode::StopSender {
-            if !exited {
-                let _ = child.kill();
-            }
-            let _ = child.wait();
-            self.pending_doubt = true;
-            return Ok(());
+            let _ = child.kill();
         }
         let output = child.wait_with_output().unwrap();
         let (_, reply) = Self::parse(&output);
-        let interrupted = self.gate.tripped.load(SeqCst);
+        if mode == GateMode::StopSender && reply.is_null() {
+            self.pending_doubt = true; // stopped before it answered
+            return Ok(());
+        }
+        // QUIC lets 2 MiB, half the file, leave before the receiver takes them. So a
+        // cut that resumes a larger part may come after the last byte left.
+        let early = mode != GateMode::StopSender
+            && self.gate.tripped.load(SeqCst)
+            && before_partial <= SIZE as u64 / 4;
         if mode == GateMode::StopReceiver {
             self.kill_receiver().await?;
         }
@@ -912,7 +893,7 @@ impl Model {
             &expected,
             &before,
             before_partial,
-            interrupted,
+            early,
             false,
         )
     }
@@ -1029,8 +1010,7 @@ impl Model {
         let (_, reply) = Self::parse(&output);
         self.started = true;
         let text = reply.to_string();
-        if text.contains("\"cancelled\"") || reply["reason"] == "cancelled" || reply["ok"] == false
-        {
+        if text.contains("\"cancelled\"") || reply["reason"] == "cancelled" {
             self.cancelled_item = true;
             let after = self.files();
             let old: Vec<_> = before.iter().map(|(n, _)| n.clone()).collect();
@@ -1066,7 +1046,7 @@ impl Model {
                 Ok(())
             }
             Op::StrangerSend => {
-                let expected = pattern(0);
+                let expected = pattern(STRANGER);
                 self.plain_send(self.stranger_src.clone(), expected, true)
                     .await
             }
@@ -1232,12 +1212,7 @@ proptest! {
     })]
     #[test]
     fn delivery_model(picks in prop::collection::vec((any::<u8>(), any::<u8>()), 1..14)) {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .unwrap();
-        if let Err(error) = runtime.block_on(run_case(&picks)) {
+        if let Err(error) = runtime().block_on(run_case(&picks)) {
             return Err(TestCaseError::fail(error));
         }
     }
@@ -1250,11 +1225,7 @@ proptest! {
 fn delivery_model_long() {
     let number = |name| std::env::var(name).map_or(0, |v| v.parse::<u64>().expect(name));
     let end = std::time::Instant::now() + Duration::from_secs(number("DELIVERY_MODEL_SECONDS"));
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = runtime();
     let strategy = prop::collection::vec((any::<u8>(), any::<u8>()), 1..40);
     for seed in number("DELIVERY_MODEL_SEED").. {
         eprintln!("DELIVERY_MODEL_SEED={seed}");

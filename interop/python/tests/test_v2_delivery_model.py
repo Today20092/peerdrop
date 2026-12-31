@@ -35,6 +35,7 @@ def pattern(tag: int) -> bytes:
 
 class ResumeMachine(RuleBasedStateMachine):
     base_dir: Path
+    all_sent = False
     WEIGHTS = {
         "send": 8,
         "retry_digests": 2,
@@ -73,7 +74,7 @@ class ResumeMachine(RuleBasedStateMachine):
         self.version = 0
         self.mtime_ns = BASE_MTIME_NS
         self.content = pattern(0)
-        self.stranger_content = pattern(0)
+        self.stranger_content = pattern(250)  # no version of the main file gets this far
         self._write_source(self.content, self.mtime_ns)
         self.stranger_src.write_bytes(self.stranger_content)
         os.utime(self.stranger_src, ns=(BASE_ATIME_NS, BASE_MTIME_NS))
@@ -106,8 +107,10 @@ class ResumeMachine(RuleBasedStateMachine):
         if receiver is None:
             return
         if abrupt and self.serving:
-            self.serving.cancel()
-            await asyncio.gather(self.serving, *list(receiver.serving), return_exceptions=True)
+            tasks = [self.serving, *receiver.serving]
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
         await receiver.endpoint.close()
         if self.serving:
             self.serving.cancel()
@@ -210,17 +213,12 @@ class ResumeMachine(RuleBasedStateMachine):
                     self._fail("stop-stays-stopped", f"a cancelled delivery reported {item.get('status')}")
             if set(files) != set(before_files):
                 self._fail("stop-stays-stopped", "a cancelled delivery saved a file")
-        # no-inheritance for a changed file: old bytes stay, nothing is inherited
+        # no-inheritance for a changed file: it is refused, and what was saved stays
+        if any(files.get(name) != data for name, data in before_files.items()):
+            self._fail("no-inheritance", "a saved file was changed or removed")
         if expected != self.saved_snapshot and self.saved_delivery:
             if any(i.get("status") in ("saved", "received") for i in items):
-                if expected not in contents:
-                    self._fail("no-inheritance", "a changed file inherited an old saved result")
-                if report.get("resumed", {}).get(ITEM, 0):
-                    self._fail("no-inheritance", "a changed file resumed an old partial file")
-            else:
-                old = [data for name, data in before_files.items()]
-                if old != [data for name, data in files.items() if name in before_files]:
-                    self._fail("no-inheritance", "a refused changed file changed the receiver's files")
+                self._fail("no-inheritance", "a changed file was reported as saved")
         return files
 
     def _after(self, report, expected, before_files, before_partial, interrupted_early=False, digests=False):
@@ -228,11 +226,10 @@ class ResumeMachine(RuleBasedStateMachine):
         items = report.get("items", ())
         saved = any(i.get("status") in ("saved", "received") for i in items)
         cancelled = any(i.get("status") == "cancelled" for i in items)
-        if saved and not self.cancelled_delivery:
-            if self.forgotten or not self.saved_delivery or expected != self.saved_snapshot:
-                self.saved_delivery = True
-                self.saved_meta = self._meta()
-                self.saved_snapshot = expected
+        if saved and not self.saved_delivery:
+            self.saved_delivery = True
+            self.saved_meta = self._meta()
+            self.saved_snapshot = expected
         self.forgotten = False
         if cancelled:
             self.cancelled_delivery = True
@@ -253,6 +250,7 @@ class ResumeMachine(RuleBasedStateMachine):
         assert receiver is not None
         before_files = self._files()
         before_partial = self._partial_bytes()
+        ResumeMachine.all_sent = False
         task = self.loop.create_task(send.push(self.sender, self.link, [self.src], delivery=DELIVERY))
         while self._partial_bytes() < before_partial + threshold and not task.done():
             await asyncio.sleep(0)
@@ -282,8 +280,10 @@ class ResumeMachine(RuleBasedStateMachine):
             else:
                 report = task.result()
         if report is not None:
-            self._after(report, self.content, before_files, before_partial, interrupted_early=interrupted)
+            early = interrupted and not self.all_sent
+            self._after(report, self.content, before_files, before_partial, interrupted_early=early)
         else:
+            self.forgotten = False  # this attempt is remembered, with its own partial file
             files = self._files()
             if self.cancelled_delivery and set(files) != set(before_files):
                 self._fail("stop-stays-stopped", "a cancelled delivery saved a file")
@@ -310,8 +310,6 @@ class ResumeMachine(RuleBasedStateMachine):
                 await asyncio.sleep(0)
         if self._files() != before_files:
             self._fail("true-claims", "a timed-out attempt saved files")
-        if self.cancelled_delivery and self._files() != before_files:
-            self._fail("stop-stays-stopped", "a timed-out cancelled delivery saved files")
 
     async def _change(self, same_meta: bool):
         self.version += 1
@@ -411,10 +409,10 @@ class ResumeMachine(RuleBasedStateMachine):
             await self._interrupt("cut", self.threshold)
         elif name == "stop_sender_at":
             self.sent_snapshots.append(self.content)
-            await self._interrupt("sender", self.threshold)
+            await self._interrupt("stop_sender", self.threshold)
         elif name == "stop_receiver_at":
             self.sent_snapshots.append(self.content)
-            await self._interrupt("receiver", self.threshold)
+            await self._interrupt("stop_receiver", self.threshold)
         elif name == "restart_receiver":
             await self._drop_receiver(True)
             await self._open_receiver()
@@ -447,11 +445,11 @@ class ResumeMachine(RuleBasedStateMachine):
             return ["restart_receiver"]
         names = ["send", "retry_digests", "cut_at", "stop_sender_at", "stop_receiver_at", "timeout"]
         names += ["restart_receiver", "restart_sender", "timeout", "check"]
-        if not self.saved_delivery:
-            names += ["lose_receipt"]
+        names += ["lose_receipt"]
         names += ["change_file", "change_same_meta", "stranger_send", "stranger_check", "refuse", "cancel_item"]
         if self.cancelled_delivery:
-            names = [n for n in names if n not in ("cancel_item",)]
+            # The receiver's record is all that keeps the cancel.
+            names = [n for n in names if n not in ("cancel_item", "lose_receipt")]
         weighted = [name for name in names for _ in range(self.WEIGHTS[name])]
         return weighted
 
@@ -474,9 +472,46 @@ TRIALS = settings(
 )
 
 
+@pytest.fixture(autouse=True)
+def note_all_sent(monkeypatch):
+    """A cut can come after the last byte left the sender, and then `unconfirmed` is true."""
+    send_body = send.Sending._send_body
+
+    async def noting(self, *args):
+        digest = await send_body(self, *args)
+        ResumeMachine.all_sent = True
+        return digest
+
+    monkeypatch.setattr(send.Sending, "_send_body", noting)
+
+
 def test_delivery_model(tmp_path):
     ResumeMachine.base_dir = tmp_path
     run_state_machine_as_test(ResumeMachine, settings=TRIALS)
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        "send change_file send",
+        "send change_same_meta send",
+        "send lose_receipt send stranger_send",
+        "lose_receipt stop_sender_at send",
+        "stop_receiver_at restart_receiver send",
+    ],
+)
+def test_delivery_steps(tmp_path, steps):
+    """Orders that the short random run does not always reach."""
+    ResumeMachine.base_dir = tmp_path
+    machine = ResumeMachine()
+    machine.threshold = CUT_LIMIT // 2
+    try:
+        for name in steps.split():
+            assert name in machine.choices()
+            machine.trace.append(name)
+            machine.loop.run_until_complete(machine._act(name))
+    finally:
+        machine.teardown()
 
 
 @pytest.mark.skipif("DELIVERY_MODEL_SEED" not in os.environ, reason="nightly long random search")
