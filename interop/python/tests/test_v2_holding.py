@@ -5,7 +5,6 @@ import asyncio
 from contextlib import asynccontextmanager
 
 import pytest
-from iroh import iroh_ffi as iroh
 
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer
@@ -20,16 +19,7 @@ R, S, OTHER, H, H2 = (hold._public(bytes([n]) * 32) for n in (1, 2, 3, 4, 5))
 GIB = 2**30
 
 
-@pytest.fixture(autouse=True)
-def loopback(monkeypatch):
-    """Nothing here listens where another device could reach it."""
-    options = iroh.EndpointOptions
-
-    def bound(**given):
-        given["bind_addr"] = given["bind_addr"].replace("0.0.0.0", "127.0.0.1")
-        return options(**given)
-
-    monkeypatch.setattr(iroh, "EndpointOptions", bound)
+pytestmark = pytest.mark.usefixtures("loopback_only")
 
 
 @asynccontextmanager
