@@ -7,7 +7,6 @@ pub(crate) mod list;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use iroh::SecretKey;
@@ -653,7 +652,8 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
             "connections": running.relay.connections(),
             "entries": running.book.count(),
             "announces": settings.announce,
-            "announced": running.book.announced.load(Ordering::Relaxed),
+            "announced": running.book.announced(),
+            "announce_problem": running.book.problem(),
         }));
         if settings.announce && now >= next_round {
             let took = running.book.announce(&seed).await;
@@ -869,7 +869,7 @@ pub async fn run(home: &Home, command: RelayCommand) -> Result<Reply> {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     use rustls::pki_types::CertificateDer;
 
@@ -1146,15 +1146,105 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_first_relay_lists_itself_and_says_that_nobody_checked_it() {
+        let a = place("a.test").await;
+        let world = around(&[&a]);
+        let a = open(a, world.clone()).await;
+        // Nobody is known. Then one is, and does not answer.
+        let nobody = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let silent = format!("https://a.test:{}/", nobody.local_addr().unwrap().port());
+        drop(nobody);
+        for known in [seed(&[]), seed(&[&silent])] {
+            assert_eq!(a.running.book.announce(&known).await, 0);
+            assert_eq!(a.running.book.problem(), Some("no_checker"));
+            assert!(!a.running.book.announced());
+        }
+        // A device that knows this relay gets its entry from its list.
+        let list = format!("{}{}", a.running.url, &relays::LIST_PATH[1..]);
+        let entries = relays::copy_entries(&world.get(&list).await.unwrap()).unwrap();
+        let key = entries[0].read(now()).unwrap().key;
+        assert_eq!((entries.len(), key), (1, a.running.book.key()));
+        a.running.relay.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_relays_that_start_together_take_each_other() {
+        let (a, b) = (place("a.test").await, place("b.test").await);
+        let both = around(&[&a, &b]);
+        let (a, b) = (open(a, both.clone()).await, open(b, both).await);
+        let (to_b, to_a) = (seed(&[&b.running.url]), seed(&[&a.running.url]));
+        let (one, other) = (&a.running.book, &b.running.book);
+        assert_eq!(
+            tokio::join!(one.announce(&to_b), other.announce(&to_a)),
+            (1, 1)
+        );
+        assert!(one.announced() && other.announced());
+        assert_eq!((one.list().len(), other.list().len()), (2, 2));
+        a.running.relay.stop().await;
+        b.running.relay.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_relay_that_others_cannot_reach_says_why_and_leaves_its_list() {
+        let (a, b, c) = (
+            place("a.test").await,
+            place("b.test").await,
+            place("c.test").await,
+        );
+        let all = around(&[&a, &b, &c]);
+        // c does not trust b's certificate.
+        let mut strict = around(&[&a, &b, &c]);
+        strict.roots.remove(1);
+        let a = open(a, all.clone()).await;
+        let (b, c) = (open(b, all.clone()).await, open(c, strict).await);
+        let (to_a, to_c) = (seed(&[&a.running.url]), seed(&[&c.running.url]));
+        let own = |book: &Book| book.list().contains(&book.own().unwrap());
+        // The router sends this port nowhere.
+        let nobody = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("https://b.test:{}/", nobody.local_addr().unwrap().port());
+        drop(nobody);
+        let file = b._dir.path().join("closed.json");
+        let (key, clock) = (SecretKey::from_bytes(&[7; 32]), system_clock());
+        let claims = Box::new(Limits::default);
+        let closed = Book::new(key, Some(url), claims, clock, all, file, true);
+        assert_eq!(closed.announce(&to_a).await, 0);
+        assert_eq!(closed.problem(), Some("closed"));
+        assert!(!own(&closed) && !closed.announced());
+
+        // Refused at first, then reached.
+        let book = &b.running.book;
+        assert_eq!(book.announce(&to_c).await, 0);
+        assert_eq!(book.problem(), Some("certificate"));
+        assert!(!own(book) && !book.announced());
+        assert_eq!(book.announce(&to_a).await, 1);
+        assert_eq!(book.problem(), None);
+        assert!(own(book) && book.announced());
+
+        // Lost later: a goes away, and c still refuses.
+        a.running.relay.stop().await;
+        for listed in [true, true, false] {
+            assert_eq!(book.announce(&to_c).await, 0);
+            assert_eq!(book.problem(), Some("certificate"));
+            assert_eq!(own(book), listed);
+        }
+        // The entry that a took has not ended yet.
+        assert!(book.announced());
+        b.running.relay.stop().await;
+        c.running.relay.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn two_relays_learn_of_each_other_over_the_wire() {
         let (a, b) = (place("a.test").await, place("b.test").await);
         let both = around(&[&a, &b]);
         let (a, b) = (open(a, both.clone()).await, open(b, both.clone()).await);
-        // A relay that announces lists itself: who reads its list reached it.
+        // Nobody has checked it yet, so it lists itself: a first relay has nobody.
+        assert_eq!(b.running.book.problem(), Some("no_checker"));
         assert_eq!(b.running.book.list(), [b.running.book.own().unwrap()]);
         let took = b.running.book.announce(&seed(&[&a.running.url])).await;
         assert_eq!(took, 1);
-        assert!(b.running.book.announced.load(Ordering::Relaxed));
+        assert!(b.running.book.announced());
+        assert_eq!(b.running.book.problem(), None);
         assert_eq!(a.running.book.urls(), std::slice::from_ref(&b.running.url));
         // What a serves to anybody now holds b, as a signed entry.
         let have = Message::Have {

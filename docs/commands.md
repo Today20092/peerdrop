@@ -613,6 +613,12 @@ Probes and failed connections count toward the total rate and data cap. Anyone w
 
 **Being found (experiment).** With `--announce`, the relay signs an entry with its key, address and limits, lists it, sends it to the relays it knows, and passes on theirs ([specification, §11.8](protocol/peerdrop-v2.md)). A relay that receives an entry first reaches that relay itself. It is off by default: nobody outside the project has reviewed the signing yet, and a device uses the list only when you ask it to (see below). `--seed FILE` names the first relays to ask.
 
+`relay status` shows how that went. `announced` says whether another relay has the entry now. If the last round brought none, `announce_problem` says why:
+
+- `no_checker`: no other relay is known or answered, so nobody has checked this one. That is normal for the first relay.
+- `busy`: a relay answered and had no time to check.
+- Any other word is a reason of `relay check`: that relay could not reach this one. This relay then leaves its own list until another one reaches it. A relay that was reached before leaves only after three refused rounds in a row, which takes at least 20 minutes.
+
 **Using such relays (experiment).** A device that sends, fetches or serves with `--experimental-volunteer-relays` takes its relays from the list in place of the public ones:
 
 ```sh
