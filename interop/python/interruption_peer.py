@@ -105,9 +105,10 @@ async def receive_peer(args):
 
 
 async def send_peer(args):
+    if args.claim:
+        say({"event": "done", "items": [{"id": "1", "status": "saved"}]})
     peer = await Peer.open(Path(args.home), False)
     link = local_link(args.link_file)
-    state = {"sent": 0}
     original_body = send.Sending._send_body
 
     if args.rate or args.fault == "cut":
@@ -122,7 +123,6 @@ async def send_peer(args):
                     nonlocal sent
                     await stream.write_all(data)
                     sent += len(data)
-                    state["sent"] = sent
                     if args.fault == "cut" and sent >= args.after:
                         connection.close(frames.DONE, b"")
                         raise rules.Lost
@@ -172,7 +172,8 @@ async def send_peer(args):
         }
     finally:
         await peer.endpoint.close()
-    say({"event": "done", **out})
+    if not args.claim:
+        say({"event": "done", **out})
 
 
 async def check_peer(args):
@@ -206,6 +207,7 @@ def parser():
     snd.add_argument("--rate", type=int, default=0)
     snd.add_argument("--after", type=int, default=128 * 1024)
     snd.add_argument("--timeout", type=float, default=8)
+    snd.add_argument("--claim", action="store_true", help="broken on purpose: say saved before sending")
     check = role.add_parser("check")
     check.add_argument("--link-file", required=True)
     check.add_argument("--id", required=True)

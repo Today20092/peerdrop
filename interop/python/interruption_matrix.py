@@ -65,12 +65,6 @@ def passed(cell, fault):
     )
 
 
-def received(inbox, expected):
-    got = digests(inbox) if inbox.exists() else {}
-    one = len(got) == 1 and all(value != "dir" for value in got.values())
-    return one, got == expected
-
-
 def partial_bytes(inbox):
     folder = inbox / ".peerdrop-partial"
     if not folder.is_dir():
@@ -107,6 +101,24 @@ async def wait_partial(inbox, process):
         await asyncio.sleep(0.005)
 
 
+def last_json(output):
+    for line in reversed(output.decode("utf-8", "replace").splitlines()):
+        if line.lstrip().startswith("{"):
+            with suppress(ValueError):
+                return json.loads(line)
+    return None
+
+
+def claimed(reply):
+    """Whether a sender says that anything is saved, even beside an error. After an interruption that is false."""
+    if not isinstance(reply, dict):
+        return False
+    items = reply.get("items") or []
+    if isinstance(items, dict):  # the command counts them
+        items = [{"status": status} for status, count in items.get("counts", {}).items() if count]
+    return reply.get("state") == "arrived" or any(item.get("status") == "saved" for item in items)
+
+
 def rust_saved(code, reply):
     return (
         code == 0
@@ -129,33 +141,13 @@ def helper_saved(reply):
 def helper_checked(reply):
     if not isinstance(reply, dict) or reply.get("state") not in ("ended", "arrived"):
         return False
-    items = reply.get("items")
-    statuses = []
-    if isinstance(items, dict):
-        statuses = [i.get("status") for i in items.values() if isinstance(i, dict)]
-    elif isinstance(items, list):
-        statuses = [i.get("status") for i in items if isinstance(i, dict)]
-    return bool(statuses) and all(status == "saved" for status in statuses)
+    return [item.get("status") for item in reply["items"].values()] == ["saved"]
 
 
-def rust_line(output):
-    text = output.decode("utf-8", "replace").strip()
-    lines = [line for line in text.splitlines() if line.lstrip().startswith("{")]
-    try:
-        return json.loads(lines[-1]) if lines else None
-    except ValueError:
-        return None
-
-
-def helper_line(output):
-    text = output.decode("utf-8", "replace")
-    for line in reversed(text.splitlines()):
-        if line.lstrip().startswith("{"):
-            try:
-                return json.loads(line)
-            except ValueError:
-                pass
-    return None
+async def rust_run(program, home, *args):
+    async with rust_cli(program, home, *args) as process:
+        output, _ = await process.communicate()
+        return process.returncode, last_json(output)
 
 
 async def approve_asked(program, home, server):
@@ -169,10 +161,8 @@ async def approve_asked(program, home, server):
             continue
         if event.get("event") != "asked":
             continue
-        async with rust_cli(program, home, "approve", "--", event["id"]) as decision:
-            output, _ = await decision.communicate()
-        reply = rust_line(output)
-        if decision.returncode or not isinstance(reply, dict) or reply.get("ok") is not True:
+        code, reply = await rust_run(program, home, "approve", "--", event["id"])
+        if code or not isinstance(reply, dict) or reply.get("ok") is not True:
             return
 
 
@@ -229,7 +219,7 @@ async def python_receiver(home, inbox, invitation, fault="none", silence=3):
         await process.wait()
 
 
-async def start_python_send(home, invitation, source, delivery, fault="none", rate=0, timeout=12):
+async def start_python_send(home, invitation, source, delivery, fault="none", rate=0, timeout=12, claim=False):
     arguments = [
         sys.executable,
         str(PEER),
@@ -250,6 +240,7 @@ async def start_python_send(home, invitation, source, delivery, fault="none", ra
         str(rate),
         "--timeout",
         str(timeout),
+        *(["--claim"] if claim else []),
     ]
     return await asyncio.create_subprocess_exec(
         *arguments,
@@ -266,7 +257,7 @@ async def finish_python_send(process):
         if process.returncode is None:
             process.kill()
         output, _ = await process.communicate()
-    return process.returncode, helper_line(output)
+    return process.returncode, last_json(output)
 
 
 async def python_send(home, invitation, source, delivery, timeout=12):
@@ -274,38 +265,10 @@ async def python_send(home, invitation, source, delivery, timeout=12):
     return await finish_python_send(process)
 
 
-async def rust_send(program, home, source, invitation, delivery, fault, *, retry=False):
-    if retry:
-        arguments = ("retry", delivery, "--attempts", "1", "--timeout", "12s")
-        if fault == "kill-receiver":
-            arguments += ("--accept-copy",)
-    else:
-        arguments = (
-            "send",
-            str(source),
-            "--to",
-            str(invitation),
-            "--local",
-            "--protocol",
-            "2",
-            "--id",
-            delivery,
-            "--attempts",
-            "1",
-            "--timeout",
-            "4s",
-        )
-        if fault != "lost-receipt":
-            arguments += ("--max-rate", "1M")
-    async with rust_cli(program, home, *arguments) as process:
-        output, _ = await process.communicate()
-        return process.returncode, rust_line(output)
-
-
-async def rust_check(program, home, delivery):
-    async with rust_cli(program, home, "check", delivery) as process:
-        output, _ = await process.communicate()
-        return process.returncode, rust_line(output)
+def rust_send(program, home, source, invitation, delivery, fault):
+    slow = () if fault == "lost-receipt" else ("--max-rate", "1M")
+    to = ("--to", invitation, "--local", "--protocol", "2", "--id", delivery)
+    return rust_cli(program, home, "send", source, *to, "--attempts", "1", "--timeout", "4s", *slow)
 
 
 async def helper_check(home, invitation, delivery):
@@ -324,109 +287,53 @@ async def helper_check(home, invitation, delivery):
         stderr=asyncio.subprocess.DEVNULL,
     )
     output, _ = await asyncio.wait_for(process.communicate(), 18)
-    return process.returncode, helper_line(output)
+    return process.returncode, last_json(output)
 
 
-async def exchange(program, direction, fault, folder):
+async def exchange(program, direction, fault, folder, control=False):
     source = folder / "out" / (secrets.token_hex(8) + ".bin")
     inbox = folder / "in"
     source.parent.mkdir()
     inbox.mkdir()
     source.write_bytes(bytes(range(256)) * (SIZE // 256))
-    expected = digests(source.parent)
     rust_home, python_home = folder / "rust", folder / "python"
     invitation = folder / "target.link"
     delivery = "trial"
+    peer_fault = fault if fault in ("cut", "lost-receipt") else "none"
     if direction == "rust-to-python":
-        receiver_fault = fault if fault in ("cut", "lost-receipt") else "none"
-        active = python_receiver(python_home, inbox, invitation, receiver_fault)
+        active = python_receiver(python_home, inbox, invitation, peer_fault)
         receiver = await active.__aenter__()
         try:
-            if fault == "kill-sender":
-                arguments = (
-                    "send",
-                    str(source),
-                    "--to",
-                    str(invitation),
-                    "--local",
-                    "--protocol",
-                    "2",
-                    "--id",
-                    delivery,
-                    "--attempts",
-                    "1",
-                    "--timeout",
-                    "4s",
-                    "--max-rate",
-                    "1M",
-                )
-                async with rust_cli(program, rust_home, *arguments) as sender:
+            async with rust_send(program, rust_home, source, invitation, delivery, fault) as sender:
+                if peer_fault == "none":
                     await wait_partial(inbox, sender)
-                    sender.kill()
-                    await sender.wait()
-                    initial_saved = False
-            else:
-                async with rust_cli(
-                    program,
-                    rust_home,
-                    "send",
-                    str(source),
-                    "--to",
-                    str(invitation),
-                    "--local",
-                    "--protocol",
-                    "2",
-                    "--id",
-                    delivery,
-                    "--attempts",
-                    "1",
-                    "--timeout",
-                    "4s",
-                    *(() if fault == "lost-receipt" else ("--max-rate", "1M")),
-                ) as sender:
-                    if fault == "kill-receiver":
-                        await wait_partial(inbox, sender)
-                        receiver.kill()
-                        await receiver.wait()
-                    output, _ = await asyncio.wait_for(sender.communicate(), 18)
-                initial_saved = rust_saved(sender.returncode, rust_line(output))
-                if initial_saved:
-                    # A saved claim is still checked against the receiver below.
-                    pass
-            initial_file = received(inbox, expected)[1]
+                    victim = sender if fault == "kill-sender" else receiver
+                    victim.kill()
+                    await victim.wait()
+                output, _ = await asyncio.wait_for(sender.communicate(), 18)
+            initial_saved = claimed(last_json(output))
+            initial_file = bool(digests(inbox))
             if fault == "lost-receipt":
-                code, reply = await rust_check(program, rust_home, delivery)
+                code, reply = await rust_run(program, rust_home, "check", delivery)
                 final_saved = code == 0 and isinstance(reply, dict) and reply.get("state") == "arrived"
             else:
+                again = ("retry", delivery, "--attempts", "1", "--timeout", "12s")
                 if fault == "kill-receiver":
                     await active.__aexit__(None, None, None)
                     active = python_receiver(python_home, inbox, invitation)
                     receiver = await active.__aenter__()
-                code, reply = await rust_send(program, rust_home, source, invitation, delivery, fault, retry=True)
-                final_saved = rust_saved(code, reply)
-            one_file, bytes_match = received(inbox, expected)
-            return {
-                "initial_saved": initial_saved,
-                "initial_file": initial_file,
-                "final_saved": final_saved,
-                "one_file": one_file,
-                "bytes_match": bytes_match,
-            }
+                    # It forgot the delivery, so the command wants a person's yes first (`confirm_copy`).
+                    again += ("--accept-copy",)
+                final_saved = rust_saved(*await rust_run(program, rust_home, *again))
         finally:
             await active.__aexit__(None, None, None)
     else:
-        sender_fault = fault if fault in ("cut", "lost-receipt") else "none"
         active = rust_receiver(program, rust_home, inbox, invitation)
         server = await active.__aenter__()
         try:
+            rate = RATE if fault != "lost-receipt" else 0
             sender = await start_python_send(
-                python_home,
-                invitation,
-                source,
-                delivery,
-                sender_fault,
-                RATE if fault != "lost-receipt" else 0,
-                timeout=5,
+                python_home, invitation, source, delivery, peer_fault, rate, timeout=5, claim=control
             )
             if fault == "kill-sender":
                 await wait_partial(inbox, sender)
@@ -438,34 +345,32 @@ async def exchange(program, direction, fault, folder):
                 await active.__aexit__(None, None, None)
                 active = rust_receiver(program, rust_home, inbox, invitation)
                 server = await active.__aenter__()
-            code, reply = await finish_python_send(sender)
-            initial_saved = helper_saved(reply)
-            initial_file = received(inbox, expected)[1]
+            _, reply = await finish_python_send(sender)
+            initial_saved = claimed(reply)
+            initial_file = bool(digests(inbox))
             if fault == "lost-receipt":
-                code, reply = await helper_check(python_home, invitation, delivery)
+                _, reply = await helper_check(python_home, invitation, delivery)
                 final_saved = helper_checked(reply)
             else:
-                code, reply = await python_send(python_home, invitation, source, delivery)
+                _, reply = await python_send(python_home, invitation, source, delivery)
                 final_saved = helper_saved(reply)
-            one_file, bytes_match = received(inbox, expected)
-            return {
-                "initial_saved": initial_saved,
-                "initial_file": initial_file,
-                "final_saved": final_saved,
-                "one_file": one_file,
-                "bytes_match": bytes_match,
-            }
         finally:
             await active.__aexit__(None, None, None)
+    got = digests(inbox)
+    return {
+        "initial_saved": initial_saved,
+        "initial_file": initial_file,
+        "final_saved": final_saved,
+        "one_file": len(got) == 1 and "dir" not in got.values(),
+        "bytes_match": got == digests(source.parent),
+    }
 
 
 async def run_cell(program, cell, control=False):
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
         try:
             async with asyncio.timeout(TIMEOUT):
-                evidence = await exchange(program, cell["direction"], cell["fault"], Path(temp))
-            if control:
-                evidence = evidence | {"initial_saved": True}
+                evidence = await exchange(program, cell["direction"], cell["fault"], Path(temp), control)
             good = passed(evidence, cell["fault"])
             return evidence | {"status": "pass" if good else "fail"}
         except TimeoutError:
@@ -475,7 +380,8 @@ async def run_cell(program, cell, control=False):
 
 
 async def run(program, revision=None, only=None, *, previous=None, control=False):
-    selected = cells(previous)
+    # The control is the Python sender: it says "saved" before it sends, so each of its cells must fail.
+    selected = [cell for cell in cells(previous) if not control or cell["direction"] == "python-to-rust"]
     if only and only not in {cell["id"] for cell in selected}:
         raise ValueError("choose a cell from the selected matrix")
     report = {
@@ -493,7 +399,9 @@ async def run(program, revision=None, only=None, *, previous=None, control=False
         record = {
             **cell,
             **identity(cell["direction"]),
-            "rerun": f"{COMMAND} --only {cell['id']}",
+            "rerun": COMMAND
+            + (' --previous "$PEERDROP_PREVIOUS_CLI"' if cell["build"] == "previous" else "")
+            + f" --only {cell['id']}",
             "status": "skipped",
         }
         report["cells"].append(record)
@@ -518,7 +426,9 @@ def main():
     parser.add_argument("--previous", type=Path, help="the earlier release executable")
     parser.add_argument("--rust-revision", help="source commit of the current binary, if known")
     parser.add_argument("--only", help="run one cell, leaving the report partial")
-    parser.add_argument("--control", action="store_true", help="a broken adapter claims saved after an interruption")
+    parser.add_argument(
+        "--control", action="store_true", help="the Python sender claims saved before it sends, so its cells must fail"
+    )
     args = parser.parse_args()
     if args.rust_revision is not None and not re.fullmatch("[a-f0-9]{40}", args.rust_revision):
         parser.error("expected a full lower-case commit hash")

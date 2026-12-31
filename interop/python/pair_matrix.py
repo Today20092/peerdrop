@@ -579,12 +579,12 @@ def passed(report, expected):
     return complete(report, expected) and report.get("verdict") == "pass" and current_scope(report)
 
 
-RELAY_CELLS = {
-    f"{route}/{mode}/{direction}": (route, mode, direction)
+RELAY_CELLS = [
+    f"{route}/{mode}/{direction}"
     for route in ("private_only", "auto_volunteer")
     for mode in ("durable", "downloads")
     for direction in ("cli-to-page", "page-to-cli")
-}
+]
 RELAY_RERUN = "bash interop/studies/volunteer_browser.sh target/debug/peerdrop target/web"
 
 
@@ -672,12 +672,8 @@ def relay_observations(report):
             cell.get("page_receive_mode"),
             cell.get("direction"),
         )
-        if route not in ("private_only", "auto_volunteer") or mode not in ("durable", "downloads"):
-            return None
-        if direction not in ("cli-to-page", "page-to-cli"):
-            return None
         job = f"{route}/{mode}/{direction}"
-        if job in seen:
+        if job in seen or job not in RELAY_CELLS:
             return None
         state, size = relay_state(cell)
         claim = state == relay_outcome(route, mode, direction) and (size == 0 if route == "private_only" else size > 0)
@@ -719,17 +715,8 @@ def compare_browser_relay(base, candidate, explanations=None):
             }
         )
 
-    def verified(report, observed):
-        if observed is None:
-            return False
-        return (
-            report["kit"] == kit.VERSION
-            and report["contract_blake3"] == current
-            and observed.keys() == RELAY_CELLS.keys()
-            and all(item["claim"] for item in observed.values())
-        )
-
-    ok = comparable and verified(base, before) and verified(candidate, after)
+    claims = [item["claim"] for observed in (before, after) for item in (observed or {}).values()]
+    ok = comparable and len(claims) == 2 * len(RELAY_CELLS) and all(claims)
     return {
         "comparison_version": 1,
         "comparable": comparable,

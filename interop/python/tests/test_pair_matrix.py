@@ -188,10 +188,47 @@ def test_interrupted_pairs_real(built_cli):
 
 
 def test_interrupted_pairs_control_is_caught(built_cli):
-    report = asyncio.run(interrupted.run(built_cli, only="rust-to-python-cut-current", control=True))
+    report = asyncio.run(interrupted.run(built_cli, only="python-to-rust-cut-current", control=True))
     assert report["verdict"] == "fail", report
-    cell = next(cell for cell in report["cells"] if cell["id"] == "rust-to-python-cut-current")
-    assert (cell["status"], cell["initial_saved"]) == ("fail", True)
+    assert {cell["direction"] for cell in report["cells"]} == {"python-to-rust"}
+    cell = next(cell for cell in report["cells"] if cell["id"] == "python-to-rust-cut-current")
+    assert (cell["status"], cell["initial_saved"], cell["final_saved"]) == ("fail", True, True)
+
+
+@pytest.mark.parametrize(
+    "reply,claim",
+    [
+        (None, False),
+        ({"items": [{"status": "unconfirmed"}], "error": "connection_lost"}, False),
+        ({"items": [{"status": "saved"}], "error": "connection_lost"}, True),
+        ({"ok": False, "reason": "unconfirmed", "last_problem": "timeout"}, False),
+        ({"ok": False, "items": {"counts": {"not_delivered": 1}}}, False),
+        ({"ok": False, "state": "partial", "items": {"counts": {"saved": 1}}}, True),
+        ({"ok": True, "state": "arrived"}, True),
+    ],
+)
+def test_a_saved_claim_counts_even_beside_an_error(reply, claim):
+    assert interrupted.claimed(reply) is claim
+
+
+def test_half_a_file_in_the_inbox_is_seen_after_an_interruption(built_cli, tmp_path, monkeypatch):
+    finish = interrupted.finish_python_send
+
+    async def leave_half(process):
+        (tmp_path / "in" / "half.bin").write_bytes(b"half")
+        return await finish(process)
+
+    monkeypatch.setattr(interrupted, "finish_python_send", leave_half)
+    evidence = asyncio.run(interrupted.exchange(built_cli, "python-to-rust", "cut", tmp_path))
+    assert evidence["initial_file"] and not interrupted.passed(evidence, "cut")
+
+
+def test_interrupted_rerun_names_the_previous_release(monkeypatch):
+    monkeypatch.setattr(interrupted, "run_cell", AsyncMock(return_value={"status": "pass"}))
+    monkeypatch.setattr(matrix, "rust_version", lambda _: None)
+    report = asyncio.run(interrupted.run(Path(__file__), previous=Path(__file__)))
+    assert len(report["cells"]) == 16
+    assert all(("--previous" in cell["rerun"]) == (cell["build"] == "previous") for cell in report["cells"])
 
 
 def test_interruption_observations_need_every_outer_fact():
@@ -319,7 +356,7 @@ def test_browser_relay_comparison_joins_every_cell():
     candidate["cells"].reverse()
     compared = matrix.compare(base, candidate)
     assert compared["verdict"] == "pass" and compared["comparable"]
-    assert [row["id"] for row in compared["cells"]] == list(matrix.RELAY_CELLS)
+    assert [row["id"] for row in compared["cells"]] == matrix.RELAY_CELLS
     assert all(row["base"] == row["candidate"] and not row["lost_claim"] for row in compared["cells"])
     assert all(matrix.RELAY_RERUN in row["rerun"] for row in compared["cells"])
 
