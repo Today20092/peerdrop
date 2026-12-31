@@ -19,7 +19,7 @@ from peerdrop_py.v2.identity import fingerprint
 from peerdrop_py.v2.negotiated import Unsupported
 from peerdrop_py.v2.pair import pair, probe
 from peerdrop_py.v2.pull import fetch
-from peerdrop_py.v2.send import push
+from peerdrop_py.v2.send import Sending, push
 from peerdrop_py.v2.session import Control
 from peerdrop_py.v2.trust import KeyChanged, Trust
 from test_fixtures import FOLDER, cases
@@ -292,6 +292,51 @@ def test_nobody_gets_around_the_switch_or_the_code(tmp_path):
         await guest.stop()
 
     run(go())
+
+
+@pytest.mark.parametrize("way", ["fetch", "offer", "unpaired_by_the_sender"])
+def test_a_yes_right_after_the_unpairing_brings_nothing(tmp_path, monkeypatch, way):
+    """§11.3: unpairing works at once. The yes comes in the same second."""
+    started = []
+
+    async def never(_, item, *rest):
+        started.append(item["id"])
+
+    monkeypatch.setattr(Sending, "_send_file", never)
+
+    async def play():
+        guest, host = [await Device(name, tmp_path / name).start() for name in ("guest", "host")]
+        host.peer.pairing, host.answers[guest.peer.id] = "qr", {"label": None, "replace": False}
+
+        async def yes(*_):
+            return {"label": None, "replace": None}
+
+        await pair(guest.peer, host.link, yes)
+        at, whom = (guest, host) if way == "unpaired_by_the_sender" else (host, guest)
+
+        async def ask(_):
+            await asyncio.sleep(0.1)  # the watch on the pairing has looked, and sleeps
+            assert at.peer.trust.unpair(whom.peer.id)
+            return True
+
+        if way == "fetch":
+            share = tmp_path / "share.txt"
+            share.write_text("hello")
+            host.peer.shared, host.peer.contacts_only = share, False
+            out = await fetch(guest.peer, host.link, tmp_path / "got", choose=ask)
+        else:
+            host.peer.ask = ask
+            out = await push(guest.peer, host.link, text="hello")
+        assert not started
+        if way == "offer":
+            assert out["declined"] == "unauthorized", out
+        else:
+            assert out["cancelled"] and [i["status"] for i in out["items"]] == ["cancelled"], out
+        assert not host.files() and not list(tmp_path.glob("got/*.txt"))
+        await guest.stop()
+        await host.stop()
+
+    run(play())
 
 
 def test_an_unpaired_peer_stays_out_where_strangers_may_ask(tmp_path):

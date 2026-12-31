@@ -96,7 +96,12 @@ class Trust(Records):
         self._write(id, record)
         return record
 
+    def stands(self, record: dict | None) -> bool:
+        """Whether the peer of `record` is still paired by that same yes. Nothing ends a None."""
+        return not record or (self.paired(record["peer"]) or {}).get("paired") == record["paired"]
+
     async def unpaired(self, record: dict | None):
-        """Returns once the peer of `record` is unpaired or paired anew, and never for None."""
-        while not record or (self.paired(record["peer"]) or {}).get("paired") == record["paired"]:
+        """Returns once `record` stands no more. It looks once a second, so ask `stands` as well
+        where an answer comes in."""
+        while self.stands(record):
             await asyncio.sleep(1)

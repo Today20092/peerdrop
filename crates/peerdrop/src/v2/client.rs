@@ -337,6 +337,15 @@ impl Hub {
             self.offer(&items, token, options.delivery_id.clone(), stream, hold_id)?;
         self.claim(&offer.transfer_id);
         let canceller = Canceller::default();
+        // `unpaired` below looks once a second, and a yes may come in between.
+        let accepted = |_: &[super::AcceptItem]| {
+            if let (Some((state, _)), Some(paired)) = (&self.trust, &paired)
+                && !state.still_paired(paired)?
+            {
+                canceller.cancel();
+            }
+            Ok(())
+        };
         let events = options.events.clone();
         let running = Run {
             conn: &self.conn,
@@ -353,7 +362,7 @@ impl Hub {
             cancel: canceller.token(),
             events: options.events,
             heard: send::Heard::default(),
-            accepted: None,
+            accepted: Some(Box::new(accepted)),
             previews: None,
         }
         .go();

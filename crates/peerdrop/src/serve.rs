@@ -1091,9 +1091,10 @@ impl Serving<'_> {
         tokio::select! {
             biased;
             reason = ways.over(&state) => Asked::No(reason),
-            answer = asking => match answer {
-                Ok(yes) => Asked::Yes(yes),
-                Err(reason) => Asked::No(reason),
+            answer = asking => match (answer, ways.withdrawn(&state)) {
+                (Err(reason), _) | (_, Ok(Some(reason))) => Asked::No(reason),
+                (Ok(yes), Ok(None)) => Asked::Yes(yes),
+                (_, Err(_)) => Asked::No(DeclineReason::Internal),
             },
             // A cancel, or anything else that does not belong here.
             _ = self.control.hear(MAX_CONTROL_MESSAGE) => Asked::Withdrawn,

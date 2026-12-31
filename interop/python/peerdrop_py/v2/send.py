@@ -394,6 +394,8 @@ class Sending:
                 self.error = who
         elif who != "answer":
             await self._withdraw(who)
+        elif answer["type"] == "accept" and not self.peer.trust.stands(self.paired):
+            await self._withdraw("user_cancelled")
         elif answer["type"] == "accept":
             try:
                 self.spend(i["id"] for i in answer["items"])
