@@ -127,3 +127,28 @@ a usable one. One session makes one offer. After restarting the receiver it open
 a new connection and checks the earlier delivery ID. The receiver reports one
 saved file and sees no second offer. An unknown result still needs a decision
 before another copy.
+
+## The session that a node keeps, 31 December 2026
+
+[All 120 observations](ttfb-warm-windows-2026-12-31.json) with #177, on another
+Windows 11 PC (Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz), no mDNS. Each open trial asked `Node::warm` for the session,
+which is part of its time. The build is optimized but has debug assertions
+on, so the file says `debug`: only such a build has the switch that keeps both peers
+on the loopback address. No failures, timeouts or exclusions.
+
+```sh
+PEERDROP_TEST_LOOPBACK=1 CARGO_PROFILE_BENCH_DEBUG_ASSERTIONS=true \
+  cargo bench --locked -p peerdrop --bench ttfb -- --no-mdns --trials 30
+```
+
+| File | Session | Saved | First byte median / p95 | Receipt median / p95 |
+| --- | --- | ---: | ---: | ---: |
+| 1 KiB | New | 30/30 | 15.2 / 19.5 ms | 24.1 / 28.5 ms |
+| 1 KiB | Kept | 30/30 | 5.1 / 8.5 ms | 13.9 / 17.3 ms |
+| 1 MiB | New | 30/30 | 16.9 / 20.4 ms | 29.0 / 34.4 ms |
+| 1 MiB | Kept | 30/30 | 7.7 / 11.7 ms | 19.4 / 23.7 ms |
+
+Here a kept session saves about 10 ms. The time from new to first byte includes
+starting the sender's node. Loopback has almost no round trip, so this says
+nothing about a real network. The trials follow each other at once, so none includes the sign of
+life that a session gives after 5 idle seconds.
