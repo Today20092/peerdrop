@@ -4,6 +4,7 @@ import importlib
 import json
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -48,7 +49,11 @@ def test_the_guide_works_in_a_folder_of_its_own(lab, tmp_path):
     (package / "helper.py").write_bytes(script)
     (tmp_path / "test_helper.py").write_text(program[1], "utf-8")
     shutil.copy(LOCAL / "adapter.py", tmp_path)
-    pin = lab.adapter.package_id(manifest[1].encode(), script)
+    digest = re.search(r"^python3 (-c .+)$", guide, re.M)
+    assert digest
+    args = [sys.executable, *shlex.split(digest[1])]
+    pin = subprocess.check_output(args, cwd=tmp_path, env={}, text=True, timeout=30).strip()
+    assert pin == lab.adapter.package_id(manifest[1].encode(), script)
     command = [sys.executable, "test_helper.py", pin]
     subprocess.run(command, cwd=tmp_path, env={}, check=True, timeout=30)
 
