@@ -647,7 +647,7 @@ The program has no seed built in yet. Name one with `--relay-seed FILE`. A seed 
 
 The full link names the current relay first and one other volunteer if available. The other device needs no seed. Following the link can contact both relays, so both operators may see the connection. A QR code takes the first relay that fits. If the current relay's address is too long, the code can name only the backup. Share the full link to keep both.
 
-If a relay stops, a running device can move to another one. In one test on a single Linux machine, a send with three attempts finished 36 seconds after its relay stopped. After `connection_lost` or `no_route`, use `peerdrop retry ID` to continue the same delivery. The original link can reach the other relay if the receiver moved there. An older link or a QR code may name only the lost relay. [Measurements](benchmarks/relay-candidates.md).
+If a relay dies during a transfer, the next attempt goes on over the other relay of the link, from what arrived. In tests on one computer that took about 6 seconds for a relay that stopped and about 8 for one that went silent. After `connection_lost` or `no_route`, use `peerdrop retry ID` to continue the same delivery. The original link can reach the other relay if the receiver moved there. An older link or a QR code may name only the lost relay. [Measurements](benchmarks/relay-candidates.md).
 
 **What a relay sees.** Which device ids connect, from which IP addresses, when and how many bytes. It never sees file names or content: those are encrypted between the two devices. A relay that misbehaves can drop or delay traffic, and nothing more. The relay's own key is in `relay/key` of the home: a secret.
 

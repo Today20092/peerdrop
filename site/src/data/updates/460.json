@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-31",
+  "notes": [
+    {
+      "kind": "faster",
+      "title": "A transfer goes on in seconds when its relay dies",
+      "detail": "If the relay that carries your file stops, the transfer goes on over a second relay from what arrived. In tests on one Windows computer that took 6 to 8 seconds, not 32. It needs a link that names two relays. Today those come mostly from relays of volunteers, which are an experiment and off by default.",
+      "href": "/docs/commands#run-a-relay-for-others"
+    }
+  ]
+}

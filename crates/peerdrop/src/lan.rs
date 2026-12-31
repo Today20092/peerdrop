@@ -41,14 +41,19 @@ pub(crate) fn held(addr: SocketAddr) -> std::io::Result<SocketAddr> {
 }
 
 /// Keeps an endpoint to loopback under [`loopback_only`], also if `builder`
-/// chose other addresses before.
+/// chose other addresses before. With the value `relays` it gets no IP socket
+/// at all: a relay is the only way.
 pub(crate) fn hold(builder: Builder, port: u16) -> Result<Builder, Error> {
     if !loopback_only() {
         return Ok(builder);
     }
-    builder
+    let builder = builder
         .portmapper_config(PortmapperConfig::Disabled)
-        .clear_ip_transports()
+        .clear_ip_transports();
+    if std::env::var_os("PEERDROP_TEST_LOOPBACK").is_some_and(|how| how == "relays") {
+        return Ok(builder);
+    }
+    builder
         .bind_addr((Ipv4Addr::LOCALHOST, port))
         .map_err(Error::connection)
 }
