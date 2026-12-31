@@ -882,7 +882,8 @@
         "--public-port PORT": {},
         "--save": {},
         "--seed FILE": {},
-        "--total-rate RATE": {}
+        "--total-rate RATE": {},
+        "--upload-mbit MBIT": {}
       },
       "returns": [
         "announces",
@@ -892,6 +893,7 @@
         "port_mapping",
         "public_port",
         "reached_by",
+        "suggested_limits",
         "url"
       ]
     },

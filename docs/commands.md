@@ -603,6 +603,16 @@ Unless you bind to loopback or pass `--no-port-mapping`, the relay asks the rout
 | `--total-rate` | `4M` | All traffic together, counted in and out as your line counts it |
 | `--cap` and `--cap-period day` or `month` | `100G` a month | The bytes of one period, in UTC. Once reached, the relay carries nothing until the next period |
 
+**Limits that fit your line.** Look up the upload speed in your contract or in your router, in Mbit/s, and name it. The `ready` line then holds `suggested_limits`:
+
+```sh
+peerdrop relay run --name relay.example.org --save --upload-mbit 10
+```
+
+For 10 Mbit/s it suggests a total of 1,250,000 bytes per second, 625,000 for one device and 32,000,000,000 bytes a month. The relay counts each byte twice, in and out, so this total uses at most half of your upload. The cap lasts for about 7 hours a month at that rate, and it is never above the default of `100G`. If your provider allows less data, choose a lower cap.
+
+This is a suggestion. The command sets none of these limits, sends no test traffic and does not keep the speed. To use them, stop the relay and run it again with `--total-rate`, `--device-rate`, `--cap`, `--cap-period month` and `--save`.
+
 The relay also holds at most 1,024 connections at once, and 64 from one address or one IPv6 `/64` network. Connections from the relay's own computer have only the first limit, because a tunnel or proxy there brings everybody. A connection that has not become a relay client after 30 seconds ends.
 
 Probes and failed connections count toward the total rate and data cap. Anyone who can reach the relay can use up that cap. If the relay is for a private network, limit who can reach its listening port.

@@ -442,6 +442,10 @@ const FACTS: &[Facts] = &[
             ("public_port", RELAY),
             ("port_mapping", RELAY),
             ("limits", RELAY),
+            (
+                "suggested_limits",
+                "ready, with --upload-mbit: limits that fit this line. None of them is set",
+            ),
             ("announces", RELAY),
         ],
     },
