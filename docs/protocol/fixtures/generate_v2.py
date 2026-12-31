@@ -3148,7 +3148,7 @@ FILES["hold-v2.json"] = {
         good_permission("for 90 days", signed_ms=HOLD_NOW, expires_at_ms=HOLD_NOW + 90 * DAY_MS),
         good_permission("for a millisecond and a byte", expires_at_ms=HOLD_NOW - DAY_MS + 1, max_sealed_bytes=1),
         good_permission("the largest values", **largest),
-        good_permission("the largest values and a key for sealing", **later_key),
+        good_permission("the largest values and a later key for sealing", **later_key),
         good_permission("exactly 512 bytes", **later_key, pad="p" * filled),
         good_permission("a field that this version does not know", later="x"),
         good_permission("a later field that is null", later=None),
