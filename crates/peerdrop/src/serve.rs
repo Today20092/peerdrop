@@ -370,9 +370,24 @@ pub trait Host: Send + Sync + 'static {
     }
 
     /// Gives the files of a share their `blake3` on a retry. The receiver
-    /// can then ask only for what it lacks (§7.4).
+    /// can then ask only for what it lacks (§7.4). Implement
+    /// [`digest_again`](Self::digest_again) instead, which says how long that
+    /// may take.
     fn digest(&self, items: Vec<Outgoing>) -> BoxFuture<Vec<Outgoing>> {
         Box::pin(async { items })
+    }
+
+    /// Gives these files of a share their `blake3` on a retry, with
+    /// [`v2::Outboards::digest_until`], and the receiver can ask only for what it
+    /// lacks (§7.4). Reading them may take up to `within`, and is dropped if the
+    /// other peer leaves. By default this calls [`digest`](Self::digest).
+    ///
+    /// It is called first for the files that had a digest before and are not
+    /// known to have arrived: without one they start again, so they get nearly all the time that
+    /// the other peer waits. The rest gets up to a minute, in a second call.
+    fn digest_again(&self, items: Vec<Outgoing>, within: Duration) -> BoxFuture<Vec<Outgoing>> {
+        let _ = within;
+        self.digest(items)
     }
 
     /// A share was fetched, or not.

@@ -65,6 +65,10 @@ impl Key {
         &self.0
     }
 
+    fn is_of_sender(&self) -> bool {
+        self.0.starts_with("gave-")
+    }
+
     /// Of the pages of an offer (v2 §6.5).
     pub(crate) fn pages(name: &str) -> Self {
         Self(name.to_owned())
@@ -219,6 +223,16 @@ impl Record {
     /// The digest an item was offered with, or was saved with over v2.
     pub(crate) fn digest(&self, id: &str) -> Option<&str> {
         self.kept(id)?.blake3.as_deref()
+    }
+
+    /// Whether some of a file this side sent may be there in ranges, which need
+    /// its digest to count (v2 §7.4): it had one, and is not known to have
+    /// arrived.
+    pub(crate) fn in_ranges(&self, id: &str) -> bool {
+        self.kept(id).is_some_and(|kept| {
+            let arrived = kept.result.as_ref().is_some_and(ItemResult::arrived);
+            kept.blake3.is_some() && !arrived
+        })
     }
 
     /// Whether the item was cancelled for good.
@@ -847,10 +861,16 @@ impl State {
             Some(mut known) => {
                 // How the last attempt failed says nothing about this one. If
                 // it crashes after a save, the item is unknown, not failed.
-                let offered: HashSet<_> = items.iter().map(|item| &item.id).collect();
+                let offered: HashMap<_, _> = items.iter().map(|i| (&i.id, &i.blake3)).collect();
                 for kept in &mut known.items {
-                    let again = offered.contains(&kept.id);
-                    kept.result.take_if(|result| again && !result.arrived());
+                    let Some(blake3) = offered.get(&kept.id) else {
+                        continue;
+                    };
+                    kept.result.take_if(|result| !result.arrived());
+                    // A share may get its digest only on a retry.
+                    if key.is_of_sender() && kept.blake3.is_none() {
+                        kept.blake3.clone_from(blake3);
+                    }
                 }
                 let snapshot = snapshot.or(known.snapshot.take());
                 Record {
@@ -1343,6 +1363,30 @@ mod tests {
             let record = state.record(&key).unwrap().unwrap();
             assert!(record.dropped("2") && !record.dropped("1"));
             drop(state.journal(&key, "p", "d", &items, None).unwrap());
+        }
+    }
+
+    /// Files that came in ranges need their digest again, also if a retry was
+    /// the first to have it (#440).
+    #[test]
+    fn a_sender_remembers_the_digest_that_a_retry_brought() {
+        let state = Arc::new(State::new(Memory::default()));
+        for side in [Side::Sender, Side::Receiver] {
+            let key = Key::new(side, "p", "d");
+            let mut items = [file("1", "a"), file("2", "b"), file("3", "c")];
+            drop(state.journal(&key, "p", "d", &items, None).unwrap());
+            assert!(!state.record(&key).unwrap().unwrap().in_ranges("1"));
+            for item in &mut items[..2] {
+                item.blake3 = Some(blake3::hash(b"new").to_hex().to_string());
+            }
+            let mut second = state.journal(&key, "p", "d", &items, None).unwrap();
+            second.note(&ItemResult::new("2", Status::Saved)).unwrap();
+            drop(second);
+            // An offer without them takes nothing back.
+            drop(state.journal(&key, "p", "d", &items[2..], None).unwrap());
+            let record = state.record(&key).unwrap().unwrap();
+            assert_eq!(record.in_ranges("1"), side == Side::Sender);
+            assert!(!record.in_ranges("2") && !record.in_ranges("3"));
         }
     }
 

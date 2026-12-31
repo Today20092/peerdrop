@@ -1126,13 +1126,26 @@ impl Serving<'_> {
     pub(super) async fn ask<T>(
         &mut self,
         transfer_id: &str,
+        asking: BoxFuture<Result<T, DeclineReason>>,
+        ways: Ways<'_>,
+    ) -> Result<Asked<T>, Error> {
+        let patience = self.host.answer_within();
+        self.wait(transfer_id, asking, ways, patience).await
+    }
+
+    /// Waits up to `patience` for what the host does, while the other peer waits
+    /// for this side. Dropped once that one leaves, or may not have it any more.
+    pub(super) async fn wait<T>(
+        &mut self,
+        transfer_id: &str,
         mut asking: BoxFuture<Result<T, DeclineReason>>,
         ways: Ways<'_>,
+        patience: Duration,
     ) -> Result<Asked<T>, Error> {
         let state = self.host.state().clone();
         let over = ways.over(&state);
         tokio::pin!(over);
-        let patience = n0_future::time::sleep(self.host.answer_within());
+        let patience = n0_future::time::sleep(patience);
         tokio::pin!(patience);
         loop {
             tokio::select! {
