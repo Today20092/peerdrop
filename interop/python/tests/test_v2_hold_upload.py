@@ -359,6 +359,8 @@ def test_resume_after_disconnect_and_missing_commit_response(tmp_path, monkeypat
                 checkpoint = upload.Upload.checkpoint
 
                 async def interrupt(stage, more=False, digest=None):
+                    if more and stage.offset < upload.WINDOW:
+                        return  # a slow computer also makes one each second, and its new credit moves the cut
                     if more and stage.offset == upload.WINDOW:
                         await checkpoint(stage)
                         theirs.conn.close(frames.DONE, b"")
