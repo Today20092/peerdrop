@@ -12,13 +12,14 @@ and the issuer restarts.
    `token_invalid` for every other peer. A refused token never falls back to
    asking the person, and no file comes in outside the folder of its token.
 2. `limits-hold`: Accepted deliveries never pass the uses or bytes that the
-   issuer gave. An offer that waits for an answer reserves what it needs: a
-   second one that would no longer fit is `busy`, and `token_used_up` once the
-   limit is really spent. An expired token is `token_expired`. A restart of the
-   issuer changes none of this.
-3. `given-back`: An offer that fits is saved. A refusal, a broken connection
-   and a restart give back what was reserved, and spend nothing. A person who
-   said yes before anything else changed gets the file. No step hangs.
+   issuer gave, and nothing but their files comes in. An offer that waits for
+   an answer reserves what it needs: a second one that would no longer fit is
+   `busy`, and `token_used_up` once the limit is really spent. An expired token
+   is `token_expired`. A restart of the issuer changes none of this.
+3. `given-back`: An offer that fits is saved, or `user_declined` if the person
+   says no. A refusal, a broken connection and a restart give back what was
+   reserved, and spend nothing. A person who said yes before anything else
+   changed gets the file. No step hangs.
 4. `retry-is-free`: The same delivery again, by the same peer on the same
    token, needs no new use and no new bytes, also when the token is used up and
    when the issuer forgot the results. A revoked or expired token still

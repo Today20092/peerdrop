@@ -310,9 +310,12 @@ impl Model {
         what.bytes().cycle().take(SIZE).collect()
     }
 
-    fn out(&self, on: usize, slot: Slot) -> PathBuf {
-        let name = format!("out-{on}-{}-{}", slot.0, slot.1);
-        self.root.path().join(name)
+    /// Where a delivery goes: the folder of its push token, or one for each fetch.
+    fn folder(&self, on: usize, slot: Slot) -> String {
+        match self.given[on].push {
+            true => format!("in-{on}"),
+            false => format!("out-{on}-{}-{}", slot.0, slot.1),
+        }
     }
 
     /// Every token's folder holds what was accepted on it, and there is nothing
@@ -322,22 +325,17 @@ impl Model {
             return Err(self.fail("only-its-holder", "a file came in without its token"));
         }
         for (on, given) in self.given.iter().enumerate() {
-            let saved: HashSet<_> = given.spent.iter().map(|s| self.content(on, *s)).collect();
-            let here: HashSet<Vec<u8>> = if given.push {
-                let files = files_in(&self.root.path().join(format!("in-{on}")));
-                files.into_iter().map(|(_, bytes)| bytes).collect()
-            } else {
-                let all = std::fs::read_dir(self.root.path()).unwrap().flatten();
-                let ours = format!("out-{on}-");
-                let outs = all.filter(|e| e.file_name().to_string_lossy().starts_with(&ours));
-                let filled = outs.map(|e| e.path()).filter(|p| !files_in(p).is_empty());
-                let wanted = given.spent.iter().map(|slot| self.out(on, *slot));
-                if filled.collect::<HashSet<_>>() != wanted.collect() {
-                    let what = format!("the fetches of token {on} are not those it allowed");
-                    return Err(self.fail("limits-hold", &what));
+            let saved = given.spent.iter();
+            let saved = saved.map(|slot| (self.folder(on, *slot), self.content(on, *slot)));
+            let saved: HashSet<_> = saved.collect();
+            let mut here = HashSet::new();
+            for entry in std::fs::read_dir(self.root.path()).unwrap().flatten() {
+                let folder = entry.file_name().into_string().unwrap();
+                if folder == format!("in-{on}") || folder.starts_with(&format!("out-{on}-")) {
+                    let files = files_in(&entry.path()).into_iter();
+                    here.extend(files.map(|(_, bytes)| (folder.clone(), bytes)));
                 }
-                saved.clone()
-            };
+            }
             if !here.is_subset(&saved) {
                 let what = format!("token {on} let in more than was accepted");
                 return Err(self.fail("limits-hold", &what));
@@ -423,7 +421,8 @@ impl Model {
             delivery_id: given.ids.get(&slot).cloned(),
             ..FetchOptions::default()
         };
-        let folder = Folder::open(self.out(on, slot), FolderOptions::default()).unwrap();
+        let folder = self.root.path().join(self.folder(on, slot));
+        let folder = Folder::open(folder, FolderOptions::default()).unwrap();
         let (person, state) = (self.person.clone(), self.fetched.clone());
         let choose = move |offer: Incoming| -> BoxFuture<Chosen> {
             let to: Box<dyn Destination> =
@@ -520,10 +519,12 @@ impl Model {
                 self.given[on].ids.insert(slot, id);
                 Ok(())
             }
-            Got::Saved(_) => Err(self.fail("given-back", "a refused offer was saved")),
-            _ if !yes => {
+            Got::Declined(DeclineReason::UserDeclined) if !yes => {
                 self.settling = !self.given[on].push;
                 Ok(())
+            }
+            got if !yes => {
+                Err(self.fail("given-back", &format!("expected UserDeclined, got {got:?}")))
             }
             got => {
                 let what = format!("an offer that fits was not saved: {got:?}");

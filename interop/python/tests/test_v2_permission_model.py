@@ -258,8 +258,8 @@ class PermissionMachine(RuleBasedStateMachine):
             if self.asked != asked:
                 self._fail("only-its-holder", f"a person was asked about an offer that is {refusal}")
         elif says is False:
-            if "saved" in statuses:
-                self._fail("given-back", "a refused offer was saved")
+            if said != "user_declined":
+                self._fail("given-back", f"expected user_declined, got {said or out.get('error') or statuses}")
             self.settling = token.grant == "pull"
         elif statuses != ["saved"]:
             self._fail(why, f"an offer that fits was not saved: {said or out.get('error') or statuses}")
