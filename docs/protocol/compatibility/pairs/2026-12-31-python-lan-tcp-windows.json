@@ -1,0 +1,149 @@
+{
+  "version": 2,
+  "profile": "peerdrop-profiles/1",
+  "kit": "1.1.0",
+  "network": "loopback-no-iroh",
+  "binding": "lan-tcp",
+  "storage": "durable",
+  "protocol": "/peerdrop/2",
+  "scope": "lan-tcp",
+  "contract_blake3": "737f4b97255a7ee786a0fb80e6d02a3a26906a630e4816367e6ce45248e4a9a9",
+  "builds": {
+    "python": {
+      "version": "0.1.0",
+      "revision": "b962402bafc36c20c5854d849b6318bfaaad46a8",
+      "blake3": "420107f8a267ad911136e1ca0f332fe0dad7f988210bfe11c32df4db8b6bc68e"
+    }
+  },
+  "os": "Windows",
+  "tested": "2026-12-31",
+  "outside_focus": {
+    "rust-both-ways": "tested-in-cargo-test-lan",
+    "physical-lan": "untested-in-loopback-matrix",
+    "vpn-listener-windows": "open-in-335",
+    "security-review": "pending-before-default"
+  },
+  "cells": [
+    {
+      "id": "python-a-to-b",
+      "direction": "python-a-to-b",
+      "case": "file",
+      "sender": "full-peer",
+      "receiver": "full-peer",
+      "rerun": "uv run --frozen --project interop/python python interop/python/pair_matrix.py --lan-binding lan-tcp --only python-a-to-b",
+      "status": "pass",
+      "bytes_match": true,
+      "saved_receipt": true,
+      "negotiated": [
+        "bao_ranges",
+        "delivery",
+        "fetch",
+        "multi_transfer",
+        "paged_manifest",
+        "pause",
+        "token"
+      ]
+    },
+    {
+      "id": "python-b-to-a",
+      "direction": "python-b-to-a",
+      "case": "file",
+      "sender": "full-peer",
+      "receiver": "full-peer",
+      "rerun": "uv run --frozen --project interop/python python interop/python/pair_matrix.py --lan-binding lan-tcp --only python-b-to-a",
+      "status": "pass",
+      "bytes_match": true,
+      "saved_receipt": true,
+      "negotiated": [
+        "bao_ranges",
+        "delivery",
+        "fetch",
+        "multi_transfer",
+        "paged_manifest",
+        "pause",
+        "token"
+      ]
+    },
+    {
+      "id": "python-a-to-b-refuse",
+      "direction": "python-a-to-b",
+      "case": "refuse",
+      "sender": "full-peer",
+      "receiver": "full-peer",
+      "rerun": "uv run --frozen --project interop/python python interop/python/pair_matrix.py --lan-binding lan-tcp --only python-a-to-b-refuse",
+      "status": "pass",
+      "inbox_empty": true,
+      "outcome": "user_declined",
+      "negotiated": [
+        "bao_ranges",
+        "delivery",
+        "fetch",
+        "multi_transfer",
+        "paged_manifest",
+        "pause",
+        "token"
+      ]
+    },
+    {
+      "id": "python-b-to-a-refuse",
+      "direction": "python-b-to-a",
+      "case": "refuse",
+      "sender": "full-peer",
+      "receiver": "full-peer",
+      "rerun": "uv run --frozen --project interop/python python interop/python/pair_matrix.py --lan-binding lan-tcp --only python-b-to-a-refuse",
+      "status": "pass",
+      "inbox_empty": true,
+      "outcome": "user_declined",
+      "negotiated": [
+        "bao_ranges",
+        "delivery",
+        "fetch",
+        "multi_transfer",
+        "paged_manifest",
+        "pause",
+        "token"
+      ]
+    },
+    {
+      "id": "python-a-to-b-cancel",
+      "direction": "python-a-to-b",
+      "case": "cancel",
+      "sender": "full-peer",
+      "receiver": "full-peer",
+      "rerun": "uv run --frozen --project interop/python python interop/python/pair_matrix.py --lan-binding lan-tcp --only python-a-to-b-cancel",
+      "status": "pass",
+      "inbox_empty": true,
+      "outcome": "cancelled",
+      "negotiated": [
+        "bao_ranges",
+        "delivery",
+        "fetch",
+        "multi_transfer",
+        "paged_manifest",
+        "pause",
+        "token"
+      ]
+    },
+    {
+      "id": "python-a-to-b-folder",
+      "direction": "python-a-to-b",
+      "case": "folder",
+      "sender": "full-peer",
+      "receiver": "full-peer",
+      "rerun": "uv run --frozen --project interop/python python interop/python/pair_matrix.py --lan-binding lan-tcp --only python-a-to-b-folder",
+      "status": "pass",
+      "bytes_match": true,
+      "saved_receipt": true,
+      "negotiated": [
+        "bao_ranges",
+        "delivery",
+        "fetch",
+        "multi_transfer",
+        "paged_manifest",
+        "pause",
+        "token"
+      ]
+    }
+  ],
+  "verdict": "pass"
+}

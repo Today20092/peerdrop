@@ -1,0 +1,5 @@
+iroh union: 325
+lan-quic standalone (noq+rcgen+rustls+rustls-webpki): 108
+lan-tcp standalone (tokio-rustls+rcgen+rustls+rustls-webpki): 42
+lan-quic adds to peerdrop (unique package names): 8 (deranged, num-conv, powerfmt, rcgen, rustls-webpki, time, time-core, yasna)
+lan-tcp adds over lan-quic (unique package names): 0

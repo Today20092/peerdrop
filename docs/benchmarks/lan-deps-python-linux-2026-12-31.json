@@ -1,0 +1,95 @@
+{
+  "os": "Linux",
+  "machine": "x86_64",
+  "python": "3.14.0",
+  "sets": {
+    "iroh (with zeroconf)": {
+      "requested": [
+        "iroh==2.0.0",
+        "blake3==1.0.12",
+        "cryptography==51.0.1",
+        "pynacl==1.6.2",
+        "zeroconf==0.154.1"
+      ],
+      "package_count": 8,
+      "packages": {
+        "blake3": "1.0.12",
+        "cffi": "2.1.1",
+        "cryptography": "51.0.1",
+        "ifaddr": "0.2.0",
+        "iroh": "2.0.0",
+        "pycparser": "3.12",
+        "pynacl": "1.6.2",
+        "zeroconf": "0.154.1"
+      },
+      "site_packages_bytes": 45926216,
+      "site_packages_mib": 43.8
+    },
+    "iroh (transport+crypto)": {
+      "requested": [
+        "iroh==2.0.0",
+        "blake3==1.0.12",
+        "cryptography==51.0.1",
+        "pynacl==1.6.2"
+      ],
+      "package_count": 6,
+      "packages": {
+        "blake3": "1.0.12",
+        "cffi": "2.1.1",
+        "cryptography": "51.0.1",
+        "iroh": "2.0.0",
+        "pycparser": "3.12",
+        "pynacl": "1.6.2"
+      },
+      "site_packages_bytes": 41966120,
+      "site_packages_mib": 40.02
+    },
+    "lan-quic": {
+      "requested": [
+        "aioquic==1.10.0",
+        "blake3==1.0.12",
+        "cryptography==51.0.1",
+        "pynacl==1.6.2",
+        "ifaddr==0.2.0"
+      ],
+      "package_count": 12,
+      "packages": {
+        "aioquic": "1.10.0",
+        "attrs": "26.1.0",
+        "blake3": "1.0.12",
+        "certifi": "2026.11.20",
+        "cffi": "2.1.1",
+        "cryptography": "51.0.1",
+        "ifaddr": "0.2.0",
+        "pycparser": "3.12",
+        "pylsqpack": "1.2.1",
+        "pynacl": "1.6.2",
+        "pyopenssl": "26.5.1",
+        "service-identity": "26.1.0"
+      },
+      "site_packages_bytes": 24892536,
+      "site_packages_mib": 23.74
+    },
+    "lan-tcp": {
+      "requested": [
+        "pyopenssl==26.5.1",
+        "blake3==1.0.12",
+        "cryptography==51.0.1",
+        "pynacl==1.6.2",
+        "ifaddr==0.2.0"
+      ],
+      "package_count": 7,
+      "packages": {
+        "blake3": "1.0.12",
+        "cffi": "2.1.1",
+        "cryptography": "51.0.1",
+        "ifaddr": "0.2.0",
+        "pycparser": "3.12",
+        "pynacl": "1.6.2",
+        "pyopenssl": "26.5.1"
+      },
+      "site_packages_bytes": 22603904,
+      "site_packages_mib": 21.56
+    }
+  }
+}
