@@ -30,7 +30,8 @@
 //!   the others of [`HoldState`]. `unconfirmed` there: the holder may have it.
 //! - `outcome` is the recipient's file. `saved` and `declined` come from the
 //!   recipient alone. `open`: no result yet. `unconfirmed`: the answer to a direct
-//!   send was lost, or the time is over without a result, so it may have arrived.
+//!   send was lost, or the holder had the file and then lost it or its time was
+//!   over, so it may have arrived.
 //!
 //! The sender may go offline once `may_disconnect` is true. A holder can still
 //! lose the file: keep the original until the outcome is `saved`.
@@ -127,10 +128,16 @@ impl App {
         let folder = Folder::open(&self.inbox, FolderOptions::default());
         let to = folder.map(|folder| folder.delivery(sender, delivery_id));
         let turn = self.asking.clone();
+        let offered = Arc::new(());
+        let still = Arc::downgrade(&offered);
         // A task of its own goes on when the other side gives up. So a late answer
         // belongs to the question that it was typed for, and not to the next one.
         let asked = tokio::spawn(async move {
             let _turn = turn.lock().await;
+            // It gave up before its turn, and may be back in a later question.
+            if still.strong_count() == 0 {
+                return Err(DeclineReason::Busy);
+            }
             say(offer);
             if yes || accepted_before {
                 return Ok(());
@@ -155,6 +162,7 @@ impl App {
             }
         });
         Box::pin(async move {
+            let _offered = offered;
             asked.await.map_err(|_| DeclineReason::Busy)??;
             let to = to.map_err(|_| DeclineReason::StorageFull)?;
             Ok(Accepted::new(Box::new(to), Cancel::never()))
@@ -346,7 +354,7 @@ impl Jobs {
             direct: direct.map(str::to_owned),
         };
         std::fs::create_dir_all(&self.0)?;
-        let new = self.0.join("new");
+        let new = self.0.join(format!("{delivery_id}.new"));
         let mut file = File::create(&new)?;
         file.write_all(&serde_json::to_vec(&job)?)?;
         file.sync_all()?;
@@ -366,7 +374,8 @@ fn outcome(state: HoldState, direct: Option<&str>) -> &'static str {
     match (state, direct) {
         (HoldState::Saved, _) | (_, Some("saved")) => "saved",
         (HoldState::Declined, _) | (_, Some("declined")) => "declined",
-        (HoldState::Expired, _) | (_, Some("unconfirmed")) => "unconfirmed",
+        // Not `Expired`: then the holder never had the whole file.
+        (HoldState::Unconfirmed, _) | (_, Some("unconfirmed")) => "unconfirmed",
         _ => "open",
     }
 }
@@ -497,17 +506,18 @@ async fn send(node: &Node, app: &Arc<App>, jobs: &Jobs, args: [&str; 3], direct:
             report(jobs, &p);
             return Ok(());
         }
-        Some(p) if p.state == HoldState::Expired => {
+        Some(p) if p.state == HoldState::Unconfirmed => {
             report(jobs, &p);
-            let what = "the time is over and the file may have arrived, so nothing was sent again. \
-                        Ask the recipient";
+            let what = "the file may have arrived, so nothing was sent again. Run `status` with the \
+                        link of the recipient or the holder. To send it again all the same, \
+                        `stop` it first, with the link of the holder";
             return Err(what.into());
         }
-        // The holder has nothing of these any more.
+        // The holder has nothing of these any more, or never had all of it.
         Some(p)
             if !matches!(
                 p.state,
-                HoldState::Denied | HoldState::Gone | HoldState::Withdrawn
+                HoldState::Denied | HoldState::Expired | HoldState::Gone | HoldState::Withdrawn
             ) =>
         {
             if p.holder != holder.peer {

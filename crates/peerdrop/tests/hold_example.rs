@@ -128,6 +128,14 @@ impl Device {
         path
     }
 
+    /// Changes what this sender stored about its last placement.
+    fn change_last(&self, change: impl FnOnce(&mut Value)) {
+        let path = self.home.path().join("state/hold-sent.json");
+        let mut all: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        change(all.as_array_mut().unwrap().last_mut().unwrap());
+        std::fs::write(path, all.to_string()).unwrap();
+    }
+
     fn inbox(&self) -> Vec<String> {
         let files = std::fs::read_dir(self.home.path().join("in")).unwrap();
         let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
@@ -199,8 +207,13 @@ fn a_file_goes_through_the_holder_or_straight() {
     for (name, answer, outcome) in [("second", "yes", "saved"), ("third", "no", "declined")] {
         let file = s.file(name, name.as_bytes());
         let sending = s.run(&["send", text(&file), &to_h, &to_r, "--direct"]);
-        assert!(there.next()["holder"].is_null());
+        let offer = there.next();
+        assert_eq!(offer["offer"], serde_json::json!([name]));
+        assert!(offer["holder"].is_null());
         there.answers(answer);
+        if answer == "yes" {
+            assert_eq!(there.next()["received"], true);
+        }
         let sent = sending.last();
         assert_eq!(sent["outcome"], outcome, "{sent}");
         assert_eq!(sent["placement"], "gone");
@@ -211,12 +224,68 @@ fn a_file_goes_through_the_holder_or_straight() {
     // A no while a large file is still on its way to the holder ends that too.
     let large = s.file("large", &vec![7; 64 << 20]);
     let sending = s.run(&["send", text(&large), &to_h, &to_r, "--direct"]);
-    there.next();
+    assert_eq!(there.next()["offer"], serde_json::json!(["large"]));
     there.answers("no");
     let said = sending.rest();
     assert_eq!(said.last().unwrap()["outcome"], "declined");
     let whole = said.iter().any(|line| line["placement"] == "standby");
     assert!(!whole, "the holder got all of a refused file: {said:?}");
+
+    // Only the first of these is asked. A second one waits behind it, and both end
+    // before an answer. So the next question is about the file that is still there.
+    let mut last = Value::Null;
+    for name in ["asked", "waits", "stays"] {
+        let file = s.file(name, name.as_bytes());
+        last = s.run(&["send", text(&file), &to_h, &r.id]).last();
+        assert_eq!(last["placement"], "held", "{last}");
+        if name == "stays" {
+            break;
+        }
+        if name == "asked" {
+            assert_eq!(there.next()["offer"], name);
+        } else {
+            // Nothing shows that it waits. Too short a time only makes this test weaker.
+            std::thread::sleep(Duration::from_secs(8));
+        }
+        let id = last["hold_id"].as_str().unwrap();
+        let mut stopped = s.run(&["stop", id, &to_h]).last();
+        // The holder ends the pickup first.
+        for _ in 0..50 {
+            if stopped["placement"] != "stopping" {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            stopped = s.run(&["status", &to_h]).last();
+        }
+        assert_eq!(stopped["placement"], "gone", "{stopped}");
+    }
+    there.answers("yes");
+    assert_eq!(there.next()["offer"], "stays");
+
+    // The time is over after the holder had the file: it may have arrived.
+    let stays = s.home.path().join("stays");
+    let again = ["send", text(&stays), &to_h, &r.id];
+    s.change_last(|sent| sent["commit"][1] = 1.into());
+    let known = s.run(&["status"]).last();
+    assert_eq!(known["hold_id"], last["hold_id"]);
+    assert_eq!(known["outcome"], "unconfirmed", "{known}");
+    let ended = example(&s.args(&again)).output().unwrap();
+    let why = String::from_utf8_lossy(&ended.stderr);
+    assert!(
+        !ended.status.success() && why.contains("may have arrived"),
+        "{why}"
+    );
+    // And before the holder had all of it: the sender may send it again.
+    s.change_last(|sent| {
+        sent["commit"] = Value::Null;
+        sent["file"]["confirmed"] = false.into();
+        sent["state"] = "expired".into();
+    });
+    let known = s.run(&["status"]).last();
+    assert_eq!(known["outcome"], "open", "{known}");
+    let sent = s.run(&again).last();
+    assert_eq!(sent["placement"], "held", "{sent}");
+    assert_ne!(sent["hold_id"], last["hold_id"]);
 
     // A link of somebody else, though everything but its key is right.
     let other = Device::new(4);
