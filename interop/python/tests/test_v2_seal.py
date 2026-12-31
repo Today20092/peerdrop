@@ -229,6 +229,30 @@ def test_metadata(time):
             item._replace(name=name).encode()
 
 
+def test_reservation_timer_is_on_the_holder_clock(tmp_path):
+    with (tmp_path / "source").open("w+b") as f:
+        s, _, id, ask, reply = setup(tmp_path, f)
+        assert s.heard(ask, reply | {"reserve_until_ms": holding.now_ms() - 1})
+        assert s.seal_file(id, SENDER, VERSION, f, BytesIO())
+        assert s.due(id)["op"] == "status"
+
+
+def test_failed_result_write_returns_nothing(tmp_path, monkeypatch):
+    with (tmp_path / "source").open("w+b") as f:
+        s, r, id, ask, _ = setup(tmp_path, f)
+        evidence = s.seal_file(id, SENDER, VERSION, f, BytesIO())
+
+    def fail(name, record):
+        assert name.startswith("accepted-") and record["result"]
+        raise OSError("result write failed")
+
+    monkeypatch.setattr(r, "_write", fail)
+    with pytest.raises(OSError, match="result write failed"):
+        open_file(r, id, ask, evidence, b"", BytesIO(), decline=True)
+    reopened = holding.Holding(tmp_path)
+    assert reopened.stored_result(R, H, id, S, ask["permission"], evidence, admitted=lambda _: True) is None
+
+
 def test_result_binding(tmp_path):
     # The sender and the exact case of the id both distinguish placements.
     r = holding.Holding(tmp_path)

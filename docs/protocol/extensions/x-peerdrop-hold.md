@@ -430,8 +430,9 @@ also check both implementations against the fixed envelope in `hold-v2.json`.
 - Without allocating, accept N = 2^32 at Z = 4,503,668,346,847,232 and reject larger N, gaps, underflow and overflow. Z = 9,007,199,254,740,991 yields N = 8,589,803,522 and must fail even though the equations agree.
 - Check absent, malformed and unusable keys, discard of the trial, and selection past a newer keyless permission. With requested deadline 100 and accepted 80, valid 70 and 90 end the attempt. A reply of 101 or a wrong sender counts as no reply. Use times relative to a common clock.
 - Reject changed snapshots, swapped permissions or envelopes, a different H under `any`, wrong keys, changed fields, bad framing or padding, missing final tag and reordered, repeated, cut or appended segments. No publication or signed result on verification failure.
-- Restart on either side of each durable write. Test ending several permissions at once, failed writes, renewal, lost keys, fast clock expiry, detected restore and removal of F on held, standby and termination. Keep F across an uncertain commit while the placement continues.
-- Exercise the local decision checks with two senders sharing a hold_id, a conflicting binding for one pair, concurrent decisions and all three stored outcomes. Recover the exact bytes without a clock or private key after admission. Test a lost reply after expiry and withdrawal, an excluded H and S’s separate status lookup in slice 6.
+- Test ending several permissions at once, renewal, lost keys, fast clock expiry, detected restore and removal of F on held, standby and termination. S can still seal when H’s reservation timer has passed by S’s clock.
+- Check two senders sharing a hold_id and a conflicting envelope for one pair. A failed result write returns an error and no result. After admission recover the exact stored answer without a clock or private key.
+- **Open tests.** Restart on both sides of every durable write and race concurrent decisions. In slice 5 check that S keeps F across an uncertain commit. In slice 6 cover all three stored outcomes, a lost reply after expiry and withdrawal, an excluded H and S’s separate status lookup.
 - Size the proposed compact `present` JSON with two 64-byte ids, a 64-character sender, two statements with 512-byte decoded bodies and the 748-character envelope. It takes **2,720 bytes** before the frame prefix. Check the 4,096-byte control limit and reject frames over the negotiated bound.
 
 ### Resume in slices 5 and 6 (not built)
@@ -439,6 +440,8 @@ also check both implementations against the fixed envelope in `hold-v2.json`.
 These checks belong to hand-off and pickup. Slice 4 proves only that S can seek to a segment.
 
 #### Slice 5 · Upload and commit
+
+Today a sealing error, including a full disk or failed output, stops private staging. When streaming to H, a lost connection must leave the placement resumable. Ask H for `status` before continuing.
 
 H refuses `commit` without a matching reservation or upload record and a permission with a usable seal_key. In particular H does not infer usability from a 32-byte public key or an earlier `reserved`. Apply the same disposable encapsulation check as S. The 15-minute reservation rule and its backwards-clock check apply only before upload begins.
 
@@ -451,6 +454,8 @@ For a cut inside a hash block, recover just its unfinished edge from the same im
 S checks the requested prefix under §7.2. Mismatch restarts at zero. A peer without subtree support may recompute hashes but must disclose that cost. Compare both restored digests with ordinary hashes at B−1, B, B+1, B+16, 2B, 3B+37, inside tags and at EOF on a 4B+73-byte file. Test the first full block alone and a restart at a segment boundary.
 
 #### Slice 6 · Pickup
+
+R still needs cleanup for `hold-accepted-…` records 30 days after the placement deadline. Without it an allowed sender can make the store grow without bound.
 
 R keeps only authenticated complete plaintext segments in its private partial. Store protected digests of those plaintext segments bound to the verified placement and corresponding sealed prefix. R never writes F to disk. On restart check authority and open the envelope again with the still-live private key. Ending the permission removes that key and stops the work.
 

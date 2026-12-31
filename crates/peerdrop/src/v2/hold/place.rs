@@ -426,15 +426,12 @@ impl State {
         let source = snapshot.describe()?;
         self.edit_file(id, |place, file| {
             let now = now_ms();
-            let HoldState::Reserved {
-                reserve_until_ms,
-                expires_at_ms,
-            } = place.state
-            else {
+            // Only H knows whether the reservation lapsed. S learns that from status.
+            let HoldState::Reserved { expires_at_ms, .. } = place.state else {
                 return Err(StateError::new(Invalid));
             };
             if source != file.source
-                || now >= expires_at_ms.min(reserve_until_ms)
+                || now >= expires_at_ms
                 || sealed_bytes(source.size).map_err(StateError::new)? != place.sealed_bytes
             {
                 return Err(StateError::new(Invalid));

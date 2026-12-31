@@ -384,7 +384,7 @@ class Placements(Records):
         if p["state"] != "reserved" or p.get("confirmed") or hold._public(seed) != req["sender"]:
             raise hold.Invalid("placement")
         try:
-            if p.get("snapshot") != snapshot.describe(source) or now >= min(p["expires_at_ms"], p["reserve_until_ms"]):
+            if p.get("snapshot") != snapshot.describe(source) or now >= p["expires_at_ms"]:
                 raise hold.Invalid("snapshot or deadline")
             ctx = seal.Context(
                 p["holder"], id, req["upload_id"], req["sealed_bytes"], p["expires_at_ms"], req["permission"]
@@ -417,7 +417,7 @@ class Placements(Records):
             now = now_ms()
             if (
                 p["snapshot"] != snapshot.describe(source)
-                or now >= min(p["expires_at_ms"], p["reserve_until_ms"])
+                or now >= p["expires_at_ms"]
                 or (self.due(id, now) or {}).get("op") != "status"
                 or p != self._load(now).get(id)
             ):

@@ -7,7 +7,7 @@ use super::{
 use crate::{
     link::{Link, Mode},
     now_ms,
-    state::{Files, State},
+    state::{self, Files, Memory, State, StateError, Storage},
 };
 use iroh::SecretKey;
 use std::io::{Cursor, Write};
@@ -81,7 +81,8 @@ fn roundtrip(size: u64) {
     let ask = sender.hold_due(&s, id, now).unwrap().unwrap().1.unwrap();
     let mut reply = HoldMessage::about("reserve", id, &s, "reserved");
     reply.expires_at_ms = Some(wanted - 100);
-    reply.reserve_until_ms = Some(now + 600_000);
+    // The holder’s reservation timer has already passed on S’s clock.
+    reply.reserve_until_ms = Some(now - 1);
     sender.hold_heard(&ask, &reply, now).unwrap().unwrap();
     let mut bytes = Vec::new();
     let evidence = sender
@@ -177,6 +178,125 @@ fn roundtrip(size: u64) {
         });
         let after = sender.hold_heard(&ask, &reply, now).unwrap().unwrap();
         assert_eq!(after.state, HoldState::Stopping);
+    }
+}
+
+#[test]
+fn results_are_bound_to_one_sender_and_one_envelope() {
+    let receiver = State::new(Memory::default());
+    let rk = SecretKey::generate();
+    let r = rk.public().to_string();
+    let h = SecretKey::generate().public().to_string();
+    let now = now_ms();
+    let mut saved = Vec::new();
+    for _ in 0..2 {
+        let sk = SecretKey::generate();
+        let s = sk.public().to_string();
+        let permission = Permission {
+            permission_id: crate::token::new_id(),
+            recipient: r.clone(),
+            sender: s.clone(),
+            holder: Holder::Named(h.clone()),
+            max_sealed_bytes: 16,
+            signed_ms: now,
+            expires_at_ms: now + 86_400_000,
+            seal_key: Some(seal::new_key().1),
+        };
+        let ctx = seal::Context {
+            holder: h.clone(),
+            hold_id: "same".into(),
+            upload_id: "upload".into(),
+            sealed_bytes: 16,
+            expires_at_ms: permission.expires_at_ms,
+            permission: permission.sign(&rk).unwrap(),
+        };
+        let item = Item {
+            delivery_id: "d".into(),
+            item_id: "i".into(),
+            name: "empty".into(),
+            modified_ms: None,
+        };
+        let sealer = seal::Sealer {
+            ctx: &ctx,
+            permission: &permission,
+            secret: rand::random(),
+            item: &item,
+            previous: None,
+        };
+        let make = || {
+            sealer
+                .write(&sk, &mut Cursor::new([]), &mut Vec::new(), None)
+                .unwrap()
+                .unwrap()
+        };
+        let first = make();
+        let shown = Presented {
+            sender: &s,
+            holder: &h,
+            hold_id: &ctx.hold_id,
+            permission: &ctx.permission,
+            evidence: &first,
+        };
+        let open = |state: &State, input: &Presented<'_>| {
+            state.open_hold_file(
+                &rk,
+                input,
+                |_| true,
+                false,
+                &mut std::io::empty(),
+                &mut std::io::sink(),
+            )
+        };
+        let failing = State::new(RejectResult);
+        assert!(
+            matches!(open(&failing, &shown), Err(StateError(message)) if message == "result write failed")
+        );
+        assert_eq!(failing.stored_hold_result(&r, &shown).unwrap(), None);
+
+        // The signed permission is no longer in the recipient's book.
+        let Opening::Result(result) = open(&receiver, &shown).unwrap() else {
+            panic!("expected withdrawal")
+        };
+        let second = make();
+        assert_ne!(first.envelope, second.envelope);
+        let conflict = Presented {
+            evidence: &second,
+            ..shown
+        };
+        assert!(open(&receiver, &conflict).is_err());
+        saved.push((s, ctx, first, result));
+    }
+    assert_ne!(saved[0].3, saved[1].3);
+    for (sender, ctx, evidence, result) in &saved {
+        let shown = Presented {
+            sender,
+            holder: &h,
+            hold_id: &ctx.hold_id,
+            permission: &ctx.permission,
+            evidence,
+        };
+        assert_eq!(
+            receiver.stored_hold_result(&r, &shown).unwrap().as_ref(),
+            Some(result)
+        );
+    }
+}
+
+struct RejectResult;
+impl Storage for RejectResult {
+    fn load(&self, _: &str) -> state::Result<Option<String>> {
+        Ok(None)
+    }
+    fn save(&self, key: &str, value: &str) -> state::Result<()> {
+        assert!(key.starts_with("hold-accepted-"));
+        assert!(serde_json::from_str::<serde_json::Value>(value).unwrap()["result"].is_object());
+        Err(StateError::new("result write failed"))
+    }
+    fn remove(&self, _: &str) -> state::Result<()> {
+        unreachable!()
+    }
+    fn list(&self, _: &str) -> state::Result<Vec<String>> {
+        Ok(Vec::new())
     }
 }
 
