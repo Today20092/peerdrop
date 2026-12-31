@@ -121,10 +121,11 @@ gives `alert` and exits 1. Only the six-job report counts toward the Python matr
 The [clean-room report](pairs/2026-12-28-clean-room-windows.json) and the
 [browser report](pairs/2026-12-28-browser-windows.json) are what the two commands below printed.
 
-### Non-Rust Python peer over LAN bindings (no iroh)
+### Non-Rust Python peer over LAN bindings (no iroh endpoint)
 
 Run two full Python peers over the draft [`lan-tcp` or `lan-quic` bindings](../extensions/lan-bindings.md)
-with no Rust binary and with `iroh.Endpoint.bind` forbidden:
+with no PeerDrop Rust binary and with `iroh.Endpoint.bind` forbidden. The Python peer still imports the
+`iroh` package for its types and errors:
 
 ```sh
 uv run --frozen --project interop/python python interop/python/pair_matrix.py --lan-binding lan-tcp
@@ -143,7 +144,7 @@ Compare two reports of the same binding offline with `--compare BASE CANDIDATE`.
 | `lan-tcp` | Linux (Ubuntu WSL 2 x64) | 6/6 pass, all 7 capabilities | [`2026-12-31-python-lan-tcp-linux.json`](pairs/2026-12-31-python-lan-tcp-linux.json) |
 | `lan-quic` | Linux (Ubuntu WSL 2 x64) | 6/6 pass, all 7 capabilities | [`2026-12-31-python-lan-quic-linux.json`](pairs/2026-12-31-python-lan-quic-linux.json) |
 
-These reports prove loopback interoperability without iroh. They do not cover physical LANs,
+These reports prove loopback interoperability without an iroh endpoint. They do not cover physical LANs,
 Windows listener confinement beside a VPN ([#335](https://github.com/Today20092/peerdrop/issues/335))
 or the security review before enabling either binding by default. See
 [head-of-line delay, dependency sizes and known failures](../extensions/lan-bindings.md#8-cost-and-head-of-line-delay)

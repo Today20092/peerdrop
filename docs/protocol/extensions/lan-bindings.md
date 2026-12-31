@@ -171,13 +171,13 @@ Measured on 31 December 2026 on a Windows 11 x64 desktop and its Ubuntu WSL 2 ke
 | `lan-quic` | 428 (`lan_quic.rs`) | 108 / +8 (`rcgen` + helpers) | 396 + 127 shared (+ `is_local`) | 15.54 / 23.74 MiB (12 pkgs: `aioquic`, `pyopenssl`, `cryptography`, `blake3`, `pynacl`, `ifaddr`) |
 | `lan-tcp` | 1,364 (`lan_tcp.rs` 459 + `mux.rs` 905) + shared TLS/race | 42 / +0 over `lan-quic` | 699 (`lan_tcp.py` 221 + `mux.py` 478) + 127 shared | 13.62 / 21.56 MiB (7 pkgs: `pyopenssl`, `cryptography`, `blake3`, `pynacl`, `ifaddr`) |
 
-Dependency counts and Python package sizes come from the saved [Rust crate counts](../../benchmarks/lan-deps-rust-2026-12-31.txt) and clean Python installs ([Windows](../../benchmarks/lan-deps-python-windows-2026-12-31.json), [Linux](../../benchmarks/lan-deps-python-linux-2026-12-31.json)).
+Dependency counts and Python package sizes come from the saved [Rust crate counts](../../benchmarks/lan-deps-rust-2026-12-31.txt) and clean Python installs ([Windows](../../benchmarks/lan-deps-python-windows-2026-12-31.json), [Linux](../../benchmarks/lan-deps-python-linux-2026-12-31.json)). The Python sizes count each transport's own libraries. Today's Python peer still imports the `iroh` package for its types and errors, so it needs `iroh` installed with either binding and does not save that space yet.
 
 `lan-tcp` has the smallest standalone dependency graph (42 crates in Rust, 7 packages in Python), but requires more than three times the Rust implementation code of `lan-quic` because every peer must build and bound the 8-frame multiplexer of section 3. In Python, `aioquic` already depends on `pyopenssl`, so `lan-quic` installs more packages and bytes than `lan-tcp`.
 
 ### Head-of-line delay without packet loss
 
-**Native Rust release build on Windows 11 loopback** ([`crates/peerdrop/examples/lan_hol.rs`](../../../crates/peerdrop/examples/lan_hol.rs), `--rounds 5 --mib 32 --probes 3`, CPU 45% before / 28% after, 15/15 overlapping probes per binding, every file checked byte-for-byte with BLAKE3 and `saved` receipt; [result](../../benchmarks/lan-hol-windows-2026-12-31.json), [raw run log](../../benchmarks/lan-hol-windows-2026-12-31.txt)):
+**Native Rust release build on Windows 11 loopback** ([`crates/peerdrop/examples/lan_hol.rs`](../../../crates/peerdrop/examples/lan_hol.rs), `--rounds 5 --mib 32 --probes 3`, CPU 45% before / 28% after, 15/15 overlapping probes per binding, every file checked byte-for-byte with BLAKE3 and `saved` receipt; [result](../../benchmarks/lan-hol-windows-2026-12-31.json)):
 
 | Workload | Metric (median, min–max over 15 probes) | `iroh` | `lan-quic` (`noq`) | `lan-tcp` (`mux.rs`) |
 | --- | --- | ---: | ---: | ---: |
@@ -226,7 +226,7 @@ unshare --user --map-root-user --net sh -c '
 
 ## 9. Independent non-Rust baseline
 
-The Python peer runs as a clean non-Rust pair (both sides `full-peer`, `iroh.Endpoint.bind` forbidden) through the [#175 pair harness](../compatibility/pairs.md#non-rust-python-peer-over-lan-bindings-no-iroh):
+The Python peer runs as a clean non-Rust pair (both sides `full-peer`, `iroh.Endpoint.bind` forbidden) through the [#175 pair harness](../compatibility/pairs.md#non-rust-python-peer-over-lan-bindings-no-iroh-endpoint):
 
 ```sh
 uv run --frozen --project interop/python python interop/python/pair_matrix.py --lan-binding lan-tcp

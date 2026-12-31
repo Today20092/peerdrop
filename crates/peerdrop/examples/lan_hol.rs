@@ -8,7 +8,7 @@
 //! - `bulk`: 3 sequential 4 KiB files (control offer + saved receipt) while a
 //!   32 MiB file saturates the same persistent v2 session.
 //! - `slow`: 3 sequential 4 KiB files (control offer + saved receipt) while a
-//!   4 MiB file's destination pauses reading after 64 KiB until the sender hits
+//!   8 MiB file's destination pauses reading after 64 KiB until the sender hits
 //!   flow-control backpressure on the same persistent v2 session.
 #![allow(clippy::large_enum_variant, clippy::unwrap_used, clippy::print_stdout)]
 

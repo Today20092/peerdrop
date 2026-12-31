@@ -168,22 +168,31 @@ async def listening(folder, peer, inbox, consent):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def to_python(program, folder, peer, source, inbox, *, decide=None):
-    questions = 0
-    valid = False
+def listed(source):
+    """What an offer of `source` has to list: its files, and its empty directories."""
     paths = [source, *source.rglob("*")] if source.is_dir() else [source]
-    manifest = {
+    return {
         p.relative_to(source.parent).as_posix(): ("dir", None) if p.is_dir() else ("file", p.stat().st_size)
         for p in paths
         if not p.is_dir() or not any(p.iterdir())
     }
 
+
+def lists(offer, manifest):
+    items = offer["items"]
+    actual = {i["path"]: (i["kind"], i.get("size") if i["kind"] == "file" else None) for i in items}
+    return len(items) == len(manifest) and actual == manifest
+
+
+async def to_python(program, folder, peer, source, inbox, *, decide=None):
+    questions = 0
+    valid = False
+    manifest = listed(source)
+
     async def consent(offer):
         nonlocal questions, valid
         questions += 1
-        items = offer["items"]
-        actual = {i["path"]: (i["kind"], i.get("size") if i["kind"] == "file" else None) for i in items}
-        valid = questions == 1 and len(items) == len(manifest) and actual == manifest
+        valid = questions == 1 and lists(offer, manifest)
         return valid and (decide is None or await decide())
 
     async with listening(folder, peer, inbox, consent) as invitation:
@@ -381,17 +390,12 @@ async def browser_exchange(program, folder, source, inbox, job, web):
 
 
 async def lan_python_exchange(binding, folder, source, inbox, job):
-    """Two full Python peers exchanging files over `lan-tcp` or `lan-quic`, with iroh forbidden."""
+    """Two full Python peers exchanging files over `lan-tcp` or `lan-quic`, with an iroh endpoint forbidden."""
     from iroh import iroh_ffi as iroh
 
     direction, case = PYTHON_LAN[job]
     mod = lan_tcp if binding == "lan-tcp" else lan_quic
-    paths = [source, *source.rglob("*")] if source.is_dir() else [source]
-    manifest = {
-        p.relative_to(source.parent).as_posix(): ("dir", None) if p.is_dir() else ("file", p.stat().st_size)
-        for p in paths
-        if not p.is_dir() or not any(p.iterdir())
-    }
+    manifest = listed(source)
     expected = digests(source.parent)
 
     def forbidden(*_, **__):
@@ -415,9 +419,7 @@ async def lan_python_exchange(binding, folder, source, inbox, job):
         async def consent(offer):
             nonlocal questions, valid
             questions += 1
-            items = offer["items"]
-            actual = {i["path"]: (i["kind"], i.get("size") if i["kind"] == "file" else None) for i in items}
-            valid = questions == 1 and len(items) == len(manifest) and actual == manifest
+            valid = questions == 1 and lists(offer, manifest)
             if case == "cancel":
                 offered.set()
                 await asyncio.Future()
@@ -1021,12 +1023,7 @@ async def run(program, revision=None, only=None, *, scope=None, web=None, accept
         if program is not None and executable_digest(program) != report["builds"]["rust"]["blake3"]:
             raise OSError("peer executable changed during the run")
     want = outcome(scope)
-    if scope in LAN_SCOPES:
-        good = all(c["status"] == want for c in report["cells"])
-    elif scope:
-        good = all(c["status"] == want for c in report["cells"])
-    else:
-        good = complete(report, digest)
+    good = all(c["status"] == want for c in report["cells"]) if scope else complete(report, digest)
     report["verdict"] = "partial" if only else want if good else "fail"
     return report
 
@@ -1133,7 +1130,7 @@ def main():
     mode.add_argument(
         "--lan-binding",
         choices=LAN_SCOPES,
-        help="run a clean non-Rust Python pair over lan-tcp or lan-quic without iroh",
+        help="run a clean non-Rust Python pair over lan-tcp or lan-quic without an iroh endpoint",
     )
     parser.add_argument("--explanations", type=Path, help="private JSON object of lost job IDs to reasons")
     parser.add_argument("--rust-revision", help="source commit of that binary, if known")
