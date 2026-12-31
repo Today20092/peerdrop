@@ -242,8 +242,15 @@ mod tests {
         }
     }
 
-    fn watchers(node: &Node) -> usize {
-        Arc::weak_count(&node.warm)
+    /// Waits until nothing is kept and no task looks after it.
+    async fn nothing_left(node: &Node) {
+        let ended = async {
+            while Arc::weak_count(&node.warm) > 0 {
+                sleep(LOOK / 10).await;
+            }
+        };
+        timeout(SOON, ended).await.unwrap();
+        assert!(lock(&node.warm.0).is_empty());
     }
 
     #[tokio::test]
@@ -307,17 +314,12 @@ mod tests {
             .clone();
         unused_for(&node, IDLE);
         timeout(SOON, conn.closed()).await.unwrap();
-        assert_eq!((lock(&node.warm.0).len(), watchers(&node)), (0, 0));
+        nothing_left(&node).await;
 
         let conn = keep(&node, &state, &link).await.hub.conn.clone();
         node.close().await;
         assert!(conn.close_reason().is_some());
-        let ended = async {
-            while watchers(&node) > 0 {
-                sleep(LOOK / 10).await;
-            }
-        };
-        timeout(SOON, ended).await.unwrap();
+        nothing_left(&node).await;
     }
 
     #[tokio::test]

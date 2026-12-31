@@ -310,8 +310,9 @@ impl Warm {
         let mut at = Moments::default();
         let trial = async {
             at.start = Some(Instant::now());
-            let open = self.sender.warm(&self.state, &self.receiver.node.id());
-            let open = open.await.expect("the session is open");
+            let peer = self.receiver.node.id();
+            let open = self.sender.warm(&self.state, &peer).await;
+            let open = open.expect("the session is open");
             let report = open.send(items, None, SendOptions::default()).await;
             at.receipt = Some(Instant::now());
             report
