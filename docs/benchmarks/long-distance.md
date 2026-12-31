@@ -71,6 +71,7 @@ A retry reads the file again before its offer. It still ends sooner, because the
 
 - **What a retry costs:** one more read of the whole file, here 23 to 28 s for 6 GiB. Each further attempt costs the same again, also the ones that `send` makes by itself.
 - **The last row** is why every attempt now reads to the end. The file had come in ranges, and without its digest it started again over one stream.
+- Short tests of other work, of 2 to 25 s, overlapped two of these runs: the last half minute of the 103.4 s retry, and the first minute before the cut at 196.6 s. A log of the load every 10 s shows little of them, so the runs stayed in.
 - Five earlier runs were dropped and repeated, because builds and tests of other work ran beside them, or could not be told apart from the measurement. They gave the same picture: 205 and 211 s for `main`, 85 and 87 s for this change, and 404 s for the last row.
 
 ## Real links
