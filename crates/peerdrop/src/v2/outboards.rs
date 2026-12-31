@@ -16,7 +16,7 @@ use n0_future::boxed::BoxFuture;
 use tokio::time::Instant;
 
 use super::client::Session;
-use super::persistent::is_large;
+use super::persistent::{DIGESTS, fills_a_window, is_large};
 use super::ranges::GROUP;
 use super::tree::{Builder, outboard_len};
 use crate::folder::free_space;
@@ -220,10 +220,27 @@ impl Outboards {
         self.digest_each(large, false, until, &stop).await.0
     }
 
+    /// The ids of the large `items` that have a digest. Keep them with the
+    /// delivery when you offer `items`, for [`digest_far`](Self::digest_far) in
+    /// its next attempt.
+    #[must_use]
+    pub fn offered(items: &[Outgoing]) -> HashSet<String> {
+        let ranged = items
+            .iter()
+            .filter(|i| i.item.blake3.is_some() && fills_a_window(i));
+        ranged.map(|i| i.item.id.clone()).collect()
+    }
+
     /// [`digest_large`](Self::digest_large) for a first offer on `session`, as
     /// long as that pays. `None` if it took longer than the other peer waits for
     /// an offer: then this closed the session and read on. Connect again and
     /// send `items`, unless `stop` ended the read.
+    ///
+    /// `offered` has the ids of the unfinished files that went with a digest in
+    /// an earlier attempt of the delivery, see [`offered`](Self::offered). The
+    /// receiver may hold them in ranges, which count for nothing without the
+    /// digest. So these are read to the end, however long that takes and however
+    /// near the peer is, and no others.
     ///
     /// Not for a session that cannot be opened twice, such as one of a spoken
     /// code: use [`Session::digests_pay`] and `digest_large` there.
@@ -231,8 +248,15 @@ impl Outboards {
         &self,
         session: Session,
         items: &mut [Outgoing],
+        offered: &HashSet<String>,
         stop: impl Fn() -> bool,
     ) -> Option<Session> {
+        if items.iter().any(|item| lacks(item, offered)) {
+            let mut session = Some(session);
+            let close = || session.take().map_or((), Session::close);
+            self.read_again(items, offered, DIGESTS, close, stop).await;
+            return session;
+        }
         let (Some(waits), Some(worth)) = (session.digests_pay(items), session.digests_worth(items))
         else {
             return Some(session);
@@ -241,6 +265,26 @@ impl Outboards {
         let close = || session.take().map_or((), Session::close);
         self.read_on(items, waits, worth, close, stop).await;
         session
+    }
+
+    /// Reads those of `offered` that lack a digest, after `waits` without the
+    /// session.
+    async fn read_again(
+        &self,
+        items: &mut [Outgoing],
+        offered: &HashSet<String>,
+        waits: Duration,
+        close: impl FnOnce(),
+        stop: impl Fn() -> bool,
+    ) {
+        let again = items.iter_mut().filter(|item| lacks(item, offered));
+        // `stop` ends it earlier.
+        let until = Instant::now() + Duration::from_secs(365 * 24 * 60 * 60);
+        let mut reading = pin!(self.digest_each(again, false, until, &stop));
+        if tokio::time::timeout(waits, &mut reading).await.is_err() {
+            close();
+            reading.await;
+        }
     }
 
     /// Reads for `waits`, and then until `worth` after `close`, if that will do
@@ -366,6 +410,11 @@ impl Outboards {
         let opened = tokio::task::spawn_blocking(open);
         opened.await.map_err(io::Error::other)?
     }
+}
+
+/// Whether it is one of `offered`, and has no digest this time.
+fn lacks(outgoing: &Outgoing, offered: &HashSet<String>) -> bool {
+    outgoing.item.blake3.is_none() && offered.contains(&outgoing.item.id)
 }
 
 /// Check the actual file again, even if its name, time and length still
@@ -826,6 +875,49 @@ mod tests {
     #[tokio::test]
     async fn a_long_first_read_goes_on_without_the_session() {
         assert_eq!(first_read(1 << 20).await, (true, true));
+    }
+
+    /// The receiver may hold these in ranges, which are lost without the digest.
+    #[tokio::test]
+    async fn a_file_that_went_with_a_digest_is_read_however_long_it_takes() {
+        let dir = tempfile::tempdir().unwrap();
+        let outboards = Outboards::open(dir.path().join("cache"), 1 << 20).unwrap();
+        let paths = ["again", "whole"].map(|name| dir.path().join(name));
+        for path in &paths {
+            File::create(path).unwrap().set_len(8 << 20).unwrap();
+        }
+        let mut first = from_paths(&paths).unwrap().items;
+        assert!(Outboards::offered(&first).is_empty());
+        assert!(outboards.digest(&mut first[0]).await.unwrap());
+        let offered = Outboards::offered(&first);
+        assert_eq!(offered, HashSet::from([first[0].item.id.clone()]));
+
+        for stops in [false, true] {
+            let mut items = from_paths(&paths).unwrap().items;
+            let closed = AtomicBool::new(false);
+            let go_on = Arc::new(AtomicBool::new(false));
+            let (go, original) = (go_on.clone(), open_of(&mut items[0]).clone());
+            *open_of(&mut items[0]) = Arc::new(move || {
+                while !go.load(Relaxed) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                original()
+            });
+            let close = || {
+                closed.store(true, Relaxed);
+                go_on.store(!stops, Relaxed);
+            };
+            let stop = || stops && closed.load(Relaxed);
+            let waits = Duration::from_millis(100);
+            outboards
+                .read_again(&mut items, &offered, waits, close, stop)
+                .await;
+            go_on.store(true, Relaxed);
+            assert!(closed.load(Relaxed), "it reads on without the session");
+            let digest = first[0].item.blake3.clone().filter(|_| !stops);
+            assert_eq!(items[0].item.blake3, digest);
+            assert!(items[1].item.blake3.is_none(), "its start needs no digest");
+        }
     }
 
     /// A file with an index is read again in full, so its pace counts too.

@@ -39,6 +39,9 @@ const ASK: Duration = Duration::from_secs(10);
 /// The most time a retry spends on digests before it sends (audit ticket 4).
 pub(crate) const DIGEST_WITHIN: Duration = Duration::from_secs(2);
 
+/// The word with the ids of the large files that went with a digest.
+const OFFERED: &str = "digests";
+
 pub const WRONG_CODE: &str =
     "that code is wrong, or it was used, tried too often or is over; ask for a new one";
 
@@ -691,6 +694,7 @@ async fn check_once(home: &Home, id: &str) -> Result<Reply> {
                 record.skipped = 0;
                 home.save(&record)?;
                 home.take_word("sent", id)?;
+                home.take_word(OFFERED, id)?;
                 return Ok(reply(Exit::Ok, "arrived").with_items(&all));
             }
             let exit = if unknown {
@@ -1131,7 +1135,17 @@ async fn run_send(
     };
     // Without it, files still go as before.
     let outboards = v2.then(|| home.outboards().ok()).flatten();
-    let digests = sent_before || record.ranges;
+    let mut digests = Digests {
+        home,
+        outboards: outboards.as_ref(),
+        soon: sent_before || record.ranges,
+        // Unreadable, a retry may start again, as if it never went in ranges.
+        offered: home
+            .said_this(OFFERED, id)
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+    };
     let trace = Trace::open(trying.trace_out.as_deref(), &record.network)?;
     let mut peer = Peer::start(&record).await?;
     trace.proxy(&peer.node());
@@ -1165,7 +1179,7 @@ async fn run_send(
                 items()?,
                 &mut doubt,
                 options,
-                (outboards.as_ref(), digests),
+                &mut digests,
                 || stopped().is_some(),
             )
             .await;
@@ -1288,6 +1302,39 @@ struct Doubt {
     deferred: bool,
 }
 
+/// What to read of the files before an offer.
+struct Digests<'a> {
+    home: &'a Home,
+    outboards: Option<&'a v2::Outboards>,
+    /// Whether to give all files a digest, as far as [`DIGEST_WITHIN`] allows.
+    soon: bool,
+    /// The large files that went with a digest in an earlier attempt.
+    offered: HashSet<String>,
+}
+
+impl Digests<'_> {
+    fn within(&self) -> Duration {
+        // Only debug builds listen: a test has no file that takes 2 s to read.
+        #[cfg(debug_assertions)]
+        if !self.offered.is_empty()
+            && let Some(ms) = std::env::var_os("PEERDROP_TEST_RETRY_DIGEST_MS")
+        {
+            let ms = ms.to_str().and_then(|ms| ms.parse().ok());
+            return Duration::from_millis(ms.expect("a number"));
+        }
+        DIGEST_WITHIN
+    }
+
+    /// Before the first byte: if this process dies, the next one reads them again.
+    fn remember(&mut self, id: &str, items: &[Outgoing]) {
+        let before = self.offered.len();
+        self.offered.extend(v2::Outboards::offered(items));
+        if self.offered.len() > before {
+            let _ = self.home.say_this(OFFERED, id, &self.offered);
+        }
+    }
+}
+
 /// One attempt.
 async fn send_once(
     id: &str,
@@ -1295,7 +1342,7 @@ async fn send_once(
     mut items: Vec<Outgoing>,
     doubt: &mut Doubt,
     options: SendOptions,
-    (outboards, digests): (Option<&v2::Outboards>, bool),
+    digests: &mut Digests<'_>,
     stopped: impl Fn() -> bool,
 ) -> std::result::Result<Tried, Error> {
     let mut session = match peer.protocol {
@@ -1306,34 +1353,41 @@ async fn send_once(
     if !doubt.check.is_empty() && !can_offer(session.check(id).await, doubt, &mut saved)? {
         return Ok(Tried::Forgotten);
     }
-    let mut first = None;
+    let mut far = None;
+    // The receiver asks for proof of those it saved, and needs no digest.
+    let unfinished = &digests.offered - &saved;
     // Read file contents for digests only after connecting, resolving any
     // doubt and negotiating ranges. The offer must still prove saved files,
     // including ones changed without changing their length or time.
-    if let (Some(outboards), Sending::V2(v2)) = (outboards, &session)
+    if let (Some(outboards), Sending::V2(v2)) = (digests.outboards, &session)
         && v2.negotiated().has(v2::capability::BAO_RANGES)
     {
-        if digests {
-            let until = tokio::time::Instant::now() + DIGEST_WITHIN;
+        if digests.soon {
+            let until = tokio::time::Instant::now() + digests.within();
             outboards
                 .digest_retry_until(&mut items, &saved, until, &stopped)
                 .await;
-        } else if peer.code.is_none() {
-            first = Some(outboards);
+        }
+        let lacks = |o: &Outgoing| o.item.blake3.is_none() && unfinished.contains(&o.item.id);
+        if peer.code.is_none() {
+            far = (!digests.soon || items.iter().any(lacks)).then_some(outboards);
         // A code lets this device in once, so its session has to stay.
-        } else if let Some(within) = v2.digests_pay(&items) {
+        } else if !digests.soon
+            && let Some(within) = v2.digests_pay(&items)
+        {
             let reading = outboards.digest_large(&mut items, within, &stopped);
             aloud(reading, &peer.trace).await;
         }
     }
-    let session = match (session, first) {
+    let session = match (session, far) {
         (Sending::V2(v2), Some(outboards)) => {
-            let reading = outboards.digest_far(v2, &mut items, &stopped);
+            let reading = outboards.digest_far(v2, &mut items, &unfinished, &stopped);
             let open = aloud(reading, &peer.trace).await;
             Sending::V2(still_open(open, stopped, async || peer.dial_v2().await).await?)
         }
         (session, _) => session,
     };
+    digests.remember(id, &items);
     let report = session
         .send(items, peer.link.token.as_ref(), options)
         .await?;
@@ -1686,6 +1740,9 @@ fn finish(
     home.save(record)?;
     if clear_sent {
         home.take_word("sent", id)?;
+    }
+    if reply.exit == Exit::Ok {
+        home.take_word(OFFERED, id)?;
     }
     Ok(reply)
 }

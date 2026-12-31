@@ -104,7 +104,7 @@ const LARGE: u64 = 4 * WINDOW as u64;
 const FAR: Duration = Duration::from_millis(20);
 const NEAR_STREAMS: u64 = 4;
 /// The other peer waits 30 s for an offer (§3.4).
-const DIGESTS: Duration = Duration::from_secs(15);
+pub(super) const DIGESTS: Duration = Duration::from_secs(15);
 
 /// How many streams of one transfer to have at once. Near, a few fill the
 /// network, and more of them only cost the disk and processor time (a folder of
@@ -153,7 +153,11 @@ pub(super) fn digests_worth(
 
 /// Whether a file gains from a digest on a far connection, and has none yet.
 pub(super) fn is_large(outgoing: &Outgoing) -> bool {
-    outgoing.item.blake3.is_none() && outgoing.item.size.is_some_and(|size| size >= LARGE)
+    outgoing.item.blake3.is_none() && fills_a_window(outgoing)
+}
+
+pub(super) fn fills_a_window(outgoing: &Outgoing) -> bool {
+    outgoing.item.size.is_some_and(|size| size >= LARGE)
 }
 
 /// The round trip of the path in use, or of the best one before that is known.

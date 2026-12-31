@@ -825,6 +825,63 @@ fn a_send_whose_receiver_dies_goes_on_later() {
     assert!(std::fs::read(a.path("inbox/big")).unwrap() == noise(60_000_000));
 }
 
+/// A send of `big` in ranges, at 20 MB a second. No later attempt gets time for
+/// a quick digest, as if the file took longer than that to read.
+fn in_ranges(b: &Machine, args: &[&str]) -> Command {
+    std::fs::write(b.path("big"), noise(60_000_000)).unwrap();
+    let send = ["send", "big", "--to", "peer.link", "--local", "--id", "big"];
+    let ranges = ["--experimental-ranges", "--max-rate", "20M"];
+    let mut command = b.command(&[&send[..], &ranges, args].concat());
+    command.env("PEERDROP_TEST_RETRY_DIGEST_MS", "0");
+    command
+}
+
+/// Ranges count for nothing without the digest, and a retry had 2 s to make it.
+/// A larger file started again each time (#291).
+#[test]
+fn retries_of_a_file_in_ranges_go_on_though_its_digest_takes_long() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let _serve = a.serve(&[]);
+    link(&a, &b, &["--into", "inbox"]);
+    let (_, reply) = ended(&in_ranges(&b, &["--timeout", "2s"]).output().unwrap());
+    assert_eq!(reply["reason"], "timeout", "{reply}");
+    let retry = |more: &[&str]| {
+        let mut retry = b.command(&[&["retry", "big"], more].concat());
+        retry.env("PEERDROP_TEST_RETRY_DIGEST_MS", "0");
+        ended(&retry.output().unwrap())
+    };
+    // This one gets little more. If it started again, little would be there.
+    let (_, reply) = retry(&["--max-rate", "1M", "--timeout", "2s"]);
+    assert_eq!(reply["reason"], "timeout", "{reply}");
+    let (code, reply) = retry(&[]);
+    assert_eq!(code, 0, "{reply}");
+    assert!(reply["resumed_bytes"].as_u64() > Some(8_000_000), "{reply}");
+    assert!(std::fs::read(a.path("inbox/big")).unwrap() == noise(60_000_000));
+    assert!(!b.path("home/say/digests-big").exists());
+}
+
+/// The same for the next attempt of one command.
+#[test]
+fn a_new_attempt_at_a_file_in_ranges_goes_on_though_its_digest_takes_long() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let serve = a.serve(&[]);
+    link(&a, &b, &["--into", "inbox"]);
+    let sending = in_ranges(&b, &[]).stdout(Stdio::piped()).spawn().unwrap();
+    let start = std::time::Instant::now();
+    // It has its full length at once.
+    while !holds(&a.path("inbox/.peerdrop-partial"), 60_000_000) {
+        assert!(start.elapsed() < SOON);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(700));
+    drop(serve);
+    let _serve = a.serve(&[]);
+    let (code, reply) = ended(&sending.wait_with_output().unwrap());
+    assert_eq!(code, 0, "{reply}");
+    assert!(reply["resumed_bytes"].as_u64() > Some(0), "{reply}");
+    assert!(std::fs::read(a.path("inbox/big")).unwrap() == noise(60_000_000));
+}
+
 #[test]
 fn stopping_both_programs_mid_send_leaves_delivery_unconfirmed() {
     let (a, b) = (Machine::new(), Machine::new());
