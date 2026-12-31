@@ -1895,8 +1895,8 @@ The first two rows count every placement that the holder still has, not only res
 
 **What the sender does.** It checks the permission itself, and stores the whole request on its disk before it sends it, so that a repeat is the same letter by letter.
 
-- No connection, no reply in 30 seconds, or a stream that ends without a reply: the outcome is unknown. It may send the same request again, with growing waits, or ask another holder. Then it sends the first one `stop` when they meet, or lets the reservation end.
-- It stores a `stop` before it sends it, and repeats it until `stopped` or `unknown` comes or the deadline is over. A `stop` can overtake a `reserve` that still waits for the holder's app. If `reserved` arrives for a placement that the sender stopped, it sends `stop` again.
+- No connection, no reply in 30 seconds, or a stream that ends without a reply: the outcome is unknown. Before commit only, it may send the same request again, with growing waits, or ask another holder. Then it sends the first one `stop` when they meet, or lets the reservation end.
+- It stores a `stop` before it sends it, and repeats it until `stopped` or `unknown` comes or, only before commit, the deadline is over. A `stop` can overtake a `reserve` that still waits for the holder's app. If `reserved` arrives for a placement that the sender stopped, it sends `stop` again.
 - It takes a `reserved` only if `expires_at_ms` isn't later than the one it asked for. Any other counts as no reply. Both times are by the holder's clock: it can show them and plan with them, but it asks with `status` before it relies on them.
 - `reserved` is no promise about a file. The sender has to stay reachable.
 
@@ -2010,7 +2010,7 @@ Stream authenticated segments to a private partial, hashing ciphertext and plain
 
 #### Hand-off to the holder
 
-**Before sending bytes.** On the same negotiated session S repeats the exact `reserve` after a reconnect and asks `status` before relying on H’s times. H signals that it supports the upload by echoing `upload_id` in `reserved` or `partial`. Without that echo S sends no file. Older peers can reserve room without supporting upload. H may also give `max_rate` in bytes per second, at least 16,384. This is advice for choosing a holder. H enforces its current per-placement and aggregate limits by pacing reads, and reports actual transferred bytes including retries.
+**Before sending bytes.** On reconnect ask `status` first. Only before commit, recheck permission times and repeat the exact `reserve` on the session that will carry the offer. H signals that it supports the upload by echoing `upload_id` in `reserved` or `partial`. Without that echo S sends no file. Older peers can reserve room without supporting upload. H may also give `max_rate` in bytes per second, at least 16,384. This is advice for choosing a holder. H enforces its current per-placement and aggregate limits by pacing reads, and reports actual transferred bytes including retries.
 
 **The offer.** Start a separate §6.1 push with a fresh `transfer_id`, `delivery_id` equal to `upload_id`, and the field `x-peerdrop-hold` equal to `hold_id`. Send one seekable file with id and path both `"0"`, size exactly `sealed_bytes`, no other item metadata, pages, previews or token. Use §7.2. No compression, ranges or batching. This marker keeps a late offer out of the ordinary inbox, even after the reservation has gone. Never route an unmarked offer to private holding or a marked one to the inbox. Without negotiation the marker is malformed (§4.4).
 
@@ -2018,7 +2018,7 @@ Before `accept`, H matches the authenticated S, placement, upload id, exact offe
 
 **Interruption.** H retains only a durable contiguous prefix. Recheck the actual bytes under §7.2 and accept from that offset with its prefix digest. S checks the same immutable snapshot and sealed prefix. A mismatch restarts at zero. A broken connection is resumable. S keeps F, the binding and any final evidence, asks for status on reconnect and resumes only with its app’s consent. A source change still ends the placement. H checks the exact length, end and §7.2 digest T and syncs the private file before reporting a transport save. Even then the placement is only `partial` until committed.
 
-**Commit.** Before sending `commit`, S durably records that the answer may be lost. Alongside `type`, `op`, `sender` and `hold_id`, send `upload_id`, `sealed_blake3` (T), the exact `envelope` and `proof` from sealing, and `standby` set to false. Standby and activation are future work. Each request and reply fits one negotiated control frame.
+**Commit.** Before sending `commit`, S durably records that commit may have been sent. From then on it sends only `status`, the identical `commit` or `stop` for this placement. Never send `reserve` again. It could mask the loss of H’s record. Alongside `type`, `op`, `sender` and `hold_id`, send `upload_id`, `sealed_blake3` (T), the exact `envelope` and `proof` from sealing, and `standby` set to false. Standby and activation are future work. Each request and reply fits one negotiated control frame.
 
 H checks S and the reservation again, then checks the evidence against the local file as above. H serializes this step with stop, expiry and the writer. Only after persisting the verified file and its binding, proof, envelope, digest and effective deadline together can H reply `held`. If persistence is uncertain, give no answer. Never commit absent, incomplete, expired or stopped data. An identical repeat returns the stored answer. Conflicting evidence or unsupported standby gives `denied` and changes nothing.
 
@@ -2026,18 +2026,23 @@ H checks S and the reservation again, then checks the evidence against the local
 | --- | --- | --- |
 | `partial` | `reserve`, `status`, `commit` | `upload_id`, `expires_at_ms`. No complete commitment yet. Use §7.2 to learn the actual offset. |
 | `held` | `reserve`, `status`, `commit` | `upload_id`, `expires_at_ms`, `sealed_blake3`. H has the complete sealed file and evidence. |
-| `unknown` | `commit` | No placement of this sender. Never create one. |
-| `denied` | `commit` | H refuses the commitment. |
+| `unknown` | `commit` | No placement of this sender, including one that expired. Never create one. |
+| `denied` | `commit` | H refuses the commitment. A previous copy may still exist. S sends `stop` and waits for `stopped` or `unknown`. |
 | `pending` | `stop` | Access blocked, cleanup unfinished. Repeat the stop. |
-| `stopped`, `dropped` | `reserve`, `status`, `stop`, `commit` | H deleted a committed copy at S’s or H’s request respectively. |
+| `stopped` | `reserve`, `status`, `stop`, `commit` | H freed the reservation, partial or copy at S’s request. Only after commit can H repeat this answer. A repeated stop before commit gets `unknown`. |
+| `dropped` | `reserve`, `status`, `stop`, `commit` | H deleted a committed copy by its own choice. |
 
-S checks the usual reply identity and every additional field against its record. A mismatch counts as no answer. Only a matching `held` lets S discard F and go offline. This says nothing about a recipient save. A lost commit answer calls for `status`, then the same commit if still partial. After sending commit, `unknown` or expiry without an answer means `unconfirmed`. Do not silently place another copy.
+S checks the usual reply identity and every additional field against its record. A mismatch counts as no answer. Only a matching `held` lets S discard F and go offline. This says nothing about a recipient save. A lost commit answer calls for `status`, then the same commit if still partial. After the durable commit note, `unknown`, `reserved` in answer to `status`, or expiry without an answer means `unconfirmed`. H may have lost the upload. An incomplete upload answers `commit` with `partial`. Do not silently place another copy.
 
 **Cleanup and clocks.** Stop blocks new work before cancelling the writer. Remove private bytes and release the charge before acknowledging deletion. Before commit keep no stop record. After commit keep only a terminal record through the deadline. Restart reconciles files and records before accepting work. Do not count an orphan as a complete file or release space that it still occupies.
 
-Only an unused reservation is subject to the 15-minute wall-clock test. Once upload starts, measure inactivity by elapsed time without verified progress. A query or restart does not grant more time. Keep the original deadline. If the clock goes back far enough to make authority uncertain, pause new work until it can be checked again. Do not erase a partial or a committed copy on that account.
+Only an unused reservation is subject to the 15-minute wall-clock test. After upload starts H keeps the original deadline. If H’s clock jumps past it, H deletes the file even if the clock is later corrected. S may then see `unconfirmed`.
 
-Once commit may have reached H, S retains the placement for reconciliation. Clock changes alone cannot revoke permission, request a stop or erase this record while writing another. A real revocation or cancellation still requests a stop. Check permission times before retrying an initial reservation. On recovery ask H for its state.
+For each upload or held file, compare the permission’s `signed_ms` and H’s time of making the reservation with now. If either is more than 600,000 ms ahead, or time is unknown, keep the record and bytes. Answer `status` and `stop` as usual. Decline new offers with `busy` and answer a new `commit` with `partial`. A repeat of a completed commit still gets its stored answer. Recheck on each attempt and continue automatically when time is trustworthy again. No global clock watermark.
+
+End a partial after 15 minutes of elapsed idle time. Reset it only at a new highest verified offset, never for a query, restart or replay. Persist that offset and idle time used at least once a minute while stalled and continue from them on restart. Time with H off does not count. Sleep may count depending on the system. During a restart at zero allow time to catch up while data flows, without resetting the saved idle time. Across attempts and restarts accept at most three times `sealed_bytes` in payload, including discarded retries. End an incomplete partial when that budget runs out. A complete upload at the limit can still commit.
+
+Once commit may have reached H, S retains the placement until H gives a final answer or the app explicitly forgets it. Compute `expired` or `unconfirmed` for display when read. Never persist a clock-derived outcome for such a placement. Clock changes alone cannot revoke permission, request a stop or erase this record while writing another. A real revocation or cancellation still requests a stop. On recovery ask H for its state.
 
 **What a signature doesn't hide.** A permission shows any reader that this recipient lets this sender use a holder. A result shows how a file ended. H can show anyone the permission, proof and placement fields. They can verify that S prepared a sealed file of this exact size for R. The result is also publicly verifiable.
 

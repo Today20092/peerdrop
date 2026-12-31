@@ -320,7 +320,7 @@ be asked.
 | Stop before H ever saw the placement | H answers `unknown` and stores nothing. A `reserve` that arrives late gets no upload and frees itself in 15 minutes |
 | H answered `stopped`, and S's stop comes again | Before `commit` H kept no record, so `unknown`: S reads it as "no copy there". After `commit`, `stopped` again, from a small record that H keeps until the deadline |
 | Stop overtakes a `reserve` that waits for H's app | H answers `unknown`, and may answer `reserved` later. S then sends `stop` again |
-| H stays away | S's record goes from `stopping` to `expired` or `unconfirmed` at the deadline. An honest H deletes the file by its own clock |
+| H stays away | At the deadline S shows `expired` before commit or `unconfirmed` afterwards. Keep the record of a possible commit until a final answer or deliberate removal by the app. H deletes by its own clock |
 | S restarts | It reads its records and goes on with unfinished stops and questions. It never starts an upload again without its app |
 
 H keeps no record of a stop for an unknown ID, nor of one before `commit`. Earlier drafts did, but strangers
@@ -447,7 +447,9 @@ Use generated files and a controllable clock in both peers for [the three clock 
 2. On S, restart years behind after H confirms storage. Ask for status without sending a stop. In separate runs revoke permission and cancel explicitly. Both still send a stop. A new reservation still requires current permission.
 3. On S, jump beyond the 30-day retention cutoff and update a different placement. Restore the time, restart and confirm the first copy with H. No unrelated write can forget a possibly committed placement.
 
-Today a sealing error, including a full disk or failed output, stops private staging. When streaming to H, a lost connection must leave the placement resumable. Ask H for `status` before continuing.
+Today a sealing error, including a full disk or failed output, stops private staging. When streaming to H, a lost connection must leave the placement resumable. Ask H for `status` before continuing. After recording that commit may have been sent, never repeat `reserve`. Test loss of H’s upload, a conflicting commit followed by stop, and a clock jump past H’s deadline. A corrected clock cannot bring a deleted file back.
+
+Restart a transfer at zero repeatedly. Check the three-file-length cap across restarts, the saved highest offset and idle time, and a complete upload exactly at the cap. Test the 600,000 ms clock boundary separately for the permission and reservation, then recover without restarting. See [the hand-off rules](../peerdrop-v2.md#hand-off-to-the-holder).
 
 H refuses `commit` without a matching reservation or upload record and a permission with a usable seal_key. In particular H does not infer usability from a 32-byte public key or an earlier `reserved`. Apply the same disposable encapsulation check as S. The 15-minute reservation rule and its backwards-clock check apply only before upload begins.
 

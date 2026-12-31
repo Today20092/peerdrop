@@ -94,6 +94,7 @@
       "properties": {"hold_id": {"type": "string"}, "sender": {"type": "string"}}
     },
     "reserved": {
+      "description": "An upload-capable H echoes upload_id. After a possible commit this answer to status means the upload was lost.",
       "$ref": "#/$defs/placement",
       "required": ["state", "reserve_until_ms", "expires_at_ms"],
       "properties": {
@@ -186,7 +187,12 @@
           "if": {"properties": {"state": {"const": "held"}}},
           "then": {"required": ["sealed_blake3"], "properties": {"sealed_blake3": {"type": "string"}}}
         },
-        {"$ref": "#/$defs/placement", "required": ["state"], "properties": {"op": {"const": "commit"}, "state": {"enum": ["denied", "unknown"]}}},
+        {
+          "$ref": "#/$defs/placement",
+          "description": "Expired or absent gives unknown. A refusal does not prove deletion. Incomplete or clock-paused work gives partial.",
+          "required": ["state"],
+          "properties": {"op": {"const": "commit"}, "state": {"enum": ["denied", "unknown"]}}
+        },
         {"$ref": "#/$defs/placement", "required": ["state"], "properties": {"op": {"enum": ["reserve", "status", "stop", "commit"]}, "state": {"enum": ["dropped", "stopped"]}}},
         {"$ref": "#/$defs/placement", "required": ["state"], "properties": {"op": {"const": "reserve"}, "state": {"enum": ["full", "denied"]}}},
         {"$ref": "#/$defs/placement", "required": ["state"], "properties": {"op": {"const": "status"}, "state": {"const": "unknown"}}},
