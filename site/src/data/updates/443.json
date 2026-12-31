@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-31",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "A fetch that broke off keeps what it has",
+      "detail": "Fetching a very large file from a slow disk could start again from the beginning after a break. The sharing device now takes up to about nine minutes to check the file, and the fetch goes on where it stopped.",
+      "href": "/docs/commands#send-fewer-bytes"
+    }
+  ]
+}

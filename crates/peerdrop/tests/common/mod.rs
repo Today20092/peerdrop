@@ -64,6 +64,11 @@ pub struct TestHost {
     pub text: Mutex<Option<String>>,
     /// Shared too, as a file whose length nobody knows.
     pub pipe: Mutex<Option<Vec<u8>>>,
+    /// Gives what it shares a digest, if there is this much time to read it. A
+    /// read of `Duration::MAX` never ends.
+    pub reads: Mutex<Option<(v2::Outboards, Duration)>>,
+    /// How long each retry may read, and which files.
+    pub read_again: Mutex<Vec<(Vec<String>, Duration)>>,
     /// Shares without a token too.
     pub shares_openly: AtomicBool,
     /// Shared as well, as they are.
@@ -201,8 +206,38 @@ impl Host for TestHost {
         })
     }
 
+    fn digest_first_offer(&self, items: Vec<Outgoing>) -> BoxFuture<Vec<Outgoing>> {
+        self.digested(items, Duration::MAX)
+    }
+
+    fn digest_again(&self, items: Vec<Outgoing>, within: Duration) -> BoxFuture<Vec<Outgoing>> {
+        let ids = items.iter().map(|o| o.item.id.clone()).collect();
+        self.read_again.lock().unwrap().push((ids, within));
+        self.digested(items, within)
+    }
+
     fn shared(&self, _: String, report: SendReport) {
         self.shared.lock().unwrap().push(report);
+    }
+}
+
+impl TestHost {
+    fn digested(&self, mut items: Vec<Outgoing>, within: Duration) -> BoxFuture<Vec<Outgoing>> {
+        let reads = self.reads.lock().unwrap().clone();
+        Box::pin(async move {
+            if reads
+                .as_ref()
+                .is_some_and(|(_, takes)| *takes == Duration::MAX)
+            {
+                std::future::pending::<()>().await;
+            }
+            if let Some((outboards, _)) = reads.filter(|(_, takes)| *takes <= within) {
+                for item in &mut items {
+                    outboards.digest(item).await.unwrap();
+                }
+            }
+            items
+        })
     }
 }
 
@@ -373,6 +408,8 @@ impl Receiver {
             share: Mutex::new(share),
             text: Mutex::default(),
             pipe: Mutex::default(),
+            reads: Mutex::default(),
+            read_again: Mutex::default(),
             shares_openly: AtomicBool::default(),
             extra: Mutex::default(),
             previews: AtomicBool::default(),

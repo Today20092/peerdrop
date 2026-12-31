@@ -1,7 +1,10 @@
 """What all tests share."""
 
+import asyncio
+import gc
 import ipaddress
 import os
+import threading
 from pathlib import Path
 
 import ifaddr
@@ -18,6 +21,38 @@ OWN = {
     for adapter in ifaddr.get_adapters()
     for addr in adapter.ips
 }
+
+
+def pytest_configure(config):
+    config.real_stderr = os.dup(2)  # during a test, pytest keeps what goes to the usual one
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item):
+    """Just before `faulthandler_timeout` ends a test that hangs, say where its tasks wait: the stack
+    of a thread that runs asyncio only shows its loop."""
+    limit = float(item.config.getini("faulthandler_timeout") or 0)
+    if not limit:
+        return (yield)
+    timer = threading.Timer(limit * 0.98, lambda: os.write(item.config.real_stderr, waiting(item.nodeid).encode()))
+    timer.daemon = True
+    timer.start()
+    try:
+        return (yield)
+    finally:
+        timer.cancel()
+
+
+def waiting(test):
+    lines = [f"\nHANG in {test}"]
+    # Not isinstance: it raises for a weakref.proxy whose object is gone.
+    for task in [each for each in gc.get_objects() if issubclass(type(each), asyncio.Task) and not each.done()]:
+        lines.append(f"  {task.get_name()} waits in")
+        at = task.get_coro()
+        while frame := getattr(at, "cr_frame", None):
+            lines.append(f'    File "{frame.f_code.co_filename}", line {frame.f_lineno} in {frame.f_code.co_name}')
+            at = getattr(at, "cr_await", None)
+    return "\n".join(lines) + "\n"
 
 
 @pytest.fixture
