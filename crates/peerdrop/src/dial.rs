@@ -58,12 +58,14 @@ impl Dialer {
     /// A connection made to one address stays on that address, so it ends when
     /// that stops working.
     ///
-    /// It has no limit of its own beyond that of iroh, about 30 seconds. Drop
-    /// the future to stop earlier.
+    /// It has no limit of its own beyond that of iroh, about 30 seconds. Once
+    /// something at one address answers without the key of the peer, the rest has
+    /// 10 more seconds. Drop the future to stop earlier.
     ///
     /// # Errors
     ///
-    /// Those of the endpoint, if no address alone connects either.
+    /// Those of the endpoint, or the first such answer, if no address alone
+    /// connects either.
     pub async fn connect(
         &self,
         addr: impl Into<EndpointAddr>,
@@ -125,7 +127,7 @@ mod alone {
     use std::collections::BTreeSet;
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use iroh::endpoint::{
@@ -134,6 +136,7 @@ mod alone {
     };
     use iroh::{Endpoint, EndpointAddr, RelayMode, TransportAddr};
     use n0_future::{FuturesUnordered, StreamExt, join_all};
+    use tokio::sync::SetOnce;
     use tokio::time::Instant;
 
     use crate::connection::WeakConnection;
@@ -194,7 +197,7 @@ mod alone {
     #[derive(Default)]
     pub(super) struct Refused {
         /// The first such answer, to the usual way or to a try.
-        why: OnceLock<ConnectionError>,
+        why: SetOnce<ConnectionError>,
         /// The usual way ended with one, so it finds no more addresses.
         usual: AtomicBool,
     }
@@ -262,13 +265,9 @@ mod alone {
             // After a refusal, also one that only a try heard, this does not wait
             // for ever for a better answer.
             let limit = async {
-                loop {
-                    if let Some(why) = refused.why.get() {
-                        tokio::time::sleep(LEARN).await;
-                        return why.clone();
-                    }
-                    tokio::time::sleep(LOOK).await;
-                }
+                let why = refused.why.wait().await;
+                tokio::time::sleep(LEARN).await;
+                why.clone()
             };
             let conn = tokio::select! {
                 made = either(usual, other) => made.and_then(|answer| answer)?,
