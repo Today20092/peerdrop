@@ -92,7 +92,7 @@ EXPERIMENTS = {
     "x-preview": ("pictures up to 40 KiB", "fetch"),
     "x-compress-zstd": ("requires zstd", None),
     "x-relay-list": ("security review pending", None),
-    "x-peerdrop-hold": ("the signed statements only, security review pending", None),
+    "x-peerdrop-hold": ("through encrypted hand-off, pickup pending, security review pending", None),
     "x-small-batch": ("field measurements pending", None),
     "x-text-intent": ("a hint for apps, no switch in the command", None),
     "x-content-reuse": ("draft", "bao_ranges"),

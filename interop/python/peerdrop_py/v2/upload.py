@@ -77,6 +77,7 @@ class Upload:
             raise ItemFailed("not_received")
         credit = min(WINDOW, self.size - self.offset, 3 * self.size - p["received"]) if more else 0
         p["received"] += credit
+        p["synced_bytes"] = p.get("synced_bytes", 0) + max(0, self.offset - p["offset"])
         p["offset"] = self.offset
         if self.offset > p["highest"]:
             p["highest"] = self.offset

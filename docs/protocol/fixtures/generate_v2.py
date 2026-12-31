@@ -3132,8 +3132,53 @@ def sealed_file():
     }
 
 
+def upload_frames(file):
+    """The same sealed file, as an offer and in the hand-off messages."""
+    item = {"kind": "file", "id": "0", "path": "0", "size": file["reservation"]["sealed_bytes"]}
+    offer = {
+        "type": "offer",
+        "transfer_id": "attempt",
+        "delivery_id": "upload",
+        "x-peerdrop-hold": file["hold_id"],
+        "items": [item],
+    }
+    digest = file["sealed_blake3"]
+    commit = about(
+        "commit",
+        upload_id="upload",
+        sealed_blake3=digest,
+        envelope=file["envelope"],
+        proof=file["proof"],
+        standby=False,
+    )
+    fields = dict(upload_id="upload", expires_at_ms=file["reservation"]["expires_at_ms"])
+    partial = about("reserve", state="partial", max_rate=16384, **fields)
+    held = about("commit", state="held", sealed_blake3=digest, **fields)
+    return {
+        "upload": [offer],
+        "request": [commit],
+        "reply": [
+            partial,
+            held,
+            held | {"op": "status"},
+            answered("stop", "pending"),
+            answered("status", "dropped"),
+            answered("commit", "unknown"),
+        ],
+        "malformed": [
+            offer | {"items": [item | {"path": "private.txt"}]},
+            offer | {"items": [item | {"seekable": False}]},
+            partial | {"max_rate": 16383},
+            held | {"sealed_blake3": "AB" * 32},
+            commit | {"standby": "false"},
+        ],
+    }
+
+
+sealed = sealed_file()
 FILES["hold-v2.json"] = {
-    "sealing": sealed_file(),
+    "sealing": sealed,
+    "upload_frames": upload_frames(sealed),
     "proof_label_hex": PROOF_LABEL.hex(),
     "about": "The three signed statements (permission, result and sender proof) of x-peerdrop-hold (§11.11), an experiment that is off unless a person turns it on. `keys` are test peers with the secret seeds of their Ed25519 keys. `permissions` are statements with whether each is a valid permission of `recipient`, and, if so, the object that its body `reads` as. `placements` are valid permissions with whether each `allows` one placement. `results` are statements with the `outcome` that each gives for the file `held`, or null for no result. In `signs` are bodies that a peer signs itself: with the fields in this order and no spaces it gets exactly this statement. `conversations` are requests that the paired `recipient` sends to the `sender`, who begins each conversation with nothing stored: `reply` is its answer at `now_ms` by its clock, null if it finishes the stream without one, or the text `malformed`. `usable` are the ids of the permissions that it may use after the last step. `rooms` are requests to the `holder`, who begins with nothing reserved and `totals` for what it takes (null: it holds nothing for others; `strangers_bytes` null: no senders that its person does not know). It knows only the `sender`. In each step `from` is the peer at the other end, `app` what its app says if it is asked (`yes`, `full` or `denied`, and for a yes maybe an earlier deadline), `free` the bytes that are free on its disk, or null if it can not tell, and `reply` as above. All come over a relay.",
     "permission_label_hex": PERMISSION_LABEL.hex(),

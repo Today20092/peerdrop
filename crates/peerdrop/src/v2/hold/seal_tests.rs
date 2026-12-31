@@ -229,6 +229,30 @@ fn roundtrip(size: u64) {
             after.hold_due(&s, id, past).unwrap().unwrap().1.unwrap().op,
             "stop"
         );
+    } else if size == 2 * BLOCK {
+        use tokio::io::AsyncReadExt;
+        let state = std::sync::Arc::new(sender);
+        let placed = state.hold_placement(id).unwrap().unwrap();
+        let file = placed.outgoing(&state, &sk, &snapshot).unwrap();
+        let source = file.source.unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let mut reader = source.open().await.unwrap();
+                reader.read_exact(&mut [0; 1024]).await.unwrap();
+                drop(reader);
+                let mut resumed = Vec::new();
+                source
+                    .open()
+                    .await
+                    .unwrap()
+                    .read_to_end(&mut resumed)
+                    .await
+                    .unwrap();
+                assert_eq!(resumed, bytes);
+            });
+        assert!(state.hold_commit(&s, id, now).unwrap().is_some());
     } else if size == BLOCK {
         sender.hold_due(&s, id, wanted).unwrap();
         assert_eq!(

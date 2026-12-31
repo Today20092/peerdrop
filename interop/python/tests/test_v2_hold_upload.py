@@ -90,9 +90,11 @@ def test_upload_and_commit(tmp_path, monkeypatch):
         with pytest.raises(Declined), stage(request=None):
             pass
         half = len(raw) // 2
-        for _ in range(6):
+        for attempt in range(6):
             with stage() as writer, pytest.raises(ItemFailed):
                 await writer.receive(header(), Stream(raw[:half]), item, None)
+            if attempt < 5:
+                assert restart().received(S, id) == (attempt + 1) * half
         assert await answer(status) == "unknown"
         assert await answer(ask) == "reserved"
         with stage() as writer, pytest.raises(ItemFailed):

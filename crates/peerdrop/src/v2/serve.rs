@@ -167,7 +167,7 @@ pub(super) enum Handled {
 
 /// What became of an offer that comes in pages.
 enum Listed {
-    Whole(Offer),
+    Whole(Box<Offer>),
     Ended(Handled),
 }
 
@@ -739,7 +739,7 @@ impl Serving<'_> {
                 return Ok(Listed::Ended(Handled::Lost));
             }
             if whole {
-                return Ok(Listed::Whole(offer));
+                return Ok(Listed::Whole(Box::new(offer)));
             }
             page = loop {
                 let heard = n0_future::time::timeout(data_deadline(), self.control.hear());

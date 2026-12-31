@@ -464,7 +464,7 @@ impl Hub {
         }));
         let (state, clock) = (host.state(), crate::now_ms);
         let (request, _question) = match state.hold_asked(asked, &self.me, peer, address, clock)? {
-            Step::Say(reply) => return Ok(Some((reply, false))),
+            Step::Say(reply) => return Ok(Some((*reply, false))),
             Step::Ask(request, question) => (request, question),
         };
         let answer = tokio::select! {
@@ -737,9 +737,21 @@ impl Persistent {
         token: Option<&Secret>,
         options: SendOptions,
     ) -> Result<SendReport, Error> {
+        self.send_items(items, token, options, None).await
+    }
+
+    async fn send_items(
+        &self,
+        items: Vec<Outgoing>,
+        token: Option<&Secret>,
+        options: SendOptions,
+        hold_id: Option<String>,
+    ) -> Result<SendReport, Error> {
         self.hub.ready(token).await?;
         let mut operation = self.hub.open().await?;
-        let sent = self.hub.send(&mut operation.control, items, token, options);
+        let sent = self
+            .hub
+            .send(&mut operation.control, items, token, options, hold_id);
         let sent = sent.await;
         let error = sent.as_ref().map_or_else(Some, |r| r.error.as_ref());
         operation.over(error).await;
@@ -871,6 +883,95 @@ impl Persistent {
             _ => None,
         })
         .await
+    }
+
+    /// Upload or resume the immutable file of [`State::place_hold_file`].
+    /// Call again only with consent to resume. Only [`super::hold::HoldState::Held`]
+    /// confirms custody. On silence or connection loss use [`Self::settle_hold`].
+    #[cfg(feature = "unstable-hold")]
+    pub async fn upload_hold(
+        &self,
+        state: &Arc<State>,
+        key: &iroh::SecretKey,
+        hold_id: &str,
+        snapshot: &super::hold::Snapshot<'_>,
+    ) -> Result<Option<super::hold::HoldPlacement>, Error> {
+        use super::hold::HoldState::{Reserved, Stopping};
+        self.hub.negotiated.require(capability::X_PEERDROP_HOLD)?;
+        let me = &self.hub.me;
+        let holder = self.hub.negotiated.peer().to_string();
+        let place = state
+            .hold_placement(hold_id)?
+            .ok_or(Error::Unsupported("unknown placement"))?;
+        if place.holder != holder || key.public().to_string() != *me {
+            return Err(Error::Unsupported("placement of another peer"));
+        }
+        if place.commit.is_some()
+            || !matches!(
+                place.state,
+                super::hold::HoldState::Reserving | super::hold::HoldState::Full | Reserved { .. }
+            )
+        {
+            return self.settle_hold(state, hold_id).await;
+        }
+        if matches!(place.state, Reserved { .. }) {
+            let checked = self.settle_hold(state, hold_id).await?;
+            if !checked
+                .as_ref()
+                .is_some_and(|p| matches!(p.state, Reserved { .. }) && p.commit.is_none())
+            {
+                return Ok(checked);
+            }
+        }
+        let Some((_, Some(due))) = state.hold_due(me, hold_id, crate::now_ms())? else {
+            return Ok(state.hold_placement(hold_id)?);
+        };
+        if due.op == "stop" {
+            return self.settle_hold(state, hold_id).await;
+        }
+        let reserve = place.reserve(me);
+        let Some(reply) = self.ask_hold(&reserve).await? else {
+            return Ok(None);
+        };
+        let Some(p) = state.hold_heard(&reserve, &reply, crate::now_ms())? else {
+            return Ok(None);
+        };
+        if p.state == Stopping {
+            return self.settle_hold(state, hold_id).await;
+        }
+        if !matches!(p.state, Reserved { .. }) || p.commit.is_some() {
+            return Ok(Some(p));
+        }
+        if reply.upload_id != reserve.upload_id
+            || !matches!(reply.state.as_deref(), Some("reserved" | "partial"))
+        {
+            return Ok(None);
+        }
+        let file = p.outgoing(state, key, snapshot)?;
+        let options = SendOptions {
+            delivery_id: Some(p.upload_id),
+            ..Default::default()
+        };
+        let sent = self
+            .send_items(vec![file], None, options, Some(hold_id.into()))
+            .await?;
+        if let Some(error) = sent.error {
+            return Err(error);
+        }
+        if !matches!(sent.items.as_slice(), [item] if item.end == crate::SendEnd::Saved) {
+            return Ok(None);
+        }
+        let Some(commit) = state.hold_commit(me, hold_id, crate::now_ms())? else {
+            return self.settle_hold(state, hold_id).await;
+        };
+        let Some(answer) = self.ask_hold(&commit).await? else {
+            return Ok(None);
+        };
+        let heard = state.hold_heard(&commit, &answer, crate::now_ms())?;
+        if heard.as_ref().is_some_and(|p| p.state == Stopping) {
+            return self.settle_hold(state, hold_id).await;
+        }
+        Ok(heard)
     }
 
     /// Tells the other peer, a holder, what is due for a placement of

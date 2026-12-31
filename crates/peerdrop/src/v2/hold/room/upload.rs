@@ -54,7 +54,8 @@ impl State {
         Ok(())
     }
 
-    /// Actual sealed bytes received across all attempts at this placement.
+    /// Actual sealed bytes through the last durable checkpoint, including retries.
+    /// This excludes unused credit and bytes lost in a crash.
     pub fn hold_received(&self, sender: &str, id: &str) -> Result<Option<u64>> {
         let _peers = lock(&self.peers);
         Ok(self
@@ -62,7 +63,7 @@ impl State {
             .placed
             .iter()
             .find(|p| p.is(sender, id))
-            .map(|p| p.upload.as_ref().map_or(0, |u| u.received)))
+            .map(|p| p.upload.as_ref().map_or(0, |u| u.synced_bytes)))
     }
 
     pub(crate) fn hold_rate(&self, sender: &str, id: &str) -> Option<u64> {
@@ -474,6 +475,7 @@ impl Stage {
                 credit = WINDOW.min(size - b.offset).min(3 * size - u.received);
                 u.received += credit;
             }
+            u.synced_bytes += b.offset - u.prefix;
             u.progress(b.offset);
             u.digest = digest.map(|t| t.to_hex().to_string());
             if b.dirty {
@@ -653,7 +655,9 @@ mod tests {
         let restarted = reopen();
         let stage = start(&restarted, now).unwrap();
         assert_eq!(fs::metadata(stage.path().unwrap()).unwrap().len(), 0);
-        assert_eq!(restarted.hold_received(&sender, "a").unwrap(), Some(100));
+        assert_eq!(restarted.hold_received(&sender, "a").unwrap(), Some(0));
+        let shelf = restarted.shelf().unwrap();
+        assert_eq!(shelf.placed[0].upload.as_ref().unwrap().received, 100);
         drop(stage);
         assert_eq!(answer(&state, &msg(STOP), now), STOPPED);
         assert_eq!(answer(&state, &reserve, now), RESERVED);

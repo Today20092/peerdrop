@@ -135,3 +135,18 @@ def test_a_field_twice_in_the_permission_is_malformed():
     twice = b'{"type":"x-peerdrop-hold","op":"allow","permission":{"body":"a","body":"a","sig":"b"}}'
     with pytest.raises(Malformed):
         messages.decode(twice, frames.GREETING)
+
+
+def test_upload_frames():
+    upload = Draft202012Validator({"$ref": "#/$defs/upload", "$defs": SCHEMA["$defs"]})
+    for kind, cases in ALL["upload_frames"].items():
+        for message in cases:
+            schema = upload if message["type"] == "offer" else REPLY if "state" in message else REQUEST
+            payload = json.dumps(message).encode()
+            if kind == "malformed":
+                assert not schema.is_valid(message)
+                with pytest.raises(Malformed):
+                    messages.decode(payload, frames.GREETING)
+            else:
+                schema.validate(message)
+                assert messages.decode(payload, frames.GREETING) == message

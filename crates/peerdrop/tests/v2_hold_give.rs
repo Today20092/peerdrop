@@ -467,6 +467,52 @@ fn is_reserved(placement: &HoldPlacement) -> bool {
 }
 
 #[tokio::test]
+async fn a_held_file_survives_restart_until_the_sender_stops_it() {
+    use v2::hold::{Snapshot, seal::Item};
+    let (s, h) = sender_and_holder().await;
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(&[77; 8192]).unwrap();
+    let snapshot = Snapshot {
+        file: &mut file,
+        version: "v1",
+        item: &Item {
+            delivery_id: "delivery".into(),
+            item_id: "item".into(),
+            name: "private.txt".into(),
+            modified_ms: None,
+        },
+    };
+    let placed = s
+        .state()
+        .place_hold_file(
+            &id(S),
+            &id(HOLDER),
+            &id(R),
+            &snapshot,
+            now_ms() + 86_400_000,
+        )
+        .unwrap()
+        .unwrap();
+    let name = &placed.hold_id;
+    let (session, _) = s.meet(&h).await;
+    let result = session
+        .upload_hold(s.state(), &key(S), name, &snapshot)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.state, HoldState::Held);
+    assert_eq!(h.state().hold_usage().unwrap().held, 1);
+    let (s, h) = (s.restart(None).await, h.restart(None).await);
+    let (session, _) = s.meet(&h).await;
+    let result = session.settle_hold(s.state(), name).await.unwrap().unwrap();
+    assert_eq!(result.state, HoldState::Held);
+    assert!(s.state().stop_hold(name).unwrap());
+    let result = session.settle_hold(s.state(), name).await.unwrap().unwrap();
+    assert_eq!(result.state, HoldState::Gone);
+    assert_eq!(h.state().hold_usage().unwrap().bytes, 0);
+}
+
+#[tokio::test]
 async fn a_sender_asks_for_room_looks_and_stops_also_after_restarts() {
     let (mut s, mut h) = sender_and_holder().await;
     let hold_id = s.place(6000);

@@ -1704,7 +1704,7 @@ A text that does not fit is saved as any file, and gets no button. It is no erro
 
 A sender may hand a sealed file to a **holder**, a third device, and go offline before the recipient collects it. [The design](extensions/x-peerdrop-hold.md) has the whole experiment. This section has the part that is settled in bytes: three statements (permission and result signed by the recipient, proof signed by the sender), local sealing and opening, the two messages that give a permission and take it back, the three that ask a holder for room, and the upload and commit. A **permission** lets one sender use a holder. A **proof** binds a sealed file to a placement. A **result** says how one held file ended. Below, S sends, H holds and R receives.
 
-Off by default: a peer signs a permission only for a sender that its person chose, and takes one only where its person turned holding on. A peer lists `x-peerdrop-hold` in its `hello` only where its person turned holding on, and only with `multi_transfer`. **No peer holds a file yet.** An app may also carry the statements in messages of its own (§11.7).
+Off by default: a peer signs a permission only for a sender that its person chose, and takes one only where its person turned holding on. A peer lists `x-peerdrop-hold` in its `hello` only where its person turned holding on, and only with `multi_transfer`. This part ends at `held`. Pickup is still under design. An app may also carry the statements in messages of its own (§11.7).
 
 **A statement.**
 

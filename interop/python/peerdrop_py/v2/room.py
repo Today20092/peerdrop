@@ -235,7 +235,8 @@ class Room(Records):
         return _taken(self._load(now_ms() if now is None else now)[1])
 
     def received(self, sender, id):
-        return next((p.get("received", 0) for p in self._load()[1] if _key(p) == (sender, id)), None)
+        """Synced payload including retries, excluding unused credit and bytes lost in a crash."""
+        return next((p.get("synced_bytes", 0) for p in self._load()[1] if _key(p) == (sender, id)), None)
 
     def held(self):
         return sum("evidence" in p for p in self._load()[1])

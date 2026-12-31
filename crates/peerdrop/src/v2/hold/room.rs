@@ -116,6 +116,8 @@ struct Placed {
 struct Upload {
     file: [u8; 16],
     received: u64,
+    #[serde(default)]
+    synced_bytes: u64,
     prefix: u64,
     highest: u64,
     idle_ms: u64,
@@ -332,7 +334,7 @@ const UNKNOWN: &str = "unknown";
 
 /// What a holder does with a request.
 pub(crate) enum Step<'a> {
-    Say(HoldMessage),
+    Say(Box<HoldMessage>),
     /// Ask the app, and then [`State::hold_decided`]. A stranger has its place
     /// among the questions as long as the second part lives.
     Ask(HoldRequest, Option<Question<'a>>),
@@ -552,18 +554,23 @@ impl State {
         clock: impl Fn() -> u64,
     ) -> std::result::Result<Step<'_>, Error> {
         if message.op == "commit" {
-            return self.commit_upload(message, me, from, clock).map(Step::Say);
+            return self
+                .commit_upload(message, me, from, clock)
+                .map(Box::new)
+                .map(Step::Say);
         }
         let _peers = lock(&self.peers);
         let now_ms = clock();
         if message.op != RESERVE {
-            return Ok(Step::Say(self.hold_looked(message, from, now_ms)?));
+            return Ok(Step::Say(Box::new(
+                self.hold_looked(message, from, now_ms)?,
+            )));
         }
         let asked = Asked::of(message).ok_or(Error::Unexpected)?;
         let shelf = self.live_shelf(now_ms)?;
         let known = match self.hold_admits(&asked, from, &shelf)? {
             Ok(known) => known,
-            Err(reply) => return Ok(Step::Say(reply)),
+            Err(reply) => return Ok(Step::Say(Box::new(reply))),
         };
         let mut question = None;
         if !known {
@@ -572,12 +579,12 @@ impl State {
             let may = counted && self.stranger_fits(&asked, address, &shelf)?;
             let mut seen = lock(&self.strangers);
             if !may || seen.asking.len() >= QUESTIONS || !seen.asking.insert(from.into()) {
-                return Ok(Step::Say(asked.say(FULL)));
+                return Ok(Step::Say(Box::new(asked.say(FULL))));
             }
             question = Some(Question(self, from.into()));
         }
         let Some(permission) = asked.permitted(me, now_ms) else {
-            return Ok(Step::Say(asked.say(DENIED)));
+            return Ok(Step::Say(Box::new(asked.say(DENIED))));
         };
         let request = HoldRequest {
             sender: from.into(),
@@ -722,7 +729,7 @@ impl State {
             return Ok(None);
         }
         match self.hold_asked(message, me, from, None, || now_ms)? {
-            Step::Say(reply) => Ok(Some(reply)),
+            Step::Say(reply) => Ok(Some(*reply)),
             Step::Ask(..) => self
                 .hold_decided(message, me, (from, None), answer, free, || now_ms)
                 .map(|(reply, _)| Some(reply)),
@@ -804,7 +811,7 @@ mod tests {
             .hold_asked(message, &id(H), &sender, from, clock)
             .unwrap()
         {
-            Step::Say(reply) => reply,
+            Step::Say(reply) => *reply,
             Step::Ask(..) => {
                 let who = (sender.as_str(), from);
                 let free = Some(u64::MAX);

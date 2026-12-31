@@ -420,6 +420,18 @@ impl State {
         out: &mut impl Write,
         at: Option<u64>,
     ) -> Result<Option<Evidence>> {
+        self.seal_to(id, key, snapshot, out, at, |_| false)
+    }
+
+    fn seal_to<W: Write>(
+        &self,
+        id: &str,
+        key: &SecretKey,
+        snapshot: &mut Snapshot<'_>,
+        out: &mut W,
+        at: Option<u64>,
+        disconnected: impl FnOnce(&W) -> bool,
+    ) -> Result<Option<Evidence>> {
         // One writer per store. Do not hold peers across user I/O.
         let _writer = self
             .sealing
@@ -463,7 +475,7 @@ impl State {
             Ok(evidence)
         };
         let result = attempt();
-        if result.is_err() {
+        if result.is_err() && !disconnected(out) {
             self.stop_hold(id)?;
         }
         result
@@ -730,5 +742,82 @@ impl State {
     pub(crate) fn hold_placement(&self, hold_id: &str) -> Result<Option<HoldPlacement>> {
         let mut all = self.hold_placements()?.into_iter();
         Ok(all.find(|placement| placement.hold_id == hold_id))
+    }
+}
+
+struct Pipe {
+    writer: tokio::io::DuplexStream,
+    closed: bool,
+}
+
+impl Write for Pipe {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        use tokio::io::AsyncWriteExt;
+        let result = tokio::runtime::Handle::current().block_on(self.writer.write(bytes));
+        self.closed = result.is_err();
+        result
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl HoldPlacement {
+    pub(crate) fn outgoing(
+        &self,
+        state: &std::sync::Arc<State>,
+        key: &SecretKey,
+        snapshot: &Snapshot<'_>,
+    ) -> Result<crate::Outgoing> {
+        use std::sync::{Arc, Mutex};
+        // Reopening after a prefix mismatch must wait for the old producer to exit.
+        let file = snapshot.file.try_clone().map_err(StateError::new)?;
+        let job = Arc::new((
+            Arc::clone(state),
+            self.hold_id.clone(),
+            key.clone(),
+            snapshot.version.to_owned(),
+            snapshot.item.clone(),
+            Mutex::new(file),
+        ));
+        let source = crate::Source::new(move || {
+            let job = Arc::clone(&job);
+            Box::pin(async move {
+                let (writer, reader) = tokio::io::duplex(crate::send::CHUNK);
+                tokio::task::spawn_blocking(move || {
+                    let (state, id, key, version, item, file) = job.as_ref();
+                    let mut pipe = Pipe {
+                        writer,
+                        closed: false,
+                    };
+                    let mut file = lock(file);
+                    let mut snapshot = Snapshot {
+                        version,
+                        item,
+                        file: &mut file,
+                    };
+                    // EOF without evidence can never lead to commit.
+                    let _ = state.seal_to(id, key, &mut snapshot, &mut pipe, None, |p| p.closed);
+                });
+                Ok(Box::pin(reader) as crate::SourceReader)
+            })
+        });
+        Ok(crate::Outgoing {
+            item: crate::wire::Item {
+                id: "0".into(),
+                path: Some("0".into()),
+                kind: crate::wire::ItemKind::File,
+                size: Some(self.sealed_bytes),
+                mime: None,
+                modified_ms: None,
+                blake3: None,
+                text: None,
+                exec: false,
+                link: None,
+                text_intent: None,
+            },
+            source: Some(source),
+        })
     }
 }

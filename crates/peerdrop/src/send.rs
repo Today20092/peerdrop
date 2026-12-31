@@ -605,6 +605,8 @@ impl Start {
             let same = hash_prefix(&mut reader, &mut hasher, offset, hashed).await?
                 && prefix == Some(hasher.finalize().to_hex().as_str());
             if !same {
+                // Release a streaming producer before opening the replacement.
+                drop(reader);
                 reader = source.open().await.map_err(|_| NotSent)?;
                 hasher.reset();
                 return Ok(Self {
