@@ -125,7 +125,7 @@ mod alone {
     use std::collections::BTreeSet;
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, OnceLock};
     use std::time::Duration;
 
     use iroh::endpoint::{
@@ -190,6 +190,29 @@ mod alone {
         }
     }
 
+    /// Whether somebody answered one dial without the key of the peer.
+    #[derive(Default)]
+    pub(super) struct Refused {
+        /// The first such answer, to the usual way or to a try.
+        why: OnceLock<ConnectionError>,
+        /// The usual way ended with one, so it finds no more addresses.
+        usual: AtomicBool,
+    }
+
+    impl Refused {
+        /// Notes `error` if the peer did not prove its key, and not because
+        /// nobody answered or the endpoint closed.
+        fn note(&self, error: &ConnectError) -> bool {
+            match cause(error) {
+                None | Some(ConnectionError::TimedOut | ConnectionError::LocallyClosed) => false,
+                Some(why) => {
+                    let _ = self.why.set(why.clone());
+                    true
+                }
+            }
+        }
+    }
+
     impl Alone {
         pub(super) fn with_relays(private: Private, proxy: Option<iroh::RelayUrl>) -> Self {
             let relays = Relays {
@@ -217,14 +240,14 @@ mod alone {
             alpn: &[u8],
             options: ConnectOptions,
         ) -> Result<Connection, ConnectError> {
-            let refused = AtomicBool::new(false);
+            let refused = Refused::default();
             let usual = async {
                 match connect(endpoint, addr.clone(), alpn, options.clone()).await {
                     Err(error) if unanswered(&error) => Err(error),
                     // Nobody proved the key of the peer. Another program may have
                     // an old address of it now, and be the first to answer.
-                    Err(error) if unproved(&error) => {
-                        refused.store(true, Ordering::Relaxed);
+                    Err(error) if refused.note(&error) => {
+                        refused.usual.store(true, Ordering::Relaxed);
                         Err(error)
                     }
                     answer => Ok(answer),
@@ -233,20 +256,24 @@ mod alone {
             // Boxed, as an app that nests this deep in its own futures reaches the
             // recursion limit of the compiler, and it is rarely needed.
             let other: BoxFuture<'_, _> = Box::pin(async {
-                // After a refusal, which can also come during the tries, this does
-                // not wait for ever for a better answer.
-                let limit = async {
-                    while !refused.load(Ordering::Relaxed) {
-                        tokio::time::sleep(LOOK).await;
-                    }
-                    tokio::time::sleep(LEARN).await;
-                };
-                tokio::select! {
-                    made = self.one_by_one(endpoint, &addr, alpn, &options, &refused) => made.map(Ok),
-                    () = limit => None,
-                }
+                let tries = self.one_by_one(endpoint, &addr, alpn, &options, &refused);
+                tries.await.map(Ok)
             });
-            let conn = either(usual, other).await.and_then(|answer| answer)?;
+            // After a refusal, also one that only a try heard, this does not wait
+            // for ever for a better answer.
+            let limit = async {
+                loop {
+                    if let Some(why) = refused.why.get() {
+                        tokio::time::sleep(LEARN).await;
+                        return why.clone();
+                    }
+                    tokio::time::sleep(LOOK).await;
+                }
+            };
+            let conn = tokio::select! {
+                made = either(usual, other) => made.and_then(|answer| answer)?,
+                why = limit => return Err(why.into()),
+            };
             if let Some(relays) = &self.relays {
                 relays.used_by(&conn);
             }
@@ -255,14 +282,15 @@ mod alone {
 
         /// Tries each address of the peer with nothing beside it, and gives the
         /// first connection. An endpoint keeps what it knows of a peer, so each
-        /// try needs its own. Once `refused`, it looks for no more addresses.
+        /// try needs its own. Once the usual way was refused, it looks for no more
+        /// addresses.
         pub(super) async fn one_by_one(
             &self,
             endpoint: &Endpoint,
             addr: &EndpointAddr,
             alpn: &[u8],
             options: &ConnectOptions,
-            refused: &AtomicBool,
+            refused: &Refused,
         ) -> Option<Connection> {
             let mut tried = BTreeSet::new();
             let mut tries = FuturesUnordered::new();
@@ -281,11 +309,11 @@ mod alone {
                     for way in given.chain(found.iter().filter(|way| way.is_ip())) {
                         if tried.len() < MOST_WAYS && tried.insert(way.clone()) {
                             let to = EndpointAddr::from_parts(addr.id, [way.clone()]);
-                            tries.push(alone(endpoint, to, relays, alpn, options.clone()));
+                            tries.push(alone(endpoint, to, relays, alpn, options.clone(), refused));
                         }
                     }
                 }
-                let learns = !refused.load(Ordering::Relaxed) && Instant::now() < learn;
+                let learns = !refused.usual.load(Ordering::Relaxed) && Instant::now() < learn;
                 tokio::select! {
                     Some(made) = tries.next(), if !tries.is_empty() => {
                         if let Some((conn, own)) = made {
@@ -362,6 +390,7 @@ mod alone {
         relays: Option<&Relays>,
         alpn: &[u8],
         options: ConnectOptions,
+        refused: &Refused,
     ) -> Option<(Connection, Own)> {
         let minimal = Endpoint::builder(presets::Minimal);
         let relay = to.relay_urls().next();
@@ -396,8 +425,10 @@ mod alone {
             .secret_key(endpoint.secret_key().clone())
             .transport_config(v2::transport());
         let own = Own(builder.bind().await.ok()?);
-        let conn = connect(&own.0, to, alpn, options).await.ok()?;
-        Some((conn, own))
+        let conn = connect(&own.0, to, alpn, options).await;
+        conn.inspect_err(|error| _ = refused.note(error))
+            .ok()
+            .map(|conn| (conn, own))
     }
 
     /// Where to bind a socket for the address in `to`. `None` if `endpoint` has
@@ -472,12 +503,6 @@ mod alone {
             if close.error_code == TransportErrorCode::crypto(120))
     }
 
-    /// Whether an attempt ended before the peer proved its key, and not because
-    /// the endpoint closed.
-    fn unproved(error: &ConnectError) -> bool {
-        cause(error).is_some_and(|cause| !matches!(cause, ConnectionError::LocallyClosed))
-    }
-
     fn cause(error: &ConnectError) -> Option<&ConnectionError> {
         match error {
             ConnectError::Connection { source, .. }
@@ -498,7 +523,7 @@ pub(crate) mod tests {
     use std::time::Duration;
 
     use iroh::address_lookup::memory::MemoryLookup;
-    use iroh::endpoint::presets;
+    use iroh::endpoint::{IncomingAddr, presets};
     use iroh::{RelayMode, TransportAddr};
 
     use super::alone::ALONE;
@@ -522,9 +547,7 @@ pub(crate) mod tests {
         use std::collections::HashMap;
         use tokio::net::UdpSocket;
 
-        let sockets = to.bound_sockets();
-        let port = sockets.iter().find(|s| s.is_ipv4()).unwrap().port();
-        let to = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let to = v4(to);
         let any = "127.0.0.1:0";
         let here = Arc::new(UdpSocket::bind(any).await.unwrap());
         let at = here.local_addr().unwrap();
@@ -560,6 +583,12 @@ pub(crate) mod tests {
             }
         });
         at
+    }
+
+    fn v4(of: &Endpoint) -> SocketAddr {
+        let sockets = of.bound_sockets();
+        let port = sockets.iter().find(|s| s.is_ipv4()).unwrap().port();
+        SocketAddr::from((Ipv4Addr::LOCALHOST, port))
     }
 
     async fn endpoint(lookup: MemoryLookup) -> Endpoint {
@@ -663,6 +692,69 @@ pub(crate) mod tests {
         here.close().await;
         stranger.close().await;
         answers.await.unwrap();
+    }
+
+    /// The refusal of the usual way can get lost for long, and that of a try is
+    /// the same answer.
+    #[tokio::test]
+    async fn a_refusal_that_only_a_try_hears_limits_the_dial_too() {
+        let stranger = endpoint(MemoryLookup::new()).await;
+        stranger.set_alpns(vec![b"another app".to_vec()]);
+        let here = endpoint(MemoryLookup::new()).await;
+        let usual = v4(&here).port();
+        let there = stranger.clone();
+        let answers = tokio::spawn(async move {
+            let mut unheard = Vec::new();
+            while let Some(incoming) = there.accept().await {
+                match incoming.remote_addr() {
+                    IncomingAddr::Ip(from) if from.port() == usual => unheard.push(incoming),
+                    _ => drop(incoming.await),
+                }
+            }
+        });
+        let silent = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let ways = [v4(&stranger), silent.local_addr().unwrap()];
+        let addr = EndpointAddr::from_parts(stranger.id(), ways.map(TransportAddr::Ip));
+        let dialer = Dialer::new(here.clone());
+        let refused = dialer.connect(addr, v2::ALPN, ConnectOptions::new());
+        let refused = tokio::time::timeout(Duration::from_secs(20), refused).await;
+        assert!(incompatible(&refused.unwrap().unwrap_err()));
+        dialer.close().await;
+        here.close().await;
+        stranger.close().await;
+        answers.await.unwrap();
+    }
+
+    /// A stranger refuses a try before the lookup finds the peer.
+    #[tokio::test]
+    async fn a_refused_try_does_not_end_the_search_for_addresses() {
+        let there = endpoint(MemoryLookup::new()).await;
+        let accepted = accept(&there);
+        let stranger = endpoint(MemoryLookup::new()).await;
+        let answers = accept(&stranger);
+        let silent = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let ways = [v4(&stranger), silent.local_addr().unwrap()];
+        let addr = EndpointAddr::from_parts(there.id(), ways.map(TransportAddr::Ip));
+        let here = endpoint(MemoryLookup::new()).await;
+        let dialer = Dialer::new(here.clone());
+        let (options, refused) = (ConnectOptions::new(), Default::default());
+        let tries = dialer
+            .alone
+            .one_by_one(&here, &addr, v2::ALPN, &options, &refused);
+        let found = async {
+            tokio::time::sleep(ALONE).await;
+            let found = EndpointAddr::new(there.id()).with_ip_addr(v4(&there));
+            here.connect(found, v2::ALPN).await.unwrap()
+        };
+        let both = async { tokio::join!(tries, found) };
+        let (made, _) = tokio::time::timeout(ALONE * 4, both).await.unwrap();
+        assert_eq!(made.unwrap().remote_id(), there.id());
+        dialer.close().await;
+        here.close().await;
+        stranger.close().await;
+        there.close().await;
+        answers.await.unwrap();
+        accepted.await.unwrap();
     }
 
     #[tokio::test]
@@ -773,7 +865,7 @@ pub(crate) mod tests {
         let addr = EndpointAddr::new(iroh::SecretKey::generate().public())
             .with_ip_addr(target)
             .with_relay_url(format!("https://{target}").parse().unwrap());
-        let (options, refused) = (ConnectOptions::new(), false.into());
+        let (options, refused) = (ConnectOptions::new(), Default::default());
         let tries = dialer
             .alone
             .one_by_one(here.endpoint(), &addr, v2::ALPN, &options, &refused);
@@ -804,7 +896,7 @@ pub(crate) mod tests {
             let here = endpoint(MemoryLookup::new()).await;
             let dialer = Dialer::with_relays(here.clone(), Private::default(), None);
             let addr = EndpointAddr::new(there.id()).with_relay_url(url);
-            let (options, refused) = (ConnectOptions::new(), false.into());
+            let (options, refused) = (ConnectOptions::new(), Default::default());
             let alone = &dialer.alone;
             let tries = alone.one_by_one(&here, &addr, v2::ALPN, &options, &refused);
             let found = async {
