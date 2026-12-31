@@ -129,12 +129,12 @@ is open. So the peers now end a connection whose relay is dead, and the
 next attempt goes on over the other relay of the link:
 
 - During a transfer that only a relay carries, both sides ask every 250 ms
-  for a sign of life. After 2 seconds without one, or four round trips if
+  for a sign of life. The side that was dialled does so only for a peer whose offer it took. After 2 seconds without one, or four round trips if
   that is longer, the relay is suspect.
 - The side that dialled ends the connection only if the peer answers over
   another relay of the link. It asks with a key made for this one question.
-- The other side checks whether it can reach itself over its home relay. If
-  not, it asks iroh for a new measurement. It ends the connection once it is
+- The other side checks whether it can reach itself over its home relay, once
+  for all its silent peers. If not, it asks iroh for a new measurement. It ends the connection once it is
   at home on another relay and the old one still does not answer.
 
 The test `relay_failover` runs two peers and two TLS relays on one Windows
@@ -177,6 +177,11 @@ The same test holds these cases to one attempt over the first relay:
 - Six seconds in which the sender's program stands still, while another
   relay is faster.
 - A change of the receiver's home during the transfer.
+
+Each side takes the end that the other side gives the connection for a lost
+connection: it keeps the part of the file, and the next attempt goes on from
+there. `peerdrop send` with one attempt says `connection_lost`, and with three
+it finishes over the other relay (the test `relay_failover` of the command).
 
 With `private_only`, a silent relay leads to no connection to another relay
 that a link names but the owner did not list.
@@ -227,6 +232,6 @@ cargo test --locked -p peerdrop --test relay_failover leaves -- --nocapture
 ## Not measured
 
 - A real network: relays at different distances, a slow relay, packet loss. The delay and loss above were made on loopback.
-- A dead relay with the command itself since 31 December 2026. The test uses the library with the waits of the command.
+- The times above with the command itself. They come from the library with the waits of the command.
 - How often a nearby relay with a slow uplink gets chosen on a real network, or how much the local scores improve transfers.
 - Recovery between independent public volunteers on different networks (#109).
