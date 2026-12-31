@@ -349,6 +349,52 @@ def test_ranges_that_end_together_save_the_file_once(tmp_path, monkeypatch):
     run(go())
 
 
+@pytest.mark.parametrize("error, status", [(EOFError, "saved"), (OSError, "failed")])
+def test_a_range_that_breaks_as_another_ends_is_still_missing(tmp_path, monkeypatch, error, status):
+    size, cut, ended, whole = 5 * GROUP, asyncio.Event(), asyncio.Event(), []
+    real_take, real_sync = fetch.Fetch.take, fetch.Fetch.sync
+
+    async def take(self, range_, read, wrote):
+        async def breaks(n):
+            if n < GROUP:
+                return await read(n)
+            cut.set()
+            await ended.wait()
+            raise error
+
+        if range_ == (2, 4) and not cut.is_set():
+            return await real_take(self, range_, breaks, wrote)
+        if range_ == (0, 2):
+            await cut.wait()
+        out = await real_take(self, range_, read, wrote)
+        if range_ == (0, 2):
+            ended.set()
+        return out
+
+    def sync(self):
+        real_sync(self)
+        whole.append(self.partial.read_bytes() == file.read_bytes())
+
+    monkeypatch.setattr(fetch.Fetch, "take", take)
+    monkeypatch.setattr(fetch.Fetch, "sync", sync)
+    monkeypatch.setattr(fetch, "PIECE", 2)
+    file = tmp_path / "file.bin"
+    file.write_bytes(blake3(b"").digest(length=size))
+
+    async def go():
+        async with Pair(tmp_path) as pair:
+            inbox = pair.a.inbox = tmp_path / "inbox"
+            pair.a.ask = lambda offer: asyncio.sleep(0, True)
+            link = rules.Link(pair.a.id, "push", [], without_a_token(pair.a).addrs, None)
+            out = await send.push(pair.b, link, [file], digests=True)
+            assert [i["status"] for i in out["items"]] == [status]
+            assert whole == ([True] if status == "saved" else [])
+            # What was checked stays after a failed write.
+            assert len([*inbox.rglob("*.part")]) == (0 if status == "saved" else 2)
+
+    run(go())
+
+
 def test_many_isolated_groups_still_add_up_to_a_whole_file():
     """Coverage keeps every span it was given, past twice the open ranges (L1)."""
     from types import SimpleNamespace

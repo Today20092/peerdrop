@@ -10,7 +10,7 @@ from blake3 import blake3
 from conftest import OWN
 from iroh import iroh_ffi as iroh
 from peerdrop_py import rules
-from peerdrop_py.peer import AskPerson, Control, Declined, Peer
+from peerdrop_py.peer import AskPerson, Control, Declined, Peer, to_disk
 
 
 def tree(folder):
@@ -308,6 +308,23 @@ def test_a_lost_connection_hides_no_refused_save(tmp_path, monkeypatch):
             assert (into / file.name).read_bytes() == file.read_bytes()
 
     run(go())
+
+
+def test_the_end_of_the_program_hides_no_refused_save(tmp_path):
+    partial = tmp_path / "file.part"
+    partial.write_bytes(b"x")
+
+    def refuses():
+        time.sleep(0.3)
+        raise OSError("bad disk")
+
+    async def go():
+        saving = asyncio.create_task(to_disk(refuses, partial))
+        await asyncio.sleep(0.1)
+        assert not saving.done()
+
+    run(go())
+    assert not partial.exists()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows takes the rights from the folder")

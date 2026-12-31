@@ -390,7 +390,8 @@ def remove_partials(*partials: Path):
 async def to_disk(sync, *partials: Path):
     """Runs `sync` in a thread. If the disk refuses, the partials go: it may say yes the second time,
     with those bytes gone. A cancel waits for the answer, or nobody would hear of a refusal."""
-    work, cancelled = asyncio.ensure_future(asyncio.to_thread(sync)), None
+    # No task, as `asyncio.run` cancels each of those when the program ends.
+    work, cancelled = asyncio.get_running_loop().run_in_executor(None, sync), None
     while not work.done():
         try:
             await asyncio.wait({work})
