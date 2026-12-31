@@ -240,8 +240,23 @@ struct Sealing {
     confirmed: bool,
 }
 
+struct SealGuard<'a>(&'a State, &'a str);
+
+impl Drop for SealGuard<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.sealing).remove(self.1);
+    }
+}
+
 /// For the sender.
 impl State {
+    fn claim_sealing<'a>(&'a self, id: &'a str) -> Result<SealGuard<'a>> {
+        if !lock(&self.sealing).insert(id.to_owned()) {
+            return Err(StateError::new(Invalid));
+        }
+        Ok(SealGuard(self, id))
+    }
+
     /// Writes down that this peer, `me`, wants `holder` to keep a sealed file of
     /// `sealed_bytes` for `recipient` until `expires_at_ms`. Then
     /// [`Persistent::settle_hold`](crate::v2::Persistent::settle_hold) asks for
@@ -432,11 +447,8 @@ impl State {
         at: Option<u64>,
         disconnected: impl FnOnce(&W) -> bool,
     ) -> Result<Option<Evidence>> {
-        // One writer per store. Do not hold peers across user I/O.
-        let _writer = self
-            .sealing
-            .try_lock()
-            .map_err(|_| StateError::new(Invalid))?;
+        // Exclude only a second writer for this placement across user I/O.
+        let _writer = self.claim_sealing(id)?;
         self.edit_file(id, |place, file| {
             if file.confirmed
                 || place.commit.is_some()
@@ -596,10 +608,7 @@ impl State {
 
     /// Only after H confirms held or standby. A lost answer is not confirmation.
     pub fn confirm_hold_sealed(&self, id: &str) -> Result<()> {
-        let _writer = self
-            .sealing
-            .try_lock()
-            .map_err(|_| StateError::new(Invalid))?;
+        let _writer = self.claim_sealing(id)?;
         self.edit_file(id, |place, file| {
             if file.evidence.is_none() || !matches!(place.state, HoldState::Reserved { .. }) {
                 return Err(StateError::new(Invalid));

@@ -90,6 +90,7 @@ class Upload:
         self.room._store(totals, placed)
         self.credit = credit
         self.dirty = False
+        self.checkpoint_at = time.monotonic()
 
     async def checkpoint(self, more=False, digest=None):
         if self.dirty or digest is not None:
@@ -126,22 +127,24 @@ class Upload:
         self._update(more=True)
 
         async def read(n):
-            if self.offset == self.size:
-                return await stream.read(n)
-            if not self.credit:
-                await self.checkpoint(more=True)
+            payload = self.offset < self.size
+            remaining = self.checkpoint_at + 1 - time.monotonic()
+            if (self.dirty and remaining <= 0) or (payload and not self.credit):
+                await self.checkpoint(more=payload)
+            if payload:
                 if not self.credit:
                     raise ItemFailed("not_received")
-            rate = min(self.room.rates.get(k, 4 * n) for k in (None, self.key))
-            receiving = asyncio.create_task(stream.read(min(n, self.credit, rate // 4)))
+                rate = min(self.room.rates.get(k, 4 * n) for k in (None, self.key))
+                n = min(n, self.credit, rate // 4)
+            receiving = asyncio.create_task(stream.read(n))
             try:
-                while not (await asyncio.wait({receiving}, timeout=1))[0]:
-                    if self.dirty:
-                        await self.checkpoint(more=True)
+                if self.dirty and not (await asyncio.wait({receiving}, timeout=remaining))[0]:
+                    await self.checkpoint(more=payload)
                 data = await receiving
             finally:
                 receiving.cancel()
-            await self._pace(len(data))
+            if payload:
+                await self._pace(len(data))
             return data
 
         def write(data):

@@ -23,6 +23,50 @@ class Stream:
         return self.read_from.read(n)
 
 
+def test_slow_steady_upload_outlives_idle_limit(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    clock = SimpleNamespace(seconds=0)
+    clock.monotonic = lambda: clock.seconds
+    monkeypatch.setattr(room, "time", clock)
+    monkeypatch.setattr(upload, "time", clock)
+    holder = room.Room(tmp_path / "h")
+    holder.open(room.Totals(2**30, 4, 2**20))
+    now = holding.now_ms()
+
+    class Steady(Stream):
+        async def read(self, n):
+            clock.seconds += 0.5
+            if clock.seconds % 30 == 0:
+                assert holder.taken(now)[0] == 1
+            return await super().read(min(n, 16))
+
+    async def run():
+        with (tmp_path / "source").open("w+b") as f:
+            f.write(b"x" * 30_000)
+            f.flush()
+            _, _, id, ask, _ = setup(tmp_path / "s", f)
+        raw = b"s" * ask["sealed_bytes"]
+        item = {"id": "0", "kind": "file", "path": "0", "size": len(raw)}
+        marked = {"delivery_id": ask["upload_id"], "x-peerdrop-hold": id, "items": [item]}
+
+        async def yes(_):
+            return room.Answer("yes")
+
+        def free():
+            return 2**40
+
+        reply, _ = await holder.answer(ask, H, S, "127.0.0.1", yes, free, lambda: now)
+        assert reply and reply["state"] == "reserved"
+        with upload.stage(holder, H, S, ask, marked, free, lambda: now) as writer:
+            stream = Steady(raw + blake3(raw).digest())
+            await writer.receive(Header("t", "0", 0, len(raw)), stream, item, None)
+        assert clock.seconds * 1000 > room.LASTS
+        assert holder.received(S, id) == len(raw)
+
+    asyncio.run(run())
+
+
 def test_upload_and_commit(tmp_path, monkeypatch):
     async def run():
         with (tmp_path / "source").open("w+b") as f:

@@ -241,6 +241,35 @@ fn roundtrip(size: u64) {
             .block_on(async {
                 let mut reader = source.open().await.unwrap();
                 reader.read_exact(&mut [0; 1024]).await.unwrap();
+                // The first producer is blocked on its bounded pipe.
+                assert!(state.confirm_hold_sealed(id).is_err());
+                assert!(
+                    state
+                        .seal_hold_file(id, &sk, &mut snapshot, &mut Vec::new(), None)
+                        .is_err()
+                );
+                let mut other_file = tempfile::tempfile().unwrap();
+                let mut other = Snapshot {
+                    version: "v2",
+                    item: &item,
+                    file: &mut other_file,
+                };
+                let p = state
+                    .place_hold_file(&s, &h, &r, &other, wanted)
+                    .unwrap()
+                    .unwrap();
+                let mut reserved = HoldMessage::about("reserve", &p.hold_id, &s, "reserved");
+                reserved.reserve_until_ms = Some(now + 60_000);
+                reserved.expires_at_ms = Some(wanted);
+                state
+                    .hold_heard(&p.reserve(&s), &reserved, now)
+                    .unwrap()
+                    .unwrap();
+                state
+                    .seal_hold_file(&p.hold_id, &sk, &mut other, &mut Vec::new(), None)
+                    .unwrap()
+                    .unwrap();
+                state.confirm_hold_sealed(&p.hold_id).unwrap();
                 drop(reader);
                 let mut resumed = Vec::new();
                 source

@@ -264,7 +264,7 @@ pub struct State {
     /// (v2 §11.11).
     pub(crate) peers: Mutex<()>,
     #[cfg(feature = "unstable-hold")]
-    pub(crate) sealing: Mutex<()>,
+    pub(crate) sealing: Mutex<std::collections::HashSet<String>>,
     /// Senders that this holder's person does not know (v2 §11.11).
     #[cfg(feature = "unstable-hold")]
     pub(crate) strangers: Mutex<crate::v2::hold::Strangers>,
