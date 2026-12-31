@@ -129,6 +129,9 @@ impl State {
     }
 
     fn revoke_peer(&self, peer: &str) -> Result<bool> {
+        // First, so that a crash leaves no permission of a peer that is out.
+        #[cfg(feature = "unstable-hold")]
+        self.end_holding(peer)?;
         let Some(mut record) = self.paired(peer)? else {
             return Ok(false);
         };

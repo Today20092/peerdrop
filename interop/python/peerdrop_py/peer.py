@@ -26,6 +26,7 @@ from .rules import Declined, ItemFailed, Lost, Malformed
 from .v2 import frames as v2
 from .v2 import route
 from .v2.code import Codes
+from .v2.holding import Holding
 from .v2.session import race
 from .v2.trust import Trust
 from .v2 import receive as receive_v2
@@ -477,6 +478,10 @@ class Peer:
         # Whether a peer that fetches may see previews of the pictures it is offered (v2 §11.5). An
         # experiment: only a person turns it on.
         self.previews = False
+        # Whether this peer gives and takes permissions to use a holder (v2 §11.11). An experiment:
+        # only a person turns it on.
+        self.holding = False
+        self.holds = Holding(store.home)
         # The experiments of §11.4 and §11.10 that a person turned on: "x-exec-mode", "x-symlink",
         # "x-text-intent". Both
         # sending and receiving; an offer with a token applies only those its token names.

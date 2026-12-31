@@ -236,7 +236,10 @@ pub trait Host: Send + Sync + 'static {
     }
 
     /// This app's own experiments (v2 §11.7), which this peer lists in its
-    /// `hello`: `x-` codes that §11 does not take. Others are left out. Where
+    /// `hello`: `x-` codes that §11 does not take. Others are left out, but with
+    /// the feature `unstable-hold` not `x-peerdrop-hold` (v2 §11.11), whose
+    /// messages the library answers itself: list it only where a person turned
+    /// it on. Where
     /// the other peer lists one too, either side can send the other its
     /// messages with [`v2::Persistent::extension`].
     fn experiments(&self) -> Vec<String> {

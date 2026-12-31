@@ -5,7 +5,8 @@ Settled for building in [#263](https://github.com/Today20092/peerdrop/issues/263
 [the five rules](#the-five-rules), [what others can learn](#what-a-holder-and-a-stranger-can-learn-or-do)
 and [the slices](#build-it-in-slices).
 [ADR 0003](../../adr/0003-offline-delivery.md) accepts the experiment. Nothing here is
-required for v2.0. [Slice 1](#build-it-in-slices) is built: the permission and the signed result
+required for v2.0. [Slices 1 and 2](#build-it-in-slices) are built: the permission, the signed result,
+and how a recipient gives a permission and takes it back
 ([§11.11](../peerdrop-v2.md#1111-holding-on-a-chosen-device-x-peerdrop-hold)). No peer holds a file yet.
 The [v2 specification](../peerdrop-v2.md) still governs every ordinary transfer. See [alternatives and precedents](../../research-holding-2026-12-27.md).
 
@@ -85,7 +86,8 @@ a switch is on, R signs a fresh permission when it meets S and less than half of
 the time is left. A renewal never turns a named holder into `any`, and never goes
 past an end date that the person set.
 
-**How it travels.** R gives it to S in an `allow` message on their own session. S shows it to
+**How it travels.** R gives it to S in an `allow` message on their own session. S takes one only
+from a peer that its person knows, because a stranger could fill its disk. S shows it to
 H in `reserve`. H gives it back to R in `present`. It isn't secret: whoever finds one
 can't use it without S's key.
 
@@ -156,7 +158,7 @@ count for the session and its address under the limits of §9.1 for strangers, w
 
 | When | What happens |
 | --- | --- |
-| S loses the permission | No holder is used. R gives another when they meet |
+| S loses the permission | No holder is used. R sends its newest one again each time they meet |
 | R loses its records | Every earlier permission counts as taken back |
 | It expires | No new `reserve`. A placement never outlives its permission |
 | R takes it back | See below |
@@ -354,7 +356,7 @@ peers, generated files and a temporary `PEERDROP_HOME`.
 | | Slice | Proof |
 | --- | --- | --- |
 | **1**, built | **Permission and signed result.** Sign and check both statements. No message, storage or cryptography beyond Ed25519 | Shared vectors to take and refuse: wrong signer, wrong label, swapped IDs, `holder` missing, too long, too large, expired, signed in the future, a field twice, unknown outcome. The edges of Ed25519, such as an `S` that isn't reduced and a key of small order: both peers take and refuse the same. The largest permission, with an ID of 64 characters and the later key for sealing, fits 512 bytes. Rust checks what Python signed, and the other way round. The functions are marked experimental, outside the promise of a stable API |
-| 2 | **Give and take back.** `allow` and `revoke` between R and S, with their records | Two peers in both roles. Restart each before and after every write. Loss of either answer. Two live permissions for one S: each row of [taking it back](#taking-it-back) ends the right ones. No `any` under a policy other than `auto`. A peer without the experiment sees none of it |
+| **2**, built | **Give and take back.** `allow` and `revoke` between R and S, with their records | Two peers in both roles. Restart each before and after every write. Loss of either answer. Two live permissions for one S: each row of [taking it back](#taking-it-back) ends the right ones. No `any` under a policy other than `auto`. A peer without the experiment sees none of it |
 | 3 | **Ask a holder.** `reserve`, `status` and `stop`, the app's decision, its limits, and the answers of rule 4. No file bytes | S and H: full, denied, unsupported, not permitted, unreachable, a silent app. Two requests for the last room. Restart, repeated and conflicting requests, and one that comes again after `full`. A permission of another recipient |
 | 4 | **Seal and open.** The key for sealing in the permission, the segments, the proof and the envelope, as functions without network. Several AI models review it, each on its own | Vectors for both peers. Empty, one segment, exact edges. Start again at a segment without reading the ones before it. Changed source, moved, missing and cut segments, wrong recipient |
 | 5 | **Hand off.** Upload, resume, `commit`, speed limit and cleanup, up to `held` | Cut at 50 %, restart H, lose the answer to `commit`. A changed file is refused. No second full copy at S |
@@ -420,15 +422,15 @@ or inside a file operation. A missing reply leaves the outcome unknown. Without 
 message. Leave ordinary transfers available under their own consent.
 
 Each request has `type` and `op`. All but `allow` and `revoke` also have `hold_id` and the
-original `sender` peer ID. Replies echo those fields with a `state`. A reader takes a
+original `sender` peer ID. Replies echo those fields with a `state`; to `allow` and `revoke`, only `op`. A reader takes a
 `state` that it doesn't know as no reply. The authenticated session determines
 the caller's role. Use §3.2 IDs, peer IDs, digests and integers. The following
 names are proposed extension fields and states only. They add no v2 result codes.
 
 | Operation | Caller and additional fields | Effect and reply |
 | --- | --- | --- |
-| `allow` | R to S with `permission` | S checks that it is the sender and R the signer, stores it and replies `stored`, else `denied`. |
-| `revoke` | R to S with `permission_id` | S stops using it and replies `revoked`, also for one that it doesn't have. |
+| `allow` | R to S with `permission` | S checks that it is the sender and R the signer, stores it and replies `stored`, else `denied`. Settled in [§11.11](../peerdrop-v2.md#1111-holding-on-a-chosen-device-x-peerdrop-hold). |
+| `revoke` | R to S with `permission_id` | S stops using it and replies `revoked`, also for one that it doesn't have. It remembers the ID, because an `allow` can arrive after its `revoke`. |
 | `reserve` | S to H with `recipient`, `upload_id`, `sealed_bytes`, `expires_at_ms` and `permission` | [Check, ask the app, then](#3-the-holders-app-decides-first) atomically charge quota and reserve space. Return `reserved` with `reserve_until_ms`, `expires_at_ms` and optional `max_rate`, `full`, `denied` or the current state on replay. |
 | Ordinary upload | S to H on a separate v2 operation | Bind the authorized peer and `upload_id` to the offer's `delivery_id`. Accept exactly one opaque file named `0` of the reserved size. H rechecks space and authority, verifies and durably stages it. |
 | `commit` | S to H with `upload_id`, `sealed_blake3`, `envelope`, `proof` and `standby` | Check stored file, sender evidence and deadline. Persist the file and recovery record before answering `held` or `standby`. Incomplete data stays `partial`. |

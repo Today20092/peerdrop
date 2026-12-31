@@ -9,7 +9,7 @@ from iroh import iroh_ffi as iroh
 
 from ..rules import Lost, Malformed
 from . import capability, frames, preview
-from .session import Control, Streams, stop
+from .session import Control, Ended, Streams, stop
 
 FAREWELL = 5  # seconds that the other peer has to finish a stream that is over
 REFUSED = 64  # the most operations of the other peer that came to nothing
@@ -30,6 +30,8 @@ async def connect(peer, link, about=None, takes=True) -> "Session":
         control = Control(await conn.open_bi())
         ours = hello.ours(shared.ABOUT if about is None else about, peer.route_policy, peer.compress, peer.small_batch)
         ours["capabilities"] += capability.metadata(peer.metadata)
+        if peer.holding:
+            ours["capabilities"].append(capability.X_PEERDROP_HOLD)
         negotiated = await greet(conn, control, ours)
         negotiated.require("multi_transfer")
     except BaseException as e:
@@ -238,6 +240,8 @@ class Session:
         if message["type"] == "delivery_check":
             await tell_status(self.peer, control, self.negotiated.peer_id, message)
             return False
+        if message["type"] == capability.X_PEERDROP_HOLD:
+            return await self._answer_hold(control, message)
         transfer = opens(message)
         self._claim(transfer)
         reason = "busy"
@@ -255,6 +259,14 @@ class Session:
             self.peer.report({"event": "declined", "from": serving.from_id, "reason": reason})
         await control.say({"type": "decline", "transfer_id": transfer, "reason": reason})
         return False
+
+    async def _answer_hold(self, control, message) -> bool:
+        """As the sender, answers a recipient that gives a permission or takes it back (§11.11)."""
+        peer, recipient = self.peer, self.negotiated.peer_id
+        reply = peer.holds.answer(message, peer.id, recipient, bool(peer.trust.paired(recipient)))
+        if reply:
+            await control.say(reply)
+        return bool(reply) and reply["state"] != "denied"
 
     # --- What this side starts ---
 
@@ -303,6 +315,26 @@ class Session:
             sending.control = control
             await sending.prepare(token)
             await sending.run()
+
+    async def settle_holding(self) -> bool:
+        """As the recipient, tells the other peer what the person chose with `Peer.holds` (§11.11):
+        what was taken back, and the permission for each holder. True once it confirmed all of it;
+        else call this again when the two next meet. It leaves out `any` unless the route policy is
+        `auto`."""
+        self.negotiated.require(capability.X_PEERDROP_HOLD)
+        peer, confirmed = self.peer, True
+        seed, findable = peer.store.secret_key(), peer.route_policy == "auto"
+        for request in peer.holds.due(seed, peer.id, self.negotiated.peer_id, findable):
+            async with self._operation() as control:
+                await control.say(request)
+                try:
+                    reply = await control.hear(frames.FIRST_MESSAGE)
+                except Ended:  # it finished the stream without one
+                    reply = None
+                if reply and reply["type"] != capability.X_PEERDROP_HOLD:
+                    raise Malformed("not a reply to this")
+            confirmed &= peer.holds.settled(request, reply)
+        return confirmed
 
     async def check(self, delivery) -> dict:
         """What the other side knows of a delivery, like `send.check`. It may be one that this

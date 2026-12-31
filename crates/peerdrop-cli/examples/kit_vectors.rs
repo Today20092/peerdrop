@@ -159,6 +159,26 @@ pub(crate) fn answer(kind: &str, v: &Value) -> Option<Value> {
             let outcome = statement(v).and_then(|s| v2::hold::Outcome::read(&s, &held).ok());
             json!({"outcome": outcome})
         }
+        "hold_conversation" => {
+            let (from, me) = (v["recipient"].as_str()?, v["sender"].as_str()?);
+            let (mut taken, mut now) = (v2::hold::Taken::default(), 0);
+            let mut replies = Vec::new();
+            for step in v["steps"].as_array()? {
+                now = step["now_ms"].as_u64()?;
+                let asked = v2::Message::parse(step["message"].to_string().as_bytes());
+                let reply = match &asked {
+                    Ok(v2::Message::Hold(asked)) => taken.answer(asked, me, from, now).ok(),
+                    _ => None,
+                };
+                replies.push(match reply {
+                    Some(reply) => json!(reply.map(v2::Message::Hold)),
+                    None => json!("malformed"),
+                });
+            }
+            let usable = taken.usable(from, now).into_iter();
+            let usable: Vec<_> = usable.map(|(_, p)| p.permission_id).collect();
+            json!({"replies": replies, "usable": usable})
+        }
         _ => return None,
     })
 }

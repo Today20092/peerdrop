@@ -72,7 +72,14 @@ def test_an_unfamiliar_name_in_a_greeting_does_not_enable_a_message():
         assert not session.has(name)
         # Known message types have their own parsers. An empty x-pair is legal
         # there, though the session still requires the pairing operation.
-        if name not in {"x-pair", "x-pake-share", "x-pake-confirm", "x-preview_request", "x-preview_data"}:
+        if name not in {
+            "x-pair",
+            "x-pake-share",
+            "x-pake-confirm",
+            "x-preview_request",
+            "x-preview_data",
+            "x-peerdrop-hold",
+        }:
             with pytest.raises(Malformed, match="unknown type"):
                 parse({"type": name})
 

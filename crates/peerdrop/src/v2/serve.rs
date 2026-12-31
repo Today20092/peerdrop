@@ -341,7 +341,7 @@ impl Serving<'_> {
         }
         let apps = self.host.experiments().into_iter();
         ours.capabilities
-            .extend(apps.filter(|name| capability::is_app(name)));
+            .extend(apps.filter(|name| capability::may_list(name)));
         let metadata = [
             capability::X_EXEC_MODE,
             capability::X_SYMLINK,

@@ -323,7 +323,7 @@
     {
       "id": "experiment.hold",
       "section": "§11.11",
-      "rule": "With x-peerdrop-hold, a statement counts only if its body and signature have their forms and the peer that the reader expects signed it under the right label, with both peers taking the same signatures; a permission names its holder or says any, and covers one sender, one size and at most 90 days; and only a result for exactly this held file counts: saved and declined end the send, withdrawn ends only this placement. Checked only of a peer whose describe lists the experiment",
+      "rule": "With x-peerdrop-hold, a statement counts only if its body and signature have their forms and the peer that the reader expects signed it under the right label, with both peers taking the same signatures; a permission names its holder or says any, and covers one sender, one size and at most 90 days; and only a result for exactly this held file counts: saved and declined end the send, withdrawn ends only this placement. A sender stores only a permission that the peer at the other end signed for it, and never one that was taken back. Checked only of a peer whose describe lists the experiment",
       "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "optional", "browser-peer": "optional", "agent-cli": "optional"},
       "checks": [
         "experiment.hold.*"

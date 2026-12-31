@@ -109,7 +109,7 @@ Cargo does not see a change in behaviour on the wire. The notes of a release mus
 - A settings type, such as `NodeOptions`, `SendOptions`, `FetchOptions`, `FolderOptions` or `NearbyOptions`, may get a new field with a default. Make it with `..Default::default()`, or set its fields on `Default::default()`. Do not list every field.
 - The types of version 1, in `peerdrop::wire`, do not change, as that version is frozen.
 
-**A Cargo feature that starts with `unstable-` is outside all of this.** What it adds may change or go in any release, and `cargo semver-checks` leaves it out. Today that is `unstable-hold`, the signed statements of [§11.11](protocol/peerdrop-v2.md#1111-holding-on-a-chosen-device-x-peerdrop-hold).
+**A Cargo feature that starts with `unstable-` is outside all of this.** What it adds may change or go in any release, and `cargo semver-checks` leaves it out. Today that is `unstable-hold`, the signed statements and the permission messages of [§11.11](protocol/peerdrop-v2.md#1111-holding-on-a-chosen-device-x-peerdrop-hold).
 
 ## The command and its JSON
 

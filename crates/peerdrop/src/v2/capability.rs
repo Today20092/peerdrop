@@ -51,6 +51,10 @@ pub const X_SMALL_BATCH: &str = "x-small-batch";
 /// What to do with a saved text (§11.10), off unless a person turns it on.
 pub const X_TEXT_INTENT: &str = "x-text-intent";
 
+/// Holding on a chosen device (§11.11), off unless a person turns it on. An app
+/// lists it as it does its own, with the feature `unstable-hold`.
+pub const X_PEERDROP_HOLD: &str = "x-peerdrop-hold";
+
 /// §11 takes these names even for drafts, fields and messages outside the
 /// session. Keep retired names here too. This list never populates a hello.
 const RESERVED: &[&str] = &[
@@ -70,8 +74,7 @@ const RESERVED: &[&str] = &[
     "x-pake-share",
     "x-pake-confirm",
     "x-pair",
-    // §11.11: no session speaks it yet, so nothing lists it.
-    "x-peerdrop-hold",
+    X_PEERDROP_HOLD,
     "x-preview_request",
     "x-preview_data",
     "x-relay-list",
@@ -90,6 +93,12 @@ pub(crate) fn is_app(name: &str) -> bool {
         && name.starts_with("x-")
         && name.bytes().all(part)
         && !RESERVED.contains(&name)
+}
+
+/// Whether an app may list `name`: its own, or the one of §11 that has no other
+/// switch.
+pub(crate) fn may_list(name: &str) -> bool {
+    is_app(name) || cfg!(feature = "unstable-hold") && name == X_PEERDROP_HOLD
 }
 
 /// What this peer lists in its `hello`.

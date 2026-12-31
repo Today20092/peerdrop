@@ -1171,7 +1171,7 @@ Reservation prevents reuse by an app (§11.7). It confers no support or permissi
 In particular, `x-relay-list` and the names of its documents never go into a session
 greeting (§11.8). See [how to choose an app name](../extensions.md#choose-an-app-name).
 
-`x-exec-mode` and `x-symlink` are specified in §11.4, `x-preview` in §11.5, `x-compress-zstd` in §11.6, `x-relay-list` in §11.8, `x-small-batch` in §11.9, `x-text-intent` in §11.10 and the signed statements of `x-peerdrop-hold` in §11.11. Draft extension RFCs outside this document reserve `x-webrtc` ([`extensions/x-webrtc.md`](extensions/x-webrtc.md)), `x-striped` ([`extensions/x-striped.md`](extensions/x-striped.md)) and `x-content-reuse` ([`extensions/x-content-reuse.md`](extensions/x-content-reuse.md)); `x-content-reuse` needs no wire format for what §9.6 allows today. An experiment becomes part of a later version when it has measurements, two independent implementations and bad-input vectors.
+`x-exec-mode` and `x-symlink` are specified in §11.4, `x-preview` in §11.5, `x-compress-zstd` in §11.6, `x-relay-list` in §11.8, `x-small-batch` in §11.9, `x-text-intent` in §11.10 and the permissions and results of `x-peerdrop-hold` in §11.11. Draft extension RFCs outside this document reserve `x-webrtc` ([`extensions/x-webrtc.md`](extensions/x-webrtc.md)), `x-striped` ([`extensions/x-striped.md`](extensions/x-striped.md)) and `x-content-reuse` ([`extensions/x-content-reuse.md`](extensions/x-content-reuse.md)); `x-content-reuse` needs no wire format for what §9.6 allows today. An experiment becomes part of a later version when it has measurements, two independent implementations and bad-input vectors.
 
 ### 11.2 Meeting by code: `x-short-code` and `x-pake-pair`
 
@@ -1698,9 +1698,9 @@ A text that does not fit is saved as any file, and gets no button. It is no erro
 
 ### 11.11 Holding on a chosen device: `x-peerdrop-hold`
 
-A sender may hand a sealed file to a **holder**, a third device, and go offline before the recipient collects it. [The design](extensions/x-peerdrop-hold.md) has the whole experiment. This section has the part that is settled in bytes: the two statements that a recipient signs and a holder passes on. A **permission** lets one sender use a holder. A **result** says how one held file ended.
+A sender may hand a sealed file to a **holder**, a third device, and go offline before the recipient collects it. [The design](extensions/x-peerdrop-hold.md) has the whole experiment. This section has the part that is settled in bytes: the two statements that a recipient signs and a holder passes on, and the two messages that give a permission and take it back. A **permission** lets one sender use a holder. A **result** says how one held file ended.
 
-Off by default: a peer signs a permission only for a sender that its person chose, and takes one only where its person turned holding on. **No session speaks this experiment yet, so no peer lists `x-peerdrop-hold` in its `hello`.** An app may carry the statements in messages of its own (§11.7).
+Off by default: a peer signs a permission only for a sender that its person chose, and takes one only where its person turned holding on. A peer lists `x-peerdrop-hold` in its `hello` only where its person turned holding on, and only with `multi_transfer`. **No peer holds a file yet.** An app may also carry the statements in messages of its own (§11.7).
 
 **A statement.**
 
@@ -1769,9 +1769,50 @@ A sender checks this before it connects to a holder, and the holder before it re
 
 Every field is required. An unknown `outcome` is invalid, and has no fallback. **Only `saved` and `declined` end the send.** After `withdrawn` it stays open, for a direct delivery or another holder that the recipient permits. A reader takes a result only if `hold_id`, `recipient`, `sender` and `sealed_blake3` all equal its own record. Then it doesn't matter who brought it. **Without a valid result a send stays open**, whatever a holder says about it. A recipient stores a result before it sends it, and never signs two for one `hold_id`.
 
+**Giving a permission, and taking it back.** The recipient and the sender do this in a session of their own, whichever of the two connected. Where both `hello`s list `x-peerdrop-hold`, the operation is that of §11.7: one request as the first message of a new control stream, at most one reply, and both finish the stream. Without that, the message is malformed.
+
+```json
+{ "type": "x-peerdrop-hold", "op": "allow", "permission": { "body": "eyJwZXJt...", "sig": "5f3a..." } }
+```
+
+```json
+{ "type": "x-peerdrop-hold", "op": "revoke", "permission_id": "7Qm2xV9sKfLr4TzB1nWc8A" }
+```
+
+A reply has the same `op` and a `state`:
+
+```json
+{ "type": "x-peerdrop-hold", "op": "allow", "state": "stored" }
+```
+
+| Request, from the recipient | The sender's reply |
+| --- | --- |
+| `allow` with `permission`, a statement | `stored` once the permission is on its disk, else `denied` |
+| `revoke` with `permission_id` | `revoked` once it can't use that permission any more, also after a restart. Also for one that it doesn't have |
+
+`op` and `state` have the form of a code (§3.2, rule 8), `permission_id` is an id, and `permission` is an object whose `body` and `sig` are text. They keep these types in every message of this experiment. A message that breaks this, or a request without the field that its `op` needs, is malformed. A peer that doesn't know an `op` finishes the stream without a reply. A reply with another `op`, or with a `state` that isn't in the table, counts as none.
+
+The sender answers `allow` with `stored` only if all of these hold:
+
+1. The statement is a valid permission, the peer at the other end of this session signed it, and it names this peer as `sender`.
+2. By this peer's clock, `signed_ms` is at most 600,000 ahead, and `expires_at_ms` is later than now.
+3. The other peer never took this ID back, and this peer has no other statement under it. The same statement again is `stored` again.
+4. The other peer is one that its person knows, such as a paired one (§11.3). A stranger could fill the disk otherwise.
+5. There is room. A sender keeps at least 32 live permissions of one recipient.
+
+The sender remembers a `permission_id` that was taken back for 90 days, also one that it never had, because an `allow` can arrive after its `revoke`. It may forget the oldest beyond 64 for one recipient. For a peer that its person doesn't know it stores nothing, and still replies `revoked`. If its person ends the trust in a recipient, it forgets that recipient's permissions.
+
+The recipient keeps these rules:
+
+- It gives a permission only to a sender that its person chose, and names only the holders that the person chose for that sender. It signs `any` only where the person chose that too, and only while its route policy is `auto` (§5.1): under another one an unknown holder can't find it.
+- An ID is on its disk as live before the statement goes out. An ID that isn't there counts as taken back.
+- When it meets the sender and less than half of the life of the newest permission is left, it signs another one. A new one never names more than the person chose, and never ends after a date that the person set.
+- Taking back ends **every** live permission that allows more than what is left of the person's choice, in one stored step, before anything tells the person or a peer that it is done. That is so when the person turns the sender off, turns `any` off, takes one holder away, lowers the size, sets an earlier end, or ends the trust in the sender or in a holder. The last of these ends the permissions of every sender that name this holder.
+- Then it sends one `revoke` for each, and repeats it whenever it meets the sender, until the reply comes or that permission has expired. No reply leaves the outcome unknown, for `allow` too: it sends the same statement again.
+
 **What a signature doesn't hide.** A permission shows any reader that this recipient lets this sender use a holder. A result shows how a file ended. Both can be shown to others, who can check them too.
 
-**Schema and vectors.** [`x-peerdrop-hold.schema.json`](schema/x-peerdrop-hold.schema.json) holds the statement and both bodies. [`hold-v2.json`](fixtures/hold-v2.json) holds statements to take and to refuse, among them signatures that some libraries take and others refuse, placements that a permission covers or not, and statements that a peer signs itself.
+**Schema and vectors.** [`x-peerdrop-hold.schema.json`](schema/x-peerdrop-hold.schema.json) holds the statement, both bodies and the messages. [`hold-v2.json`](fixtures/hold-v2.json) holds statements to take and to refuse, among them signatures that some libraries take and others refuse, placements that a permission covers or not, statements that a peer signs itself, and what a sender replies to a row of requests.
 
 ## 12. Vectors
 
@@ -1798,7 +1839,7 @@ Every field is required. An unknown `outcome` is invalid, and has no fallback. *
 | [`relay-list-v2.json`](fixtures/relay-list-v2.json) | The experiment of §11.8: entries to take and to refuse, and merges in every order. Not part of v2.0 |
 | [`small-batch-v2.json`](fixtures/small-batch-v2.json) | The experiment of §11.9: mode 2 batch headers, multi-file streams, per-item failures, fail-closed rejections and framing errors. Not part of v2.0 |
 | [`text-intent-v2.json`](fixtures/text-intent-v2.json) | The experiment of §11.10: saved texts and the button each may get, and malformed items. Not part of v2.0 |
-| [`hold-v2.json`](fixtures/hold-v2.json) | The experiment of §11.11: permissions and results to take and to refuse, and the edges of Ed25519. Not part of v2.0 |
+| [`hold-v2.json`](fixtures/hold-v2.json) | The experiment of §11.11: permissions and results to take and to refuse, the edges of Ed25519, and what a sender replies to `allow` and `revoke`. Not part of v2.0 |
 
 [`rules-v2.json`](conformance/rules-v2.json) says which rules bind which kind of peer, and [the verification kit](conformance.md#check-a-version-2-peer) checks a peer with these files.
 

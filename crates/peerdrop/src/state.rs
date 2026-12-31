@@ -249,7 +249,8 @@ pub struct State {
     /// Held while a guess at a spoken code is counted (v2 §11.2). In it are
     /// the codes whose password is not made yet, by slot.
     pub(crate) codes: Arc<Mutex<crate::v2::Making>>,
-    /// Held while it changes who is paired (v2 §11.3).
+    /// Held while it changes who is paired (v2 §11.3), or what depends on that
+    /// (v2 §11.11).
     pub(crate) peers: Mutex<()>,
 }
 

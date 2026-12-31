@@ -5,6 +5,7 @@ import asyncio
 import time
 
 from .code import Records
+from .holding import Holding
 from .identity import _shown, fingerprint
 from .link import Link
 
@@ -57,7 +58,9 @@ class Trust(Records):
 
     def unpair(self, id: str) -> bool:
         """Ends the trust at once, on this side only. The record stays, so that this peer is kept
-        out also where a stranger may ask. False if it was not paired."""
+        out also where a stranger may ask. False if it was not paired. Permissions that depend on
+        that trust end first (§11.11), so that a crash leaves none of a peer that is out."""
+        Holding(self.folder.parent).end_trust(id)
         if record := self.paired(id):
             self._write(id, record | {"trust": "revoked", "revoked": time.time()})
         return bool(record)

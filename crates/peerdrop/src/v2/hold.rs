@@ -1,9 +1,18 @@
 //! §11.11 holding on a chosen device, `x-peerdrop-hold`: the two statements
-//! that a recipient signs and a holder passes on. Nothing here opens a
-//! connection, keeps a record or holds a file.
+//! that a recipient signs and a holder passes on, and how a recipient gives a
+//! sender its permission and takes it back. Nothing here holds a file yet.
 //!
 //! **An experiment.** The signing has had no outside review. This module is
 //! behind the feature `unstable-hold` and may change in any release.
+//!
+//! A peer takes part only where its app lists
+//! [`X_PEERDROP_HOLD`](super::capability::X_PEERDROP_HOLD) in
+//! [`Host::experiments`](crate::Host::experiments) and
+//! [`Session::open_with`](super::Session::open_with). As the recipient it calls
+//! [`State::choose_holders`](crate::State::choose_holders) and
+//! [`Persistent::settle_holding`](super::Persistent::settle_holding). As the
+//! sender it finds what it was given in
+//! [`State::hold_permissions`](crate::State::hold_permissions).
 //!
 //! An app that carries its own messages through a holder can use it now: ask
 //! [`Permission::allows`] before a file goes to a holder, and end a send only
@@ -18,6 +27,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use super::frame::{Fields, object};
+
+mod give;
+pub use give::{HoldMessage, HolderChoice, MAX_HOLDERS, Taken};
 
 /// What a recipient signs before the bytes of a permission.
 pub const PERMISSION_PREFIX: &[u8] = b"peerdrop x-peerdrop-hold permission v1\0";
