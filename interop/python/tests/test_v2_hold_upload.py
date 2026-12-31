@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import os
+from time import perf_counter
 from io import BytesIO
 
 import pytest
@@ -185,3 +187,108 @@ def test_restart_after_commit(tmp_path, stop):
         else:
             again.stop(id, behind)
     assert (room.Placements(tmp_path).due(id, behind) or {})["op"] == "stop"
+
+
+def connected_room(home, sender, holder):
+    from test_v2_holding import R, SEED, pair
+    from test_v2_hold_room import yes
+
+    pair(holder, sender)
+    holder.room.open(room.Totals(3 << 30, 10))
+    holder.hold = yes
+    holder.hold_free = lambda: 4 << 30
+    recipient = holding.Holding(home / "r")
+    recipient.choose(R, sender.id, holding.Choice((holder.id,), False, 2 << 30))
+    allow = recipient.due(SEED, R, sender.id, False)[0]
+    assert sender.holds.answer(allow, sender.id, R, True)["state"] == "stored"
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_resume_after_disconnect_and_missing_commit_response(tmp_path, monkeypatch):
+    from test_v2_holding import R, device, meet, run
+    from test_v2_hold_room import yes
+    from peerdrop_py.v2 import persistent, seal
+
+    async def transfer(source):
+        async with device(tmp_path / "s") as s:
+            sender = s[0]
+            async with device(tmp_path / "h") as h:
+                holder = h[0]
+                connected_room(tmp_path, sender, holder)
+                id = sender.placements.place_file(sender.id, holder.id, R, VERSION, source, holding.now_ms() + DAY)
+                ours, theirs = await meet(s, h)
+                checkpoint = upload.Upload.checkpoint
+
+                async def interrupt(stage, more=False, digest=None):
+                    if more and stage.offset == upload.WINDOW:
+                        await checkpoint(stage)
+                        theirs.conn.close(frames.DONE, b"")
+                        raise ItemFailed("not_received")
+                    await checkpoint(stage, more, digest)
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(upload.Upload, "checkpoint", interrupt)
+                    assert await ours.upload_hold(id, VERSION, source) is None
+                await ours.end()
+                assert holder.room.received(sender.id, id) == upload.WINDOW
+                assert holder.room.held() == 0
+
+            async with device(tmp_path / "h") as h:
+                holder = h[0]
+                holder.hold = yes
+                holder.hold_free = lambda: 4 << 30
+                ours, _ = await meet(s, h)
+                say = persistent.Control.say
+                lost = []
+
+                async def drop_held(stream, message):
+                    if message.get("op") == "commit" and message.get("state") == "held":
+                        lost.append(True)
+                        return
+                    await say(stream, message)
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(persistent.Control, "say", drop_held)
+                    assert await ours.upload_hold(id, VERSION, source) is None
+                assert lost == [True] and holder.room.held() == 1
+                assert holder.room.received(sender.id, id) == seal.sealed_bytes(2 * upload.WINDOW)
+                assert sender.placements.due(id)["op"] == "status"
+                assert await ours.settle_hold(id) == "held"
+                await ours.end()
+
+    with (tmp_path / "source").open("w+b") as source:
+        source.write(b"a" * (2 * upload.WINDOW))
+        source.flush()
+        run(transfer(source))
+
+
+@pytest.mark.usefixtures("loopback_only")
+@pytest.mark.skipif(os.environ.get("PEERDROP_HOLD_GIB") != "1", reason="opt in to the 1 GiB comparison")
+def test_compare_ordinary_and_held_gib(tmp_path):
+    from test_v2_holding import R, device, meet
+
+    path = tmp_path / "generated"
+    with path.open("wb") as f:
+        for _ in range(1024):
+            f.write(os.urandom(1 << 20))
+
+    async def compare():
+        async with device(tmp_path / "s") as s, device(tmp_path / "h") as h:
+            sender, holder = s[0], h[0]
+            connected_room(tmp_path, sender, holder)
+            holder.inbox, holder.ask = tmp_path / "inbox", lambda offer: asyncio.sleep(0, True)
+            ours, _ = await meet(s, h)
+            start = perf_counter()
+            sent = await ours.push([path])
+            direct = perf_counter() - start
+            assert [i["status"] for i in sent["items"]] == ["saved"]
+            with path.open("rb") as source:
+                start = perf_counter()
+                id = sender.placements.place_file(sender.id, holder.id, R, VERSION, source, holding.now_ms() + DAY)
+                assert await ours.upload_hold(id, VERSION, source) == "held"
+                held = perf_counter() - start
+            assert holder.room.held() == 1
+            print(f"1 GiB ordinary {direct:.3f}s, held {held:.3f}s")
+            await ours.end()
+
+    asyncio.run(compare())
