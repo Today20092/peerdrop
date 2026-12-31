@@ -3197,7 +3197,9 @@ def present(id="trial-01", at=HH, signer=HS, permit=None, upload_id="upload", en
         sealed_blake3=sealed["sealed_blake3"],
         envelope_blake3=blake3(base64.b64decode(envelope)).hexdigest(),
     )
-    asked = dict(pickup_id="pickup", permission=signed, proof=hold_statement(proof, signer, PROOF_LABEL), envelope=envelope)
+    asked = dict(
+        pickup_id="pickup", permission=signed, proof=hold_statement(proof, signer, PROOF_LABEL), envelope=envelope
+    )
     return about("present", id, signer, **{k: v for k, v in (asked | fields).items() if v is not ...})
 
 
@@ -3214,7 +3216,11 @@ def pickup(name, *steps, live=None, known=(HS,), blocked=(), auto=True):
         for s in steps
     ]
     peers = {"known": [key_of(k) for k in known], "blocked": [key_of(k) for k in blocked]}
-    return {"name": name, "live": [sealed["permission"]] if live is None else live, "auto": auto} | peers | {"steps": steps}
+    return (
+        {"name": name, "live": [sealed["permission"]] if live is None else live, "auto": auto}
+        | peers
+        | {"steps": steps}
+    )
 
 
 READY = answered("present", "ready")
