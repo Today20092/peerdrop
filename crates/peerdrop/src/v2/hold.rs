@@ -10,22 +10,22 @@
 //! [`X_PEERDROP_HOLD`](super::capability::X_PEERDROP_HOLD) in
 //! [`Host::experiments`](crate::Host::experiments) and
 //! [`Session::open_with`](super::Session::open_with). As the recipient it calls
-//! [`State::choose_holders`](crate::State::choose_holders) and
+//! [`State::choose_holders`](crate::state::State::choose_holders) and
 //! [`Persistent::settle_holding`](super::Persistent::settle_holding). As the
 //! sender it finds what it was given in
-//! [`State::hold_permissions`](crate::State::hold_permissions).
+//! [`State::hold_permissions`](crate::state::State::hold_permissions).
 //!
-//! For an immutable file, use [`State::place_hold_file`](crate::State::place_hold_file)
-//! before reserving room and [`State::seal_hold_file`](crate::State::seal_hold_file)
+//! For an immutable file, use [`State::place_hold_file`](crate::state::State::place_hold_file)
+//! before reserving room and [`State::seal_hold_file`](crate::state::State::seal_hold_file)
 //! afterwards. H checks [`seal::Evidence::check`]. R uses
-//! [`State::open_hold_file`](crate::State::open_hold_file) with a private partial.
-//! Report a detected backup restore with [`State::invalidate_restored_holds`](crate::State::invalidate_restored_holds)
+//! [`State::open_hold_file`](crate::state::State::open_hold_file) with a private partial.
+//! Report a detected backup restore with [`State::invalidate_restored_holds`](crate::state::State::invalidate_restored_holds)
 //! before any further use. Use one process per store.
 //!
 //! A holder opens its room with
-//! [`State::open_hold_room`](crate::State::open_hold_room) and answers
+//! [`State::open_hold_room`](crate::state::State::open_hold_room) and answers
 //! [`Host::hold`](crate::Host::hold). A sender asks for it with
-//! [`State::place_hold`](crate::State::place_hold) and
+//! [`State::place_hold`](crate::state::State::place_hold) and
 //! [`Persistent::settle_hold`](super::Persistent::settle_hold).
 //!
 //! An app that carries its own messages through a holder can use it now: ask
