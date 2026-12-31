@@ -372,11 +372,49 @@ peers, generated files and a temporary `PEERDROP_HOME`.
 | **5**, built | **Hand off.** Upload, resume, `commit`, speed limit and cleanup, up to `held` | Cut at 50 %, restart H, lose the answer to `commit`. Set H's clock back and forward during an upload: the placement stays. A changed file is refused. No second full copy at S |
 | **6**, built | **Pick up.** `present` from a holder that R doesn't know, resume, save, result, deadline and stop during a pickup | S is off after hand-off. All five rules end to end, each table row above. One S with many holder keys gets no more prompts. No unknown holder gets in after the last `any` has ended. A permission for another holder, sender or size is refused, also while `any` is on for another S. A save whose reply was lost stays `saved` after R takes the permission back. One saved file and its digest. Both peers in all three roles |
 | **7**, built | **Direct delivery first.** Standby, how it ends, and one record for both ways | Accept directly at 50 % and just after `commit`. Direct failure, and a no. A missed renewal, a restart, a lost `stop`, and an H without standby. Never two saved files |
-| 8 | **Show it outside.** An example program that uses only the public library, and the measured 10 GB run on a phone and a desktop | [The trial below](#how-to-decide-whether-to-build-it) |
+| **8**, the example is built | **Show it outside.** [An example program](#try-it) that uses only the public library, and the measured 10 GB run on a phone and a desktop | Three processes: S ends after `held`, then R gets the file. [The trial below](#how-to-decide-whether-to-build-it) is still to do |
 
 Slice 1 comes first because it is useful alone: an app that already carries its own messages
 through a holder can show R's consent and stop believing a holder's "declined". A `reserve`
 without it would have to be changed later.
+
+## Try it
+
+[`examples/hold.rs`](../../../crates/peerdrop/examples/hold.rs) is a whole app for S, H and R that
+uses only the public library. The `peerdrop` command has none of this. Its output may change at any
+time, and no person outside the project has reviewed the cryptography, so use files that don't matter.
+
+Build both examples and pair each two of the three devices once. One listens, the other takes its link:
+
+```sh
+cargo build -p peerdrop --features unstable-hold --example pair --example hold
+target/debug/examples/pair HOME listen qr        # prints a link, ends with Ctrl-C
+target/debug/examples/pair HOME with LINK        # on the other device
+```
+
+Then, with the same HOME on each device:
+
+```sh
+hold HOME keep 1000000000                        # H: prints its id and link, keeps running
+hold HOME choose S_ID H_ID                       # R: prints its link and waits for S
+hold HOME meet R_LINK                            # S: takes the permission
+hold HOME send FILE H_LINK R_ID                  # S: may go once it prints may_disconnect: true
+hold HOME receive H_LINK                         # R: later, asks before it saves
+hold HOME status H_LINK                          # S: asks how it ended
+```
+
+`send FILE H_LINK R_LINK --direct` also tries R itself while H has the copy on standby.
+The top of the file explains `placement` and `outcome`.
+
+### Open in the library before promotion
+
+Writing the example showed what an app can't get from the public library:
+
+- **A paired peer with experiments.** `Node::connect_paired` can't list an experiment, and the link of a
+  `PairedPeer` is private. The example takes a link with `connect_v2_with`, and checks that its key is
+  a paired one before it sends anything.
+- **Free space.** `Host::hold_free` wants the free bytes of the disk, but the library's own measure is
+  private. The example gives the size that H's person allowed.
 
 ## Identity and sealing
 
