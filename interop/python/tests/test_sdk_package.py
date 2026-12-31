@@ -207,7 +207,8 @@ def test_node_client_ends_as_the_shared_traces_do(tmp_path, node, trace):
     if arrived := end["outcome"] in ("saved", "received"):
         code, reply = 0, {"state": "arrived", "items": {"counts": {end["outcome"]: 1}}}
     else:
-        code, reply = EXITS[end["outcome"]], {"reason": end["reason"], "recovery": end.get("recovery")}
+        code = EXITS["unreachable" if end["reason"] == "connection_lost" else end["outcome"]]
+        reply = {"reason": end["reason"], "recovery": end.get("recovery")}
     replies = {"describe": [0, {"ok": True, "v": 1, "version": CLI_VERSION}]}
     replies["send"] = [code, {"ok": arrived, "v": 1, "id": "d1", **reply}]
     here = str(tmp_path / "x")
