@@ -5,7 +5,12 @@
 //! [`Persistent::settle_hold`](crate::v2::Persistent::settle_hold) for it
 //! whenever it meets that holder or wants to know more.
 
+use super::Permission;
+use super::seal::{Context, Evidence, Item, Sealer, sealed_bytes};
+use iroh::SecretKey;
 use serde::{Deserialize, Serialize};
+use std::fs::File;
+use std::io::Write;
 
 use super::give::{DENIED, HoldMessage, RESERVE, RESERVED, STATUS, STOP};
 use super::{Invalid, MAX_INT, Placement, Statement};
@@ -123,6 +128,80 @@ impl HoldPlacement {
     }
 }
 
+/// The caller guarantees these bytes cannot change, including across restarts.
+/// Reopen the same immutable version on retry. Metadata checks alone cannot prove immutability.
+pub struct Snapshot<'a> {
+    pub version: &'a str,
+    pub item: &'a Item,
+    pub file: &'a mut File,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Source {
+    version: String,
+    item: Item,
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+    identity: Option<(u64, u64)>,
+}
+
+impl Snapshot<'_> {
+    fn describe(&self) -> Result<Source> {
+        self.item.encode().map_err(StateError::new)?;
+        let meta = self.file.metadata().map_err(StateError::new)?;
+        if self.version.is_empty() || !meta.is_file() {
+            return Err(StateError::new(Invalid));
+        }
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            Some((meta.dev(), meta.ino()))
+        };
+        #[cfg(windows)]
+        let identity = {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Storage::FileSystem::{
+                BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+            };
+            let mut info = BY_HANDLE_FILE_INFORMATION::default();
+            // SAFETY: the handle stays open and info is writable for the call.
+            if unsafe { GetFileInformationByHandle(self.file.as_raw_handle(), &mut info) } == 0 {
+                return Err(StateError::new(std::io::Error::last_os_error()));
+            }
+            Some((
+                u64::from(info.dwVolumeSerialNumber),
+                (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+            ))
+        };
+        #[cfg(not(any(unix, windows)))]
+        let identity = None;
+        Ok(Source {
+            version: self.version.into(),
+            item: self.item.clone(),
+            size: meta.len(),
+            modified: meta.modified().ok(),
+            identity,
+        })
+    }
+}
+
+// Keep secret state out of the placement returned to an app.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Sent {
+    #[serde(flatten)]
+    placement: HoldPlacement,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file: Option<Sealing>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Sealing {
+    source: Source,
+    context: Option<[u8; 32]>,
+    secret: Option<[u8; 32]>,
+    evidence: Option<Evidence>,
+}
+
 /// For the sender.
 impl State {
     /// Writes down that this peer, `me`, wants `holder` to keep a sealed file of
@@ -137,6 +216,38 @@ impl State {
         sealed_bytes: u64,
         expires_at_ms: u64,
     ) -> Result<Option<HoldPlacement>> {
+        self.place(me, holder, recipient, sealed_bytes, expires_at_ms, None)
+    }
+
+    /// Only ask for space for this file if a permission has a usable recipient key.
+    pub fn place_hold_file(
+        &self,
+        me: &str,
+        holder: &str,
+        recipient: &str,
+        snapshot: &Snapshot<'_>,
+        expires_at_ms: u64,
+    ) -> Result<Option<HoldPlacement>> {
+        let source = snapshot.describe()?;
+        self.place(
+            me,
+            holder,
+            recipient,
+            sealed_bytes(source.size).map_err(StateError::new)?,
+            expires_at_ms,
+            Some(source),
+        )
+    }
+
+    fn place(
+        &self,
+        me: &str,
+        holder: &str,
+        recipient: &str,
+        sealed_bytes: u64,
+        expires_at_ms: u64,
+        source: Option<Source>,
+    ) -> Result<Option<HoldPlacement>> {
         let now = now_ms();
         if !(1..=MAX_INT).contains(&sealed_bytes) || !(now + 1..=MAX_INT).contains(&expires_at_ms) {
             return Err(StateError::new(Invalid));
@@ -149,7 +260,9 @@ impl State {
             now_ms: now,
         };
         let all = self.hold_permissions(recipient)?.into_iter();
-        let fits = all.filter(|(_, permission)| permission.allows(&placement));
+        let fits = all.filter(|(_, permission)| {
+            permission.allows(&placement) && (source.is_none() || permission.can_seal())
+        });
         let Some((permission, _)) = fits.max_by_key(|(_, p)| p.expires_at_ms) else {
             return Ok(None);
         };
@@ -165,14 +278,22 @@ impl State {
             permission,
         };
         let mut sent = self.holds_sent(now)?;
-        sent.push(new.clone());
+        sent.push(Sent {
+            placement: new.clone(),
+            file: source.map(|source| Sealing {
+                source,
+                context: None,
+                secret: None,
+                evidence: None,
+            }),
+        });
         self.put(SENT, &sent)?;
         Ok(Some(new))
     }
 
-    fn holds_sent(&self, now_ms: u64) -> Result<Vec<HoldPlacement>> {
-        let mut sent: Vec<HoldPlacement> = self.get(SENT)?.unwrap_or_default();
-        sent.retain(|old| now_ms < old.expires_at_ms.saturating_add(REMEMBERED_MS));
+    fn holds_sent(&self, now_ms: u64) -> Result<Vec<Sent>> {
+        let mut sent: Vec<Sent> = self.get(SENT)?.unwrap_or_default();
+        sent.retain(|old| now_ms < old.placement.expires_at_ms.saturating_add(REMEMBERED_MS));
         Ok(sent)
     }
 
@@ -180,7 +301,146 @@ impl State {
     pub fn hold_placements(&self) -> Result<Vec<HoldPlacement>> {
         let now = now_ms();
         let all = self.holds_sent(now)?.into_iter();
-        Ok(all.map(|placement| placement.at(now)).collect())
+        Ok(all.map(|p| p.placement.at(now)).collect())
+    }
+
+    /// Write to a private staging sink. Discard its bytes on any error. With an index,
+    /// seek to just that segment and return no proof. A full retry repeats the evidence.
+    pub fn seal_hold_file(
+        &self,
+        id: &str,
+        key: &SecretKey,
+        snapshot: &mut Snapshot<'_>,
+        out: &mut impl Write,
+        at: Option<u64>,
+    ) -> Result<Option<Evidence>> {
+        // One writer per store. Do not hold peers across user I/O.
+        let _writer = self
+            .sealing
+            .try_lock()
+            .map_err(|_| StateError::new(Invalid))?;
+        let mut attempt = || {
+            let (ctx, p, file) = self.begin_sealing(id, key, snapshot)?;
+            let secret = file.secret.ok_or_else(|| StateError::new(Invalid))?;
+            let seal = Sealer {
+                ctx: &ctx,
+                permission: &p,
+                secret,
+                item: &file.source.item,
+                previous: file.evidence.as_ref(),
+            };
+            let evidence = seal
+                .write(key, snapshot.file, out, at)
+                .map_err(StateError::new)?;
+            let (_, _, current) = self.begin_sealing(id, key, snapshot)?;
+            if current != file {
+                return Err(StateError::new(Invalid));
+            }
+            if let Some(proof) = &evidence {
+                self.edit_file(id, |_, stored| {
+                    if *stored != file {
+                        return Err(StateError::new(Invalid));
+                    }
+                    stored.evidence = Some(proof.clone());
+                    Ok(())
+                })?;
+            }
+            Ok(evidence)
+        };
+        let result = attempt();
+        if result.is_err() {
+            self.stop_hold(id)?;
+        }
+        result
+    }
+
+    fn edit_file<T>(
+        &self,
+        id: &str,
+        change: impl FnOnce(&HoldPlacement, &mut Sealing) -> Result<T>,
+    ) -> Result<T> {
+        let _peers = lock(&self.peers);
+        let now = now_ms();
+        let mut sent = self.holds_sent(now)?;
+        let entry = sent
+            .iter_mut()
+            .find(|p| p.placement.hold_id == id)
+            .ok_or_else(|| StateError::new(Invalid))?;
+        let file = entry
+            .file
+            .as_mut()
+            .ok_or_else(|| StateError::new(Invalid))?;
+        let old = file.clone();
+        let result = change(&entry.placement, file)?;
+        if *file != old {
+            self.put(SENT, &sent)?;
+        }
+        Ok(result)
+    }
+
+    fn begin_sealing(
+        &self,
+        id: &str,
+        key: &SecretKey,
+        snapshot: &Snapshot<'_>,
+    ) -> Result<(Context, Permission, Sealing)> {
+        let source = snapshot.describe()?;
+        self.edit_file(id, |place, file| {
+            let now = now_ms();
+            let HoldState::Reserved {
+                reserve_until_ms,
+                expires_at_ms,
+            } = place.state
+            else {
+                return Err(StateError::new(Invalid));
+            };
+            if source != file.source
+                || now >= expires_at_ms.min(reserve_until_ms)
+                || sealed_bytes(source.size).map_err(StateError::new)? != place.sealed_bytes
+            {
+                return Err(StateError::new(Invalid));
+            }
+            let sender = key.public().to_string();
+            let live = Placement {
+                sender: &sender,
+                holder: &place.holder,
+                sealed_bytes: place.sealed_bytes,
+                now_ms: now,
+            };
+            let (_, p) = self
+                .hold_permissions(&place.recipient)?
+                .into_iter()
+                .find(|(s, p)| *s == place.permission && p.allows(&live))
+                .ok_or_else(|| StateError::new(Invalid))?;
+            let ctx = Context {
+                holder: place.holder.clone(),
+                hold_id: id.into(),
+                upload_id: place.upload_id.clone(),
+                sealed_bytes: place.sealed_bytes,
+                expires_at_ms,
+                permission: place.permission.clone(),
+            };
+            let c = ctx.digest(&p).map_err(StateError::new)?;
+            if file.context.is_none() && file.evidence.is_none() && file.secret.is_none() {
+                file.context = Some(c);
+                file.secret = Some(rand::random());
+            }
+            if file.context != Some(c) || file.secret.is_none() {
+                return Err(StateError::new(Invalid));
+            }
+            Ok((ctx, p, file.clone()))
+        })
+    }
+
+    /// Only after H confirms held or standby. A lost answer is not confirmation.
+    pub fn confirm_hold_sealed(&self, id: &str) -> Result<()> {
+        self.edit_file(id, |_, file| {
+            if file.evidence.is_none() {
+                return Err(StateError::new(Invalid));
+            }
+            file.secret = None;
+            Ok(())
+        })
     }
 
     /// Wants this placement stopped, on disk when it returns. Then
@@ -207,14 +467,25 @@ impl State {
         change: impl FnOnce(&mut HoldPlacement) -> T,
     ) -> Result<Option<T>> {
         let mut sent = self.holds_sent(now_ms)?;
-        let Some(at) = sent.iter().position(|p| p.hold_id == hold_id) else {
+        let Some(at) = sent.iter().position(|p| p.placement.hold_id == hold_id) else {
             return Ok(None);
         };
         let old = sent[at].clone();
-        let mut placement = old.clone().at(now_ms);
+        let mut placement = old.placement.clone().at(now_ms);
         let changed = change(&mut placement);
-        if placement != old {
-            sent[at] = placement;
+        if placement != old.placement {
+            if let Some(file) = &mut sent[at].file {
+                if file.context.is_some()
+                    && matches!((old.placement.state,placement.state),
+                    (HoldState::Reserved{expires_at_ms:a,..},HoldState::Reserved{expires_at_ms:b,..}) if a!=b)
+                {
+                    placement.state = HoldState::Stopping;
+                }
+                if !matches!(placement.state, HoldState::Reserved { .. }) {
+                    file.secret = None;
+                }
+            }
+            sent[at].placement = placement;
             self.put(SENT, &sent)?;
         }
         Ok(Some(changed))
@@ -230,7 +501,11 @@ impl State {
     ) -> Result<Option<(String, Option<HoldMessage>)>> {
         let _peers = lock(&self.peers);
         let sent = self.holds_sent(now_ms)?;
-        let Some(placement) = sent.iter().find(|p| p.hold_id == hold_id) else {
+        let Some(placement) = sent
+            .iter()
+            .map(|p| &p.placement)
+            .find(|p| p.hold_id == hold_id)
+        else {
             return Ok(None);
         };
         let proposed = Placement {
@@ -275,9 +550,13 @@ impl State {
         };
         let heard = self.change_sent(hold_id, now_ms, |placement| {
             let heard = placement.hear(&asked.op, reply, now_ms);
-            heard.then(|| placement.clone())
+            heard.then_some(())
         });
-        Ok(heard?.flatten())
+        if heard?.flatten().is_some() {
+            self.hold_placement(hold_id)
+        } else {
+            Ok(None)
+        }
     }
 
     pub(crate) fn hold_placement(&self, hold_id: &str) -> Result<Option<HoldPlacement>> {

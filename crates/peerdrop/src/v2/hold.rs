@@ -36,11 +36,16 @@ use serde_json::Value;
 use super::frame::{Fields, object};
 
 mod give;
+mod open;
 mod place;
+pub use open::{Opening, Presented};
 mod room;
+pub mod seal;
+#[cfg(test)]
+mod seal_tests;
 pub(crate) use give::is_for_a_holder;
 pub use give::{HoldMessage, HolderChoice, MAX_HOLDERS, Taken};
-pub use place::{HoldPlacement, HoldState};
+pub use place::{HoldPlacement, HoldState, Snapshot};
 pub use room::{HoldAnswer, HoldRequest, HoldRoom, HoldUsage, RESERVE_MS};
 pub(crate) use room::{Step, Strangers};
 
@@ -308,7 +313,7 @@ struct Said<'a> {
 impl Outcome {
     /// Signs it with the recipient's key. Sign only for a file whose sender is
     /// proved, and store the result before it is sent: a recipient never gives
-    /// two for one `hold_id`.
+    /// two for one (`sender`, `hold_id`).
     pub fn sign(
         self,
         recipient: &SecretKey,
