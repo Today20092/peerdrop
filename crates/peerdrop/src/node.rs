@@ -915,11 +915,19 @@ fn follow_home(endpoint: &Endpoint, map: RelayMap) -> Arc<n0_future::task::Abort
     let watch = async move {
         let mut homes = endpoint.home_relay_status();
         let mut current = homes.get();
+        let mut tried = None;
         let mut last = None;
         loop {
-            // Its error says that it is lost. That it was connected may pass between two looks (#446).
-            let failed = current.iter().find(|s| s.last_error().is_some());
-            let lost = failed.and_then(|s| Some((s.url().clone(), map.get(s.url())?)));
+            // Connected or failed: either may pass between two looks (#446). iroh dials a lost
+            // relay again at once, which hides the error until the dial fails, up to 10 s later.
+            let mut homes_now = current.iter();
+            if let Some(home) = homes_now.find(|s| s.is_connected() || s.last_error().is_some()) {
+                tried = Some(home.url().clone());
+            }
+            let lost = current
+                .iter()
+                .find(|s| !s.is_connected() && Some(s.url()) == tried.as_ref())
+                .and_then(|s| Some((s.url().clone(), map.get(s.url())?)));
             tokio::select! {
                 biased;
                 changed = homes.updated() => match changed {

@@ -1412,6 +1412,44 @@ mod tests {
         second.running.relay.stop().await;
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_peer_leaves_a_silent_relay_before_its_dial_times_out() {
+        let (first, second) = (place("localhost").await, place("localhost").await);
+        let world = around(&[&first]);
+        let port = second.listener.local_addr().unwrap().port();
+        let late = (format!("https://localhost:{port}/"), second.root.clone());
+        let first = open(first, world.clone()).await;
+        // The peer reaches the first through this door.
+        let door = Arc::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
+        let port = door.local_addr().unwrap().port();
+        let known = (format!("https://localhost:{port}/"), first.root.clone());
+        let (outside, inside) = (Arc::clone(&door), first.at);
+        let passing = tokio::spawn(async move {
+            let mut open = tokio::task::JoinSet::new();
+            loop {
+                let (mut near, _) = outside.accept().await.unwrap();
+                open.spawn(async move {
+                    let mut far = tokio::net::TcpStream::connect(inside).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut near, &mut far).await;
+                });
+            }
+        });
+        let node = peer_of(vec![known, late]).await;
+        let online = home_relay(&node, Duration::from_secs(20)).await;
+        online.expect("a home relay");
+        // iroh dials a lost relay again at once only if it had answered a ping.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let second = open(second, world).await;
+        // Open connections end. The door still listens, so a new one gets no answer,
+        // and iroh reports that dial as failed only after 10 s.
+        passing.abort();
+        let begun = std::time::Instant::now();
+        moves_to(&node, &second.running.url).await;
+        assert!(begun.elapsed() < Duration::from_secs(10));
+        first.running.relay.stop().await;
+        second.running.relay.stop().await;
+    }
+
     /// How long 512 KiB take from one device to another over a relay with this
     /// limit. Neither has a socket of its own, so there is no other way.
     async fn half_a_mebibyte(device_rate: Option<u64>) -> Duration {
