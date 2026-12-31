@@ -57,6 +57,8 @@ pub struct HoldRoom {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HoldUsage {
     pub placements: usize,
+    /// Complete copies included in the total, also while deletion is pending.
+    pub held: usize,
     pub bytes: u64,
 }
 
@@ -184,7 +186,7 @@ struct Shelf {
     #[serde(default)]
     ended: Vec<Ended>,
     #[serde(default)]
-    removing: Vec<[u8; 16]>,
+    removing: Vec<Placed>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -196,6 +198,14 @@ struct Ended {
 }
 
 impl Shelf {
+    fn charged(&self) -> impl Iterator<Item = &Placed> {
+        self.placed.iter().chain(&self.removing)
+    }
+
+    fn pending(&self, sender: &str, id: &str) -> bool {
+        self.removing.iter().any(|p| p.is(sender, id))
+    }
+
     fn terminal(&self, from: &str, id: &str) -> Option<&'static str> {
         self.ended
             .iter()
@@ -205,16 +215,16 @@ impl Shelf {
 
     fn remove(&mut self, at: usize, stopped: bool) {
         let p = self.placed.remove(at);
-        if let Some(u) = p.upload {
-            self.removing.push(u.file);
+        if let Some(u) = &p.upload {
             if u.committed.is_some() {
                 self.ended.push(Ended {
-                    sender: p.sender,
-                    hold_id: p.hold_id,
+                    sender: p.sender.clone(),
+                    hold_id: p.hold_id.clone(),
                     expires_at_ms: p.expires_at_ms,
                     stopped,
                 });
             }
+            self.removing.push(p);
         }
     }
 
@@ -230,6 +240,7 @@ impl Shelf {
 fn usage<'a>(placed: impl Iterator<Item = &'a Placed>) -> HoldUsage {
     placed.fold(HoldUsage::default(), |all, one| HoldUsage {
         placements: all.placements + 1,
+        held: all.held + usize::from(one.upload.as_ref().is_some_and(|u| u.committed.is_some())),
         bytes: all.bytes.saturating_add(one.sealed_bytes),
     })
 }
@@ -337,9 +348,9 @@ impl Drop for Question<'_> {
 
 /// For the holder.
 impl State {
-    /// Lets this peer hold files for others, up to `room`. `None` turns it off
-    /// and frees every reservation; a room without strangers frees theirs. That
-    /// is on disk when this returns. A smaller room keeps what is there.
+    /// Lets this peer hold up to `room`. Turning it off drops reservations,
+    /// uploads and held copies. Turning off strangers drops theirs. Failed
+    /// deletions remain charged until cleanup. A smaller room keeps existing files.
     pub fn open_hold_room(&self, room: Option<HoldRoom>) -> Result<()> {
         let _peers = lock(&self.peers);
         let mut shelf = match self.shelf() {
@@ -360,7 +371,20 @@ impl State {
             let known = self.known_senders(&shelf)?;
             shelf.retain(|placed| known.contains(&placed.sender));
         }
-        self.save_shelf(&shelf)
+        self.save_shelf(&mut shelf)
+    }
+
+    /// Drop a reservation, upload or held copy. Returns false if absent.
+    /// A file still awaiting deletion stays charged and cannot be served.
+    pub fn drop_hold(&self, sender: &str, id: &str) -> Result<bool> {
+        let _peers = lock(&self.peers);
+        let mut shelf = self.shelf()?;
+        let Some(at) = shelf.placed.iter().position(|p| p.is(sender, id)) else {
+            return Ok(false);
+        };
+        shelf.remove(at, false);
+        self.save_shelf(&mut shelf)?;
+        Ok(true)
     }
 
     /// The room that is open.
@@ -372,14 +396,11 @@ impl State {
     /// What this peer holds or reserves now, for everybody.
     pub fn hold_usage(&self) -> Result<HoldUsage> {
         let _peers = lock(&self.peers);
-        Ok(usage(self.live_shelf(crate::now_ms())?.placed.iter()))
+        Ok(usage(self.live_shelf(crate::now_ms())?.charged()))
     }
 
     fn shelf(&self) -> Result<Shelf> {
-        let mut shelf: Shelf = self.get(ROOM)?.unwrap_or_default();
-        self.finish_removal(&shelf)?;
-        shelf.removing.clear();
-        Ok(shelf)
+        Ok(self.get(ROOM)?.unwrap_or_default())
     }
 
     /// Hold `peers`. An ended reservation must stay gone if the clock moves again.
@@ -396,25 +417,45 @@ impl State {
                     }))
         });
         shelf.ended.retain(|e| now_ms < e.expires_at_ms);
-        if ticked || (shelf.placed.len(), shelf.ended.len()) != before {
-            self.save_shelf(&shelf)?;
+        if ticked || !shelf.removing.is_empty() || (shelf.placed.len(), shelf.ended.len()) != before
+        {
+            self.save_shelf(&mut shelf)?;
         }
         Ok(shelf)
     }
 
-    fn save_shelf(&self, shelf: &Shelf) -> Result<()> {
+    fn save_shelf(&self, shelf: &mut Shelf) -> Result<()> {
+        if let Some(room) = shelf.room
+            && shelf.ended.len() > room.max_placements
+        {
+            let mut counts = HashMap::new();
+            let mut known = HashMap::new();
+            for e in &shelf.ended {
+                if !known.contains_key(&e.sender) {
+                    known.insert(e.sender.clone(), self.paired(&e.sender)?.is_some());
+                }
+            }
+            shelf.ended.reverse();
+            shelf.ended.retain(|e| {
+                let key = known[&e.sender].then(|| e.sender.clone());
+                let count = counts.entry(key).or_insert(0);
+                *count += 1;
+                *count <= room.max_placements
+            });
+            shelf.ended.reverse();
+        }
         self.put(ROOM, shelf)?;
         self.finish_removal(shelf)?;
         self.retire_rates(shelf);
         lock(&self.strangers)
             .placed
-            .retain(|(sender, id), _| shelf.placed.iter().any(|p| p.is(sender, id)));
+            .retain(|(sender, id), _| shelf.charged().any(|p| p.is(sender, id)));
         Ok(())
     }
 
     fn known_senders(&self, shelf: &Shelf) -> Result<HashSet<String>> {
         let mut known = HashSet::new();
-        for placed in &shelf.placed {
+        for placed in shelf.charged() {
             if self.paired(&placed.sender)?.is_some() {
                 known.insert(placed.sender.clone());
             }
@@ -429,7 +470,7 @@ impl State {
         shelf.retain(|placed| placed.sender != sender);
         match shelf.placed.len() == before {
             true => Ok(()),
-            false => self.save_shelf(&shelf),
+            false => self.save_shelf(&mut shelf),
         }
     }
 
@@ -442,6 +483,9 @@ impl State {
         shelf: &Shelf,
     ) -> Result<std::result::Result<bool, HoldMessage>> {
         let denied = Err(asked.say(DENIED));
+        if asked.sender == from && shelf.pending(from, asked.hold_id) {
+            return Ok(Err(asked.say(FULL)));
+        }
         if asked.sender == from
             && let Some(state) = shelf.terminal(from, asked.hold_id)
         {
@@ -475,7 +519,7 @@ impl State {
     ) -> Result<bool> {
         let known = self.known_senders(shelf)?;
         let theirs = |p: &&Placed| !known.contains(&p.sender);
-        let theirs: Vec<_> = shelf.placed.iter().filter(theirs).collect();
+        let theirs: Vec<_> = shelf.charged().filter(theirs).collect();
         let of_sender = theirs.iter().filter(|p| p.sender == asked.sender).count();
         let seen = lock(&self.strangers);
         // One from before this process started counts for no address.
@@ -542,8 +586,8 @@ impl State {
             any_holder: permission.holder == Holder::Any,
             sealed_bytes: asked.sealed_bytes,
             expires_at_ms: asked.expires_at_ms,
-            all: usage(shelf.placed.iter()),
-            of_sender: usage(shelf.placed.iter().filter(|p| p.sender == from)),
+            all: usage(shelf.charged()),
+            of_sender: usage(shelf.charged().filter(|p| p.sender == from)),
         };
         Ok(Step::Ask(request, question))
     }
@@ -585,7 +629,7 @@ impl State {
         if expires_at_ms <= now_ms {
             return no(DENIED);
         }
-        let used = usage(shelf.placed.iter());
+        let used = usage(shelf.charged());
         let bytes = used.bytes.saturating_add(asked.sealed_bytes);
         let needed = shelf
             .placed
@@ -615,7 +659,7 @@ impl State {
         };
         let reply = placed.reply(RESERVE);
         shelf.placed.push(placed);
-        self.save_shelf(&shelf)?;
+        self.save_shelf(&mut shelf)?;
         if !known {
             lock(&self.strangers)
                 .placed
@@ -637,6 +681,13 @@ impl State {
         let say = |state| HoldMessage::about(&message.op, hold_id, sender, state);
         let mut shelf = self.live_shelf(now_ms)?;
         let mine = |p: &Placed| sender == from && p.is(from, hold_id);
+        if sender == from && shelf.pending(from, hold_id) {
+            return if message.op == STOP {
+                Ok(say("pending"))
+            } else {
+                Err(crate::state::StateError::new("deletion pending").into())
+            };
+        }
         let Some(at) = shelf.placed.iter().position(mine) else {
             let terminal = (sender == from)
                 .then(|| shelf.terminal(from, hold_id))
@@ -648,8 +699,12 @@ impl State {
         }
         debug_assert_eq!(message.op, STOP);
         shelf.remove(at, true);
-        self.save_shelf(&shelf)?;
-        Ok(say(STOPPED))
+        self.save_shelf(&mut shelf)?;
+        Ok(say(if shelf.pending(from, hold_id) {
+            "pending"
+        } else {
+            STOPPED
+        }))
     }
 
     /// One whole answer at `now_ms` with the app's `answer` and the `free` bytes
@@ -889,6 +944,28 @@ mod tests {
         u.digest = Some("00".repeat(32));
         p.upload = Some(u);
         assert!(p.lasts(NOW));
+    }
+
+    #[test]
+    fn terminal_history_has_one_bound_for_all_strangers() {
+        let state = open(Some(100));
+        pair(&state, 10);
+        let mut shelf = state.shelf().unwrap();
+        shelf.room.as_mut().unwrap().max_placements = 2;
+        for i in 1..=4 {
+            for sender in [10, 10 + i] {
+                shelf.ended.push(Ended {
+                    sender: id(sender),
+                    hold_id: i.to_string(),
+                    expires_at_ms: NOW + RESERVE_MS,
+                    stopped: true,
+                });
+            }
+        }
+        state.save_shelf(&mut shelf).unwrap();
+        let kept = state.shelf().unwrap().ended;
+        assert_eq!(kept.len(), 4);
+        assert!(kept.iter().all(|e| matches!(e.hold_id.as_str(), "3" | "4")));
     }
 
     #[test]

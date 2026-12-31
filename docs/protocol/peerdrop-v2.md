@@ -1982,7 +1982,7 @@ The placement digest binds all three peers, hold_id and the exact permission wit
 
 #### Checking and opening
 
-**At H.** Verify R’s permission and S’s proof against the authenticated sender and the local reservation. Rebuild C only from that reservation and the actual peers. Compare every repeated field and D(E). Check the deadline and authority. Verify actual stored length and T. H can check the commitment but cannot tell whether the plaintext is valid. This check alone never says held or saved.
+**At H.** Verify R’s permission and S’s proof against the authenticated sender and the local reservation. Rebuild C only from that reservation and the actual peers. Compare every repeated field and D(E). Check the deadline and authority. Check the actual stored length and the recorded T. Hash the resumed prefix and the bytes as they arrive, then sync the file before recording T. Commit needs no second read. R independently checks every byte at pickup. H can check the commitment but cannot tell whether the plaintext is valid. This check alone never says held or saved.
 
 **At R.** R keys every placement and result by **(sender, hold_id)**. R never signs two results for that pair. Different senders may choose the same hold_id. This is separate from matching a direct delivery by its original identity.
 
@@ -2034,7 +2034,7 @@ H checks S and the reservation again, then checks the evidence against the local
 
 S checks the usual reply identity and every additional field against its record. A mismatch counts as no answer. Only a matching `held` lets S discard F and go offline. This says nothing about a recipient save. A lost commit answer calls for `status`, then the same commit if still partial. After the durable commit note, `unknown`, `reserved` in answer to `status`, or expiry without an answer means `unconfirmed`. H may have lost the upload. An incomplete upload answers `commit` with `partial`. Do not silently place another copy.
 
-**Cleanup and clocks.** Stop blocks new work before cancelling the writer. Remove private bytes and release the charge before acknowledging deletion. Before commit keep no stop record. After commit keep only a terminal record through the deadline. Restart reconciles files and records before accepting work. Do not count an orphan as a complete file or release space that it still occupies.
+**Cleanup and clocks.** Stop blocks new work before cancelling the writer. Remove private bytes and release the charge before acknowledging deletion. Before commit keep no stop record. Keep failed deletions inaccessible and charged. Reply `pending` to `stop` until cleanup succeeds, retry at least every 30 seconds while running and keep serving other placements. After commit keep only a terminal record through the deadline. Limit these records to the placement count configured for the room per known sender and the same count for all strangers combined. Evict the oldest first. A forgotten record gives `unknown`. Restart reconciles files and records before accepting work. Do not count an orphan as a complete file or release space that it still occupies.
 
 Only an unused reservation is subject to the 15-minute wall-clock test. After upload starts H keeps the original deadline. If H’s clock jumps past it, H deletes the file even if the clock is later corrected. S may then see `unconfirmed`.
 

@@ -88,20 +88,25 @@ impl State {
         Ok(dir.join(data_encoding::HEXLOWER.encode(&file)))
     }
 
-    pub(super) fn finish_removal(&self, shelf: &Shelf) -> Result<()> {
-        if shelf.removing.is_empty() {
-            return Ok(());
-        }
-        for &file in &shelf.removing {
-            match fs::remove_file(self.upload_path(file)?) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(StateError::new(e)),
-                _ => {}
+    pub(super) fn finish_removal(&self, shelf: &mut Shelf) -> Result<()> {
+        let before = shelf.removing.len();
+        shelf.removing.retain(|p| {
+            let Some(u) = &p.upload else { return false };
+            let Ok(path) = self.upload_path(u.file) else {
+                return true;
+            };
+            if let Err(e) = fs::remove_file(path)
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                return true;
             }
-            lock(&self.uploads).counted.remove(&file);
+            lock(&self.uploads).counted.remove(&u.file);
+            false
+        });
+        if shelf.removing.len() != before {
+            self.put(ROOM, shelf)?;
         }
-        let mut cleaned = shelf.clone();
-        cleaned.removing.clear();
-        self.put(ROOM, &cleaned)
+        Ok(())
     }
 
     pub(super) fn remove_orphans(&self, shelf: &Shelf) -> Result<()> {
@@ -113,8 +118,7 @@ impl State {
             other => other.map_err(StateError::new)?,
         };
         let kept: HashSet<_> = shelf
-            .placed
-            .iter()
+            .charged()
             .filter_map(|p| p.upload.as_ref().map(|u| u.file))
             .collect();
         for entry in entries {
@@ -142,8 +146,7 @@ impl State {
             };
             if missing {
                 // No terminal acknowledgement for an accidental loss.
-                shelf.removing.push(u.file);
-                shelf.placed.remove(at);
+                shelf.removing.push(shelf.placed.remove(at));
             }
         }
         Ok(())
@@ -220,10 +223,13 @@ impl State {
         if from != sender {
             return Ok(say(UNKNOWN));
         }
-        let peers = lock(&self.peers);
+        let _peers = lock(&self.peers);
         let now = clock();
-        let shelf = self.live_shelf(now)?;
-        let Some(p) = shelf.placed.iter().find(|p| p.is(from, id)) else {
+        let mut shelf = self.live_shelf(now)?;
+        if shelf.pending(from, id) {
+            return Err(StateError::new("deletion pending").into());
+        }
+        let Some(p) = shelf.placed.iter_mut().find(|p| p.is(from, id)) else {
             return Ok(say(shelf.terminal(from, id).unwrap_or(UNKNOWN)));
         };
         if standby || *upload != p.upload_id {
@@ -263,7 +269,11 @@ impl State {
             expires_at_ms: p.expires_at_ms,
             permission: p.permission.clone(),
         };
-        if u.digest.as_ref() != Some(t)
+        if fs::metadata(self.upload_path(u.file)?)
+            .map_err(StateError::new)?
+            .len()
+            != u.prefix
+            || u.digest.as_ref() != Some(t)
             || u.prefix != p.sealed_bytes
             || evidence
                 .check(&p.recipient, from, &ctx, u.prefix, &digest)
@@ -271,39 +281,10 @@ impl State {
         {
             return Ok(say(DENIED));
         }
-        // A large file must not hold up stop, unpair or another sender.
-        let path = self.upload_path(u.file)?;
-        drop(peers);
-        let mut hash = blake3::Hasher::new();
-        let read = fs::File::open(path).and_then(|mut f| io::copy(&mut f, &mut hash));
-        let _peers = lock(&self.peers);
-        let now = clock();
-        let mut shelf = self.live_shelf(now)?;
-        let Some(p) = shelf.placed.iter_mut().find(|p| p.is(from, id)) else {
-            return Ok(say(shelf.terminal(from, id).unwrap_or(UNKNOWN)));
-        };
-        if p.uncertain(permission.signed_ms, now)
-            || lock(&self.uploads).writing.contains(&u.file)
-            || p.upload
-                .as_ref()
-                .is_none_or(|latest| latest.file != u.file || latest.digest != u.digest)
-        {
-            return Ok(p.reply("commit"));
-        }
-        if read.map_err(StateError::new)? != u.prefix || hash.finalize().as_bytes() != &digest {
-            return Ok(say(DENIED));
-        }
-        let current = p.upload.as_mut().ok_or(Error::Unexpected)?;
-        if current
-            .committed
-            .as_ref()
-            .is_some_and(|prior| prior != &evidence)
-        {
-            return Ok(say(DENIED));
-        }
-        current.committed = Some(evidence);
+        // The receiver hashed the resumed prefix and every new byte before sync.
+        p.upload.as_mut().ok_or(Error::Unexpected)?.committed = Some(evidence);
         let reply = p.reply("commit");
-        self.save_shelf(&shelf)?;
+        self.save_shelf(&mut shelf)?;
         Ok(reply)
     }
 }
@@ -406,7 +387,7 @@ impl State {
             .counted
             .entry(file)
             .or_insert_with(Instant::now);
-        self.save_shelf(&shelf)?;
+        self.save_shelf(&mut shelf)?;
         Ok(stage)
     }
 }
@@ -428,7 +409,7 @@ impl Stage {
             .find(|(u, _)| u.file == self.file && u.idle_ms < RESERVE_MS && u.committed.is_none())
             .ok_or_else(|| StateError::new("upload ended"))?;
         change(u, size)?;
-        self.state.save_shelf(&shelf)
+        self.state.save_shelf(&mut shelf)
     }
 
     fn start(&self, offset: u64, now: u64) -> Result<()> {
@@ -644,7 +625,7 @@ mod tests {
         stage.finish(t, now).unwrap();
         drop(stage);
         assert_eq!(answer(&state, &commit, earlier), "partial");
-        fs::write(&path, [0; 100]).unwrap();
+        fs::write(&path, [0; 101]).unwrap();
         assert_eq!(answer(&state, &commit, now), DENIED);
         fs::write(&path, &bytes).unwrap();
         assert_eq!(answer(&state, &commit, now), "held");
@@ -657,6 +638,29 @@ mod tests {
         }
         commit.envelope = Some("wrong".into());
         assert_eq!(answer(&reopen(), &commit, now), DENIED);
+        // Simulate a crash after blocking access. A directory at the file
+        // name makes unlink fail on every platform.
+        let state = reopen();
+        let mut shelf = state.shelf().unwrap();
+        assert_eq!(usage(shelf.charged()).held, 1);
+        shelf.remove(0, true);
+        state.put(ROOM, &shelf).unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert_eq!(answer(&reopen(), &msg(STOP), earlier), "pending");
+        assert_eq!(usage(state.shelf().unwrap().charged()).bytes, 100);
+        let mut other = reserve.clone();
+        other.hold_id = Some("other".into());
+        state
+            .import_paired(
+                crate::link::Link::new(sender.clone(), crate::link::Mode::Push),
+                "test",
+                now,
+            )
+            .unwrap();
+        assert_eq!(answer(&state, &other, now), RESERVED);
+        assert!(state.drop_hold(&sender, "other").unwrap());
+        fs::remove_dir(&path).unwrap();
         assert_eq!(answer(&reopen(), &msg(STOP), earlier), STOPPED);
         assert!(!path.exists());
         assert_eq!(answer(&reopen(), &msg(STOP), now), STOPPED);

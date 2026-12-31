@@ -260,9 +260,9 @@ reports bytes in and out for each placement, which is what a data limit counts.
 | When | What happens |
 | --- | --- |
 | No upload starts, or it stands still | An unused reservation ends at its timer. During upload measure 15 minutes without verified progress by elapsed time |
-| The app changes its mind | It drops the placement: H deletes the file, stores `dropped` and tells S at the next `status` |
+| The app changes its mind | It can drop a single placement. H removes the file and reports `dropped` for a committed copy, `unknown` otherwise |
 | H restarts | It counts records and files again, and removes what expired, before it answers anybody |
-| H's person turns holding off, or strangers off, or unpairs S | The reservations that this covered are freed |
+| H's person turns holding off, or strangers off, or unpairs S | Show the number of affected held copies first. Drop the affected reservations, uploads and held files. S learns `dropped` for a committed file while the terminal record lasts. A file awaiting deletion stays charged and inaccessible |
 | H's clock was set back | A reservation that would end more than 15 minutes from now has ended. This and the 15 minutes are only for a reservation: a placement with an upload on its way or a stored file doesn't disappear because the clock moved |
 | The same `reserve` comes again | For a placement that H has a record of, its current state, without asking the app or counting twice. Other values under that `hold_id` are `denied` and change nothing. H stores nothing after `full` or `denied`, so it decides again |
 
