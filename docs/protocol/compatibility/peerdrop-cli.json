@@ -65,7 +65,7 @@
  ],
  "role": "agent-cli",
  "summary": {
-  "pass": 1041,
+  "pass": 1060,
   "fail": 0,
   "unsupported": 0
  },
@@ -96,18 +96,18 @@
    "target/debug/peerdrop",
    "target/debug/examples/kit_vectors"
   ],
-  "commit": "8279e7d3f4ed0f823fa0ea02009df096855c2fff"
+  "commit": "04e1dc800582ad70066b6f6fdaf0e1fa88708006"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0",
-  "contract_blake3": "849c6be2f3ae04ef99136b6b5b55a42badd4c92798a50b5c8b42583cd1ed1ec2"
+  "contract_blake3": "90895a3e92817dcd38690a4153fe549d555aacd41ec68969c7158ecef77d4fb9"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-31T00:42:34Z"
+  "started": "2026-12-31T01:32:09Z"
  },
  "tools": {
   "python": "3.15.3",
@@ -5988,6 +5988,101 @@
   },
   {
    "test_id": "experiment.hold.result.for_another_recipient_than_the_one_asked",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.a_permission",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.the_same_one_again_as_after_a_lost_reply",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.taken_back_twice",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.one_that_comes_after_it_was_taken_back",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.one_that_comes_again_after_it_was_taken_back",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.one_of_two_taken_back",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.another_statement_under_the_same_id",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.for_another_sender",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.signed_by_another_peer_than_the_one_that_brings_it",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.a_signature_that_does_not_fit",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.a_result_in_its_place",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.texts_that_are_no_statement",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.the_last_millisecond_and_then_its_end",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.signed_10_minutes_ahead_of_this_clock",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.signed_more_than_10_minutes_ahead",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.fields_that_this_version_does_not_know",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.null_fields",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.an_op_that_this_version_does_not_know",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.malformed_messages_change_nothing",
    "status": "pass",
    "spec_section": "§11.11"
   }

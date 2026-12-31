@@ -57,7 +57,7 @@
  "summary": {
   "pass": 368,
   "fail": 1,
-  "unsupported": 427
+  "unsupported": 446
  },
  "peer": {
   "name": "peerdrop-lite",
@@ -73,18 +73,18 @@
    "python",
    "interop/clean-room/app/adapter.py"
   ],
-  "commit": "8279e7d3f4ed0f823fa0ea02009df096855c2fff"
+  "commit": "04e1dc800582ad70066b6f6fdaf0e1fa88708006"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0",
-  "contract_blake3": "849c6be2f3ae04ef99136b6b5b55a42badd4c92798a50b5c8b42583cd1ed1ec2"
+  "contract_blake3": "90895a3e92817dcd38690a4153fe549d555aacd41ec68969c7158ecef77d4fb9"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-31T00:49:47Z"
+  "started": "2026-12-31T01:40:19Z"
  },
  "tools": {
   "python": "3.15.3",
@@ -3351,6 +3351,120 @@
   },
   {
    "test_id": "experiment.hold.result.for_another_recipient_than_the_one_asked",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.conversation.a_permission",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.conversation.the_same_one_again_as_after_a_lost_reply",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.conversation.taken_back_twice",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.conversation.one_that_comes_after_it_was_taken_back",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.conversation.one_that_comes_again_after_it_was_taken_back",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.conversation.one_of_two_taken_back",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.conversation.another_statement_under_the_same_id",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.conversation.for_another_sender",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.conversation.signed_by_another_peer_than_the_one_that_brings_it",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.conversation.a_signature_that_does_not_fit",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.conversation.a_result_in_its_place",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.conversation.texts_that_are_no_statement",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.conversation.the_last_millisecond_and_then_its_end",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.conversation.signed_10_minutes_ahead_of_this_clock",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.conversation.signed_more_than_10_minutes_ahead",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.conversation.fields_that_this_version_does_not_know",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.conversation.null_fields",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.conversation.an_op_that_this_version_does_not_know",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.conversation.malformed_messages_change_nothing",
    "status": "unsupported",
    "spec_section": "§11.11",
    "reason": "the peer does not implement x-peerdrop-hold"
