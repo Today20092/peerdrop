@@ -137,6 +137,23 @@ fn exactly(peer: &Peer) -> String {
     format!("{}@{}", peer.fingerprint, peer.addr)
 }
 
+/// Names the protocol of another program in the result of a transfer with it.
+/// `negotiated`: both sides agreed on `version`. If not, it is only the one that
+/// the adapter speaks.
+pub fn external(reply: Reply, name: &str, version: &str, negotiated: bool) -> Reply {
+    let from = if negotiated { "negotiated" } else { "adapter" };
+    let protocol = json!({ "name": name, "version": version, "version_from": from });
+    reply.with("external_protocol", protocol)
+}
+
+/// LocalSend agrees on no version: each side only says its own.
+///
+/// shortcut: the version that the other app claims is not told, until the
+/// adapter crate gives it.
+fn over_localsend(reply: Reply) -> Reply {
+    external(reply, "LocalSend", "2.1", false)
+}
+
 fn claims(info: &Profile) -> Value {
     json!({ "device_name": info.alias, "model": info.model })
 }
@@ -333,7 +350,7 @@ async fn send(
             Ok(()) = tokio::signal::ctrl_c() => stop.cancel(),
         }
     };
-    let mut reply = sent_reply(report)
+    let mut reply = over_localsend(sent_reply(report))
         .with("to", exactly(&peer))
         .with("claims", claims(&seen.info))
         .untrusted(&["claims"]);
@@ -607,7 +624,7 @@ impl Host for Inbox {
             .collect();
         let delivery = lock(&self.running).remove(&id);
         let reply = arrived(&items, report.cancelled, delivery.as_ref());
-        let reply = reply
+        let reply = over_localsend(reply)
             .with("id", id)
             .with("fingerprint", report.sender.peer.fingerprint);
         let _ = self.tell.send(("received", reply));

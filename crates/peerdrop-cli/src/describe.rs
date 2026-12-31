@@ -310,6 +310,7 @@ const FACTS: &[Facts] = &[
             ("to", "names exactly the device that answered, for --to"),
             ("claims", LOCALSEND_CLAIMS),
             ("left_out", "what was named and is not sent, and why"),
+            EXTERNAL,
         ],
     },
     Facts {
@@ -335,6 +336,7 @@ const FACTS: &[Facts] = &[
             ("state", "received: arrived or partial"),
             ("saved", "received: where the files are"),
             ("unmarked", "received: a file has no mark as a download"),
+            EXTERNAL,
         ],
     },
     Facts {
@@ -392,6 +394,7 @@ const FACTS: &[Facts] = &[
             ),
             ("path", WAY),
             ("left_out", "ended: what was named and is not sent, and why"),
+            EXTERNAL,
         ],
     },
     Facts {
@@ -406,6 +409,7 @@ const FACTS: &[Facts] = &[
             ("unmarked", "a file has no mark as a download"),
             ("path", WAY),
             ("relay", "the relay in the ticket that nobody allowed"),
+            EXTERNAL,
         ],
     },
     Facts {
@@ -551,6 +555,10 @@ const ITEMS: &str = "total, counts by how they ended, and `not_arrived`";
 const WAY: &str = "the way it went: direct or relay";
 const TOKEN: &str = "what the token allows";
 const LOCALSEND_CLAIMS: &str = "what the other device calls itself. Not proven";
+const EXTERNAL: (&str, &str) = (
+    "external_protocol",
+    "name, version and version_from: `negotiated`, both sides agreed on it, or `adapter`, PeerDrop spoke it and the other program may have another version. Only once they were connected",
+);
 const RELAY: &str = "how the relay is set up";
 const LAST: &str = "what went wrong last, if that is not the reason";
 

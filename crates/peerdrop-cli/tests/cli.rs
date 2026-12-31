@@ -4326,6 +4326,8 @@ fn files_go_over_localsend_after_a_yes_and_to_the_named_device_alone() {
     let at = format!("127.0.0.1:{}", ready["port"]);
     let to = format!("{}@{at}", ready["fingerprint"].as_str().unwrap());
     let send = ["localsend", "send", "trip", "--to"];
+    let spoken =
+        serde_json::json!({ "name": "LocalSend", "version": "2.1", "version_from": "adapter" });
 
     let other = format!("{}@{at}", "0".repeat(64));
     let (code, reply) = b.run(&[&send[..], &[&other]].concat());
@@ -4352,11 +4354,13 @@ fn files_go_over_localsend_after_a_yes_and_to_the_named_device_alone() {
         declared(&send, &reply);
         assert_eq!(reply["to"], to.as_str());
         assert_eq!(reply["warnings"][0]["reason"], "first_contact");
+        assert_eq!(reply["external_protocol"], spoken);
         if code == 0 {
             assert_eq!(reply["state"], "acknowledged");
         }
     }
     let received = there.until("received");
+    assert_eq!(received["external_protocol"], spoken);
     assert_eq!(received["state"], "arrived", "{received}");
     assert_eq!(received["warnings"][0]["reason"], "renamed");
     let inbox = a.path("inbox/trip");
@@ -4546,6 +4550,12 @@ fn files_go_to_sendme_by_a_ticket_that_only_its_file_holds() {
     assert!(std::fs::read(b.path("inbox/trip/photo.jpg")).unwrap() == photo);
     let ended = sending.until("ended");
     assert_eq!(ended["state"], "sent", "{ended}");
+    assert_eq!(iroh_blobs::ALPN, b"/iroh-bytes/4");
+    let spoken =
+        serde_json::json!({ "name": "iroh-bytes", "version": "4", "version_from": "negotiated" });
+    for reply in [&reply, &ended] {
+        assert_eq!(reply["external_protocol"], spoken);
+    }
     assert_eq!(ended["items"]["counts"]["unconfirmed"], 2, "{ended}");
     assert_eq!(ended["left_out"][0], "trip/empty (an empty folder)");
     assert_eq!(sending.child.wait().unwrap().code(), Some(0));
@@ -4561,6 +4571,7 @@ fn files_go_to_sendme_by_a_ticket_that_only_its_file_holds() {
     let mut sending = a.stream(&[&send[..], &["--timeout", "2s"]].concat());
     let ended = sending.until("ended");
     assert_eq!(ended["reason"], "timeout", "{ended}");
+    assert!(ended.get("external_protocol").is_none(), "nobody came");
     assert_eq!(sending.child.wait().unwrap().code(), Some(6));
 
     // This receiver leaves after a part of the file, the one that proves its size.

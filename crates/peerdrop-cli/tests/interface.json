@@ -656,6 +656,7 @@
       },
       "returns": [
         "claims",
+        "external_protocol",
         "items",
         "left_out",
         "state",
@@ -688,6 +689,7 @@
       "returns": [
         "bytes",
         "claims",
+        "external_protocol",
         "fingerprint",
         "into",
         "items",
@@ -781,6 +783,7 @@
         }
       },
       "returns": [
+        "external_protocol",
         "items",
         "left_out",
         "path",
@@ -807,6 +810,7 @@
         "--timeout TIME": {}
       },
       "returns": [
+        "external_protocol",
         "items",
         "path",
         "relay",
