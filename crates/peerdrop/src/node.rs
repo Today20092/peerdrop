@@ -876,8 +876,8 @@ impl Node {
             }
         };
         self.stay_local(&conn);
-        if dialled.is_some() {
-            failover::watch(self, &conn, dialled);
+        if let Some(addr) = dialled {
+            failover::watch_dialled(self, &conn, addr);
         }
         Ok(conn)
     }
@@ -935,6 +935,8 @@ impl Node {
 
     async fn answer(&self, host: Arc<dyn Host>, server: Server) {
         let handshakes = Handshakes::default();
+        let several = self.follow.is_some();
+        let _watching = several.then(|| failover::watch_served(self, &server));
         while let Some(incoming) = self.endpoint.accept().await {
             // Not even a refusal leaves the local network.
             if self.route.policy == RoutePolicy::LocalOnly
@@ -955,9 +957,6 @@ impl Node {
                     return;
                 };
                 node.stay_local(&(&conn).into());
-                if node.follow.is_some() {
-                    failover::watch(&node, &(&conn).into(), None);
-                }
                 // A peer that breaks the rules only loses its connection.
                 let _ = server.serve(conn, &me, &*host).await;
             });

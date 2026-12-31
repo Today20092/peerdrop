@@ -6,153 +6,26 @@
 #![allow(clippy::unwrap_used)]
 
 mod common;
+#[path = "common/door.rs"]
+mod door;
 #[path = "common/private.rs"]
 mod servers;
 
-use std::net::{IpAddr, Ipv4Addr};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 
 use common::{Receiver, SOON, profile, until};
+use door::{Relay, Way};
 use iroh::Watcher;
 use peerdrop::link::{Link, Mode};
 use peerdrop::token::Grant;
 use peerdrop::{
     ActivePath, Error, Event, Events, FolderOptions, Node, NodeOptions, Private, SendOptions,
-    SendReport, v2,
+    SendReport, Server, v2,
 };
-use servers::PrivateServers;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, watch};
 
-const HERE: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 const MIB: usize = 1024 * 1024;
-
-/// What the network does with the bytes between the peers and one relay.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Way {
-    Open,
-    /// The relay's process died: connections end, and nothing listens.
-    Closed,
-    /// Every packet is lost. Nothing closes.
-    Silent,
-    /// Each piece comes this late.
-    Late(Duration),
-    /// And one in twenty another 600 ms later, as when TCP sends a lost packet again.
-    Lossy(Duration),
-}
-
-const AGAIN: Duration = Duration::from_millis(600);
-
-/// A relay behind a door that a test can shut.
-struct Relay {
-    servers: PrivateServers,
-    url: String,
-    way: watch::Sender<Way>,
-    /// How many connections came to it.
-    calls: Arc<AtomicUsize>,
-}
-
-impl Relay {
-    async fn start(way: Way) -> Self {
-        let calls = Arc::<AtomicUsize>::default();
-        let called = calls.clone();
-        let door = TcpListener::bind((HERE, 0)).await.unwrap();
-        let at = door.local_addr().unwrap();
-        let url = format!("https://{at}/");
-        let servers = PrivateServers::known_as(HERE, None, Some(&url)).await;
-        let inside = servers.relay["https://".len()..].trim_end_matches('/');
-        let inside = inside.to_owned();
-        let (way, seen) = watch::channel(way);
-        tokio::spawn(async move {
-            let mut door = Some(door);
-            loop {
-                let mut now = seen.clone();
-                if *now.borrow_and_update() == Way::Closed {
-                    door = None;
-                    if now.changed().await.is_err() {
-                        return;
-                    }
-                    continue;
-                }
-                if door.is_none() {
-                    door = Some(TcpListener::bind(at).await.unwrap());
-                }
-                tokio::select! {
-                    came = door.as_ref().unwrap().accept() => {
-                        let near = came.unwrap().0;
-                        called.fetch_add(1, Ordering::Relaxed);
-                        tokio::spawn(pass(near, inside.clone(), seen.clone()));
-                    }
-                    changed = now.changed() => if changed.is_err() { return },
-                }
-            }
-        });
-        Self {
-            servers,
-            url,
-            way,
-            calls,
-        }
-    }
-
-    fn set(&self, way: Way) {
-        self.way.send_replace(way);
-    }
-}
-
-async fn pass(near: TcpStream, inside: String, way: watch::Receiver<Way>) {
-    let (mut end, mut open) = (way.clone(), way.clone());
-    let through = async {
-        if open.wait_for(|way| *way != Way::Silent).await.is_err() {
-            return;
-        }
-        let far = TcpStream::connect(inside).await.unwrap();
-        let ((a, b), (c, d)) = (near.into_split(), far.into_split());
-        tokio::select! {
-            () = carry(a, d, way.clone()) => {}
-            () = carry(c, b, way) => {}
-        }
-    };
-    tokio::select! {
-        () = through => {}
-        _ = end.wait_for(|way| *way == Way::Closed) => {}
-    }
-}
-
-async fn carry(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, mut way: watch::Receiver<Way>) {
-    let (tx, mut rx) = mpsc::channel::<(tokio::time::Instant, Vec<u8>)>(256);
-    let late = way.clone();
-    let read = async move {
-        for nth in 1u32.. {
-            let mut bytes = vec![0; 16 * 1024];
-            let len = from.read(&mut bytes).await.unwrap_or(0);
-            bytes.truncate(len);
-            let late = match *late.borrow() {
-                Way::Lossy(late) if nth.is_multiple_of(20) => late + AGAIN,
-                Way::Late(late) | Way::Lossy(late) => late,
-                _ => Duration::ZERO,
-            };
-            let due = tokio::time::Instant::now() + late;
-            if len == 0 || tx.send((due, bytes)).await.is_err() {
-                return;
-            }
-        }
-    };
-    let write = async move {
-        while let Some((due, bytes)) = rx.recv().await {
-            tokio::time::sleep_until(due).await;
-            let open = way.wait_for(|way| *way != Way::Silent).await.is_ok();
-            if !open || to.write_all(&bytes).await.is_err() {
-                return;
-            }
-        }
-    };
-    tokio::join!(read, write);
-}
 
 /// Two peers that reach each other only by relays, as behind two strict routers.
 struct Both {
@@ -164,6 +37,10 @@ struct Both {
     /// The home of the receiver, and the relay beside it.
     first: Relay,
     other: Relay,
+    /// Of the receiver.
+    options: NodeOptions,
+    /// How many connections came to the first one before the sender started.
+    before: usize,
     _dir: tempfile::TempDir,
     file: std::path::PathBuf,
     content: Vec<u8>,
@@ -213,6 +90,7 @@ async fn both(apart: bool, size: usize) -> Both {
     let computer = runtime.handle().clone();
     // A runtime must not be dropped in a task.
     std::mem::forget(runtime);
+    let before = first.calls.load(Ordering::Relaxed);
     let sender = if apart {
         other.set(Way::Open);
         // The sender does not know the first, and this one never opens.
@@ -236,6 +114,8 @@ async fn both(apart: bool, size: usize) -> Both {
         receiver,
         computer,
         sender,
+        options: options([&first, &other]),
+        before,
         link,
         first,
         other,
@@ -303,6 +183,16 @@ impl Both {
     fn home(&self) -> String {
         let homes = self.receiver.node.endpoint().home_relay_status().get();
         homes[0].url().to_string()
+    }
+
+    /// Has the receiver measure its relays. The other one is faster.
+    async fn change_home(&self) {
+        let url = self.other.url.parse::<iroh::RelayUrl>().unwrap();
+        let endpoint = self.receiver.node.endpoint();
+        endpoint
+            .insert_relay(url.clone(), Arc::new(url.into()))
+            .await;
+        until("the home changed", || self.home() == self.other.url).await;
     }
 
     fn came(&self) -> u64 {
@@ -382,6 +272,108 @@ async fn cut(apart: bool, way: Way) {
     assert!(after < Duration::from_secs(20), "{after:?}");
 }
 
+/// The sender hears nothing more over the first relay, but the receiver does:
+/// also that the sender ends the connection with `Done` in the middle of the
+/// file. It keeps what it has for the next attempt.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receiver_that_hears_the_sender_leave_keeps_its_part() {
+    let mut both = both(true, 4 * MIB).await;
+    let log = Log::default();
+    let meanwhile = async {
+        until("a part came", || both.came() > MIB as u64).await;
+        both.change_home().await;
+        both.first.set(Way::LaterDeaf(both.before));
+    };
+    let ((sent, attempts, resumed), ()) = tokio::join!(both.send(&log), meanwhile);
+    assert!(sent.unwrap().arrived());
+    assert!(attempts > 1 && resumed > 0, "{:?}", log.lock().unwrap());
+    let error = both.receiver.report().await.error.unwrap();
+    assert!(error.to_string().contains("closed by peer: 0"), "{error}");
+    assert_eq!(both.receiver.files().len(), 1);
+}
+
+/// The other way round: the receiver ends the first connection with `Done`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sender_that_hears_the_receiver_leave_goes_on() {
+    let mut both = both(false, 3 * MIB).await;
+    // A second node for the same inbox, so that the test holds the connection.
+    let node = Node::start(both.options.clone()).await.unwrap();
+    node.endpoint().online().await;
+    both.link = node.link(Mode::Push, both.link.token.clone()).await;
+    let me = node.id();
+    let host = both.receiver.host.clone();
+    tokio::spawn(async move {
+        while let Some(incoming) = node.endpoint().accept().await {
+            let conn = incoming.await.unwrap();
+            let (serving, me, by) = (conn.clone(), me.clone(), host.clone());
+            tokio::spawn(async move { Server::default().serve(serving, &me, &*by).await });
+            let part = host.inbox.join("in");
+            let sizes = || {
+                common::partials(&part)
+                    .into_iter()
+                    .flat_map(std::fs::metadata)
+            };
+            if host.offers.lock().unwrap().is_empty() {
+                until("a part came", || sizes().any(|m| m.len() > MIB as u64)).await;
+                conn.close(0u32.into(), b"");
+            }
+        }
+    });
+    let log = Log::default();
+    let (sent, attempts, resumed) = both.send(&log).await;
+    let log = log.lock().unwrap();
+    assert!(sent.unwrap().arrived());
+    assert!(attempts == 2 && resumed > 0, "{log:?}");
+    let left = "Connection(\"connection lost: closed by peer: 0";
+    assert!(log.iter().any(|(_, what)| what.contains(left)), "{log:?}");
+}
+
+/// Its peers sleep, and its relay works. One question tells it so for all of
+/// them, and the strangers get none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receiver_asks_once_for_all_silent_peers() {
+    let both = Arc::new(both(false, 6 * MIB).await);
+    let mut sending = Vec::new();
+    let mut strangers = Vec::new();
+    let computer = both.computer.clone();
+    for nth in 0..6 {
+        let (link, options) = (both.link.clone(), both.options.clone());
+        let start = async move {
+            let node = Node::start(options).await.unwrap();
+            let session = node.connect_v2(&link, 2 * SOON, Some(&profile())).await;
+            (node, session.unwrap())
+        };
+        let (node, session) = computer.spawn(start).await.unwrap();
+        if nth % 2 == 0 {
+            strangers.push((node, session));
+            continue;
+        }
+        let both = both.clone();
+        sending.push(both.computer.clone().spawn(async move {
+            let _node = node;
+            let items = v2::from_paths(std::slice::from_ref(&both.file))
+                .unwrap()
+                .items;
+            let options = SendOptions {
+                delivery_id: Some(format!("d{nth}")),
+                max_rate: std::num::NonZeroU64::new(MIB as u64),
+                ..SendOptions::default()
+            };
+            session.send(items, both.link.token.as_ref(), options).await
+        }));
+    }
+    let parts = || common::partials(&both.receiver.host.inbox.join("in")).len();
+    until("each file began", || parts() >= sending.len()).await;
+    let came = both.first.servers.came();
+    both.computer
+        .spawn(async { std::thread::sleep(Duration::from_secs(5)) });
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(both.first.servers.came() - came, 1);
+    for sent in sending {
+        assert!(sent.await.unwrap().unwrap().arrived());
+    }
+}
+
 /// The file has to arrive in one attempt over the first relay, whatever `goes_on`
 /// does to the relays meanwhile.
 async fn stays(apart: bool, goes_on: impl AsyncFnOnce(&Both)) {
@@ -452,12 +444,7 @@ async fn a_transfer_outlasts_six_seconds_without_the_sender() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_transfer_stays_when_the_receiver_changes_its_home() {
     stays(false, async |both| {
-        let url = both.other.url.parse::<iroh::RelayUrl>().unwrap();
-        let endpoint = both.receiver.node.endpoint();
-        endpoint
-            .insert_relay(url.clone(), Arc::new(url.into()))
-            .await;
-        until("the home changed", || both.home() == both.other.url).await;
+        both.change_home().await;
     })
     .await;
 }

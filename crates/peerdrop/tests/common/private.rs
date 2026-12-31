@@ -99,6 +99,11 @@ impl PrivateServers {
         self.server.metrics().server.bytes_sent.get()
     }
 
+    /// How many times a peer came to the relay.
+    pub fn came(&self) -> u64 {
+        self.server.metrics().server.accepts.get()
+    }
+
     pub async fn stop_relay(self) {
         self.server.shutdown().await.unwrap();
     }

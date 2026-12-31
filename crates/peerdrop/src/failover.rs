@@ -7,14 +7,18 @@
 //! another relay works: a slow relay, or a device whose own network is away for
 //! a while, is silent too, and there the connection goes on afterwards.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
+use iroh::endpoint::RelayStatus;
 use iroh::{EndpointAddr, RelayUrl, TransportAddr, Watcher};
 use n0_future::task::AbortOnDropHandle;
 use n0_future::time::sleep;
 
 use crate::connection::{Connection, WeakConnection};
+use crate::dial::Dialer;
 use crate::node::Node;
+use crate::serve::Server;
 use crate::v2::Close;
 
 /// How often to ask the peer for a sign of life.
@@ -27,6 +31,7 @@ const IDLE: Duration = Duration::from_secs(30);
 
 /// What a connection did since the last look.
 struct Watched {
+    id: usize,
     conn: WeakConnection,
     heard: u64,
     moved: u64,
@@ -34,11 +39,31 @@ struct Watched {
     idle: Duration,
 }
 
+/// A relay that a connection hears nothing from, for long enough to ask.
+struct Suspect {
+    relay: RelayUrl,
+    /// It has been silent for so long that it may be dead.
+    dead: bool,
+}
+
 impl Watched {
-    /// Waits for the next look. Gives the relay that is asked, and how long a
-    /// silence there makes it suspect. `None` once the connection is over.
-    async fn look(&mut self) -> Option<Option<(RelayUrl, Duration)>> {
-        sleep(LOOK).await;
+    /// It asks nothing until something moves on `conn` from here on.
+    fn new(conn: &Connection) -> Option<Self> {
+        let mut watched = Self {
+            id: conn.stable_id(),
+            conn: conn.weak_handle(),
+            heard: 0,
+            moved: 0,
+            quiet: Duration::ZERO,
+            idle: Duration::ZERO,
+        };
+        watched.look()?;
+        watched.idle = IDLE;
+        Some(watched)
+    }
+
+    /// `None` once the connection is over.
+    fn look(&mut self) -> Option<Option<Suspect>> {
         let conn = self.conn.upgrade()?;
         if conn.close_reason().is_some() {
             return None;
@@ -50,11 +75,23 @@ impl Watched {
         (self.moved, self.heard) = (moved, stats.udp_rx.datagrams);
         let relayed = only_relay(&conn).filter(|_| self.idle < IDLE);
         // One that cannot be asked may well be silent.
-        let asked = relayed.filter(|_| conn.probe().is_some());
-        if asked.is_none() {
+        let Some((relay, far)) = relayed.filter(|_| conn.probe().is_some()) else {
             self.quiet = Duration::ZERO;
+            return Some(None);
+        };
+        let limit = SILENT.max(far * ROUND_TRIPS);
+        // It is asked early, so that the answer is there in time.
+        Some((self.quiet >= limit / 2).then(|| Suspect {
+            relay,
+            dead: self.quiet >= limit,
+        }))
+    }
+
+    /// The peer takes this for a lost connection, as it does the timeout.
+    fn leave(&self) {
+        if let Some(conn) = self.conn.upgrade() {
+            conn.close(Close::Done.into(), b"");
         }
-        Some(asked.map(|(relay, far)| (relay, SILENT.max(far * ROUND_TRIPS))))
     }
 }
 
@@ -77,66 +114,109 @@ fn only_relay(conn: &Connection) -> Option<(RelayUrl, Duration)> {
     only
 }
 
-/// Ends `conn` once its relay is dead and another one works. `dialled` is where
-/// this side dialled the peer; `None` if the peer dialled.
-///
-/// The side that dialled asks whether the peer answers over the other relays.
-/// The other side asks whether it can reach itself over its home relay. If not,
-/// it has the relays measured, and iroh finds it another home.
-pub(crate) fn watch(node: &Node, conn: &Connection, dialled: Option<EndpointAddr>) {
-    let (me, dialer) = (node.endpoint().id(), node.dialer.clone());
-    let mut homes = node.endpoint().home_relay_status();
-    let doubt = node.doubt.clone();
-    let mut watched = Watched {
-        conn: conn.weak_handle(),
-        heard: 0,
-        moved: 0,
-        quiet: Duration::ZERO,
-        idle: Duration::ZERO,
+/// Asks until the peer answers over a relay in `to`.
+struct Question {
+    answered: AbortOnDropHandle<()>,
+    age: Duration,
+}
+
+impl Question {
+    fn ask(dialer: &Dialer, to: EndpointAddr) -> Self {
+        let dialer = dialer.clone();
+        let answers = async move { dialer.answers(to).await };
+        Self {
+            answered: AbortOnDropHandle::new(tokio::spawn(answers)),
+            age: Duration::ZERO,
+        }
+    }
+}
+
+/// Ends `conn`, which this side dialled at `addr`, once its relay is silent and
+/// the peer answers over another one of `addr`.
+pub(crate) fn watch_dialled(node: &Node, conn: &Connection, addr: EndpointAddr) {
+    let dialer = node.dialer.clone();
+    let Some(mut watched) = Watched::new(conn) else {
+        return;
     };
     tokio::spawn(async move {
-        let mut home = None;
-        let mut asked: Option<AbortOnDropHandle<()>> = None;
-        while let Some(look) = watched.look().await {
-            let homes = homes.get();
-            if watched.quiet.is_zero() {
-                home = homes.first().map(|status| status.url().clone());
-            }
-            // It asks early, so that the answer is there in time.
-            let Some((relay, limit)) = look.filter(|(_, limit)| watched.quiet >= *limit / 2) else {
+        let mut asked: Option<Question> = None;
+        loop {
+            sleep(LOOK).await;
+            let Some(look) = watched.look() else {
+                return;
+            };
+            let Some(Suspect { relay, dead }) = look else {
                 asked = None;
                 continue;
             };
-            let to = match &dialled {
-                Some(addr) => {
-                    let others = addr.relay_urls().filter(|url| **url != relay).cloned();
-                    EndpointAddr::from_parts(addr.id, others.map(TransportAddr::Relay))
-                }
-                None if home.as_ref() == Some(&relay) => {
-                    EndpointAddr::new(me).with_relay_url(relay.clone())
-                }
-                // iroh does not measure to replace a relay that is not its home.
-                None => continue,
-            };
-            let ask = || {
-                let dialer = dialer.clone();
-                AbortOnDropHandle::new(tokio::spawn(async move { dialer.answers(to).await }))
-            };
-            let answered = asked.get_or_insert_with(ask).is_finished();
-            if watched.quiet < limit {
-                continue;
-            }
-            let works = if dialled.is_some() {
-                answered
-            } else if answered {
-                false
-            } else {
-                doubt.notify_one();
-                homes.iter().any(|s| s.is_connected() && *s.url() != relay)
-            };
-            if works && let Some(conn) = watched.conn.upgrade() {
-                conn.close(Close::Done.into(), b"");
+            let question = asked.get_or_insert_with(|| {
+                let others = addr.relay_urls().filter(|url| **url != relay).cloned();
+                let to = EndpointAddr::from_parts(addr.id, others.map(TransportAddr::Relay));
+                Question::ask(&dialer, to)
+            });
+            if dead && question.answered.is_finished() {
+                watched.leave();
             }
         }
     });
+}
+
+/// Watches the connections that `server` serves, until dropped. A stranger's is
+/// not among them before the host took something from it.
+///
+/// Of a silent home relay it asks one question for all of them: can this side
+/// reach itself there? If not, it has the relays measured, and iroh finds it
+/// another home. Then the connections over the old one end.
+pub(crate) fn watch_served(node: &Node, server: &Server) -> AbortOnDropHandle<()> {
+    let (me, dialer) = (node.endpoint().id(), node.dialer.clone());
+    let mut homes = node.endpoint().home_relay_status();
+    let (server, doubt) = (server.clone(), node.doubt.clone());
+    AbortOnDropHandle::new(tokio::spawn(async move {
+        // Each with the home relay when the peer was last heard.
+        let mut all: Vec<(Watched, Option<RelayUrl>)> = Vec::new();
+        let mut asked = BTreeMap::<RelayUrl, Question>::new();
+        loop {
+            sleep(LOOK).await;
+            let homes = homes.get();
+            for conn in server.known() {
+                if all.iter().all(|(old, _)| old.id != conn.stable_id())
+                    && let Some(new) = Watched::new(&conn)
+                {
+                    all.push((new, None));
+                }
+            }
+            let mut suspects = Vec::new();
+            for question in asked.values_mut() {
+                question.age += LOOK;
+            }
+            all.retain_mut(|(watched, home)| {
+                let Some(look) = watched.look() else {
+                    return false;
+                };
+                if watched.quiet.is_zero() {
+                    *home = homes.first().map(|status| status.url().clone());
+                }
+                // iroh does not measure to replace a relay that is not its home.
+                let Some(suspect) = look.filter(|at| home.as_ref() == Some(&at.relay)) else {
+                    return true;
+                };
+                // An answer from before this silence says nothing.
+                let old = |q: &Question| q.answered.is_finished() && q.age > watched.quiet;
+                if asked.get(&suspect.relay).is_none_or(old) {
+                    let to = EndpointAddr::new(me).with_relay_url(suspect.relay.clone());
+                    asked.insert(suspect.relay.clone(), Question::ask(&dialer, to));
+                }
+                if suspect.dead && !asked[&suspect.relay].answered.is_finished() {
+                    doubt.notify_one();
+                    let another = |s: &RelayStatus| *s.url() != suspect.relay;
+                    if homes.iter().any(|s| s.is_connected() && another(s)) {
+                        watched.leave();
+                    }
+                }
+                suspects.push(suspect.relay);
+                true
+            });
+            asked.retain(|relay, _| suspects.contains(relay));
+        }
+    }))
 }
