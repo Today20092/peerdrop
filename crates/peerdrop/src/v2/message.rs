@@ -11,6 +11,8 @@ use super::{
     PakeConfirm, PakeShare, Pause, PreviewData, PreviewRequest, Profile, Progress, RangeRequest,
     capability,
 };
+#[cfg(feature = "unstable-striped")]
+use super::{StripeDone, StripeRetry};
 use crate::wire::{MAX_INTEGER, valid_id};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +52,14 @@ pub enum Message {
     #[cfg(feature = "unstable-hold")]
     #[serde(rename = "x-peerdrop-hold")]
     Hold(super::hold::HoldMessage),
+    /// Only with `x-striped` (draft extension).
+    #[cfg(feature = "unstable-striped")]
+    #[serde(rename = "x-stripe_done")]
+    StripeDone(StripeDone),
+    /// Only with `x-striped` (draft extension).
+    #[cfg(feature = "unstable-striped")]
+    #[serde(rename = "x-stripe_retry")]
+    StripeRetry(StripeRetry),
     /// Only with an app's own experiment (§11.7), whose name is its `type`.
     #[serde(skip)]
     Extension(Extension),
@@ -192,6 +202,11 @@ impl Message {
                 capability::X_PREVIEW,
                 matches!(self, Self::PreviewRequest(_) | Self::PreviewData(_)),
             ),
+            #[cfg(feature = "unstable-striped")]
+            (
+                capability::X_STRIPED,
+                matches!(self, Self::StripeDone(_) | Self::StripeRetry(_)),
+            ),
         ];
         let needs = needs.iter().filter(|(_, needed)| *needed);
         needs.map(|(name, _)| *name).chain(experiments).collect()
@@ -222,6 +237,10 @@ impl Message {
             Self::PreviewData(data) => data.valid(),
             #[cfg(feature = "unstable-hold")]
             Self::Hold(hold) => hold.valid(),
+            #[cfg(feature = "unstable-striped")]
+            Self::StripeDone(done) => done.valid(),
+            #[cfg(feature = "unstable-striped")]
+            Self::StripeRetry(retry) => retry.valid(),
             Self::Extension(extension) => {
                 capability::is_app(&extension.kind) && !extension.body.contains_key("type")
             }

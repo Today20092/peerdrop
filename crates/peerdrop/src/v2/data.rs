@@ -18,6 +18,9 @@ pub enum Mode {
     Range = 1,
     /// Several small whole files sequentially (§11.9).
     SmallBatch = 2,
+    /// One stripe of a large seekable file (`x-striped` draft extension).
+    #[cfg(feature = "unstable-striped")]
+    Striped = 3,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,10 +64,12 @@ impl DataHeader {
             0 => Mode::Whole,
             1 => Mode::Range,
             2 => Mode::SmallBatch,
+            #[cfg(feature = "unstable-striped")]
+            3 => Mode::Striped,
             _ => return Err(WireError::BadHeader),
         };
-        // Whether both peers listed `x-compress-zstd` or `x-small-batch` is
-        // the receiver's to check.
+        // Whether both peers listed `x-compress-zstd`, `x-small-batch`, or
+        // `x-striped` is the receiver's to check.
         if flags > 1 {
             return Err(WireError::BadHeader);
         }
@@ -81,6 +86,16 @@ impl DataHeader {
         let body_len = Some(body_len).filter(|len| *len != UNKNOWN_LENGTH);
         let possible = match mode {
             Mode::SmallBatch => !zstd && offset == 0 && body_len.is_none(),
+            #[cfg(feature = "unstable-striped")]
+            Mode::Striped => {
+                !zstd
+                    && body_len.is_some_and(|len| {
+                        len >= 1
+                            && offset
+                                .checked_add(len)
+                                .is_some_and(|end| end <= MAX_INTEGER)
+                    })
+            }
             Mode::Whole => match body_len {
                 Some(len) => offset
                     .checked_add(len)

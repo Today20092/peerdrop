@@ -112,6 +112,8 @@ pub struct SendArgs {
     pub compression: network::Compression,
     #[command(flatten)]
     pub ranges: network::Ranges,
+    #[command(flatten)]
+    pub striped: network::Striped,
     /// Send nothing: say what would be sent, and check that the receiver can be
     /// reached. `retry` with the `id` of the reply then sends exactly that. Only
     /// the receiver can check the permission, when it gets the offer
@@ -169,6 +171,8 @@ pub struct FetchArgs {
     pub compression: network::Compression,
     #[command(flatten)]
     pub reuse: network::Reuse,
+    #[command(flatten)]
+    pub striped: network::Striped,
     /// Save nothing: say what the share holds, and what would become of each
     /// file here. `retry` with the `id` of the reply then fetches exactly that.
     /// It uses up nothing of the link. Needs a link for PeerDrop 2
@@ -197,6 +201,7 @@ pub struct FetchArgs {
 pub async fn send(home: &Home, mut args: SendArgs) -> Result<Reply> {
     args.trying.max_rate = args.max_rate;
     args.network.compress = args.compression.experimental_compress;
+    args.network.striped = args.striped.experimental_striped;
     args.network.check()?;
     let (to, typed) = (args.to.as_deref(), args.experimental_code.as_deref());
     let dashes = [to, typed]
@@ -284,9 +289,19 @@ pub async fn send(home: &Home, mut args: SendArgs) -> Result<Reply> {
             return Err(in_use(&record, &earlier, once));
         }
         // The link may be a newer one: only the peer has to be the same.
-        let newer = (record.link, record.network.compress, record.ranges);
+        let newer = (
+            record.link,
+            record.network.compress,
+            record.network.striped,
+            record.ranges,
+        );
         record = earlier;
-        (record.link, record.network.compress, record.ranges) = newer;
+        (
+            record.link,
+            record.network.compress,
+            record.network.striped,
+            record.ranges,
+        ) = newer;
     }
     record.labels(args.no_labels)?;
     // Walk the tree once for both the durable record and the first offer.
@@ -411,6 +426,7 @@ pub async fn find_code(code: &v2::Code, network: &Network) -> Result<Link> {
 
 pub async fn fetch(home: &Home, mut args: FetchArgs) -> Result<Reply> {
     args.network.compress = args.compression.experimental_compress;
+    args.network.striped = args.striped.experimental_striped;
     args.network.check()?;
     let (link, protocol) = read_link(&args.from)?;
     let protocol = protocol.unwrap_or(Protocol::V1);
@@ -446,6 +462,7 @@ pub async fn fetch(home: &Home, mut args: FetchArgs) -> Result<Reply> {
         let newer = (
             record.link,
             record.network.compress,
+            record.network.striped,
             record.reuse,
             record.replace,
         );
@@ -453,6 +470,7 @@ pub async fn fetch(home: &Home, mut args: FetchArgs) -> Result<Reply> {
         (
             record.link,
             record.network.compress,
+            record.network.striped,
             record.reuse,
             record.replace,
         ) = newer;

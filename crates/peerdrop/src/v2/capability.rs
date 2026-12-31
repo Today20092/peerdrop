@@ -48,6 +48,9 @@ pub const X_COMPRESS_ZSTD: &str = "x-compress-zstd";
 /// Small-file batching (§11.9), off unless a person turns it on.
 pub const X_SMALL_BATCH: &str = "x-small-batch";
 
+/// Multi-stream striped transfers (draft extension `x-striped`), off unless a person turns it on.
+pub const X_STRIPED: &str = "x-striped";
+
 /// What to do with a saved text (§11.10), off unless a person turns it on.
 pub const X_TEXT_INTENT: &str = "x-text-intent";
 
@@ -67,7 +70,9 @@ const RESERVED: &[&str] = &[
     X_SMALL_BATCH,
     X_TEXT_INTENT,
     "x-content-reuse",
-    "x-striped",
+    X_STRIPED,
+    "x-stripe_done",
+    "x-stripe_retry",
     "x-webrtc",
     "x-exec",
     "x-target",
@@ -117,13 +122,20 @@ mod tests {
         for name in ["x-myapp-presence", "x-a", "x-app_sync-2"] {
             assert!(is_app(name), "{name}");
         }
-        let taken = ["x-webrtc", "x-striped", "x-relay-list"];
+        let taken = [
+            "x-webrtc",
+            X_STRIPED,
+            "x-stripe_done",
+            "x-stripe_retry",
+            "x-relay-list",
+        ];
         let allowed = taken
             .into_iter()
             .filter(|name| is_app(name))
             .collect::<Vec<_>>();
         assert!(allowed.is_empty(), "accepted reserved names {allowed:?}");
         assert!(!ours().iter().any(|name| name.starts_with("x-")));
+        assert!(!ours().contains(&X_STRIPED.to_owned()));
         let too_long = format!("x-{}", "a".repeat(63));
         for name in ["x-", "app", "x-App", "x-app presence", too_long.as_str()] {
             assert!(!is_app(name), "{name}");

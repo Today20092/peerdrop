@@ -37,6 +37,14 @@ pub struct Ranges {
     pub experimental_ranges: bool,
 }
 
+#[derive(Debug, clap::Args)]
+pub struct Striped {
+    /// Send large seekable files over several streams without reading them
+    /// first, only when both v2 peers enable it. An experiment (x-striped)
+    #[arg(long)]
+    pub experimental_striped: bool,
+}
+
 /// Where a transfer may go.
 #[derive(Debug, Clone, Default, clap::Args, Serialize, Deserialize)]
 pub struct Network {
@@ -44,6 +52,10 @@ pub struct Network {
     #[arg(skip)]
     #[serde(default)]
     pub compress: bool,
+    /// Saved with a transfer so a retry offers the same experiment.
+    #[arg(skip)]
+    #[serde(default)]
+    pub striped: bool,
     /// A delivery which omitted optional greeting labels keeps omitting them.
     #[arg(skip)]
     #[serde(default)]
@@ -189,6 +201,7 @@ impl Network {
             },
             compress: self.compress,
             small_batch: false,
+            striped: self.striped,
             volunteers: Vec::new(),
             lan_tcp: self.experimental_lan_tcp,
         };

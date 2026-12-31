@@ -69,6 +69,8 @@ pub struct ServeArgs {
     pub reuse: network::Reuse,
     #[command(flatten)]
     pub ranges: network::Ranges,
+    #[command(flatten)]
+    pub striped: network::Striped,
     /// Also take offers from peers on this network that hold no token, into
     /// this folder. Each one waits for `approve`. This shows the machine to
     /// everyone on the network; without it only token holders are answered
@@ -124,6 +126,7 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
         };
     }
     args.network.compress = args.compression.experimental_compress;
+    args.network.striped = args.striped.experimental_striped;
     let Some(_claim) = home.claim_serving().await? else {
         return Err(already_serving(home));
     };

@@ -219,9 +219,9 @@ export const extensions: Capability[] = [
   {
     name: "One large file over several streams",
     code: "x-striped",
-    state: "draft",
+    state: "experiment",
     summary:
-      "A written design to split one large file over parallel streams without hashing it first. No code exists.",
+      "Splits one large file over parallel streams without reading it first. Built in Rust only and off by default. If the receiving program is killed, the file starts again from zero.",
     more: { label: "The design", href: "/docs/x-striped" },
   },
 ]

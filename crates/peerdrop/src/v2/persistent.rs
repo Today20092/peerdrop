@@ -134,6 +134,7 @@ pub(super) fn digests_pay(
         || sizes.len() as u64 >= streams
         || !negotiated.has(capability::BAO_RANGES)
         || negotiated.has(capability::X_COMPRESS_ZSTD)
+        || negotiated.has(capability::X_STRIPED)
     {
         return None;
     }
@@ -590,6 +591,12 @@ impl Hub {
                             && !self.negotiated.has(capability::X_COMPRESS_ZSTD))
                             || (arrived.header.mode == super::Mode::SmallBatch
                                 && !self.negotiated.has(capability::X_SMALL_BATCH))
+                        {
+                            return Err(crate::wire::WireError::BadHeader.into());
+                        }
+                        #[cfg(feature = "unstable-striped")]
+                        if arrived.header.mode == super::Mode::Striped
+                            && !self.negotiated.has(capability::X_STRIPED)
                         {
                             return Err(crate::wire::WireError::BadHeader.into());
                         }
@@ -1097,6 +1104,15 @@ mod tests {
         assert_eq!(pay(far, &plain, &[large; 8]), None, "a stream for each");
         assert_eq!(pay(far, &packs, &[large]), None, "compressed");
         assert_eq!(pay(far, &whole, &[large]), None, "no ranges");
+        let both_striped = hello(&[capability::X_STRIPED]);
+        let striped = Negotiated::new(peer, both_striped.clone(), both_striped.clone());
+        assert_eq!(pay(far, &striped, &[large]), None, "both striped");
+        let one_striped = Negotiated::new(peer, both_striped, hello(&[]));
+        assert_eq!(
+            pay(far, &one_striped, &[large]),
+            Some(Duration::from_millis(2500)),
+            "only one side striped"
+        );
         let mut known = file(large);
         known.item.blake3 = Some(String::new());
         assert_eq!(digests_pay(far, &plain, &[known]), None, "has one");

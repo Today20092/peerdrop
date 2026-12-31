@@ -18,6 +18,7 @@
         "--experimental-compress": {},
         "--experimental-lan-tcp": {},
         "--experimental-ranges": {},
+        "--experimental-striped": {},
         "--experimental-volunteer-relays": {},
         "--id ID": {},
         "--local": {},
@@ -88,6 +89,7 @@
         "--experimental-compress": {},
         "--experimental-lan-tcp": {},
         "--experimental-reuse": {},
+        "--experimental-striped": {},
         "--experimental-volunteer-relays": {},
         "--from LINK_FILE": {
           "required": true
@@ -266,6 +268,7 @@
         "--experimental-lan-tcp": {},
         "--experimental-ranges": {},
         "--experimental-reuse": {},
+        "--experimental-striped": {},
         "--experimental-volunteer-relays": {},
         "--inbox FOLDER": {},
         "--local": {},

@@ -468,6 +468,9 @@ pub(super) async fn greet(
     if ours.small_batch {
         hello.capabilities.push(capability::X_SMALL_BATCH.into());
     }
+    if ours.striped {
+        hello.capabilities.push(capability::X_STRIPED.into());
+    }
     control
         .say(&Message::Hello(hello.clone()))
         .await
