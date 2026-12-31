@@ -110,6 +110,9 @@ def test_an_offer_whose_local_path_only_flashes_is_not_refused(tmp_path, monkeyp
     async def yes(_):
         return True
 
+    # The path that flashes needs an address of the network: iroh opens one path between two peers on loopback.
+    monkeypatch.undo()  # `loopback_only`
+
     async def offer(home):
         receiver, sender = await Peer.open(home / "a", True), await Peer.open(home / "b")
         receiver.inbox, receiver.ask = home / "in", yes

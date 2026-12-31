@@ -19,9 +19,6 @@ R, S, OTHER, H, H2 = (hold._public(bytes([n]) * 32) for n in (1, 2, 3, 4, 5))
 GIB = 2**30
 
 
-pytestmark = pytest.mark.usefixtures("loopback_only")
-
-
 @asynccontextmanager
 async def device(home, holding=True):
     peer = await Peer.open(home, True)

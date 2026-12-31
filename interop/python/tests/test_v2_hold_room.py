@@ -10,7 +10,6 @@ from peerdrop_py.v2 import hold, holding, room
 from peerdrop_py.v2.room import Answer, Placements, Room, Totals
 from peerdrop_py.v2.trust import Trust
 
-pytestmark = pytest.mark.usefixtures("loopback_only")
 NOW = 1_800_000_000_000
 YES = Answer("yes")
 

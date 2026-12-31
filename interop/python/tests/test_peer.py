@@ -53,6 +53,14 @@ def statuses(out):
     return {r["status"] for r in out["items"]}
 
 
+def test_the_peers_of_these_tests_listen_on_this_computer_only(tmp_path):
+    async def go():
+        async with Pair(tmp_path) as p:
+            return p.a.endpoint.bound_sockets() + p.b.endpoint.bound_sockets()
+
+    assert {address.rpartition(":")[0] for address in run(go())} <= {"127.0.0.1", "[::1]"}
+
+
 def test_push_repeat_and_conflict(tmp_path, album):
     async def go():
         async with Pair(tmp_path) as p:
