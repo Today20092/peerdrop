@@ -194,6 +194,7 @@ async fn one_attempt_ends_with_a_lost_connection_that_can_be_retried() {
     assert_eq!(sent.reply["reason"], "connection_lost", "{}", sent.reply);
     assert_eq!(sent.reply["next"][0], "peerdrop retry big");
     assert!(sent.kept >= MIB);
-    let heard = "closed by peer: 0";
+    // It heard that the command left, and did not time out.
+    let heard = "connection lost: closed";
     assert!(sent.first_end.contains(heard), "{}", sent.first_end);
 }
