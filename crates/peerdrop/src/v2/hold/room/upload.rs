@@ -18,9 +18,68 @@ pub(crate) struct Uploads {
     pub(super) writing: HashSet<FileId>,
     counted: HashMap<FileId, Instant>,
     running: bool,
+    total: Option<crate::control::Pace>,
+    rates: HashMap<(String, String), crate::control::Pace>,
 }
 
 impl State {
+    /// Limit incoming hold bytes per second until changed or restarted. Use
+    /// `None` for the whole room, or name a live (sender, hold_id) pair.
+    /// Passing no rate lifts that limit.
+    pub fn set_hold_rate(
+        &self,
+        placement: Option<(&str, &str)>,
+        bytes_per_second: Option<u64>,
+    ) -> Result<()> {
+        if bytes_per_second.is_some_and(|rate| !(16_384..=super::super::MAX_INT).contains(&rate)) {
+            return Err(StateError::new("invalid hold rate"));
+        }
+        let pace = bytes_per_second
+            .and_then(std::num::NonZeroU64::new)
+            .map(crate::control::Pace::new);
+        let _peers = lock(&self.peers);
+        if let Some((sender, id)) = placement {
+            if !self.shelf()?.placed.iter().any(|p| p.is(sender, id)) {
+                return Err(StateError::new("unknown placement"));
+            }
+            let key = (sender.to_owned(), id.to_owned());
+            let mut uploads = lock(&self.uploads);
+            uploads.rates.remove(&key);
+            if let Some(pace) = pace {
+                uploads.rates.insert(key, pace);
+            }
+        } else {
+            lock(&self.uploads).total = pace;
+        }
+        Ok(())
+    }
+
+    /// Actual sealed bytes received across all attempts at this placement.
+    pub fn hold_received(&self, sender: &str, id: &str) -> Result<Option<u64>> {
+        let _peers = lock(&self.peers);
+        Ok(self
+            .shelf()?
+            .placed
+            .iter()
+            .find(|p| p.is(sender, id))
+            .map(|p| p.upload.as_ref().map_or(0, |u| u.received)))
+    }
+
+    pub(crate) fn hold_rate(&self, sender: &str, id: &str) -> Option<u64> {
+        let uploads = lock(&self.uploads);
+        uploads
+            .total
+            .iter()
+            .chain(uploads.rates.get(&(sender.into(), id.into())))
+            .map(crate::control::Pace::rate)
+            .min()
+    }
+
+    pub(super) fn retire_rates(&self, shelf: &Shelf) {
+        lock(&self.uploads)
+            .rates
+            .retain(|(s, id), _| shelf.placed.iter().any(|p| p.is(s, id)));
+    }
     fn upload_path(&self, file: FileId) -> Result<PathBuf> {
         let dir = self
             .storage()
@@ -64,6 +123,27 @@ impl State {
                 && !kept.contains(&file)
             {
                 fs::remove_file(entry.path()).map_err(StateError::new)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_files(&self, shelf: &mut Shelf) -> Result<()> {
+        for at in (0..shelf.placed.len()).rev() {
+            let Some(u) = &shelf.placed[at].upload else {
+                continue;
+            };
+            let missing = match fs::metadata(self.upload_path(u.file)?) {
+                Ok(meta) => {
+                    meta.len() < u.prefix || (u.committed.is_some() && meta.len() != u.prefix)
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+                Err(e) => return Err(StateError::new(e)),
+            };
+            if missing {
+                // No terminal acknowledgement for an accidental loss.
+                shelf.removing.push(u.file);
+                shelf.placed.remove(at);
             }
         }
         Ok(())
@@ -232,6 +312,7 @@ impl State {
 /// address a replacement reservation, even with all the same wire fields.
 pub(crate) struct Stage {
     state: Arc<State>,
+    placement: (String, String),
     file: FileId,
 }
 
@@ -295,6 +376,7 @@ impl State {
         }
         let stage = Stage {
             state: self.clone(),
+            placement: (from.into(), p.hold_id.clone()),
             file,
         };
         let path = self.upload_path(file)?;
@@ -373,10 +455,14 @@ impl Stage {
         }
         let n = bytes.len() as u64;
         self.update(now, |u, size| {
-            if n > size.saturating_sub(u.prefix) || n > (3 * size).saturating_sub(u.received) {
+            if n > size.saturating_sub(u.prefix) {
                 return Err(StateError::new("upload limit"));
             }
-            u.received += n;
+            if n > (3 * size).saturating_sub(u.received) {
+                u.idle_ms = RESERVE_MS;
+            } else {
+                u.received += n;
+            }
             Ok(())
         })?;
         self.update(now, |u, _| {
@@ -413,6 +499,9 @@ impl Stage {
         })
     }
 }
+
+#[cfg(not(target_family = "wasm"))]
+mod receive;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
@@ -516,6 +605,23 @@ mod tests {
             }))
             .unwrap();
         assert_eq!(answer(&state, &commit, now), UNKNOWN);
+        assert_eq!(answer(&state, &reserve, now), RESERVED);
+        let key = Some((sender.as_str(), "a"));
+        assert!(state.set_hold_rate(key, Some(16383)).is_err());
+        state.set_hold_rate(key, Some(20000)).unwrap();
+        state.set_hold_rate(None, Some(16384)).unwrap();
+        assert_eq!(state.hold_rate(&sender, "a"), Some(16384));
+        state.set_hold_rate(None, None).unwrap();
+        assert_eq!(state.hold_rate(&sender, "a"), Some(20000));
+        // Keep restarting at zero and reconnect between attempts.
+        for i in 1..=6 {
+            let state = reopen();
+            let stage = start(&state, now).unwrap();
+            stage.start(0, now).unwrap();
+            stage.append(&bytes[..50], now).unwrap();
+            assert_eq!(state.hold_received(&sender, "a").unwrap(), Some(i * 50));
+        }
+        assert_eq!(answer(&state, &msg(STATUS), now), UNKNOWN);
         assert_eq!(answer(&state, &reserve, now), RESERVED);
         let stage = start(&state, now).unwrap();
         assert!(start(&state, now).is_err());

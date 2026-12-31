@@ -177,6 +177,8 @@ pub(crate) struct Hub {
     pub(super) slot: Slot,
     /// The `transfer_id` of every operation so far, from either side (§4.2).
     used: Mutex<HashSet<String>>,
+    #[cfg(all(feature = "unstable-hold", not(target_family = "wasm")))]
+    reserved: Mutex<std::collections::HashMap<String, super::hold::HoldMessage>>,
     inboxes: Inboxes,
     /// How many more operations this side may open now.
     slots: Semaphore,
@@ -204,6 +206,8 @@ impl Hub {
             initiator,
             slot: Slot::alone(),
             used: Mutex::default(),
+            #[cfg(all(feature = "unstable-hold", not(target_family = "wasm")))]
+            reserved: Mutex::default(),
             inboxes: Inboxes::default(),
             ending: watch::channel(false).0,
         }
@@ -321,6 +325,20 @@ impl Hub {
             return Err(Error::Unexpected);
         }
         let handled = match side.host.filter(|_| !self.is_ending()) {
+            #[cfg(all(feature = "unstable-hold", not(target_family = "wasm")))]
+            Some(host) if matches!(&message,Message::Offer(o) if o.hold_id.is_some()) => {
+                let Message::Offer(offer) = message else {
+                    return Err(Error::Unexpected);
+                };
+                let reservation = offer
+                    .hold_id
+                    .as_ref()
+                    .and_then(|id| lock(&self.reserved).remove(id));
+                match reservation {
+                    Some(asked) => self.receive_upload(control, host, &offer, &asked).await?,
+                    None => Handled::Declined(DeclineReason::Unauthorized),
+                }
+            }
             Some(host) => {
                 let mut serving = Serving {
                     conn: &self.conn,
@@ -397,6 +415,29 @@ impl Hub {
         };
         let Some((answer, done)) = answer else {
             return Ok(Handled::Refused);
+        };
+        #[cfg(not(target_family = "wasm"))]
+        let answer = {
+            let mut answer = answer;
+            if let (Some(host), Some(id)) = (side.host, asked.hold_id.as_ref())
+                && host.state().storage().hold_directory().is_some()
+            {
+                let mut reserved = lock(&self.reserved);
+                if asked.op == "reserve"
+                    && matches!(answer.state.as_deref(), Some("reserved" | "partial"))
+                {
+                    // Abandoned reservations must not grow a session without bound.
+                    if reserved.len() >= 64 {
+                        reserved.clear();
+                    }
+                    reserved.insert(id.clone(), asked.clone());
+                    answer.upload_id.clone_from(&asked.upload_id);
+                    answer.max_rate = host.state().hold_rate(&peer, id);
+                } else if asked.op == "stop" {
+                    reserved.remove(id);
+                }
+            }
+            answer
         };
         control.say(&Message::Hold(answer)).await?;
         Ok(match done {

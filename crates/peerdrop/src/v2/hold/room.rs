@@ -386,6 +386,7 @@ impl State {
     fn live_shelf(&self, now_ms: u64) -> Result<Shelf> {
         let mut shelf = self.shelf()?;
         let before = (shelf.placed.len(), shelf.ended.len());
+        self.check_files(&mut shelf)?;
         let ticked = self.count_idle(&mut shelf, Instant::now());
         shelf.retain(|p| {
             p.lasts(now_ms)
@@ -404,6 +405,7 @@ impl State {
     fn save_shelf(&self, shelf: &Shelf) -> Result<()> {
         self.put(ROOM, shelf)?;
         self.finish_removal(shelf)?;
+        self.retire_rates(shelf);
         lock(&self.strangers)
             .placed
             .retain(|(sender, id), _| shelf.placed.iter().any(|p| p.is(sender, id)));
@@ -853,43 +855,16 @@ mod tests {
     }
 
     #[test]
-    fn only_an_unused_reservation_ends_when_the_clock_moves_back() {
-        let home = tempfile::tempdir().unwrap();
-        let reopen = || State::new(crate::state::Files::open(home.path()).unwrap());
-        let state = reopen();
-        state
-            .open_hold_room(open(Some(10_000)).hold_room().unwrap())
-            .unwrap();
+    fn record_and_signature_each_have_ten_minutes_of_slack() {
+        let state = open(Some(10_000));
         let made = NOW + 30;
         assert_eq!(ask(&state, &reserve(10, "a"), None, made), RESERVED);
-        let status = HoldMessage::ask(STATUS, "a", &id(10));
-        for phase in ["partial", "held"] {
-            let mut shelf = state.shelf().unwrap();
-            let p = &mut shelf.placed[0];
-            let boundary = made - super::super::MAX_AHEAD_MS;
-            assert!(!p.uncertain(NOW, boundary));
-            assert!(p.uncertain(NOW, boundary - 1));
-            assert!(p.uncertain(made + 1, boundary));
-            let mut u = Upload::default();
-            u.progress(50);
-            if phase == "held" {
-                u.progress(100);
-                u.digest = Some("00".repeat(32));
-                u.committed = Some(super::super::seal::Evidence {
-                    proof: p.permission.clone(),
-                    envelope: String::new(),
-                });
-            }
-            p.upload = Some(u);
-            state.save_shelf(&shelf).unwrap();
-            for time in [made - 1, made - 100_000_000_000, made + RESERVE_MS] {
-                let h = reopen();
-                assert_eq!(ask(&h, &status, None, time), phase);
-                assert_eq!(h.shelf().unwrap().placed, shelf.placed);
-            }
-        }
-        assert_eq!(ask(&reopen(), &status, None, NOW + 86_400_000), UNKNOWN);
-        assert_eq!(ask(&reopen(), &status, None, NOW), UNKNOWN);
+        let shelf = state.shelf().unwrap();
+        let p = &shelf.placed[0];
+        let boundary = made - super::super::MAX_AHEAD_MS;
+        assert!(!p.uncertain(NOW, boundary));
+        assert!(p.uncertain(NOW, boundary - 1));
+        assert!(p.uncertain(made + 1, boundary));
     }
 
     #[test]

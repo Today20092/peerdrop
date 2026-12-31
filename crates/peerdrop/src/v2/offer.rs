@@ -15,6 +15,13 @@ pub struct Offer {
     pub transfer_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_id: Option<String>,
+    /// A private upload, never an ordinary delivery (§11.11).
+    #[serde(
+        default,
+        rename = "x-peerdrop-hold",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub hold_id: Option<String>,
     /// Never read as an offer without a proof (§4.3).
     #[serde(
         default,
@@ -131,6 +138,7 @@ impl Offer {
         Self {
             transfer_id,
             delivery_id,
+            hold_id: None,
             auth: None,
             items,
             manifest: None,
@@ -173,6 +181,24 @@ impl Offer {
         paged
             && valid_id(&self.transfer_id)
             && valid_id(self.delivery())
+            && self.hold_id.as_ref().is_none_or(|id| {
+                let [item] = self.items.as_slice() else {
+                    return false;
+                };
+                valid_id(id)
+                    && self.delivery_id.is_some()
+                    && self.auth.is_none()
+                    && self.page_index.is_none()
+                    && item.id == "0"
+                    && item.path == "0"
+                    && item.seekable()
+                    && item.modified_ms.is_none()
+                    && item.mime.is_none()
+                    && item.blake3.is_none()
+                    && item.exec.is_none()
+                    && item.target.is_none()
+                    && item.text_intent.is_none()
+            })
             && !self.items.is_empty()
             && self.items.iter().all(|i| i.valid() && ids.insert(&i.id))
     }

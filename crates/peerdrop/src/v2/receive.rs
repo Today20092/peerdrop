@@ -210,7 +210,7 @@ impl<'a> Run<'a> {
         fetches: &mut Fetches<'a>,
         board: &Board,
     ) -> (HashMap<String, Plan<'a>>, Vec<AcceptItem>) {
-        let record = self.negotiated.has(capability::BAO_RANGES);
+        let record = self.offer.hold_id.is_none() && self.negotiated.has(capability::BAO_RANGES);
         let mut wants = Vec::with_capacity(self.take.len() + self.prove.len());
         wants.extend(self.take.iter().map(|item| AcceptItem::whole(&item.id)));
         wants.extend(
@@ -396,7 +396,8 @@ impl<'a> Run<'a> {
                 },
                 arrived = self.streams.next(), if open => match arrived {
                     Ok(arrived)
-                        if (arrived.header.zstd
+                        if (self.offer.hold_id.is_some() && (arrived.header.zstd || arrived.header.mode != Mode::Whole))
+                            || (arrived.header.zstd
                             && !self.negotiated.has(capability::X_COMPRESS_ZSTD))
                             || (arrived.header.mode == Mode::SmallBatch
                                 && !self.negotiated.has(capability::X_SMALL_BATCH)) =>

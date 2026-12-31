@@ -177,6 +177,9 @@ impl Message {
             _ => &[],
         };
         let mut experiments: Vec<_> = items.iter().flat_map(super::offer::Item::needs).collect();
+        if matches!(self,Self::Offer(offer) if offer.hold_id.is_some()) {
+            experiments.push(capability::X_PEERDROP_HOLD);
+        }
         experiments.sort_unstable();
         experiments.dedup();
         let needs = [

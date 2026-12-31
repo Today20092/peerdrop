@@ -575,6 +575,10 @@ impl Serving<'_> {
         negotiated: &Negotiated,
         token: Option<Token>,
     ) -> Result<Handled, Error> {
+        if offer.hold_id.is_some() {
+            // Only the persistent session that took the reservation can route it.
+            return Ok(Handled::Declined(DeclineReason::Unauthorized));
+        }
         if offer.manifest.is_some() {
             return self.pages(offer, negotiated, token).await;
         }
