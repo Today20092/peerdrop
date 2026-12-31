@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import interruption_matrix as interrupted
 import pair_matrix as matrix
 import pytest
 
@@ -179,6 +180,43 @@ def test_real_peer(built_cli):
     assert matrix.passed(report, matrix.kit.contract()), report
 
 
+def test_interrupted_pairs_real(built_cli):
+    report = asyncio.run(interrupted.run(built_cli))
+    assert report["verdict"] == "pass", report
+    assert [cell["id"] for cell in report["cells"]] == [cell["id"] for cell in interrupted.cells(None)]
+    assert all(cell["status"] == "pass" for cell in report["cells"])
+
+
+def test_interrupted_pairs_control_is_caught(built_cli):
+    report = asyncio.run(interrupted.run(built_cli, only="rust-to-python-cut-current", control=True))
+    assert report["verdict"] == "fail", report
+    cell = next(cell for cell in report["cells"] if cell["id"] == "rust-to-python-cut-current")
+    assert (cell["status"], cell["initial_saved"]) == ("fail", True)
+
+
+def test_interruption_observations_need_every_outer_fact():
+    evidence = {
+        "initial_saved": False,
+        "initial_file": False,
+        "final_saved": True,
+        "one_file": True,
+        "bytes_match": True,
+    }
+    assert interrupted.passed(evidence, "cut")
+    assert interrupted.passed(evidence | {"initial_file": True}, "lost-receipt")
+    for fault, change in [
+        ("cut", {"initial_saved": True}),
+        ("cut", {"initial_file": True}),
+        ("lost-receipt", {"initial_file": False}),
+        ("cut", {"final_saved": False}),
+        ("cut", {"one_file": False}),
+        ("cut", {"bytes_match": False}),
+    ]:
+        assert not interrupted.passed(evidence | change, fault)
+    assert len(interrupted.cells("previous")) == 16
+    assert {cell["build"] for cell in interrupted.cells("previous")} == {"current", "previous"}
+
+
 @pytest.mark.parametrize("job", ["python-to-rust-refuse", "rust-to-python-refuse", "rust-to-python-cancel"])
 @pytest.mark.parametrize("field,value", [("inbox_empty", False), ("outcome", "saved")])
 def test_negative_case_needs_both_observations(result, job, field, value):
@@ -266,6 +304,89 @@ def test_compare_other_peers_checks_both_directions_and_keeps_refusals_separate(
     ):
         assert matrix.compare(base, base | change)["verdict"] == "alert"
         assert matrix.compare(base | change, base)["verdict"] == "alert"
+
+
+def browser_relay_report():
+    path = matrix.HERE.parents[1] / "docs/protocol/compatibility/pairs/2026-12-30-volunteer-browser-linux.json"
+    report = json.loads(path.read_text())
+    report["contract_blake3"] = matrix.kit.contract()
+    return report
+
+
+def test_browser_relay_comparison_joins_every_cell():
+    base = browser_relay_report()
+    candidate = deepcopy(base)
+    candidate["cells"].reverse()
+    compared = matrix.compare(base, candidate)
+    assert compared["verdict"] == "pass" and compared["comparable"]
+    assert [row["id"] for row in compared["cells"]] == list(matrix.RELAY_CELLS)
+    assert all(row["base"] == row["candidate"] and not row["lost_claim"] for row in compared["cells"])
+    assert all(matrix.RELAY_RERUN in row["rerun"] for row in compared["cells"])
+
+
+def test_browser_relay_lost_claim_needs_a_private_explanation():
+    base = browser_relay_report()
+    candidate = deepcopy(base)
+    saved = next(cell for cell in candidate["cells"] if cell["route"] == "auto_volunteer")
+    saved["matched_bytes"] = 0
+    job = f"{saved['route']}/{saved['page_receive_mode']}/{saved['direction']}"
+    comparison = matrix.compare(base, candidate)
+    row = next(row for row in comparison["cells"] if row["id"] == job)
+    assert comparison["verdict"] == "alert" and row["lost_claim"] and row["needs_explanation"]
+    assert row["lost_bytes"] > 0
+    explained = matrix.compare(base, candidate, {job: "The receiver closed early."})
+    assert "The receiver closed early." not in json.dumps(explained)
+    row = next(row for row in explained["cells"] if row["id"] == job)
+    assert row["lost_claim"] and not row["needs_explanation"]
+    assert explained["verdict"] == "alert"
+    refusal = next(cell for cell in candidate["cells"] if cell["route"] == "private_only")
+    refusal.update(outcome="saved", matched_bytes=1)
+    alert = matrix.compare(base, candidate)
+    assert alert["verdict"] == "alert"
+
+
+def test_browser_relay_untested_cell_stays_visible():
+    base = browser_relay_report()
+    candidate = deepcopy(base)
+    dropped = candidate["cells"].pop()
+    job = f"{dropped['route']}/{dropped['page_receive_mode']}/{dropped['direction']}"
+    comparison = matrix.compare(base, candidate)
+    assert comparison["verdict"] == "alert"
+    row = next(row for row in comparison["cells"] if row["id"] == job)
+    assert (row["base"], row["candidate"]) == (dropped["outcome"], "untested")
+    assert row["lost_claim"] and row["needs_explanation"]
+    base["cells"] = [
+        cell for cell in base["cells"] if f"{cell['route']}/{cell['page_receive_mode']}/{cell['direction']}" != job
+    ]
+    both_missing = matrix.compare(base, candidate)
+    row = next(row for row in both_missing["cells"] if row["id"] == job)
+    assert (row["base"], row["candidate"]) == ("untested", "untested")
+    assert not row["lost_claim"]
+    assert both_missing["verdict"] == "alert" and len(both_missing["cells"]) == len(matrix.RELAY_CELLS)
+
+
+def test_browser_relay_rejects_mixed_or_broken_reports_without_leaking_them():
+    base = browser_relay_report()
+    candidate = deepcopy(base)
+    candidate["cells"][0]["extra"] = "private-example"
+    broken = matrix.compare(base, candidate)
+    assert broken["verdict"] == "alert" and broken["cells"][0]["needs_explanation"]
+    assert "private-example" not in json.dumps(broken)
+    for other in (
+        None,
+        [],
+        {"version": 2},
+        base | {"private": "private-example"},
+        base | {"platform": "private-example"},
+        base | {"contract_blake3": "0" * 64},
+        base | {"cells": base["cells"][:-1] + base["cells"][:1]},
+    ):
+        comparison = matrix.compare(base, other)
+        assert comparison["verdict"] == "alert"
+        assert "private-example" not in json.dumps(comparison)
+        assert matrix.compare(other, base)["verdict"] == "alert"
+    assert not matrix.compare(base, base | {"playwright": "other"}).get("comparable", True)
+    assert matrix.compare(base, base | {"playwright": "other"})["verdict"] == "alert"
 
 
 def test_one_bad_adapter_result_fails_only_that_job(result, monkeypatch):
