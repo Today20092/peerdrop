@@ -49,7 +49,7 @@ pub(super) const RESERVED: &str = "reserved";
 
 /// Whether a holder answers this one, and not a sender.
 pub(crate) fn is_for_a_holder(message: &HoldMessage) -> bool {
-    [RESERVE, STATUS, STOP].contains(&message.op.as_str())
+    [RESERVE, STATUS, STOP, "commit"].contains(&message.op.as_str())
 }
 
 /// A message of `x-peerdrop-hold`: a request, or the reply to one.

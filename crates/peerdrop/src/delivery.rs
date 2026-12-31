@@ -795,6 +795,8 @@ impl State {
     /// [Reconciles](Self::reconcile) every delivery that needs it. Soon after a
     /// start, as a person may move or change a file later.
     pub(crate) async fn recover(self: Arc<Self>) {
+        #[cfg(feature = "unstable-hold")]
+        self.recover_uploads();
         for intents in self.storage().list("will-").unwrap_or_default() {
             if let Some(key) = intents.strip_prefix("will-") {
                 self.recover_one(&Key(key.to_owned())).await;

@@ -5,8 +5,11 @@
 //! library asks [`Host::hold`](crate::Host::hold) about each new request, and
 //! keeps the totals and the limits for strangers itself.
 
+use n0_future::time::Instant;
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
+mod upload;
+pub(crate) use upload::Uploads;
 
 use serde::{Deserialize, Serialize};
 
@@ -109,6 +112,7 @@ struct Placed {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Upload {
+    file: [u8; 16],
     received: u64,
     prefix: u64,
     highest: u64,
@@ -177,6 +181,50 @@ impl Placed {
 struct Shelf {
     room: Option<HoldRoom>,
     placed: Vec<Placed>,
+    #[serde(default)]
+    ended: Vec<Ended>,
+    #[serde(default)]
+    removing: Vec<[u8; 16]>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Ended {
+    sender: String,
+    hold_id: String,
+    expires_at_ms: u64,
+    stopped: bool,
+}
+
+impl Shelf {
+    fn terminal(&self, from: &str, id: &str) -> Option<&'static str> {
+        self.ended
+            .iter()
+            .find(|e| e.sender == from && e.hold_id == id)
+            .map(|e| if e.stopped { STOPPED } else { "dropped" })
+    }
+
+    fn remove(&mut self, at: usize, stopped: bool) {
+        let p = self.placed.remove(at);
+        if let Some(u) = p.upload {
+            self.removing.push(u.file);
+            if u.committed.is_some() {
+                self.ended.push(Ended {
+                    sender: p.sender,
+                    hold_id: p.hold_id,
+                    expires_at_ms: p.expires_at_ms,
+                    stopped,
+                });
+            }
+        }
+    }
+
+    fn retain(&mut self, keep: impl Fn(&Placed) -> bool) {
+        for at in (0..self.placed.len()).rev() {
+            if !keep(&self.placed[at]) {
+                self.remove(at, false);
+            }
+        }
+    }
 }
 
 fn usage<'a>(placed: impl Iterator<Item = &'a Placed>) -> HoldUsage {
@@ -294,23 +342,30 @@ impl State {
     /// is on disk when this returns. A smaller room keeps what is there.
     pub fn open_hold_room(&self, room: Option<HoldRoom>) -> Result<()> {
         let _peers = lock(&self.peers);
+        let mut shelf = match self.shelf() {
+            Ok(shelf) => shelf,
+            Err(_) if room.is_none() => {
+                self.storage().remove(ROOM)?;
+                self.remove_orphans(&Shelf::default())?;
+                lock(&self.strangers).placed.clear();
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
         if room.is_none() {
-            // Also a record that cannot be read.
-            self.storage().remove(ROOM)?;
-            lock(&self.strangers).placed.clear();
-            return Ok(());
+            shelf.retain(|_| false);
         }
-        let mut shelf = self.shelf()?;
         shelf.room = room;
         if room.is_some_and(|room| room.strangers_max_bytes.is_none()) {
             let known = self.known_senders(&shelf)?;
-            shelf.placed.retain(|placed| known.contains(&placed.sender));
+            shelf.retain(|placed| known.contains(&placed.sender));
         }
         self.save_shelf(&shelf)
     }
 
     /// The room that is open.
     pub fn hold_room(&self) -> Result<Option<HoldRoom>> {
+        let _peers = lock(&self.peers);
         Ok(self.shelf()?.room)
     }
 
@@ -321,15 +376,26 @@ impl State {
     }
 
     fn shelf(&self) -> Result<Shelf> {
-        Ok(self.get(ROOM)?.unwrap_or_default())
+        let mut shelf: Shelf = self.get(ROOM)?.unwrap_or_default();
+        self.finish_removal(&shelf)?;
+        shelf.removing.clear();
+        Ok(shelf)
     }
 
     /// Hold `peers`. An ended reservation must stay gone if the clock moves again.
     fn live_shelf(&self, now_ms: u64) -> Result<Shelf> {
         let mut shelf = self.shelf()?;
-        let before = shelf.placed.len();
-        shelf.placed.retain(|p| p.lasts(now_ms));
-        if shelf.placed.len() != before {
+        let before = (shelf.placed.len(), shelf.ended.len());
+        let ticked = self.count_idle(&mut shelf, Instant::now());
+        shelf.retain(|p| {
+            p.lasts(now_ms)
+                || (now_ms < p.expires_at_ms
+                    && p.upload.as_ref().is_some_and(|u| {
+                        u.idle_ms < RESERVE_MS && lock(&self.uploads).writing.contains(&u.file)
+                    }))
+        });
+        shelf.ended.retain(|e| now_ms < e.expires_at_ms);
+        if ticked || (shelf.placed.len(), shelf.ended.len()) != before {
             self.save_shelf(&shelf)?;
         }
         Ok(shelf)
@@ -337,6 +403,7 @@ impl State {
 
     fn save_shelf(&self, shelf: &Shelf) -> Result<()> {
         self.put(ROOM, shelf)?;
+        self.finish_removal(shelf)?;
         lock(&self.strangers)
             .placed
             .retain(|(sender, id), _| shelf.placed.iter().any(|p| p.is(sender, id)));
@@ -357,7 +424,7 @@ impl State {
     pub(super) fn free_holding(&self, sender: &str) -> Result<()> {
         let mut shelf = self.shelf()?;
         let before = shelf.placed.len();
-        shelf.placed.retain(|placed| placed.sender != sender);
+        shelf.retain(|placed| placed.sender != sender);
         match shelf.placed.len() == before {
             true => Ok(()),
             false => self.save_shelf(&shelf),
@@ -373,6 +440,11 @@ impl State {
         shelf: &Shelf,
     ) -> Result<std::result::Result<bool, HoldMessage>> {
         let denied = Err(asked.say(DENIED));
+        if asked.sender == from
+            && let Some(state) = shelf.terminal(from, asked.hold_id)
+        {
+            return Ok(Err(asked.say(state)));
+        }
         let Some(room) = shelf.room.filter(|_| asked.sender == from) else {
             return Ok(denied);
         };
@@ -431,8 +503,11 @@ impl State {
         me: &str,
         from: &str,
         address: Option<IpAddr>,
-        clock: impl FnOnce() -> u64,
+        clock: impl Fn() -> u64,
     ) -> std::result::Result<Step<'_>, Error> {
+        if message.op == "commit" {
+            return self.commit_upload(message, me, from, clock).map(Step::Say);
+        }
         let _peers = lock(&self.peers);
         let now_ms = clock();
         if message.op != RESERVE {
@@ -561,13 +636,16 @@ impl State {
         let mut shelf = self.live_shelf(now_ms)?;
         let mine = |p: &Placed| sender == from && p.is(from, hold_id);
         let Some(at) = shelf.placed.iter().position(mine) else {
-            return Ok(say(UNKNOWN));
+            let terminal = (sender == from)
+                .then(|| shelf.terminal(from, hold_id))
+                .flatten();
+            return Ok(say(terminal.unwrap_or(UNKNOWN)));
         };
         if message.op == STATUS {
             return Ok(shelf.placed[at].reply(STATUS));
         }
         debug_assert_eq!(message.op, STOP);
-        shelf.placed.remove(at);
+        shelf.remove(at, true);
         self.save_shelf(&shelf)?;
         Ok(say(STOPPED))
     }

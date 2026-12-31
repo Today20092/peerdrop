@@ -54,7 +54,7 @@ pub(crate) use give::is_for_a_holder;
 pub use give::{HoldMessage, HolderChoice, MAX_HOLDERS, Taken};
 pub use place::{HoldPlacement, HoldState, Snapshot};
 pub use room::{HoldAnswer, HoldRequest, HoldRoom, HoldUsage, RESERVE_MS};
-pub(crate) use room::{Step, Strangers};
+pub(crate) use room::{Step, Strangers, Uploads};
 
 /// What a recipient signs before the bytes of a permission.
 pub const PERMISSION_PREFIX: &[u8] = b"peerdrop x-peerdrop-hold permission v1\0";
