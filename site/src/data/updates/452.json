@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-31",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Python programs end cleanly on Python 3.12",
+      "detail": "A program that uses the Python library could abort while it closed, after the transfer was done, and report a failure. It now ends with its own exit code.",
+      "href": "/docs/packages"
+    }
+  ]
+}
