@@ -247,6 +247,13 @@ def verify(recipient, holder, hold_id, sender, permission, evidence):
     return Verified(ctx, p, c, bytes.fromhex(fields["sealed_blake3"]), e)
 
 
+def check(recipient, sender, reserved: Context, evidence, size, digest):
+    """Holder check against the local reservation and actual stored bytes."""
+    v = verify(recipient, reserved.holder, reserved.hold_id, sender, reserved.permission, evidence)
+    if v.ctx != reserved or size != reserved.sealed_bytes or digest != v.t.hex() or not usable(v.p.seal_key):
+        raise Invalid("stored file")
+
+
 def _unpack(record, size):
     if len(record) != 512 or record[32:40] != _u(size):
         raise Invalid("size")

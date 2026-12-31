@@ -135,7 +135,27 @@ pub(crate) fn answer(kind: &str, v: &Value) -> Option<Value> {
             Ok(entries) => json!({"entries": v2::relays::merge(entries, v["now"].as_u64()?).len()}),
             Err(_) => json!({"refused": true}),
         },
-        // §11.11, what a recipient signs for a holder.
+        // §11.11, signed statements and reservations.
+        "hold_proof" => {
+            let evidence: v2::hold::seal::Evidence =
+                serde_json::from_value(v["evidence"].clone()).ok()?;
+            let reserved = serde_json::from_value(v["reservation"].clone()).ok()?;
+            let digest = data_encoding::HEXLOWER
+                .decode(text("digest")?.as_bytes())
+                .ok()?
+                .try_into()
+                .ok()?;
+            let valid = evidence
+                .check(
+                    text("recipient")?,
+                    text("sender")?,
+                    &reserved,
+                    v["size"].as_u64()?,
+                    &digest,
+                )
+                .is_ok();
+            json!({"valid":valid})
+        }
         "hold_permission" => match permission(v) {
             Some(read) => json!({"valid": true, "permission": read}),
             None => json!({"valid": false}),

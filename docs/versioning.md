@@ -82,7 +82,7 @@ If a release is broken, withdraw the affected archives and follow the registry c
 
 At the `v0.3.0` tag, `contract_blake3` is `4bd5b7981a183a0663c3e8f174b80640c66789b5633cd430b8a9a821d5231f83`.
 
-The last reviewed inputs have `contract_blake3` `81dc7671d6953f89c3a593a234ca96fab4afdf539e589c710c62711031f95d47`. Since `v0.3.0` they add the signed statements of the experiment `x-peerdrop-hold`, the messages that give a permission and take it back, and those that ask a holder for room: §11.11, its rule, its vectors and its reserved name. They also add one vector of `x-relay-list`, which refuses an entry written as a list. Sections 11.2 and 11.3 now point to the draft TCP binding, and `x-lan-tcp` is reserved for its pairing field. Every rule, field and vector of the baseline is unchanged.
+The last reviewed inputs have `contract_blake3` `7ae69e6e8a325dc57d8da9103ba48ee754c005de30d4b350cca051d7b1d0800c`. Since `v0.3.0` they add the signed statements of the experiment `x-peerdrop-hold`, the messages that give and withdraw permission or ask for room, and the rules for sealing and opening a file locally. These changes cover §11.11, its conformance rule, its vectors and its reserved name. They also add one vector of `x-relay-list`, which refuses an entry written as a list. Sections 11.2 and 11.3 now point to the draft TCP binding, and `x-lan-tcp` is reserved for its pairing field. Every rule, field and vector of the baseline is unchanged.
 
 CI compares the current inputs with this second value. If it changes, inspect the changes to the specification, schema, rules and vectors. Keep the tag's original digest. For a permitted extension, document the new digest and its scope, update the test to use the reviewed revision and repeat the compatibility checks. A new digest alone says nothing about whether an old peer still works.
 
@@ -109,7 +109,7 @@ Cargo does not see a change in behaviour on the wire. The notes of a release mus
 - A settings type, such as `NodeOptions`, `SendOptions`, `FetchOptions`, `FolderOptions` or `NearbyOptions`, may get a new field with a default. Make it with `..Default::default()`, or set its fields on `Default::default()`. Do not list every field.
 - The types of version 1, in `peerdrop::wire`, do not change, as that version is frozen.
 
-**A Cargo feature that starts with `unstable-` is outside all of this.** What it adds may change or go in any release, and `cargo semver-checks` leaves it out. Today that is `unstable-hold`, the signed statements and the permission messages of [§11.11](protocol/peerdrop-v2.md#1111-holding-on-a-chosen-device-x-peerdrop-hold).
+**A Cargo feature that starts with `unstable-` is outside all of this.** What it adds may change or go in any release, and `cargo semver-checks` leaves it out. Today that is `unstable-hold`, the signed statements, permission and reservation messages and local sealing of [§11.11](protocol/peerdrop-v2.md#1111-holding-on-a-chosen-device-x-peerdrop-hold).
 
 ## The command and its JSON
 
