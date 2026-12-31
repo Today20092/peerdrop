@@ -871,12 +871,14 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::atomic::AtomicU64;
 
+    use rustls::pki_types::CertificateDer;
+
     use super::*;
 
     /// A relay with a name, on a free loopback port, and its certificate.
     struct Named {
         running: Running,
-        root: rustls::pki_types::CertificateDer<'static>,
+        root: CertificateDer<'static>,
         at: SocketAddr,
         _dir: tempfile::TempDir,
     }
@@ -887,7 +889,7 @@ mod tests {
         name: String,
         listener: TcpListener,
         tls: Tls,
-        root: rustls::pki_types::CertificateDer<'static>,
+        root: CertificateDer<'static>,
         limits: Chosen,
         dir: tempfile::TempDir,
     }
@@ -1178,10 +1180,8 @@ mod tests {
         peer_of(relays.iter().map(of).collect()).await
     }
 
-    async fn peer_of(
-        relays: Vec<(String, rustls::pki_types::CertificateDer<'static>)>,
-    ) -> peerdrop::Node {
-        let pem = |(_, root): &(String, _)| {
+    async fn peer_of(relays: Vec<(String, CertificateDer<'static>)>) -> peerdrop::Node {
+        let pem = |(_, root): &(String, CertificateDer<'static>)| {
             let der = data_encoding::BASE64.encode(root);
             format!("-----BEGIN CERTIFICATE-----\n{der}\n-----END CERTIFICATE-----\n")
         };
