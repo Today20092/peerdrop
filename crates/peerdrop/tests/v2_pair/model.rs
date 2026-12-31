@@ -22,6 +22,7 @@ enum Op {
     Expire,
     Close,
     Offer,
+    Fetch,
     Probe,
     Token,
     Unpair,
@@ -29,7 +30,7 @@ enum Op {
     Restart,
 }
 
-const WEIGHTS: [(u32, Op); 13] = [
+const WEIGHTS: [(u32, Op); 14] = [
     (8, Op::PairQr),
     (8, Op::PairCode),
     (5, Op::WrongCode),
@@ -38,6 +39,7 @@ const WEIGHTS: [(u32, Op); 13] = [
     (2, Op::Expire),
     (1, Op::Close),
     (5, Op::Offer),
+    (4, Op::Fetch),
     (4, Op::Probe),
     (2, Op::Token),
     (4, Op::Unpair),
@@ -62,6 +64,14 @@ struct Pick {
     /// Whether the other device is ready for it, as its person would make it.
     opens: bool,
     older: bool,
+    /// For an offer or a fetch: who unpairs the other just before the yes.
+    unpairs: Option<By>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum By {
+    Starter,
+    Other,
 }
 
 /// A code that a device made, and what is left of it.
@@ -88,8 +98,10 @@ type R = Result<(), String>;
 
 impl Known {
     async fn new(name: &str) -> Self {
+        let device = Device::new(name).await;
+        device.person.shares();
         Self {
-            device: Device::new(name).await,
+            device,
             opened: None,
             shown: Vec::new(),
             tried: HashMap::new(),
@@ -104,6 +116,15 @@ impl Known {
 
     fn name(&self) -> &str {
         &self.device.person.name
+    }
+
+    /// Forgets `id`, as its device must.
+    fn unpaired(&mut self, id: &str) -> bool {
+        let was = self.trusts.remove(id).is_some();
+        if was {
+            self.out.insert(id.to_owned());
+        }
+        was
     }
 
     fn open(&mut self, by: Option<PairBy>) {
@@ -236,6 +257,14 @@ fn ending<T>(result: Result<T, Error>, good: &str) -> String {
     }
 }
 
+impl Person {
+    /// Shares a text from memory with everyone it did not unpair.
+    fn shares(&self) {
+        *self.share.lock().unwrap() = vec![v2::from_text("shared")];
+        self.shares_openly.store(true, Ordering::Relaxed);
+    }
+}
+
 struct Model {
     known: Vec<Known>,
     trace: Vec<String>,
@@ -255,6 +284,10 @@ impl Model {
 
     fn fail(&self, rule: &str, message: &str) -> String {
         format!("{rule}: {message}; steps={:?}", self.trace)
+    }
+
+    fn lost(&self, error: &Error) -> String {
+        self.fail("both-say-yes", &format!("no connection: {error:?}"))
     }
 
     fn both(&mut self, (one, to): (usize, usize)) -> (&mut Known, &mut Known) {
@@ -394,7 +427,68 @@ impl Model {
         Ok(())
     }
 
-    async fn offer(&mut self, pair: (usize, usize), says: &str, by_token: bool) -> R {
+    /// What happens before the yes, and whether it ends the transfer.
+    fn unpairs(&mut self, pair: (usize, usize), by: By) -> (Box<dyn FnOnce() + Send>, bool) {
+        let (one, to) = self.both(pair);
+        let (at, whom) = match by {
+            By::Starter => (one, to),
+            By::Other => (to, one),
+        };
+        let (state, id) = (at.device.state().clone(), whom.id());
+        let was = at.unpaired(&id);
+        let unpair = move || assert_eq!(state.unpair(&id).unwrap(), was);
+        (Box::new(unpair), was)
+    }
+
+    /// `one` takes the text that `to` shares with everyone it did not unpair.
+    async fn fetch(&mut self, pair: (usize, usize), yes: bool, unpairs: Option<By>) -> R {
+        let (one, to) = self.both(pair);
+        let may = !to.out.contains(&one.id());
+        let link = to.device.node.link(Mode::Pull, None).await;
+        let (node, state) = (one.device.node.clone(), one.device.state().clone());
+        let profile = one.device.person.profile();
+        let into = one.device.person.home.path().join("fetched");
+        let folder = Folder::open(&into, FolderOptions::default()).unwrap();
+        let before = files_in(&into).len();
+        let (mut unpair, mut stops) = (None, false);
+        if let Some(by) = unpairs.filter(|_| may) {
+            let (happens, ends) = self.unpairs(pair, by);
+            (unpair, stops) = (Some(happens), ends);
+        }
+        let session = node.connect_v2(&link, SOON, Some(&profile)).await;
+        let session = session.map_err(|error| self.lost(&error))?;
+        let session = session.trusting(&state).unwrap();
+        let choose = move |offer: Incoming| -> BoxFuture<v2::Chosen> {
+            let to: Box<dyn peerdrop::Destination> =
+                Box::new(folder.delivery(&offer.peer, &offer.delivery_id));
+            Box::pin(async move {
+                if let Some(happens) = unpair {
+                    happens();
+                }
+                yes.then_some((offer.items, to))
+                    .ok_or(DeclineReason::UserDeclined)
+            })
+        };
+        let options = peerdrop::FetchOptions::default();
+        let fetched = session.fetch(&state, None, options, choose).await;
+        let saved = files_in(&into).len() - before;
+        let good = may && yes && !stops;
+        let refused = matches!(fetched, Err(Error::Declined(DeclineReason::Unauthorized)));
+        if saved != usize::from(good) || (!may && !refused) {
+            let what =
+                format!("a fetch that may {may} and stops {stops} saved {saved}: {fetched:?}");
+            return Err(self.fail("unpaired-stays-out", &what));
+        }
+        Ok(())
+    }
+
+    async fn offer(
+        &mut self,
+        pair: (usize, usize),
+        says: &str,
+        by_token: bool,
+        unpairs: Option<By>,
+    ) -> R {
         let (one, to) = self.both(pair);
         let host = to.device.person.clone();
         *host.to_offers.lock().unwrap() = says.into();
@@ -406,10 +500,19 @@ impl Model {
         let link = to.device.node.link(Mode::Push, secret.clone()).await;
         let before = host.asked.lock().unwrap().len();
         let paired = to.trusts.contains_key(&one.id());
+        let (node, state) = (one.device.node.clone(), one.device.state().clone());
         let profile = one.device.person.profile();
-        let session = one.device.node.connect_v2(&link, SOON, Some(&profile));
+        let inbox = host.home.path().join("inbox");
+        let there = files_in(&inbox).len();
+        let mut stops = false;
+        if let Some(by) = unpairs.filter(|_| paired) {
+            let (happens, ends) = self.unpairs(pair, by);
+            (*host.before_yes.lock().unwrap(), stops) = (Some(happens), ends);
+        }
+        let session = node.connect_v2(&link, SOON, Some(&profile));
         let items = vec![v2::from_text("hello")];
-        let sent = session.await.unwrap();
+        let session = session.await.map_err(|error| self.lost(&error))?;
+        let sent = session.trusting(&state).unwrap();
         let sent = sent
             .send(items, secret.as_ref(), SendOptions::default())
             .await;
@@ -419,7 +522,13 @@ impl Model {
             Err(error) => format!("{error:?}"),
         };
         let asked = host.asked.lock().unwrap().len() - before;
-        if by_token {
+        if stops {
+            let refused = unpairs == Some(By::Starter) || got == "Some(Unauthorized)";
+            if files_in(&inbox).len() != there || got == "saved" || !refused {
+                let what = format!("a yes after the unpairing ended with {got}");
+                return Err(self.fail("unpaired-stays-out", &what));
+            }
+        } else if by_token {
             if got != "saved" {
                 let what = format!("a token no longer lets its holder in: {got}");
                 return Err(self.fail("pairing-is-only-that", &what));
@@ -489,11 +598,20 @@ impl Model {
             Op::Offer | Op::Token => {
                 let no = people.theirs == "no" && op == Op::Offer;
                 let says = if no { "no" } else { "yes" };
-                self.offer(pair, says, op == Op::Token).await?;
+                // A token lets in with or without the pairing, so nobody unpairs there.
+                let unpairs = pick.unpairs.filter(|_| op == Op::Offer);
+                let says = if unpairs.is_some() { "yes" } else { says };
+                self.offer(pair, says, op == Op::Token, unpairs).await?;
+            }
+            Op::Fetch => {
+                let yes = people.ours != "no" || pick.unpairs.is_some();
+                self.fetch(pair, yes, pick.unpairs).await?;
             }
             Op::Probe => {
                 let link = to.device.link().await;
-                let found = one.device.node.probe_v2(&link, SOON).await.unwrap();
+                let found = one.device.node.probe_v2(&link, SOON).await;
+                let found = found.map_err(|error| self.lost(&error))?;
+                let (one, to) = self.both(pair);
                 let name = found.map(|found| found.profile.device_name);
                 let wanted = to.trusts.contains_key(&one.id());
                 if name != wanted.then(|| to.name().to_owned()) {
@@ -503,10 +621,7 @@ impl Model {
             }
             Op::Unpair => {
                 let id = one.id();
-                let was = to.trusts.remove(&id).is_some();
-                if was {
-                    to.out.insert(id.clone());
-                }
+                let was = to.unpaired(&id);
                 if to.device.state().unpair(&id).unwrap() != was {
                     let what = "unpairing says the wrong thing";
                     return Err(self.fail("unpaired-stays-out", what));
@@ -523,6 +638,7 @@ impl Model {
                 to.stop().await;
                 let (home, key) = (to.device.person.home.clone(), to.device.key);
                 to.device = Device::start(NAMES[pair.1], home, key, None).await;
+                to.device.person.shares();
                 to.opened = None; // its screen is gone
             }
         }
@@ -562,13 +678,17 @@ fn picks(steps: usize) -> impl Strategy<Value = Vec<Pick>> {
         prop::bool::weighted(1.0 / 3.0),
     );
     let pair = prop::sample::select(PAIRS.to_vec());
-    let pick = (op, pair, people, opens, older).prop_map(|(op, pair, people, opens, older)| Pick {
-        op,
-        pair,
-        people,
-        opens,
-        older,
-    });
+    let unpairs = prop::sample::select(vec![None, None, Some(By::Starter), Some(By::Other)]);
+    let pick = (op, pair, people, opens, older, unpairs).prop_map(
+        |(op, pair, people, opens, older, unpairs)| Pick {
+            op,
+            pair,
+            people,
+            opens,
+            older,
+            unpairs,
+        },
+    );
     prop::collection::vec(pick, 1..steps)
 }
 
@@ -674,8 +794,24 @@ fn fixed_steps() {
             people,
             opens: true,
             older: false,
+            unpairs: None,
         });
         runtime.block_on(run_case(picks.collect())).unwrap();
+    }
+    // Unpaired while the person thinks.
+    for op in [Offer, Fetch] {
+        for by in [By::Starter, By::Other] {
+            let steps = [(PairQr, None), (op, Some(by)), (op, None)];
+            let picks = steps.map(|(op, unpairs)| Pick {
+                op,
+                pair: (1, 0),
+                people: yes,
+                opens: true,
+                older: false,
+                unpairs,
+            });
+            runtime.block_on(run_case(picks.into())).unwrap();
+        }
     }
 }
 

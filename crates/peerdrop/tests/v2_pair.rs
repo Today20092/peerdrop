@@ -111,6 +111,8 @@ struct Person {
     asked: Mutex<Vec<Incoming>>,
     sessions: Mutex<Vec<v2::Persistent>>,
     share: Mutex<Vec<Outgoing>>,
+    /// Whether that needs no token.
+    shares_openly: AtomicBool,
 }
 
 impl Person {
@@ -171,7 +173,8 @@ impl Host for Person {
         _: String,
         token: Option<Token>,
     ) -> BoxFuture<Result<Vec<Outgoing>, DeclineReason>> {
-        let items = token.map(|_| self.share.lock().unwrap().clone());
+        let may = token.is_some() || self.shares_openly.load(Ordering::Relaxed);
+        let items = may.then(|| self.share.lock().unwrap().clone());
         Box::pin(async { items.ok_or(DeclineReason::Unauthorized) })
     }
 
@@ -268,6 +271,7 @@ impl Device {
             asked: Mutex::default(),
             sessions: Mutex::default(),
             share: Mutex::default(),
+            shares_openly: AtomicBool::new(false),
         });
         let task = tokio::spawn({
             let (node, person) = (node.clone(), person.clone());

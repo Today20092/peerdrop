@@ -2,7 +2,7 @@
 
 The Rust and Python model tests of pairing check the same rules (v2 §11.2 and
 §11.3). Assertion names match in both. Three devices pair by code and by QR
-code, offer files, probe, unpair, restart, and are set up anew with another key.
+code, offer files, fetch, probe, unpair, restart, and are set up anew with another key.
 Their people say yes or no, give labels, replace a device, or hang up while the
 other one thinks.
 
@@ -24,7 +24,10 @@ model expects, with the right labels.
    the peer that was shown does, and that one is unpaired.
 4. `unpaired-stays-out`: The offers and probes of a peer that was unpaired,
    replaced or never paired are refused without a question, also after a
-   restart. The record of an unpaired peer stays.
+   restart. A share that is open to everyone stays closed to an unpaired peer.
+   If either side unpairs the other while a person thinks about an offer or a
+   fetch, a yes brings nothing, however soon it comes (#464). The record of an
+   unpaired peer stays.
 5. `pairing-is-only-that`: The offer of a paired peer still asks the person. A
    token lets its holder in whether or not it is paired, or was unpaired.
 

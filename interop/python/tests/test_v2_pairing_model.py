@@ -22,6 +22,7 @@ from peerdrop_py.v2 import capability, pake
 from peerdrop_py.v2.code import WORDS, Code
 from peerdrop_py.v2.negotiated import Unsupported
 from peerdrop_py.v2.pair import pair, probe
+from peerdrop_py.v2.pull import fetch
 from peerdrop_py.v2.send import push
 from peerdrop_py.v2.trust import KeyChanged
 from test_v2_pair import Device, until
@@ -74,6 +75,7 @@ class PairingMachine(RuleBasedStateMachine):
         "expire": 2,
         "close": 1,
         "offer": 5,
+        "fetch": 4,
         "probe": 4,
         "token": 2,
         "unpair": 4,
@@ -96,7 +98,14 @@ class PairingMachine(RuleBasedStateMachine):
 
     async def _device(self, name) -> Device:
         self.made += 1
-        return await Device(name, self.root / str(self.made)).start()
+        return self._shares(await Device(name, self.root / str(self.made)).start())
+
+    @staticmethod
+    def _shares(device: Device) -> Device:
+        """It shares a file with everyone that it did not unpair."""
+        device.peer.shared = device.home / "shared.txt"
+        device.peer.shared.write_text("shared")
+        return device
 
     def teardown(self):
         async def close():
@@ -250,6 +259,52 @@ class PairingMachine(RuleBasedStateMachine):
     def _open(to: Known, how: str | None):
         to.opened = to.device.peer.pairing = how
 
+    def _unpair(self, at: Known, whom: Known) -> bool:
+        """`at` unpairs `whom`. Whether it was paired."""
+        id = whom.device.peer.id
+        was = bool(at.trusts.pop(id, None))
+        if was:
+            at.out.add(id)
+        if at.device.peer.trust.unpair(id) != was:
+            self._fail("unpaired-stays-out", "unpairing says the wrong thing")
+        return was
+
+    async def _fetch(self, one: Known, to: Known, yes: bool, unpairs: str | None):
+        """`one` takes the file that `to` shares, and someone may unpair the other before the yes."""
+        may, stops = one.device.peer.id not in to.out, []
+
+        async def choose(_):
+            if unpairs:
+                await asyncio.sleep(0.01)  # the watch on the pairing has looked, and sleeps
+                stops.append(self._unpair(*((one, to) if unpairs == "starter" else (to, one))))
+            return yes
+
+        into = one.device.home / f"fetched-{len(self.trace)}"
+        # Otherwise it is hidden from those that it never met.
+        to.device.peer.contacts_only = False
+        out = await fetch(one.device.peer, self._link(to), into, choose=choose)
+        to.device.peer.contacts_only = True
+        saved = [f for f in into.glob("*") if f.is_file()]
+        if bool(saved) != (may and yes and not any(stops)) or (not may and out.get("declined") != "unauthorized"):
+            self._fail("unpaired-stays-out", f"a fetch, may={may} stops={stops}, saved {len(saved)}: {out}")
+
+    async def _late_yes(self, one: Known, to: Known, unpairs: str):
+        """The person of `to` says yes to an offer just after someone unpaired the other."""
+        device, stops = to.device, []
+
+        async def ask(_):
+            await asyncio.sleep(0.01)  # the watch on the pairing has looked, and sleeps
+            stops.append(self._unpair(*((one, to) if unpairs == "starter" else (to, one))))
+            return True
+
+        before, device.peer.ask = len(device.files()), ask
+        out = await push(one.device.peer, self._link(to), text=f"hello {len(self.trace)}")
+        device.peer.ask = device._ask
+        got = out.get("declined") or out["items"][0]["status"]
+        want = "saved" if not stops[0] else "cancelled" if unpairs == "starter" else "unauthorized"
+        if got != want or len(device.files()) - before != (want == "saved"):
+            self._fail("unpaired-stays-out", f"a yes after the unpairing ended with {got}, not {want}")
+
     async def _offer(self, one: Known, to: Known, says: str, link=None):
         device, asked = to.device, len(to.device.asked)
         device.to_offers, paired = says, one.device.peer.id in to.trusts
@@ -264,7 +319,9 @@ class PairingMachine(RuleBasedStateMachine):
         elif got != ("saved" if says == "yes" else "user_declined") or len(device.asked) != asked + 1:
             self._fail("pairing-is-only-that", f"an offer of a paired peer ended with {got}, person: {says}")
 
-    async def _act(self, name: str, one: Known, to: Known, people: People, opens: bool, older: int):
+    async def _act(
+        self, name: str, one: Known, to: Known, people: People, opens: bool, older: int, unpairs: str | None
+    ):
         device = to.device
         if name == "pair_qr":
             if opens:
@@ -290,8 +347,12 @@ class PairingMachine(RuleBasedStateMachine):
                 to.shown[-1].over = True
         elif name == "close":
             self._open(to, None)
+        elif name == "offer" and unpairs and one.device.peer.id in to.trusts:
+            await self._late_yes(one, to, unpairs)
         elif name == "offer":
             await self._offer(one, to, "no" if people.theirs == "no" else "yes")
+        elif name == "fetch":
+            await self._fetch(one, to, bool(unpairs) or people.ours != "no", unpairs)
         elif name == "probe":
             found = await probe(one.device.peer, self._link(to))
             if (found and found["device_name"]) != (device.name if one.device.peer.id in to.trusts else None):
@@ -301,24 +362,20 @@ class PairingMachine(RuleBasedStateMachine):
             addrs = loopback(device.peer.endpoint.addr().direct_addresses())
             await self._offer(one, to, "yes", replace(link, addrs=addrs))
         elif name == "unpair":
-            id = one.device.peer.id
-            if device.peer.trust.unpair(id) != (id in to.trusts):
-                self._fail("unpaired-stays-out", "unpairing says the wrong thing")
-            if to.trusts.pop(id, None):
-                to.out.add(id)
+            self._unpair(to, one)
         elif name == "new_key":  # set up anew: the same name, and nothing else of it
             await device.stop()
             self.known[self.known.index(to)] = Known(await self._device(device.name))
         elif name == "restart":
             await device.stop()
-            await device.start()
+            self._shares(await device.start())
             to.opened = None  # its screen is gone
         self._check_stores()
 
-    def step(self, name: str, pair: tuple, people: People, opens: bool, older: int):
+    def step(self, name: str, pair: tuple, people: People, opens: bool, older: int, unpairs: str | None = None):
         one, to = pair
-        self.trace.append(f"{name} {NAMES[one]}->{NAMES[to]} {people} opens={opens} older={older}")
-        act = self._act(name, self.known[one], self.known[to], people, opens, older)
+        self.trace.append(f"{name} {NAMES[one]}->{NAMES[to]} {people} opens={opens} older={older} unpairs={unpairs}")
+        act = self._act(name, self.known[one], self.known[to], people, opens, older, unpairs)
         self.loop.run_until_complete(self._in_time(act))
 
     async def _in_time(self, act):
@@ -340,9 +397,10 @@ class PairingMachine(RuleBasedStateMachine):
         ),
         opens=st.sampled_from((True, True, False)),
         older=st.sampled_from((0, 0, 1)),
+        unpairs=st.sampled_from((None, None, "starter", "other")),
     )
-    def act(self, name, pair, people, opens, older):
-        self.step(name, pair, people, opens, older)
+    def act(self, name, pair, people, opens, older, unpairs):
+        self.step(name, pair, people, opens, older, unpairs)
 
 
 TRIALS = settings(
@@ -414,6 +472,19 @@ def test_fixed_steps(tmp_path, steps):
     try:
         for name, pair_, people in steps:
             machine.step(name, pair_, people, True, 0)
+    finally:
+        machine.teardown()
+
+
+@pytest.mark.parametrize("name", ["offer", "fetch"])
+@pytest.mark.parametrize("unpairs", ["starter", "other"])
+def test_unpaired_while_the_person_thinks(tmp_path, name, unpairs):
+    PairingMachine.base_dir = tmp_path
+    machine = PairingMachine()
+    try:
+        machine.step("pair_qr", (1, 0), YES, True, 0)
+        machine.step(name, (1, 0), YES, True, 0, unpairs)
+        machine.step(name, (1, 0), YES, True, 0)
     finally:
         machine.teardown()
 
