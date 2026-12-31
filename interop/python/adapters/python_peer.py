@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from peerdrop_kit.adapter import Unsupported, event, serve, unfinished
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer
-from peerdrop_py.v2 import capability, identity, link, preview, pull, relays, route, text_intent, token
+from peerdrop_py.v2 import capability, hold, identity, link, preview, pull, relays, route, text_intent, token
 from peerdrop_py.v2.manifest import Snapshot
 from peerdrop_py.v2.send import push
 
@@ -35,6 +35,7 @@ class Adapter:
             capability.X_PREVIEW,
             "x-relay-list",
             "x-text-intent",
+            "x-peerdrop-hold",
         ]
         return {"name": "peerdrop_py", "version": "0.1.0", "storage": "durable", "experiments": experiments}
 
@@ -158,6 +159,20 @@ class Adapter:
                 except relays.Invalid:
                     return {"refused": True}
                 return {"entries": len(relays.merge([entries], input["now"]))}
+            case "hold_permission":  # §11.11
+                try:
+                    got = hold.read_permission(input["statement"], input["recipient"])
+                except hold.Invalid:
+                    return {"valid": False}
+                return {"valid": True, "permission": got._asdict()}
+            case "hold_placement":
+                permission = hold.read_permission(input["statement"], input["recipient"])
+                return {"allows": permission.allows(**input["placement"])}
+            case "hold_result":
+                try:
+                    return {"outcome": hold.read_result(input["statement"], **input["held"])}
+                except hold.Invalid:
+                    return {"outcome": None}
             case "route":
                 both = route.POLICIES[input["one"]].both(route.POLICIES[input["other"]])
                 lists: dict = {k: sorted(v, reverse=True) for k, v in both._asdict().items()}

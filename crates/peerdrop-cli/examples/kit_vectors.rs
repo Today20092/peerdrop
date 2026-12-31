@@ -135,8 +135,40 @@ pub(crate) fn answer(kind: &str, v: &Value) -> Option<Value> {
             Ok(entries) => json!({"entries": v2::relays::merge(entries, v["now"].as_u64()?).len()}),
             Err(_) => json!({"refused": true}),
         },
+        // §11.11, what a recipient signs for a holder.
+        "hold_permission" => match permission(v) {
+            Some(read) => json!({"valid": true, "permission": read}),
+            None => json!({"valid": false}),
+        },
+        "hold_placement" => {
+            let asked = &v["placement"];
+            json!({"allows": permission(v)?.allows(&v2::hold::Placement {
+                sender: asked["sender"].as_str()?,
+                holder: asked["holder"].as_str()?,
+                sealed_bytes: asked["sealed_bytes"].as_u64()?,
+                now_ms: asked["now_ms"].as_u64()?,
+            })})
+        }
+        "hold_result" => {
+            let held = v2::hold::Held {
+                hold_id: v["held"]["hold_id"].as_str()?,
+                recipient: v["held"]["recipient"].as_str()?,
+                sender: v["held"]["sender"].as_str()?,
+                sealed_blake3: v["held"]["sealed_blake3"].as_str()?,
+            };
+            let outcome = statement(v).and_then(|s| v2::hold::Outcome::read(&s, &held).ok());
+            json!({"outcome": outcome})
+        }
         _ => return None,
     })
+}
+
+fn statement(v: &Value) -> Option<v2::hold::Statement> {
+    serde_json::from_value(v["statement"].clone()).ok()
+}
+
+fn permission(v: &Value) -> Option<v2::hold::Permission> {
+    v2::hold::Permission::read(&statement(v)?, v["recipient"].as_str()?).ok()
 }
 
 #[cfg(not(target_family = "wasm"))]

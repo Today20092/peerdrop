@@ -107,8 +107,8 @@
       "description": "§11.1 names held by PeerDrop, including drafts, messages, fields and retired names. This is not a list of session capabilities.",
       "enum": [
         "x-compress-zstd", "x-content-reuse", "x-exec", "x-exec-mode", "x-pair",
-        "x-pake-confirm", "x-pake-pair", "x-pake-share", "x-preview", "x-preview_data",
-        "x-preview_request", "x-relay-list", "x-relay-list_entries", "x-relay-list_have",
+        "x-pake-confirm", "x-pake-pair", "x-pake-share", "x-peerdrop-hold", "x-preview",
+        "x-preview_data", "x-preview_request", "x-relay-list", "x-relay-list_entries", "x-relay-list_have",
         "x-relay-list_taken", "x-relay-seed", "x-short-code", "x-small-batch", "x-striped",
         "x-symlink", "x-target", "x-text-intent", "x-webrtc"
       ]

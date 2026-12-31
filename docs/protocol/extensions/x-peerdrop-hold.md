@@ -5,8 +5,9 @@ Settled for building in [#263](https://github.com/Today20092/peerdrop/issues/263
 [the five rules](#the-five-rules), [what others can learn](#what-a-holder-and-a-stranger-can-learn-or-do)
 and [the slices](#build-it-in-slices).
 [ADR 0003](../../adr/0003-offline-delivery.md) accepts the experiment. Nothing here is
-implemented, reserved or required for v2.0. The [v2 specification](../peerdrop-v2.md)
-still governs every ordinary transfer. See [alternatives and precedents](../../research-holding-2026-12-27.md).
+required for v2.0. [Slice 1](#build-it-in-slices) is built: the permission and the signed result
+([§11.11](../peerdrop-v2.md#1111-holding-on-a-chosen-device-x-peerdrop-hold)). No peer holds a file yet.
+The [v2 specification](../peerdrop-v2.md) still governs every ordinary transfer. See [alternatives and precedents](../../research-holding-2026-12-27.md).
 
 ## The promise to the sender
 
@@ -63,29 +64,9 @@ gives it. "The app" is the program that uses the PeerDrop library.
 ### Signed statements
 
 R signs two things that H passes on: a permission and a result. S signs one: the
-proof of a placement. All three use the form of the entry in
-[§11.8](../peerdrop-v2.md#118-volunteer-relays-x-relay-list), so no peer has to write JSON
-in one exact form:
-
-```text
-{ "body": base64url without padding, "sig": 128 lowercase hex characters }
-sig = Ed25519 by the signer's peer key, over: label | 0x00 | the bytes that `body` decodes to
-```
-
-| Statement | Signer | Label |
-| --- | --- | --- |
-| Permission | R | `peerdrop x-peerdrop-hold permission v1` |
-| Proof | S | `peerdrop x-peerdrop-hold proof v1` |
-| Result | R | `peerdrop x-peerdrop-hold result v1` |
-
-- A permission and a result decode to at most 512 bytes, so either fits a frame at
-  the smallest `max_control_bytes`. The sealing slice sets the bound of the proof.
-- The object follows §3.2. A missing field, a field that appears twice, another form
-  of base64url, or a bad signature makes the whole statement invalid. An invalid
-  statement counts as none.
-- A reader ignores a field that it doesn't know, and passes the bytes on unchanged. So
-  a new field can never narrow what a statement allows. A narrower one needs a new label.
-- The signer is the peer that the reader expects. It never takes the key from the body alone.
+proof of a placement. [§11.11](../peerdrop-v2.md#1111-holding-on-a-chosen-device-x-peerdrop-hold)
+has the bytes of the first two, how a signature is checked, and every field. The proof gets the same form
+and the label `peerdrop x-peerdrop-hold proof v1` in slice 4.
 
 A signature is chosen over a keyed digest because H and S must both check it
 while R is offline, and neither may be able to make one.
@@ -95,19 +76,7 @@ while R is offline, and neither may be able to make one.
 **Rule.** S uses a holder for R only under a permission that R signed before it went
 offline. It names one holder, or it says `any`: any holder that this sender picks.
 
-```json
-{ "permission_id": "7Qm2xV9sKfLr4TzB1nWc8A", "recipient": "<64 hex>", "sender": "<64 hex>",
-  "holder": "any", "max_sealed_bytes": 21474836480,
-  "signed_ms": 1798650000000, "expires_at_ms": 1801242000000 }
-```
-
-| Field | Rule |
-| --- | --- |
-| `permission_id` | An id (§3.2) with at least 128 random bits. It names the permission in R's records and gives no access |
-| `recipient`, `sender` | Peer IDs. `recipient` is the key that signed |
-| `holder` | A peer ID, or exactly `any`. Leaving it out is invalid, so that a lost field can never widen a permission. No two of the three IDs are equal |
-| `max_sealed_bytes` | The largest sealed file of one placement, at least 1 |
-| `signed_ms`, `expires_at_ms` | Unix milliseconds. `expires_at_ms` is later than `signed_ms`, by at most 7,776,000,000 (90 days) |
+It has an ID, the largest sealed size of one placement, and an end after at most 90 days.
 
 **Who consents.** R's person allows one S, with a switch that is off. `any` is a second
 switch for that S, also off. Its text has to say that devices R has never heard of
@@ -223,12 +192,7 @@ refused because R's address and presence are R's to give.
 
 ### 2. The recipient's signed result
 
-**Rule.** Only a result that R signed ends a send. What H says by itself never does.
-
-```json
-{ "hold_id": "trial-01", "recipient": "<64 hex>", "sender": "<64 hex>",
-  "sealed_blake3": "<64 hex>", "outcome": "declined", "signed_ms": 1798736400000 }
-```
+**Rule.** Only a result that R signed can end a send. What H says by itself never does.
 
 | `outcome` | R says | S then |
 | --- | --- | --- |
@@ -317,8 +281,8 @@ choose the next holder: that is the app's.
 H gives `denied` no reason, and its app may keep one for its own user. A lost answer
 to `reserve` is harmless: no file bytes went, and the room frees itself. **A lost answer to `commit`
 is not.** H may have the whole file. S asks `status` or sends `stop` until H answers. If the app
-moves on before that, two copies can be out, and the library says so. R saves only one, because
-both name the same original item.
+moves on before that, two copies can be out, and the library says so. R saves only one while it
+has its record of the original item, see [below](#sending-again-after-unconfirmed).
 
 ### 5. Stop one placement, and ask for its state
 
@@ -359,6 +323,12 @@ be asked.
 H keeps no record of a stop for an unknown ID. An earlier draft did, but strangers could fill
 a volunteer's disk with those.
 
+#### Sending again after `unconfirmed`
+
+S may send the same original item again. R saves only one copy as long as it still has its record of
+that item, which it keeps until 30 days after the deadline. After that, or if R lost its records,
+a second copy is possible. So the app asks S's person before it sends again.
+
 ## What a holder and a stranger can learn or do
 
 This assumes that H changed its software. An honest H shows less.
@@ -383,7 +353,7 @@ peers, generated files and a temporary `PEERDROP_HOME`.
 
 | | Slice | Proof |
 | --- | --- | --- |
-| **1** | **Permission and signed result.** Sign and check both statements. No message, storage or cryptography beyond Ed25519 | Shared vectors to take and refuse: wrong signer, wrong label, swapped IDs, `holder` missing, too long, too large, expired, signed in the future, a field twice, unknown outcome. The edges of Ed25519, such as an `S` that isn't reduced and a key of small order: both peers take and refuse the same. The largest permission, with an ID of 64 characters and the later key for sealing, fits 512 bytes. Rust checks what Python signed, and the other way round. The functions are marked experimental, outside the promise of a stable API |
+| **1**, built | **Permission and signed result.** Sign and check both statements. No message, storage or cryptography beyond Ed25519 | Shared vectors to take and refuse: wrong signer, wrong label, swapped IDs, `holder` missing, too long, too large, expired, signed in the future, a field twice, unknown outcome. The edges of Ed25519, such as an `S` that isn't reduced and a key of small order: both peers take and refuse the same. The largest permission, with an ID of 64 characters and the later key for sealing, fits 512 bytes. Rust checks what Python signed, and the other way round. The functions are marked experimental, outside the promise of a stable API |
 | 2 | **Give and take back.** `allow` and `revoke` between R and S, with their records | Two peers in both roles. Restart each before and after every write. Loss of either answer. Two live permissions for one S: each row of [taking it back](#taking-it-back) ends the right ones. No `any` under a policy other than `auto`. A peer without the experiment sees none of it |
 | 3 | **Ask a holder.** `reserve`, `status` and `stop`, the app's decision, its limits, and the answers of rule 4. No file bytes | S and H: full, denied, unsupported, not permitted, unreachable, a silent app. Two requests for the last room. Restart, repeated and conflicting requests, and one that comes again after `full`. A permission of another recipient |
 | 4 | **Seal and open.** The key for sealing in the permission, the segments, the proof and the envelope, as functions without network. Several AI models review it, each on its own | Vectors for both peers. Empty, one segment, exact edges. Start again at a segment without reading the ones before it. Changed source, moved, missing and cut segments, wrong recipient |
