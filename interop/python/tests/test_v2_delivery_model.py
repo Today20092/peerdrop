@@ -20,7 +20,6 @@ from peerdrop_py.peer import Peer
 from peerdrop_py.v2 import send
 from peerdrop_kit.script import loopback
 
-pytestmark = pytest.mark.usefixtures("loopback_only")
 
 DELIVERY = "d"
 ITEM = "1"

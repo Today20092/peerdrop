@@ -165,13 +165,18 @@ fn roundtrip(size: u64) {
             HoldState::Stopping
         );
     } else if (2..=4).contains(&size) {
-        let commit = sender.hold_commit(&s, id, now).unwrap().unwrap();
+        // Nothing was uploaded yet.
+        assert!(sender.hold_commit(&s, id, now, false).unwrap().is_none());
+        sender.hold_uploaded(id).unwrap();
+        // This holder did not say that it knows standby.
+        assert!(sender.hold_commit(&s, id, now, true).unwrap().is_none());
+        let commit = sender.hold_commit(&s, id, now, false).unwrap().unwrap();
         let past = now - 2 * 365 * 86_400_000;
         let again = reopen("s");
         let status = again.hold_due(&s, id, past).unwrap().unwrap().1.unwrap();
         assert_eq!(status.op, "status");
         assert_eq!(
-            again.hold_commit(&s, id, past).unwrap(),
+            again.hold_commit(&s, id, past, false).unwrap(),
             Some(commit.clone())
         );
         reply.op = "status".into();
@@ -281,7 +286,8 @@ fn roundtrip(size: u64) {
                     .unwrap();
                 assert_eq!(resumed, bytes);
             });
-        assert!(state.hold_commit(&s, id, now).unwrap().is_some());
+        state.hold_uploaded(id).unwrap();
+        assert!(state.hold_commit(&s, id, now, false).unwrap().is_some());
     } else if size == BLOCK {
         sender.hold_due(&s, id, wanted).unwrap();
         assert_eq!(

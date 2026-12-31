@@ -115,6 +115,53 @@ asyncio.run(main())
 """
 
 
+AT_THE_END = """
+import os
+
+
+async def main():
+    a, b = await iroh.Endpoint.bind(options()), await iroh.Endpoint.bind(options())
+    kept = await connected(a, b)
+    await asyncio.to_thread(peer._hold_iroh)  # it starts a loop of its own
+    # Only the thread of iroh can make a connection, and tell Python so.
+    done, _ = await asyncio.wait([asyncio.create_task(connected(a, b))], timeout=1)
+    print("reached" if done else "done", flush=True)
+    os._exit(0)  # iroh is held, so nothing here can be freed
+
+
+asyncio.run(main())
+"""
+
+
+CLOSES_AT_EXIT = """
+import atexit
+
+
+def close():
+    async def closed():
+        done, _ = await asyncio.wait([asyncio.create_task(kept[0].close())], timeout=1)
+        print("closed" if done else "held", flush=True)
+        os._exit(0)  # a held close does not end
+
+    asyncio.run(closed())
+
+
+atexit.register(close)  # before the import of peer, so it runs after the hold
+import os
+"""
+
+AN_ENDPOINT = """
+kept = []
+
+
+async def main():
+    kept.append(await iroh.Endpoint.bind(options()))
+
+
+asyncio.run(main())
+"""
+
+
 @pytest.mark.parametrize("program", [ON_A_THREAD_OF_IROH, WITH_THE_MAP_LOCKED], ids=["iroh_thread", "map_locked"])
 def test_a_collected_stream_does_not_stop_the_program(program):
     # A program of its own: with the fault it stops for good, whatever limit it has inside.
@@ -133,3 +180,18 @@ def test_a_free_that_fails_does_not_end_the_others(capsys):
     peer._to_free.put((lambda _: freed.set(), None))
     assert freed.wait(10)
     assert "a panic of iroh" in capsys.readouterr().err
+
+
+def test_no_thread_of_iroh_calls_python_at_its_end():
+    """Before 3.13.8 such a call aborts the program (#447). This shows the hold on every version."""
+    command, here = [sys.executable, "-c", SHARED + AT_THE_END], Path(__file__).parents[1]
+    ran = subprocess.run(command, cwd=here, capture_output=True, text=True, timeout=30)
+    assert (ran.returncode, ran.stdout) == (0, "done\n"), ran.stderr
+
+
+def test_only_a_python_that_would_abort_holds_iroh_at_exit():
+    """A held iroh answers no handler that comes later, so a Python without the fault goes without."""
+    command, here = [sys.executable, "-c", CLOSES_AT_EXIT + SHARED + AN_ENDPOINT], Path(__file__).parents[1]
+    ran = subprocess.run(command, cwd=here, capture_output=True, text=True, timeout=30)
+    held = sys.version_info < (3, 13, 8) and sys.platform != "win32"
+    assert (ran.returncode, ran.stdout) == (0, "held\n" if held else "closed\n"), ran.stderr

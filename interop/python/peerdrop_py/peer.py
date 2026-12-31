@@ -1,6 +1,7 @@
 """The iroh binding, the sender's and receiver's side of a transfer, and what is kept on disk."""
 
 import asyncio
+import atexit
 import ctypes
 import errno
 import json
@@ -92,6 +93,72 @@ for _kind in list(vars(iroh).values()):
     if isinstance(_kind, type) and "__del__" in vars(_kind):
         _kind.__del__ = _freed_later(_kind.__del__)
 threading.Thread(target=_free_here, name="iroh-free", daemon=True).start()
+
+
+def _called_by_iroh(frame):
+    while frame.f_back:
+        frame = frame.f_back
+    return frame.f_code.co_filename == iroh.__file__
+
+
+def _hold_iroh():
+    """Python before 3.13.8 ends a thread that calls it at its end. For a thread of iroh that aborts
+    the whole program (#447). iroh 2.0.0 runs its tasks on one thread, so a call from there that
+    does not come back stops them all. It only sleeps: what Python frees at its end cannot wake it.
+    An atexit handler from before the import of this module runs after this: it must not wait for iroh."""
+    if iroh._UniffiContinuationHandleMap._counter == iroh._UNIFFI_HANDLEMAP_INITIAL:
+        return  # iroh never ran
+    here, called = threading.get_ident(), queue.SimpleQueue()
+
+    def stay(_=None):
+        called.put(None)
+        time.sleep(1e9)
+
+    @iroh._UNIFFI_RUST_FUTURE_CONTINUATION_CALLBACK
+    def hold(_number, code):
+        if threading.get_ident() == here:
+            called.put(code)
+        else:
+            stay()
+
+    async def bound():
+        async with asyncio.timeout(1):
+            return await iroh.Endpoint.bind(
+                iroh.EndpointOptions(
+                    preset=iroh.preset_minimal(), relay_mode=iroh.RelayMode.disabled(), bind_addr="127.0.0.1:0"
+                )
+            )
+
+    def answer(ask, *of):
+        """What a thread says to that. One that stays gets the time to fall asleep first."""
+        usual = sys.getswitchinterval()
+        sys.setswitchinterval(0.5)  # until then only a thread that waits lets another one run
+        try:
+            ask(*of)
+            return called.get(timeout=1)
+        finally:
+            sys.setswitchinterval(usual)
+
+    ctypes.pythonapi.Py_IncRef(ctypes.py_object(hold))  # the thread stays inside it
+    with suppress(Exception):  # without the hold the program ends as it did before
+        answer(_to_free.put, (stay, None))  # to free is to call iroh, which may call Python
+        for _ in range(10):  # the close may be done at once, and then holds nothing
+            closing = iroh._UniffiLib.uniffi_iroh_ffi_fn_method_endpoint_close(
+                asyncio.run(bound())._uniffi_clone_handle()
+            )
+            code = iroh._UNIFFI_RUST_FUTURE_POLL_WAKE
+            while code == iroh._UNIFFI_RUST_FUTURE_POLL_WAKE:
+                code = answer(iroh._UniffiLib.ffi_iroh_ffi_rust_future_poll_void, closing, hold, 0)
+            if code is None:
+                break
+        for _ in range(1000):  # a helper thread of iroh may still be on its way out of a call
+            time.sleep(0.001)
+            if not any(map(_called_by_iroh, sys._current_frames().values())):
+                break
+
+
+if sys.version_info < (3, 13, 8) and sys.platform != "win32":
+    atexit.register(_hold_iroh)
 
 
 class _CallbackLoop:

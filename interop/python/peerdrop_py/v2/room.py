@@ -23,6 +23,7 @@ OPS = ("reserve", "status", "stop", "commit")
 LASTS = 900_000  # a reservation without an upload: 15 minutes
 LONGEST = 30 * DAY  # from a reservation to its deadline
 ANSWER = 10  # seconds that the app has
+STANDBY = 60  # seconds after the last renewal in which a copy is not presented
 # Placements of senders that the person does not know: of one sender, from one address, in all. In all
 # also at most half of the total.
 OF_SENDER, OF_ADDRESS, OF_STRANGERS = 1, 2, 8
@@ -105,13 +106,13 @@ def _echoes(request, reply) -> bool:
 
 def _reply(request, state, placed=None) -> dict:
     if placed and "file" in placed:
-        state = "held" if "evidence" in placed else "partial"
+        state = "partial" if "evidence" not in placed else "standby" if "standby" in placed else "held"
         reply = _reply(request, state)
         reply.update(upload_id=placed["request"]["upload_id"], expires_at_ms=placed["expires_at_ms"])
-        if state == "held":
-            reply["sealed_blake3"] = placed["digest"]
+        reply |= {"standby": True} if state == "partial" else {"sealed_blake3": placed["digest"]}
         return reply
-    times = {k: placed[k] for k in ("reserve_until_ms", "expires_at_ms")} if placed else {}
+    # With a placement it is `reserved`, and says that this holder can keep a copy on standby.
+    times = {k: placed[k] for k in ("reserve_until_ms", "expires_at_ms")} | {"standby": True} if placed else {}
     return {"type": TYPE, **{k: request[k] for k in ("op", "hold_id", "sender")}, "state": state, **times}
 
 
@@ -162,6 +163,7 @@ class Room(Records):
         self._ended = []
         self._writing = set()
         self._delivering: dict[str, Stops] = {}  # file name -> what stops its pick-up
+        self._renewed = {}  # file name -> when its standby was renewed, or this process first saw it
         self._idle = {}
         self.rates = {}
         self._turns = {}
@@ -199,6 +201,11 @@ class Room(Records):
             if now >= p["expires_at_ms"] or size < p["offset"] or ("evidence" in p and size != p["sealed_bytes"]):
                 p["deleting"] = "unknown"
                 changed = True
+            elif "standby" in p:
+                at = time.monotonic()
+                if at - self._renewed.setdefault(p["file"], at) >= STANDBY:
+                    del p["standby"]  # for good
+                    changed = True
             elif "evidence" not in p:
                 at = time.monotonic()
                 used = int(1000 * (at - self._idle.setdefault(p["file"], at)))
@@ -245,6 +252,7 @@ class Room(Records):
             except OSError:
                 continue
             self._idle.pop(p["file"], None)
+            self._renewed.pop(p["file"], None)
             placed.remove(p)
             if "result" in p or "evidence" in p and p["deleting"] != "unknown":
                 fields = ("sender", "hold_id", "expires_at_ms", "deleting", "result")
@@ -316,6 +324,8 @@ class Room(Records):
                 return hold.outcome(e["result"])
             if "deleting" in e or "evidence" not in e or e["request"]["recipient"] != recipient:
                 break
+            if "standby" in e:
+                return "later"
             if "pickup_id" not in e:
                 e["pickup_id"] = secrets.token_urlsafe(16)
                 self._store(totals, placed)
@@ -465,12 +475,17 @@ class Room(Records):
                 break
             r = p["request"]
             denied = _reply(request, "denied")
-            if request["standby"] or request["upload_id"] != r["upload_id"]:
+            if request["upload_id"] != r["upload_id"]:
                 return denied
             evidence = {k: request[k] for k in ("envelope", "proof")}
             if "evidence" in p:
                 if evidence != p["evidence"] or request["sealed_blake3"] != p["digest"]:
                     return denied
+                if "standby" in p and request["standby"]:
+                    self._renewed[p["file"]] = time.monotonic()
+                elif "standby" in p:
+                    del p["standby"]
+                    self._store(totals, placed)
                 return _reply(request, "held", p)
             try:
                 permission = hold.read_permission(r["permission"], r["recipient"])
@@ -485,6 +500,9 @@ class Room(Records):
             except hold.Invalid:
                 return denied
             p["evidence"] = evidence
+            if request["standby"]:
+                p["standby"] = True
+                self._renewed[p["file"]] = time.monotonic()
             self._store(totals, placed)
             return _reply(request, "held", p)
         return self._terminal(request, sender, placed) or _reply(request, "unknown")
@@ -577,8 +595,8 @@ def _uncertain_copy(p):
 
 class Placements(Records):
     """What this sender asked of holders, on disk before it is sent. Each has a `state`: `reserving`,
-    `reserved`, `full`, `denied`, `stopping`, `gone` (the holder has nothing of it), `expired`, or the
-    `outcome` that the recipient signed."""
+    `reserved`, `full`, `denied`, `standby` or `held` (the holder has the file), `stopping`, `gone` (the
+    holder has nothing of it), `expired`, or the `outcome` that the recipient signed."""
 
     kind = "holding"
 
@@ -735,14 +753,27 @@ class Placements(Records):
             self._store(sent)
 
     @whole
-    def commit(self, id, now=None):
-        """Record a possible hand-off before the first byte of commit can leave."""
+    def uploaded(self, id):
+        """The holder confirmed the transport of the whole sealed file."""
+        sent = self._load(now_ms())
+        sent[id]["uploaded"] = True
+        self._store(sent)
+
+    @whole
+    def commit(self, id, now=None, *, standby=False):
+        """Record a possible hand-off before the first byte of commit can leave. None if it can't be sent
+        now: never before the whole upload, which could not go on after it, nor on standby to a holder
+        that did not say that it knows that."""
         now = now_ms() if now is None else now
         if (self.due(id, now) or {}).get("op") != "status":
             return None
         sent = self._load(now)
         p = sent[id]
-        if p["state"] != "reserved" or not p.get("evidence") or p.get("confirmed"):
+        waits = p["state"] == "standby"
+        if not (waits or p["state"] == "reserved" and not p.get("confirmed")) or not p.get("evidence"):
+            return None
+        whole = p.get("uploaded") or p.get("commit_sent")
+        if not whole or standby and not (waits or p.get("has_standby")):
             return None
         r = p["request"]
         proof = seal.verify(r["recipient"], p["holder"], id, r["sender"], r["permission"], p["evidence"])
@@ -756,7 +787,7 @@ class Placements(Records):
             "hold_id": id,
             "upload_id": r["upload_id"],
             "sealed_blake3": p["digest"],
-            "standby": False,
+            "standby": standby,
             **p["evidence"],
         }
 
@@ -827,20 +858,24 @@ class Placements(Records):
                 placement.update(state=outcome, result=reply["result"])
         elif was in hold.OUTCOMES:
             return True  # a holder can't take it back
-        elif said[1] in ("held", "partial") and said[0] in ("reserve", "status", "commit"):
+        elif said[1] in ("standby", "held", "partial") and said[0] in ("reserve", "status", "commit"):
             if (
                 reply.get("upload_id") != placement["request"]["upload_id"]
                 or reply.get("expires_at_ms") != placement.get("expires_at_ms")
                 or was in OVER
             ):
                 return False
-            if said[1] == "held":
+            if said[1] != "partial":
                 if not placement.get("commit_sent") or reply.get("sealed_blake3") != placement.get("digest"):
                     return False
+                if said[1] == "standby" and placement.get("confirmed") == "held":
+                    return False  # there is no way back
                 if was != "stopping":
-                    placement.update(state="held", confirmed="held")
+                    placement.update(state=said[1], confirmed=said[1])
             elif placement.get("confirmed") and was != "stopping":
                 placement["state"] = "unconfirmed"
+            else:
+                placement["has_standby"] = reply.get("standby") is True
         elif said == ("commit", "denied"):
             placement["state"] = "stopping"
         elif said == ("stop", "pending"):
@@ -864,6 +899,7 @@ class Placements(Records):
                 placement["state"] = "stopping"
             elif was != "expired":
                 placement |= {"state": "reserved", "reserve_until_ms": until, "expires_at_ms": ends}
+                placement["has_standby"] = reply.get("standby") is True
         elif said in (("reserve", "full"), ("reserve", "denied")):
             if was in ("reserving", "full"):
                 placement["state"] = said[1]

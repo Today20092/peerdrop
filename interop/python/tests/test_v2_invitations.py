@@ -34,7 +34,7 @@ def require_loopback(program):
 
 
 @pytest.fixture
-def homes(built_cli, loopback_only, monkeypatch):
+def homes(built_cli, monkeypatch):
     require_loopback(built_cli)
     monkeypatch.setenv("PEERDROP_TEST_LOOPBACK", "1")
     # Remove the generated invitations and temporary identities even on failure.
