@@ -332,6 +332,13 @@ mod alone {
                     .private
                     .apply(minimal, std::slice::from_ref(relay))
                     .ok()?;
+                // The retry must also keep off LAN interfaces during loopback tests.
+                #[cfg(debug_assertions)]
+                let builder = if std::env::var_os("PEERDROP_TEST_LOOPBACK").is_some() {
+                    builder.clear_ip_transports()
+                } else {
+                    builder
+                };
                 match &relays.proxy {
                     Some(proxy) => builder.proxy_url(proxy.clone().into()),
                     None => builder,
@@ -627,6 +634,45 @@ pub(crate) mod tests {
         here.close().await;
         there.close().await;
         accepted.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_single_relay_retry_uses_the_chosen_proxy() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", proxy.local_addr().unwrap());
+        let relay = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = relay.local_addr().unwrap();
+        let here = crate::Node::start(crate::NodeOptions::default())
+            .await
+            .unwrap();
+        let dialer = Dialer::with_relays(
+            here.endpoint().clone(),
+            Private::default(),
+            Some(url.parse().unwrap()),
+        );
+        let addr = EndpointAddr::new(iroh::SecretKey::generate().public())
+            .with_ip_addr(target)
+            .with_relay_url(format!("https://{target}").parse().unwrap());
+        let options = ConnectOptions::new();
+        let tries = dialer
+            .alone
+            .one_by_one(here.endpoint(), &addr, v2::ALPN, &options);
+        let request = async {
+            let (stream, _) = proxy.accept().await.unwrap();
+            let mut line = String::new();
+            BufReader::new(stream).read_line(&mut line).await.unwrap();
+            assert_eq!(line, format!("CONNECT {target} HTTP/1.1\r\n"));
+        };
+        tokio::select! {
+            () = request => {}
+            _ = relay.accept() => panic!("retry went direct"),
+            _ = tries => panic!("retry ended before contacting the proxy"),
+            () = tokio::time::sleep(Duration::from_secs(5)) => panic!("no proxy request"),
+        }
+        here.close().await;
     }
 
     /// A lookup can find a second address long after the first look.

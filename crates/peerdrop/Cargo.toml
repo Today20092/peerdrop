@@ -52,7 +52,7 @@ hyper = { version = "1", features = ["http1", "server"], optional = true }
 iroh-relay = { version = "1.7", features = ["server"], optional = true }
 tokio-rustls-acme = { version = "0.11", optional = true }
 # Use the same proxy selection and NO_PROXY matching as reqwest.
-hyper-util = { version = "0.1.22", features = ["client-proxy"] }
+hyper-util = { version = "0.1.23", features = ["client-proxy"] }
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 iroh = "1.6"
 iroh-mainline-address-lookup = "0.6.1"

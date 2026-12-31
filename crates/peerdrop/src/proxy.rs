@@ -21,7 +21,7 @@ fn variable(upper: &str, lower: &str) -> Option<String> {
 }
 
 pub(crate) fn auto(volunteers: &[RelayUrl]) -> Proxy {
-    // All the startup destinations use HTTPS. Match reqwest's precedence and CGI guard.
+    // Match reqwest's precedence and CGI guard for HTTPS destinations.
     if std::env::var_os("REQUEST_METHOD").is_some() {
         return Proxy::Direct;
     }
@@ -42,10 +42,15 @@ pub(crate) fn auto(volunteers: &[RelayUrl]) -> Proxy {
     } else {
         N0_DNS_PKARR_RELAY_PROD
     };
-    choose(&text, &Matcher::from_env(), lookup, relays)
+    let except = variable("NO_PROXY", "no_proxy").unwrap_or_default();
+    choose(&text, &except, lookup, relays)
 }
 
-fn choose(text: &str, matcher: &Matcher, lookup: &str, relays: &[RelayUrl]) -> Proxy {
+fn choose(text: &str, except: &str, lookup: &str, relays: &[RelayUrl]) -> Proxy {
+    // A lossy matcher can intercept via ALL_PROXY even when it rejected HTTPS_PROXY.
+    let Ok(matcher) = Matcher::builder().https(text).no(except).build_strict() else {
+        return Proxy::Invalid;
+    };
     // Reject paths before RelayUrl parsing: normalising a path can log the full URL.
     let (scheme, authority) = text.split_once("://").unwrap_or(("http", text));
     if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
@@ -90,15 +95,8 @@ mod tests {
     fn one_proxy_must_fit_the_lookup_and_every_relay() {
         let proxy = "http://user:generated@127.0.0.1:3128";
         let relays =
-            ["https://first.example", "https://second.example"].map(|url| url.parse().unwrap());
-        let route = |except: &str| {
-            let matcher = Matcher::builder()
-                .https(proxy)
-                .no(except)
-                .build_strict()
-                .unwrap();
-            choose(proxy, &matcher, "https://lookup.example/pkarr", &relays)
-        };
+            ["https://first.example", "https://second.example."].map(|url| url.parse().unwrap());
+        let route = |except: &str| choose(proxy, except, "https://lookup.example/pkarr", &relays);
         assert!(matches!(route("127.0.0.1,localhost"), Proxy::Use(_)));
         assert!(matches!(route(".example"), Proxy::Direct));
         assert!(matches!(route("*"), Proxy::Direct));
@@ -111,9 +109,7 @@ mod tests {
         for (prefix, expected) in [("", "http"), ("HtTp://", "http"), ("HTTPS://", "https")] {
             for login in ["", "user:generated%40value@"] {
                 let text = format!("{prefix}{login}proxy.example:3128");
-                let matcher = Matcher::builder().https(&text).build_strict().unwrap();
-                let Proxy::Use(proxy) = choose(&text, &matcher, "https://lookup.example", &[])
-                else {
+                let Proxy::Use(proxy) = choose(&text, "", "https://lookup.example", &[]) else {
                     panic!("expected a proxy");
                 };
                 assert_eq!(proxy.scheme(), expected);
@@ -126,11 +122,8 @@ mod tests {
 
     #[test]
     fn invalid_proxy_never_reaches_iroh() {
-        let matcher = Matcher::builder()
-            .https("http://localhost")
-            .build_strict()
-            .unwrap();
         for text in [
+            "proxy.example:3128/",
             "ftp://user:generated@localhost",
             "http://user:generated@:8080",
             "https://user:generated@localhost:broken",
@@ -138,7 +131,7 @@ mod tests {
             "http://user:generated@localhost/path",
         ] {
             assert!(matches!(
-                choose(text, &matcher, "https://lookup.example", &[]),
+                choose(text, "", "https://lookup.example", &[]),
                 Proxy::Invalid
             ));
         }
