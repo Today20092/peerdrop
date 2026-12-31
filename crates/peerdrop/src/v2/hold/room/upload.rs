@@ -552,6 +552,10 @@ mod receive;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
+mod model;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use crate::v2::hold::seal::{self, Item, Sealer};
