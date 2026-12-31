@@ -291,9 +291,13 @@ struct Receiver {
     task: tokio::task::JoinHandle<()>,
 }
 
+/// The receiver needs its port again after each restart. Systems give out ports from
+/// 32768 up by themselves, so below that no other test gets it meanwhile.
 fn free_port() -> u16 {
-    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-    socket.local_addr().unwrap().port()
+    let start = 20_000 + (std::process::id() % 10_000) as u16;
+    (start..32_768)
+        .find(|port| UdpSocket::bind(("127.0.0.1", *port)).is_ok())
+        .unwrap()
 }
 
 impl Receiver {
@@ -486,6 +490,14 @@ impl Model {
     }
 
     async fn spawn_receiver(&mut self) -> R {
+        // iroh gives the port back a moment after the last clone of the old node is gone.
+        let free = async {
+            while UdpSocket::bind(("127.0.0.1", self.port)).is_err() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        let free = tokio::time::timeout(Duration::from_secs(10), free).await;
+        free.expect("the stopped receiver gives its port back");
         let dead = Arc::new(AtomicBool::new(false));
         let gate = Arc::new(Gate::new(dead));
         let recv = Receiver::start(
