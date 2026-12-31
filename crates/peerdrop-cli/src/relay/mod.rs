@@ -109,7 +109,8 @@ pub struct Settings {
     /// `--relay` and `--ca`. Such a relay is never announced
     #[arg(long, value_name = "IPV4")]
     pub address: Option<String>,
-    /// The certificate chain in PEM, if you bring your own
+    /// The certificate chain in PEM, if you bring your own. Restart the relay
+    /// after you renew it
     #[arg(long, value_name = "FILE", requires = "cert_key")]
     pub cert: Option<PathBuf>,
     /// The key of --cert, in PEM

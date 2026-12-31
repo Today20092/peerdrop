@@ -587,7 +587,7 @@ peerdrop relay install
 | You have | Options | Who can use it |
 | --- | --- | --- |
 | A domain name that leads to this machine | `--name NAME` | Every device and browser. Let's Encrypt gives the certificate, and for that the name's port 443 must arrive at the relay |
-| A name and your own certificate | `--name NAME --cert FILE --cert-key FILE` | Every device that trusts the certificate. Any port |
+| A name and your own certificate | `--name NAME --cert FILE --cert-key FILE` | Every device that trusts the certificate. Any port. The relay reads the files when it starts, so restart it after you renew them |
 | Only an IPv4 address | `--address IPV4 --cert FILE --cert-key FILE` | Your own devices, with `--relay` and `--ca` ([above](#use-only-your-own-servers)) |
 | Nothing | `--address IPV4 --insecure-http` | Tests. Everyone on the way can see which devices talk |
 
