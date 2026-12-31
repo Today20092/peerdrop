@@ -21,7 +21,7 @@
 //! confirms custody. H checks [`seal::Evidence::check`]. R uses
 //! [`State::open_hold_file`](crate::state::State::open_hold_file) with a private partial.
 //! Report a detected backup restore with [`State::invalidate_restored_holds`](crate::state::State::invalidate_restored_holds)
-//! before any further use. Use one process per store.
+//! before any further use.
 //!
 //! A holder opens its room with
 //! [`State::open_hold_room`](crate::state::State::open_hold_room) and answers

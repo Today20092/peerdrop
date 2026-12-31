@@ -296,6 +296,10 @@ impl Storage for Dying {
         Ok(())
     }
 
+    fn exclusive(&self) -> state::Result<Box<dyn std::any::Any>> {
+        self.files.exclusive()
+    }
+
     fn remove(&self, key: &str) -> state::Result<()> {
         self.write(key, || self.files.remove(key))
     }

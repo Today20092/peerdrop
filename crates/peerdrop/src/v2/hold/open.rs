@@ -6,7 +6,7 @@ use super::{
     seal::{Context, Evidence, Item, Verified},
 };
 use crate::now_ms;
-use crate::state::{Result, State, StateError, lock};
+use crate::state::{Result, State, StateError};
 use crate::v2::Trust;
 use iroh::SecretKey;
 use serde::{Deserialize, Serialize};
@@ -100,7 +100,7 @@ impl State {
                 shown.permission,
             )
             .map_err(StateError::new)?;
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         Ok(v.record(self)?.1.result)
     }
 
@@ -129,7 +129,7 @@ impl State {
             .map_err(StateError::new)?;
         // A lost reply can outlive the key, clock or deadline. No policy callback under peers.
         {
-            let _peers = lock(&self.peers);
+            let _peers = self.alone()?;
             if let Some(result) = v.record(self)?.1.result {
                 return Ok(Opening::Result(result));
             }
@@ -138,7 +138,7 @@ impl State {
             return Err(StateError::new(Invalid));
         }
         let private = {
-            let _peers = lock(&self.peers);
+            let _peers = self.alone()?;
             let (name, mut record) = v.record(self)?;
             if let Some(result) = record.result {
                 return Ok(Opening::Result(result));
@@ -170,7 +170,7 @@ impl State {
         if !allowed(&v.ctx) {
             return Err(StateError::new(Invalid));
         }
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         if v.record(self)?.1.result.is_some() || v.current(self, now_ms())? != Some(*private) {
             return Err(StateError::new(Invalid));
         }

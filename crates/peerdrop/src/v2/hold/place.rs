@@ -305,7 +305,7 @@ impl State {
         if !(1..=MAX_INT).contains(&sealed_bytes) || !(now + 1..=MAX_INT).contains(&expires_at_ms) {
             return Err(StateError::new(Invalid));
         }
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         let placement = Placement {
             sender: me,
             holder,
@@ -384,7 +384,7 @@ impl State {
     /// Call before using a restored store. Retry on error before resuming any holding.
     /// Restored permissions need fresh consent. Unfinished copies need a stop, never a retry.
     pub fn invalidate_restored_holds(&self) -> Result<()> {
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         self.invalidate_restored_permissions()?;
         let mut sent = self.holds_sent(now_ms())?;
         for entry in &mut sent {
@@ -398,7 +398,7 @@ impl State {
 
     /// Forget only the local record. This cannot recall a copy at a holder.
     pub fn forget_hold(&self, id: &str) -> Result<bool> {
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         let mut sent = self.holds_sent(now_ms())?;
         let Some(at) = sent.iter().position(|s| s.placement.hold_id == id) else {
             return Ok(false);
@@ -410,7 +410,7 @@ impl State {
 
     /// Unresolved commits stay until a final answer or an explicit forget.
     pub fn hold_placements(&self) -> Result<Vec<HoldPlacement>> {
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         let now = now_ms();
         Ok(self
             .holds_sent(now)?
@@ -498,7 +498,7 @@ impl State {
         id: &str,
         change: impl FnOnce(&HoldPlacement, &mut Sealing) -> Result<T>,
     ) -> Result<T> {
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         let now = now_ms();
         let mut sent = self.holds_sent(now)?;
         let entry = sent
@@ -569,7 +569,7 @@ impl State {
     }
 
     pub(crate) fn hold_commit(&self, me: &str, id: &str, now: u64) -> Result<Option<HoldMessage>> {
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         let mut sent = self.holds_sent(now)?;
         let Some(entry) = sent.iter_mut().find(|s| s.placement.hold_id == id) else {
             return Ok(None);
@@ -623,7 +623,7 @@ impl State {
     /// [`Persistent::settle_hold`](crate::v2::Persistent::settle_hold) tells the
     /// holder. False if it is over already, or not here.
     pub fn stop_hold(&self, hold_id: &str) -> Result<bool> {
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         let stop = |placement: &mut HoldPlacement| {
             let on = !placement.is_over();
             if on {
@@ -681,7 +681,7 @@ impl State {
         hold_id: &str,
         now_ms: u64,
     ) -> Result<Option<(String, Option<HoldMessage>)>> {
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         let sent = self.holds_sent(now_ms)?;
         let Some(entry) = sent.iter().find(|s| s.placement.hold_id == hold_id) else {
             return Ok(None);
@@ -724,7 +724,7 @@ impl State {
         reply: &HoldMessage,
         now_ms: u64,
     ) -> Result<Option<HoldPlacement>> {
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         let same = |m: &HoldMessage| (m.op.clone(), m.hold_id.clone(), m.sender.clone());
         let Some(hold_id) = asked
             .hold_id

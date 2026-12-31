@@ -44,7 +44,7 @@ impl State {
         let pace = bytes_per_second
             .and_then(std::num::NonZeroU64::new)
             .map(crate::control::Pace::new);
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         if let Some((sender, id)) = placement {
             if !self.shelf()?.placed.iter().any(|p| p.is(sender, id)) {
                 return Err(StateError::new("unknown placement"));
@@ -64,7 +64,7 @@ impl State {
     /// Actual sealed bytes through the last durable checkpoint, including retries.
     /// This excludes unused credit and bytes lost in a crash.
     pub fn hold_received(&self, sender: &str, id: &str) -> Result<Option<u64>> {
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         Ok(self
             .shelf()?
             .placed
@@ -189,8 +189,10 @@ impl State {
             return;
         }
         {
-            let _peers = lock(&self.peers);
-            if let Ok(shelf) = self.live_shelf(crate::now_ms()) {
+            let alone = self.alone();
+            if alone.is_ok()
+                && let Ok(shelf) = self.live_shelf(crate::now_ms())
+            {
                 let _ = self.remove_orphans(&shelf);
             }
         }
@@ -235,7 +237,7 @@ impl State {
         if from != sender {
             return Ok(say(UNKNOWN));
         }
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         let now = clock();
         let mut shelf = self.live_shelf(now)?;
         if shelf.pending(from, id) {
@@ -339,7 +341,7 @@ impl State {
         clock: impl FnOnce() -> u64,
     ) -> std::result::Result<Stage, Error> {
         use crate::wire::DeclineReason::{Busy, StorageFull, Unauthorized};
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         let now = clock();
         let mut shelf = self.live_shelf(now)?;
         let asked = Asked::of(reservation).ok_or(Error::Unexpected)?;
@@ -425,7 +427,7 @@ impl Stage {
     }
 
     fn update(&self, now: u64, change: impl FnOnce(&mut Upload, u64) -> Result<()>) -> Result<()> {
-        let _peers = lock(&self.state.peers);
+        let _peers = self.state.alone()?;
         let mut shelf = self.state.shelf()?;
         self.state.count_idle(&mut shelf, Instant::now());
         let (u, size) = shelf

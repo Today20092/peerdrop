@@ -355,7 +355,7 @@ impl State {
     /// uploads and held copies. Turning off strangers drops theirs. Failed
     /// deletions remain charged until cleanup. A smaller room keeps existing files.
     pub fn open_hold_room(&self, room: Option<HoldRoom>) -> Result<()> {
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         let mut shelf = match self.shelf() {
             Ok(shelf) => shelf,
             Err(_) if room.is_none() => {
@@ -380,7 +380,7 @@ impl State {
     /// Drop a reservation, upload or held copy. Returns false if absent.
     /// A file still awaiting deletion stays charged and cannot be served.
     pub fn drop_hold(&self, sender: &str, id: &str) -> Result<bool> {
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         let mut shelf = self.shelf()?;
         let Some(at) = shelf.placed.iter().position(|p| p.is(sender, id)) else {
             return Ok(false);
@@ -392,13 +392,13 @@ impl State {
 
     /// The room that is open.
     pub fn hold_room(&self) -> Result<Option<HoldRoom>> {
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         Ok(self.shelf()?.room)
     }
 
     /// What this peer holds or reserves now, for everybody.
     pub fn hold_usage(&self) -> Result<HoldUsage> {
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         Ok(usage(self.live_shelf(crate::now_ms())?.charged()))
     }
 
@@ -566,7 +566,7 @@ impl State {
                 .map(Box::new)
                 .map(Step::Say);
         }
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         let now_ms = clock();
         if message.op != RESERVE {
             return Ok(Step::Say(Box::new(
@@ -625,7 +625,7 @@ impl State {
             HoldAnswer::Full => return no(FULL),
             HoldAnswer::Denied => return no(DENIED),
         };
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         let now_ms = clock();
         let mut shelf = self.live_shelf(now_ms)?;
         let known = match self.hold_admits(&asked, from, &shelf)? {

@@ -3,9 +3,6 @@
 //! The recipient's person chooses with [`State::choose_holders`]. The app calls
 //! [`Persistent::settle_holding`] whenever a session with that sender starts,
 //! and after a new choice. The sender's library answers by itself.
-//!
-//! shortcut: as for tokens, one process answers for a store. Lock the store
-//! itself if several ever have to.
 
 use std::collections::BTreeMap;
 
@@ -15,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::{Holder, Invalid, MAX_AHEAD_MS, MAX_INT, MAX_LIFE_MS, Permission, Statement, hex};
 use crate::control::Error;
 use crate::now_ms;
-use crate::state::{Result, State, StateError, lock};
+use crate::state::{Result, State, StateError};
 use crate::v2::{PairedPeer, Trust};
 use crate::wire::valid_id;
 
@@ -437,7 +434,7 @@ impl State {
         if choice.as_ref().is_some_and(|c| !c.fits(me, sender)) {
             return Err(StateError::new(Invalid));
         }
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         self.change_book(now_ms(), |book| {
             match choice {
                 Some(choice) => book.choices.insert(sender.to_owned(), choice),
@@ -459,7 +456,7 @@ impl State {
     /// cannot know that a permission was taken back.
     pub fn is_permitted(&self, permission_id: &str, holder: &str) -> Result<bool> {
         let unpaired = |p: PairedPeer| p.trust == Trust::Revoked;
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         let now = now_ms();
         let book = self.change_book(now, |_| Ok(()))?;
         let live = |g: &Given| {
@@ -510,7 +507,7 @@ impl State {
         tried: &[String],
         now_ms: u64,
     ) -> std::result::Result<Option<Due>, Error> {
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         let mut holders = Vec::new();
         let book = self.change_book(now_ms, |book| {
             let Some(choice) = book.choices.get(sender).cloned() else {
@@ -563,7 +560,7 @@ impl State {
 
     /// The sender confirmed that it stopped using this permission.
     pub(crate) fn holding_ended(&self, permission_id: &str) -> Result<()> {
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         let told = |g: &Given| g.ended && g.permission_id == permission_id;
         self.change_book(now_ms(), |book| {
             book.given.retain(|g| !told(g));
@@ -617,7 +614,7 @@ impl State {
         me: &str,
         from: &str,
     ) -> std::result::Result<Option<(HoldMessage, bool)>, Error> {
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         let key = taken_from(from);
         // A stranger could fill the disk.
         let known = self.paired(from)?.is_some();
@@ -707,6 +704,44 @@ mod tests {
         }
         assert_eq!(live(&state).len(), 12);
         state
+    }
+
+    /// Runs itself again as other processes, which all change one record.
+    #[test]
+    #[cfg(not(target_family = "wasm"))]
+    fn processes_that_share_a_store_undo_nothing() {
+        const STORE: &str = "PEERDROP_TEST_SHARED_STORE";
+        const EACH: u8 = 25;
+        let act = |dir: &std::path::Path, part: u8| {
+            let state = State::new(crate::state::Files::open(dir).unwrap());
+            for n in 0..EACH {
+                let sender = id(100 + part * EACH + n);
+                let chosen = Some(choice(&[H], false));
+                state.choose_holders(&id(R), &sender, chosen).unwrap();
+            }
+        };
+        if let Ok(store) = std::env::var(STORE) {
+            let (part, dir) = store.split_once(' ').unwrap();
+            return act(dir.as_ref(), part.parse().unwrap());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let name = "v2::hold::give::tests::processes_that_share_a_store_undo_nothing";
+        let run = |part: u8| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name])
+                .env(STORE, format!("{part} {}", dir.path().display()))
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let children = [run(1), run(2), run(3)];
+        act(dir.path(), 0);
+        for mut child in children {
+            assert!(child.wait().unwrap().success());
+        }
+        let state = State::new(crate::state::Files::open(dir.path()).unwrap());
+        let book: Book = state.get(GIVEN).unwrap().unwrap();
+        assert_eq!(book.choices.len(), 4 * usize::from(EACH));
     }
 
     #[test]

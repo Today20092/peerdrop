@@ -12,7 +12,7 @@ use crate::control::Error;
 use crate::link::Link;
 use crate::now_ms;
 use crate::path::clean_text;
-use crate::state::{Result, State, lock};
+use crate::state::{Result, State};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -127,7 +127,7 @@ impl State {
     /// A token that the peer holds still opens its folder after that: revoke it
     /// too, if the peer should get nothing any more.
     pub fn unpair(&self, peer: &str) -> Result<bool> {
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         self.revoke_peer(peer)
     }
 
@@ -158,7 +158,7 @@ impl State {
         claims: &str,
         how: &PairAs,
     ) -> std::result::Result<PairedPeer, Error> {
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         self.pin_at(link, claims, how, now_ms())
     }
 
@@ -175,7 +175,7 @@ impl State {
         label: &str,
         paired_ms: u64,
     ) -> std::result::Result<PairedPeer, Error> {
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         if let Some(known) = self.paired(&link.peer)? {
             return Ok(known);
         }
