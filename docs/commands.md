@@ -603,6 +603,16 @@ Unless you bind to loopback or pass `--no-port-mapping`, the relay asks the rout
 | `--total-rate` | `4M` | All traffic together, counted in and out as your line counts it |
 | `--cap` and `--cap-period day` or `month` | `100G` a month | The bytes of one period, in UTC. Once reached, the relay carries nothing until the next period |
 
+**Limits that fit your line.** Look up the upload speed in your contract or in your router, in Mbit/s, and name it. The `ready` line then holds `suggested_limits`:
+
+```sh
+peerdrop relay run --name relay.example.org --save --upload-mbit 10
+```
+
+For 10 Mbit/s it suggests a total of 1,250,000 bytes per second, 625,000 for one device and 32,000,000,000 bytes a month. The relay counts each byte twice, in and out, so this total uses at most half of your upload. The cap lasts for about 7 hours a month at that rate, and it is never above the default of `100G`. If your provider allows less data, choose a lower cap.
+
+This is a suggestion. The command sets none of these limits, sends no test traffic and does not keep the speed. To use them, stop the relay and run it again with `--total-rate`, `--device-rate`, `--cap`, `--cap-period month` and `--save`.
+
 The relay also holds at most 1,024 connections at once, and 64 from one address or one IPv6 `/64` network. Connections from the relay's own computer have only the first limit, because a tunnel or proxy there brings everybody. A connection that has not become a relay client after 30 seconds ends.
 
 Probes and failed connections count toward the total rate and data cap. Anyone who can reach the relay can use up that cap. If the relay is for a private network, limit who can reach its listening port.
@@ -612,6 +622,12 @@ Probes and failed connections count toward the total rate and data cap. Anyone w
 **Whether it works.** `relay check URL` reaches any relay from the machine it runs on. The URL starts with `https://`. `relay check` without a URL asks another relay to reach yours from outside and gives the reason if it cannot: `closed`, `certificate`, `not_relay`, `wrong_key` or `private`. Many routers do not lead a home's own public address back inside, so a check from the same network proves nothing. With no other relay to ask, the reason is `no_checker`: run `relay check URL` on a machine elsewhere.
 
 **Being found (experiment).** With `--announce`, the relay signs an entry with its key, address and limits, lists it, sends it to the relays it knows, and passes on theirs ([specification, §11.8](protocol/peerdrop-v2.md)). A relay that receives an entry first reaches that relay itself. It is off by default: nobody outside the project has reviewed the signing yet, and a device uses the list only when you ask it to (see below). `--seed FILE` names the first relays to ask.
+
+`relay status` shows how that went. `announced` says whether another relay has the entry now. If the last round brought none, `announce_problem` says why:
+
+- `no_checker`: no other relay is known or answered, so nobody has checked this one. That is normal for the first relay.
+- `busy`: a relay answered and had no time to check.
+- Any other word is a reason of `relay check`: that relay could not reach this one. This relay then leaves its own list until another one reaches it. A relay that was reached before leaves only after three refused rounds in a row, which takes at least 20 minutes.
 
 **Using such relays (experiment).** A device that sends, fetches or serves with `--experimental-volunteer-relays` takes its relays from the list in place of the public ones:
 
@@ -664,6 +680,9 @@ Approval covers one run of `retry`. If an approved retry cannot connect, or a re
 
 - For `connection_lost`, `timeout` or `items_failed`, follow [the recovery advice](#give-it-to-an-ai-agent). If `items.counts.skipped` is positive, stop and review the receiver's selection.
 - `no_route`: the `--route-policy` of one side allows no connection between these two, or your own relay does not answer. Get both on the same network, check your servers, or choose another route. If it was lost in the middle of a transfer, what arrived is kept, and `peerdrop retry ID` goes on from there.
+- `unsupported`, exit code 3: `message` says which of two cases it is.
+  - What answered there speaks no PeerDrop version that yours offered. It did not prove who it is, so it can also be another program at an old address of the device. Start or update PeerDrop there, then run `peerdrop retry ID`. Up to version 0.3.2 this was `connection_lost` with exit code 6, and the command tried again by itself.
+  - The other device answered that it cannot do this, or can take none of the items.
 - `unconfirmed`: run `peerdrop check ID`. It asks the receiver and sends nothing.
 - `token_invalid`, `token_expired` or `token_used_up`: the link is over. Ask for a new one.
 - `user_declined`: a person said no. Stop.
@@ -692,7 +711,7 @@ peerdrop send ./backup.tar --to inbox.secret --trace-out trace.jsonl
 
 `doctor` checks this computer and its network, and says what is wrong. `--trace-out` writes what happens in one transfer to a new file; `fetch`, `retry` and `serve` have it too. Both hold only numbers and words from a fixed list. Peers and transfers are numbered. There is no name, address, id, link, token or file name in them, so you can put them in a [bug report](https://github.com/Today20092/peerdrop/blob/main/docs/report-a-bug.md). Don't post other output: it names your files and devices.
 
-`doctor.connections` counts outgoing `send` and `fetch` attempts, including retries, even without a trace. Each connected session counts once under its last observed path (`loopback`, `private`, `shared`, `public`, `relay` or `volunteer_relay`). This includes a retry that checks a receipt and stops before another offer. If the session connected but the path is unknown, it counts under `other`. A failed dial counts under `no_route`, `timeout` or `connection_lost`. A relay that gives way to a direct path adds one to `relay_to_direct` separately.
+`doctor.connections` counts outgoing `send` and `fetch` attempts, including retries, even without a trace. Each connected session counts once under its last observed path (`loopback`, `private`, `shared`, `public`, `relay` or `volunteer_relay`). This includes a retry that checks a receipt and stops before another offer. If the session connected but the path is unknown, or what answered speaks no common PeerDrop version, it counts under `other`. A failed dial counts under `no_route`, `timeout` or `connection_lost`. A relay that gives way to a direct path adds one to `relay_to_direct` separately.
 
 `direct_percent` is the share of known final paths that were direct, rounded down to a whole percent, or zero if none are known. Failed dials, unknown paths and path changes stay out of the denominator. The owner-only file `$PEERDROP_HOME/connections.json` holds only eleven lifetime counts (at most 232 bytes). Remove it between transfers to start over. If it cannot be read, `connections` is `null`. A failure to save counts leaves the transfer alone. Nothing is sent automatically.
 

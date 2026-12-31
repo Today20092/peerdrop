@@ -244,7 +244,7 @@ impl Peer {
                         Error::Cancelled => "cancelled",
                         Error::Declined(DeclineReason::UserDeclined) => "declined",
                         Error::Declined(_) => "refused",
-                        Error::Unsupported(_) => "unsupported",
+                        Error::Unsupported(_) | Error::Incompatible => "unsupported",
                         Error::NoRoute(_) => "no_route",
                         _ => "unavailable",
                     };

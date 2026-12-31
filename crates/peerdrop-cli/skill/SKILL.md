@@ -78,6 +78,7 @@ Every transfer has an `id`. Continue with that ID to avoid a second copy. `check
 | `connection_lost`, `timeout`, `items_failed`, `paused` | If `recovery` is `retry`, use `peerdrop retry ID`. `resumed_bytes` is what was there already |
 | `unconfirmed`, or your own process died before it answered | Run `peerdrop check ID`. It asks the receiver and sends nothing. Stop at `arrived`. For `confirm_copy` ask the user before allowing a duplicate with `--accept-copy` |
 | `no_route` | Neither side can establish a permitted route. Keep the policy. Tell the user and retry with the same ID when the network returns |
+| `unsupported` | `message` says why: what answered there speaks no common PeerDrop version, or the other device cannot take this. The first can also be another program at an old address, so never say that the device is out of date. In that case ask the user to start or update PeerDrop there, then use `peerdrop retry ID` |
 | `source_changed` | A file was written again since the first attempt, even if its bytes are the same. Run `peerdrop check ID` first. If it says `arrived`, the earlier version was delivered: report that. Send under a new ID only when the user wants the new version too |
 | `delivery_gone`, `delivery_conflict` | The content is another one now. Start a new transfer, and say so to the user |
 | `token_invalid`, `token_expired`, `token_used_up` | The permission is over. Ask its owner for a new link, then start a new transfer with it; trying again cannot help |
@@ -158,7 +159,7 @@ After `relay_not_allowed`, show the user the `relay` that the ticket names and a
 
 ## Run a relay for other people
 
-Only when the user asks to host one. A relay carries other people's encrypted traffic on the user's line, so the limits are the user's choice: ask for them, or keep the defaults and say what they are.
+Only when the user asks to host one. A relay carries other people's encrypted traffic on the user's line, so the limits are the user's choice: ask for them, or keep the defaults and say what they are. If the user knows the upload speed of the line, add `--upload-mbit MBIT` to `relay run`. The `ready` line then has `suggested_limits`, which are not set. Show them, and pass them as options only if the user agrees.
 
 For a test on this computer alone, with the user's certificate for 127.0.0.1, run `peerdrop relay run --address 127.0.0.1 --bind 127.0.0.1 --cert CERT_FILE --cert-key KEY_FILE --no-port-mapping --save`. Pass the key file by name. Never read it. `--address` alone does not restrict the listener. Check `relay status` locally. Skip outside checks and announcements.
 

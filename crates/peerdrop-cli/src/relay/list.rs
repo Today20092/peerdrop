@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use iroh::SecretKey;
@@ -38,6 +37,61 @@ const ASK_A_ROUND: usize = 8;
 /// The relays of one network (IPv4 `/24`, IPv6 `/48`) that this one takes, so
 /// that no single party fills the list. A peer uses at most two of them.
 const FROM_ONE_NETWORK: usize = 4;
+/// The refused rounds in a row after which a relay that was reached before
+/// leaves its own list. A refused round is repeated after 10 minutes, so a
+/// router that restarts or an address that changes has 20 minutes.
+const LOST_AFTER: u32 = 3;
+/// Why no relay took the entry: none is known, or none that was asked answered.
+const NO_CHECKER: &str = "no_checker";
+
+/// The reason in an answer, by the words of §11.8. The answer comes from a
+/// stranger, so nothing else of it is kept or shown.
+fn refusal(said: Option<&String>) -> &'static str {
+    ["closed", "certificate", "not_relay", "wrong_key", "private"]
+        .into_iter()
+        .find(|word| said.is_some_and(|said| said == word))
+        .unwrap_or("busy")
+}
+
+/// What other relays said of this one, over the rounds of announcing.
+struct Heard {
+    /// When the last entry that a relay took ends, in seconds since 1970.
+    until: Option<u64>,
+    /// The rounds in a row in which relays refused the entry and none took it.
+    refused: u32,
+    /// Why no relay took the entry in the last round.
+    problem: Option<&'static str>,
+}
+
+impl Heard {
+    fn nothing() -> Self {
+        Self {
+            until: None,
+            refused: 0,
+            problem: Some(NO_CHECKER),
+        }
+    }
+
+    fn taken(&mut self, until: u64) {
+        *self = Self {
+            until: Some(until),
+            refused: 0,
+            problem: None,
+        };
+    }
+
+    /// Nobody to ask, or nobody with time for it, says nothing of this relay.
+    fn not_taken(&mut self, problem: &'static str) {
+        self.refused += u32::from(![NO_CHECKER, "busy"].contains(&problem));
+        self.problem = Some(problem);
+    }
+
+    /// Whether this relay may stand in its own list. The first relay of all has
+    /// nobody who could check it, so it may until somebody could not reach it.
+    fn listed(&self) -> bool {
+        self.refused < if self.until.is_some() { LOST_AFTER } else { 1 }
+    }
+}
 
 /// What the checks of other relays may reach. A release has one of these: the
 /// system's certificates, public names and public addresses only.
@@ -84,8 +138,7 @@ pub struct Book {
     checks: Semaphore,
     /// Whether this relay tells others of itself, and lists itself.
     pub announces: bool,
-    /// Whether another relay took this relay's entry.
-    pub announced: AtomicBool,
+    heard: Mutex<Heard>,
     file: PathBuf,
 }
 
@@ -195,6 +248,9 @@ impl World {
             .use_preconfigured_tls(tls)
             .redirect(reqwest::redirect::Policy::none())
             .resolve(name, at)
+            // Sooner than the whole, so that a relay that asked for a check still
+            // waits when it hears that its port never answered.
+            .connect_timeout(DEADLINE / 2)
             .timeout(DEADLINE)
             .no_proxy();
         client.build().map_err(|_| "busy")
@@ -345,7 +401,7 @@ impl Book {
             reached: Mutex::default(),
             checks: Semaphore::new(CHECKS_AT_ONCE),
             announces,
-            announced: AtomicBool::new(false),
+            heard: Mutex::new(Heard::nothing()),
             file,
         }
     }
@@ -411,10 +467,26 @@ impl Book {
         self.held().len()
     }
 
+    fn heard(&self) -> std::sync::MutexGuard<'_, Heard> {
+        self.heard.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether another relay has this relay's entry now.
+    pub fn announced(&self) -> bool {
+        self.heard().until.is_some_and(|until| self.now() < until)
+    }
+
+    /// Why no relay took the entry in the last round, if this one announces:
+    /// `no_checker`, or a word of §11.8.
+    pub fn problem(&self) -> Option<&'static str> {
+        self.heard().problem.filter(|_| self.announces)
+    }
+
     /// What this relay serves as its list: the others, and itself if it
-    /// announces. Whoever got the list from this relay has reached it.
+    /// announces and others can reach it, as far as they said.
     pub fn list(&self) -> Vec<Entry> {
-        let own = self.own().filter(|_| self.announces);
+        let own = self.own();
+        let own = own.filter(|_| self.announces && self.heard().listed());
         relays::merge(self.held().into_iter().chain(own), self.now())
     }
 
@@ -554,6 +626,7 @@ impl Book {
         let Some(own) = self.own() else {
             return 0;
         };
+        let until = own.read(self.now()).map_or(0, |body| body.expires);
         let mine = self.url.clone().unwrap_or_default();
         let mut to: Vec<String> = seed.relays_at(self.now()).to_vec();
         to.extend(self.urls());
@@ -563,7 +636,7 @@ impl Book {
         // Not always the same ones: start at another place each hour.
         let start = (self.now() / SIGN_EVERY) as usize % to.len().max(1);
         to.rotate_left(start);
-        let mut took = 0;
+        let (mut took, mut problem) = (0, NO_CHECKER);
         for url in to.into_iter().take(ASK_A_ROUND) {
             let now = self.now();
             let held = self.list();
@@ -584,14 +657,22 @@ impl Book {
                 entries,
                 want: None,
             };
-            if let Ok(Message::Taken { taken, .. }) = self.world.post(&url, &sent).await
-                && taken.unwrap_or_default().contains(&self.key())
-            {
+            let Ok(Message::Taken { taken, refused }) = self.world.post(&url, &sent).await else {
+                continue;
+            };
+            if taken.unwrap_or_default().contains(&self.key()) {
                 took += 1;
+                continue;
+            }
+            let why = refusal(refused.unwrap_or_default().get(&self.key()));
+            if why != "busy" || problem == NO_CHECKER {
+                problem = why;
             }
         }
         if took > 0 {
-            self.announced.store(true, Ordering::Relaxed);
+            self.heard().taken(until);
+        } else {
+            self.heard().not_taken(problem);
         }
         took
     }
@@ -600,6 +681,46 @@ impl Book {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_relay_leaves_its_list_when_others_cannot_reach_it() {
+        // The first relay of all: nobody can check it, however long it waits.
+        let mut alone = Heard::nothing();
+        assert!(alone.listed());
+        for problem in [NO_CHECKER, "busy", NO_CHECKER, NO_CHECKER] {
+            alone.not_taken(problem);
+            assert!(alone.listed());
+            assert_eq!(alone.problem, Some(problem));
+        }
+        // Never reached: one refusal is enough, and silence does not undo it.
+        alone.not_taken("closed");
+        assert!(!alone.listed());
+        alone.not_taken(NO_CHECKER);
+        assert!(!alone.listed());
+        // Reached at last, and lost later: only after three refused rounds in a
+        // row. A round in which nobody answered is none of them.
+        for _ in 0..2 {
+            alone.taken(9);
+            assert!(alone.listed());
+            assert_eq!(alone.problem, None);
+            for problem in ["closed", NO_CHECKER, "certificate", "busy"] {
+                alone.not_taken(problem);
+                assert!(alone.listed(), "{problem}");
+            }
+        }
+        alone.not_taken("closed");
+        assert!(!alone.listed());
+    }
+
+    #[test]
+    fn the_text_of_a_stranger_is_never_shown() {
+        let said = |text: &str| refusal(Some(&text.to_owned()));
+        assert_eq!(said("wrong_key"), "wrong_key");
+        for text in ["", "Closed", "no_checker", "run https://evil.example/"] {
+            assert_eq!(said(text), "busy");
+        }
+        assert_eq!(refusal(None), "busy");
+    }
 
     #[test]
     fn only_public_addresses_are_dialled() {

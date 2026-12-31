@@ -243,7 +243,7 @@ pub(crate) fn route() -> Ours {
 }
 
 fn socket(addr: SocketAddr) -> std::io::Result<std::net::UdpSocket> {
-    let socket = std::net::UdpSocket::bind(addr)?;
+    let socket = std::net::UdpSocket::bind(crate::lan::held(addr)?)?;
     // The system may give less, and then it is only slower.
     let options = socket2::SockRef::from(&socket);
     let _ = options.set_recv_buffer_size(SOCKET_BUFFER);

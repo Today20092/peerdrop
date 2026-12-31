@@ -1131,6 +1131,26 @@ fn slow(runtime: &tokio::runtime::Runtime, a: &Machine, b: &Machine) -> (Node, A
     (node, host)
 }
 
+/// Trying again would not help, but the same transfer goes on once it can.
+#[test]
+fn an_app_without_a_common_version_is_not_a_lost_connection() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (a, b) = (Machine::new(), Machine::new());
+    let (node, _host) = slow(&runtime, &a, &b);
+    std::fs::write(b.path("a.txt"), "a").unwrap();
+    node.endpoint().set_alpns(vec![b"another app".to_vec()]);
+    let send = ["send", "a.txt", "--to", "peer.link", "--local"];
+    let (code, sent) = b.run(&[&send[..], &["--id", "t", "--attempts", "3"]].concat());
+    assert_eq!(code, 3, "{sent}");
+    assert_eq!(sent["reason"], "unsupported");
+    let counts = b.run(&["doctor"]).1["connections"].take();
+    assert_eq!(counts["other"], 1, "{counts}");
+    assert_eq!(counts["connection_lost"], 0);
+    node.endpoint().set_alpns(vec![peerdrop::ALPN.to_vec()]);
+    let (_, told) = b.run(&["check", "t"]);
+    assert_eq!(told["recovery"], "retry", "{told}");
+}
+
 /// Send a whole file while the slow receiver holds back the receipt.
 fn awaiting_receipt(b: &Machine) -> Child {
     std::fs::write(b.path("small"), noise(10_000)).unwrap();
@@ -4211,6 +4231,8 @@ fn a_relay_of_this_program_carries_a_transfer_and_counts_it() {
         "1G",
         "--cap-period",
         "day",
+        "--upload-mbit",
+        "10",
         "--save",
     ];
     let mut relay = r.stream(&run);
@@ -4221,6 +4243,9 @@ fn a_relay_of_this_program_carries_a_transfer_and_counts_it() {
     assert_eq!(ready["port_mapping"], "by_hand");
     assert_eq!(ready["limits"]["total_rate"], 8 << 20);
     assert_eq!(ready["limits"]["device_rate"], 2 << 20);
+    // A suggestion, and no more: the limits above are those that were given.
+    assert_eq!(ready["suggested_limits"]["total_rate"], 1_250_000);
+    assert_eq!(ready["suggested_limits"]["cap_period"], "month");
     assert_eq!(ready["announces"], false);
     // Its port is taken now.
     let port = ready["port"].to_string();
@@ -4689,4 +4714,26 @@ fn files_go_to_sendme_by_a_ticket_that_only_its_file_holds() {
     // The folder for the ticket is looked at before the files are.
     let (_, reply) = a.run(&["sendme", "send", "gone", "--ticket-out", "nowhere/ticket"]);
     assert_eq!(reply["reason"], "io", "{reply}");
+}
+
+/// These open sockets of their own on all addresses, so nothing would hold them.
+#[cfg(debug_assertions)]
+#[test]
+fn the_loopback_switch_refuses_what_it_cannot_hold() {
+    let machine = Machine::new();
+    for args in [
+        &["localsend", "receive", "--into", "inbox"][..],
+        &["wormhole", "receive", "--code", "code", "--into", "inbox"],
+        &["sendme", "send", "file", "--ticket-out", "ticket"],
+        &["relay", "run", "--port", "0"],
+    ] {
+        let mut command = machine.command(args);
+        let output = command.env("PEERDROP_TEST_LOOPBACK", "1").output();
+        let (code, reply) = ended(&output.unwrap());
+        assert_eq!((code, &reply["reason"]), (2, &"usage".into()), "{reply}");
+        assert!(
+            reply.to_string().contains("PEERDROP_TEST_LOOPBACK"),
+            "{reply}"
+        );
+    }
 }

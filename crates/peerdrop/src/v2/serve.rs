@@ -253,7 +253,8 @@ impl Ways<'_> {
         }
     }
 
-    /// What [`over`](Self::over) would say now. That one looks once a second.
+    /// What [`over`](Self::over) would say now. That one looks once a second, and
+    /// a yes may come in between.
     pub(crate) fn withdrawn(self, state: &State) -> Result<Option<DeclineReason>, Error> {
         if let Some(token) = self.token
             && state.token(&token.id())?.is_none()
@@ -1182,9 +1183,9 @@ impl Serving<'_> {
                     Err(_) => return Ok(Asked::Lost),
                 },
                 reason = &mut over => return Ok(Asked::No(reason)),
-                answer = &mut asking => return Ok(match answer {
-                    Ok(yes) => Asked::Yes(yes),
-                    Err(reason) => Asked::No(reason),
+                answer = &mut asking => return Ok(match (answer, ways.withdrawn(&state)?) {
+                    (Err(reason), _) | (_, Some(reason)) => Asked::No(reason),
+                    (Ok(yes), None) => Asked::Yes(yes),
                 }),
                 () = &mut patience => return Ok(Asked::No(DeclineReason::NoAnswer)),
             }
