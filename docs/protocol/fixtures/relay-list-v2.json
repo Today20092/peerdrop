@@ -661,6 +661,15 @@
    "valid": false
   },
   {
+   "name": "an entry as a list",
+   "now": 1766102400,
+   "entry": [
+    "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwibGltaXRzIjp7ImRldmljZV9yYXRlIjoxMDQ4NTc2LCJ0b3RhbF9yYXRlIjo1MjQyODgwLCJjYXBfbGVmdCI6MTA3Mzc0MTgyNDB9fQ",
+    "d7fbaa014f2e8ed26f8651850f120ede3eb603e85334a03e9e419a6986c89ffe891580b1b2d5d1f44c3d34a42a03287329d527054154ba7d5a0e8f6d3f01d90d"
+   ],
+   "valid": false
+  },
+  {
    "name": "no signature",
    "now": 1766102400,
    "entry": {

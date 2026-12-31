@@ -2224,6 +2224,7 @@ FILES["relay-list-v2.json"] = {
         bad_entry("an empty body", {"body": "", "sig": R1.sign(ENTRY_PREFIX).signature.hex()}),
         bad_entry("a signature in capitals", dict(plain, sig=plain["sig"].upper())),
         bad_entry("a signature that is short", dict(plain, sig=plain["sig"][:-2])),
+        bad_entry("an entry as a list", [plain["body"], plain["sig"]]),
         bad_entry("no signature", {"body": plain["body"]}),
         bad_entry("a body that is no text", {"body": 7, "sig": plain["sig"]}),
     ],
