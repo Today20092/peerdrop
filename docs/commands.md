@@ -150,6 +150,61 @@ The command shows up to 100 entries from the same limited history as
 Polling can repeat an entry or miss one after the history rolls over.
 Use `peerdrop check ID` for the outcome of a particular delivery.
 
+### Act when files arrive
+
+PeerDrop starts no program when files arrive. Your own program asks, and this
+Python example gives it each completed delivery. It works with
+the receiver from `serve install` and with one you started by hand.
+
+```python
+import json
+import subprocess
+from pathlib import Path
+
+
+def for_each_arrival(executable, home, seen_file, act):
+    """Calls act(delivery) for each completed delivery that seen_file does not hold."""
+    seen_file = Path(seen_file)
+    seen = json.loads(seen_file.read_text("utf-8")) if seen_file.exists() else []
+    saved = {}
+    args = [executable, "--home", home, "list", "--served", "--limit", "100000"]
+    result = subprocess.run(args, stdout=subprocess.PIPE, check=True)
+    for row in reversed(json.loads(result.stdout)["served"]):
+        if row["event"] != "received":
+            continue
+        # The LocalSend app has a fingerprint in place of a peer ID.
+        key = [row.get("peer") or row.get("fingerprint"), row.get("id")]
+        # After an interruption, each attempt names only the files that it saved.
+        paths = saved.setdefault(tuple(key), [])
+        paths += [path for path in row.get("saved", []) if path not in paths]
+        if row.get("state") == "arrived" and key not in seen:
+            row["saved"] = paths.copy()
+            missing = row.get("counts", {}).get("saved", 0) - len(paths)
+            if missing > 0:
+                row["saved_unlisted"] = missing
+            else:
+                row.pop("saved_unlisted", None)
+            act(row)
+            seen.append(key)
+            new = seen_file.with_suffix(".tmp")
+            new.write_text(json.dumps(seen), "utf-8")
+            new.replace(seen_file)
+```
+
+Call it every few seconds from one program at a time, with the same `seen_file`.
+The first call also gives the deliveries already in the history.
+
+- **What you get:** `counts.saved` covers the whole delivery. Each PeerDrop `received` row lists up to 50 paths from that attempt in `saved`. When paths are missing, `saved_unlisted` counts how many saved items that row leaves out. For example, after a retry you might see `counts.saved` of 2, one path and `saved_unlisted` of 1. The example combines distinct paths from rows with the same `peer` and `id`. It gives `act` a `saved_unlisted` count only if paths are still missing. Check the folder for those items.
+- **A partial delivery is not given,** for example when you approved only some of its files. Its row in `list --served` has `"state":"partial"` and names what was saved.
+- **After a crash:** a delivery is marked as seen after `act` returns, so `act` can get the same one again.
+- **The sender chose the file names.** Never put them in a shell command or in the arguments of a batch file. To start a program, give it the paths on standard input: `subprocess.run([program], input=json.dumps(row["saved"]).encode())`.
+- **The history is limited to 1 MiB.** Then its older half goes. Ask often enough that a busy receiver does not get there between two calls.
+
+If your program starts `peerdrop serve` itself, it needs no polling: read the
+`received` lines from its standard output. They have the same fields, except that
+the counts are in `items.counts`. After an interrupted transfer, add the `saved`
+paths of the earlier lines with the same peer and ID.
+
 The separate [MCP study](bindings/mcp-stdio.md) lets an agent try one
 generated local transfer. Installing the receiver never enables that study.
 
@@ -172,9 +227,9 @@ The following v2 options are experimental and off by default. Discover them on t
 | --- | --- | --- | --- |
 | Logs or other compressible data | Add `--experimental-compress` to `send` or `serve` | Add `--experimental-compress` to `fetch` or `serve` | Enable the flag on **both** sides. Sampling and packing take CPU. Encrypted length can reveal compressibility. |
 | New version of a file from the same peer | Add `--experimental-ranges` to `send` or `serve` | Add `--experimental-reuse` to `fetch` or `serve` | The sender may learn that a previous copy is still present. The receiver needs space for a verified copy. |
-| A local network that blocks UDP | Add `--experimental-lan-tcp` to `send` or `serve` | Add `--experimental-lan-tcp` to `fetch` or `serve` | Enable the flag on **both** sides, and make the link with it on. The device also listens for TCP on its networks, and the link names its IPv4 addresses there. The way it proves who answers has had no outside review. |
+| A local network that blocks UDP | Add `--experimental-lan-tcp` to `send` or `serve` | Add `--experimental-lan-tcp` to `fetch` or `serve` | Enable the flag on **both** sides, also when you make the link, the code or the pairing. The device also listens for TCP on its networks. The link and the pairing name its IPv4 addresses there. The way it proves who answers has had no outside review. |
 
-With `--experimental-lan-tcp`, the usual connection goes first. If it fails or takes more than 2 seconds, the device also tries TCP. That helps only on the same local network, and it needs a link: paired devices, spoken codes and QR codes do not carry the TCP address yet. A firewall can still refuse the port. `serve --port PORT` sets one number for both UDP and TCP. [How it works](protocol/extensions/lan-bindings.md).
+With `--experimental-lan-tcp`, the usual connection goes first. If it fails or takes more than 2 seconds, the device also tries TCP. That helps only on the same local network. A link carries the TCP address if it was made with the option on. So does a pairing, if both `pair open` and `pair join` had it: pair again to add it to an older pairing, or after a device got another address. A spoken code that finds the other device by itself works too, as long as the network lets mDNS through. Otherwise add `--to` with a link. A QR code has no room for the TCP address. A firewall can still refuse the port. `serve --port PORT` sets one number for both UDP and TCP. [How it works](protocol/extensions/lan-bindings.md).
 
 The TCP listener binds each local address separately. If the saved port is busy on one address at startup, `serve` tries a new port for both UDP and TCP. If you set a nonzero `--port`, it reports the conflict and stops. `--port 0` chooses a port at startup.
 
@@ -298,6 +353,11 @@ peerdrop fetch --from album.secret --into ./downloads
 ```
 
 A file there is never written over: the new one gets a number. `--replace` puts the new one in its place instead. To share a short message as well, add `--text "Read the notes first"` when you create the token.
+
+`fetch` and its `retry` remember up to 50 paths across attempts. If the reply has
+`saved_unlisted`, that many items in `items.counts.saved` have no path in `saved`.
+Check the destination folder for them. This can happen if a fetch stops before
+it records a path.
 
 ## Send files to Waft
 
@@ -425,6 +485,32 @@ What it cannot promise everywhere ([evidence](protocol/local-only-platforms.md))
 - **A VPN that looks like a network card** (TAP, ZeroTier) counts as this network.
 - **Finding devices nearby** goes out on the network that the system chooses for it, which may be a VPN that takes all traffic. Use a link if that matters.
 
+## Use an HTTP or HTTPS proxy
+
+With the default `auto` policy, set `HTTPS_PROXY` to the HTTP or HTTPS proxy
+your network uses for HTTPS destinations. A bare `proxy.example:3128`
+means `http://proxy.example:3128`. PeerDrop also accepts lowercase variable
+names and falls back to `ALL_PROXY`. `HTTP_PROXY` is for plain HTTP. The
+default relays and web lookup all use HTTPS. A direct transfer can still
+work if the proxy is unavailable. `--local`, `local_only` and `direct_only`
+never use a proxy.
+
+iroh uses one proxy for the whole endpoint. At startup PeerDrop checks
+`NO_PROXY` against the chosen relays and the web lookup. If none match,
+all use the proxy. If all match, all go direct. If only some match,
+the relays go direct and `doctor` and `--trace-out` report `"proxy":"mixed"`.
+If the proxy address is invalid or uses an unsupported scheme such as
+SOCKS, relays go direct and the same field says `"unusable"`. In both
+cases the web lookup keeps its own proxy settings, including `NO_PROXY`.
+A relay named later by a peer follows the startup decision, even if its
+host is in `NO_PROXY`.
+
+The proxy sees where and when you connect, how much traffic passes through
+it and any credentials you give it. Use an HTTPS proxy to protect those
+credentials on the way to the proxy. Direct peer connections and DNS stay
+outside the tunnel. Volunteer relay list downloads and reach checks stay
+direct so they connect to the public IP address PeerDrop checked.
+
 ## Use only your own servers
 
 By default PeerDrop finds devices and gets past routers with the public servers of [n0](https://n0.computer). With `--route-policy private_only` it never contacts those. Name your own instead, on both machines:
@@ -440,10 +526,25 @@ peerdrop send ./report.pdf --to inbox.secret --route-policy private_only --relay
 
 All three are optional, and the first two can be given more than once. Without any, only the addresses in the link are tried. If your servers don't answer, the transfer stops with `no_route` and uses no others. The names of your servers are looked up in the system's DNS, unless you give a `dns://` server.
 
-If a private HTTP or HTTPS lookup would use an environment proxy, PeerDrop
-stops before it contacts the service. Add the lookup host to `NO_PROXY` if
-you can reach it directly, or omit that lookup. A proxy in the environment
-does not configure a relay. Use a direct HTTPS endpoint for private lookups.
+If your private servers require a proxy, give `--private-proxy-file FILE`
+with `--route-policy private_only`. Put one HTTP or HTTPS proxy URL in the
+file, for example `https://proxy.example:8443`. Keep the file readable only
+by its owner. If the URL includes credentials, use HTTPS to protect them on
+the way to the proxy. A retry reads the same file again, so you can change
+the password without changing the transfer.
+
+PeerDrop uses the proxy for relay traffic over HTTPS and for every HTTP or
+HTTPS lookup. If the file is unreadable, the address is invalid, or
+`NO_PROXY` excludes even one of those servers, startup stops before connecting.
+
+To learn your public IP address, PeerDrop can still contact listed relays
+directly on UDP port 7842. Those relays can see your IP address. DNS, DHT
+and direct connections to the other device also stay outside the proxy.
+
+Without the file, a proxy in the environment does not configure a private
+relay. If a private web lookup would use that proxy, PeerDrop stops before
+contacting it. Add the lookup host to `NO_PROXY` if you can reach it directly,
+or omit that lookup.
 
 In the reply, `path` says which way a transfer went: `{"direct": "192.168.1.5:4000"}` or `{"relay": "https://relay.example/"}`.
 
@@ -537,7 +638,11 @@ An app moving to the background can run `peerdrop pause ID --backgrounded` for e
 
 ## When it did not arrive
 
-The reply has a `reason` that never changes its name, and the `id` of the transfer. Go on with that id. What arrived is not sent again.
+The reply's `reason` has a stable name. Keep the same transfer `id` when you retry. PeerDrop skips files the receiver confirms it already has and can resume a partial file.
+
+If both programs stop mid-transfer, run `peerdrop check ID` once the receiver is back. If `recovery` is `confirm_copy`, the receiver may have part of a file or a complete copy. Check with the recipient first. Use `peerdrop retry ID --accept-copy` only if the owner agrees to risk a second copy.
+
+Approval covers one run of `retry`. If an approved retry cannot connect, or a retry times out waiting for an active transfer, exit code 6 tells you about that attempt only. A plain retry that cannot check an earlier delivery can return exit code 4 with `last_problem` set to `timeout`. Run `peerdrop check ID` when the receiver is back. If the transfer is still `active`, wait and check again. Each `confirm_copy` requires fresh approval.
 
 - For `connection_lost`, `timeout` or `items_failed`, follow [the recovery advice](#give-it-to-an-ai-agent). If `items.counts.skipped` is positive, stop and review the receiver's selection.
 - `no_route`: the `--route-policy` of one side allows no connection between these two, or your own relay does not answer. Get both on the same network, check your servers, or choose another route. If it was lost in the middle of a transfer, what arrived is kept, and `peerdrop retry ID` goes on from there.

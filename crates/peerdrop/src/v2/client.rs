@@ -60,14 +60,15 @@ impl Session {
 
     /// [`open`](Self::open), listing this app's own `experiments` (§11.7), as
     /// [`Host::experiments`](crate::Host::experiments) does on the other side.
-    /// A name that is not an `x-` code, or that §11 takes, is left out.
+    /// A name that is not an `x-` code, or that §11 takes, is left out. With the
+    /// feature `unstable-hold`, `x-peerdrop-hold` is not.
     pub async fn open_with(
         conn: impl Into<Connection>,
         me: impl Into<String>,
         profile: Option<&Profile>,
         experiments: &[&str],
     ) -> Result<Self, Error> {
-        let apps = experiments.iter().filter(|name| capability::is_app(name));
+        let apps = experiments.iter().filter(|name| capability::may_list(name));
         let apps: Vec<_> = apps.copied().collect();
         Self::open_on(conn.into(), me, profile, Ours::default(), &apps).await
     }
@@ -91,7 +92,7 @@ impl Session {
         ];
         let turned_on = experiments
             .iter()
-            .filter(|name| listed.contains(name) || capability::is_app(name));
+            .filter(|name| listed.contains(name) || capability::may_list(name));
         hello
             .capabilities
             .extend(turned_on.map(|name| (*name).to_owned()));

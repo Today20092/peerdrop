@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use super::client::{close, greet};
 use super::hello::described;
+#[cfg(feature = "lan-tcp")]
+use super::link::address;
 use super::meet;
 use super::route::Ours;
 use super::session::{Control, alone};
@@ -24,6 +26,10 @@ use crate::serve::{ANSWER, Host, Questions};
 use crate::state::State;
 use crate::token::{Operation, Secret};
 use crate::wire::{DeclineReason, Profile};
+
+/// How many addresses `x-pair` may name.
+#[cfg(feature = "lan-tcp")]
+const MOST_ADDRS: usize = 16;
 
 /// `x-pair`: this side's person said yes. Only now it says its name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,18 +48,39 @@ pub struct Pair {
     /// scanned, if that link had one. Only by QR code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<Auth>,
+    /// Where this device listens for TCP on its local networks, if its person
+    /// turned that on. A build without the binding ignores it, as any peer that
+    /// does not know it.
+    #[cfg(feature = "lan-tcp")]
+    #[serde(rename = "x-lan-tcp", default, skip_serializing_if = "Option::is_none")]
+    pub lan_tcp: Option<Vec<String>>,
 }
 
 impl Pair {
-    fn ours(profile: &Profile, auth: Option<Auth>) -> Message {
+    fn ours(profile: &Profile, auth: Option<Auth>, route: &Ours) -> Message {
         let hello = Hello::ours(Some(profile));
+        #[cfg(not(feature = "lan-tcp"))]
+        let _ = route;
         Message::Pair(Self {
             app: hello.app,
             app_version: hello.app_version,
             device_name: hello.device_name,
             device_kind: hello.device_kind,
             auth,
+            #[cfg(feature = "lan-tcp")]
+            lan_tcp: listens(route),
         })
+    }
+
+    /// `link`, with where the other device says that it listens. That is newer
+    /// than what a link said, also if it is nowhere.
+    #[cfg_attr(not(feature = "lan-tcp"), expect(unused_mut, clippy::unused_self))]
+    fn placed(&self, mut link: Link) -> Link {
+        #[cfg(feature = "lan-tcp")]
+        if let Some(named) = &self.lan_tcp {
+            link.lan_tcp = named.iter().filter_map(|text| address(text)).collect();
+        }
+        link
     }
 
     fn labels(&self) -> Labels {
@@ -63,8 +90,23 @@ impl Pair {
 
     pub(crate) fn valid(&self) -> bool {
         let names = [&self.app, &self.app_version, &self.device_name];
-        described(names, self.device_kind.as_ref(), &[])
+        #[cfg(feature = "lan-tcp")]
+        let placed = self.lan_tcp.as_ref().is_none_or(|addrs| {
+            addrs.len() <= MOST_ADDRS && addrs.iter().all(|addr| address(addr).is_some())
+        });
+        #[cfg(not(feature = "lan-tcp"))]
+        let placed = true;
+        placed && described(names, self.device_kind.as_ref(), &[])
     }
+}
+
+/// Where this device listens for TCP, or `None` if that is off. It can be on and
+/// listen nowhere, such as without a network.
+#[cfg(feature = "lan-tcp")]
+fn listens(route: &Ours) -> Option<Vec<String>> {
+    let addrs = route.lan_tcp.addrs()?;
+    let named = addrs.iter().map(ToString::to_string);
+    Some(named.take(MOST_ADDRS).collect())
 }
 
 /// How a host lets others pair with it at the moment.
@@ -153,6 +195,7 @@ pub struct Pairing {
     number: Option<String>,
     /// For the secret of `link`, if it had one.
     auth: Option<Auth>,
+    route: Ours,
 }
 
 impl Pairing {
@@ -210,6 +253,7 @@ impl Pairing {
                 link: link.clone(),
                 number,
                 auth,
+                route,
                 conn,
             }),
             Err(error) => Err(close(&conn, error)),
@@ -242,11 +286,11 @@ impl Pairing {
     ) -> Result<PairedPeer, Error> {
         let (control, link, auth) = (&mut self.control, &self.link, self.auth.take());
         let agreeing = async {
-            control.say(&Pair::ours(profile, auth)).await?;
+            control.say(&Pair::ours(profile, auth, &self.route)).await?;
             match hear(control).await? {
                 Ok(theirs) => {
                     let name = theirs.labels().device_name.unwrap_or_default();
-                    state.pin(link.clone(), &name, &how)
+                    state.pin(theirs.placed(link.clone()), &name, &how)
                 }
                 Err(reason) => Err(Error::Declined(reason)),
             }
@@ -295,6 +339,7 @@ pub(super) async fn answer(
     control: &mut Control,
     host: &dyn Host,
     questions: &Questions,
+    route: &Ours,
     number: Option<String>,
     first: Option<(Pair, &str, &str)>,
 ) -> Result<(), Error> {
@@ -354,7 +399,7 @@ pub(super) async fn answer(
         Ok(yes) => yes,
         Err(reason) => return control.say(&decline(reason)).await,
     };
-    let paired = match state.pin(here(conn, peer), &name, &how) {
+    let paired = match state.pin(theirs.placed(here(conn, peer)), &name, &how) {
         Ok(paired) => paired,
         Err(Error::KeyChanged(_)) => {
             return control.say(&decline(DeclineReason::Unauthorized)).await;
@@ -362,7 +407,7 @@ pub(super) async fn answer(
         Err(error) => return Err(error),
     };
     host.paired(paired);
-    control.say(&Pair::ours(&profile, None)).await
+    control.say(&Pair::ours(&profile, None, route)).await
 }
 
 fn gone(conn: &Connection) {
@@ -384,4 +429,33 @@ fn here(conn: &Connection, peer: String) -> Link {
         }
     }
     link
+}
+
+#[cfg(all(test, feature = "lan-tcp"))]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::net::SocketAddr;
+
+    use super::*;
+    use crate::link::Mode;
+
+    #[test]
+    fn what_the_other_device_says_replaces_the_addresses_of_a_link() {
+        let at = |addrs: &[&str]| -> Vec<SocketAddr> {
+            addrs.iter().map(|addr| addr.parse().unwrap()).collect()
+        };
+        let mut link = Link::new("a".into(), Mode::Push);
+        link.lan_tcp = at(&["192.0.2.7:4000"]);
+        for (said, kept) in [
+            (serde_json::json!({}), at(&["192.0.2.7:4000"])),
+            (serde_json::json!({"x-lan-tcp": []}), at(&[])),
+            (
+                serde_json::json!({"x-lan-tcp": ["192.0.2.8:4001"]}),
+                at(&["192.0.2.8:4001"]),
+            ),
+        ] {
+            let pair: Pair = serde_json::from_value(said).unwrap();
+            assert_eq!(pair.placed(link.clone()).lan_tcp, kept);
+        }
+    }
 }

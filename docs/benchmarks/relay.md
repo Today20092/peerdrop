@@ -84,6 +84,18 @@ The first run of the workflow, and the first with a relay that anyone could use:
 - **The relay counted 1,909,598,652 bytes** for 832 MiB of files, each byte once in and once out (1,744,830,464) and the protocol around it.
 - **The page on the runner was slower than a day before** (5.5 to 6.1 MB/s on loopback, against 10.3 to 11.5), with both relays alike: another runner, not the relay.
 
+### 2026-12-30, two homes and the public relay
+
+`web relay-speed` with 8 MiB, on a Windows PC in each of two homes. Both peers of a run were on the same PC. The runs in the two homes were at different times of the afternoon.
+
+| From | Connect to `use1-1` | 8 MiB | Speed |
+| --- | ---: | ---: | ---: |
+| First home | 67 ms | 186.6, 190.2 s | 0.045, 0.044 MB/s |
+| Second home | 65 ms | 196.3, 206.0 s | 0.043, 0.041 MB/s |
+
+- **The 0.11 to 0.12 MB/s of 19 and 20 December did not hold.** Both homes got a little over a third of it.
+- **The whole command between the two homes, over the public relay alone, was as slow:** see [long-distance.md](long-distance.md#between-two-homes-over-the-public-relay-alone).
+
 ### Limits in three isolated Linux networks, 28 December 2026
 
 At `983a05cf` two commands with no direct route used a named TLS relay under `private_only`. All three sends saved the same number of bytes, 1,048,579, and matched their generated inputs. We set one limit at a time.
@@ -119,5 +131,5 @@ For a separate test of the command choosing and changing volunteers, see [two vo
 - **The relay's own Let's Encrypt (`--name` alone).** It needs port 443 of the home's address, which the home that was measured gives to another machine.
 - **A whole transfer from the command through a relay it found in the list**, between two networks.
 - **Let's Encrypt for an IP address.** Whether iroh's ACME client can get one is not tested.
-- **A second place.** Hosted runners and one home so far, on two days.
-- **A second router** for the finding that a home's public address does not lead back inside.
+- **A volunteer relay from a second home.** The second home has measured only the public relay.
+- **A second router** for the finding that a home's public address does not lead back inside. The second home was not tested: it needs a port that its router forwards, which is a change there.

@@ -341,7 +341,7 @@ impl Serving<'_> {
         }
         let apps = self.host.experiments().into_iter();
         ours.capabilities
-            .extend(apps.filter(|name| capability::is_app(name)));
+            .extend(apps.filter(|name| capability::may_list(name)));
         let metadata = [
             capability::X_EXEC_MODE,
             capability::X_SYMLINK,
@@ -397,7 +397,17 @@ impl Serving<'_> {
                 self.slot.keep();
                 if extension == capability::X_PAKE_PAIR {
                     let (host, number) = (self.host, Some(number));
-                    pair::answer(self.conn, self.control, host, questions, number, None).await?;
+                    let route = self.route;
+                    pair::answer(
+                        self.conn,
+                        self.control,
+                        host,
+                        questions,
+                        route,
+                        number,
+                        None,
+                    )
+                    .await?;
                     return Ok(First::Over);
                 }
                 self.number = Some(number);
@@ -409,7 +419,17 @@ impl Serving<'_> {
                 if self.host.pairing_for(&peer) == Some(PairBy::Qr) {
                     let challenge = negotiated.ours().challenge.as_deref().unwrap_or("");
                     let (host, theirs) = (self.host, Some((theirs, challenge, self.me)));
-                    pair::answer(self.conn, self.control, host, questions, None, theirs).await?;
+                    let route = self.route;
+                    pair::answer(
+                        self.conn,
+                        self.control,
+                        host,
+                        questions,
+                        route,
+                        None,
+                        theirs,
+                    )
+                    .await?;
                 } else {
                     self.decline(None, DeclineReason::Unauthorized).await?;
                 }

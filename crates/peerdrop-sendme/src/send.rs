@@ -17,6 +17,7 @@ use iroh::{RelayMap, SecretKey};
 use iroh_blobs::format::collection::Collection;
 use iroh_blobs::protocol::{ERR_INTERNAL, ERR_PERMISSION, Request};
 use iroh_io::{AsyncSliceReader, AsyncStreamWriter};
+use noq_proto::StreamAffinity;
 use peerdrop::{Outgoing, SendEnd, Source, SourceReader};
 use tokio::io::AsyncReadExt;
 use tokio::task::JoinSet;
@@ -207,8 +208,11 @@ async fn arrive(arriving: Arriving, root: Hash) -> Option<Visitor> {
 
 /// The first connection that asks for `root`. One that only connects takes no
 /// place, as that needs no ticket. `None` when the endpoint closed.
-async fn visitor(endpoint: &Endpoint, root: Hash) -> Option<Visitor> {
+async fn visitor(endpoint: &Endpoint, root: Hash, early: Vec<Arriving>) -> Option<Visitor> {
     let mut arrivals = JoinSet::new();
+    for arriving in early {
+        arrivals.spawn(timeout(SILENCE, arrive(arriving, root)));
+    }
     loop {
         tokio::select! {
             arriving = endpoint.accept() => {
@@ -316,15 +320,22 @@ impl Shared {
     }
 
     async fn run(&mut self, endpoint: &Endpoint, root: Hash, events: &Events) -> Result<(), Error> {
+        // Who came when the last connection had closed, but its answer had not ended.
+        let mut early = Vec::new();
         loop {
             let until = Instant::now() + WAIT;
-            let visitor = timeout_at(until, visitor(endpoint, root)).await;
+            let visitor = visitor(endpoint, root, std::mem::take(&mut early));
+            let visitor = timeout_at(until, visitor).await;
             let visitor = visitor.map_err(|_| Error::NobodyCame)?;
             let Visitor { conn, asked } = visitor.ok_or(Error::NoNetwork)?;
             events.emit(Event::Accepted);
             let others = async {
                 while let Some(arriving) = endpoint.accept().await {
-                    arriving.refuse();
+                    if conn.close_reason().is_some() && early.len() < ARRIVING {
+                        early.push(arriving);
+                    } else {
+                        arriving.refuse();
+                    }
                 }
             };
             let served = tokio::select! {
@@ -436,6 +447,7 @@ impl Shared {
                 return Err(match error {
                     Some(error) => error,
                     None if spent => Error::TooMuch,
+                    None if receiver_left(conn, &wrong) => Error::ConnectionLost,
                     None => {
                         debug_assert!(at >= FIRST_FILE, "{wrong}");
                         let reason = match wrong {
@@ -454,9 +466,21 @@ impl Shared {
         progress.say();
         // The end goes in the packet of the last byte. sendme leaves once it has
         // that byte, and an end that comes later is never acknowledged.
+        // One that leaves in between also stops the stream, which then has no end
+        // to acknowledge, so the last byte is held back until its end is there.
         let end = async {
-            stream.write_all(&last).await?;
+            let (most, byte) = last.split_at(last.len().saturating_sub(1));
+            stream.write_all(most).await?;
+            // Waits for room for one byte, as what makes room is held back too.
+            stream.write(&[]).await?;
+            _ = stream.set_affinity(StreamAffinity::Block);
+            stream.write_all(byte).await?;
+            if cfg!(test) {
+                // Time to leave in between.
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
             _ = stream.finish();
+            _ = stream.set_affinity(StreamAffinity::Any);
             Ok::<_, WriteError>(())
         };
         match timeout(SILENCE, end).await {
@@ -466,12 +490,16 @@ impl Shared {
         }
         let time = SILENCE + Duration::from_secs(unsent.min(UNSENT) / SLOWEST);
         // sendme does not read the end either, so it stops the stream once it has
-        // the last byte. Its acknowledgement can come a little after that.
+        // the last byte. Its acknowledgement can come a little after that, but not
+        // after the connection closed: what the stream says then is final.
         let mut tries = 25;
         let ended = async {
             loop {
+                let closed = conn.close_reason().is_some();
                 match stream.stopped().await {
-                    Ok(Some(_)) if tries > 0 => tokio::time::sleep(Duration::from_millis(20)).await,
+                    Ok(Some(_)) if tries > 0 && !closed => {
+                        _ = timeout(Duration::from_millis(20), conn.closed()).await;
+                    }
                     ended => break ended,
                 }
                 tries -= 1;
@@ -512,6 +540,12 @@ impl Shared {
             path: self.path,
         }
     }
+}
+
+/// Whether a read ended because `conn` closed, and not because of the source.
+fn receiver_left(conn: &Connection, wrong: &EncodeError) -> bool {
+    matches!(wrong, EncodeError::Io(error) if error.kind() == io::ErrorKind::ConnectionAborted)
+        && conn.close_reason().is_some()
 }
 
 /// Takes `bytes` from what may still be moved.
@@ -661,9 +695,9 @@ struct Reader<'a, 'b> {
     progress: Option<(&'a mut Progress<'b>, ChunkRanges, u64)>,
 }
 
-impl AsyncSliceReader for Reader<'_, '_> {
+impl Reader<'_, '_> {
     /// An error too when the source goes on after its last byte.
-    async fn read_at(&mut self, offset: u64, len: usize) -> io::Result<Bytes> {
+    async fn read(&mut self, offset: u64, len: usize) -> io::Result<Bytes> {
         if let Some((progress, new, before)) = &mut self.progress
             && progress.shown.elapsed() >= PROGRESS_EVERY
         {
@@ -706,6 +740,23 @@ impl AsyncSliceReader for Reader<'_, '_> {
         }
         self.last = (offset, bytes.into());
         Ok(self.last.1.clone())
+    }
+}
+
+impl AsyncSliceReader for Reader<'_, '_> {
+    /// Ends when the receiver leaves, as a source can take any time.
+    async fn read_at(&mut self, offset: u64, len: usize) -> io::Result<Bytes> {
+        let Some(conn) = self.progress.as_ref().map(|(progress, ..)| progress.conn) else {
+            return self.read(offset, len).await;
+        };
+        tokio::select! {
+            biased;
+            read = self.read(offset, len) => return read,
+            _ = conn.closed() => {}
+        }
+        // What comes before this block went out.
+        self.last = (offset, Bytes::new());
+        Err(io::ErrorKind::ConnectionAborted.into())
     }
 
     async fn size(&mut self) -> io::Result<u64> {

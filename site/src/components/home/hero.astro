@@ -1,8 +1,9 @@
 ---
-import { ArrowRightIcon } from "lucide-react"
+import { ArrowRightIcon, StarIcon } from "lucide-react"
 
 import SharedLayer from "@/components/home/visuals/shared-layer.astro"
 import { buttonVariants } from "@/components/ui/button"
+import { repo } from "@/data/site"
 import { cn } from "cn"
 ---
 
@@ -24,7 +25,7 @@ import { cn } from "cn"
       Apps connect directly when possible. Web pages use a relay that can’t read
       the files.
     </p>
-    <div class="flex flex-wrap gap-3">
+    <div class="flex flex-wrap items-center gap-3">
       <a href="/build" class={cn(buttonVariants({ size: "lg" }), "h-11 px-4")}>
         Build with PeerDrop
         <ArrowRightIcon data-icon="inline-end" />
@@ -37,6 +38,13 @@ import { cn } from "cn"
         )}
       >
         Get the agent prompt
+      </a>
+      <a
+        href={repo}
+        class={cn(buttonVariants({ variant: "link", size: "lg" }), "h-11 px-2")}
+      >
+        <StarIcon aria-hidden="true" />
+        Star on GitHub ↗
       </a>
     </div>
     <p class="text-sm leading-6 text-muted-foreground">

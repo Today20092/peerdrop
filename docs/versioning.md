@@ -82,7 +82,9 @@ If a release is broken, withdraw the affected archives and follow the registry c
 
 At the `v0.3.0` tag, `contract_blake3` is `4bd5b7981a183a0663c3e8f174b80640c66789b5633cd430b8a9a821d5231f83`.
 
-CI compares the current inputs with this value. If it changes, inspect the changes to the specification, schema, rules and vectors. Keep the tag's original digest. For a permitted extension, document the new digest and its scope, update the test to use the reviewed revision and repeat the compatibility checks. A new digest alone says nothing about whether an old peer still works.
+The last reviewed inputs have `contract_blake3` `737f4b97255a7ee786a0fb80e6d02a3a26906a630e4816367e6ce45248e4a9a9`. Since `v0.3.0` they add the signed statements of the experiment `x-peerdrop-hold`, the messages that give and withdraw permission or ask for room, and the rules for sealing and opening a file locally. These changes cover §11.11, its conformance rule, its vectors and its reserved name. They also add one vector of `x-relay-list`, which refuses an entry written as a list. Sections 11.2 and 11.3 now point to the draft TCP binding, and `x-lan-tcp` is reserved for its pairing field. Every rule, field and vector of the baseline is unchanged.
+
+CI compares the current inputs with this second value. If it changes, inspect the changes to the specification, schema, rules and vectors. Keep the tag's original digest. For a permitted extension, document the new digest and its scope, update the test to use the reviewed revision and repeat the compatibility checks. A new digest alone says nothing about whether an old peer still works.
 
 - A new feature must be a new capability, which a peer without it ignores. [The way in](extensions.md) is the same for everybody.
 - A change that makes two version 2 peers fail together needs version 3, with a new name on the wire.
@@ -107,6 +109,8 @@ Cargo does not see a change in behaviour on the wire. The notes of a release mus
 - A settings type, such as `NodeOptions`, `SendOptions`, `FetchOptions`, `FolderOptions` or `NearbyOptions`, may get a new field with a default. Make it with `..Default::default()`, or set its fields on `Default::default()`. Do not list every field.
 - The types of version 1, in `peerdrop::wire`, do not change, as that version is frozen.
 
+**A Cargo feature that starts with `unstable-` is outside all of this.** What it adds may change or go in any release, and `cargo semver-checks` leaves it out. Today that is `unstable-hold`, the signed statements, permission and reservation messages and local sealing of [§11.11](protocol/peerdrop-v2.md#1111-holding-on-a-chosen-device-x-peerdrop-hold).
+
 ## The command and its JSON
 
 A script can rely on these:
@@ -124,7 +128,7 @@ Before `1.0.0`, a change that removes or renames one of these raises the middle 
 
 **A delivery outlives the program's version.** Each transfer has a record in `~/.peerdrop`. From 0.2.0 on, the command keeps unknown fields when it saves a record. When it cannot read a record, it leaves the file as it is. Then `check`, `retry` and a send with that id stop with `io`, and `list` shows the id in `unreadable`. Go back to the newer version and run `peerdrop check ID`. Do not send the files again before that.
 
-**A new field that limits what a program may do with a transfer goes into `needs` too.** `"needs": ["allowed_until"]` in a record says that only a program that knows `allowed_until` may act on it. From 0.2.0 on, an unknown requirement makes the whole record unreadable. No version writes `needs` yet. Do not use 0.1.0 on a newer home. It ignores unknown fields, including `needs`, and drops them when it saves the record.
+**A new field that limits what a program may do with a transfer goes into `needs` too.** Transfers that use `--private-proxy-file` record `"needs": ["private_proxy_file"]` so an older command cannot retry without the proxy. From 0.2.0 on, an unknown requirement makes the whole record unreadable. Do not use 0.1.0 on a newer home. It ignores unknown fields, including `needs`, and drops them when it saves the record.
 
 These are for people, and may change at any time: the text in `message`, what goes to stderr, and `--help`. The options of an experiment, such as `--experimental-code`, may also change at any time.
 

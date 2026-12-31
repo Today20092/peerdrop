@@ -7,7 +7,7 @@ use std::fmt;
 
 use data_encoding::{BASE64URL_NOPAD, HEXLOWER};
 use iroh::{PublicKey, SecretKey, Signature};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::frame::{object, optional_object};
 
@@ -50,10 +50,23 @@ impl std::error::Error for Invalid {}
 
 /// An entry as it travels. A peer keeps both fields as they came, which keeps
 /// the fields of the body that it does not know.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Entry {
     pub body: String,
     pub sig: String,
+}
+
+/// By hand, because the derived one also reads a list of the two values.
+impl<'de> Deserialize<'de> for Entry {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Both {
+            body: String,
+            sig: String,
+        }
+        let Both { body, sig } = object(from)?;
+        Ok(Self { body, sig })
+    }
 }
 
 /// What a relay claims to carry. A field that is `None` says nothing.

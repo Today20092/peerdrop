@@ -5,6 +5,7 @@ import secrets
 from ..rules import MAX_INT, Malformed, _hex64, _int, _str
 from . import capability
 from .frames import PROTOCOL, FrameLimits, fields, listed, short
+from .link import address
 from .route import POLICIES
 
 OURS = {
@@ -67,8 +68,18 @@ _labels = {
     "type": _str,
     "app?": short(256), "app_version?": short(256), "device_name?": short(256), "device_kind?": short(64),
 }  # fmt: skip
-# one person's yes to a pairing (§11.3), with the proof of a link's secret if it had one
-pair = fields(_labels | {"auth?": fields({"token_id": _str, "mac": _str})})
+
+
+def _place(v):
+    try:
+        return address(_str(v))
+    except ValueError as e:
+        raise Malformed("no address and port") from e
+
+
+# one person's yes to a pairing (§11.3), with the proof of a link's secret if it had one, and where
+# its device listens with `lan-tcp`
+pair = fields(_labels | {"auth?": fields({"token_id": _str, "mac": _str}), "x-lan-tcp?": listed(_place, 0, 16)})
 _about = _labels | {"protocol": _protocol, "capabilities": listed(_capability, 0, 64)}
 profile = fields(_about)  # the answer to a `probe` (§10.2)
 _hello = fields(_about | {"limits": _limits, "route_policy": _policy, "challenge?": _hex64})

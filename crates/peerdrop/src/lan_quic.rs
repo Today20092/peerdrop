@@ -151,10 +151,9 @@ impl LanQuic {
     }
 
     async fn dial(&self, wanted: EndpointId, addr: SocketAddr) -> Result<Lan, Error> {
-        // The name is not sent: nobody on the network needs to see it.
         let connecting = self
             .endpoint
-            .connect_with(self.client.clone(), addr, "peerdrop.invalid")
+            .connect_with(self.client.clone(), addr, &name_of(&wanted))
             .map_err(Error::connection)?;
         let conn = tokio::time::timeout(HANDSHAKE, connecting)
             .await
@@ -316,15 +315,25 @@ pub(crate) fn peer_id(shown: &CertificateDer<'_>) -> Option<EndpointId> {
     EndpointId::from_bytes(key.try_into().ok()?).ok()
 }
 
-/// Takes the certificate of every Ed25519 key. TLS still checks the signature
-/// of the handshake, which proves that the peer holds the key.
+/// What a dialler calls the peer that it wants, so that TLS ends before this
+/// device shows its own certificate to another one. The name is not sent:
+/// nobody on the network needs to see it.
+pub(crate) fn name_of(peer: &EndpointId) -> String {
+    let id = peer.to_string();
+    // A label of a name has at most 63 letters.
+    let (head, tail) = id.split_at(32);
+    format!("{head}.{tail}.invalid")
+}
+
+/// Takes the certificate of every Ed25519 key from a client, and only that of
+/// [`name_of`] from a server. TLS still checks the signature of the handshake,
+/// which proves that the peer holds the key.
 #[derive(Debug)]
 struct AnyKey(Arc<CryptoProvider>);
 
 impl AnyKey {
-    fn check(shown: &CertificateDer<'_>) -> Result<(), rustls::Error> {
-        let known = peer_id(shown).map(|_| ());
-        known.ok_or(CertificateError::BadEncoding.into())
+    fn check(shown: &CertificateDer<'_>) -> Result<EndpointId, rustls::Error> {
+        peer_id(shown).ok_or(CertificateError::BadEncoding.into())
     }
 
     fn proved(
@@ -346,11 +355,15 @@ impl ServerCertVerifier for AnyKey {
         &self,
         shown: &CertificateDer<'_>,
         _: &[CertificateDer<'_>],
-        _: &ServerName<'_>,
+        wanted: &ServerName<'_>,
         _: &[u8],
         _: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        Self::check(shown).map(|()| ServerCertVerified::assertion())
+        let peer = Self::check(shown)?;
+        if wanted.to_str() != name_of(&peer) {
+            return Err(rustls::Error::General("another peer answers there".into()));
+        }
+        Ok(ServerCertVerified::assertion())
     }
 
     fn verify_tls12_signature(
@@ -387,7 +400,7 @@ impl ClientCertVerifier for AnyKey {
         _: &[CertificateDer<'_>],
         _: UnixTime,
     ) -> Result<ClientCertVerified, rustls::Error> {
-        Self::check(shown).map(|()| ClientCertVerified::assertion())
+        Self::check(shown).map(|_| ClientCertVerified::assertion())
     }
 
     fn verify_tls12_signature(
@@ -460,7 +473,7 @@ mod tests {
             .connect_with(
                 noq::ClientConfig::new(Arc::new(client)),
                 there.addr().unwrap(),
-                "x",
+                &name_of(&there.id),
             )
             .unwrap();
         let answer = async { there.endpoint.accept().await.unwrap().await };
@@ -478,6 +491,46 @@ mod tests {
             "with another kind of key"
         );
         assert!(!gets_in(Some(shows(&PKCS_ED25519)), crate::ALPN).await);
+    }
+
+    #[tokio::test]
+    async fn another_peer_at_the_address_does_not_learn_who_dials() {
+        let bind = |key| LanQuic::bind(&[key; 32], "127.0.0.1:0".parse().unwrap()).unwrap();
+        let (here, there, other) = (bind(1), bind(2), bind(3));
+        for (wanted, gets_in) in [(&there, true), (&other, false)] {
+            let answer = async { there.endpoint.accept().await.unwrap().await };
+            let dial = here.dial(wanted.id, there.addr().unwrap());
+            let (dialled, answered) = tokio::join!(dial, answer);
+            assert_eq!(dialled.is_ok(), gets_in);
+            let shown = answered.ok().and_then(Lan::of).map(|lan| lan.peer);
+            assert_eq!(shown, gets_in.then_some(here.id));
+        }
+    }
+
+    /// The addresses come from a link, a paired device or anybody on the network.
+    #[tokio::test]
+    async fn only_addresses_on_the_local_network_are_dialled() {
+        let away = [
+            "192.0.2.1:9",
+            "8.8.8.8:9",
+            "100.64.0.1:9",
+            "0.0.0.0:9",
+            "255.255.255.255:9",
+            "224.0.0.251:9",
+            "[2001:db8::1]:9",
+            "[fd7a:115c:a1e0::1]:9",
+            "[::ffff:8.8.8.8]:9",
+        ];
+        let named: Vec<SocketAddr> = (away.iter().chain(&["127.0.0.1:9"]))
+            .map(|addr| addr.parse().unwrap())
+            .collect();
+        let dialled = std::sync::Mutex::new(Vec::new());
+        let raced = race(&named, async |addr| {
+            dialled.lock().unwrap().push(addr);
+            Err::<(), _>(Error::Timeout)
+        });
+        raced.await.unwrap_err();
+        assert_eq!(*dialled.lock().unwrap(), named[away.len()..]);
     }
 
     #[test]

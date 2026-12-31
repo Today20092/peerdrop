@@ -12,7 +12,7 @@ crate-type = ["cdylib"]
 
 [features]
 # Expose pure protocol calculations to the compatibility kit only.
-kit-vectors = ["dep:data-encoding"]
+kit-vectors = ["dep:data-encoding", "peerdrop/unstable-hold"]
 
 # Empty on any other target, so that the workspace builds as one.
 [target.'cfg(target_family = "wasm")'.dependencies]

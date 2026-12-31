@@ -65,7 +65,7 @@
  ],
  "role": "full-peer",
  "summary": {
-  "pass": 927,
+  "pass": 1100,
   "fail": 0,
   "unsupported": 0
  },
@@ -78,7 +78,8 @@
    "x-symlink",
    "x-preview",
    "x-relay-list",
-   "x-text-intent"
+   "x-text-intent",
+   "x-peerdrop-hold"
   ],
   "capabilities": [
    "bao_ranges",
@@ -93,18 +94,18 @@
    "python",
    "interop/python/adapters/python_peer.py"
   ],
-  "commit": "1072094d8a6bbb4ad940ceddf95eb1e26998f1c0"
+  "commit": "dd78e3a7231ec15c12d3a3b54a8f546b1b72f091"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0",
-  "contract_blake3": "4bd5b7981a183a0663c3e8f174b80640c66789b5633cd430b8a9a821d5231f83"
+  "contract_blake3": "737f4b97255a7ee786a0fb80e6d02a3a26906a630e4816367e6ce45248e4a9a9"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-29T19:05:45Z"
+  "started": "2026-12-31T06:56:35Z"
  },
  "tools": {
   "python": "3.15.3",
@@ -290,6 +291,12 @@
   {
    "id": "experiment.relay_list",
    "spec_section": "§11.8",
+   "level": "optional",
+   "status": "pass"
+  },
+  {
+   "id": "experiment.hold",
+   "spec_section": "§11.11",
    "level": "optional",
    "status": "pass"
   },
@@ -5233,6 +5240,11 @@
    "spec_section": "§11.8"
   },
   {
+   "test_id": "experiment.relay_list.entry.an_entry_as_a_list",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
    "test_id": "experiment.relay_list.entry.no_signature",
    "status": "pass",
    "spec_section": "§11.8"
@@ -5411,6 +5423,866 @@
    "test_id": "experiment.relay_list.copy.not_json",
    "status": "pass",
    "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.hold.permission.for_any_holder",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.for_one_named_holder",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.for_90_days",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.for_a_millisecond_and_a_byte",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.the_largest_values",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.the_largest_values_and_a_later_key_for_sealing",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.exactly_512_bytes",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_field_that_this_version_does_not_know",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_later_field_that_is_null",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.fields_in_another_order_with_spaces",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.more_fields_in_the_statement",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_key_with_a_part_of_order_8_where_the_part_drops_out",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.513_bytes",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.explicit_null_seal_key",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.uppercase_seal_key",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.short_seal_key",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.no_holder",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_holder_that_is_null",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.any_in_capitals",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.an_empty_holder",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_list_of_holders",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_holder_in_capitals",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.the_sender_as_holder",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.the_recipient_as_holder",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.the_recipient_as_sender",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.the_sender_s_and_the_recipient_s_ids_swapped",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.another_recipient_in_the_body",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.no_permission_id",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.an_empty_permission_id",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_permission_id_of_65_characters",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_permission_id_with_a_space",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_permission_id_with_a_line_break",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.no_sender",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.no_size",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_size_of_0",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_size_above_2_53_1",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_size_below_0",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_size_as_text",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_size_that_is_true",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_size_written_5_0",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_time_written_0",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.no_signed_ms",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.no_expires_at_ms",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.90_days_and_a_millisecond",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.it_ends_when_it_starts",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.it_ends_before_it_starts",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_later_field_that_is_an_object",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_later_field_that_is_a_list",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_later_field_that_is_true",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_later_field_that_is_a_fraction",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.holder_twice",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.an_unknown_field_twice",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_byte_order_mark",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.half_a_surrogate_pair",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.bytes_that_are_not_utf_8",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_list_of_the_values",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.two_objects",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.signed_by_the_sender",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.signed_under_the_label_of_a_result",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.signed_without_a_label",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_valid_result",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.the_signature_of_another_permission",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.one_bit_of_the_signature_changed",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_signature_in_capitals",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_short_signature",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_statement_as_a_list",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.no_signature",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.no_body",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.an_empty_body",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_body_with_padding",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_body_in_the_other_base64_alphabet",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_body_with_bits_after_its_bytes",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.an_s_that_is_not_reduced",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.an_r_of_small_order",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_key_of_order_1",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_key_of_order_1_written_too_long",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_key_of_order_2",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_key_of_order_4",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_key_of_order_8",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_key_with_a_part_of_order_8_which_only_the_cofactor_hides",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_recipient_that_is_no_point",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.placement.any_holder",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.placement.the_named_holder",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.placement.another_holder_than_the_named_one",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.placement.the_sender_as_holder",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.placement.the_recipient_as_holder",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.placement.another_sender",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.placement.the_whole_size",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.placement.one_byte_too_many",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.placement.the_last_millisecond",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.placement.at_its_end",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.placement.signed_10_minutes_ahead_of_this_clock",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.placement.signed_more_than_10_minutes_ahead",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.result.saved",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.result.declined",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.result.withdrawn",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.result.a_field_that_this_version_does_not_know",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.result.the_largest_values",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.result.an_outcome_of_a_later_version",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.result.an_outcome_in_capitals",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.result.no_outcome",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.result.an_outcome_that_is_null",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.result.no_signed_ms",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.result.no_hold_id",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.result.another_hold_id",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.result.another_sender",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.result.another_recipient_in_the_body",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.result.another_file",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.result.a_digest_in_capitals",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.result.more_than_512_bytes",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.result.signed_by_the_holder",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.result.signed_by_the_sender",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.result.signed_under_the_label_of_a_permission",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.result.a_valid_permission",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.result.declined_changed_to_saved_after_signing",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.result.for_another_recipient_than_the_one_asked",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.proof.as_reserved",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.proof.different_upload",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.proof.short_file",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.proof.different_digest",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.a_permission",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.the_same_one_again_as_after_a_lost_reply",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.taken_back_twice",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.one_that_comes_after_it_was_taken_back",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.one_that_comes_again_after_it_was_taken_back",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.one_of_two_taken_back",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.another_statement_under_the_same_id",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.for_another_sender",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.signed_by_another_peer_than_the_one_that_brings_it",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.a_signature_that_does_not_fit",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.a_result_in_its_place",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.texts_that_are_no_statement",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.the_last_millisecond_and_then_its_end",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.signed_10_minutes_ahead_of_this_clock",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.signed_more_than_10_minutes_ahead",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.fields_that_this_version_does_not_know",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.null_fields",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.an_op_that_this_version_does_not_know",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.conversation.malformed_messages_change_nothing",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.room_how_it_is_and_an_end",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.the_same_request_again_as_after_a_lost_reply",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.the_last_millisecond_of_a_reservation_and_then_its_end",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.the_same_request_again_after_the_reservation_ended",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.other_values_under_the_same_hold_id_change_nothing",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.a_room_that_is_not_open",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.the_app_says_full_denied_and_then_yes",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.the_app_says_yes_twice_and_the_total_in_bytes_fits_one",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.exactly_the_total_in_bytes_and_one_more",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.the_total_of_placements",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.a_disk_with_room_for_one",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.a_disk_whose_free_room_is_not_known",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.a_size_near_the_largest_number",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.an_earlier_deadline_of_the_app",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.a_deadline_after_the_end_of_the_permission",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.a_deadline_in_more_than_30_days",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.a_deadline_that_is_over",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.a_clock_that_was_set_back",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.a_permission_for_another_sender",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.a_permission_for_another_holder",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.a_permission_for_a_smaller_file",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.a_permission_of_another_recipient",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.a_permission_that_has_ended",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.a_permission_whose_signature_does_not_fit",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.the_name_of_another_sender",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.two_senders_with_the_same_hold_id",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.a_stranger_while_only_known_senders_are_taken",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.strangers_have_their_part_of_the_bytes",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.a_stranger_has_one_placement_and_its_repeat_is_no_second_one",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.strangers_have_at_most_half_of_the_placements",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.an_op_that_this_version_does_not_know",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.fields_that_this_version_does_not_know_and_null_ones",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.room.malformed_messages_change_nothing",
+   "status": "pass",
+   "spec_section": "§11.11"
   }
  ]
 }

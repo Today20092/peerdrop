@@ -189,7 +189,8 @@ def test_the_contract_matches_the_last_reviewed_inputs():
     versions = (HERE.parents[2] / "docs/versioning.md").read_text("utf-8")
     pins = re.findall(r"^At the `v0\.3\.0` tag, `contract_blake3` is `([0-9a-f]{64})`\.$", versions, re.M)
     assert len(pins) == 1, "keep the v0.3.0 contract in docs/versioning.md"
-    assert contract() == pins[0], "review changed inputs against the frozen v2.0 rules before accepting new evidence"
+    reviewed = re.findall(r"^The last reviewed inputs have `contract_blake3` `([0-9a-f]{64})`\.", versions, re.M)
+    assert [contract()] == reviewed, "review changed inputs against the frozen v2.0 rules before accepting new evidence"
 
 
 def test_the_table_of_the_rules_is_fresh():
@@ -316,7 +317,9 @@ def test_an_experiment_is_checked_only_of_a_peer_that_implements_it(tmp_path):
     from kit import Kit
 
     ours = [c for c in checks.ALL if c.experiment]
-    assert {c.experiment for c in ours} == {"x-exec-mode", "x-symlink", "x-preview", "x-relay-list", "x-text-intent"}
+    assert {c.experiment for c in ours} == {
+        "x-exec-mode", "x-symlink", "x-preview", "x-relay-list", "x-text-intent", "x-peerdrop-hold",
+    }  # fmt: skip
     assert all(c.id.startswith("experiment.") for c in ours)
     assert not [c for c in checks.ALL if c.id.startswith("unagreed.") and "_x-" in c.id]
     kit = Kit(["nothing"], "full-peer", tmp_path)

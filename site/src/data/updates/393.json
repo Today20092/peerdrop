@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-30",
+  "notes": [
+    {
+      "kind": "improved",
+      "title": "Run your own program when files arrive",
+      "detail": "The command guide has a tested Python example that hands each completed delivery to your program once, also after an interrupted transfer. PeerDrop itself starts nothing.",
+      "href": "/docs/commands#act-when-files-arrive"
+    }
+  ]
+}

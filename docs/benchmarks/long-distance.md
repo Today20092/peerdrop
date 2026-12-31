@@ -11,7 +11,7 @@ Measured on 25 December 2026, for [#34](https://github.com/Today20092/peerdrop/i
 
 An offer to a far peer therefore now holds the digest of a large file. A receiver that declines has seen it, beside the name and size.
 
-## Results
+## Simulated results
 
 The `peerdrop` command on both sides: process start to exit, with the receipt that the file was saved. Linux in Docker on a Ryzen 9 3950X with 8 threads, files on a memory disk, `tc netem` on loopback. Base and new alternated. Every file arrived with the right SHA-256.
 
@@ -34,9 +34,18 @@ The last two rows are within the spread of the runs.
 
 **Tried and dropped:** 16 to 64 streams, ranges of 4 to 8 MiB, and CUBIC in place of BBR3 (a little faster without loss; not measured with it).
 
-The simulation did not cover a real long-distance connection, a relay, a phone or a slow hard disk. A transfer may now hold 16 MiB in each window, where it held 8.
+The simulation did not cover a real long-distance connection, a relay, a phone or a slow hard disk. [Real links](#real-links) are reported apart. A transfer may now hold 16 MiB in each window, where it held 8.
 
 ## Real links
+
+**What the real links say so far.** They all have a direct round trip of 12 ms or less.
+
+| Question | Answer |
+| --- | --- |
+| Does BBR3 still hold? | Nothing here speaks against it. [CUBIC was no faster](#8-streams-and-bbr3-on-a-real-link) between two homes. The spread of the runs is larger than the difference. |
+| Do 8 streams still hold? | **Not shown on a fast link.** PeerDrop uses 4 below 20 ms, and 8 were no faster there. Over the public relay it used 8, but the relay's own rate was the limit. |
+| Does an interrupted transfer go on? | Yes, direct with and without a VPN: see [30 December](#two-homes-with-and-without-the-vpn). |
+| What is still missing? | A direct link of 80 ms or more, and this set on a phone. |
 
 On 28 December 2026 UTC, a Windows 11 client and an Ubuntu 26.04 server on different computers completed all five workloads twice. Both ran optimized builds reporting 0.2.0. The client included the new packet counters. The server was the published Linux binary. Each cell below is one observation, with other work running on both computers.
 
@@ -69,11 +78,62 @@ The same two computers ran the workloads again with `private_only`. A separate L
 
 The five transfers saved the exact files. These are single observations under varying load. The tunnel adds work and can hide packet loss from the transport. Neither throughput nor the zero losses reported by the client describe a public relay.
 
-We still need a direct link at 80 ms or more and a phone. At the short round trips measured here the direct sender normally uses four streams. These samples cannot tell us whether eight streams or BBR3 improve a real long-distance transfer. Keep the simulated results separate until there is a comparison on such a link.
+### Two homes, with and without the VPN
+
+On 30 December 2026 the same two homes ran a build of `40051f67`. It never asks the router to open a port, so that nothing changed in the other home, and it has switches for the tests below. Otherwise it is `main`. Its version still reads 0.3.1. Other work ran on the first computer, at times up to 93% of its processor. No firewall rule was added.
+
+The `--short` set, one run a cell. "Over the VPN" is direct over Tailscale under `auto`. Without it, the test build had only the socket of the home network, so Tailscale could not carry anything:
+
+| Workload | Over the VPN | Without the VPN |
+| --- | ---: | ---: |
+| Send 1 file of 8 MiB | 1.8 s | 4.4 s (4.5 and 4.8 s in later runs) |
+| Send 1,000 files of 8 KiB | 4.2 s | 8.4 s |
+| Fetch 1 file of 8 MiB | 1.5 s | 4.2 s |
+| Go on with a send of 16 MiB killed about halfway | 5.9 and 4.9 s | 15.0, 14.8, 60.8 and 6.0 s |
+| Final round trip | 7–8 ms | 5–7 ms, and 40–43 ms in two of the retries |
+
+The [official command](links/52b829b983dea43f.json) ran the same set once under `direct_only`: 0.5 s, 2.5 s, 0.6 s and 4.9 s.
+
+- **Two routers in between are no obstacle under `auto`.** All ten transfers without the VPN began on the public relay and found a direct way. Where the time of the change was recorded, that took 1.8 to 3.9 s after the first path. Most of the extra time is this wait: until then the relay carries the files, at about 0.04 MB/s.
+- **A retry goes on.** The receiver had kept 8.3 to 9.1 MB of the 16.8 MB, and one file with the right SHA-256 arrived. One more run is not in the table: the script had killed that send after 16 KiB. The second retry over the VPN moved to a direct way outside it. About 4 to 5 s of each retry is the wait for acceptance ([why](real-network.md#a-retry-right-after-a-kill)).
+- **One transfer left its direct way.** In the retry of 60.8 s the path was direct after 3 s, went back to the relay at 18 s and was direct again at 60 s. The cause is not known.
+
+Files of the full set, with the official command under `direct_only`, so over Tailscale:
+
+| [Report](links/8da3e86d43c02667.json) | 400 MiB send | 200 MiB send | 60 MiB send | 24 × 10 MiB send | 200 MiB fetch | Final round trips |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Direct over Tailscale | 24.547 s | 13.454 s | 2.654 s | 27.525 s | 54.564 s | 6–8 ms |
+
+All five were slower than [two days before](#two-homes-over-a-vpn). The first computer was building other programs, so these runs do not show whether PeerDrop, the line or that load is the cause. The 200 MiB fetch was slow on both days. The upload of the second home may be its limit. That was not measured.
+
+### Between two homes over the public relay alone
+
+The test build had no IP socket here, so only `use1-1` or another public relay of n0 could carry it. Round trip 82 to 108 ms, no packet declared lost, one run each. An earlier interrupted send is left out: the script had killed it when only 164 KB had arrived.
+
+| Workload | Time |
+| --- | ---: |
+| Send 1 file of 8 MiB | 196.9 s |
+| Send 1,000 files of 8 KiB | 203.2 s |
+| Fetch 1 file of 8 MiB | 207.1 s |
+| Go on with a send of 16 MiB, of which the receiver had kept 5,505,024 bytes | 273.9 s |
+
+That is about 0.04 MB/s each way. Small and large files take equally long, because the relay sets the pace. More in [How fast is a relay?](relay.md).
+
+### 8 streams and BBR3 on a real link
+
+Between the same homes, direct over Tailscale with a round trip of 6 to 9 ms, and 46 ms at the end of the slowest CUBIC run: 24 files of 2 MiB, three runs of each, in a changing order. The build has a switch for the streams and the congestion control.
+
+| | Runs | Median | Packets declared lost |
+| --- | --- | ---: | --- |
+| BBR3, 4 streams (what PeerDrop does here) | 1.7, 1.9, 2.3 s | 1.9 s | 152, 494, 195 of about 42,000 |
+| BBR3, 8 streams | 1.7, 2.3, 12.0 s | 2.3 s | 224, 36, 9 |
+| CUBIC, 4 streams | 1.9, 2.4, 4.1 s | 2.4 s | 485, 284, 100 |
+
+Three runs with this spread show no winner. They give no reason to change either choice, and they say nothing about 80 ms or more.
 
 ## Measure a real link
 
-Use two computers you control, with at least 1 GiB free in each temporary folder. Install uv and build the same version of the CLI on both. The initiating CLI needs the `packets` trace event. Set up a noninteractive SSH host name for the other computer, with a Unix shell, `mktemp`, `scp` and `uv` on its path. From the repository root, replace `HOST` and the two executable paths below. The remote path starts in the SSH user's home folder.
+Use two computers you control, with at least 1 GiB free in each temporary folder. Put the same version of the CLI on both. The initiating CLI needs the `packets` trace event. Set up a noninteractive SSH host name for the other computer, which can run Linux, macOS or Windows. It needs uv, or another Python 3.11 that you name with `--there-python python`. The script travels over SSH and is not saved there. From the repository root, replace `HOST` and the two executable paths below. The remote path starts in the SSH user's home folder.
 
 ```sh
 uv run --frozen --project interop/python python scripts/real_network.py HOST --here target/release/peerdrop --there bin/peerdrop --report docs/benchmarks/links
@@ -81,7 +141,9 @@ uv run --frozen --project interop/python python scripts/real_network.py HOST --h
 
 By default both peers restrict traffic to the local network. Add `--route-policy direct_only` for a direct connection beyond it, or `--route-policy auto` to allow public lookup and relays. A relay can carry over 1 GiB in this test. Run it only where that traffic is welcome. The route in each row is the final observed path.
 
-The command sends 400, 200 and 60 MiB, sends 24 files of 10 MiB, then fetches 200 MiB. Each transfer gets new homes and a new connection. Timing covers the CLI invocation through exit. The command checks the saved paths and SHA-256 of every generated file outside the timer. Any mismatch stops the run without a report.
+**On a slow or shared connection, add `--short`.** It moves about 40 MiB, not 1.1 GiB: one file of 8 MiB, 1,000 files of 8 KiB, a fetch of 8 MiB, and a send of 16 MiB that is killed in the middle. `retry` then goes on with it. That row counts only the retry, and `resumed_bytes` is what the receiver had kept.
+
+Without `--short`, the command sends 400, 200 and 60 MiB, sends 24 files of 10 MiB, then fetches 200 MiB. Each transfer gets new homes and a new connection. Timing covers the CLI invocation through exit. The command checks the saved paths and SHA-256 of every generated file outside the timer. Any mismatch stops the run without a report.
 
 `rtt_ms` is the last round trip in whole milliseconds. `client_sent` and `client_lost` count QUIC packets sent and declared lost by the initiating computer. For a fetch that computer is the receiver, so the counts mostly describe the return traffic. Late packets can still arrive.
 

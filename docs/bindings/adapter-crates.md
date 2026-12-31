@@ -6,7 +6,7 @@ with PeerDrop reuses its sources, destinations, cancel button and progress displ
 
 | Crate | What it does | Add it | Tested with the real program |
 | --- | --- | --- | --- |
-| [`peerdrop-sendme`](../../crates/peerdrop-sendme/README.md) | Receives from sendme. Sends to it from 0.1.1 on | `cargo add peerdrop-sendme` | [Between two Windows computers](../protocol/compatibility/bridges.md#the-sendme-crate-and-the-command) |
+| [`peerdrop-sendme`](../../crates/peerdrop-sendme/README.md) | Sends to and receives from sendme as of 0.1.1 | `cargo add peerdrop-sendme` | [Between two Windows computers](../protocol/compatibility/bridges.md#the-sendme-crate-and-the-command) |
 | [`peerdrop-wormhole`](../../crates/peerdrop-wormhole/README.md) | Sends to and receives from Magic Wormhole programs | `cargo add peerdrop-wormhole` | [On one Windows computer](../protocol/compatibility/wormhole.md#the-rust-crate) |
 | [`peerdrop-localsend`](../../crates/peerdrop-localsend/README.md) | Sends to and receives from LocalSend | `cargo add peerdrop-localsend` | [Its command line program, on one Windows computer](../protocol/compatibility/bridges.md#the-localsend-crate-and-the-command) |
 

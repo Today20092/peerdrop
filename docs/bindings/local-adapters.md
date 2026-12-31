@@ -13,7 +13,7 @@ need no list of protocol names. This is a local experiment with generated data. 
 | Carry a native session over a different transport | The [transport driver](../protocol/conformance/driver.md) |
 | Test a peer against the specification | The [kit adapter](../protocol/conformance.md#write-an-adapter) |
 
-A helper owns one leg. The host owns consent, destination policy, cancellation and the
+A helper owns one leg. The calling app owns consent, destination policy, cancellation and the
 final decision. [Waft's transfer code](https://github.com/Today20092/waft/blob/f69f451e580f7313f905f8f6538ff6c58d4cd8b9/crates/waft-core/src/transfer/carrier.rs#L1-L18)
 separates progress from the final result. [Git's remote helpers](https://git-scm.com/docs/gitremote-helpers#_description)
 declare the operations they implement. We read a local manifest before starting a
@@ -39,9 +39,9 @@ replace the simulated legs with unmodified commands on Linux.
 ## Make a package outside the checkout
 
 Start with [upload.py](../../interop/local/upload.py) or [fetch.py](../../interop/local/fetch.py).
-Each runs with the standard library alone. Save your program as `helper.py` beside a
-`manifest.json` containing **one** UTF-8 line ending in LF. This example describes the
-upload trial.
+Each uses only the standard library. Save your program as `helper.py` (1 to 65,536
+bytes) beside `manifest.json` (one UTF-8 line, at most 1,024 bytes including LF).
+For the upload trial use this manifest.
 
 ```json
 {"v":1,"protocol":"localsend-v2.2","release":"1.19.1","version":"trial-1","operation":"upload","route":"loopback-https","identity":"pinned-tls","evidence":"http-200","target":"receiver-a"}
@@ -58,12 +58,19 @@ The package ID is lowercase SHA-256 over the exact manifest bytes, one zero byte
 then the exact Python file bytes. The owner supplies this ID independently along
 with a local directory. A digest identifies bytes. It does not prove authorship.
 Review the source, its dependencies and requested access before approving a digest.
-The lab's `install` function approves only its own fixed test inputs.
+`trials.install` computes the digest itself and approves whatever it gets. Use it
+only in the lab.
 
-For a local contract test, copy [adapter.py](../../interop/local/adapter.py) into a
-separate folder beside this script. Keep the reviewed package in `fixture/` beside
-them. Pass the approved digest as the only argument. Use `python3 test_helper.py DIGEST`
-in that separate folder with no personal files or accounts available.
+Copy [adapter.py](../../interop/local/adapter.py) to a separate folder with no
+personal files or accounts available. Put the reviewed package in `fixture/`.
+Run this beside `adapter.py` to print its ID (use `python` on Windows).
+
+```sh
+python3 -c "from pathlib import Path; from adapter import package_id; print(package_id(Path('fixture/manifest.json').read_bytes(), Path('fixture/helper.py').read_bytes()))"
+```
+
+Check it against the owner's approval. Save this as `test_helper.py` beside
+`adapter.py` and run `python3 test_helper.py DIGEST` with the approved ID.
 
 ```python
 from hashlib import sha256
@@ -74,14 +81,41 @@ from adapter import Installation, Item, catalog, transfer
 pin = sys.argv[1]
 trusted = [Installation(Path("fixture"), pin)]
 assert pin in catalog(trusted)
-policy = dict(
+requirements = dict(
     operation="upload", target="receiver-a", route="loopback-https", identity="pinned-tls", evidence="http-200"
 )
 sample = bytes(range(256)) * 65
 items = [Item(len(sample), sha256(sample).hexdigest(), sample)]
 # This decision is only for the generated sample and the reviewed test helper.
-assert transfer(trusted, pin, policy, items, consent=True) == ("acknowledged", ())
+result = transfer(trusted, pin, requirements, items, consent=True, stopped=lambda: False, timeout=5)
+assert result == ("acknowledged", ())
 ```
+
+For a fetch, use `Item(size, expected_sha256)` without source bytes. Get the
+expected digest from a source the app trusts before the transfer, never from
+the helper.
+
+`catalog(trusted)` maps each approved digest to its manifest fields. It silently
+omits missing, invalid or changed packages.
+`requirements` must contain exactly the manifest's `operation`, `target`, `route`,
+`identity` and `evidence`. A stronger or weaker policy returns `unsupported`
+without launching the helper. So does `evidence="saved"`, even if it matches.
+
+Pass a function that returns `True` to stop, such as `stopped=event.is_set`.
+By default it always returns `False`. The timeout starts at the call and defaults
+to 5 seconds. The result is `(state, fetched)`. For `received`, `fetched` is a
+tuple of byte strings in request order. Otherwise it is `()`.
+
+| State | When |
+| --- | --- |
+| `unavailable` | No approval or the package no longer passes inspection |
+| `unsupported` | Policy mismatch, `saved`, wrong item count, declared size outside 0–65,536 bytes, missing upload source or extra fetch source |
+| `changed` | Upload bytes differ from the expected size or digest |
+| `declined` | Consent is not `True` or the helper declines |
+| `cancelled` | Stop or timeout before dispatch, or the helper reports cancellation |
+| `acknowledged` | Helper acknowledges the upload |
+| `received` | Helper reports receipt and every fetched size and digest matches |
+| `unconfirmed` | Stop or timeout after dispatch, launch failure, nonzero exit, missing or invalid reply, wrong fetched size or digest |
 
 An app can assign any new protocol name in the approved manifest. It can show
 that name, the endpoint handle, the route and what the recipient can confirm. It
@@ -96,12 +130,12 @@ An approved Python helper runs once. This example uses isolated Python, a tempor
 working directory, an empty environment (Windows needs `SYSTEMROOT` for any socket) and
 [descriptor passing](https://docs.python.org/3/library/subprocess.html#subprocess.Popen),
 or on Windows a [list of the handles to inherit](https://docs.python.org/3/library/subprocess.html#subprocess.STARTUPINFO.lpAttributeList).
-Check the package again at launch and execute the checked snapshot. Use no shell or
-command search. Close every unrelated handle.
+The host rechecks the package and copies only `helper.py` into that folder.
+Put absolute paths to the foreign program and its settings in the reviewed helper.
+Use no shell or command search. Direct caches and temporary files to `.`.
+Close every unrelated handle.
 
-1. The host matches operation, destination, permitted network path, identity check
-   and evidence against the chosen package. A stricter requirement stops the job.
-   Authorization is always a new local decision. No PeerDrop grant, file path,
+1. Authorization is always a new local decision. No PeerDrop grant, file path,
    prompt or invitation crosses this boundary.
 2. Read one JSON line from stdin. Each control frame including LF is at most 1,024
    bytes. Use a unique field name once. Reject an unfamiliar version. The current
@@ -113,8 +147,7 @@ command search. Close every unrelated handle.
    On Windows an item has `handle` in place of `fd`, a number that
    `msvcrt.open_osfhandle` turns into a descriptor. `item_fd` in the two samples does both.
 4. Write one terminal line to stdout, close it and exit 0. Stderr is discarded.
-   A timeout, nonzero exit, bad frame, contradictory result or missing reply
-   leaves the job `unconfirmed`. The host never retries it automatically.
+   The host never retries automatically.
 
 ```text
 host    {"v":1,"op":"upload","items":[{"slot":0,"fd":3,"size":16640}]}
@@ -124,21 +157,28 @@ host    {"v":1,"op":"fetch","items":[{"slot":0,"fd":4,"size":5},{"slot":1,"fd":6
 helper  {"v":1,"state":"received"}
 ```
 
-The other terminal states are `declined` and `cancelled`. They require a definite
-answer and no partial fetched output. Before dispatch the host can cancel with
-certainty. After dispatch a stopped helper cannot tell us whether the recipient
-committed. Stop local work and retain uncertainty. The host drains all pipes together,
-bounds each result and checks the expected lengths and digests before exposing
-**either** fetched item. Only the host can map slots to destinations and apply
-[storage policy](storage.md). Neither an HTTP acknowledgement nor a checked
-collection is a native `saved` receipt.
+Report `declined` or `cancelled` only when certain. For uploads the host must
+trust that report. It cannot verify that no bytes left. For fetches it rejects
+either reply if any item bytes arrived. The host drains all pipes together,
+bounds each result and returns only checked bytes. A size or digest mismatch
+on either fetched item returns `("unconfirmed", ())` and exposes neither.
+The calling app maps slots to destinations and applies [storage policy](storage.md).
+Neither an HTTP acknowledgement nor a checked collection is a native `saved` receipt.
 
 ## Trust and removal
 
-The examples depend on a trusted local directory and the same user's privileges.
-A child process can access other files and the network. Isolated Python limits
-imports, and passing handles narrows the interface. Neither confines hostile code.
-The real studies add a disposable, loopback-only Linux namespace. They trust the
+**Review and approval of the source are the sample host's only protection
+against hostile code.** Helpers run with your access to files and the network.
+The host sets no limits on memory, CPU or process count.
+
+Cleanup targets a [job](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
+on Windows and the process group elsewhere. Keep child programs in that group.
+In the [Linux trial](../protocol/compatibility/local-programs.md#rclone-upload),
+a helper's child in a new session survived cleanup and read the item after
+`transfer` returned `declined`. Holding the reply pipe open also kept a host
+reader thread and descriptor alive after timeout until the child exited.
+
+The release trials add a disposable, loopback-only Linux namespace. They trust the
 pinned trial dependencies mounted there as well as the helper. Production use needs
 a reviewed installer, authenticated publisher, permission boundaries, revocation,
 durable receipts and cleanup after process failures.
@@ -151,12 +191,8 @@ protocol upgrade is involved. Directory listing and certification under
 
 Linux has the [live results](../protocol/compatibility/local-programs.md). On Windows the
 simulated trials pass, and one foreign program ran through the host:
-[Magic Wormhole for Python](../protocol/compatibility/wormhole.md#on-windows). When a helper ends or is stopped, the host also ends the
-programs that it started. It finds them by a
-[job](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects) on Windows,
-and by the process group elsewhere. So a helper there MUST NOT start one in a group or
-session of its own. The sample
-does not run a desktop helper in a browser or mobile app. In those deployments a
+[Magic Wormhole for Python](../protocol/compatibility/wormhole.md#on-windows).
+The sample does not run a desktop helper in a browser or mobile app. In those deployments a
 bundled adapter still needs an app update or a separately reviewed host integration.
 [Waft adoption](https://github.com/Today20092/waft/issues/843) waits for that review
 and a released public interface under [ADR 0001](../adr/0001-public-transfer-api.md).

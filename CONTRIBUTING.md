@@ -73,7 +73,7 @@ Fill out the **Handoff for finishing agent** section of the PR template with the
 
 ## Contribute a transfer measurement
 
-Use two computers you control. Follow [the setup and command](docs/benchmarks/long-distance.md#measure-a-real-link) to write a single JSON file under `docs/benchmarks/links/`. It uses fresh homes and generated files. No result is uploaded.
+Use two computers you control. Follow [the setup and command](docs/benchmarks/long-distance.md#measure-a-real-link) to write a single JSON file under `docs/benchmarks/links/`. It uses fresh homes and generated files. No result is uploaded. On a slow or shared connection, `--short` moves about 40 MiB, not 1.1 GiB. A round trip of 80 ms or more, a phone and a public relay are the most useful: nobody has measured the full set over them.
 
 Review the file, leave its name and contents unchanged, and open a PR adding just that file. Mention a hard disk, phone or other relevant constraint in the PR without naming a person, device or network. Keep logs and links private. CI reads each result as data and checks its size, name, fields, values and workloads. Run the same check locally with `uv run --frozen --project interop/python pytest -q interop/python/tests/test_real_network.py`.
 

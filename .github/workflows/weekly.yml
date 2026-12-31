@@ -27,7 +27,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang llvm
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang llvm libnss3-tools
       - run: uv run --frozen playwright install --with-deps chromium firefox webkit
         working-directory: interop/python
       - name: Build the command, the page and its tool
@@ -65,6 +65,10 @@ jobs:
           run > "$RUNNER_TEMP/reports/six-jobs.json" || failed=1
           run --clean-room > "$RUNNER_TEMP/reports/clean-room.json" || failed=1
           run --browser target/web --web-tool target/debug/examples/web > "$RUNNER_TEMP/reports/browser.json" || failed=1
+          # browser.json pins the refused route. Here files have to pass, both ways and in both storage modes.
+          # The sysctl: the study needs its own user namespace, and Ubuntu denies one. This runner is thrown away.
+          { sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0 &&
+            bash interop/studies/volunteer_browser.sh target/debug/peerdrop target/web > "$RUNNER_TEMP/reports/browser-relay.json"; } || failed=1
           exit "$failed"
       # Fixed words, digests and version numbers only, so it is safe to keep.
       - if: ${{ !cancelled() }}

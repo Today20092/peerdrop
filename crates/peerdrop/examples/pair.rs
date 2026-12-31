@@ -3,9 +3,9 @@
 //! for use. Every answer is one line of JSON.
 //!
 //! ```text
-//! cargo run --example pair -- HOME listen code|qr|off
+//! cargo run --example pair -- HOME listen code|short|qr|off [expired|resume]
 //! cargo run --example pair -- HOME with LINK [CODE]
-//! cargo run --example pair -- HOME probe|send|unpair PEER
+//! cargo run --example pair -- HOME probe|send|fetch|unpair PEER
 //! ```
 
 use std::collections::HashSet;
@@ -16,12 +16,12 @@ use std::time::Duration;
 use n0_future::boxed::BoxFuture;
 use peerdrop::link::Mode;
 use peerdrop::state::{Files, State};
-use peerdrop::v2::capability::X_PAKE_PAIR;
+use peerdrop::v2::capability::{X_PAKE_PAIR, X_SHORT_CODE};
 use peerdrop::v2::{self, Code, PairAs, PairBy, PairRequest, PairedPeer};
 use peerdrop::wire::{DeclineReason, Profile};
 use peerdrop::{
-    Accepted, Cancel, Folder, FolderOptions, Host, Incoming, Node, NodeOptions, ReceiveReport,
-    SendOptions,
+    Accepted, Cancel, Error, FetchOptions, Folder, FolderOptions, Host, Incoming, Node,
+    NodeOptions, ReceiveReport, SendOptions,
 };
 use serde_json::json;
 
@@ -32,6 +32,7 @@ struct App {
     state: Arc<State>,
     inbox: PathBuf,
     pairing: Option<PairBy>,
+    short_code: bool,
 }
 
 fn profile() -> Profile {
@@ -56,7 +57,9 @@ impl Host for App {
     fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>> {
         let folder = Folder::open(&self.inbox, FolderOptions::default());
         Box::pin(async move {
-            offer.paired.ok_or(DeclineReason::Unauthorized)?;
+            if offer.paired.is_none() && offer.met_by_code.is_none() {
+                return Err(DeclineReason::Unauthorized);
+            }
             let folder = folder.map_err(|_| DeclineReason::StorageFull)?;
             Ok(Accepted::new(
                 Box::new(folder.delivery(&offer.peer, &offer.delivery_id)),
@@ -67,6 +70,10 @@ impl Host for App {
 
     fn received(&self, report: ReceiveReport) {
         println!("{}", json!({ "received": report.arrived() }));
+    }
+
+    fn short_code(&self) -> bool {
+        self.short_code
     }
 
     fn pairing(&self) -> Option<PairBy> {
@@ -117,15 +124,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let node = Node::start(options).await?;
     let said = match (verb.as_str(), rest) {
-        ("listen", [by]) => {
+        ("listen", [by, mode @ ..]) => {
             let pairing = match by.as_str() {
                 "code" => Some(PairBy::Code),
                 "qr" => Some(PairBy::Qr),
                 _ => None,
             };
-            let code = match pairing {
-                Some(PairBy::Code) => {
-                    Some(state.open_code(X_PAKE_PAIR, TEN_MINUTES, &HashSet::new())?)
+            // The CLI retires old invitations on startup. The live checks also
+            // need a host that keeps serving the same one after a restart.
+            let lifetime = match mode {
+                [] => Some(TEN_MINUTES),
+                [how] if how == "expired" => Some(Duration::ZERO),
+                [how] if how == "resume" => None,
+                _ => return Err("expected expired or resume".into()),
+            };
+            let short_code = by == "short";
+            let code = match (by.as_str(), lifetime) {
+                ("short" | "code", Some(ttl)) => {
+                    let ext = if short_code {
+                        X_SHORT_CODE
+                    } else {
+                        X_PAKE_PAIR
+                    };
+                    Some(state.open_code(ext, ttl, &HashSet::new())?)
                 }
                 _ => None,
             };
@@ -140,6 +161,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 state,
                 inbox,
                 pairing,
+                short_code,
             };
             node.serve(Arc::new(app)).await;
             return Ok(());
@@ -162,6 +184,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let items = vec![v2::from_text("from the example")];
             let report = session.send(items, None, SendOptions::default()).await?;
             json!({ "arrived": report.arrived(), "declined": report.declined })
+        }
+        ("fetch", [peer]) => {
+            // Use the paired identity, without a grant. Never take an unexpected offer.
+            let session = node.connect_paired(&state, peer, SOON, &profile()).await?;
+            let result = session
+                .fetch(&state, None, FetchOptions::default(), |_| {
+                    Box::pin(async { Err(DeclineReason::UserDeclined) })
+                })
+                .await;
+            match result {
+                Err(Error::Declined(reason)) => json!({ "declined": reason }),
+                Err(error) => return Err(error.into()),
+                Ok(report) => json!({ "arrived": report.arrived() }),
+            }
         }
         ("unpair", [peer]) => json!({ "unpaired": state.unpair(peer)? }),
         _ => return Err("see the top of examples/pair.rs".into()),

@@ -5,6 +5,7 @@ license = "MIT OR Apache-2.0"
 requires-python = ">=3.12"
 dependencies = [
     "blake3>=1.0.12",
+    "cryptography>=51",
     "iroh==2.0.0",
     "pynacl>=1.6.2",
     "zeroconf>=0.151",
@@ -14,7 +15,6 @@ dependencies = [
 dev = [
     "aioquic>=1.10",
     "aiortc>=1.18",
-    "cryptography>=51",
     "ifaddr>=0.2.0",
     "jsonschema>=4.23",
     "playwright==1.66.1",

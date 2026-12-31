@@ -60,7 +60,18 @@ Those 54 runs came after a fix. Before it about one in five whole deliveries was
 leaves as soon as it has the last byte. With the fixed code 600 MB was `sent`, and a killed and resumed one was
 `Unproven`. The run between two PCs and the one with 1.5 GB are older than the fix.
 
-Not checked: files that go over a relay, and other systems.
+Later that day the sender was fixed again: it could refuse a receiver that came back, and could miss the
+acknowledgement of a whole file ([#389](https://github.com/Today20092/peerdrop/issues/389)). The fixed code sent to the
+unmodified sendme 0.37.3 for Linux, whose download matched the SHA-256 that GitHub shows. Both ran on one Ubuntu PC without
+a relay, and every file was the same afterwards:
+
+| What happened | What the crate said |
+| --- | --- |
+| A folder with a 60 MiB and an empty file, 15 times, three at once | `sent` each time |
+| A folder with a 500 MiB and an empty file, stopped with Ctrl-C after 60 MiB and started again 0.2 seconds later | `Unproven` |
+| The same, but killed, and started again 32 seconds later | `Unproven` |
+
+Not checked: files that go over a relay, and macOS.
 
 ## The LocalSend crate and the command
 

@@ -1,8 +1,11 @@
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use iroh::endpoint::{Builder, RelayMode, VarInt, presets};
+use iroh::endpoint::{Builder, QuicTransportConfig, RelayMode, VarInt, presets};
 use iroh_blobs::protocol::{GetManyRequest, ObserveRequest, PushRequest, Request};
+use noq_proto::congestion::{Controller, ControllerFactory};
 use peerdrop::{Canceller, Folder, FolderOptions, Outgoing, SendEnd, Source, SourceReader};
+use tokio::io::AsyncReadExt;
 
 use super::*;
 
@@ -55,7 +58,11 @@ struct Sending {
 }
 
 async fn sending(files: Vec<Outgoing>, cancel: Cancel) -> Sending {
-    let offer = offer(files, builder(), &[], cancel).await.unwrap();
+    sending_from(builder(), files, cancel).await
+}
+
+async fn sending_from(builder: Builder, files: Vec<Outgoing>, cancel: Cancel) -> Sending {
+    let offer = offer(files, builder, &[], cancel).await.unwrap();
     let ticket = offer.ticket().expose().parse().unwrap();
     let ended = tokio::spawn(offer.send(Events::default()));
     Sending { ticket, ended }
@@ -84,6 +91,8 @@ impl Sending {
         let delivery = folder.delivery("sendme", &incoming.id);
         let accepted = Accepted::new(Box::new(delivery), Cancel::never());
         let report = incoming.accept(accepted).await;
+        // Without this, its last acknowledgement may never go out.
+        device.close().await;
         assert!(report.arrived(), "{report:?}");
         let read = |path: String| {
             let bytes = std::fs::read(to.path().join(&path)).unwrap();
@@ -160,7 +169,10 @@ async fn a_broken_connection_goes_on_from_another_identity() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn asking_for_the_sizes_does_not_end_a_broken_send() {
-    let sending = sending(vec![file("a", &held(noise(100_000)))], Cancel::never()).await;
+    // All of it could be acknowledged before the receiver leaves otherwise.
+    let line = Line::default();
+    let files = vec![file("a", &held(noise(100_000)))];
+    let sending = sending_from(line.builder(), files, Cancel::never()).await;
     let from = device().await;
     // All of it is written, and the receiver leaves without reading it.
     let conn = sending.connect(&from).await;
@@ -168,6 +180,7 @@ async fn asking_for_the_sizes_does_not_end_a_broken_send() {
     lost.read_exact(&mut [0; 8]).await.unwrap();
     lost.stop(VarInt::from_u32(0)).unwrap();
     leave(conn).await;
+    line.open.store(true, Ordering::Relaxed);
     let conn = sending.connect(&from).await;
     get(
         &conn,
@@ -178,6 +191,131 @@ async fn asking_for_the_sizes_does_not_end_a_broken_send() {
     leave(conn).await;
     assert_eq!(sending.receive().await, [("a".to_owned(), noise(100_000))]);
     assert!(sending.ended.await.unwrap().sent());
+}
+
+/// A line that takes 30 kB and then nothing, until it is `open`.
+#[derive(Debug, Clone, Default)]
+struct Line {
+    open: Arc<AtomicBool>,
+    sent: u64,
+}
+
+impl Line {
+    fn builder(&self) -> Builder {
+        let config = QuicTransportConfig::builder()
+            .congestion_controller_factory(Arc::new(self.clone()))
+            .build();
+        builder().transport_config(config)
+    }
+}
+
+impl ControllerFactory for Line {
+    fn build(self: Arc<Self>, _: std::time::Instant, _: u16) -> Box<dyn Controller> {
+        self.clone_box()
+    }
+}
+
+impl Controller for Line {
+    fn on_sent(&mut self, _: std::time::Instant, bytes: u64, _: u64) {
+        self.sent += bytes;
+    }
+
+    fn on_congestion_event(
+        &mut self,
+        _: std::time::Instant,
+        _: std::time::Instant,
+        _: bool,
+        _: bool,
+        _: u64,
+        _: u64,
+    ) {
+    }
+
+    fn on_mtu_update(&mut self, _: u16) {}
+
+    fn window(&self) -> u64 {
+        if self.sent < 30_000 || self.open.load(Ordering::Relaxed) {
+            self.initial_window()
+        } else {
+            // Too little for a packet, and 0 is not allowed.
+            1
+        }
+    }
+
+    fn clone_box(&self) -> Box<dyn Controller> {
+        Box::new(self.clone())
+    }
+
+    fn initial_window(&self) -> u64 {
+        15_000
+    }
+
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+        self
+    }
+}
+
+/// Its place is free once it closed, and what it did not acknowledge is missing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receiver_that_stopped_an_answer_and_left_can_come_back_at_once() {
+    let line = Line::default();
+    let files = vec![file("a", &held(noise(500_000)))];
+    let sending = sending_from(line.builder(), files, Cancel::never()).await;
+    let from = device().await;
+    let conn = sending.connect(&from).await;
+    let mut lost = write(&conn, GetRequest::all(sending.root()).into()).await;
+    lost.read_exact(&mut [0; 8]).await.unwrap();
+    // The sender wrote all of it, and then hears that nobody reads, before the end.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    lost.stop(VarInt::from_u32(0)).unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    conn.close(0u32.into(), b"");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!sending.ended.is_finished());
+    line.open.store(true, Ordering::Relaxed);
+    assert_eq!(sending.receive().await, [("a".to_owned(), noise(500_000))]);
+    let report = sending.ended.await.unwrap();
+    assert!(report.sent(), "{report:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stuck_source_does_not_keep_the_place_of_one_that_left() {
+    let mut stuck = file("a", &held(noise(100_000)));
+    let inner = stuck.source.take().unwrap();
+    let opened = AtomicUsize::new(0);
+    stuck.source = Some(Source::new(
+        move || -> BoxFuture<std::io::Result<SourceReader>> {
+            let inner = inner.clone();
+            // The first is for the hash, and the second gives four blocks and then nothing.
+            let sticks = opened.fetch_add(1, Ordering::Relaxed) == 1;
+            Box::pin(async move {
+                let all = inner.open().await?;
+                if !sticks {
+                    return Ok(all);
+                }
+                let (nothing, open) = tokio::io::duplex(1);
+                std::mem::forget(open);
+                Ok(Box::pin(all.take(64 << 10).chain(nothing)) as SourceReader)
+            })
+        },
+    ));
+    let sending = sending(vec![stuck], Cancel::never()).await;
+    let from = device().await;
+    let conn = sending.connect(&from).await;
+    let mut cut = write(&conn, GetRequest::all(sending.root()).into()).await;
+    cut.read_exact(&mut vec![0; 64 << 10]).await.unwrap();
+    leave(conn).await;
+    // It has the four blocks, and asks for the rest.
+    let rest = ChunkRanges::from(bao_tree::ChunkNum(64)..);
+    let none = ChunkRanges::empty;
+    let ranges = ChunkRangesSeq::from_ranges([none(), none(), rest]);
+    let back = timeout(SILENCE, sending.connect(&from)).await;
+    let conn = back.expect("its place is still taken");
+    get(&conn, sending.root(), ranges).await;
+    leave(conn).await;
+    let report = timeout(SILENCE, sending.ended).await;
+    let report = report.expect("it still waits").unwrap();
+    assert_eq!(report.error, Some(Error::Unproven));
 }
 
 #[tokio::test(flavor = "multi_thread")]

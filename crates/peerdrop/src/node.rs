@@ -23,6 +23,7 @@ use crate::lan::Lan;
 use crate::link::{Link, Mode};
 use crate::nearby::Nearby;
 use crate::private::Private;
+use crate::proxy::{self, Proxy};
 use crate::serve::{Handshakes, Host, Server, origin};
 use crate::state::State;
 use crate::token::Secret;
@@ -43,6 +44,12 @@ pub struct NodeOptions {
     /// for lookup, without HTTP or fallback servers. The proxy can come from the
     /// environment, and from the settings of Windows or macOS in an app that
     /// turns on `system-proxy` of `reqwest`.
+    ///
+    /// Under `auto`, relays use HTTPS_PROXY (or ALL_PROXY) when no startup
+    /// host matches NO_PROXY. Web lookup keeps its own proxy settings if
+    /// relays go direct. NO_PROXY exceptions cannot be applied to
+    /// relays learned later. Applications collecting iroh debug logs can
+    /// see the proxy username.
     pub internet: bool,
     /// Which paths this peer allows, over v1 too. It holds before the endpoint
     /// exists, so another policy takes another node (v2 §5.1).
@@ -101,7 +108,21 @@ impl NodeOptions {
     /// Whether a node can start with these and keep to them. [`Node::start`]
     /// checks it too.
     pub fn check(&self) -> Result<(), Error> {
+        self.check_with_private_proxy(None)
+    }
+
+    /// Check the route and optional owner-supplied HTTP(S) proxy before starting.
+    pub fn check_with_private_proxy(&self, proxy: Option<&str>) -> Result<(), Error> {
+        self.validate(proxy).map(drop)
+    }
+
+    fn validate(&self, proxy: Option<&str>) -> Result<Proxy, Error> {
         let keeps = self.internet && self.route_policy == RoutePolicy::PrivateOnly;
+        if proxy.is_some() && !keeps {
+            return Err(Error::Invalid(
+                "a private proxy requires private_only without --local".into(),
+            ));
+        }
         let auto = self.internet && self.route_policy == RoutePolicy::Auto;
         if !self.volunteers.is_empty() && !auto {
             return Err(Error::Invalid(
@@ -122,10 +143,13 @@ impl NodeOptions {
                     .into(),
             ));
         }
-        self.private.relays()?;
-        self.private.check_lookup_proxies()?;
+        let relays = self.private.relays()?;
         self.private.certificates()?;
-        Ok(())
+        if let Some(text) = proxy {
+            return proxy::private(text, &relays, &self.private.lookup).map(Proxy::Use);
+        }
+        self.private.check_lookup_proxies()?;
+        Ok(Proxy::Direct)
     }
 
     fn volunteers(&self) -> Result<Vec<iroh::RelayUrl>, Error> {
@@ -138,9 +162,10 @@ impl NodeOptions {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Node {
     endpoint: Endpoint,
+    proxy_warning: Option<&'static str>,
     internet: bool,
     route: Ours,
     volunteers: Arc<[iroh::RelayUrl]>,
@@ -155,6 +180,15 @@ pub struct Node {
     pinned: Option<Arc<n0_future::task::AbortOnDropHandle<()>>>,
 }
 
+// iroh's Endpoint debug output includes the proxy password.
+impl std::fmt::Debug for Node {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Node")
+            .field("id", &self.id())
+            .finish_non_exhaustive()
+    }
+}
+
 /// Whether HTTPS requests to public servers would go through a proxy.
 fn https_proxy_is_set() -> bool {
     // An exception names some hosts, but the lookups ask several. Only `*` exempts this one.
@@ -165,7 +199,18 @@ fn https_proxy_is_set() -> bool {
 
 impl Node {
     pub async fn start(options: NodeOptions) -> Result<Self, Error> {
-        let node = Self::start_udp(&options).await?;
+        Self::start_with_private_proxy(options, None).await
+    }
+
+    /// In `private_only`, send relay transfers and HTTP(S) lookups through the
+    /// owner's proxy. UDP address discovery can still contact listed relays
+    /// directly. A conflict with `NO_PROXY` stops startup. With `None`, behaves
+    /// like [`Self::start`]. Never log the URL or the raw [`Self::endpoint`].
+    pub async fn start_with_private_proxy(
+        options: NodeOptions,
+        proxy: Option<&str>,
+    ) -> Result<Self, Error> {
+        let node = Self::start_udp(&options, proxy).await?;
         #[cfg(feature = "lan-tcp")]
         if options.lan_tcp {
             let fixed = options.port.filter(|port| *port != 0);
@@ -191,7 +236,7 @@ impl Node {
                     let mut pair = async |port| {
                         let tcp = listen(port)?;
                         options.port = Some(tcp.addr()?.port());
-                        let node = Self::start_udp(&options).await?;
+                        let node = Self::start_udp(&options, proxy).await?;
                         Ok::<_, Error>((node, tcp))
                     };
                     let mut bound = pair(0).await;
@@ -212,16 +257,17 @@ impl Node {
                     bound?
                 }
             };
+            node.route.lan_tcp = tcp.listening();
             node.tcp = Some(tcp);
             return Ok(node);
         }
         Ok(node)
     }
 
-    async fn start_udp(options: &NodeOptions) -> Result<Self, Error> {
+    async fn start_udp(options: &NodeOptions, private_proxy: Option<&str>) -> Result<Self, Error> {
         let key = options.key.map(|key| SecretKey::from_bytes(&key));
         let policy = options.route_policy;
-        options.check()?;
+        let proxy = options.validate(private_proxy)?;
         let private = &options.private;
         let private_only = policy == RoutePolicy::PrivateOnly;
         let relays = private.relays()?;
@@ -232,6 +278,11 @@ impl Node {
                 RoutePolicy::DirectOnly | RoutePolicy::LocalOnly => true,
             };
         let volunteers = options.volunteers()?;
+        let proxy = if !relayless && policy == RoutePolicy::Auto {
+            proxy::auto(&volunteers)
+        } else {
+            proxy
+        };
         let mut backup = None;
         // Built up from nothing, so that what a policy forbids was never there.
         let mut builder = if relayless || private_only {
@@ -275,6 +326,16 @@ impl Node {
             }
             builder = builder.address_lookup(DnsAddressLookup::n0_dns());
         }
+        // With no explicit endpoint proxy, pkarr keeps reqwest's per-host choice.
+        let (relay_proxy, proxy_warning) = match proxy {
+            Proxy::Use(url) => {
+                builder = builder.proxy_url(url.clone().into());
+                (Some(url), None)
+            }
+            Proxy::Mixed => (None, Some("mixed")),
+            Proxy::Invalid => (None, Some("unusable")),
+            Proxy::Direct => (None, None),
+        };
         builder = builder
             .secret_key(key.unwrap_or_else(SecretKey::generate))
             .transport_config(v2::transport())
@@ -294,6 +355,15 @@ impl Node {
                 )
                 .map_err(Error::connection)?;
         }
+        // Interop tests use the real command and examples, with no LAN listeners.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("PEERDROP_TEST_LOOPBACK").is_some() {
+            builder = builder
+                .portmapper_config(PortmapperConfig::Disabled)
+                .clear_ip_transports()
+                .bind_addr((Ipv4Addr::LOCALHOST, options.port.unwrap_or(0)))
+                .map_err(Error::connection)?;
+        }
         let endpoint = builder.bind().await.map_err(Error::connection)?;
         private.look_up(&endpoint, &relays)?;
         Ok(Self {
@@ -303,8 +373,9 @@ impl Node {
             #[cfg(feature = "lan-tcp")]
             tcp: None,
             follow: backup.map(|map| follow_home(&endpoint, map)),
-            dialer: Dialer::with_relays(endpoint.clone(), options.private.clone()),
+            dialer: Dialer::with_relays(endpoint.clone(), options.private.clone(), relay_proxy),
             endpoint,
+            proxy_warning,
             internet: options.internet,
             volunteers: volunteers.into(),
             route: Ours {
@@ -314,6 +385,8 @@ impl Node {
                 dns: private.has_dns(),
                 compress: options.compress && cfg!(not(target_family = "wasm")),
                 small_batch: options.small_batch,
+                #[cfg(feature = "lan-tcp")]
+                lan_tcp: crate::lan_tcp::Listening::default(),
                 strays: route::Strays::default(),
             },
         })
@@ -324,6 +397,16 @@ impl Node {
         self.endpoint.id().to_string()
     }
 
+    /// Why automatic relays went direct despite a proxy setting: `mixed`
+    /// for partial NO_PROXY coverage, `unusable` for an invalid or unsupported
+    /// proxy address. Never includes the address or credentials.
+    #[must_use]
+    pub fn proxy_warning(&self) -> Option<&'static str> {
+        self.proxy_warning
+    }
+
+    /// The underlying iroh endpoint. Do not format it with `Debug`:
+    /// iroh 1.7 includes proxy credentials in that output.
     #[must_use]
     pub fn endpoint(&self) -> &Endpoint {
         &self.endpoint
@@ -401,7 +484,7 @@ impl Node {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }
-        let next = Self::start_udp(&options).await;
+        let next = Self::start_udp(&options, None).await;
         if let Some(tcp) = &tcp {
             if next.is_err() {
                 // A handshake may still hold a clone when the caller retries.
@@ -411,6 +494,9 @@ impl Node {
             }
         }
         let mut next = next?;
+        if let Some(tcp) = &tcp {
+            next.route.lan_tcp = tcp.listening();
+        }
         next.tcp = tcp;
         Ok(next)
     }
@@ -750,7 +836,11 @@ impl Node {
     pub fn nearby(&self, advertise: bool) -> Result<Nearby, Error> {
         let private_only = self.route.policy == RoutePolicy::PrivateOnly;
         let relays = private_only.then(|| self.route.relays.clone());
-        Nearby::start(&self.endpoint, advertise, relays)
+        #[cfg(feature = "lan-tcp")]
+        let tcp = self.tcp.as_ref().and_then(|tcp| tcp.addr().ok());
+        #[cfg(not(feature = "lan-tcp"))]
+        let tcp: Option<SocketAddr> = None;
+        Nearby::start(&self.endpoint, advertise, relays, tcp.map(|at| at.port()))
     }
 
     /// Answers peers until the endpoint closes.
@@ -1015,6 +1105,68 @@ mod tests {
     use crate::serve::HANDSHAKES;
 
     use super::*;
+
+    #[tokio::test]
+    async fn auto_proxy_and_private_proxy_stay_out_of_debug() {
+        // Change the proxy only in a child, never for other tests in this process.
+        let password = "generated-proxy-password";
+        if std::env::var_os("PEERDROP_PROXY_DEBUG_TEST").is_none() {
+            for (address, expected) in [
+                ("http://127.0.0.1:9", "valid"),
+                ("ftp://127.0.0.1", "invalid"),
+                ("http://:9", "invalid"),
+                ("http://127.0.0.1:bad", "invalid"),
+            ] {
+                let proxy = address.replace("://", &format!("://test-user:{password}@"));
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .arg("auto_proxy_and_private_proxy_stay_out_of_debug")
+                    .env("PEERDROP_PROXY_DEBUG_TEST", expected)
+                    .env("PEERDROP_TEST_LOOPBACK", "1")
+                    .env("HTTPS_PROXY", &proxy)
+                    .env("https_proxy", &proxy)
+                    .env("NO_PROXY", "")
+                    .env("no_proxy", "")
+                    .output()
+                    .unwrap();
+                assert!(output.status.success());
+                for bytes in [&output.stdout, &output.stderr] {
+                    assert!(!String::from_utf8_lossy(bytes).contains(password));
+                }
+            }
+            return;
+        }
+        let options = NodeOptions {
+            internet: true,
+            ..NodeOptions::default()
+        };
+        let mut debug = format!("{options:?}");
+        let node = Node::start(options).await.unwrap();
+        let nearby = node.nearby(false).unwrap();
+        debug.push_str(&format!("{node:?} {:?} {nearby:?}", node.dialer));
+        assert!(!debug.contains(password) && !debug.contains("test-user"));
+        node.close().await;
+
+        let options = NodeOptions {
+            internet: true,
+            route_policy: RoutePolicy::PrivateOnly,
+            private: Private {
+                lookup: vec!["http://127.0.0.1:9/".parse().unwrap()],
+                ..Private::default()
+            },
+            ..NodeOptions::default()
+        };
+        let proxy = std::env::var("HTTPS_PROXY").unwrap();
+        let result = Node::start_with_private_proxy(options, Some(&proxy)).await;
+        let debug = format!("{result:?}");
+        assert!(!debug.contains(password) && !debug.contains("test-user"));
+        assert_eq!(
+            result.is_ok(),
+            std::env::var("PEERDROP_PROXY_DEBUG_TEST").unwrap() == "valid"
+        );
+        if let Ok(node) = result {
+            node.close().await;
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_second_loss_keeps_the_original_probe_deadline() {

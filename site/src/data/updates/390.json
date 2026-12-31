@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-30",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Use memory cards and USB sticks on Windows",
+      "detail": "Many of them are formatted as exFAT. On Windows, PeerDrop could not send files from such a drive or save files to it. Now it can do both. Windows does not mark files saved there as coming from the internet, so check them before you open them.",
+      "href": "/docs/support#known-limits"
+    }
+  ]
+}

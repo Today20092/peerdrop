@@ -567,6 +567,7 @@ fn a_fetch_is_paused_stopped_in_part_and_goes_on_later() {
     assert!(files.iter().any(|name| name == "small"), "{reply}");
     let saved = reply["saved"].as_array().unwrap();
     assert_eq!(saved.len(), files.len(), "{reply}");
+    assert!(reply.get("saved_unlisted").is_none(), "{reply}");
     for name in &files {
         assert!(
             saved
@@ -691,6 +692,100 @@ fn a_repeated_command_makes_one_copy() {
 }
 
 #[test]
+fn a_continued_fetch_counts_paths_lost_when_the_process_stopped() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let _serve = a.serve(&[]);
+    std::fs::create_dir(a.path("album")).unwrap();
+    std::fs::write(a.path("album/a-small"), "x").unwrap();
+    let big = std::fs::File::create(a.path("album/z-big")).unwrap();
+    big.set_len(64 * 1024 * 1024).unwrap();
+    link(&a, &b, &["--share", "album", "--protocol", "2"]);
+    let mut fetching = wait_for_part(
+        &b,
+        &[
+            "fetch",
+            "--from",
+            "peer.link",
+            "--into",
+            "got",
+            "--local",
+            "--id",
+            "cut",
+        ],
+        &b.path("got/album/a-small"),
+        &b.path("got/.peerdrop-partial"),
+        256 * 1024,
+    );
+    // The fetch cannot record the first path before it exits.
+    fetching.kill().unwrap();
+    fetching.wait().unwrap();
+    let (code, reply) = b.run(&["retry", "cut"]);
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(reply["state"], "arrived", "{reply}");
+    assert_eq!(reply["items"]["counts"]["saved"], 2, "{reply}");
+    assert_eq!(reply["saved"].as_array().unwrap().len(), 1, "{reply}");
+    assert_eq!(reply["saved_unlisted"], 1, "{reply}");
+    assert_eq!(names(&b.path("got/album")), ["a-small", "z-big"]);
+}
+
+#[test]
+fn a_continued_send_counts_paths_missing_from_the_last_attempt() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let mut serve = a.serve(&[]);
+    link(&a, &b, &["--into", "inbox", "--protocol", "2"]);
+    std::fs::write(b.path("small"), "x").unwrap();
+    std::fs::write(b.path("big"), noise(4_000_000)).unwrap();
+    let mut sending = wait_for_part(
+        &b,
+        &[
+            "send",
+            "small",
+            "big",
+            "--to",
+            "peer.link",
+            "--local",
+            "--id",
+            "cut",
+            "--max-rate",
+            "1M",
+        ],
+        &a.path("inbox/small"),
+        &a.path("inbox/.peerdrop-partial"),
+        256 * 1024,
+    );
+    sending.kill().unwrap();
+    sending.wait().unwrap();
+    let first = serve.until("received");
+    assert_eq!(first["items"]["counts"]["saved"], 1, "{first}");
+    assert!(first.get("saved_unlisted").is_none(), "{first}");
+    let (code, reply) = b.run(&["retry", "cut"]);
+    assert_eq!(code, 0, "{reply}");
+    let event = serve.until("received");
+    assert_eq!(event["items"]["counts"]["saved"], 2, "{event}");
+    // The receiver prints each event before it writes the history row.
+    let start = std::time::Instant::now();
+    let log = loop {
+        let (code, log) = a.run(&["list", "--served"]);
+        assert_eq!(code, 0, "{log}");
+        if log["served"].as_array().unwrap().len() == 2 {
+            break log;
+        }
+        assert!(start.elapsed() < SOON, "{log}");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let row = &log["served"][0];
+    assert_eq!(row["counts"]["saved"], 2, "{row}");
+    for report in [&event, row] {
+        assert_eq!(report["state"], "arrived", "{report}");
+        assert_eq!(report["saved_unlisted"], 1, "{report}");
+        let paths = report["saved"].as_array().unwrap();
+        assert_eq!(paths.len(), 1, "{report}");
+        assert!(Path::new(paths[0].as_str().unwrap()).ends_with("big"));
+    }
+    assert_eq!(names(&a.path("inbox")), ["big", "small"]);
+}
+
+#[test]
 fn a_send_whose_receiver_dies_goes_on_later() {
     let (a, b) = (Machine::new(), Machine::new());
     let serve = a.serve(&[]);
@@ -728,6 +823,80 @@ fn a_send_whose_receiver_dies_goes_on_later() {
     assert_eq!(code, 0, "{reply}");
     assert!(reply["resumed_bytes"].as_u64() > Some(0), "{reply}");
     assert!(std::fs::read(a.path("inbox/big")).unwrap() == noise(60_000_000));
+}
+
+#[test]
+fn stopping_both_programs_mid_send_leaves_delivery_unconfirmed() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let serve = a.serve(&[]);
+    let bytes = noise(4_000_000);
+    std::fs::write(b.path("big"), &bytes).unwrap();
+    link(
+        &a,
+        &b,
+        &["--into", "inbox", "--uses", "1", "--protocol", "2"],
+    );
+    let send = ["send", "big", "--to", "peer.link", "--local", "--id", "big"];
+    let mut sending = b.stream(&[&send[..], &["--max-rate", "1M"]].concat());
+    let partial = a.path("inbox/.peerdrop-partial");
+    let start = std::time::Instant::now();
+    while !holds(&partial, 256 * 1024) {
+        assert!(sending.child.try_wait().unwrap().is_none(), "send ended");
+        assert!(
+            start.elapsed() < SOON,
+            "{} bytes arrived",
+            biggest(&partial)
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Stop the sender before it can record the outcome.
+    drop(sending);
+    drop(serve);
+    assert!(biggest(&partial) < bytes.len() as u64);
+
+    // A failed connection cannot settle the previous attempt either.
+    let (code, reply) = b.run(&["retry", "big", "--attempts", "1", "--timeout", "1s"]);
+    assert_eq!(code, 4, "{reply}");
+    assert_eq!(reply["reason"], "unconfirmed");
+    assert!(reply["last_problem"].is_string());
+    let message = reply["message"].as_str().unwrap();
+    assert!(message.contains("cannot confirm"), "{message}");
+
+    let _serve = a.serve(&[]);
+    for word in ["check", "retry"] {
+        let (code, reply) = b.run(&[word, "big"]);
+        assert_eq!(code, 4, "{word}: {reply}");
+        assert_eq!(reply["recovery"], "confirm_copy", "{word}: {reply}");
+        assert_eq!(reply["next"][0], "peerdrop retry big --accept-copy");
+        assert_eq!(reply["next_steps"][0]["ready"], false);
+        assert_eq!(reply["next_steps"][0]["needs"][0], "approval");
+        let message = reply["message"].as_str().unwrap();
+        assert!(
+            message.contains("cannot confirm how much arrived"),
+            "{message}"
+        );
+        assert!(message.contains("second copy"), "{message}");
+    }
+    assert!(names(&a.path("inbox")).is_empty());
+    let (code, reply) = b.run(&["retry", "big", "--accept-copy"]);
+    assert_eq!(code, 0, "{reply}");
+    assert!(reply["resumed_bytes"].as_u64() > Some(0), "{reply}");
+    assert_eq!(names(&a.path("inbox")), ["big"]);
+    assert!(std::fs::read(a.path("inbox/big")).unwrap() == bytes);
+
+    // Once it arrived, nobody is asked again and nothing is sent again.
+    let before = b.direct_attempts();
+    for word in ["check", "retry"] {
+        let (code, reply) = b.run(&[word, "big"]);
+        assert_eq!(
+            (code, &reply["state"]),
+            (0, &"arrived".into()),
+            "{word}: {reply}"
+        );
+        assert!(reply["recovery"].is_null(), "{word}: {reply}");
+    }
+    assert_eq!(b.direct_attempts(), before);
+    assert_eq!(names(&a.path("inbox")), ["big"]);
 }
 
 #[test]
@@ -905,12 +1074,8 @@ fn slow(runtime: &tokio::runtime::Runtime, a: &Machine, b: &Machine) -> (Node, A
     (node, host)
 }
 
-/// The receiver may have saved it, so the cancel is only the last problem (§3.2).
-#[test]
-fn a_cancel_without_a_receipt_leaves_a_whole_file_unconfirmed() {
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let (a, b) = (Machine::new(), Machine::new());
-    let (node, _host) = slow(&runtime, &a, &b);
+/// Send a whole file while the slow receiver holds back the receipt.
+fn awaiting_receipt(b: &Machine) -> Child {
     std::fs::write(b.path("small"), noise(10_000)).unwrap();
     let send = ["send", "small", "--to", "peer.link", "--local", "--id", "t"];
     let mut sending = b.command(&[&send[..], &["--progress", "--timeout", "1m"]].concat());
@@ -919,8 +1084,19 @@ fn a_cancel_without_a_receipt_leaves_a_whole_file_unconfirmed() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut told = BufReader::new(sending.stderr.take().unwrap()).lines();
+    // Keep the pipe open for progress while the sender waits for the receipt.
+    let mut told = BufReader::new(sending.stderr.as_mut().unwrap()).lines();
     assert!(told.any(|line| line.unwrap().starts_with("all bytes sent")));
+    sending
+}
+
+/// The receiver may have saved it, so the cancel is only the last problem (§3.2).
+#[test]
+fn a_cancel_without_a_receipt_leaves_a_whole_file_unconfirmed() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (a, b) = (Machine::new(), Machine::new());
+    let (node, _host) = slow(&runtime, &a, &b);
+    let sending = awaiting_receipt(&b);
     // The sender waits longer for the receipt than this waits for the sender.
     let (code, reply) = b.run(&["cancel", "t"]);
     assert_eq!((code, &reply["cancelled"]), (0, &true.into()), "{reply}");
@@ -928,6 +1104,34 @@ fn a_cancel_without_a_receipt_leaves_a_whole_file_unconfirmed() {
     assert_eq!((code, &reply["reason"]), (4, &"unconfirmed".into()));
     assert_eq!(reply["last_problem"], "cancelled", "{reply}");
     runtime.block_on(node.close());
+}
+
+#[test]
+fn timing_out_behind_an_active_delivery_keeps_it_unconfirmed() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (a, b) = (Machine::new(), Machine::new());
+    let (node, _host) = slow(&runtime, &a, &b);
+    let mut sending = awaiting_receipt(&b);
+    sending.kill().unwrap();
+    sending.wait().unwrap();
+    let (_, check) = b.run(&["check", "t"]);
+    assert_eq!(check["state"], "active", "{check}");
+
+    let retry = ["retry", "t", "--attempts", "1", "--timeout", "2s"];
+    let before = b.direct_attempts();
+    let (code, reply) = b.run(&retry);
+    assert_eq!((code, &reply["reason"]), (6, &"timeout".into()), "{reply}");
+    assert_eq!(b.direct_attempts(), before + 1);
+
+    // The next attempt cannot reach the receiver to settle the first send.
+    runtime.block_on(node.close());
+    let (code, reply) = b.run(&retry);
+    assert_eq!(
+        (code, &reply["reason"]),
+        (4, &"unconfirmed".into()),
+        "{reply}"
+    );
+    assert_eq!(reply["last_problem"], "timeout");
 }
 
 #[test]
@@ -1736,8 +1940,14 @@ fn version_2_sends_with_a_token_and_without_one() {
     drop(serve);
     let saved = names(&a.path("inbox"));
     std::fs::rename(a.path("home/state"), a.path("old-state")).unwrap();
-    let _serve = a.serve(&[]);
+    let serve = a.serve(&[]);
     forget();
+    let (code, reply) = b.run(&["check", "job"]);
+    assert_eq!(code, 4, "{reply}");
+    assert_eq!(reply["state"], "unknown");
+    assert_eq!(reply["recovery"], "confirm_copy");
+    let message = reply["message"].as_str().unwrap();
+    assert!(message.contains("cannot confirm"), "{message}");
     let before = b.direct_attempts();
     let (code, reply) = b.run(&["retry", "job"]);
     assert_eq!(
@@ -1747,6 +1957,41 @@ fn version_2_sends_with_a_token_and_without_one() {
     );
     assert_eq!(reply["recovery"], "confirm_copy");
     assert_eq!(b.direct_attempts(), before + 1);
+    assert_eq!(names(&a.path("inbox")), saved);
+
+    // A retry that never connects cannot prove the receiver took nothing.
+    drop(serve);
+    let (code, reply) = b.run(&["retry", "job", "--accept-copy", "--timeout", "1s"]);
+    assert_eq!(code, 6, "{reply}");
+    let _serve = a.serve(&[]);
+    let (code, reply) = b.run(&["check", "job"]);
+    assert_eq!(code, 4, "{reply}");
+    assert_eq!(reply["state"], "unknown");
+    let message = reply["message"].as_str().unwrap();
+    assert!(message.contains("cannot confirm"), "{message}");
+    // That approval went to an attempt that never connected, so ask again.
+    assert_eq!(reply["recovery"], "confirm_copy", "{reply}");
+    assert_eq!(reply["next_steps"][0]["needs"][0], "approval", "{reply}");
+    // This server has no inbox, so a fresh offer would be refused, not unconfirmed.
+    let before = b.direct_attempts();
+    let (code, reply) = b.run(&["retry", "job"]);
+    assert_eq!(
+        (code, &reply["reason"]),
+        (4, &"unconfirmed".into()),
+        "{reply}"
+    );
+    assert_eq!(reply["recovery"], "confirm_copy", "{reply}");
+    assert_eq!(reply["next_steps"][0]["ready"], false, "{reply}");
+    assert_eq!(reply["next_steps"][0]["needs"][0], "approval", "{reply}");
+    assert_eq!(b.direct_attempts(), before + 1);
+    assert_eq!(names(&a.path("inbox")), saved);
+
+    // Refusing this new offer says nothing about the one that may have arrived.
+    let (code, refused) = b.run(&["retry", "job", "--accept-copy"]);
+    assert_eq!(code, 3, "{refused}");
+    let (code, reply) = b.run(&["check", "job"]);
+    assert_eq!(code, 4, "{reply}");
+    assert_eq!(reply["recovery"], "confirm_copy", "{reply}");
     assert_eq!(names(&a.path("inbox")), saved);
 }
 
@@ -2255,6 +2500,7 @@ fn a_record_of_a_newer_version_is_kept_and_never_sent_again() {
     assert_eq!(b.run(&named("job")).0, 0);
     let record = b.path("home/transfers/t-job.json");
     let mut newer: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+    assert!(newer.get("needs").is_none());
 
     // A field this version does not know outlives a save.
     newer["later"] = serde_json::json!({ "kept": [1, 2] });
@@ -2907,6 +3153,353 @@ fn a_route_is_kept_to_also_when_the_transfer_goes_on_later() {
         .0,
         2
     );
+}
+
+// Record only the CONNECT targets. Closing the tunnel makes the proxy fail.
+fn proxy_requests(
+    listener: std::net::TcpListener,
+    mut command: Command,
+    relay_host: &str,
+    lookup_host: &str,
+) -> (std::process::Output, bool, bool) {
+    use std::io::Read;
+    let (relay_host, lookup_host) = (relay_host.to_owned(), lookup_host.to_owned());
+    listener.set_nonblocking(true).unwrap();
+    let (stop, done) = mpsc::channel();
+    let capture = std::thread::spawn(move || {
+        let mut relay = false;
+        let mut lookup = false;
+        while matches!(done.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+            let Ok((stream, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
+            let mut line = String::new();
+            if BufReader::new(stream.take(1024))
+                .read_line(&mut line)
+                .is_ok()
+                && line.starts_with("CONNECT ")
+            {
+                relay |= line.contains(&relay_host);
+                lookup |= line.contains(&lookup_host);
+            }
+        }
+        (relay, lookup)
+    });
+    let output = command.output().unwrap();
+    stop.send(()).unwrap();
+    let (relay, lookup) = capture.join().unwrap();
+    (output, relay, lookup)
+}
+
+#[test]
+fn auto_proxy_reaches_relays_and_lookup_without_printing_credentials() {
+    let machine = Machine::new();
+    for (except, expected_relay, expected_lookup) in [
+        ("localhost,127.0.0.1", true, true),
+        ("relay.n0.iroh.link", false, true),
+        ("dns.iroh.link", false, false),
+    ] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let password = "generated-proxy-password";
+        let proxy = format!("http://test-user:{password}@{address}");
+        let mut command = machine.command(&["doctor"]);
+        command
+            .env("HTTPS_PROXY", &proxy)
+            .env("https_proxy", &proxy)
+            .env("NO_PROXY", except)
+            .env("no_proxy", except)
+            .env_remove("IROH_FORCE_STAGING_RELAYS");
+        let (output, relay, lookup) =
+            proxy_requests(listener, command, ".relay.n0.iroh.link", "dns.iroh.link");
+        for bytes in [&output.stdout, &output.stderr] {
+            let text = String::from_utf8_lossy(bytes);
+            assert!(!text.contains(password) && !text.contains("test-user"));
+        }
+        assert_eq!(
+            (relay, lookup),
+            (expected_relay, expected_lookup),
+            "{except}"
+        );
+        let reply = ended(&output).1;
+        assert_eq!(
+            reply["network"]["proxy"].as_str(),
+            (!expected_relay).then_some("mixed")
+        );
+    }
+}
+
+#[test]
+fn auto_proxy_failures_do_not_break_direct_sends_or_expose_the_password() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let _serve = a.serve(&[]);
+    std::fs::write(b.path("sample"), "contents").unwrap();
+    let password = "generated-proxy-password";
+    let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = dead.local_addr().unwrap();
+    drop(dead);
+    for (i, (scheme, host, except, warning)) in [
+        ("http", address.to_string(), "", None),
+        ("ftp", address.to_string(), "", Some("unusable")),
+        ("socks5", address.to_string(), "", Some("unusable")),
+        ("https", ":443".into(), "", Some("unusable")),
+        ("http", "127.0.0.1:broken".into(), "", Some("unusable")),
+        ("http", address.to_string(), "dns.iroh.link", Some("mixed")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let into = format!("inbox-{i}");
+        link(&a, &b, &["--into", &into]);
+        let trace = format!("trace-{i}");
+        let proxy = format!("{scheme}://test-user:{password}@{host}");
+        let output = b
+            .command(&[
+                "send",
+                "sample",
+                "--to",
+                "peer.link",
+                "--trace-out",
+                &trace,
+                "--timeout",
+                "15s",
+            ])
+            .env("HTTPS_PROXY", &proxy)
+            .env("https_proxy", &proxy)
+            .env("NO_PROXY", except)
+            .env("no_proxy", except)
+            .env_remove("IROH_FORCE_STAGING_RELAYS")
+            .output()
+            .unwrap();
+        let facts = std::fs::read_to_string(b.path(&trace)).unwrap();
+        for bytes in [output.stdout.as_slice(), &output.stderr, facts.as_bytes()] {
+            let text = String::from_utf8_lossy(bytes);
+            assert!(!text.contains(password) && !text.contains("test-user"));
+        }
+        let event = facts
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|event| event["event"] == "proxy");
+        assert_eq!(
+            event.as_ref().and_then(|event| event["proxy"].as_str()),
+            warning
+        );
+        assert_eq!(ended(&output).0, 0);
+        assert_eq!(
+            std::fs::read(a.path(&into).join("sample")).unwrap(),
+            b"contents"
+        );
+    }
+}
+
+#[test]
+fn private_proxy_file_covers_both_services_and_never_uses_the_environment_proxy() {
+    let machine = Machine::new();
+    let listen = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let (owner, ambient, relay, lookup) = (listen(), listen(), listen(), listen());
+    let password = "generated-private-password";
+    let proxy = format!(
+        "http://test-user:{password}@{}",
+        owner.local_addr().unwrap()
+    );
+    let other = format!("http://{}", ambient.local_addr().unwrap());
+    std::fs::write(machine.path("proxy.txt"), format!("{proxy}\r\n")).unwrap();
+    let mut command = machine.command(&[
+        "doctor",
+        "--route-policy",
+        "private_only",
+        "--private-proxy-file",
+        "proxy.txt",
+        "--relay",
+        &format!("https://{}", relay.local_addr().unwrap()),
+        "--lookup",
+        &format!("https://{}/pkarr", lookup.local_addr().unwrap()),
+    ]);
+    command
+        .env("HTTPS_PROXY", &other)
+        .env("https_proxy", &other)
+        .env("NO_PROXY", "")
+        .env("no_proxy", "");
+    let (output, via_relay, via_lookup) = proxy_requests(
+        owner,
+        command,
+        &relay.local_addr().unwrap().to_string(),
+        &lookup.local_addr().unwrap().to_string(),
+    );
+    for bytes in [&output.stdout, &output.stderr] {
+        let text = String::from_utf8_lossy(bytes);
+        assert!(!text.contains(password) && !text.contains("test-user"));
+    }
+    assert!(via_relay && via_lookup);
+    assert_eq!(ended(&output).1["network"]["started"], true);
+    for listener in [ambient, relay, lookup] {
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+}
+
+#[test]
+fn private_proxy_rejects_bad_files_and_partial_exceptions_before_connecting() {
+    let machine = Machine::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let password = "generated-private-password";
+    for (index, (url, except)) in [
+        ("ftp://user:PASS@127.0.0.1", ""),
+        ("http://user:PASS@:3128", ""),
+        ("https://user:PASS@127.0.0.1:bad", ""),
+        ("http://:PASS@127.0.0.1", ""),
+        ("http://user:PASS@127.0.0.1/path", ""),
+        ("http://user:PASS@PROXY", "127.0.0.1"),
+        ("http://user:PASS@PROXY", "localhost"),
+        ("http://user:PASS@PROXY", "*"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = url
+            .replace("PASS", password)
+            .replace("PROXY", &address.to_string());
+        std::fs::write(machine.path("private.txt"), text).unwrap();
+        let trace = format!("trace-{index}");
+        let output = machine
+            .command(&[
+                "serve",
+                "--once",
+                "--timeout",
+                "2s",
+                "--route-policy",
+                "private_only",
+                "--relay",
+                &format!("https://{address}"),
+                "--lookup",
+                &format!("http://localhost:{}/pkarr", address.port()),
+                "--private-proxy-file",
+                "private.txt",
+                "--trace-out",
+                &trace,
+            ])
+            .env("NO_PROXY", except)
+            .env("no_proxy", except)
+            .output()
+            .unwrap();
+        for bytes in [
+            &output.stdout,
+            &output.stderr,
+            &std::fs::read(machine.path(&trace)).unwrap(),
+        ] {
+            assert!(!String::from_utf8_lossy(bytes).contains(password));
+        }
+        let (code, reply) = ended(&output);
+        assert_eq!((code, &reply["reason"]), (2, &"usage".into()));
+        let message = reply["message"].as_str().unwrap();
+        assert!(message.contains("private.txt"));
+        assert_eq!(message.contains("NO_PROXY"), !except.is_empty());
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+}
+
+#[test]
+fn private_proxy_needs_private_only_and_a_web_destination() {
+    let machine = Machine::new();
+    std::fs::write(machine.path("proxy.txt"), "http://127.0.0.1:9").unwrap();
+    for args in [
+        &["--route-policy", "auto"][..],
+        &["--route-policy", "direct_only"],
+        &["--route-policy", "local_only"],
+        &["--route-policy", "private_only", "--local"],
+        &[
+            "--route-policy",
+            "private_only",
+            "--lookup",
+            "dns://127.0.0.1",
+        ],
+    ] {
+        let output = machine
+            .command(&[
+                "serve",
+                "--private-proxy-file",
+                "proxy.txt",
+                "--timeout",
+                "2s",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        let (code, reply) = ended(&output);
+        assert_eq!((code, &reply["reason"]), (2, &"usage".into()));
+        assert!(reply["message"].as_str().unwrap().contains("proxy"));
+    }
+}
+
+#[test]
+fn private_proxy_retry_rereads_the_saved_file_and_rejects_a_different_path() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let _serve = a.serve(&[]);
+    std::fs::write(a.path("report"), "report").unwrap();
+    link(&a, &b, &["--share", "report"]);
+    let proxy = "http://user:generated-private-password@127.0.0.1:9";
+    for file in ["original", "other"] {
+        std::fs::write(b.path(file), proxy).unwrap();
+    }
+    let fetch = |file: &str| {
+        b.command(&[
+            "fetch",
+            "--from",
+            "peer.link",
+            "--into",
+            "got",
+            "--id",
+            "job",
+            "--route-policy",
+            "private_only",
+            "--lookup",
+            "https://127.0.0.1:9/",
+            "--private-proxy-file",
+            file,
+            "--trace-out",
+            &format!("{file}.trace"),
+        ])
+        .env("NO_PROXY", "")
+        .env("no_proxy", "")
+        .output()
+        .unwrap()
+    };
+    let output = fetch("original");
+    for bytes in [
+        &output.stdout,
+        &output.stderr,
+        &std::fs::read(b.path("original.trace")).unwrap(),
+    ] {
+        assert!(!String::from_utf8_lossy(bytes).contains("generated-private-password"));
+    }
+    assert_eq!(ended(&output).0, 0);
+    let path = b.path("home/transfers/t-job.json");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["needs"], serde_json::json!(["private_proxy_file"]));
+    assert!(!saved.to_string().contains("generated-private-password"));
+    assert_eq!(ended(&fetch("other")).1["reason"], "id_in_use");
+    std::fs::remove_file(b.path("original")).unwrap();
+    let (code, reply) = b.run(&["retry", "job"]);
+    assert_eq!(code, 2);
+    assert_eq!(reply["reason"], "io");
+    assert!(reply["file"].as_str().unwrap().ends_with("original"));
+
+    saved["private_proxy_file"] = Value::Null;
+    std::fs::write(path, saved.to_string()).unwrap();
+    assert_eq!(b.run(&["list"]).1["unreadable"][0], "job");
+    assert_eq!(b.run(&["retry", "job"]).0, 1);
 }
 
 #[test]

@@ -34,7 +34,8 @@ pub struct PairedPeer {
     pub trust: Trust,
     pub paired_ms: u64,
     pub revoked_ms: Option<u64>,
-    /// Where it was when the two paired, as a link without a token.
+    /// Where it was when the two paired, and where it said that it listens for
+    /// TCP, as a link without a token.
     ///
     /// shortcut: never brought up to date; a peer that moved is found by its id
     /// with mDNS or a lookup.
@@ -129,13 +130,20 @@ impl State {
     }
 
     fn revoke_peer(&self, peer: &str) -> Result<bool> {
-        let Some(mut record) = self.paired(peer)? else {
-            return Ok(false);
-        };
-        record.trust = Trust::Revoked;
-        record.revoked_ms = Some(now_ms());
-        self.put(&key(peer), &record)?;
-        Ok(true)
+        // First, so that a crash leaves no permission of a peer that is out.
+        // One that fails does not keep the peer paired: its error comes after.
+        #[cfg(feature = "unstable-hold")]
+        let held = self.end_holding(peer);
+        #[cfg(not(feature = "unstable-hold"))]
+        let held = Ok(());
+        let paired = self.paired(peer)?;
+        let was_paired = paired.is_some();
+        if let Some(mut record) = paired {
+            record.trust = Trust::Revoked;
+            record.revoked_ms = Some(now_ms());
+            self.put(&key(peer), &record)?;
+        }
+        held.map(|()| was_paired)
     }
 
     /// Trusts the peer behind `link`, which calls itself `claims`. A name that

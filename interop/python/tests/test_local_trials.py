@@ -4,11 +4,13 @@ import importlib
 import json
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+from unittest.mock import Mock
 
 import pytest
 from test_app_contract import API, validate
@@ -48,7 +50,11 @@ def test_the_guide_works_in_a_folder_of_its_own(lab, tmp_path):
     (package / "helper.py").write_bytes(script)
     (tmp_path / "test_helper.py").write_text(program[1], "utf-8")
     shutil.copy(LOCAL / "adapter.py", tmp_path)
-    pin = lab.adapter.package_id(manifest[1].encode(), script)
+    digest = re.search(r"^python3 (-c .+)$", guide, re.M)
+    assert digest
+    args = [sys.executable, *shlex.split(digest[1])]
+    pin = subprocess.check_output(args, cwd=tmp_path, env={}, text=True, timeout=30).strip()
+    assert pin == lab.adapter.package_id(manifest[1].encode(), script)
     command = [sys.executable, "test_helper.py", pin]
     subprocess.run(command, cwd=tmp_path, env={}, check=True, timeout=30)
 
@@ -274,14 +280,41 @@ def test_an_expired_deadline_never_launches_the_helper(lab, tmp_path, monkeypatc
     assert lab.adapter.transfer(*args, consent=True, timeout=0) == ("cancelled", ())
 
 
-def test_cancellation_is_certain_only_before_dispatch(lab, tmp_path):
-    program = b"import time\ntime.sleep(30)"
-    pack = lab.install(tmp_path, lab.UPLOAD, program)
+def test_stop_during_preparation_never_launches_the_helper(lab, tmp_path, monkeypatch):
+    pack = lab.install(tmp_path, lab.UPLOAD, (LOCAL / "upload.py").read_bytes())
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(work))
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: pytest.fail("helper started"))
+    args = [pack], pack.pin, lab.policy(lab.UPLOAD), [lab.item(lab.FILE, True)]
+    assert lab.adapter.transfer(*args, consent=True, stopped=lambda: any(work.glob("*/helper.py"))) == ("cancelled", ())
+    assert not list(work.iterdir())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Only Windows starts the helper suspended")
+def test_stop_before_resume_never_runs_the_helper(lab, tmp_path, monkeypatch):
+    pack = lab.install(tmp_path, lab.UPLOAD, (LOCAL / "upload.py").read_bytes())
+    opened = Mock(wraps=lab.adapter.OpenThread)
+    monkeypatch.setattr(lab.adapter, "OpenThread", opened)
+    monkeypatch.setattr(lab.adapter, "ResumeThread", lambda thread: pytest.fail("helper resumed"))
+    args = [pack], pack.pin, lab.policy(lab.UPLOAD), [lab.item(lab.FILE, True)]
+    assert lab.adapter.transfer(*args, consent=True, stopped=lambda: opened.called) == ("cancelled", ())
+    assert opened.called
+
+
+def test_cancellation_is_certain_only_before_dispatch(lab, tmp_path, monkeypatch):
+    started = tmp_path / "started"
+    program = f"import time; open({str(started)!r}, 'w').close(); time.sleep(30)"
+    pack = lab.install(tmp_path, lab.UPLOAD, program.encode())
     args = [pack], pack.pin, lab.policy(lab.UPLOAD), [lab.item(lab.FILE, True)]
     assert lab.adapter.transfer(*args, consent=True, stopped=lambda: True) == ("cancelled", ())
-    after_dispatch = iter([False, True])
-    assert lab.adapter.transfer(*args, consent=True, stopped=lambda: next(after_dispatch)) == ("unconfirmed", ())
-    assert lab.adapter.transfer(*args, consent=True, timeout=0.1) == ("unconfirmed", ())
+    assert lab.adapter.transfer(*args, consent=True, stopped=started.exists) == ("unconfirmed", ())
+    assert started.exists()
+    # Expire the deadline only after the second helper has started, even on a slow Windows launch.
+    started.unlink()
+    monkeypatch.setattr(lab.adapter, "monotonic", lambda: time.monotonic() + (10 if started.exists() else 0))
+    assert lab.adapter.transfer(*args, consent=True) == ("unconfirmed", ())
+    assert started.exists()
 
 
 @pytest.mark.parametrize("parent", ["stays", "has-gone"])

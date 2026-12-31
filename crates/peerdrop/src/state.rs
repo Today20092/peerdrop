@@ -249,8 +249,14 @@ pub struct State {
     /// Held while a guess at a spoken code is counted (v2 §11.2). In it are
     /// the codes whose password is not made yet, by slot.
     pub(crate) codes: Arc<Mutex<crate::v2::Making>>,
-    /// Held while it changes who is paired (v2 §11.3).
+    /// Held while it changes who is paired (v2 §11.3), or what depends on that
+    /// (v2 §11.11).
     pub(crate) peers: Mutex<()>,
+    #[cfg(feature = "unstable-hold")]
+    pub(crate) sealing: Mutex<()>,
+    /// Senders that this holder's person does not know (v2 §11.11).
+    #[cfg(feature = "unstable-hold")]
+    pub(crate) strangers: Mutex<crate::v2::hold::Strangers>,
 }
 
 /// How many paged offers may run at once, and how many of them for strangers.
@@ -289,6 +295,10 @@ impl State {
             most_pages_of_strangers: most_pages_of_strangers(),
             codes: Arc::default(),
             peers: Mutex::default(),
+            #[cfg(feature = "unstable-hold")]
+            sealing: Mutex::default(),
+            #[cfg(feature = "unstable-hold")]
+            strangers: Mutex::default(),
         };
         // They hold names, so they go also if no large offer ever comes again.
         let _ = crate::v2::prune_manifests(&state);
