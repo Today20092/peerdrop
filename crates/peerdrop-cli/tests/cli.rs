@@ -3345,6 +3345,154 @@ fn private_proxy_file_covers_both_services_and_never_uses_the_environment_proxy(
 }
 
 #[test]
+fn private_proxy_rejects_bad_files_and_partial_exceptions_before_connecting() {
+    let machine = Machine::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let password = "generated-private-password";
+    for (index, (url, except)) in [
+        ("ftp://user:PASS@127.0.0.1", ""),
+        ("http://user:PASS@:3128", ""),
+        ("https://user:PASS@127.0.0.1:bad", ""),
+        ("http://:PASS@127.0.0.1", ""),
+        ("http://user:PASS@127.0.0.1/path", ""),
+        ("http://user:PASS@PROXY", "127.0.0.1"),
+        ("http://user:PASS@PROXY", "localhost"),
+        ("http://user:PASS@PROXY", "*"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = url
+            .replace("PASS", password)
+            .replace("PROXY", &address.to_string());
+        std::fs::write(machine.path("private.txt"), text).unwrap();
+        let trace = format!("trace-{index}");
+        let output = machine
+            .command(&[
+                "serve",
+                "--once",
+                "--timeout",
+                "2s",
+                "--route-policy",
+                "private_only",
+                "--relay",
+                &format!("https://{address}"),
+                "--lookup",
+                &format!("http://localhost:{}/pkarr", address.port()),
+                "--private-proxy-file",
+                "private.txt",
+                "--trace-out",
+                &trace,
+            ])
+            .env("NO_PROXY", except)
+            .env("no_proxy", except)
+            .output()
+            .unwrap();
+        for bytes in [
+            &output.stdout,
+            &output.stderr,
+            &std::fs::read(machine.path(&trace)).unwrap(),
+        ] {
+            assert!(!String::from_utf8_lossy(bytes).contains(password));
+        }
+        let (code, reply) = ended(&output);
+        assert_eq!((code, &reply["reason"]), (2, &"usage".into()));
+        let message = reply["message"].as_str().unwrap();
+        assert!(message.contains("private.txt"));
+        assert_eq!(message.contains("NO_PROXY"), !except.is_empty());
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+}
+
+#[test]
+fn private_proxy_needs_private_only_and_a_web_destination() {
+    let machine = Machine::new();
+    std::fs::write(machine.path("proxy.txt"), "http://127.0.0.1:9").unwrap();
+    for args in [
+        &["--route-policy", "auto"][..],
+        &["--route-policy", "direct_only"],
+        &["--route-policy", "local_only"],
+        &["--route-policy", "private_only", "--local"],
+        &[
+            "--route-policy",
+            "private_only",
+            "--lookup",
+            "dns://127.0.0.1",
+        ],
+    ] {
+        let output = machine
+            .command(&[
+                "serve",
+                "--private-proxy-file",
+                "proxy.txt",
+                "--timeout",
+                "2s",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        let (code, reply) = ended(&output);
+        assert_eq!((code, &reply["reason"]), (2, &"usage".into()));
+        assert!(reply["message"].as_str().unwrap().contains("proxy"));
+    }
+}
+
+#[test]
+fn private_proxy_retry_rereads_the_saved_file_and_rejects_a_different_path() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let _serve = a.serve(&[]);
+    std::fs::write(a.path("report"), "report").unwrap();
+    link(&a, &b, &["--share", "report"]);
+    let proxy = "http://user:generated-private-password@127.0.0.1:9";
+    for file in ["original", "other"] {
+        std::fs::write(b.path(file), proxy).unwrap();
+    }
+    let fetch = |file: &str| {
+        b.command(&[
+            "fetch",
+            "--from",
+            "peer.link",
+            "--into",
+            "got",
+            "--id",
+            "job",
+            "--route-policy",
+            "private_only",
+            "--lookup",
+            "https://127.0.0.1:9/",
+            "--private-proxy-file",
+            file,
+            "--trace-out",
+            &format!("{file}.trace"),
+        ])
+        .env("NO_PROXY", "")
+        .env("no_proxy", "")
+        .output()
+        .unwrap()
+    };
+    let output = fetch("original");
+    for bytes in [
+        &output.stdout,
+        &output.stderr,
+        &std::fs::read(b.path("original.trace")).unwrap(),
+    ] {
+        assert!(!String::from_utf8_lossy(bytes).contains("generated-private-password"));
+    }
+    assert_eq!(ended(&output).0, 0);
+    assert_eq!(ended(&fetch("other")).1["reason"], "id_in_use");
+    std::fs::remove_file(b.path("original")).unwrap();
+    let (code, reply) = b.run(&["retry", "job"]);
+    assert_eq!(code, 2);
+    assert_eq!(reply["reason"], "io");
+    assert!(reply["file"].as_str().unwrap().ends_with("original"));
+}
+
+#[test]
 fn a_private_lookup_refuses_an_unlisted_proxy_but_respects_no_proxy() {
     let machine = Machine::new();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

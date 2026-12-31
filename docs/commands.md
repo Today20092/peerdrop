@@ -526,10 +526,22 @@ peerdrop send ./report.pdf --to inbox.secret --route-policy private_only --relay
 
 All three are optional, and the first two can be given more than once. Without any, only the addresses in the link are tried. If your servers don't answer, the transfer stops with `no_route` and uses no others. The names of your servers are looked up in the system's DNS, unless you give a `dns://` server.
 
-If a private HTTP or HTTPS lookup would use an environment proxy, PeerDrop
-stops before it contacts the service. Add the lookup host to `NO_PROXY` if
-you can reach it directly, or omit that lookup. A proxy in the environment
-does not configure a private relay. Use a direct HTTPS endpoint for private lookups.
+If your private servers require a proxy, give `--private-proxy-file FILE`
+with `--route-policy private_only`. Put one HTTP or HTTPS proxy URL in the
+file, for example `https://proxy.example:8443`. Keep the file readable only
+by its owner. If the URL includes credentials, use HTTPS to protect them on
+the way to the proxy. A retry reads the same file again, so you can change
+the password without changing the transfer.
+
+Every listed relay and HTTP or HTTPS lookup uses that proxy. If the file is
+unreadable, the address is invalid, or `NO_PROXY` excludes even one of those
+servers, startup stops before connecting. DNS, DHT and direct connections
+to the other device stay outside the proxy.
+
+Without the file, a proxy in the environment does not configure a private
+relay. If a private web lookup would use that proxy, PeerDrop stops before
+contacting it. Add the lookup host to `NO_PROXY` if you can reach it directly,
+or omit that lookup.
 
 In the reply, `path` says which way a transfer went: `{"direct": "192.168.1.5:4000"}` or `{"relay": "https://relay.example/"}`.
 

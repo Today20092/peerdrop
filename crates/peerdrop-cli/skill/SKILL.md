@@ -44,7 +44,7 @@ Under `auto`, `doctor` and traces report `"proxy":"mixed"` if only some startup 
 
 With a proxy in the environment, `direct_only` uses link addresses and system DNS only. On `no_route`, try a fresh link with a reachable address. Keep the requested policy.
 
-For `private_only`, a web lookup that would go through a proxy stops with `usage`. Use a lookup the owner made directly reachable via `NO_PROXY` or a fresh link with an address. Keep the requested policy.
+For `private_only`, use `--private-proxy-file FILE` only when the owner supplies the file. Pass its path and leave it unread. Retry reads the same file. If `NO_PROXY` excludes any listed relay or web lookup, startup stops. Without the file, a web lookup that would use an environment proxy stops with `usage`. Keep the requested policy.
 
 `--max-rate 2M` sends no faster than 2 MiB per second over all files at once (K, M, G count in steps of 1024). Give it to `retry` again if you want it there.
 

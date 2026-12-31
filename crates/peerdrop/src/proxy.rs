@@ -48,16 +48,20 @@ pub(crate) fn auto(volunteers: &[RelayUrl]) -> Proxy {
     choose(&text, &except, lookup, relays)
 }
 
+fn uses(matcher: &Matcher, url: &str) -> bool {
+    url.parse()
+        .is_ok_and(|uri| matcher.intercept(&uri).is_some())
+}
+
 fn choose(text: &str, except: &str, lookup: &str, relays: &[RelayUrl]) -> Proxy {
     let Some((proxy, matcher)) = parse(text, except) else {
         return Proxy::Invalid;
     };
-    let uses = |url: &str| {
-        url.parse()
-            .is_ok_and(|uri| matcher.intercept(&uri).is_some())
-    };
-    let pkarr = uses(lookup);
-    if relays.iter().any(|url| uses(url.as_str()) != pkarr) {
+    let pkarr = uses(&matcher, lookup);
+    if relays
+        .iter()
+        .any(|url| uses(&matcher, url.as_str()) != pkarr)
+    {
         Proxy::Mixed
     } else if pkarr {
         Proxy::Use(proxy)
@@ -74,40 +78,31 @@ pub(crate) fn private(
     lookups: &[Lookup],
 ) -> Result<RelayUrl, Error> {
     let except = variable("NO_PROXY", "no_proxy").unwrap_or_default();
-    let (proxy, matcher) = text
-        .contains("://")
-        .then(|| parse(text, &except))
-        .flatten()
+    let (proxy, matcher) = parse(text, &except)
+        .filter(|_| text.contains("://"))
         .ok_or_else(|| {
             Error::Invalid("give one HTTP or HTTPS proxy address for the private network".into())
         })?;
-    let web = lookups.iter().filter_map(|lookup| match lookup {
-        Lookup::Pkarr(url) => Some(url.as_str()),
-        _ => None,
-    });
-    let mut hosts = relays
-        .iter()
-        .map(|relay| relay.as_str())
-        .chain(web)
-        .peekable();
-    if hosts.peek().is_none() {
+    let mut any = !relays.is_empty();
+    let mut covered = relays.iter().all(|url| uses(&matcher, url.as_str()));
+    for lookup in lookups {
+        if let Lookup::Pkarr(text) = lookup {
+            any = true;
+            let url: RelayUrl = text
+                .parse()
+                .map_err(|_| Error::Invalid("invalid private lookup address".into()))?;
+            covered &= uses(&matcher, url.as_str());
+        }
+    }
+    if !any {
         return Err(Error::Invalid(
             "a private proxy needs a relay or web lookup".into(),
         ));
     }
-    for host in hosts {
-        let url: RelayUrl = host
-            .parse()
-            .map_err(|_| Error::Invalid("invalid private server address".into()))?;
-        let uri = url
-            .as_str()
-            .parse()
-            .map_err(|_| Error::Invalid("invalid private server address".into()))?;
-        if matcher.intercept(&uri).is_none() {
-            return Err(Error::Invalid(
-                "the private proxy must cover every relay and web lookup. Check NO_PROXY".into(),
-            ));
-        }
+    if !covered {
+        return Err(Error::Invalid(
+            "the private proxy must cover every relay and web lookup. Check NO_PROXY".into(),
+        ));
     }
     Ok(proxy)
 }

@@ -1106,20 +1106,20 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn auto_proxy_stays_out_of_debug() {
+    async fn auto_proxy_and_private_proxy_stay_out_of_debug() {
         // Change the proxy only in a child, never for other tests in this process.
         let password = "generated-proxy-password";
         if std::env::var_os("PEERDROP_PROXY_DEBUG_TEST").is_none() {
-            for address in [
-                "http://127.0.0.1:9",
-                "ftp://127.0.0.1",
-                "http://:9",
-                "http://127.0.0.1:bad",
+            for (address, expected) in [
+                ("http://127.0.0.1:9", "valid"),
+                ("ftp://127.0.0.1", "invalid"),
+                ("http://:9", "invalid"),
+                ("http://127.0.0.1:bad", "invalid"),
             ] {
                 let proxy = address.replace("://", &format!("://test-user:{password}@"));
                 let output = std::process::Command::new(std::env::current_exe().unwrap())
-                    .arg("auto_proxy_stays_out_of_debug")
-                    .env("PEERDROP_PROXY_DEBUG_TEST", "1")
+                    .arg("auto_proxy_and_private_proxy_stay_out_of_debug")
+                    .env("PEERDROP_PROXY_DEBUG_TEST", expected)
                     .env("PEERDROP_TEST_LOOPBACK", "1")
                     .env("HTTPS_PROXY", &proxy)
                     .env("https_proxy", &proxy)
@@ -1144,6 +1144,27 @@ mod tests {
         debug.push_str(&format!("{node:?} {:?} {nearby:?}", node.dialer));
         assert!(!debug.contains(password) && !debug.contains("test-user"));
         node.close().await;
+
+        let options = NodeOptions {
+            internet: true,
+            route_policy: RoutePolicy::PrivateOnly,
+            private: Private {
+                lookup: vec!["http://127.0.0.1:9/".parse().unwrap()],
+                ..Private::default()
+            },
+            ..NodeOptions::default()
+        };
+        let proxy = std::env::var("HTTPS_PROXY").unwrap();
+        let result = Node::start_with_private_proxy(options, Some(&proxy)).await;
+        let debug = format!("{result:?}");
+        assert!(!debug.contains(password) && !debug.contains("test-user"));
+        assert_eq!(
+            result.is_ok(),
+            std::env::var("PEERDROP_PROXY_DEBUG_TEST").unwrap() == "valid"
+        );
+        if let Ok(node) = result {
+            node.close().await;
+        }
     }
 
     #[tokio::test(start_paused = true)]
