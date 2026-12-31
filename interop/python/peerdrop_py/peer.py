@@ -5,10 +5,12 @@ import ctypes
 import errno
 import json
 import os
+import queue
 import secrets
 import shutil
 import stat
 import sys
+import threading
 import time
 import warnings
 import weakref
@@ -57,6 +59,34 @@ def _fast_write(self, value):
 
 
 iroh._UniffiRustBufferBuilder.write = _fast_write
+
+_to_free = queue.SimpleQueue()
+
+
+def _free_here():
+    while True:
+        free, held = _to_free.get()
+        free(held)
+
+
+def _off_iroh_threads(free):
+    """iroh 2.0.0 calls Python from its own threads, at times with its lock on the connection held.
+    Python may collect garbage there, and to free a stream takes the same lock: that thread then
+    waits for itself, and the program stops with it (#441). Another thread frees it instead."""
+
+    def __del__(self):
+        if isinstance(threading.current_thread(), threading._DummyThread):  # one that Python did not start
+            _to_free.put((free, self))
+        else:
+            free(self)
+
+    return __del__
+
+
+for _kind in list(vars(iroh).values()):
+    if isinstance(_kind, type) and "__del__" in vars(_kind):
+        _kind.__del__ = _off_iroh_threads(_kind.__del__)
+threading.Thread(target=_free_here, name="iroh-free", daemon=True).start()
 
 
 class _CallbackLoop:
