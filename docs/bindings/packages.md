@@ -2,15 +2,47 @@
 
 The Rust library and command have [release and rollback instructions](../versioning.md#move-to-version-2). The Rust adapters are on crates.io too. The other packages below are local examples. None of them is a stable language binding.
 
-| Target | What you can use | Registry or remaining work |
+| You build in | Package | How your app uses it | Tested on | Oldest version tested | Where to get it |
+| --- | --- | --- | --- | --- | --- |
+| Rust | `peerdrop` | A library in your process | Windows x64, Linux x64 and arm64, macOS arm64 and Intel | Rust 1.92 | [crates.io](https://crates.io/crates/peerdrop) |
+| Any language | The `peerdrop` command | A program that your app starts. It prints JSON | The same five | Linux with glibc 2.35. No oldest Windows or macOS was tested | [Releases](https://github.com/Today20092/peerdrop/releases/latest), [crates.io](https://crates.io/crates/peerdrop-cli) |
+| TypeScript on Node.js or Bun | `peerdrop-local` | It starts the command for you. It sends, fetches and checks, and has no inbox | Windows x64, Linux x64 and arm64, macOS arm64 | Node.js 22, Bun 1.5.0, command 0.2.0 | Build it here. No npm release |
+| Python | `peerdrop-py` | A library in your process, on the native iroh library | Windows x64, Linux x64 and arm64, macOS arm64 | Python 3.12 | Build it here. No PyPI release |
+| Rust, for LocalSend, sendme or Magic Wormhole | [Three adapter crates](adapter-crates.md) | A library in your process | [What each one was tested with](adapter-crates.md) | Rust 1.92 | [`peerdrop-localsend`](https://crates.io/crates/peerdrop-localsend), [`peerdrop-sendme`](https://crates.io/crates/peerdrop-sendme), [`peerdrop-wormhole`](https://crates.io/crates/peerdrop-wormhole) |
+
+Every package is `MIT OR Apache-2.0`. What they bring with them:
+
+- **`peerdrop-local`** has no JavaScript dependencies. It needs the command.
+- **`peerdrop-py`** needs `blake3`, `cryptography`, `iroh`, `pynacl` and `zeroconf`. `zeroconf` is `LGPL-2.1-or-later`, so read that license before you ship an app with it. `iroh` 2.0.0 calls itself alpha and has no wheel for an Intel Mac or for Windows on arm64, so the package does not install there.
+
+## Not supported
+
+Nobody uses PeerDrop from these yet, so there is no package. [What to bind](../bindings.md#what-to-bind) says how to start one.
+
+| Target | What is missing |
+| --- | --- |
+| Browser (npm) | The [web page](../../interop/web/README.md) works in Chromium, as WebAssembly in a worker. Its JavaScript interface belongs to that page and is not a package. Every transfer needs a relay, and [a download is `received`, not `saved`](../bindings.md#browsers) |
+| Android (AAR, Maven) | A Kotlin wrapper, its [start-up with the Java context](../bindings.md#mobile-and-desktop-with-uniffi), and storage through [document providers](storage.md#platforms). A [trial app](../benchmarks/android.md) ran the command and paused transfers in the background |
+| iPhone, iPad and Mac (Swift package) | A Swift wrapper and somebody with the devices. Nobody has tried iOS |
+| Dart and Flutter | A Dart wrapper, and the two rows above for phones |
+| Python on an Intel Mac or Windows on arm64 | An `iroh` wheel |
+
+## Names on the registries
+
+Looked up on 31 December 2026. Nothing is reserved, so a free name can go at any time.
+
+| Registry | Taken by somebody else | Free |
 | --- | --- | --- |
-| Rust library | `scripts/sdk_package.py` builds a separate program on the packed crate | [`peerdrop` on crates.io](https://crates.io/crates/peerdrop) |
-| `peerdrop` command | Archives for Windows, Linux and macOS from `scripts/package.py`. A separate program exchanges files with it in `scripts/peerdrop-clean-room.sh` | [`peerdrop-cli` on crates.io](https://crates.io/crates/peerdrop-cli) |
-| Rust adapters for LocalSend, sendme and Magic Wormhole | [What each one does](adapter-crates.md) and what it was tested with | [`peerdrop-localsend`](https://crates.io/crates/peerdrop-localsend), [`peerdrop-sendme`](https://crates.io/crates/peerdrop-sendme) and [`peerdrop-wormhole`](https://crates.io/crates/peerdrop-wormhole) on crates.io |
-| Browser (WebAssembly) | The [web page](../../interop/web/README.md) of this repository | An npm package |
-| Node.js, Bun | Private `peerdrop-local` package with TypeScript types for send, fetch and check | Stable host API, support on other platforms and npm release |
-| Python | A local `peerdrop-py` wheel. The independent peer exchanges files with the packed Rust crate | Stable SDK interface and PyPI release |
-| Swift, Kotlin on Android, Dart | None. [What to bind](../bindings.md) | The interface, then a package for each |
+| npm | [`peerdrop`](https://www.npmjs.com/package/peerdrop), [`peerdrop-web`](https://www.npmjs.com/package/peerdrop-web) | `peerdrop-local` |
+| PyPI | None | `peerdrop`, `peerdrop-py` |
+| pub.dev | None | `peerdrop` |
+| Maven Central | A search for `peerdrop` finds nothing | Maven names start with a domain that you own |
+
+A Swift package has no registry. Apps take it from its Git address.
+
+## What runs each night
+
+The `sdk` job of the [package workflow](../../.github/workflows/package.yml) takes the command that it has just built and runs `scripts/sdk_package.py` on Windows x64, Linux x64, Linux arm64 and macOS arm64, with the oldest Rust, Python and Node.js of the table. On each one, new projects outside the checkout install the crate, the wheel and the TypeScript package. Rust, Node.js and Bun each send to the Python peer, are refused, are cancelled and fetch. The job also runs the TypeScript client against the released 0.1.0 command, and expects it to stop. It keeps the packages with their checksums in the `sdk-*` files of the run.
 
 ## Windows and Linux package trials
 
@@ -78,7 +110,7 @@ Look for `ok: true`, `send: saved`, `refused: true`, `fetch: saved` and
 values in `report.json` with the archives before reusing them. This tests a
 fresh install, without claiming compatibility with an earlier release. Keep the
 previous archives and their dependency lock together for rollback.
-The Python package has no reserved registry name. Python uses the native iroh wheel in process, so a pure Python wheel
+Python uses the native iroh wheel in process, so a pure Python wheel
 alone cannot establish support for another OS or CPU.
 
 ## Use the command from Node.js or Bun
@@ -100,8 +132,8 @@ if needed and check the same ID in the same home before sending again.
 See the [upgrade and rollback results](../protocol/compatibility/local-programs.md#nodejs-and-bun-after-a-rollback).
 
 The client needs no native addon or JavaScript dependencies. Run this check
-with the tools above plus pnpm, Node.js and Bun. Run the live package exchanges
-separately from CI and `scripts/check.py`. Use the executable from this checkout.
+with the tools above plus pnpm, Node.js and Bun. `scripts/check.py` does not run the
+live exchanges. Use the executable from this checkout.
 Replace the final path if you set `CARGO_TARGET_DIR`. On Windows it ends in `.exe`.
 When testing two revisions on one machine, keep the [builds separate](../protocol/compatibility/pairs.md).
 
@@ -116,7 +148,7 @@ and licenses, installs the tarball offline into a new project, compares the inst
 files and runs the [example](../../interop/node/swap.mjs) with both runtimes. Each
 saved result needs a separate check of the same ID. Tests used Node 26.15.1
 on Windows x64, Node 26.13.1 on Linux x64 and Bun 1.5.0 on both systems.
-These versions record the trials. They do not set minimums.
+The nightly run uses Node 22, the oldest version that the package names.
 
 In your own app, install the tarball you built, for example `pnpm add ./peerdrop-local-0.3.2.tgz`.
 Supply absolute paths to a trusted executable, a private home, your file and an
