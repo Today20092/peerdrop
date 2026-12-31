@@ -478,6 +478,56 @@ def test_unpairing_stops_what_runs_over_v1(tmp_path, monkeypatch, grant):
     run(play())
 
 
+@pytest.mark.parametrize("how", ["unpair", "cancel"])
+@pytest.mark.parametrize("way", ["push", "fetch"])
+def test_what_ends_before_the_offer_brings_nothing_over_v1(tmp_path, monkeypatch, way, how):
+    """Nobody is asked here: the sender waits to try again, or the fetcher for the offer. A text is
+    whole in the offer."""
+
+    async def play():
+        guest, host = [await Device(name, tmp_path / name).start() for name in ("guest", "host")]
+        guest.peer.trust.pin(host.peer.id, [], "host")
+        host.peer.ask, seen = None, []
+
+        def end():
+            guest.peer.trust.unpair(host.peer.id) if how == "unpair" else guest.peer.cancel()
+
+        if way == "push":
+            link, dials = host.peer.issue("push", host.home / "in"), Peer._dial
+
+            async def dial(self, to):
+                if not seen:
+                    seen.append(to)
+                    raise rules.Lost
+                end()
+                return await dials(self, to)
+
+            monkeypatch.setattr(Peer, "_dial", dial)
+            async with asyncio.timeout(20):
+                out = await guest.peer.push(link, [], text="hi")
+            assert out["cancelled"] and [i["status"] for i in out["items"]] == ["cancelled"], out
+        else:
+            (tmp_path / "a.txt").write_text("hello")
+            link, shares = host.peer.issue("pull", tmp_path / "a.txt", text="hi"), Peer._share
+
+            async def share(*of):
+                end()
+                await shares(*of)
+
+            monkeypatch.setattr(Peer, "_share", share)
+            async with asyncio.timeout(20):
+                try:
+                    out = await guest.peer.fetch(link, tmp_path / "got")
+                    assert {i["status"] for i in out["items"]} == {"cancelled"}, out
+                except Declined as declined:
+                    assert how == "unpair" and declined.reason == "unauthorized"
+        assert not host.files() and not list(tmp_path.glob("got/*.txt"))
+        await guest.stop()
+        await host.stop()
+
+    run(play())
+
+
 def test_an_unpaired_peer_stays_out_where_strangers_may_ask(tmp_path):
     async def go():
         host, guest = [await Device(n, tmp_path / n).start() for n in ("host", "guest")]

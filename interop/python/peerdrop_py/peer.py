@@ -1195,8 +1195,8 @@ class Peer:
                 (root / rules.PARTIALS).rmdir()
 
         check_room()
-        if wanted and ask:
-            yes = await self._until_cancel(control, transfer, ask(offer), ways, waits=True)
+        if wanted:
+            yes = not ask or await self._until_cancel(control, transfer, ask(offer), ways, waits=True)
             if yes is None:
                 return None
             if reason := ways.ended():
@@ -1769,6 +1769,9 @@ class Peer:
             offered = [i for i in items if again(i["id"])]
             hash_retried.update(id for id, r in results.items() if r.get("reason") == "hash_mismatch")
             if offered:
+                if ways.over():  # while this dialled, or waited to try again
+                    cancelled = True
+                    return
                 auth = self._auth(link, hello, "offer")
                 got, starts, cancelled = await self._send(conn, control, auth, offered, sources, delivery, ways)
                 results.update(got)
@@ -1788,7 +1791,7 @@ class Peer:
             ended = {"reason": f"broken protocol: {e}"}
         unsure = self._unconfirmed(delivery)
         for id in (i["id"] for i in items):
-            status = "unconfirmed" if id in unsure else "not_delivered"
+            status = "unconfirmed" if id in unsure else "cancelled" if cancelled else "not_delivered"
             results.setdefault(id, {"id": id, "status": status})
         return {
             "delivery_id": delivery, **ended, "cancelled": cancelled,
