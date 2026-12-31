@@ -31,8 +31,8 @@ use crate::control::Error;
 pub struct Private {
     /// Relays, such as `https://relay.example`.
     pub relays: Vec<String>,
-    /// Where peers publish and look up addresses. A private HTTP lookup must
-    /// be reachable without the system proxy, for example via `NO_PROXY`.
+    /// Web lookups must bypass the system proxy or use the owner's explicit
+    /// proxy via [`crate::Node::start_with_private_proxy`].
     pub lookup: Vec<Lookup>,
     /// Certificates in PEM of authorities that these servers use, on top of
     /// the well-known ones.

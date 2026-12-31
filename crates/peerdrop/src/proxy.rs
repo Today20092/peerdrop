@@ -5,6 +5,8 @@ use iroh::RelayUrl;
 use iroh::address_lookup::{N0_DNS_PKARR_RELAY_PROD, N0_DNS_PKARR_RELAY_STAGING};
 use iroh::endpoint::{default_relay_mode, force_staging_infra};
 
+use crate::{Error, Lookup};
+
 // No Debug: the URL can contain credentials.
 pub(crate) enum Proxy {
     Direct,
@@ -46,11 +48,73 @@ pub(crate) fn auto(volunteers: &[RelayUrl]) -> Proxy {
     choose(&text, &except, lookup, relays)
 }
 
+fn uses(matcher: &Matcher, url: &str) -> bool {
+    url.parse()
+        .is_ok_and(|uri| matcher.intercept(&uri).is_some())
+}
+
 fn choose(text: &str, except: &str, lookup: &str, relays: &[RelayUrl]) -> Proxy {
-    // A lossy matcher can intercept via ALL_PROXY even when it rejected HTTPS_PROXY.
-    let Ok(matcher) = Matcher::builder().https(text).no(except).build_strict() else {
+    let Some((proxy, matcher)) = parse(text, except) else {
         return Proxy::Invalid;
     };
+    let pkarr = uses(&matcher, lookup);
+    if relays
+        .iter()
+        .any(|url| uses(&matcher, url.as_str()) != pkarr)
+    {
+        Proxy::Mixed
+    } else if pkarr {
+        Proxy::Use(proxy)
+    } else {
+        Proxy::Direct
+    }
+}
+
+/// The owner names the proxy, never the environment. One proxy must cover
+/// all web destinations, including when the only one is a lookup.
+pub(crate) fn private(
+    text: &str,
+    relays: &[RelayUrl],
+    lookups: &[Lookup],
+) -> Result<RelayUrl, Error> {
+    let except = variable("NO_PROXY", "no_proxy").unwrap_or_default();
+    let (proxy, matcher) = parse(text, &except)
+        .filter(|_| text.contains("://"))
+        .ok_or_else(|| {
+            Error::Invalid("give one HTTP or HTTPS proxy address for the private network".into())
+        })?;
+    let mut any = !relays.is_empty();
+    let mut covered = relays.iter().all(|url| uses(&matcher, url.as_str()));
+    for lookup in lookups {
+        if let Lookup::Pkarr(text) = lookup {
+            any = true;
+            let url: RelayUrl = text
+                .parse()
+                .map_err(|_| Error::Invalid("invalid private lookup address".into()))?;
+            covered &= uses(&matcher, url.as_str());
+        }
+    }
+    if !any {
+        return Err(Error::Invalid(
+            "a private proxy needs a relay or web lookup".into(),
+        ));
+    }
+    if !covered {
+        return Err(Error::Invalid(
+            "the private proxy must cover every relay and web lookup. Check NO_PROXY".into(),
+        ));
+    }
+    Ok(proxy)
+}
+
+fn parse(text: &str, except: &str) -> Option<(RelayUrl, Matcher)> {
+    // A lossy matcher can intercept via ALL_PROXY even when it rejected HTTPS_PROXY.
+    let matcher = Matcher::builder()
+        .http(text)
+        .https(text)
+        .no(except)
+        .build_strict()
+        .ok()?;
     // Reject paths before RelayUrl parsing: normalising a path can log the full URL.
     let (scheme, authority) = text.split_once("://").unwrap_or(("http", text));
     if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
@@ -61,29 +125,16 @@ fn choose(text: &str, except: &str, lookup: &str, relays: &[RelayUrl]) -> Proxy 
         || authority.matches('@').count() > 1
         || text.chars().any(|c| c.is_whitespace() || c.is_control())
     {
-        return Proxy::Invalid;
+        return None;
     }
-    let Ok(proxy) = format!("{scheme}://{authority}").parse::<RelayUrl>() else {
-        return Proxy::Invalid;
-    };
+    let proxy = format!("{scheme}://{authority}").parse::<RelayUrl>().ok()?;
     if proxy.host().is_none()
         || proxy.port() == Some(0)
         || (proxy.username().is_empty() && proxy.password().is_some())
     {
-        return Proxy::Invalid;
+        return None;
     }
-    let uses = |url: &str| {
-        url.parse()
-            .is_ok_and(|uri| matcher.intercept(&uri).is_some())
-    };
-    let pkarr = uses(lookup);
-    if relays.iter().any(|url| uses(url.as_str()) != pkarr) {
-        Proxy::Mixed
-    } else if pkarr {
-        Proxy::Use(proxy)
-    } else {
-        Proxy::Direct
-    }
+    Some((proxy, matcher))
 }
 
 #[cfg(test)]

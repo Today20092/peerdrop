@@ -80,6 +80,12 @@ pub struct Network {
     #[arg(long, value_name = "FILE", value_parser = file)]
     #[serde(default)]
     pub ca: Option<PathBuf>,
+    /// Read one HTTP(S) proxy URL for private relay transfers and web lookups.
+    /// UDP address checks can still reach listed relays directly.
+    /// Only with `--route-policy private_only`. Retry reads the file again
+    #[arg(long, value_name = "FILE", value_parser = file)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_proxy_file: Option<PathBuf>,
     /// Use relays that volunteers run, in place of the public ones, when there
     /// is no direct way. Only with `--route-policy auto`. Such a relay sees
     /// this device's IP address, its id and how much it sends, never what is
@@ -103,6 +109,15 @@ pub struct Network {
 }
 
 impl Network {
+    /// Older commands must stop before retrying without the owner's proxy.
+    pub fn requirements(&self) -> Vec<String> {
+        if self.private_proxy_file.is_some() {
+            vec!["private_proxy_file".into()]
+        } else {
+            Vec::new()
+        }
+    }
+
     /// With no route arguments, a repeat of --id keeps the saved route.
     /// Never silently ignore a new restriction or use another private server.
     pub fn accepts_saved_route(&self, saved: &Self) -> bool {
@@ -111,6 +126,7 @@ impl Network {
             && self.relays.is_empty()
             && self.lookup.is_empty()
             && self.ca.is_none()
+            && self.private_proxy_file.is_none()
             && !self.experimental_volunteer_relays
             && !self.experimental_lan_tcp;
         unspecified
@@ -119,12 +135,33 @@ impl Network {
                 && self.relays == saved.relays
                 && self.lookup == saved.lookup
                 && self.ca == saved.ca
+                && self.private_proxy_file == saved.private_proxy_file
                 && self.experimental_volunteer_relays == saved.experimental_volunteer_relays
                 && self.relay_seed == saved.relay_seed
                 && self.experimental_lan_tcp == saved.experimental_lan_tcp)
     }
 
-    fn options(&self, key: [u8; 32], port: Option<u16>) -> Result<NodeOptions> {
+    fn private_proxy(&self) -> Result<Option<String>> {
+        let Some(path) = &self.private_proxy_file else {
+            return Ok(None);
+        };
+        if self.local || self.route != RoutePolicy::PrivateOnly {
+            return Err(Reply::fail(
+                Exit::Usage,
+                "usage",
+                "--private-proxy-file requires --route-policy private_only without --local",
+            ));
+        }
+        let text = std::fs::read_to_string(path).map_err(|e| unreadable(path, &e))?;
+        Ok(Some(text))
+    }
+
+    fn options(
+        &self,
+        key: [u8; 32],
+        port: Option<u16>,
+        proxy: Option<&str>,
+    ) -> Result<NodeOptions> {
         let invalid = |e: peerdrop::Error| Reply::fail(Exit::Usage, "usage", e.to_string());
         let lookup = self.lookup.iter().map(|text| text.parse());
         let authorities = match &self.ca {
@@ -155,13 +192,20 @@ impl Network {
             volunteers: Vec::new(),
             lan_tcp: self.experimental_lan_tcp,
         };
-        options.check().map_err(invalid)?;
+        options
+            .check_with_private_proxy(proxy)
+            .map_err(|e| match &self.private_proxy_file {
+                Some(path) => Reply::fail(Exit::Usage, "usage", format!("{}: {e}", path.display())),
+                None => invalid(e),
+            })?;
         Ok(options)
     }
 
     /// Whether a peer can start with these and keep to them.
     pub fn check(&self) -> Result<()> {
-        self.options([0; 32], None).map(drop)
+        let proxy = self.private_proxy()?;
+        self.options([0; 32], None, proxy.as_deref().map(str::trim))
+            .map(drop)
     }
 }
 
@@ -185,7 +229,9 @@ fn route() -> impl TypedValueParser<Value = RoutePolicy> {
 /// Starts a peer. One that uses relays of volunteers first chooses and
 /// reaches some; if none answers, it starts as any other peer.
 pub async fn start(key: [u8; 32], network: &Network, port: Option<u16>) -> Result<Node> {
-    let mut options = network.options(key, port)?;
+    let text = network.private_proxy()?;
+    let proxy = text.as_deref().map(str::trim);
+    let mut options = network.options(key, port, proxy)?;
     if network.experimental_volunteer_relays
         && let Some(dir) = crate::volunteer::DIR.get()
     {
@@ -209,5 +255,5 @@ pub async fn start(key: [u8; 32], network: &Network, port: Option<u16>) -> Resul
         }
         crate::volunteer::chose(store, chosen);
     }
-    Ok(Node::start(options).await?)
+    Ok(Node::start_with_private_proxy(options, proxy).await?)
 }

@@ -2081,6 +2081,7 @@ impl Record {
             id: id.unwrap_or_else(new_id),
             kind,
             link: write_link(link, protocol),
+            needs: network.requirements(),
             network,
             protocol,
             key,
@@ -2098,7 +2099,6 @@ impl Record {
             delivery: None,
             outcome: None,
             skipped: 0,
-            needs: [],
             extra: serde_json::Map::new(),
         }
     }

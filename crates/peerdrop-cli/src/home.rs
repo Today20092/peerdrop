@@ -84,16 +84,25 @@ pub struct Record {
     #[serde(default)]
     pub skipped: u64,
     /// The fields that a program has to know before it may act on this record.
-    /// This version adds none, so a list with a name in it is not read at all.
-    #[serde(default, skip_serializing)]
-    #[expect(dead_code, reason = "reading it is the check")]
-    pub needs: [(); 0],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<String>,
     /// What a newer version wrote here. It stays when this one saves.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, Value>,
 }
 
 impl Record {
+    fn read(path: &Path) -> io::Result<Option<Self>> {
+        let record = read::<Self>(path)?;
+        // Reject unknown requirements and a required proxy with no saved path.
+        if let Some(r) = &record
+            && r.needs != r.network.requirements()
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(record)
+    }
+
     pub fn add_saved(&mut self, paths: Vec<String>) {
         self.saved.extend(paths);
         self.saved.sort();
@@ -339,7 +348,7 @@ impl Home {
 
     pub fn load(&self, id: &str) -> Result<Option<Record>> {
         check_id(id)?;
-        read(&self.record(id)).map_err(|error| unreadable(id, &error.kind()))
+        Record::read(&self.record(id)).map_err(|error| unreadable(id, &error.kind()))
     }
 
     pub fn find(&self, id: &str) -> Result<Record> {
@@ -361,7 +370,7 @@ impl Home {
         for entry in std::fs::read_dir(self.0.join("transfers"))? {
             let path = entry?.path();
             if path.extension().is_some_and(|e| e == "json") {
-                match read(&path) {
+                match Record::read(&path) {
                     Ok(record) => all.extend(record),
                     Err(_) => {
                         let name = path.file_stem().unwrap_or_default().to_string_lossy();
