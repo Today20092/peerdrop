@@ -2992,7 +2992,7 @@ def reserve(id="trial-01", sender=HS, **fields):
 def reserved(id="trial-01", at=0, ends=DAY_MS, sender=HS, op="reserve"):
     """The reply to a request that came `at` after HOLD_NOW, for a deadline `ends` after it."""
     times = {"reserve_until_ms": HOLD_NOW + min(at + QUARTER, ends), "expires_at_ms": HOLD_NOW + ends}
-    return about(op, id, sender, state="reserved", **times)
+    return about(op, id, sender, state="reserved", standby=True, **times)
 
 
 def answered(op, state, id="trial-01", sender=HS):
@@ -3152,15 +3152,19 @@ def upload_frames(file):
         standby=False,
     )
     fields = dict(upload_id="upload", expires_at_ms=file["reservation"]["expires_at_ms"])
-    partial = about("reserve", state="partial", max_rate=16384, **fields)
+    partial = about("reserve", state="partial", max_rate=16384, standby=True, **fields)
     held = about("commit", state="held", sealed_blake3=digest, **fields)
     return {
         "upload": [offer],
-        "request": [commit],
+        "request": [commit, commit | {"standby": True}],
         "reply": [
             partial,
+            # An older holder, which does not say that it knows standby.
+            {k: v for k, v in partial.items() if k != "standby"},
             held,
             held | {"op": "status"},
+            held | {"state": "standby"},
+            held | {"op": "status", "state": "standby"},
             answered("stop", "pending"),
             answered("status", "dropped"),
             answered("commit", "unknown"),
@@ -3173,6 +3177,7 @@ def upload_frames(file):
             partial | {"max_rate": 16383},
             held | {"sealed_blake3": "AB" * 32},
             commit | {"standby": "false"},
+            partial | {"standby": 1},
         ],
     }
 

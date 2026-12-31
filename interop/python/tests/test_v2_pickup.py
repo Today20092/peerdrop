@@ -57,28 +57,35 @@ class Trio:
         async with device(self.home / "s") as s:
             yield s
 
-    async def hand_off(self, path, h=None, any=False, delivery="album", data=None) -> str:
-        """The sender leaves the file with the holder `h`, and is gone when this returns."""
+    def place(self, s, path, h=None, any=False, delivery="album"):
+        """The id of a file that the sender `s` wants the holder `h` to keep, and its snapshot."""
         holder, recipient = (h or self.h)[0], self.r[0]
+        sender = self.s = s[0]
+        self.s_id = sender.id
+        if not holder.trust.paired(sender.id):
+            pair(holder, sender)
+        pair(sender, recipient)
+        before = recipient.holds._given(holding.now_ms())[0].get(sender.id, Choice())
+        holders = before.holders if any else tuple({*before.holders, holder.id})
+        recipient.holds.choose(recipient.id, sender.id, Choice(holders, any, GIB))
+        for request in recipient.holds.due(recipient.store.secret_key(), recipient.id, sender.id, True):
+            sender.holds.answer(request, sender.id, recipient.id, True)
+        item = seal.Item(delivery, "1", path.name, path.stat().st_mtime_ns // 1_000_000)
+        snapshot = seal.Snapshot("v1", item)
+        with path.open("rb") as source:
+            ends = holding.now_ms() + DAY
+            id = sender.placements.place_file(sender.id, holder.id, recipient.id, snapshot, source, ends)
+        return id, snapshot
+
+    async def hand_off(self, path, h=None, any=False, delivery="album", standby=False) -> str:
+        """The sender leaves the file with the holder `h`, and is gone when this returns."""
         async with self.sender() as s:
-            sender = self.s = s[0]
-            self.s_id = sender.id
-            if not holder.trust.paired(sender.id):
-                pair(holder, sender)
-            pair(sender, recipient)
-            before = recipient.holds._given(holding.now_ms())[0].get(sender.id, Choice())
-            holders = before.holders if any else tuple({*before.holders, holder.id})
-            recipient.holds.choose(recipient.id, sender.id, Choice(holders, any, GIB))
-            for request in recipient.holds.due(recipient.store.secret_key(), recipient.id, sender.id, True):
-                sender.holds.answer(request, sender.id, recipient.id, True)
-            item = seal.Item(delivery, "1", path.name, path.stat().st_mtime_ns // 1_000_000)
-            snapshot = seal.Snapshot("v1", item)
+            id, snapshot = self.place(s, path, h, any, delivery)
+            ours, _ = await meet(s, h or self.h)
             with path.open("rb") as source:
-                ends = holding.now_ms() + DAY
-                id = sender.placements.place_file(sender.id, holder.id, recipient.id, snapshot, source, ends)
-                ours, _ = await meet(s, h or self.h)
-                assert await ours.upload_hold(id, snapshot, source) == "held"
-                await ours.end()
+                said = await ours.upload_hold(id, snapshot, source, standby=standby)
+            assert said == ("standby" if standby else "held")
+            await ours.end()
         return id
 
     async def deliver(self, id, h=None):
