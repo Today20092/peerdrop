@@ -680,6 +680,9 @@ Approval covers one run of `retry`. If an approved retry cannot connect, or a re
 
 - For `connection_lost`, `timeout` or `items_failed`, follow [the recovery advice](#give-it-to-an-ai-agent). If `items.counts.skipped` is positive, stop and review the receiver's selection.
 - `no_route`: the `--route-policy` of one side allows no connection between these two, or your own relay does not answer. Get both on the same network, check your servers, or choose another route. If it was lost in the middle of a transfer, what arrived is kept, and `peerdrop retry ID` goes on from there.
+- `unsupported`, exit code 3: `message` says which of two cases it is.
+  - What answered there speaks no PeerDrop version that yours offered. It did not prove who it is, so it can also be another program at an old address of the device. Start or update PeerDrop there, then run `peerdrop retry ID`. Up to version 0.3.2 this was `connection_lost` with exit code 6, and the command tried again by itself.
+  - The other device answered that it cannot do this, or can take none of the items.
 - `unconfirmed`: run `peerdrop check ID`. It asks the receiver and sends nothing.
 - `token_invalid`, `token_expired` or `token_used_up`: the link is over. Ask for a new one.
 - `user_declined`: a person said no. Stop.
@@ -708,7 +711,7 @@ peerdrop send ./backup.tar --to inbox.secret --trace-out trace.jsonl
 
 `doctor` checks this computer and its network, and says what is wrong. `--trace-out` writes what happens in one transfer to a new file; `fetch`, `retry` and `serve` have it too. Both hold only numbers and words from a fixed list. Peers and transfers are numbered. There is no name, address, id, link, token or file name in them, so you can put them in a [bug report](https://github.com/Today20092/peerdrop/blob/main/docs/report-a-bug.md). Don't post other output: it names your files and devices.
 
-`doctor.connections` counts outgoing `send` and `fetch` attempts, including retries, even without a trace. Each connected session counts once under its last observed path (`loopback`, `private`, `shared`, `public`, `relay` or `volunteer_relay`). This includes a retry that checks a receipt and stops before another offer. If the session connected but the path is unknown, it counts under `other`. A failed dial counts under `no_route`, `timeout` or `connection_lost`. A relay that gives way to a direct path adds one to `relay_to_direct` separately.
+`doctor.connections` counts outgoing `send` and `fetch` attempts, including retries, even without a trace. Each connected session counts once under its last observed path (`loopback`, `private`, `shared`, `public`, `relay` or `volunteer_relay`). This includes a retry that checks a receipt and stops before another offer. If the session connected but the path is unknown, or what answered speaks no common PeerDrop version, it counts under `other`. A failed dial counts under `no_route`, `timeout` or `connection_lost`. A relay that gives way to a direct path adds one to `relay_to_direct` separately.
 
 `direct_percent` is the share of known final paths that were direct, rounded down to a whole percent, or zero if none are known. Failed dials, unknown paths and path changes stay out of the denominator. The owner-only file `$PEERDROP_HOME/connections.json` holds only eleven lifetime counts (at most 232 bytes). Remove it between transfers to start over. If it cannot be read, `connections` is `null`. A failure to save counts leaves the transfer alone. Nothing is sent automatically.
 
