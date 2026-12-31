@@ -2079,17 +2079,18 @@ A reply repeats `op`, `hold_id` and `sender`. Without a reply R let H do nothing
 4. If an attempt at this placement runs: `later`.
 5. If its records and its disk prove that it saved the file of this placement (§9.3), it signs `saved`. This needs no clock, no live permission and no private key.
 6. If it doesn't know the time, the deadline is not later than now, the permission doesn't cover the placement now, or its person ended the trust in S: no reply.
-7. If the permission is not live in its records, or its private key is gone: it signs `withdrawn`.
-8. If one of its limits for S (below) is reached: `later`.
-9. `ready`.
+7. If S reached the limit of placements in an hour (below): `later`.
+8. If the permission is not live in its records, or its private key is gone: it signs `withdrawn`.
+9. If another of its limits for S is reached: `later`.
+10. `ready`.
 
 It stores a result before it replies with it. If it can't, it finishes the stream without a reply.
 
-**The offer.** After `ready`, H makes one push in this session. It has the form of the [upload's offer](#hand-off-to-the-holder), with `delivery_id` equal to `pickup_id`. The rules there on size, metadata, compression, ranges and batching hold here too. R takes it only if the ids and `sealed_bytes` equal those of its `ready`, and only once for each `ready`. It makes the checks of §4.5 and §5.2, step 2, and step 6 above again. Then it opens the envelope. A `decline` in place of `accept` never says why the envelope didn't open: R says `unauthorized`, as for every other mismatch.
+**The offer.** After `ready`, H makes one push in this session. It has the form of the [upload's offer](#hand-off-to-the-holder), with `delivery_id` equal to `pickup_id`. The rules there on size, metadata, compression, ranges and batching hold here too. R takes it only if the ids and `sealed_bytes` equal those of its `ready`, and only once for each `ready`. It makes the checks of §4.5 and §5.2, step 2, and step 6 above again. Then it opens the envelope. A `decline` in place of `accept` never says why the envelope didn't open: R says `unauthorized`, as for every other mismatch, and for a name that it can't write.
 
-**One item, whichever way it comes.** The envelope names the original delivery and item. R keeps the held copy under the record of that delivery of S, as if S itself had offered this one file (§9.4). So one attempt runs at a time, for a direct transfer and for every holder together. If the record says that this item was saved with this size and digest, R takes no bytes and signs `saved`. If the record has another item under these ids, R declines with `unauthorized` and signs nothing.
+**One item, whichever way it comes.** The envelope names the original delivery and item. R keeps the held copy under the record of that delivery of S, as if S itself had offered this one file (§9.4). So one attempt runs at a time, for a direct transfer and for every holder together. If the record says that this item was saved with this size and digest, R takes no bytes. It signs `saved` and sends a `complete` that says `saved`. If the record has another item under these ids, or this one was cancelled for good, R declines with `unauthorized` and signs nothing. Two holders of one file seal it differently. An attempt by one can throw away the progress of the other, but never a saved file.
 
-**Consent.** R asks its app, which gets S, H, the deadline, and the name, size and time from the envelope. The app says yes with a destination, "no", or "not now". Only "no" from a person, or from a rule that they set, is `declined`. An app that sets no decision says "not now". R signs and stores `declined` before it declines the offer with `user_declined`. Everything else is `busy`, `no_answer` or `storage_full`, and nothing is signed. If the file was accepted before, the app hears that too, so that it doesn't ask again.
+**Consent.** R asks its app, which gets S, H, the deadline, and the name, size and time from the envelope. The app says yes with a destination, "no", or "not now". Only "no" from a person, or from a rule that they set, is `declined`. An app that sets no decision says "not now". R signs and stores `declined` before it declines the offer with `user_declined`. Everything else has its usual reason, such as `busy`, `no_answer`, `too_large`, `storage_full` or `route_policy`, and nothing is signed. If the file was accepted before, the app hears that too, so that it doesn't ask again.
 
 **The bytes.** R writes down the binding and the original ids durably before `accept`. It opens each segment as it comes and writes only authenticated plaintext, to a private partial. To resume, it needs the ciphertext prefix's digest (§7.2) without having kept the ciphertext:
 
@@ -2099,7 +2100,7 @@ It stores a result before it replies with it. If it can't, it finishes the strea
 
 R ends the transfer when the permission ends, S or H is blocked, or the deadline passes, and deletes the partial. After the last byte it verifies the end, T, M and P, and checks the clock, the permission and the trust again. Only then does the file get its name, in the order of §9.3. After that the save stands, also if the permission ends a moment later. R signs and stores `saved` once its record says that the file is saved.
 
-**The result's way.** The transport's result of the push says only how the sealed bytes went, and ends nothing. After every end of the offer H sends the same `present` again, and gets `ended` or `later`. No other message carries the result to H.
+**The result's way.** The transport's result of the push says only how the sealed bytes went, and ends nothing. After every end of the offer H sends the same `present` again. No other message carries the result to H.
 
 H takes a result only if it is valid for its own record (above). In one stored step it keeps the result and gives up the sealed file, which it then deletes. From then on it answers S:
 
@@ -2113,7 +2114,7 @@ S checks the result against its own record, and stores it. H's word alone never 
 
 `saved` wins if S ever gets two valid results. So S takes a `saved` also after `stopped`, `dropped`, `declined`, `withdrawn` or `unconfirmed`.
 
-**Stop and deadline during a pick-up.** H lets no new pick-up start, cancels the running one (§6.7) and answers `stop` with `pending`. Once the transfer is over it asks R once more with `present`, if the session is still open. A result wins: H then answers `ended`. Otherwise it deletes the file and answers `stopped`. `stopped` says that H has no copy and delivers no more. It doesn't prove that R saved nothing. S can ask R. A restart of H during this counts as the end of the transfer. At the deadline H does the same, without the last question.
+**Stop and deadline during a pick-up.** H lets no new pick-up start, cancels the running one (§6.7) and answers `stop` with `pending`. Once the transfer is over it asks R once more with `present`, if the session is still open. A result wins: H then answers `ended`. Otherwise it deletes the file and answers `stopped`. `stopped` says that H has no copy and delivers no more. It doesn't prove that R saved nothing. S can ask R. A restart of H during this counts as the end of the transfer. When the deadline passes, or H's person unpairs S or drops the file, H does the same. After its own deadline R signs nothing new, but `saved` for a file that it has.
 
 **What R allows one sender.** S can make any number of holder keys and sign for each. So R counts for the S that signed the proof, over all holders and permissions together:
 
@@ -2121,12 +2122,12 @@ S checks the result against its own record, and stores it. H's word alone never 
 | --- | --- | --- |
 | Open questions to the app | 1 | Declines the offer with `busy` |
 | Placements that got `ready` and have no result. One stops counting after 15 minutes without a new byte | 8 | `later` |
-| Placements that reach step 8, each counted once in the hour that starts with the first | 60 | `later` |
+| Placements that reach step 7, each counted once in the hour that starts with the first | 60 | `later` |
 | `declined` within 24 hours | 3 | `later` for 24 hours after the last one, also after a restart |
 
 For all H that its person doesn't know: 60 `present` from one address in an hour, counted as for `reserve`. The limits of §9.1 on sessions hold as well.
 
-**What R keeps.** For each placement that it bound: the digests that bind it, the original ids, its deadline and the result. No name, path or key. It deletes the record 30 days after the deadline, once it knows the time: when it starts, and whenever it binds another placement. Until then it never binds or signs the pair again.
+**What R keeps.** For each placement that it bound: the digests that bind it, the original ids, the digest M of the file, its deadline and the result. No name, path or key. It deletes the record 30 days after the deadline, once it knows the time: when it starts, and whenever it binds another placement. Until then it never binds or signs the pair again.
 
 **What a signature doesn't hide.** A permission shows any reader that this recipient lets this sender use a holder. A result shows how a file ended. H can show anyone the permission, proof and placement fields. They can verify that S prepared a sealed file of this exact size for R. The result is also publicly verifiable.
 
