@@ -170,6 +170,7 @@ pub struct Node {
     route: Ours,
     volunteers: Arc<[iroh::RelayUrl]>,
     dialer: Dialer,
+    pub(crate) warm: Arc<v2::warm::Warm>,
     follow: Option<Arc<n0_future::task::AbortOnDropHandle<()>>>,
     /// Local networks and the requested port, even while IPv4 is absent.
     lan: Option<(Lan, Option<u16>)>,
@@ -374,6 +375,7 @@ impl Node {
             tcp: None,
             follow: backup.map(|map| follow_home(&endpoint, map)),
             dialer: Dialer::with_relays(endpoint.clone(), options.private.clone(), relay_proxy),
+            warm: Arc::default(),
             endpoint,
             proxy_warning,
             internet: options.internet,
@@ -700,6 +702,65 @@ impl Node {
         Ok(session.with_trust(state, paired))
     }
 
+    /// The session that [`keep_warm`](Self::keep_warm) left open to `peer`, for
+    /// one more transfer without a new connection. `None`: connect.
+    ///
+    /// It is one that this node opened, so with its key and its
+    /// [route policy](NodeOptions::route_policy), and it still has a path that
+    /// file bytes may use. It is gone 60 seconds after its last use, as soon as
+    /// the local networks of this device change or `state` has another
+    /// pairing with the peer than when it was opened, and when the peer gives no
+    /// sign of life.
+    ///
+    /// The peer can end it at any moment. If a send then returns an `Err`, it
+    /// offered nothing: connect and send again.
+    ///
+    /// ```no_run
+    /// use std::{sync::Arc, time::Duration};
+    /// use peerdrop::{Error, Node, Outgoing, SendOptions, SendReport, link::Link, state::State};
+    /// use peerdrop::v2::capability::MULTI_TRANSFER;
+    ///
+    /// async fn job(
+    ///     node: &Node, state: &Arc<State>, link: &Link, items: Vec<Outgoing>,
+    /// ) -> Result<SendReport, Error> {
+    ///     let (token, options) = (link.token.as_ref(), SendOptions::default());
+    ///     if let Some(open) = node.warm(state, &link.peer).await {
+    ///         return open.send(items, token, options).await;
+    ///     }
+    ///     let session = node.connect_v2(link, Duration::from_secs(20), None).await?;
+    ///     if !session.negotiated().has(MULTI_TRANSFER) {
+    ///         return session.send(items, token, options).await;
+    ///     }
+    ///     node.keep_warm(session, state)?.send(items, token, options).await
+    /// }
+    /// ```
+    pub async fn warm(&self, state: &State, peer: &str) -> Option<v2::Persistent> {
+        self.warm.get(state, peer.parse().ok()?).await
+    }
+
+    /// [Keeps](v2::Session::keep_outbound) `session` for what this side starts,
+    /// and leaves it open for the next [`warm`](Self::warm). A newer one takes
+    /// the place of one to the same peer. What runs on that ends first.
+    ///
+    /// Ask `warm` before each job, also if you keep the client: a short job that
+    /// did not ask may not count as use.
+    ///
+    /// It shows the peer the labels and the experiments of its greeting. After
+    /// a change to those, [end](v2::Persistent::end) it.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`keep_outbound`](v2::Session::keep_outbound), and
+    /// [`Error::Invalid`] for a session of another node or one that a spoken
+    /// code opened, which stands for one transfer. Each closes the session.
+    pub fn keep_warm(
+        &self,
+        session: v2::Session,
+        state: &Arc<State>,
+    ) -> Result<v2::Persistent, Error> {
+        self.warm.keep(session, &self.route, state)
+    }
+
     /// What this peer may use to reach another (§5.1 of v2).
     fn routes(&self) -> v2::Permissions {
         let mut routes = self.route.policy.permissions();
@@ -899,6 +960,7 @@ impl Node {
         if let Some(pinned) = &self.pinned {
             pinned.abort();
         }
+        self.warm.clear();
         let endpoints = async { tokio::join!(self.dialer.close(), self.endpoint.close()) };
         #[cfg(feature = "lan-tcp")]
         if let Some(tcp) = &self.tcp {

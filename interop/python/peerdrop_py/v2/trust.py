@@ -4,7 +4,7 @@ It gives access to nothing: folders have their tokens, and an offer still asks t
 import asyncio
 import time
 
-from .code import Records
+from .code import Records, whole
 from .holding import Holding
 from .identity import _shown, fingerprint
 from .link import Link
@@ -62,6 +62,7 @@ class Trust(Records):
         same = (r for r in self.peers() if r["label"].lower() == name.lower() and r["peer"] != id)
         return next((r for r in same if r["trust"] == "paired"), None)
 
+    @whole
     def unpair(self, id: str) -> bool:
         """Ends the trust at once, on this side only. The record stays, so that this peer is kept
         out also where a stranger may ask. False if it was not paired. Permissions that depend on
@@ -79,6 +80,7 @@ class Trust(Records):
             self.room.trim_ended()
         return bool(record)
 
+    @whole
     def pin(self, id: str, addrs, claims: str, label=None, replace=None) -> dict:
         """Trusts a peer. `replace`: the id of the paired peer that the person was shown as the one
         with this name, and agreed to replace. It is unpaired, and no other ever is."""

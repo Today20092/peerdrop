@@ -18,7 +18,22 @@ WINDOW = 8 * 1024 * 1024
 
 @contextmanager
 def stage(room, me, sender, request, offer, free, clock=now_ms):
-    now = clock()
+    now, space = clock(), free()
+    with room.lock:
+        p = _stage(room, me, sender, request, offer, space, now)
+    path = room.path(p)
+    room._writing.add(p["file"])
+    room._idle.setdefault(p["file"], time.monotonic())
+    try:
+        with path.open("r+b", buffering=0) as file:
+            file.truncate(p["offset"])
+            yield Upload(room, p, file, clock)
+    finally:
+        room._writing.discard(p["file"])
+
+
+def _stage(room, me, sender, request, offer, space, now) -> dict:
+    """The placement, once its private file is there."""
     totals, placed = room._load(now)
     key = (sender, offer["x-peerdrop-hold"])
     p = next((q for q in placed if _key(q) == key), None)
@@ -40,7 +55,6 @@ def stage(room, me, sender, request, offer, free, clock=now_ms):
         raise Declined("busy")
     if not room._permission(request, me, now) or not seal.usable(permission.seal_key):
         raise Declined("unauthorized")
-    space = free()
     if space is None or space < sum(q["sealed_bytes"] - q.get("offset", 0) for q in placed if "deleting" not in q):
         raise Declined("storage_full")
     if "file" not in p:
@@ -48,15 +62,7 @@ def stage(room, me, sender, request, offer, free, clock=now_ms):
         fd = os.open(room.path(p), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         os.close(fd)
         room._store(totals, placed)
-    path = room.path(p)
-    room._writing.add(p["file"])
-    room._idle.setdefault(p["file"], time.monotonic())
-    try:
-        with path.open("r+b", buffering=0) as file:
-            file.truncate(p["offset"])
-            yield Upload(room, p, file, clock)
-    finally:
-        room._writing.discard(p["file"])
+    return p
 
 
 class Upload:
@@ -69,7 +75,12 @@ class Upload:
         self.dirty = False
 
     def _update(self, more=False, digest=None):
-        totals, placed = self.room._load(self.clock())
+        now = self.clock()
+        with self.room.lock:
+            self._record(now, more, digest)
+
+    def _record(self, now, more, digest):
+        totals, placed = self.room._load(now)
         p = next((p for p in placed if p.get("file") == self.name), None)
         if not p or self.name not in self.room._writing:
             raise ItemFailed("not_saved")

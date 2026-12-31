@@ -89,8 +89,9 @@ def test_an_address_is_kept_with_its_placement_but_not_over_a_restart(tmp_path):
     kept = opened(tmp_path, strangers=10_000)
     assert [ask(kept, reserve(peer_id(n))) for n in (10, 11)] == ["reserved"] * 2
     for n in range(room.ADDRESSES + 5):
-        assert kept._may_ask(f"other {n}", NOW + 1)
-    assert "192.0.2.1" not in kept._requests and len(kept._requests) == room.ADDRESSES
+        assert kept._requests.may_ask(f"other {n}", NOW + 1)
+    hours = kept._requests.hours
+    assert "192.0.2.1" not in hours and len(hours) == room.ADDRESSES
     assert ask(kept, reserve(peer_id(12)), now=NOW + 1) == "full"
     again = Room(tmp_path)
     again.trust = kept.trust

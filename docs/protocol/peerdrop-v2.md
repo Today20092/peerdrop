@@ -1702,9 +1702,9 @@ A text that does not fit is saved as any file, and gets no button. It is no erro
 
 ### 11.11 Holding on a chosen device: `x-peerdrop-hold`
 
-A sender may hand a sealed file to a **holder**, a third device, and go offline before the recipient collects it. [The design](extensions/x-peerdrop-hold.md) has the whole experiment. This section has the part that is settled in bytes: three statements (permission and result signed by the recipient, proof signed by the sender), local sealing and opening, the two messages that give a permission and take it back, the three that ask a holder for room, and the upload and commit. A **permission** lets one sender use a holder. A **proof** binds a sealed file to a placement. A **result** says how one held file ended. Below, S sends, H holds and R receives.
+A sender may hand a sealed file to a **holder**, a third device, and go offline before the recipient collects it. [The design](extensions/x-peerdrop-hold.md) has the whole experiment. This section has the part that is settled in bytes: three statements (permission and result signed by the recipient, proof signed by the sender), local sealing and opening, the two messages that give a permission and take it back, the three that ask a holder for room, the upload and commit, and the pick-up with its result. A **permission** lets one sender use a holder. A **proof** binds a sealed file to a placement. A **result** says how one held file ended. Below, S sends, H holds and R receives.
 
-Off by default: a peer signs a permission only for a sender that its person chose, and takes one only where its person turned holding on. A peer lists `x-peerdrop-hold` in its `hello` only where its person turned holding on, and only with `multi_transfer`. This part ends at `held`. Pickup is still under design. An app may also carry the statements in messages of its own (§11.7).
+Off by default: a peer signs a permission only for a sender that its person chose, and takes one only where its person turned holding on. A peer lists `x-peerdrop-hold` in its `hello` only where its person turned holding on, and only with `multi_transfer`. A direct delivery beside a held one is still under design. An app may also carry the statements in messages of its own (§11.7).
 
 **A statement.**
 
@@ -1988,7 +1988,7 @@ The placement digest binds all three peers, hold_id and the exact permission wit
 
 Admission is unchanged. “The door shuts with the last one” still applies, even for a repeat. An H no longer admitted gets nothing. S can still ask R on their own authorized session with `status`. That operation returns only S’s matching result or `unknown` and never starts a pickup.
 
-The proposed `present` has type, op, hold_id, sender, pickup_id, permission, proof and envelope. Do not repeat upload_id, sealed_bytes or expires_at_ms outside the proof. Keep them inside it for verification against H’s reservation. The pickup id belongs to the leg and does not replace the placement key.
+`present` (below) does not repeat upload_id, sealed_bytes or expires_at_ms outside the proof. They stay inside it for verification against H’s reservation. The pickup id belongs to the leg and does not replace the placement key.
 
 ##### 1. Verify the placement and recover a result
 
@@ -2046,9 +2046,92 @@ End a partial after 15 minutes of elapsed idle time. Reset it only at a new high
 
 Once commit may have reached H, S retains the placement until H gives a final answer or the app explicitly forgets it. Compute `expired` or `unconfirmed` for display when read. Never persist a clock-derived outcome for such a placement. Clock changes alone cannot revoke permission, request a stop or erase this record while writing another. A real revocation or cancellation still requests a stop. On recovery ask H for its state.
 
+#### Pick-up by the recipient
+
+S may be off. H and R meet in a session of their own, whichever of the two connected, and both `hello`s list `x-peerdrop-hold`. H starts, on a new control stream:
+
+```json
+{
+  "type": "x-peerdrop-hold", "op": "present",
+  "hold_id": "Zk3vN8qTyB5cRw1XuH6dPg", "sender": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "pickup_id": "Vt5nR2wLxJ8qGe0ZsKb7Ug",
+  "permission": { "body": "eyJwZXJt...", "sig": "5f3a..." },
+  "proof": { "body": "eyJ1cGxv...", "sig": "91c0..." },
+  "envelope": "q1Zb..."
+}
+```
+
+All these fields are required. `pickup_id` is an id that H takes for this placement and keeps for every retry, also after a restart. It is not the `upload_id`. `permission`, `proof` and `envelope` are the bytes that S gave.
+
+| `state` | Additional field | It means |
+| --- | --- | --- |
+| `ready` | | R takes the one offer that fits this request, in this session |
+| `later` | | Not now, without a reason. H tries again with growing waits until the deadline |
+| `ended` | `result`, a statement | R's signed result. This placement is over |
+
+A reply repeats `op`, `hold_id` and `sender`. Without a reply R let H do nothing, and H learns no reason: it tries again as after `later`.
+
+**What R does with `present`.** In this order:
+
+1. **Admission.** R goes on only if it never unpaired H, and its person knows H, a live permission names H, or a live permission says `any` while R's own route policy is `auto`. Live means that it is in R's records, has not ended and has not expired by R's clock. For any other H it finishes the stream without a reply, as for an unknown `op`, also for a repeat.
+2. If its person doesn't know H, and the limit for the address (below) is reached: `later`.
+3. It verifies the placement and looks up the pair (S, `hold_id`), as under "At R" above. A permission without a `seal_key`, a mismatch or a conflict with what it has gets no reply and changes nothing. A stored result is the reply, letter by letter.
+4. If an attempt at this placement runs: `later`.
+5. If its records and its disk prove that it saved the file of this placement (§9.3), it signs `saved`. This needs no clock, no live permission and no private key.
+6. If it doesn't know the time, the deadline is not later than now, the permission doesn't cover the placement now, or its person ended the trust in S: no reply.
+7. If S reached the limit of placements in an hour (below): `later`.
+8. If the permission is not live in its records, or its private key is gone: it signs `withdrawn`.
+9. If another of its limits for S is reached: `later`.
+10. `ready`.
+
+It stores a result before it replies with it. If it can't, it finishes the stream without a reply.
+
+**The offer.** After `ready`, H makes one push in this session. It has the form of the [upload's offer](#hand-off-to-the-holder), with `delivery_id` equal to `pickup_id`. The rules there on size, metadata, compression, ranges and batching hold here too. R takes it only if the ids and `sealed_bytes` equal those of its `ready`, and only once for each `ready`. It makes the checks of §4.5 and §5.2, step 2, and step 6 above again. Then it opens the envelope. A `decline` in place of `accept` never says why the envelope didn't open: R says `unauthorized`, as for every other mismatch, and for a name that it can't write.
+
+**One item, whichever way it comes.** The envelope names the original delivery and item. R keeps the held copy under the record of that delivery of S, as if S itself had offered this one file (§9.4). So one attempt runs at a time, for a direct transfer and for every holder together. If the record says that this item was saved with this size and digest, R takes no bytes. It signs `saved` and sends a `complete` that says `saved`. If the record has another item under these ids, or this one was cancelled for good, R declines with `unauthorized` and signs nothing. Two holders of one file seal it differently. An attempt by one can throw away the progress of the other, but never a saved file.
+
+**Consent.** R asks its app, which gets S, H, the deadline, and the name, size and time from the envelope. The app says yes with a destination, "no", or "not now". Only "no" from a person, or from a rule that they set, is `declined`. An app that sets no decision says "not now". R signs and stores `declined` before it declines the offer with `user_declined`. Everything else has its usual reason, such as `busy`, `no_answer`, `too_large`, `storage_full` or `route_policy`, and nothing is signed. If the file was accepted before, the app hears that too, so that it doesn't ask again.
+
+**The bytes.** R writes down the binding and the original ids durably before `accept`. It opens each segment as it comes and writes only authenticated plaintext, to a private partial. To resume, it needs the ciphertext prefix's digest (§7.2) without having kept the ciphertext:
+
+1. As it writes, R stores the BLAKE3 digest of each complete plaintext segment, bound to C.
+2. On the next attempt it reads the partial, segment by segment, and compares each one with its digest. It goes on only up to the last complete segment that is right. A binding to another C counts for nothing.
+3. It seals those same bytes again with F from the envelope, and hashes the result. `offset` is a multiple of B + 16. It never seals bytes that it didn't compare. If anything is uncertain, it starts at 0.
+
+R ends the transfer when the permission ends, S or H is blocked, or the deadline passes, and deletes the partial. After the last byte it verifies the end, T, M and P, and checks the clock, the permission and the trust again. Only then does the file get its name, in the order of §9.3. After that the save stands, also if the permission ends a moment later. R signs and stores `saved` once its record says that the file is saved.
+
+**The result's way.** The transport's result of the push says only how the sealed bytes went, and ends nothing. After every end of the offer H sends the same `present` again. No other message carries the result to H.
+
+H takes a result only if it is valid for its own record (above). In one stored step it keeps the result and gives up the sealed file, which it then deletes. From then on it answers S:
+
+| Request from S | `state` | Additional field |
+| --- | --- | --- |
+| `reserve`, `status`, `stop`, `commit` | `ended` | `result` |
+
+H keeps the result until 30 days after the deadline, within the limit for terminal records above. It keeps no file and no evidence for it.
+
+S checks the result against its own record, and stores it. H's word alone never ends a send. S may also ask R itself with `status`, in a session of the two. R answers with `ended` and `result` if it has one for this S and `hold_id`, and otherwise as a holder would, so with `unknown`. **From R, `unknown` says nothing about the file.** S must not read it as "no copy there". A stranger gets the same answer. This `status` never starts a pick-up.
+
+`saved` wins if S ever gets two valid results. So S takes a `saved` also after `stopped`, `dropped`, `declined`, `withdrawn` or `unconfirmed`.
+
+**Stop and deadline during a pick-up.** H lets no new pick-up start, cancels the running one (§6.7) and answers `stop` with `pending`. Once the transfer is over it asks R once more with `present`, if the session is still open. A result wins: H then answers `ended`. Otherwise it deletes the file and answers `stopped`. `stopped` says that H has no copy and delivers no more. It doesn't prove that R saved nothing. S can ask R. A restart of H during this counts as the end of the transfer. When the deadline passes, or H's person unpairs S or drops the file, H does the same. After its own deadline R signs nothing new, but `saved` for a file that it has.
+
+**What R allows one sender.** S can make any number of holder keys and sign for each. So R counts for the S that signed the proof, over all holders and permissions together:
+
+| For one S | Limit | Over it |
+| --- | --- | --- |
+| Open questions to the app | 1 | Declines the offer with `busy` |
+| Placements that got `ready` and have no result. One stops counting after 15 minutes without a new byte | 8 | `later` |
+| Placements that reach step 7, each counted once in the hour that starts with the first | 60 | `later` |
+| `declined` within 24 hours | 3 | `later` for 24 hours after the last one, also after a restart |
+
+For all H that its person doesn't know: 60 `present` from one address in an hour, counted as for `reserve`. The limits of §9.1 on sessions hold as well.
+
+**What R keeps.** For each placement that it bound: the digests that bind it, the original ids, the digest M of the file, its deadline and the result. No name, path or key. It deletes the record 30 days after the deadline, once it knows the time: when it starts, and when it binds another placement, but then at most once an hour. It may keep one longer, and as long as it does, it never binds or signs the pair again. If it signs `withdrawn` or `declined` after an attempt broke off, it forgets the segment digests at once. The partial file of that attempt stays until the usual cleanup of partials (§9.2, rule 6), because a direct transfer of S may still resume from it.
+
 **What a signature doesn't hide.** A permission shows any reader that this recipient lets this sender use a holder. A result shows how a file ended. H can show anyone the permission, proof and placement fields. They can verify that S prepared a sealed file of this exact size for R. The result is also publicly verifiable.
 
-**Schema and vectors.** [`x-peerdrop-hold.schema.json`](schema/x-peerdrop-hold.schema.json) holds the statement, all three bodies and the messages. [`hold-v2.json`](fixtures/hold-v2.json) holds statements to take and to refuse, among them signatures that some libraries take and others refuse, placements that a permission covers or not, statements that a peer signs itself, and what a sender replies to a row of requests.
+**Schema and vectors.** [`x-peerdrop-hold.schema.json`](schema/x-peerdrop-hold.schema.json) holds the statement, all three bodies and the messages. [`hold-v2.json`](fixtures/hold-v2.json) holds statements to take and to refuse, among them signatures that some libraries take and others refuse, placements that a permission covers or not, statements that a peer signs itself, what a sender replies to a row of requests, and what a recipient replies to `present`.
 
 ## 12. Vectors
 

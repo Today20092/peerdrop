@@ -34,6 +34,7 @@ from .v2.room import Answer, Placements
 from .v2.session import race
 from .v2.trust import Trust
 from .v2 import receive as receive_v2
+from .v2 import pickup as pickup_v2
 from .v2.pause import Stop, Stops
 from .v2.route import enforced, reached
 
@@ -527,6 +528,10 @@ class Peer:
         self.hold = _denied
         self.hold_free = lambda: None
         self.placements = Placements(store.home)  # as a sender, what it asked of holders
+        # As the recipient, whether to take a file from a holder: async (pickup.Held) -> "yes", which
+        # saves it in `inbox`, "no", which its sender hears for good, or "later". None says "later".
+        self.held = None
+        self.pickups = pickup_v2.Pickups(self)
         # The experiments of §11.4 and §11.10 that a person turned on: "x-exec-mode", "x-symlink",
         # "x-text-intent". Both
         # sending and receiving; an offer with a token applies only those its token names.
@@ -709,6 +714,8 @@ class Peer:
         self._stop(token).set()
 
     async def serve(self):
+        with suppress(OSError, ValueError):
+            self.holds.forget()
         # Soon after the start: a person may move or change a file later.
         recovering = asyncio.create_task(self._recover())
         holding = asyncio.create_task(self.room.maintain())

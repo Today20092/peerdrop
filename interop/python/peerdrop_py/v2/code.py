@@ -5,9 +5,13 @@ import json
 import os
 import re
 import secrets
+import sys
+import threading
 import time
 from contextlib import suppress
+from functools import wraps
 from pathlib import Path
+from time import monotonic, sleep
 from typing import NamedTuple
 
 from blake3 import blake3
@@ -18,6 +22,7 @@ WORDS = (Path(__file__).parent / "words.txt").read_text("ascii").split()
 SLOTS = range(1, 1000)
 GUESSES = 3  # how often one code can be tried, whoever does it
 LONGEST = 60 * 60  # seconds that a code works at most
+PATIENCE = 10  # seconds that a step waits for one of another process
 REMEMBER = 24 * 60 * 60  # seconds a joiner remembers what it tried: longer than any code works
 
 
@@ -52,23 +57,106 @@ class Admitted(NamedTuple):
     password: bytes
 
 
-class Records:
-    """Small records of one home, a file each. Nothing in here waits, so on one event loop each step
-    is whole.
+if sys.platform == "win32":
+    import msvcrt
 
-    shortcut: one process per home; lock the folder before two share one.
-    """
+    def _try_lock(fd):
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+
+    def _unlock(fd):
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+else:
+    import fcntl
+
+    def _try_lock(fd):
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def _unlock(fd):
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+class Lock:
+    """Held around each step that reads and changes records of one home, by one thread of one process.
+    The system frees it if that process dies. One for the whole home: with one for each folder, two
+    steps could wait for each other. The thread that has it may take it again."""
+
+    def __init__(self, home: Path):
+        self.file = home / "records.lock"
+        self._thread, self._depth, self._fd = threading.RLock(), 0, -1
+
+    def __enter__(self):
+        self._thread.acquire()
+        try:
+            if not self._depth:
+                self._fd = self._open()
+            self._depth += 1
+        except BaseException:
+            self._thread.release()
+            raise
+
+    def __exit__(self, *_):
+        try:
+            self._depth -= 1
+            if not self._depth:
+                try:
+                    _unlock(self._fd)
+                finally:
+                    os.close(self._fd)
+        finally:
+            self._thread.release()
+
+    def _open(self) -> int:
+        self.file.parent.mkdir(0o700, parents=True, exist_ok=True)
+        fd = os.open(self.file, os.O_RDWR | os.O_CREAT, 0o600)
+        until = monotonic() + PATIENCE
+        while True:
+            try:
+                _try_lock(fd)
+                return fd
+            except (BlockingIOError, PermissionError):  # another process has it
+                if monotonic() >= until:
+                    os.close(fd)
+                    raise
+            except BaseException:
+                os.close(fd)
+                raise
+            sleep(0.001 + secrets.randbelow(4) / 1000)
+
+
+_locks: dict[str, Lock] = {}  # by home: those of one process have to know of each other
+
+
+def whole(step):
+    """Makes `step`, a method of `Records`, one step for every task, thread and process. Nothing in it
+    may wait for another task or call the app."""
+
+    @wraps(step)
+    def locked(self, *args, **kwargs):
+        with self.lock:
+            return step(self, *args, **kwargs)
+
+    return locked
+
+
+class Records:
+    """Small records of one home, a file each. Whoever changes one after reading it does so in a step
+    that is `whole`."""
 
     kind: str  # the name of their folder
 
     def __init__(self, home: Path):
         self.folder = home / self.kind
+        self.lock = _locks.setdefault(os.path.realpath(home), Lock(home))
 
     def _read(self, name) -> dict | None:
-        with suppress(FileNotFoundError):
+        if not self.folder.is_dir():
+            return None
+        # Also to read: Windows replaces no file that another process has open.
+        with self.lock, suppress(FileNotFoundError):
             return json.loads((self.folder / f"{name}.json").read_text("utf-8"))
         return None
 
+    @whole
     def _write(self, name, record):
         """On disk before it returns: what comes next relies on it."""
         self.folder.mkdir(parents=True, exist_ok=True)
@@ -93,6 +181,7 @@ class Codes(Records):
 
     kind = "codes"
 
+    @whole
     def open(self, extension: str, lifetime: float, taken=frozenset()) -> Code:
         """Makes a code for one meeting, that works for `lifetime` seconds but at most an hour.
         `taken` are the slots that others show on this network. A used or burnt code keeps its slot
@@ -116,6 +205,7 @@ class Codes(Records):
         })  # fmt: skip
         return code
 
+    @whole
     def admit(self, slot: int) -> Admitted | None:
         """Counts a guess, durably, before anything of the exchange happens."""
         record = self._read(f"slot-{slot}")
@@ -130,6 +220,7 @@ class Codes(Records):
         self._write(f"slot-{slot}", record)
         return Admitted(slot, record["expires"], record["extension"], w)
 
+    @whole
     def redeem(self, admitted: Admitted) -> bool:
         """Uses the code up, durably. False if its time is over, or if another peer was faster."""
         record = self._read(f"slot-{admitted.slot}")
@@ -144,6 +235,7 @@ class Codes(Records):
     def _tried(w: bytes) -> str:
         return f"tried-{blake3(w).hexdigest()[:32]}"
 
+    @whole
     def may_try(self, w: bytes) -> bool:
         """The joiner's side: counts a guess with this code, durably, before its share is sent.
         Each exchange gives whoever answers one guess at the code, so this is limited too."""

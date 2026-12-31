@@ -68,6 +68,12 @@ impl Strays {
         all.push((conn.stable_id(), conn.weak_handle()));
     }
 
+    /// Whether both are of one node.
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     fn marked(&self, conn: &Connection) -> bool {
         let all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         // A gone connection's id may be another's now.
