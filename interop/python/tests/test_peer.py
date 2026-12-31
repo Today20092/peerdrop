@@ -1,10 +1,12 @@
 """Two of our own peers on this machine, and one that breaks the rules."""
 
 import asyncio
+import ipaddress
 import os
 
 import pytest
 from blake3 import blake3
+from conftest import OWN
 from iroh import iroh_ffi as iroh
 from peerdrop_py import rules
 from peerdrop_py.peer import AskPerson, Control, Declined, Peer
@@ -58,7 +60,8 @@ def test_the_peers_of_these_tests_listen_on_this_computer_only(tmp_path):
         async with Pair(tmp_path) as p:
             return p.a.endpoint.bound_sockets() + p.b.endpoint.bound_sockets()
 
-    assert {address.rpartition(":")[0] for address in run(go())} <= {"127.0.0.1", "[::1]"}
+    v6 = "[::1]" if ipaddress.ip_address("::1") in OWN else "[::]"  # without ::1, the fixture leaves IPv6 as it was
+    assert {address.rpartition(":")[0] for address in run(go())} <= {"127.0.0.1", v6}
 
 
 def test_push_repeat_and_conflict(tmp_path, album):
