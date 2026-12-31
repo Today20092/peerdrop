@@ -609,7 +609,7 @@ Unless you bind to loopback or pass `--no-port-mapping`, the relay asks the rout
 peerdrop relay run --name relay.example.org --save --upload-mbit 10
 ```
 
-For 10 Mbit/s it suggests a total of 1,250,000 bytes per second, 625,000 for one device and 32,000,000,000 bytes a month. The relay counts each byte twice, in and out, so this total uses at most half of your upload. The cap lasts for about 7 hours a month at that rate, and it is never above the default of `100G`. If your provider allows less data, choose a lower cap.
+For 10 Mbit/s it suggests a total of 1,250,000 bytes per second, 625,000 for one device and 32,000,000,000 bytes a month. The relay counts each byte twice, in and out, so files that pass through use about half of your upload. The cap lasts for about 7 hours a month at that rate, and it is never above the default of `100G`. If your provider allows less data, choose a lower cap.
 
 This is a suggestion. The command sets none of these limits, sends no test traffic and does not keep the speed. To use them, stop the relay and run it again with `--total-rate`, `--device-rate`, `--cap`, `--cap-period month` and `--save`.
 
