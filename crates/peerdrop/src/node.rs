@@ -19,6 +19,7 @@ use crate::ALPN;
 use crate::client::{Probed, Session};
 use crate::control::Error;
 use crate::dial::{Dialer, unanswered};
+use crate::failover;
 use crate::lan::Lan;
 use crate::link::{Link, Mode};
 use crate::nearby::Nearby;
@@ -169,9 +170,11 @@ pub struct Node {
     internet: bool,
     route: Ours,
     volunteers: Arc<[iroh::RelayUrl]>,
-    dialer: Dialer,
+    pub(crate) dialer: Dialer,
     pub(crate) warm: Arc<v2::warm::Warm>,
     follow: Option<Arc<n0_future::task::AbortOnDropHandle<()>>>,
+    /// Has the relays measured again, though the home relay seems connected.
+    pub(crate) doubt: Arc<tokio::sync::Notify>,
     /// Local networks and the requested port, even while IPv4 is absent.
     lan: Option<(Lan, Option<u16>)>,
     #[cfg(feature = "lan-tcp")]
@@ -358,22 +361,28 @@ impl Node {
         }
         // Interop tests use the real command and examples, with no LAN listeners.
         #[cfg(debug_assertions)]
-        if std::env::var_os("PEERDROP_TEST_LOOPBACK").is_some() {
+        if let Some(how) = std::env::var_os("PEERDROP_TEST_LOOPBACK") {
             builder = builder
                 .portmapper_config(PortmapperConfig::Disabled)
-                .clear_ip_transports()
-                .bind_addr((Ipv4Addr::LOCALHOST, options.port.unwrap_or(0)))
-                .map_err(Error::connection)?;
+                .clear_ip_transports();
+            // With `relays` it has no socket of its own: a relay is the only way.
+            if how != "relays" {
+                builder = builder
+                    .bind_addr((Ipv4Addr::LOCALHOST, options.port.unwrap_or(0)))
+                    .map_err(Error::connection)?;
+            }
         }
         let endpoint = builder.bind().await.map_err(Error::connection)?;
         private.look_up(&endpoint, &relays)?;
+        let doubt = Arc::<tokio::sync::Notify>::default();
         Ok(Self {
             #[cfg(target_os = "linux")]
             pinned: lan.is_some().then(|| keep_pinned(&endpoint)).transpose()?,
             lan: lan.map(|networks| (networks, options.port)),
             #[cfg(feature = "lan-tcp")]
             tcp: None,
-            follow: backup.map(|map| follow_home(&endpoint, map)),
+            follow: backup.map(|map| follow_home(&endpoint, map, doubt.clone())),
+            doubt,
             dialer: Dialer::with_relays(endpoint.clone(), options.private.clone(), relay_proxy),
             warm: Arc::default(),
             endpoint,
@@ -833,6 +842,8 @@ impl Node {
         let no_direct_hint = policy == RoutePolicy::DirectOnly && addr.is_empty();
         let others = alpns[1..].iter().map(|alpn| alpn.to_vec()).collect();
         let options = ConnectOptions::new().with_additional_alpns(others);
+        let several = addr.relay_urls().nth(1).is_some();
+        let dialled = several.then(|| addr.clone());
         let connecting = async {
             // Its sockets on both sides stay on their own network.
             // shortcut: no address is tried alone; add it if a device on two networks needs it.
@@ -865,6 +876,9 @@ impl Node {
             }
         };
         self.stay_local(&conn);
+        if dialled.is_some() {
+            failover::watch(self, &conn, dialled);
+        }
         Ok(conn)
     }
 
@@ -941,6 +955,9 @@ impl Node {
                     return;
                 };
                 node.stay_local(&(&conn).into());
+                if node.follow.is_some() {
+                    failover::watch(&node, &(&conn).into(), None);
+                }
                 // A peer that breaks the rules only loses its connection.
                 let _ = server.serve(conn, &me, &*host).await;
             });
@@ -969,7 +986,11 @@ impl Node {
 }
 
 /// Ask for fresh measurements while the home relay cannot be reached.
-fn follow_home(endpoint: &Endpoint, map: RelayMap) -> Arc<n0_future::task::AbortOnDropHandle<()>> {
+fn follow_home(
+    endpoint: &Endpoint,
+    map: RelayMap,
+    doubt: Arc<tokio::sync::Notify>,
+) -> Arc<n0_future::task::AbortOnDropHandle<()>> {
     use iroh::Watcher;
 
     let closed = endpoint.closed();
@@ -979,6 +1000,8 @@ fn follow_home(endpoint: &Endpoint, map: RelayMap) -> Arc<n0_future::task::Abort
         let mut current = homes.get();
         let mut tried = None;
         let mut last = None;
+        // It says nothing for a while, though iroh has not seen it go.
+        let mut doubted = false;
         loop {
             // Connected or failed: either may pass between two looks (#446). iroh dials a lost
             // relay again at once, which hides the error until the dial fails, up to 10 s later.
@@ -988,7 +1011,7 @@ fn follow_home(endpoint: &Endpoint, map: RelayMap) -> Arc<n0_future::task::Abort
             }
             let lost = current
                 .iter()
-                .find(|s| !s.is_connected() && Some(s.url()) == tried.as_ref())
+                .find(|s| doubted || !s.is_connected() && Some(s.url()) == tried.as_ref())
                 .and_then(|s| Some((s.url().clone(), map.get(s.url())?)));
             tokio::select! {
                 biased;
@@ -996,7 +1019,9 @@ fn follow_home(endpoint: &Endpoint, map: RelayMap) -> Arc<n0_future::task::Abort
                     Ok(next) => current = next,
                     Err(_) => return,
                 },
+                () = doubt.notified(), if !doubted => doubted = true,
                 () = probe_due(&mut last), if lost.is_some() => {
+                    doubted = false;
                     if let Some((url, config)) = lost {
                         // shortcut: iroh 1.6 probes again when it replaces a relay. Recheck on upgrade.
                         endpoint.insert_relay(url, config).await;

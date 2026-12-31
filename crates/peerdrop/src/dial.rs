@@ -105,6 +105,15 @@ impl Dialer {
         }
     }
 
+    /// Waits until the peer answers over a relay in `to`. It dials with a key of
+    /// its own, so the connections of this endpoint go on.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) async fn answers(&self, to: EndpointAddr) {
+        if self.alone.answers(to).await.is_none() {
+            std::future::pending::<()>().await;
+        }
+    }
+
     /// The endpoint answers others from now on.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn serves(&self) {
@@ -122,7 +131,7 @@ mod alone {
 
     use iroh::endpoint::{
         ConnectError, ConnectOptions, ConnectingError, Connection, ConnectionError,
-        PortmapperConfig, presets,
+        PortmapperConfig, QuicTransportConfig, presets,
     };
     use iroh::{Endpoint, EndpointAddr, RelayMode, TransportAddr};
     use n0_future::{FuturesUnordered, StreamExt, join_all};
@@ -166,6 +175,16 @@ mod alone {
     }
 
     impl Relays {
+        /// An endpoint with these relays keeps the original proxy decision.
+        fn only(&self, relays: &[iroh::RelayUrl]) -> Option<iroh::endpoint::Builder> {
+            let minimal = Endpoint::builder(presets::Minimal);
+            let builder = self.private.apply(minimal, relays).ok()?;
+            Some(match &self.proxy {
+                Some(proxy) => builder.proxy_url(proxy.clone().into()),
+                None => builder,
+            })
+        }
+
         /// A relay sends what is for an identity to its newest connection only.
         /// So a try with a relay alone would cut off what the endpoint does over
         /// that relay, for as long as an offline peer does not answer.
@@ -273,6 +292,27 @@ mod alone {
             }
         }
 
+        /// `None` if it cannot ask.
+        pub(super) async fn answers(&self, to: EndpointAddr) -> Option<()> {
+            let relays: Vec<_> = to.relay_urls().cloned().collect();
+            let own = self.relays.as_ref()?.only(&relays)?;
+            // The relay drops what comes before the peer is there too. So it repeats
+            // the first packet after 0.3 s, and not after 1 s.
+            let quick = QuicTransportConfig::builder().initial_rtt(ALONE / 20);
+            let own = own
+                .clear_ip_transports()
+                .portmapper_config(PortmapperConfig::Disabled)
+                .transport_config(quick.build());
+            let own = Own(own.bind().await.ok()?);
+            loop {
+                let asked = connect(&own.0, to.clone(), v2::ALPN, ConnectOptions::new());
+                if let Ok(Ok(_)) = tokio::time::timeout(ALONE, asked).await {
+                    return Some(());
+                }
+                tokio::time::sleep(ALONE / 4).await;
+            }
+        }
+
         /// The endpoint of `conn` has to last as long as `conn` does.
         fn keep(&self, endpoint: &Endpoint, conn: &Connection, own: Own) {
             let mut events = crate::Connection::from(conn).path_events();
@@ -322,16 +362,10 @@ mod alone {
         alpn: &[u8],
         options: ConnectOptions,
     ) -> Option<(Connection, Own)> {
-        let minimal = Endpoint::builder(presets::Minimal);
         let relay = to.relay_urls().next();
         let builder = match relay {
             Some(relay) => {
-                // A second endpoint for one relay keeps the original proxy decision.
-                let relays = relays?;
-                let builder = relays
-                    .private
-                    .apply(minimal, std::slice::from_ref(relay))
-                    .ok()?;
+                let builder = relays?.only(std::slice::from_ref(relay))?;
                 // The retry must also keep off LAN interfaces during loopback tests.
                 #[cfg(debug_assertions)]
                 let builder = if std::env::var_os("PEERDROP_TEST_LOOPBACK").is_some() {
@@ -339,12 +373,9 @@ mod alone {
                 } else {
                     builder
                 };
-                match &relays.proxy {
-                    Some(proxy) => builder.proxy_url(proxy.clone().into()),
-                    None => builder,
-                }
+                builder
             }
-            None => minimal
+            None => Endpoint::builder(presets::Minimal)
                 .relay_mode(RelayMode::Disabled)
                 .dns_resolver(iroh::dns::DnsResolver::builder().disable_fallback().build())
                 .clear_ip_transports()

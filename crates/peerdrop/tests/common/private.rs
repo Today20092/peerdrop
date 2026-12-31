@@ -34,6 +34,11 @@ pub enum Answer {
 impl PrivateServers {
     /// Each on a free port of `ip`, or from `port` on.
     pub async fn start(ip: IpAddr, port: Option<u16>) -> Self {
+        Self::known_as(ip, port, None).await
+    }
+
+    /// The same, with a relay that peers also reach at `door`.
+    pub async fn known_as(ip: IpAddr, port: Option<u16>, door: Option<&str>) -> Self {
         let at = |n| SocketAddr::new(ip, port.map_or(0, |port| port + n));
         let cert = rcgen::generate_simple_self_signed(vec![ip.to_string(), "relay.example".into()])
             .unwrap();
@@ -51,11 +56,14 @@ impl PrivateServers {
         let tls = TlsConfig::from_https_listener(https, cert_config).unwrap();
         let relay = format!("https://{}/", tls.https_bind_addr);
         let by_name = format!("https://relay.example:{}/", tls.https_bind_addr.port());
+        let urls = [&relay, &by_name]
+            .into_iter()
+            .map(String::as_str)
+            .chain(door);
         let mut config = RelayConfig::new(at(1));
         config.tls = Some(tls);
         config.access = Arc::new(AllowAll);
-        config.relay_urls =
-            Some(RelayUrls::new([relay.parse().unwrap(), by_name.parse().unwrap()]).unwrap());
+        config.relay_urls = Some(RelayUrls::new(urls.map(|url| url.parse().unwrap())).unwrap());
         let mut all = ServerConfig::default();
         all.relay = Some(config);
         let server = Server::spawn(all).await.unwrap();
