@@ -6,7 +6,7 @@ use iroh::{Endpoint, EndpointAddr};
 #[cfg(all(feature = "lan-tcp", not(target_family = "wasm")))]
 pub(crate) use alone::either;
 #[cfg(not(target_family = "wasm"))]
-pub(crate) use alone::unanswered;
+pub(crate) use alone::{incompatible, unanswered};
 
 /// Dials from an endpoint of your own, as a [`Node`](crate::Node) does from its own.
 ///
@@ -122,7 +122,7 @@ mod alone {
 
     use iroh::endpoint::{
         ConnectError, ConnectOptions, ConnectingError, Connection, ConnectionError,
-        PortmapperConfig, presets,
+        PortmapperConfig, TransportErrorCode, presets,
     };
     use iroh::{Endpoint, EndpointAddr, RelayMode, TransportAddr};
     use n0_future::{FuturesUnordered, StreamExt, join_all};
@@ -419,20 +419,25 @@ mod alone {
     /// Whether QUIC gave up on a silent peer, which it does after 30 s: there was
     /// no connection that could be lost.
     pub(crate) fn unanswered(error: &ConnectError) -> bool {
-        use ConnectionError::TimedOut;
-        matches!(
-            error,
-            ConnectError::Connection {
-                source: TimedOut,
+        matches!(cause(error), Some(ConnectionError::TimedOut))
+    }
+
+    /// Whether something answered that takes none of the protocols offered: TLS
+    /// alert 120, `no_application_protocol` (RFC 7301 §3.2).
+    pub(crate) fn incompatible(error: &ConnectError) -> bool {
+        matches!(cause(error), Some(ConnectionError::ConnectionClosed(close))
+            if close.error_code == TransportErrorCode::crypto(120))
+    }
+
+    fn cause(error: &ConnectError) -> Option<&ConnectionError> {
+        match error {
+            ConnectError::Connection { source, .. }
+            | ConnectError::Connecting {
+                source: ConnectingError::ConnectionError { source, .. },
                 ..
-            } | ConnectError::Connecting {
-                source: ConnectingError::ConnectionError {
-                    source: TimedOut,
-                    ..
-                },
-                ..
-            }
-        )
+            } => Some(source),
+            _ => None,
+        }
     }
 }
 

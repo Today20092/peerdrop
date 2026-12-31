@@ -1074,6 +1074,26 @@ fn slow(runtime: &tokio::runtime::Runtime, a: &Machine, b: &Machine) -> (Node, A
     (node, host)
 }
 
+/// Trying again would not help, but the same transfer goes on once it can.
+#[test]
+fn an_app_without_a_common_version_is_not_a_lost_connection() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (a, b) = (Machine::new(), Machine::new());
+    let (node, _host) = slow(&runtime, &a, &b);
+    std::fs::write(b.path("a.txt"), "a").unwrap();
+    node.endpoint().set_alpns(vec![b"another app".to_vec()]);
+    let send = ["send", "a.txt", "--to", "peer.link", "--local"];
+    let (code, sent) = b.run(&[&send[..], &["--id", "t", "--attempts", "3"]].concat());
+    assert_eq!(code, 3, "{sent}");
+    assert_eq!(sent["reason"], "unsupported");
+    let counts = b.run(&["doctor"]).1["connections"].take();
+    assert_eq!(counts["other"], 1, "{counts}");
+    assert_eq!(counts["connection_lost"], 0);
+    node.endpoint().set_alpns(vec![peerdrop::ALPN.to_vec()]);
+    let (_, told) = b.run(&["check", "t"]);
+    assert_eq!(told["recovery"], "retry", "{told}");
+}
+
 /// Send a whole file while the slow receiver holds back the receipt.
 fn awaiting_receipt(b: &Machine) -> Child {
     std::fs::write(b.path("small"), noise(10_000)).unwrap();

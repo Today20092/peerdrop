@@ -18,7 +18,7 @@ use n0_future::{StreamExt, join_all};
 use crate::ALPN;
 use crate::client::{Probed, Session};
 use crate::control::Error;
-use crate::dial::{Dialer, unanswered};
+use crate::dial::{Dialer, incompatible, unanswered};
 use crate::lan::Lan;
 use crate::link::{Link, Mode};
 use crate::nearby::Nearby;
@@ -787,6 +787,9 @@ impl Node {
                 source: ConnectWithOptsError::NoAddress { .. },
                 ..
             })) if no_direct_hint => return Err(NO_DIRECT_HINT),
+            Ok(Err(error)) if incompatible(&error) => {
+                return Err(Error::Unsupported("this version of PeerDrop"));
+            }
             Ok(Err(error)) if !nowhere && !unanswered(&error) => {
                 return Err(Error::connection(error));
             }
@@ -1411,15 +1414,20 @@ mod tests {
         let asks = Node::start(NodeOptions::default()).await.unwrap();
         let within = Duration::from_secs(20);
         for (speaks, newest) in [
-            (vec![v2::ALPN.to_vec(), ALPN.to_vec()], 2),
-            (vec![ALPN.to_vec()], 1),
+            (vec![v2::ALPN.to_vec(), ALPN.to_vec()], Some(2)),
+            (vec![ALPN.to_vec()], Some(1)),
+            (vec![b"another app".to_vec()], None),
         ] {
             let host = Node::start(NodeOptions::default()).await.unwrap();
             host.endpoint.set_alpns(speaks);
             let link = host.link(Mode::Push, None).await;
             let accept = async { host.endpoint.accept().await.unwrap().await };
             let (version, _) = tokio::join!(asks.version(&link, within), accept);
-            assert_eq!(version.unwrap(), newest);
+            match newest {
+                Some(newest) => assert_eq!(version.unwrap(), newest),
+                // Not a lost connection, after which a retry might help.
+                None => assert!(matches!(version, Err(Error::Unsupported(_))), "{version:?}"),
+            }
             host.close().await;
         }
         asks.close().await;

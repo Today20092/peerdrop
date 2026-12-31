@@ -169,6 +169,7 @@ impl Attempt {
         let outcome = match (self.last, error) {
             (Some(way), _) => way,
             (None, _) if self.connected => "other",
+            (None, Some(Error::Unsupported(_))) => "other",
             (None, Some(Error::NoRoute(_))) => "no_route",
             (None, Some(Error::Timeout)) => "timeout",
             (None, Some(Error::Connection(_))) => "connection_lost",
