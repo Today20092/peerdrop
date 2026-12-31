@@ -1,0 +1,77 @@
+# Opens an issue when a scheduled run fails, or adds a comment while that issue is open. Nobody looks
+# at a red one otherwise. It stays open when the next night passes: the model tests search
+# with other seeds each night, so a pass does not show that the mistake is gone.
+name: nightly issue
+
+on:
+  workflow_run:
+    workflows: [check, package, soak, weekly]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  report:
+    # Runs that a person started, and those of pull requests, have somebody who looks. A job that
+    # hangs ends as cancelled, and its run too.
+    if: github.event.workflow_run.event == 'schedule' && github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      # It checks out nothing and runs nothing of the repository: this job can write.
+      - name: Open the issue, or add to the open one
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          WORKFLOW: ${{ github.event.workflow_run.name }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        run: |
+          set -euo pipefail
+          title="Scheduled run of $WORKFLOW failed"
+          # The lines that name a failure: of ci-ok, of the Rust and Python tests, and of the model
+          # tests, with their steps, the last seed before the failure and the command that repeats it.
+          # Not the lines of the workflow itself, which a log shows too.
+          cat > telling.awk <<'EOF'
+          /^[A-Z]+_MODEL_SEED=[0-9]+$/ { seed = $0; next }
+          /^ *echo |print\(/ { next }
+          /^exit codes: / { print; seed = ""; next }
+          /FAIL: |FAILED |Test failed: |AssertionError: |panicked at|_MODEL_SEED=</ {
+            if (seed) print seed
+            seed = ""
+            print
+          }
+          EOF
+          gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/jobs" \
+            --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.id) \(.conclusion) \(.name)"' > jobs.txt
+          {
+            echo "[This scheduled run]($RUN_URL) of \`$WORKFLOW\` ended with $CONCLUSION at $SHA."
+            head -n 5 jobs.txt | while read -r id conclusion name; do
+              printf '\n**%s** (%s)\n\n~~~~text\n' "$name" "$conclusion"
+              # Not with gh, which refuses a log that has colours.
+              curl -sSfL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GH_REPO/actions/jobs/$id/logs" |
+                sed -E 's/^[^ ]+Z //; s/\x1b\[[0-9;]*m//g' > log.txt || echo "no log" > log.txt
+              awk -f telling.awk log.txt > told.txt
+              # What follows the first error is only the cleanup.
+              [ -s told.txt ] || sed '/^##\[error\]/q' log.txt > told.txt
+              # Not one pipe: `head` would close it early, and pipefail then ends all of this.
+              tail -n 20 told.txt | cut -c1-2500 > cut.txt
+              head -c 12000 cut.txt
+              printf '\n~~~~\n'
+            done
+            echo
+            echo 'How to repeat a model test: `docs/agents/VERIFICATION.md`.'
+          } > body.md
+          open="$(gh issue list --state open --author 'github-actions[bot]' --limit 100 --json number,title \
+            --jq "map(select(.title == \"$title\"))[0].number // empty")"
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body-file body.md
+          else
+            gh issue create --title "$title" --label bug --label needs-triage --body-file body.md
+          fi
