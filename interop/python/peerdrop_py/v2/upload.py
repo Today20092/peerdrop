@@ -157,3 +157,29 @@ class Upload:
                 await self.checkpoint()
             raise
         await self.checkpoint(digest=hasher.hexdigest())
+
+
+class SealedReader:
+    """The standard §7.2 reader rehashes a prefix. Python recomputes its segments on demand."""
+
+    def __init__(self, segments):
+        self.segments = segments
+        self.seek(0)
+
+    def seek(self, offset):
+        if offset:
+            raise OSError("only restart at zero")
+        self.iterator = self.segments()
+        self.remaining = b""
+
+    def read(self, n):
+        if not self.remaining:
+            try:
+                self.remaining = next(self.iterator, b"")
+            except (ValueError, OSError) as e:
+                raise OSError("sealed source changed") from e
+        data, self.remaining = self.remaining[:n], self.remaining[n:]
+        return data
+
+    def close(self):
+        self.iterator.close()

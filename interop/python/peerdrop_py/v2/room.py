@@ -457,6 +457,10 @@ class Room(Records):
 OVER = ("denied", "gone", "expired")
 
 
+def _uncertain_copy(p):
+    return (p.get("commit_sent") or p.get("confirmed")) and p["state"] not in OVER
+
+
 class Placements(Records):
     """What this sender asked of holders, on disk before it is sent. Each has a `state`: `reserving`,
     `reserved`, `full`, `denied`, `stopping`, `gone` (the holder has nothing of it) or `expired`."""
@@ -465,11 +469,11 @@ class Placements(Records):
 
     def _load(self, now) -> dict[str, dict]:
         sent = (self._read("sent") or {"placements": {}})["placements"]
-        kept = {id: p for id, p in sent.items() if now < p["request"]["expires_at_ms"] + LONGEST}
+        kept = {id: p for id, p in sent.items() if _uncertain_copy(p) or now < p["request"]["expires_at_ms"] + LONGEST}
         changed = len(kept) != len(sent)
         for p in kept.values():
             deadline = p["expires_at_ms"] if p["state"] == "reserved" else p["request"]["expires_at_ms"]
-            if p["state"] not in OVER and deadline <= now:
+            if not _uncertain_copy(p) and p["state"] not in OVER and deadline <= now:
                 p["state"] = "expired"
                 changed = True
         if changed:
@@ -496,10 +500,13 @@ class Placements(Records):
         self._write("sent", {"placements": sent})
 
     def all(self, now=None) -> dict[str, dict]:
-        return {
-            id: {k: v for k, v in p.items() if k != "secret"}
-            for id, p in self._load(now_ms() if now is None else now).items()
-        }
+        now = now_ms() if now is None else now
+        sent = self._load(now)
+        for p in sent.values():
+            p.pop("secret", None)
+            if _uncertain_copy(p) and now >= p["expires_at_ms"]:
+                p["state"] = "unconfirmed"
+        return sent
 
     def place_file(self, me, holder, recipient, snapshot: seal.Snapshot, source, expires_at_ms):
         """The app guarantees an immutable version, also after a restart."""
@@ -544,11 +551,19 @@ class Placements(Records):
 
     def seal_file(self, id, seed, snapshot: seal.Snapshot, source, output, *, at=None):
         """Write sealed bytes, returning the evidence only after a complete pass and durable write."""
+        try:
+            return seal._copy(self.segments(id, seed, snapshot, source, at=at), output)
+        except OSError:
+            self.stop(id)
+            raise
+
+    def segments(self, id, seed, snapshot, source, *, at=None):
+        """Closing the reader on a broken connection keeps F and the immutable binding."""
         now = now_ms()
         sent = self._load(now)
         p = sent[id]
         req = p["request"]
-        if p["state"] != "reserved" or p.get("confirmed") or hold._public(seed) != req["sender"]:
+        if p["state"] != "reserved" or _uncertain_copy(p) or hold._public(seed) != req["sender"]:
             raise hold.Invalid("placement")
         try:
             if p.get("snapshot") != snapshot.describe(source) or now >= p["expires_at_ms"]:
@@ -570,13 +585,12 @@ class Placements(Records):
                 raise hold.Invalid("state")
             if "evidence" in p and not p["evidence"]:
                 raise hold.Invalid("evidence")
-            evidence = seal._seal(
+            evidence = yield from seal._segments(
                 seed,
                 ctx,
                 permission,
                 bytes.fromhex(p["secret"]),
                 source,
-                output,
                 snapshot.item,
                 at=at,
                 previous=p.get("evidence"),
@@ -597,6 +611,31 @@ class Placements(Records):
             sent[id]["evidence"] = evidence
             self._store(sent)
         return evidence
+
+    def commit(self, id, now=None):
+        """Record a possible hand-off before the first byte of commit can leave."""
+        now = now_ms() if now is None else now
+        if (self.due(id, now) or {}).get("op") != "status":
+            return None
+        sent = self._load(now)
+        p = sent[id]
+        if p["state"] != "reserved" or not p.get("evidence") or p.get("confirmed"):
+            return None
+        r = p["request"]
+        proof = seal.verify(r["recipient"], p["holder"], id, r["sender"], r["permission"], p["evidence"])
+        if not p.get("commit_sent"):
+            p.update(commit_sent=True, digest=proof.t.hex())
+            self._store(sent)
+        return {
+            "type": TYPE,
+            "op": "commit",
+            "sender": r["sender"],
+            "hold_id": id,
+            "upload_id": r["upload_id"],
+            "sealed_blake3": p["digest"],
+            "standby": False,
+            **p["evidence"],
+        }
 
     def finish_sealing(self, id, state):
         """Only after the holder confirms a complete copy. A lost reply leaves the key intact."""
@@ -622,11 +661,17 @@ class Placements(Records):
             return None
         request = placement["request"]
         if placement["state"] != "stopping":
-            given = Holding(self.folder.parent)._read(f"from-{request['recipient']}") or {"permissions": []}
+            given = Holding(self.folder.parent)._read(f"from-{request['recipient']}")
             permission = hold.read_permission(request["permission"], request["recipient"])
-            if request["permission"] not in given["permissions"] or not permission.allows(
-                request["sender"], placement["holder"], request["sealed_bytes"], now
-            ):
+            if _uncertain_copy(placement):
+                ended = not given or any(r["id"] == permission.permission_id for r in given["revoked"])
+            else:
+                ended = (
+                    not given
+                    or request["permission"] not in given["permissions"]
+                    or not permission.allows(request["sender"], placement["holder"], request["sealed_bytes"], now)
+                )
+            if ended:
                 placement["state"] = "stopping"
                 self._store(sent)
         if placement["state"] in ("reserving", "full"):
@@ -645,12 +690,39 @@ class Placements(Records):
         if not placement:
             return False
         was, said = placement["state"], (request["op"], reply.get("state"))
-        if said in (("reserve", "reserved"), ("status", "reserved")):
+        if said[1] in ("held", "partial") and said[0] in ("reserve", "status", "commit"):
+            if (
+                reply.get("upload_id") != placement["request"]["upload_id"]
+                or reply.get("expires_at_ms") != placement.get("expires_at_ms")
+                or was in OVER
+            ):
+                return False
+            if said[1] == "held":
+                if not placement.get("commit_sent") or reply.get("sealed_blake3") != placement.get("digest"):
+                    return False
+                if was != "stopping":
+                    placement.update(state="held", confirmed="held")
+            elif placement.get("confirmed") and was != "stopping":
+                placement["state"] = "unconfirmed"
+        elif said == ("commit", "denied"):
+            placement["state"] = "stopping"
+        elif said == ("stop", "pending"):
+            return False
+        elif (
+            said in (("reserve", "stopped"), ("status", "stopped"), ("commit", "stopped"))
+            or said[1] == "dropped"
+            and said[0] in ("reserve", "status", "commit", "stop")
+        ):
+            placement["state"] = "gone"
+        elif said in (("reserve", "reserved"), ("status", "reserved")):
             until, ends = reply.get("reserve_until_ms"), reply.get("expires_at_ms")
             if until is None or ends is None or ends > placement["request"]["expires_at_ms"]:
                 return False
             if was in ("stopping", "gone", "denied"):  # it came late: this peer wants no room any more
                 placement["state"] = "stopping"
+            elif _uncertain_copy(placement):
+                if said[0] == "status":
+                    placement["state"] = "unconfirmed"
             elif was == "reserved" and "context" in placement and ends != placement["expires_at_ms"]:
                 placement["state"] = "stopping"
             elif was != "expired":
@@ -658,8 +730,10 @@ class Placements(Records):
         elif said in (("reserve", "full"), ("reserve", "denied")):
             if was in ("reserving", "full"):
                 placement["state"] = said[1]
-        elif said == ("status", "unknown"):
-            if was == "reserved":
+        elif said in (("status", "unknown"), ("commit", "unknown")):
+            if _uncertain_copy(placement) and was != "stopping":
+                placement["state"] = "unconfirmed"
+            elif was == "reserved":
                 placement["state"] = "gone"
         elif said in (("stop", "stopped"), ("stop", "unknown")):
             placement["state"] = "gone"

@@ -127,3 +127,61 @@ def test_upload_and_commit(tmp_path, monkeypatch):
         assert await answer(commit, reply["expires_at_ms"]) == "unknown"
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("stop", ["revoke", "cancel", "denied", "lost"])
+def test_restart_after_commit(tmp_path, stop):
+    from peerdrop_py.v2 import hold
+
+    with (tmp_path / "source").open("w+b") as f:
+        f.write(b"abc" * 1024)
+        f.flush()
+        s, r, id, ask, reply = setup(tmp_path, f)
+
+        def reader():
+            return upload.SealedReader(lambda: s.segments(id, SENDER, VERSION, f))
+
+        interrupted = reader()
+        first = interrupted.read(111)
+        interrupted.close()
+        resumed = reader()
+        assert resumed.read(111) == first
+        sealed = first + resumed.read(8192)
+        assert resumed.read(1) == b""
+        commit = s.commit(id)
+        assert commit and commit["sealed_blake3"] == blake3(sealed).hexdigest()
+    now = holding.now_ms()
+    behind = now - 2 * 365 * DAY
+    reopened = room.Placements(tmp_path)
+    status = reopened.due(id, behind)
+    assert status and status["op"] == "status"
+    assert reopened.commit(id, behind) == commit
+    if stop == "lost":
+        assert reopened.heard(status, reply | {"op": "status"})
+        assert reopened.all()[id]["state"] == "unconfirmed"
+        assert (reopened.due(id) or {})["op"] == "status"
+        return
+    if stop == "denied":
+        assert reopened.heard(commit, reply | {"op": "commit", "state": "denied"})
+    else:
+        said = reply | {
+            "op": "status",
+            "state": "held",
+            "upload_id": ask["upload_id"],
+            "sealed_blake3": commit["sealed_blake3"],
+        }
+        assert not reopened.heard(status, said | {"sealed_blake3": "00" * 32})
+        assert reopened.heard(status, said)
+        other = s.place(S, H, ask["recipient"], 16, now + 60 * DAY)
+        assert other
+        s.stop(other, now + 40 * DAY)
+        assert s.all(now + 40 * DAY)[id]["state"] == "unconfirmed"
+        again = room.Placements(tmp_path)
+        assert again.all()[id]["state"] == "held"
+        assert again.due(id, behind) == status
+        if stop == "revoke":
+            permission = hold.read_permission(ask["permission"], ask["recipient"])
+            r.answer({"op": "revoke", "permission_id": permission.permission_id}, S, ask["recipient"], True, behind)
+        else:
+            again.stop(id, behind)
+    assert (room.Placements(tmp_path).due(id, behind) or {})["op"] == "stop"
