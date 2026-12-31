@@ -10,7 +10,7 @@
 //! - `slow`: 3 sequential 4 KiB files (control offer + saved receipt) while a
 //!   4 MiB file's destination pauses reading after 64 KiB until the sender hits
 //!   flow-control backpressure on the same persistent v2 session.
-#![allow(clippy::unwrap_used, clippy::print_stdout)]
+#![allow(clippy::large_enum_variant, clippy::unwrap_used, clippy::print_stdout)]
 
 #[cfg(not(feature = "lan-tcp"))]
 fn main() {
