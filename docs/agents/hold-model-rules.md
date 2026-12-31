@@ -23,4 +23,5 @@ The same rules are checked by the Rust and Python hold model tests for
    the same.
 9. `stranger-isolated`: No answer tells a stranger about somebody else's
    placement: a stranger who asks about another sender's `hold_id` gets the
-   same answer as for a `hold_id` that never existed.
+   same answer as for a `hold_id` that never existed, also when the request
+   names the other sender as its `sender`.

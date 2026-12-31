@@ -533,16 +533,17 @@ class HolderMachine(RuleBasedStateMachine):
             return
         if name == "stranger_probe":
             rec = self.record()
-            others = [x["hold_id"] for x in rec["placed"] + rec.get("ended", []) if x["sender"] != C]
+            others = [x for x in rec["placed"] + rec.get("ended", []) if x["sender"] != C]
             if not others:
                 return
-            existing, missing = others[0], f"absent{self.next_id}"
+            owner, existing, missing = others[0]["sender"], others[0]["hold_id"], f"absent{self.next_id}"
 
             def norm(reply):
                 return None if not reply else tuple(sorted((k, v) for k, v in reply.items() if k != "hold_id"))
 
-            for op in ("status", "stop"):
-                req = {"type": holding.TYPE, "op": op, "hold_id": existing, "sender": C}
+            # The stranger names itself, then the owner.
+            for op, named in (("status", C), ("status", owner), ("stop", C), ("stop", owner)):
+                req = {"type": holding.TYPE, "op": op, "hold_id": existing, "sender": named}
                 same, _ = self.answer(req, C)
                 missing_req = req | {"hold_id": missing}
                 none, _ = self.answer(missing_req, C)

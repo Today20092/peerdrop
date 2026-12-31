@@ -867,38 +867,33 @@ impl HolderModel {
             .placed
             .iter()
             .find(|p| p.sender != self.c)
-            .map(|p| p.hold_id.clone())
+            .map(|p| (p.sender.clone(), p.hold_id.clone()))
             .or_else(|| {
                 shelf
                     .ended
                     .iter()
                     .find(|e| e.sender != self.c)
-                    .map(|e| e.hold_id.clone())
+                    .map(|e| (e.sender.clone(), e.hold_id.clone()))
             });
-        let Some(existing) = existing else {
+        let Some((owner, existing)) = existing else {
             return Ok(());
         };
         let missing = format!("absent{}", self.next_id);
         let c = self.c.clone();
-        for op in [STATUS, STOP] {
-            let mut same = self
-                .answer(
-                    &HoldMessage::ask(op, &existing, &c),
+        // The stranger names itself, then the owner.
+        for (op, named) in [(STATUS, &c), (STATUS, &owner), (STOP, &c), (STOP, &owner)] {
+            let ask = |hold_id: &str| {
+                self.answer(
+                    &HoldMessage::ask(op, hold_id, named),
                     &c,
                     HoldAnswer::Allow {
                         expires_at_ms: None,
                     },
-                )?
-                .unwrap_or_default();
-            let mut none = self
-                .answer(
-                    &HoldMessage::ask(op, &missing, &c),
-                    &c,
-                    HoldAnswer::Allow {
-                        expires_at_ms: None,
-                    },
-                )?
-                .unwrap_or_default();
+                )
+                .map(Option::unwrap_or_default)
+            };
+            let mut same = ask(&existing)?;
+            let mut none = ask(&missing)?;
             same.hold_id = None;
             none.hold_id = None;
             if same != none {
