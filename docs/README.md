@@ -50,7 +50,7 @@ To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SK
 
 Measurements and trials, each with its date, machine and limits.
 
-- Speed: [two computers on a real network](benchmarks/real-network.md), [what saves bytes and time](benchmarks/transfer-performance.md), [time to first byte](benchmarks/ttfb.md), [time to pair](benchmarks/pair.md), [many small files](benchmarks/many.md), [very large lists](benchmarks/paging.md), [scheduling and rate limits](benchmarks/scheduling.md), [compression](benchmarks/compression.md), [content reuse](benchmarks/content-reuse.md), [QUIC flow control](benchmarks/windows.md), [one large file over a long way](benchmarks/long-distance.md)
+- Speed: [two computers on a real network](benchmarks/real-network.md), [what saves bytes and time](benchmarks/transfer-performance.md), [time to first byte](benchmarks/ttfb.md), [time to pair](benchmarks/pair.md), [many small files](benchmarks/many.md), [very large lists](benchmarks/paging.md), [scheduling and rate limits](benchmarks/scheduling.md), [compression](benchmarks/compression.md), [content reuse](benchmarks/content-reuse.md), [QUIC flow control](benchmarks/windows.md), [one large file over a long way](benchmarks/long-distance.md), [the same in stripes](benchmarks/striped.md)
 - [Where a local transfer spends CPU time](benchmarks/processor.md)
 - Speed in CI: [how a slowdown is caught](benchmarks/perf.md)
 - [Score sanitized transfer and fresh-agent trials](benchmarks/trials.md) with synthetic examples

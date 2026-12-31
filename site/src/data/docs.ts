@@ -157,7 +157,7 @@ export const docSources: DocSource[] = [
     group: "Specification",
     label: "Design: x-striped",
     description:
-      "Draft design for one large file over several streams. Not built.",
+      "Draft design for one large file over several streams. An experiment in Rust, off by default.",
   },
   {
     slug: "x-content-reuse",
