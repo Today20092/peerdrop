@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-31",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "An app that is too old is no longer called a lost connection",
+      "detail": "If the app on the other device shares no PeerDrop version with yours, or cannot do what you ask, the command now says so and stops. Before, it blamed the connection and told you to try again.",
+      "href": "/docs/commands#when-it-did-not-arrive"
+    }
+  ]
+}
