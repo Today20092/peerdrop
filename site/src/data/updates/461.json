@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-31",
+  "notes": [
+    {
+      "kind": "improved",
+      "title": "See why others cannot reach your relay",
+      "detail": "If you run a relay and let others find it, `peerdrop relay status` now names the reason when they cannot reach it, such as a closed port. Until they can, your relay takes itself off its own list. This is an experiment and off by default.",
+      "href": "/docs/commands#run-a-relay-for-others"
+    }
+  ]
+}
