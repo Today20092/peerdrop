@@ -19,9 +19,12 @@ use crate::state::{Result, State, StateError, lock};
 use crate::v2::{PairedPeer, Trust};
 use crate::wire::valid_id;
 
-/// The most holders that a person can name for one sender. Each may have two
-/// live permissions, and a sender keeps at least 32.
+/// The most holders that a person can name for one sender. With `any`, and
+/// [`MAX_LIVE`] permissions for each, they fit the 32 that a sender keeps.
 pub const MAX_HOLDERS: usize = 15;
+/// The most live permissions for one sender and holder: the newest, and the one
+/// before it, under which a file may be on its way.
+const MAX_LIVE: usize = 2;
 /// The most live permissions of one recipient that a sender keeps.
 const MAX_TAKEN: usize = 32;
 /// The most ids of one recipient that a sender remembers as taken back.
@@ -97,10 +100,6 @@ impl HoldMessage {
             _ => REVOKED,
         };
         self.op == asked.op && self.state.as_deref() == Some(done)
-    }
-
-    pub(crate) fn is_denied(&self) -> bool {
-        self.state.as_deref() == Some(DENIED)
     }
 }
 
@@ -307,6 +306,10 @@ impl Book {
                     expires_at_ms,
                     ended: false,
                 });
+                let live = self.given.iter_mut().rev().filter(|given| {
+                    !given.ended && given.sender == sender && given.holder == *holder
+                });
+                live.skip(MAX_LIVE).for_each(|given| given.ended = true);
             }
         }
     }
@@ -356,10 +359,7 @@ impl State {
     /// cannot know that a permission was taken back.
     pub fn is_permitted(&self, permission_id: &str, holder: &str) -> Result<bool> {
         let unpaired = |p: PairedPeer| p.trust == Trust::Revoked;
-        if self.peer(holder)?.is_some_and(unpaired) {
-            return Ok(false);
-        }
-        let book: Option<Book> = self.get(GIVEN)?;
+        let book: Book = self.get(GIVEN)?.unwrap_or_default();
         let now = now_ms();
         let live = |g: &Given| {
             g.permission_id == permission_id
@@ -367,7 +367,15 @@ impl State {
                 && now < g.expires_at_ms
                 && (g.holder == super::ANY || g.holder == holder)
         };
-        Ok(book.is_some_and(|book| book.given.iter().any(live)))
+        let Some(given) = book.given.iter().find(|given| live(given)) else {
+            return Ok(false);
+        };
+        for peer in [holder, &given.sender] {
+            if self.peer(peer)?.is_some_and(unpaired) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Changes the record if `change` does, on disk before it returns. Hold
@@ -435,16 +443,17 @@ impl State {
 
     /// Ends what depends on the trust in `peer`, on either side: as a sender, as
     /// a holder for every sender, and as a recipient that gave permissions.
-    /// Hold `peers`.
+    /// Hold `peers`. If one record fails, the other is changed all the same.
     pub(crate) fn end_holding(&self, peer: &str) -> Result<()> {
-        self.change_book(now_ms(), |book| {
+        let given = self.change_book(now_ms(), |book| {
             book.choices.remove(peer);
             for choice in book.choices.values_mut() {
                 choice.holders.retain(|holder| holder != peer);
             }
             book.enforce();
-        })?;
-        self.storage().remove(&taken_from(peer))
+        });
+        let taken = self.storage().remove(&taken_from(peer));
+        given.and(taken)
     }
 }
 
@@ -457,13 +466,15 @@ impl State {
         Ok(taken.unwrap_or_default().usable(recipient, now_ms()))
     }
 
-    /// The reply of `me` to the request of `from`, stored before it returns.
+    /// The reply of `me` to the request of `from`, stored before it returns, and
+    /// whether it did what was asked. For a stranger it did nothing, whatever it
+    /// replies.
     pub(crate) fn answer_holding(
         &self,
         asked: &HoldMessage,
         me: &str,
         from: &str,
-    ) -> std::result::Result<Option<HoldMessage>, Error> {
+    ) -> std::result::Result<Option<(HoldMessage, bool)>, Error> {
         let _peers = lock(&self.peers);
         let key = taken_from(from);
         // A stranger could fill the disk.
@@ -477,12 +488,16 @@ impl State {
         let reply = reply.map_err(|_| Error::Unexpected)?;
         if !known {
             let denied = || HoldMessage::reply(ALLOW, DENIED);
-            return Ok(reply.map(|reply| if reply.op == ALLOW { denied() } else { reply }));
+            let reply = reply.map(|reply| if reply.op == ALLOW { denied() } else { reply });
+            return Ok(reply.map(|reply| (reply, false)));
         }
         if taken != old {
             self.put(&key, &taken)?;
         }
-        Ok(reply)
+        Ok(reply.map(|reply| {
+            let done = reply.state.as_deref() != Some(DENIED);
+            (reply, done)
+        }))
     }
 }
 
@@ -763,17 +778,75 @@ mod tests {
         let sender = State::new(Memory::default());
         let ask = |message: &HoldMessage| {
             let reply = sender.answer_holding(message, &id(S), &id(R)).unwrap();
-            reply.unwrap().state.unwrap()
+            let (reply, done) = reply.unwrap();
+            (reply.state.unwrap(), done)
         };
-        assert_eq!(ask(&due.message), DENIED);
-        assert_eq!(ask(&HoldMessage::revoke(due.id)), REVOKED);
+        assert_eq!(ask(&due.message), (DENIED.into(), false));
+        let revoke = HoldMessage::revoke(due.id);
+        // Not a good request, so that a stranger can't go on with it for ever.
+        assert_eq!(ask(&revoke), (REVOKED.into(), false));
         assert!(sender.storage().list("hold-").unwrap().is_empty());
         // Paired it is taken, and unpairing forgets it.
         let link = Link::new(id(R), Mode::Push);
         sender.import_paired(link, "Phone", 1).unwrap();
-        assert_eq!(ask(&due.message), STORED);
+        assert_eq!(ask(&due.message), (STORED.into(), true));
         assert_eq!(sender.hold_permissions(&id(R)).unwrap().len(), 1);
         sender.unpair(&id(R)).unwrap();
         assert!(sender.hold_permissions(&id(R)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_read_does_not_stop_unpairing() {
+        let state = State::new(Memory::default());
+        let link = Link::new(id(S), Mode::Push);
+        state.import_paired(link, "Phone", 1).unwrap();
+        state.storage().save(&taken_from(&id(S)), "{}").unwrap();
+        state.storage().save(GIVEN, "{").unwrap();
+        assert!(state.unpair(&id(S)).is_err());
+        assert_eq!(state.paired(&id(S)).unwrap(), None);
+        assert_eq!(state.storage().load(&taken_from(&id(S))).unwrap(), None);
+    }
+
+    #[test]
+    fn an_unpaired_sender_is_refused_whatever_the_record_says() {
+        let state = State::new(Memory::default());
+        let link = Link::new(id(S), Mode::Push);
+        state.import_paired(link, "Phone", 1).unwrap();
+        let on = Some(choice(&[H], false));
+        state.choose_holders(&id(R), &id(S), on).unwrap();
+        let given = hears(&state, S, true, now_ms()).remove(0).permission_id;
+        assert!(state.is_permitted(&given, &id(H)).unwrap());
+        // As if the record could not be changed as the person unpaired it.
+        let old = state.storage().load(GIVEN).unwrap().unwrap();
+        state.unpair(&id(S)).unwrap();
+        state.storage().save(GIVEN, &old).unwrap();
+        assert!(!state.is_permitted(&given, &id(H)).unwrap());
+    }
+
+    #[test]
+    fn a_size_raised_again_and_again_always_fits_the_sender() {
+        let state = State::new(Memory::default());
+        let holders: Vec<u8> = (10..10 + MAX_HOLDERS as u8).collect();
+        let (key, now) = (SecretKey::from_bytes(&[R; 32]), now_ms());
+        let mut taken = Taken::default();
+        for size in 1..=5 {
+            let mut more = choice(&holders, true);
+            more.max_sealed_bytes = size;
+            state.choose_holders(&id(R), &id(S), Some(more)).unwrap();
+            let mut tried = Vec::new();
+            while let Some(due) = state.holding_due(&key, &id(S), true, &tried, now).unwrap() {
+                let reply = taken.answer(&due.message, &id(S), &id(R), now);
+                assert!(reply.unwrap().unwrap().confirms(&due.message), "{size}");
+                if due.message.op == REVOKE {
+                    state.holding_ended(&due.id).unwrap();
+                }
+                tried.push(due.id);
+            }
+            let usable = taken.usable(&id(R), now);
+            let newest = usable.iter().filter(|(_, p)| p.max_sealed_bytes == size);
+            assert_eq!(newest.count(), MAX_HOLDERS + 1);
+            assert_eq!(usable.len(), MAX_TAKEN.min(size as usize * 16));
+            assert_eq!(live(&state).len(), usable.len());
+        }
     }
 }

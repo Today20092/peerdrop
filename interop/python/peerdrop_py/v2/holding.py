@@ -16,6 +16,7 @@ from .frames import Malformed
 TYPE = "x-peerdrop-hold"
 ANY = "any"
 ROOM = 32  # live permissions of one recipient that a sender keeps
+LIVE = 2  # permissions for one sender and holder that this recipient keeps live
 REMEMBERED = 64  # ids of one recipient that were taken back
 
 
@@ -95,17 +96,27 @@ class Holding(Records):
 
     def end_trust(self, peer: str):
         """The person ended the trust in `peer`, whichever part it had."""
-        choices, permissions = self._given(now_ms())
-        if choices or permissions:
-            choices.pop(peer, None)
-            left = {s: c._replace(holders=tuple(h for h in c.holders if h != peer)) for s, c in choices.items()}
-            self._keep(left, permissions)
-        (self.folder / f"from-{peer}.json").unlink(missing_ok=True)
+        try:
+            choices, permissions = self._given(now_ms())
+            if choices or permissions:
+                choices.pop(peer, None)
+                left = {s: c._replace(holders=tuple(h for h in c.holders if h != peer)) for s, c in choices.items()}
+                self._keep(left, permissions)
+        finally:
+            (self.folder / f"from-{peer}.json").unlink(missing_ok=True)
 
-    def is_live(self, permission_id: str) -> bool:
-        """Whether this recipient gave it and did not take it back."""
+    def is_permitted(self, permission_id: str, holder: str, unpaired=lambda peer: False) -> bool:
+        """Whether this recipient still takes a file from `holder` under it. `unpaired`, such as
+        `Trust.revoked`: whether the person ended the trust in a peer."""
         _, permissions = self._given(now_ms())
-        return any(p["permission_id"] == permission_id and not p["ended"] for p in permissions)
+        return any(
+            p["permission_id"] == permission_id
+            and not p["ended"]
+            and p["holder"] in (ANY, holder)
+            and not unpaired(holder)
+            and not unpaired(p["sender"])
+            for p in permissions
+        )
 
     def due(self, seed: bytes, recipient: str, sender: str, findable: bool, now=None) -> list[dict]:
         """The requests for `sender`: each permission that was taken back, then the newest one for each
@@ -132,6 +143,9 @@ class Holding(Records):
                 hold.sign_permission(seed, made)  # refuses what a reader would refuse, before it is stored
                 mine.append(made._asdict() | {"ended": False})
                 permissions.append(mine[-1])
+                for old in mine[:-LIVE]:  # so that all of them fit the room of a sender
+                    old["ended"] = True
+                    requests.append(_said("revoke", permission_id=old["permission_id"]))
             newest += mine[-1:]
         self._keep(choices, permissions)
         for p in newest:

@@ -263,10 +263,12 @@ class Session:
     async def _answer_hold(self, control, message) -> bool:
         """As the sender, answers a recipient that gives a permission or takes it back (§11.11)."""
         peer, recipient = self.peer, self.negotiated.peer_id
-        reply = peer.holds.answer(message, peer.id, recipient, bool(peer.trust.paired(recipient)))
+        known = bool(peer.trust.paired(recipient))
+        reply = peer.holds.answer(message, peer.id, recipient, known)
         if reply:
             await control.say(reply)
-        return bool(reply) and reply["state"] != "denied"
+        # For a stranger nothing was done, whatever the reply says.
+        return known and bool(reply) and reply["state"] != "denied"
 
     # --- What this side starts ---
 

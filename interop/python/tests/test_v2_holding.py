@@ -12,6 +12,7 @@ from peerdrop_py.peer import Peer
 from peerdrop_py.v2 import hold, holding, persistent
 from peerdrop_py.v2.holding import Choice, Holding
 from peerdrop_py.v2.negotiated import Unsupported
+from peerdrop_py.v2.trust import Trust
 
 DAY = 86_400_000
 SEED = bytes([1]) * 32
@@ -91,7 +92,7 @@ def test_a_permission_is_given_and_taken_back(tmp_path, recipient_connects):
             assert await at_r.settle_holding()
             assert sender.holds.usable(recipient.id) == given
             recipient.holds.choose(sender.id, Choice((H,), False, GIB))
-            assert [recipient.holds.is_live(p.permission_id) for p in given] == [True, False]
+            assert [recipient.holds.is_permitted(p.permission_id, H) for p in given] == [True, False]
             assert await at_r.settle_holding()
             assert holders(sender, recipient) == [H]
             recipient.holds.choose(sender.id, None)
@@ -219,11 +220,62 @@ def test_a_process_may_die_at_every_write(tmp_path, name, after):
             except KeyboardInterrupt:
                 deaths += 1
                 if choice:  # whatever the sender has, the recipient knows
-                    assert all(Holding(r).is_live(p.permission_id) for p in Holding(s).usable(R))
+                    assert all(Holding(r).is_permitted(p.permission_id, H) for p in Holding(s).usable(R))
                 Holding(r).choose(S, choice)
                 settle(Holding(r), Holding(s))
             assert len(Holding(s).usable(R)) == bool(choice)
     assert deaths >= 2
+
+
+def test_a_record_that_cannot_be_read_does_not_stop_unpairing(tmp_path):
+    trust, kept = Trust(tmp_path), Holding(tmp_path)
+    trust.pin(S, [], "a phone")
+    kept._write(f"from-{S}", {})
+    (kept.folder / "given.json").write_text("{")
+    with pytest.raises(ValueError):
+        trust.unpair(S)
+    assert trust.revoked(S) and not (kept.folder / f"from-{S}.json").exists()
+
+
+def test_an_unpaired_peer_is_refused(tmp_path):
+    kept = Holding(tmp_path)
+    kept.choose(S, Choice((), True, GIB))
+    id = heard(kept)[0].permission_id
+    assert kept.is_permitted(id, H, lambda peer: peer == H2)
+    assert not kept.is_permitted(id, H, lambda peer: peer == H)
+    assert not kept.is_permitted(id, H, lambda peer: peer == S)
+    kept.choose(S, Choice((H,), False, GIB))
+    assert not kept.is_permitted(heard(kept)[0].permission_id, H2)
+
+
+def test_a_size_raised_again_and_again_always_fits_the_sender(tmp_path):
+    recipient, sender = Holding(tmp_path / "r"), Holding(tmp_path / "s")
+    many = tuple(hold._public(bytes([n]) * 32) for n in range(10, 25))
+    for size in range(1, 6):
+        recipient.choose(S, Choice(many, True, size))
+        for request in recipient.due(SEED, R, S, True):
+            assert recipient.settled(request, sender.answer(request, S, R, True))
+        usable = sender.usable(R)
+        assert len([p for p in usable if p.max_sealed_bytes == size]) == 16
+        assert len(usable) == min(size * 16, holding.ROOM)
+
+
+@pytest.mark.parametrize("known", [False, True])
+def test_a_stranger_that_only_takes_back_loses_its_session(tmp_path, known):
+    async def go():
+        async with device(tmp_path / "r") as r, device(tmp_path / "s") as s:
+            if known:
+                pair(s[0], r[0])
+            ours, theirs = await meet(r, s)
+            for n in range(persistent.REFUSED):
+                async with ours._operation() as control:
+                    await control.say({"type": "x-peerdrop-hold", "op": "revoke", "permission_id": f"p-{n}"})
+                    assert (await control.hear(10))["state"] == "revoked"
+            await asyncio.sleep(0.2)
+            assert theirs._ending.is_set() == (not known)
+            await ours.end()
+
+    run(go())
 
 
 def test_a_sender_keeps_only_so_many(tmp_path):

@@ -256,6 +256,29 @@ async fn a_sender_that_does_not_know_the_recipient_refuses() {
     assert!(matches!(other, Err(Error::Unsupported(_))), "{other:?}");
 }
 
+/// A stranger may start only so much that comes to nothing (`OFFERS`).
+#[tokio::test]
+async fn a_stranger_that_only_takes_back_loses_its_session() {
+    for known in [false, true] {
+        let (r, s) = (Device::new(R).await, Device::new(S).await);
+        if known {
+            s.pair(R);
+        }
+        let there = s.endpoint.bound_sockets()[0];
+        let addr = EndpointAddr::new(s.endpoint.id()).with_ip_addr(there);
+        let conn = r.endpoint.connect(addr, v2::ALPN).await.unwrap();
+        let (me, listed) = (profile(), [X_PEERDROP_HOLD]);
+        let session = Session::open_with(conn.clone(), id(R), Some(&me), &listed);
+        let _kept = session.await.unwrap().keep(r.app.clone()).unwrap();
+        let ask = json!({"type": X_PEERDROP_HOLD, "op": "revoke", "permission_id": "p"});
+        let mut answered = 0;
+        while answered < 80 && raw(&conn, &ask).await.is_ok_and(|reply| !reply.is_empty()) {
+            answered += 1;
+        }
+        assert_eq!(answered == 80, known, "{answered}");
+    }
+}
+
 #[tokio::test]
 async fn a_peer_without_the_experiment_sees_none_of_it() {
     for (at_recipient, at_sender) in [(true, false), (false, true)] {
@@ -467,11 +490,11 @@ impl Drop for Python {
 /// What this peer hears after `message` on a new control stream of `conn`: the
 /// frame of a reply, or how the stream ended without one.
 async fn raw(conn: &Connection, message: &Value) -> Result<Vec<u8>, String> {
-    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    let (mut send, mut recv) = conn.open_bi().await.map_err(|e| e.to_string())?;
     let text = message.to_string();
     let length = u32::try_from(text.len()).unwrap().to_be_bytes();
-    send.write_all(&length).await.unwrap();
-    send.write_all(text.as_bytes()).await.unwrap();
+    let _ = send.write_all(&length).await;
+    let _ = send.write_all(text.as_bytes()).await;
     let _ = send.finish();
     let heard = tokio::time::timeout(SOON, recv.read_to_end(1 << 16)).await;
     heard.unwrap().map_err(|error| error.to_string())

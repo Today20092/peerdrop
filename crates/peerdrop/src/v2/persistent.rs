@@ -388,14 +388,13 @@ impl Hub {
             Some(host) => host.state().answer_holding(asked, &self.me, &peer)?,
             None => None,
         };
-        let Some(answer) = answer else {
+        let Some((answer, done)) = answer else {
             return Ok(Handled::Refused);
         };
-        let denied = answer.is_denied();
         control.say(&Message::Hold(answer)).await?;
-        Ok(match denied {
-            true => Handled::Refused,
-            false => Handled::Over,
+        Ok(match done {
+            true => Handled::Over,
+            false => Handled::Refused,
         })
     }
 
