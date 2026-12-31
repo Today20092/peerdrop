@@ -57,7 +57,7 @@
  "summary": {
   "pass": 368,
   "fail": 1,
-  "unsupported": 479
+  "unsupported": 486
  },
  "peer": {
   "name": "peerdrop-lite",
@@ -73,18 +73,18 @@
    "python",
    "interop/clean-room/app/adapter.py"
   ],
-  "commit": "2c5d541cc12b2ffe1c41cf7926beb9119eabd94a"
+  "commit": "dd78e3a7231ec15c12d3a3b54a8f546b1b72f091"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0",
-  "contract_blake3": "81dc7671d6953f89c3a593a234ca96fab4afdf539e589c710c62711031f95d47"
+  "contract_blake3": "737f4b97255a7ee786a0fb80e6d02a3a26906a630e4816367e6ce45248e4a9a9"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-31T05:33:27Z"
+  "started": "2026-12-31T07:00:53Z"
  },
  "tools": {
   "python": "3.15.3",
@@ -2756,6 +2756,24 @@
    "reason": "the peer does not implement x-peerdrop-hold"
   },
   {
+   "test_id": "experiment.hold.permission.explicit_null_seal_key",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.uppercase_seal_key",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.short_seal_key",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
    "test_id": "experiment.hold.permission.no_holder",
    "status": "unsupported",
    "spec_section": "§11.11",
@@ -3351,6 +3369,30 @@
   },
   {
    "test_id": "experiment.hold.result.for_another_recipient_than_the_one_asked",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.proof.as_reserved",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.proof.different_upload",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.proof.short_file",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.proof.different_digest",
    "status": "unsupported",
    "spec_section": "§11.11",
    "reason": "the peer does not implement x-peerdrop-hold"
