@@ -159,8 +159,8 @@ def web(*, build_cli: bool = False):
         return False, None
     # Each one starts browsers, so only two at once. Their times show where one system is slow.
     where = {"PEERDROP_WEB": str(target / "web"), "PEERDROP_WEB_TOOL": tool}
-    tests = ("uv", "run", "--frozen", "pytest", "browser", "-q", "-n", "2", "--durations=8")
-    return step("browser tests", *tests, cwd=PYTHON, env=where, shown=10), None
+    tests = ("uv", "run", "--frozen", "pytest", "browser", "-q", "-rs", "-n", "2", "--durations=8")
+    return step("browser tests", *tests, cwd=PYTHON, env=where, shown=30), None
 
 
 def cargo(name, *rest, **more):
@@ -452,8 +452,8 @@ def benches() -> bool:
 
 
 def python_unit_tests() -> bool:
-    tests = ("uv", "run", "--frozen", "pytest", "-q", "-n", "8")
-    return step("python tests", *tests, cwd=PYTHON, env={"PEERDROP_CLI": ""}, shown=2)
+    tests = ("uv", "run", "--frozen", "pytest", "-q", "-rs", "-n", "8")
+    return step("python tests", *tests, cwd=PYTHON, env={"PEERDROP_CLI": ""}, shown=30)
 
 
 def cli_and_live(args, *, wait_for=None) -> bool:

@@ -229,6 +229,53 @@ def test_a_fork_never_reuses_base_reports_from_the_cache():
     assert base.count("actions/cache") == 1
 
 
+def test_check_python_installs_chromium_for_browser_backed_unit_tests():
+    workflow = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+    py_job = _parse_workflow_jobs(workflow)["check-python"]
+    assert "playwright install --with-deps chromium" in py_job
+
+
+@pytest.mark.parametrize("ci", ["", "true"])
+def test_missing_chromium_fails_in_ci_for_rtc_and_web_page(monkeypatch, ci):
+    import test_rtc
+    import test_web_page
+
+    monkeypatch.setenv("CI", ci)
+    err = test_rtc.PlaywrightError("Executable doesn't exist; please run playwright install")
+
+    class MissingAsync:
+        async def __aenter__(self):
+            async def launch(**_):
+                raise err
+
+            return types.SimpleNamespace(chromium=types.SimpleNamespace(launch=launch))
+
+        async def __aexit__(self, *_):
+            return False
+
+    class MissingSync:
+        def __enter__(self):
+            def launch(**_):
+                raise err
+
+            return types.SimpleNamespace(chromium=types.SimpleNamespace(launch=launch))
+
+        def __exit__(self, *_):
+            return False
+
+    monkeypatch.setattr(test_rtc, "async_playwright", MissingAsync)
+    monkeypatch.setattr(test_web_page, "sync_playwright", MissingSync)
+
+    async def noop(*_):
+        pass
+
+    expected = test_rtc.PlaywrightError if ci else pytest.skip.Exception
+    with pytest.raises(expected):
+        test_rtc.in_browser(noop)
+    with pytest.raises(expected):
+        test_web_page.test_a_page_opens_the_link_in_its_fragment()
+
+
 def test_routes_workflow_cancels_superseded_pr_runs_and_triggers_on_ready():
     routes = (ROOT / ".github" / "workflows" / "routes.yml").read_text(encoding="utf-8")
     assert re.search(r"^concurrency:\n", routes, re.M)

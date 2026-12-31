@@ -68,7 +68,7 @@ def in_browser(check, pages=1, seconds=60):
             try:
                 browser = await p.chromium.launch(args=ARGS)
             except PlaywrightError as e:
-                if "playwright install" in str(e):
+                if "playwright install" in str(e) and not os.environ.get("CI"):
                     pytest.skip("no Chromium: uv run playwright install chromium")
                 raise
             try:
