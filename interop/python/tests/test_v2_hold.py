@@ -13,7 +13,7 @@ from peerdrop_py.rules import Malformed
 from peerdrop_py.v2 import frames, hold, holding, messages
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "adapters"))
-from python_peer import hold_room  # noqa: E402
+from python_peer import hold_pickup, hold_room  # noqa: E402
 
 FOLDER = Path(__file__).parents[3] / "docs/protocol/fixtures"
 ALL = json.loads((FOLDER / "hold-v2.json").read_text("utf-8"))
@@ -124,6 +124,16 @@ def test_a_sender_replies_to_each_request(case, tmp_path):
 def test_a_holder_replies_to_each_request(case, tmp_path):
     given = {k: ALL["keys"][name]["peer_id"] for k, name in (("holder", "holder"), ("known", "sender"))}
     replies = asyncio.run(hold_room(tmp_path, case | given))
+    assert replies == [step["reply"] for step in case["steps"]]
+    for step in case["steps"]:
+        assert REQUEST.is_valid(step["message"]) == (step["reply"] != "malformed")
+        if isinstance(step["reply"], dict):
+            REPLY.validate(step["reply"])
+
+
+@pytest.mark.parametrize("case", named(ALL["pickups"]))
+def test_a_recipient_replies_to_each_request(case, tmp_path):
+    replies = asyncio.run(hold_pickup(tmp_path, case | {"seed": ALL["keys"]["recipient"]["secret_seed"]}))
     assert replies == [step["reply"] for step in case["steps"]]
     for step in case["steps"]:
         assert REQUEST.is_valid(step["message"]) == (step["reply"] != "malformed")

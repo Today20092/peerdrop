@@ -86,6 +86,7 @@ class Session:
         self._used = set()  # the transfer_id of every operation so far, from either side
         self._inboxes = {}  # by transfer_id, where its data streams go
         self._reserved = {}  # marked offers require reserve on this session
+        self._ready = {}  # or, by hold_id and pickup_id, the placement that got `ready` on it
         self._open = 0  # what the other side opened and is not over
         self._quiet = asyncio.Event()
         self._quiet.set()  # while none of these runs
@@ -255,8 +256,11 @@ class Session:
                 serving.number, serving.initiator = self._invited, self.initiator
                 serving.previews = self.previews
                 if message["type"] == "offer" and "x-peerdrop-hold" in message:
-                    grant = self._reserved.pop(message["x-peerdrop-hold"], None)
-                    over, reason = await serving.upload(message, grant)
+                    id = message["x-peerdrop-hold"]
+                    if placement := self._ready.pop((id, message["delivery_id"]), None):
+                        over, reason = await self.peer.pickups.take(serving, message, placement)
+                    else:
+                        over, reason = await serving.upload(message, self._reserved.pop(id, None))
                 else:
                     if message["type"] == "offer":
                         self._invited = None
@@ -269,12 +273,21 @@ class Session:
 
     async def _answer_hold(self, control, message) -> bool:
         """As the sender, answers a recipient that gives a permission or takes it back; as the holder, a
-        sender that asks for room (§11.11). A session that is ending gives no answer."""
+        sender that asks for room; as the recipient, a holder that has a file, and the sender that asks
+        for the result (§11.11). A session that is ending gives no answer."""
         if self._ending.is_set():
             return False
         peer, recipient = self.peer, self.negotiated.peer_id
+        where = room.address_of(self.conn)
+        reply, placement = await peer.pickups.answer(message, recipient, where)
+        if placement:
+            if len(self._ready) >= REFUSED:
+                self._ready.clear()
+            self._ready[message["hold_id"], message["pickup_id"]] = placement
+        if reply:
+            await control.say(reply)
+            return reply["state"] != "later"
         if message["op"] in room.OPS:
-            where = room.address_of(self.conn)
             reply, reserved = await peer.room.answer(
                 message, peer.id, recipient, where, self._decide_hold, peer.hold_free
             )
@@ -456,6 +469,56 @@ class Session:
             if placements.all()[id]["state"] != "stopping":
                 break
         return placements.all()[id]["state"]
+
+    async def hold_result(self, id: str) -> str:
+        """As the sender, asks the other peer, the recipient of a placement of `Peer.placements`, how it
+        ended there. Its state after that. A recipient that has no result says nothing about the file."""
+        self.negotiated.require(capability.X_PEERDROP_HOLD)
+        placements = self.peer.placements
+        if placements.all()[id]["request"]["recipient"] != self.negotiated.peer_id:
+            raise ValueError("a placement for another recipient")
+        request = {"type": capability.X_PEERDROP_HOLD, "op": "status", "hold_id": id, "sender": self.peer.id}
+        reply = await self._ask_hold(request)
+        if reply and reply.get("state") == "ended":
+            placements.heard(request, reply)
+        return placements.all()[id]["state"]
+
+    async def deliver_hold(self, sender: str, hold_id: str) -> str | None:
+        """As the holder, one whole attempt to give a file of `Peer.room` to the other peer, its
+        recipient. Returns the result that it signed, `later`, or None without a reply. After the last
+        two call this again, with growing waits, until the deadline."""
+        from .send import Sending
+
+        self.negotiated.require(capability.X_PEERDROP_HOLD)
+        rooms = self.peer.room
+        request = rooms.present(sender, hold_id, self.negotiated.peer_id)
+        if isinstance(request, str):
+            return request
+        try:
+            said = rooms.presented(request, await self._ask_hold(request))
+            if said != "ready":
+                return said
+            with rooms.delivering(request) as (path, wishes):
+                if not path:
+                    return "later"  # another session gives it, or it was stopped meanwhile
+                offer = {
+                    "type": "offer",
+                    "transfer_id": secrets.token_urlsafe(16),
+                    "delivery_id": request["pickup_id"],
+                    "x-peerdrop-hold": hold_id,
+                    "items": [{"kind": "file", "id": "0", "path": "0", "size": path.stat().st_size}],
+                }
+                sending = Sending(self.peer, offer, {"0": lambda: path.open("rb")}, False)
+                watch = asyncio.create_task(rooms.watch())
+                try:
+                    await sending.attempt(self.run_sending(sending, wishes=wishes))
+                finally:
+                    watch.cancel()
+                # However that went, only the recipient's word counts, also at the deadline.
+                said = rooms.presented(request, await self._ask_hold(request))
+        except Lost:
+            return None
+        return "later" if said == "ready" else said
 
     async def check(self, delivery) -> dict:
         """What the other side knows of a delivery, like `send.check`. It may be one that this

@@ -287,23 +287,34 @@ def _unpack(record, size):
     return item
 
 
-def _open(verified, private, source, partial):
-    """Write only to a fresh, private partial. The caller discards it on any error."""
-    ctx, _, c, expected, envelope = verified
-    size = original(ctx.sealed_bytes)
-    key = X25519PrivateKey.from_private_bytes(private)
+def open_envelope(verified, private) -> tuple[bytes, bytes, Item]:
+    """The file secret, which never goes to the disk, the digest of the original file, and the item."""
     try:
-        record = _suite().decrypt(envelope, key, _info(c, expected))
-        item = _unpack(record, size)
-        m, t = blake3(), blake3()
-        for i in range(count(size)):
-            raw = _read(source, min(B, size - i * B) + TAG)
-            t.update(raw)
-            data = _segment(record[:32], c, size, i, raw, opening=True)
-            m.update(data)
-            _write(partial, data)
-        if source.read(1) or t.digest() != expected or m.digest() != record[40:72]:
-            raise Invalid("digest")
-        return item
+        key = X25519PrivateKey.from_private_bytes(private)
+        record = _suite().decrypt(verified.envelope, key, _info(verified.c, verified.t))
+        return record[:32], record[40:72], _unpack(record, original(verified.ctx.sealed_bytes))
     except (ValueError, InvalidTag):
         raise Invalid("sealed file") from None
+
+
+def open_segment(secret, verified, i, raw) -> bytes:
+    try:
+        return _segment(secret, verified.c, original(verified.ctx.sealed_bytes), i, raw, opening=True)
+    except InvalidTag:
+        raise Invalid("sealed file") from None
+
+
+def _open(verified, private, source, partial):
+    """Write only to a fresh, private partial. The caller discards it on any error."""
+    secret, expected, item = open_envelope(verified, private)
+    size = original(verified.ctx.sealed_bytes)
+    m, t = blake3(), blake3()
+    for i in range(count(size)):
+        raw = _read(source, min(B, size - i * B) + TAG)
+        t.update(raw)
+        data = open_segment(secret, verified, i, raw)
+        m.update(data)
+        _write(partial, data)
+    if source.read(1) or t.digest() != verified.t or m.digest() != expected:
+        raise Invalid("digest")
+    return item
