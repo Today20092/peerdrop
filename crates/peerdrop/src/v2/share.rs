@@ -142,8 +142,16 @@ impl Serving<'_> {
                 one.source = source.map(|s| counted_source(s, &one.item.id, &allowance));
             }
         }
+        let canceller = Canceller::default();
         // Spent, and on disk, before a byte leaves (§8.4).
         let spend = |accepted: &[AcceptItem]| {
+            // `over` below looks only once a second.
+            if let Some(token) = token
+                && state.token(&token.id())?.is_none()
+            {
+                canceller.cancel();
+                return Ok(());
+            }
             let Some(reserved) = &mut reserved else {
                 return Ok(());
             };
@@ -152,7 +160,6 @@ impl Serving<'_> {
             taken.retain(|item| accepted.contains(item.id.as_str()));
             Ok(reserved.spend(&taken)?)
         };
-        let canceller = Canceller::default();
         let events = Events::default();
         // Both said so, and its own person turned it on (§11.5).
         let previews = negotiated.has(capability::X_PREVIEW) && self.host.previews();

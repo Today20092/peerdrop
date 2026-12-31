@@ -8,13 +8,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use common::*;
+use n0_future::boxed::BoxFuture;
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::{Memory, State};
 use peerdrop::token::{Grant, Operation, Policy, Token};
+use peerdrop::v2::Chosen;
 use peerdrop::wire::{
-    Auth, DeclineReason, FailReason, Hello, ItemKind, Message, PROTOCOL, capability,
+    Auth, DeclineReason, FailReason, Hello, Item, ItemKind, Message, Offer, PROTOCOL, capability,
 };
-use peerdrop::{Error, Event, Events, FetchOptions, Node, SendEnd, SendOptions, from_reader};
+use peerdrop::{
+    Destination, Error, Event, Events, FetchOptions, Folder, FolderOptions, Incoming, Node,
+    SendEnd, SendOptions, from_reader,
+};
 
 /// A proof made by hand for the greeting `hello`.
 fn prove(token: &Token, hello: &Hello, link: &Link, me: &Node, operation: Operation) -> Auth {
@@ -147,6 +152,44 @@ async fn revoking_a_token_stops_what_it_started() {
     let report = sending.await.unwrap().unwrap();
     assert_eq!(report.items[0].end, SendEnd::Cancelled);
     assert!(receiver.report().await.cancelled);
+}
+
+/// The offer is out and the holder's person thinks (#455).
+#[tokio::test]
+async fn a_share_withdrawn_before_the_yes_sends_nothing() {
+    let receiver = Receiver::start(false).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a"), "album").unwrap();
+    *receiver.host.share.lock().unwrap() = vec![dir.path().join("a")];
+    let me = node(None).await;
+    for v2 in [false, true] {
+        let token = receiver.token(Grant::Pull("album".into()), Some(1));
+        let link = receiver.link(Mode::Pull, Some(&token)).await;
+        let state = Arc::new(State::new(Memory::default()));
+        let to = tempfile::tempdir().unwrap();
+        let folder = Folder::open(to.path(), FolderOptions::default()).unwrap();
+        let destination: Box<dyn Destination> = Box::new(folder.delivery(&link.peer, "d"));
+        let (issuer, id) = (receiver.host.state.clone(), token.id());
+        let (secret, options) = (link.token.as_ref(), FetchOptions::default());
+        let fetched = if v2 {
+            let session = me.connect_v2(&link, SOON, Some(&profile())).await.unwrap();
+            let choose = move |offer: Incoming| -> BoxFuture<Chosen> {
+                issuer.revoke(&id).unwrap();
+                Box::pin(async move { Ok((offer.items, destination)) })
+            };
+            session.fetch(&state, secret, options, choose).await
+        } else {
+            let choose = async move |_: &Offer, items: Vec<Item>| {
+                issuer.revoke(&id).unwrap();
+                Ok((items, destination))
+            };
+            let session = dial(&me, &link).await;
+            session.fetch(&state, secret, options, choose).await
+        };
+        assert!(!fetched.is_ok_and(|report| report.arrived()), "v2: {v2}");
+        assert!(files_in(to.path()).is_empty(), "v2: {v2}");
+        assert_eq!(receiver.host.state.uses(&token.id()).unwrap(), 0);
+    }
 }
 
 #[tokio::test]

@@ -1154,8 +1154,16 @@ impl Serving<'_> {
             Ok(reserved) => reserved,
             Err(reason) => return Ok(Err(reason)),
         };
+        let canceller = Canceller::default();
         let mut journal = None;
         let mut begin = || -> Result<(), Error> {
+            // `stopped` below looks only once a second.
+            if let Some(id) = &token_id
+                && state.token(id)?.is_none()
+            {
+                canceller.cancel();
+                return Ok(());
+            }
             if journal.is_none() {
                 let token = token_id.clone();
                 journal = Some(state.journal(&key, &self.peer, &delivery, &items, token)?);
@@ -1182,7 +1190,6 @@ impl Serving<'_> {
             // The offer itself gives the text away (§3.4).
             begin()?;
         }
-        let canceller = Canceller::default();
         let never = Cancel::never();
         let resume = self.can(capability::RESUME);
         let events = Events::default();
