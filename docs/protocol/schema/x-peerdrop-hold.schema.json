@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Today20092/peerdrop/blob/main/docs/protocol/schema/x-peerdrop-hold.schema.json",
   "title": "PeerDrop v2 §11.11: the signed statements and the messages of x-peerdrop-hold",
-  "description": "An experiment, apart from peerdrop-v2.schema.json because it is never part of the v2.0 contract. The root is a statement as it travels. `$defs/permission`, `$defs/proof` and `$defs/result` are the objects that its `body` decodes to. `$defs/request` and `$defs/reply` are the messages that give a permission and take it back, and that ask a holder for room. Whether a signature verifies, how two times or two peers compare, and whether a permission covers a placement is beyond a schema: hold-v2.json holds them.",
+  "description": "An experiment, apart from peerdrop-v2.schema.json because it is never part of the v2.0 contract. The root is a statement as it travels. `$defs/permission`, `$defs/proof` and `$defs/result` are the objects that its `body` decodes to. `$defs/request` and `$defs/reply` are the messages that give a permission and take it back, that ask a holder for room and hand it the file, and that offer it to the recipient. Whether a signature verifies, how two times or two peers compare, and whether a permission covers a placement is beyond a schema: hold-v2.json holds them.",
   "$ref": "#/$defs/statement",
   "$defs": {
     "integer": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
@@ -83,6 +83,8 @@
         "proof": {"$ref": "#/$defs/message/properties/permission"},
         "envelope": {"type": ["string", "null"]},
         "standby": {"type": ["boolean", "null"]},
+        "pickup_id": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/id"}]},
+        "result": {"$ref": "#/$defs/message/properties/permission"},
         "reserve_until_ms": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/integer"}]},
         "expires_at_ms": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/integer"}]},
         "state": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/code"}]}
@@ -105,7 +107,7 @@
       }
     },
     "upload": {
-      "description": "Additional constraints on a negotiated §6.1 upload offer.",
+      "description": "Additional constraints on a negotiated §6.1 offer of the sealed file, by S to H and by H to R. `delivery_id` is the upload_id or the pickup_id.",
       "type": "object",
       "required": ["type", "transfer_id", "delivery_id", "x-peerdrop-hold", "items"],
       "properties": {
@@ -166,6 +168,17 @@
           }
         },
         {
+          "if": {"properties": {"op": {"const": "present"}}},
+          "then": {
+            "$ref": "#/$defs/placement",
+            "required": ["pickup_id", "permission", "proof", "envelope"],
+            "properties": {
+              "pickup_id": {"type": "string"}, "permission": {"type": "object"},
+              "proof": {"type": "object"}, "envelope": {"type": "string"}
+            }
+          }
+        },
+        {
           "if": {"properties": {"op": {"enum": ["status", "stop"]}}},
           "then": {"$ref": "#/$defs/placement"}
         }
@@ -194,6 +207,16 @@
           "properties": {"op": {"const": "commit"}, "state": {"enum": ["denied", "unknown"]}}
         },
         {"$ref": "#/$defs/placement", "required": ["state"], "properties": {"op": {"enum": ["reserve", "status", "stop", "commit"]}, "state": {"enum": ["dropped", "stopped"]}}},
+        {"$ref": "#/$defs/placement", "required": ["state"], "properties": {"op": {"const": "present"}, "state": {"enum": ["ready", "later"]}}},
+        {
+          "$ref": "#/$defs/placement",
+          "description": "R signed how this file ended. H passes the statement on as it is.",
+          "required": ["state", "result"],
+          "properties": {
+            "op": {"enum": ["present", "reserve", "status", "stop", "commit"]}, "state": {"const": "ended"},
+            "result": {"$ref": "#/$defs/statement"}
+          }
+        },
         {"$ref": "#/$defs/placement", "required": ["state"], "properties": {"op": {"const": "reserve"}, "state": {"enum": ["full", "denied"]}}},
         {"$ref": "#/$defs/placement", "required": ["state"], "properties": {"op": {"const": "status"}, "state": {"const": "unknown"}}},
         {"$ref": "#/$defs/placement", "required": ["state"], "properties": {"op": {"const": "stop"}, "state": {"enum": ["pending", "unknown"]}}}

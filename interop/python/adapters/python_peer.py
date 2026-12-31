@@ -11,12 +11,13 @@ import tempfile
 import time
 from dataclasses import asdict
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from peerdrop_kit.adapter import Unsupported, event, serve, unfinished
 from peerdrop_py import rules
-from peerdrop_py.peer import Peer
+from peerdrop_py.peer import Peer, Store
 from peerdrop_py.v2 import (
     capability,
     frames,
@@ -57,6 +58,39 @@ async def hold_room(home, case) -> list:
             if asked["op"] in room.OPS:
                 args = (asked, case["holder"], step["from"], room.RELAYED, decide, lambda step=step: step["free"])
                 reply, _ = await kept.answer(*args, clock)
+        except rules.Malformed:
+            reply = "malformed"
+        replies.append(reply)
+    return replies
+
+
+async def hold_pickup(home, case) -> list:
+    """The replies to the steps of a vector of `pickups` (hold-v2.json)."""
+    replies, store, me = [], Store(home), hold._public(bytes.fromhex(case["seed"]))
+    (home / "key").write_bytes(bytes.fromhex(case["seed"]))
+    # It has a name and no connection: nothing of these steps goes over one.
+    endpoint = SimpleNamespace(id=lambda: SimpleNamespace(to_bytes=lambda: bytes.fromhex(me)))
+    peer = Peer(endpoint, store)
+    peer.route_policy = "auto" if case["auto"] else "direct_only"
+    for id in case["known"] + case["blocked"]:
+        peer.trust.pin(id, [], id[:16])
+    for id in case["blocked"]:
+        peer.trust.unpair(id)
+    choices, permissions = {}, []
+    for statement in case["live"]:
+        given = hold.read_permission(statement, me)
+        named = () if given.holder == holding.ANY else (given.holder,)
+        choices[given.sender] = holding.Choice(named, not named, given.max_sealed_bytes)
+        # No step opens an envelope, so any private key does.
+        permissions.append(given._asdict() | {"ended": False, "private": "11" * 32, "signed": statement})
+    peer.holds._keep(choices, permissions)
+    for step in case["steps"]:
+        try:
+            asked = messages.decode(json.dumps(step["message"]).encode(), frames.GREETING)
+            who, clock = (step["from"], room.RELAYED), lambda step=step: step["now_ms"]
+            reply, _ = await peer.pickups.answer(asked, *who, clock)
+            if not reply and asked["op"] in room.OPS:
+                reply, _ = await peer.room.answer(asked, me, *who, peer.hold, peer.hold_free, clock)
         except rules.Malformed:
             reply = "malformed"
         replies.append(reply)
@@ -247,6 +281,9 @@ class Adapter:
             case "hold_room":
                 with tempfile.TemporaryDirectory() as home:
                     return {"replies": await hold_room(Path(home), input)}
+            case "hold_pickup":
+                with tempfile.TemporaryDirectory() as home:
+                    return {"replies": await hold_pickup(Path(home), input)}
             case "route":
                 both = route.POLICIES[input["one"]].both(route.POLICIES[input["other"]])
                 lists: dict = {k: sorted(v, reverse=True) for k, v in both._asdict().items()}

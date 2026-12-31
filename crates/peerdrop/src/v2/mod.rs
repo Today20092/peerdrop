@@ -15,6 +15,7 @@
 //! | `identity` | §8.1 fingerprints, §4.1 labels fit to show |
 //! | `session` | §4.2 control streams |
 //! | `persistent` | §4.2 many transfers over one connection |
+//! | `warm` | §4.2, §5 the sessions that a node keeps for the next transfer |
 //! | `limits` | §4.5 |
 //! | `route` | §5 |
 //! | `offer` | §6.1 items, §6.3 paths |
@@ -124,6 +125,8 @@ mod text_intent;
 mod token;
 pub mod tree;
 mod trust;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod warm;
 
 pub use accept::{Accept, AcceptItem, Decline};
 pub use cancel::{Cancel, CancelReason};

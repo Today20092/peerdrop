@@ -8,6 +8,8 @@
 use n0_future::time::Instant;
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
+#[cfg(not(target_family = "wasm"))]
+mod deliver;
 mod upload;
 pub(crate) use upload::Uploads;
 
@@ -110,6 +112,10 @@ struct Placed {
     made_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     upload: Option<Upload>,
+    /// The sender stopped it while the recipient was picking it up. It ends with
+    /// that attempt, or with this process.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    stopping: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,6 +204,17 @@ struct Ended {
     hold_id: String,
     expires_at_ms: u64,
     stopped: bool,
+    /// What the recipient signed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    result: Option<Statement>,
+}
+
+impl Ended {
+    /// A result outlives the deadline by 30 days: the sender may be away.
+    fn lasts(&self, now_ms: u64) -> bool {
+        let more = self.result.as_ref().map_or(0, |_| MAX_DEADLINE_MS);
+        now_ms < self.expires_at_ms.saturating_add(more)
+    }
 }
 
 impl Shelf {
@@ -206,14 +223,22 @@ impl Shelf {
     }
 
     fn pending(&self, sender: &str, id: &str) -> bool {
-        self.removing.iter().any(|p| p.is(sender, id))
+        let stopping = self.placed.iter().filter(|p| p.stopping);
+        self.removing
+            .iter()
+            .chain(stopping)
+            .any(|p| p.is(sender, id))
     }
 
-    fn terminal(&self, from: &str, id: &str) -> Option<&'static str> {
-        self.ended
-            .iter()
-            .find(|e| e.sender == from && e.hold_id == id)
-            .map(|e| if e.stopped { STOPPED } else { "dropped" })
+    /// The reply about one that is over.
+    fn terminal(&self, op: &str, from: &str, id: &str) -> Option<HoldMessage> {
+        let mut ended = self.ended.iter();
+        let ended = ended.rfind(|e| e.sender == from && e.hold_id == id)?;
+        let state = if ended.stopped { STOPPED } else { "dropped" };
+        Some(match &ended.result {
+            Some(result) => HoldMessage::ended(op, id, from, result.clone()),
+            None => HoldMessage::about(op, id, from, state),
+        })
     }
 
     fn remove(&mut self, at: usize, stopped: bool) {
@@ -225,6 +250,7 @@ impl Shelf {
                     hold_id: p.hold_id.clone(),
                     expires_at_ms: p.expires_at_ms,
                     stopped,
+                    result: None,
                 });
             }
             self.removing.push(p);
@@ -254,15 +280,17 @@ fn usage<'a>(placed: impl Iterator<Item = &'a Placed>) -> HoldUsage {
 pub(crate) struct Strangers {
     /// Where each placement came from, by sender and `hold_id`.
     placed: HashMap<(String, String), Option<IpAddr>>,
-    /// When the hour of each address started, and its requests since.
-    asked: HashMap<Option<IpAddr>, (u64, u32)>,
+    /// When the hour of each kind of request from each address started, and how
+    /// many came since.
+    asked: HashMap<(&'static str, Option<IpAddr>), (u64, u32)>,
     /// The senders about which the app is asked now.
     asking: HashSet<String>,
 }
 
 impl Strangers {
-    /// Counts a request from `address`. Whether it may go on.
-    fn count(&mut self, address: Option<IpAddr>, now_ms: u64) -> bool {
+    /// Counts a request `op` from `address`. Whether it may go on.
+    pub(super) fn count(&mut self, op: &'static str, address: Option<IpAddr>, now_ms: u64) -> bool {
+        let address = (op, address);
         let over = |start: u64| start > now_ms || now_ms - start >= HOUR_MS;
         if !self.asked.contains_key(&address) && self.asked.len() >= ADDRESSES {
             let oldest = self.asked.iter().min_by_key(|(_, (start, _))| *start);
@@ -355,7 +383,7 @@ impl State {
     /// uploads and held copies. Turning off strangers drops theirs. Failed
     /// deletions remain charged until cleanup. A smaller room keeps existing files.
     pub fn open_hold_room(&self, room: Option<HoldRoom>) -> Result<()> {
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         let mut shelf = match self.shelf() {
             Ok(shelf) => shelf,
             Err(_) if room.is_none() => {
@@ -380,7 +408,7 @@ impl State {
     /// Drop a reservation, upload or held copy. Returns false if absent.
     /// A file still awaiting deletion stays charged and cannot be served.
     pub fn drop_hold(&self, sender: &str, id: &str) -> Result<bool> {
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         let mut shelf = self.shelf()?;
         let Some(at) = shelf.placed.iter().position(|p| p.is(sender, id)) else {
             return Ok(false);
@@ -392,13 +420,13 @@ impl State {
 
     /// The room that is open.
     pub fn hold_room(&self) -> Result<Option<HoldRoom>> {
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         Ok(self.shelf()?.room)
     }
 
     /// What this peer holds or reserves now, for everybody.
     pub fn hold_usage(&self) -> Result<HoldUsage> {
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         Ok(usage(self.live_shelf(crate::now_ms())?.charged()))
     }
 
@@ -412,6 +440,16 @@ impl State {
         let before = (shelf.placed.len(), shelf.ended.len());
         self.check_files(&mut shelf)?;
         let ticked = self.count_idle(&mut shelf, Instant::now());
+        // The attempt that a stop waited for is over.
+        let sending = |p: &Placed| {
+            let file = p.upload.as_ref().map(|u| u.file);
+            file.is_some_and(|file| lock(&self.uploads).sending.contains_key(&file))
+        };
+        for at in (0..shelf.placed.len()).rev() {
+            if shelf.placed[at].stopping && !sending(&shelf.placed[at]) {
+                shelf.remove(at, true);
+            }
+        }
         shelf.retain(|p| {
             p.lasts(now_ms)
                 || (now_ms < p.expires_at_ms
@@ -419,7 +457,7 @@ impl State {
                         u.idle_ms < RESERVE_MS && lock(&self.uploads).writing.contains(&u.file)
                     }))
         });
-        shelf.ended.retain(|e| now_ms < e.expires_at_ms);
+        shelf.ended.retain(|e| e.lasts(now_ms));
         if ticked || !shelf.removing.is_empty() || (shelf.placed.len(), shelf.ended.len()) != before
         {
             self.save_shelf(&mut shelf)?;
@@ -496,9 +534,9 @@ impl State {
             return Ok(Err(asked.say(FULL)));
         }
         if asked.sender == from
-            && let Some(state) = shelf.terminal(from, asked.hold_id)
+            && let Some(over) = shelf.terminal(RESERVE, from, asked.hold_id)
         {
-            return Ok(Err(asked.say(state)));
+            return Ok(Err(over));
         }
         let Some(room) = shelf.room.filter(|_| asked.sender == from) else {
             return Ok(denied);
@@ -566,7 +604,7 @@ impl State {
                 .map(Box::new)
                 .map(Step::Say);
         }
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         let now_ms = clock();
         if message.op != RESERVE {
             return Ok(Step::Say(Box::new(
@@ -582,7 +620,7 @@ impl State {
         let mut question = None;
         if !known {
             // Before the signature, so that a refused one costs next to nothing.
-            let counted = lock(&self.strangers).count(address, now_ms);
+            let counted = lock(&self.strangers).count(RESERVE, address, now_ms);
             let may = counted && self.stranger_fits(&asked, address, &shelf)?;
             let mut seen = lock(&self.strangers);
             if !may || seen.asking.len() >= QUESTIONS || !seen.asking.insert(from.into()) {
@@ -625,7 +663,7 @@ impl State {
             HoldAnswer::Full => return no(FULL),
             HoldAnswer::Denied => return no(DENIED),
         };
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         let now_ms = clock();
         let mut shelf = self.live_shelf(now_ms)?;
         let known = match self.hold_admits(&asked, from, &shelf)? {
@@ -670,6 +708,7 @@ impl State {
             reserve_until_ms: expires_at_ms.min(now_ms.saturating_add(RESERVE_MS)),
             made_ms: now_ms,
             upload: None,
+            stopping: false,
         };
         let reply = placed.reply(RESERVE);
         shelf.placed.push(placed);
@@ -704,14 +743,23 @@ impl State {
         }
         let Some(at) = shelf.placed.iter().position(mine) else {
             let terminal = (sender == from)
-                .then(|| shelf.terminal(from, hold_id))
+                .then(|| shelf.terminal(&message.op, from, hold_id))
                 .flatten();
-            return Ok(say(terminal.unwrap_or(UNKNOWN)));
+            return Ok(terminal.unwrap_or_else(|| say(UNKNOWN)));
         };
         if message.op == STATUS {
             return Ok(shelf.placed[at].reply(STATUS));
         }
         debug_assert_eq!(message.op, STOP);
+        let file = shelf.placed[at].upload.as_ref().map(|u| u.file);
+        let delivery = file.and_then(|file| lock(&self.uploads).sending.get(&file).cloned());
+        if let Some(delivery) = delivery {
+            // The recipient may have saved it by now, so it is asked once more.
+            shelf.placed[at].stopping = true;
+            self.save_shelf(&mut shelf)?;
+            delivery.cancel();
+            return Ok(say("pending"));
+        }
         shelf.remove(at, true);
         self.save_shelf(&mut shelf)?;
         Ok(say(if shelf.pending(from, hold_id) {
@@ -897,10 +945,10 @@ mod tests {
         // Others push it out of the table of requests.
         for n in 0..ADDRESSES as u32 + 5 {
             let other = IpAddr::from((0x0a00_0000 + n).to_be_bytes());
-            assert!(lock(&state.strangers).count(Some(other), NOW + 1));
+            assert!(lock(&state.strangers).count(RESERVE, Some(other), NOW + 1));
         }
         assert!(lock(&state.strangers).asked.len() <= ADDRESSES);
-        assert!(!lock(&state.strangers).asked.contains_key(&one));
+        assert!(!lock(&state.strangers).asked.contains_key(&(RESERVE, one)));
         assert_eq!(ask(&state, &reserve(12, "a"), one, NOW + 1), FULL);
         // As after a restart: these two count for no address, but in all.
         state.strangers = std::sync::Mutex::default();
@@ -973,6 +1021,7 @@ mod tests {
                     hold_id: i.to_string(),
                     expires_at_ms: NOW + RESERVE_MS,
                     stopped: true,
+                    result: None,
                 });
             }
         }
@@ -1084,6 +1133,7 @@ mod tests {
                 hold_id: hold_id.into(),
                 expires_at_ms: NOW + RESERVE_MS,
                 stopped: true,
+                result: None,
             });
         }
         state.put(ROOM, &shelf).unwrap();
@@ -1107,6 +1157,7 @@ mod tests {
                 hold_id: format!("e{n}"),
                 expires_at_ms: NOW + RESERVE_MS,
                 stopped: true,
+                result: None,
             });
         }
         state.put(ROOM, &shelf).unwrap();

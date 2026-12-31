@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-31",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Apps can send again without connecting again",
+      "detail": "An app built on the Rust library can leave the connection to a device open for its next transfer. It closes by itself after a minute without use, on another network, or when the other device is gone.",
+      "href": "/docs/bindings#what-to-bind"
+    }
+  ]
+}

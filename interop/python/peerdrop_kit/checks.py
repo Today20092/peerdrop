@@ -428,6 +428,11 @@ def vectors():
         input |= {"totals": case["totals"], "steps": steps}
         expected = {"replies": [step["reply"] for step in case["steps"]]}
         yield hold("hold_room", input, "holder", "known", "totals", "steps", expected=expected)
+    for case in holds["pickups"]:
+        steps = [{k: v for k, v in step.items() if k != "reply"} for step in case["steps"]]
+        input = case | {"seed": holds["keys"]["recipient"]["secret_seed"], "steps": steps}
+        expected = {"replies": [step["reply"] for step in case["steps"]]}
+        yield hold("hold_pickup", input, "seed", "live", "auto", "known", "blocked", "steps", expected=expected)
 
 
 def scenarios():

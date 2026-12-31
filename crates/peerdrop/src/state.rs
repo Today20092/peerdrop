@@ -57,6 +57,14 @@ pub trait Storage: Send + Sync + 'static {
             })
     }
     fn remove(&self, key: &str) -> Result<()>;
+    /// Keeps every other process that uses this store out, until what it
+    /// returns is dropped. Held for a moment, while a record is read, changed
+    /// and written. A store that several processes open has to do this, or one
+    /// change can undo another. By default nothing is locked.
+    #[cfg(feature = "unstable-hold")]
+    fn exclusive(&self) -> Result<Box<dyn std::any::Any>> {
+        Ok(Box::new(()))
+    }
     /// Every key that starts with `prefix`.
     fn list(&self, prefix: &str) -> Result<Vec<String>>;
 }
@@ -136,11 +144,53 @@ impl Files {
     }
 }
 
+#[cfg(all(feature = "unstable-hold", windows))]
+fn lock_file(file: &std::fs::File) -> std::io::Result<()> {
+    match file.lock() {
+        // shortcut: some network drives have no locks, so there one process
+        // has to answer for a store; refuse them if that ever hurts.
+        // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_CALL_NOT_IMPLEMENTED
+        Err(error) if matches!(error.raw_os_error(), Some(1 | 50 | 120)) => Ok(()),
+        locked => locked,
+    }
+}
+
+/// `File::lock` does not know every Unix, such as Android.
+#[cfg(all(feature = "unstable-hold", unix))]
+fn lock_file(file: &std::fs::File) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    loop {
+        // SAFETY: the descriptor stays open for the call.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::EINTR) => {}
+            // shortcut: some network drives have no locks, so there one process
+            // has to answer for a store; refuse them if that ever hurts.
+            Some(libc::ENOLCK | libc::ENOSYS | libc::EOPNOTSUPP) => return Ok(()),
+            _ => return Err(error),
+        }
+    }
+}
+
 #[cfg(not(target_family = "wasm"))]
 impl Storage for Files {
     #[cfg(feature = "unstable-hold")]
     fn hold_directory(&self) -> Option<std::path::PathBuf> {
         Some(self.0.join("uploads"))
+    }
+
+    #[cfg(feature = "unstable-hold")]
+    fn exclusive(&self) -> Result<Box<dyn std::any::Any>> {
+        let mut options = std::fs::OpenOptions::new();
+        // Always this one file: one that is replaced locks nobody out.
+        let file = options.write(true).create(true).truncate(false);
+        let file = file.open(self.0.join("lock")).map_err(StateError::new)?;
+        // The system lets go of it when the file is closed, also after a crash.
+        lock_file(&file).map_err(StateError::new)?;
+        Ok(Box::new(file))
     }
 
     fn load(&self, key: &str) -> Result<Option<String>> {
@@ -261,7 +311,7 @@ pub struct State {
     /// the codes whose password is not made yet, by slot.
     pub(crate) codes: Arc<Mutex<crate::v2::Making>>,
     /// Held while it changes who is paired (v2 §11.3), or what depends on that
-    /// (v2 §11.11).
+    /// (v2 §11.11). Take it with [`alone`](State::alone).
     pub(crate) peers: Mutex<()>,
     #[cfg(feature = "unstable-hold")]
     pub(crate) sealing: Mutex<std::collections::HashSet<String>>,
@@ -270,6 +320,11 @@ pub struct State {
     pub(crate) strangers: Mutex<crate::v2::hold::Strangers>,
     #[cfg(feature = "unstable-hold")]
     pub(crate) uploads: Mutex<crate::v2::hold::Uploads>,
+    /// When it last looked for placements to forget.
+    #[cfg(feature = "unstable-hold")]
+    pub(crate) forgot_ms: Mutex<u64>,
+    #[cfg(all(feature = "unstable-hold", not(target_family = "wasm")))]
+    pub(crate) pickups: Mutex<crate::v2::hold::Pickups>,
 }
 
 /// How many paged offers may run at once, and how many of them for strangers.
@@ -314,6 +369,10 @@ impl State {
             strangers: Mutex::default(),
             #[cfg(feature = "unstable-hold")]
             uploads: Mutex::default(),
+            #[cfg(feature = "unstable-hold")]
+            forgot_ms: Mutex::default(),
+            #[cfg(all(feature = "unstable-hold", not(target_family = "wasm")))]
+            pickups: Mutex::default(),
         };
         // They hold names, so they go also if no large offer ever comes again.
         let _ = crate::v2::prune_manifests(&state);
@@ -322,6 +381,20 @@ impl State {
 
     pub(crate) fn storage(&self) -> &dyn Storage {
         &*self.storage
+    }
+
+    /// Holds off every other task and process that changes who is paired or what
+    /// depends on that. Never across an `await` or a question to the app.
+    #[cfg(feature = "unstable-hold")]
+    pub(crate) fn alone(&self) -> Result<(Box<dyn std::any::Any>, MutexGuard<'_, ()>)> {
+        let ours = lock(&self.peers);
+        Ok((self.storage.exclusive()?, ours))
+    }
+
+    /// Holds off every other task of this process that changes who is paired.
+    #[cfg(not(feature = "unstable-hold"))]
+    pub(crate) fn alone(&self) -> Result<MutexGuard<'_, ()>> {
+        Ok(lock(&self.peers))
     }
 
     /// The same store, for work that outlives a borrow of this state.
@@ -368,6 +441,16 @@ mod tests {
         let files = Files::open(dir.path()).unwrap();
         assert!(!old.exists() && new.exists());
         assert_eq!(files.load("kept").unwrap().as_deref(), Some("1"));
+    }
+
+    /// The lock file belongs to the experiment, so nobody else gets one.
+    #[test]
+    fn only_with_holding_do_processes_lock_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = State::new(Files::open(dir.path()).unwrap());
+        drop(state.alone().unwrap());
+        let locked = dir.path().join("lock").exists();
+        assert_eq!(locked, cfg!(feature = "unstable-hold"));
     }
 
     #[test]

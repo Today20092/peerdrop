@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
 from ..rules import _int
 from . import frames, hold, seal
-from .code import Records
+from .code import Records, whole
 from .frames import Malformed
 from .offer import _bool, _from
 
@@ -22,6 +22,9 @@ ANY = "any"
 ROOM = 32  # live permissions of one recipient that a sender keeps, so also the most that it gets
 NAMED = ROOM // 2 - 1  # holders for one sender: with `any`, the newest and the one before it fit the room
 REMEMBERED = 64  # ids of one recipient that were taken back
+HOUR, DAY = 3_600_000, 86_400_000
+KEPT = 30 * DAY  # a result, after the deadline of its placement
+NOES = 3  # of the person to one sender within a day: then a day of quiet
 
 
 def now_ms() -> int:
@@ -52,10 +55,11 @@ def _positive(value):
 CODE, ID, PEER = r"[a-z0-9_-]{1,64}", r"[A-Za-z0-9_-]{1,64}", r"[0-9a-f]{64}"
 message = frames.fields({
     "type": _text, "op": _form(CODE), "state?": _form(CODE), "permission_id?": _form(ID),
-    "hold_id?": _form(ID), "upload_id?": _form(ID), "sender?": _form(PEER), "recipient?": _form(PEER),
+    "hold_id?": _form(ID), "upload_id?": _form(ID), "pickup_id?": _form(ID), "sender?": _form(PEER), "recipient?": _form(PEER),
     "sealed_bytes?": _positive, "reserve_until_ms?": _int, "expires_at_ms?": _int,
     "permission?": frames.fields({"body": _text, "sig": _text}),
     "proof?": frames.fields({"body": _text, "sig": _text}),
+    "result?": frames.fields({"body": _text, "sig": _text}),
     "sealed_blake3?": _form(PEER), "envelope?": _text, "standby?": _bool, "max_rate?": _from(16_384),
 })  # fmt: skip
 
@@ -96,9 +100,11 @@ class Holding(Records):
     file, so that each act of its person is one stored step. `from-<peer>`: what one recipient gave."""
 
     kind = "holding"
+    _forgot = 0  # when `forget` last looked
 
     # --- The recipient ---
 
+    @whole
     def _given(self, now) -> tuple[dict[str, Choice], list[dict]]:
         record = self._read("given") or {"choices": {}, "permissions": []}
         choices = {s: Choice(**c | {"holders": tuple(c["holders"])}) for s, c in record["choices"].items()}
@@ -109,6 +115,7 @@ class Holding(Records):
             self._keep(choices, permissions)
         return choices, permissions
 
+    @whole
     def _keep(self, choices, permissions):
         """Marks as ended whatever the choices do not allow any more."""
         for p in permissions:
@@ -120,6 +127,7 @@ class Holding(Records):
                 p.pop("private", None)
         self._write("given", {"choices": {s: c._asdict() for s, c in choices.items()}, "permissions": permissions})
 
+    @whole
     def choose(self, me: str, sender: str, choice: Choice | None):
         """What the person of this peer, `me`, lets `sender` do; None turns it off. Every permission that
         allows more has ended when this returns. Then `Session.settle_holding` tells the sender. Invalid,
@@ -132,6 +140,7 @@ class Holding(Records):
             choices[sender] = choice
         self._keep(choices, permissions)
 
+    @whole
     def end_trust(self, peer: str):
         """The person ended the trust in `peer`, whichever part it had."""
         try:
@@ -156,6 +165,7 @@ class Holding(Records):
             for p in permissions
         )
 
+    @whole
     def due(self, seed: bytes, recipient: str, sender: str, findable: bool, now=None) -> list[dict]:
         """The requests for `sender`: each permission that was taken back, then the newest one for each
         holder, signed and stored here if it is missing or has less than half of the longest life left.
@@ -214,6 +224,7 @@ class Holding(Records):
             and p["expires_at_ms"] < ends
         )
 
+    @whole
     def settled(self, request: dict, reply: dict | None) -> bool:
         """Whether `sender` did what `request` asks. Any other reply counts as none."""
         op = request["op"]
@@ -224,9 +235,23 @@ class Holding(Records):
             self._keep(choices, [p for p in permissions if p["permission_id"] != request["permission_id"]])
         return True
 
+    def admits(self, holder: str, findable: bool, now) -> bool:
+        """Whether a live permission lets this holder in, also one that the person does not know."""
+        _, permissions = self._given(now)
+        return any(not p["ended"] and p["holder"] in (holder, ANY if findable else holder) for p in permissions)
+
+    @staticmethod
+    def _name(sender: str, hold_id: str) -> str:
+        return "accepted-" + seal._digest((sender + hold_id).encode()).hex()
+
+    def result(self, sender: str, hold_id: str) -> dict | None:
+        """What this recipient signed about this placement."""
+        return (self._read(self._name(sender, hold_id)) or {}).get("result")
+
     def _binding(self, verified):
+        """The name of the record of this placement, and what it has. Invalid if it is of another one."""
         ctx = verified.ctx
-        name = "accepted-" + seal._digest((verified.p.sender + ctx.hold_id).encode()).hex()
+        name = self._name(verified.p.sender, ctx.hold_id)
         binding = dict(
             holder=ctx.holder,
             permission=ctx.permission,
@@ -239,7 +264,61 @@ class Holding(Records):
             raise hold.Invalid("conflicting placement")
         return name, saved or {"binding": binding, "deadline": ctx.expires_at_ms}
 
+    @whole
+    def bind(self, verified, now, **original):
+        """Before the first `accept`: ties the pair to this placement. `original`: the `delivery` and
+        `item` that it is a copy of, and the `blake3` of that file. Invalid if it is over."""
+        name, record = self._binding(verified)
+        if "result" in record:
+            raise hold.Invalid("over")
+        self._bind(name, record | original, now)
+
+    def _bind(self, name, record, now):
+        # At most once an hour, as it reads the record of each.
+        if not (self.folder / f"{name}.json").exists() and not self._forgot <= now < self._forgot + HOUR:
+            self.forget(now)
+        self._write(name, record)
+
+    @whole
+    def settle(self, seed: bytes, verified, outcome: str, now) -> dict:
+        """The signed result of this placement, on disk before it returns: `outcome`, unless there is
+        one already."""
+        name, record = self._binding(verified)
+        if "result" not in record:
+            ctx, p = verified.ctx, verified.p
+            held = {"hold_id": ctx.hold_id, "recipient": p.recipient, "sender": p.sender}
+            record["result"] = hold.sign_result(seed, outcome, now or 0, **held, sealed_blake3=verified.t.hex())
+            if outcome == "declined":  # first: a crash in between counts one too many, and not too few
+                noes = (self._read(f"declined-{p.sender}") or {"at": []})["at"]
+                self._write(f"declined-{p.sender}", {"at": [*noes, now][-NOES:]})
+            self._bind(name, record, now)
+        return record["result"]
+
+    def declined_out(self, sender: str, now) -> bool:
+        """Whether the person said no to this sender too often lately."""
+        at = (self._read(f"declined-{sender}") or {"at": []})["at"]
+        # A time ahead of now is from a clock that was wrong.
+        return len(at) == NOES and at[-1] - at[0] < DAY and -hold.MAX_AHEAD_MS <= now - at[-1] < DAY
+
+    @whole
+    def forget(self, now=None):
+        """Removes the record of each placement 30 days after its deadline.
+
+        shortcut: reads them all, some milliseconds for each; index the deadlines if a store ever
+        keeps thousands.
+        """
+        now = now_ms() if now is None else now
+        if not now:
+            return
+        self._forgot = now
+        for file in self.folder.glob("accepted-*.json"):
+            if record := self._read(file.stem):
+                if record["deadline"] + KEPT <= now:
+                    file.unlink(missing_ok=True)
+
     def _opening_key(self, verified, now):
+        """The private key for this envelope, None if the permission is not live here. Invalid if it
+        would not cover the placement now either way."""
         ctx, p = verified.ctx, verified.p
         if not hold._integer(now) or not now:
             raise hold.Invalid("clock")
@@ -279,25 +358,19 @@ class Holding(Records):
         if not admitted(holder):
             raise hold.Invalid("admission")
         v = seal.verify(hold._public(seed), holder, hold_id, sender, permission, evidence)
-        name, record = self._binding(v)
-        if "result" in record:
-            return record["result"]
+        if result := self._binding(v)[1].get("result"):
+            return result
         if not allowed(v) or not seal.usable(v.p.seal_key):
             raise hold.Invalid("policy")
         now = clock()
-        # A policy callback can itself record a decision. Recheck before writing.
-        name, record = self._binding(v)
-        if "result" in record:
-            return record["result"]
-        key = self._opening_key(v, now)
-        if key is None or decline:
-            outcome = "withdrawn" if key is None else "declined"
-            record["result"] = hold.sign_result(
-                seed, outcome, now, hold_id=hold_id, recipient=v.p.recipient, sender=sender, sealed_blake3=v.t.hex()
-            )
-            self._write(name, record)
-            return record["result"]
-        self._write(name, record)
+        with self.lock:
+            # A policy callback can itself record a decision. Recheck before writing.
+            if result := self._binding(v)[1].get("result"):
+                return result
+            key = self._opening_key(v, now)
+            if key is None or decline:
+                return self.settle(seed, v, "withdrawn" if key is None else "declined", now)
+            self.bind(v, now)
         item = seal._open(v, key, source, partial)
         if (
             not admitted(holder)
@@ -317,6 +390,7 @@ class Holding(Records):
         read = (hold.read_permission(statement, recipient) for statement in record["permissions"])
         return [p for p in read if p.expires_at_ms > now]
 
+    @whole
     def answer(self, request: dict, me: str, recipient: str, known: bool, now=None) -> dict | None:
         """The reply to `request`, on disk before it returns. None for an op that this peer does not
         know. `known`: whether its person knows the recipient; for any other it stores nothing."""

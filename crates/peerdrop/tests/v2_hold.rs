@@ -2,6 +2,8 @@
 //! `hold-v2.json`, which the Python peer takes too.
 #![allow(clippy::unwrap_used)]
 
+use std::sync::Arc;
+
 use iroh::SecretKey;
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::{Memory, State};
@@ -165,7 +167,63 @@ fn a_holder_replies_to_each_request() {
                 _ => None,
             };
             let reply = match reply {
-                Some(reply) => json!(reply.map(Message::Hold)),
+                Some(reply) => json!(reply.map(|reply| Message::Hold(Box::new(reply)))),
+                None => json!("malformed"),
+            };
+            assert_eq!(reply, step["reply"], "{}: {step}", case["name"]);
+        }
+    }
+}
+
+/// Before any offer: whether the file may come, and what is signed instead.
+#[tokio::test]
+async fn a_recipient_replies_to_each_holder() {
+    let all = all();
+    let me = recipient(&all);
+    let private = text(&all["sealing"], "recipient_private").as_bytes();
+    let private = data_encoding::HEXLOWER.decode(private).unwrap();
+    let private: [u8; 32] = private.try_into().unwrap();
+    for case in all["pickups"].as_array().unwrap() {
+        let state = Arc::new(State::new(Memory::default()));
+        let steps = case["steps"].as_array().unwrap();
+        let start = number(&steps[0], "now_ms");
+        let ids = |name: &str| {
+            let ids = case[name].as_array().unwrap().iter();
+            ids.map(|id| id.as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        for id in ids("known").into_iter().chain(ids("blocked")) {
+            let link = Link::new(id.clone(), Mode::Push);
+            state.import_paired(link, &id, 1).unwrap();
+        }
+        for id in ids("blocked") {
+            state.unpair(&id).unwrap();
+        }
+        for live in case["live"].as_array().unwrap() {
+            let live = serde_json::from_value(live.clone()).unwrap();
+            let id = me.public().to_string();
+            state.give_as_vector(&id, &live, private, start).unwrap();
+        }
+        let auto = case["auto"].as_bool().unwrap();
+        for step in steps {
+            let (from, now) = (text(step, "from"), number(step, "now_ms"));
+            let reply = match Message::parse(step["message"].to_string().as_bytes()) {
+                Ok(Message::Hold(asked)) => {
+                    let reply = state.answer_pickup_at(&me, auto, &asked, from, now);
+                    match reply.await.ok() {
+                        // With nothing of its own, it answers as a holder.
+                        Some(None) if asked.op == "status" => {
+                            let app = (HoldAnswer::Denied, None);
+                            let me = me.public().to_string();
+                            state.answer_hold_at(&asked, &me, from, app, now).ok()
+                        }
+                        reply => reply,
+                    }
+                }
+                _ => None,
+            };
+            let reply = match reply {
+                Some(reply) => json!(reply.map(|reply| Message::Hold(Box::new(reply)))),
                 None => json!("malformed"),
             };
             assert_eq!(reply, step["reply"], "{}: {step}", case["name"]);
@@ -186,7 +244,7 @@ fn a_sender_replies_to_each_request() {
                 _ => Err(Invalid),
             };
             let reply = match reply {
-                Ok(reply) => json!(reply.map(Message::Hold)),
+                Ok(reply) => json!(reply.map(|reply| Message::Hold(Box::new(reply)))),
                 Err(Invalid) => json!("malformed"),
             };
             assert_eq!(reply, step["reply"], "{}: {step}", case["name"]);

@@ -7,21 +7,19 @@ An experiment, off unless a person turns it on. Only a separate marked offer car
 import asyncio
 import ipaddress
 import secrets
-import threading
 import time
 from collections import Counter
 from pathlib import Path
-from contextlib import suppress
-from functools import wraps
+from contextlib import contextmanager, suppress
 from typing import NamedTuple
 
 from . import hold, seal
-from .code import Records
+from .code import Records, whole
 from .frames import Malformed
-from .holding import TYPE, Holding, now_ms
+from .holding import DAY, HOUR, KEPT, TYPE, Holding, now_ms
+from .pause import Stop, Stops
 
 OPS = ("reserve", "status", "stop", "commit")
-HOUR, DAY = 3_600_000, 86_400_000
 LASTS = 900_000  # a reservation without an upload: 15 minutes
 LONGEST = 30 * DAY  # from a reservation to its deadline
 ANSWER = 10  # seconds that the app has
@@ -93,6 +91,18 @@ def _lasts(placed: dict, now) -> bool:
     return now < placed["reserve_until_ms"] <= now + LASTS
 
 
+def _over(request, ended) -> dict:
+    """The reply about a placement that is over: a result that the recipient signed says how."""
+    if "result" in ended:
+        return _reply(request, "ended") | {"result": ended["result"]}
+    return _reply(request, ended["deleting"])
+
+
+def _echoes(request, reply) -> bool:
+    """Whether it is a reply to this request at all."""
+    return bool(reply) and all(reply.get(k) == request[k] for k in ("op", "hold_id", "sender"))
+
+
 def _reply(request, state, placed=None) -> dict:
     if placed and "file" in placed:
         state = "held" if "evidence" in placed else "partial"
@@ -112,8 +122,28 @@ def check(request: dict):
         needed += ["recipient", "upload_id", "sealed_bytes", "expires_at_ms", "permission"]
     if request["op"] == "commit":
         needed += ["upload_id", "proof", "sealed_blake3", "envelope", "standby"]
+    if request["op"] == "present":
+        needed += ["pickup_id", "permission", "proof", "envelope"]
     if missing := [name for name in needed if name not in request]:
         raise Malformed(f"no {missing[0]}")
+
+
+class PerAddress:
+    """Counts the requests of strangers. In a table of fixed size, which forgets the oldest."""
+
+    def __init__(self):
+        self.hours = {}  # address -> [when its hour started, requests since]
+
+    def may_ask(self, address, now) -> bool:
+        """Counts one request from `address`."""
+        hour = self.hours.get(address)
+        if not hour or not hour[0] <= now < hour[0] + HOUR:
+            self.hours.pop(address, None)
+            if len(self.hours) >= ADDRESSES:
+                del self.hours[min(self.hours, key=lambda a: self.hours[a][0])]
+            hour = self.hours[address] = [now, 0]
+        hour[1] += 1
+        return hour[1] <= REQUESTS
 
 
 class Room(Records):
@@ -126,11 +156,12 @@ class Room(Records):
         super().__init__(home)
         self.trust = None  # a `Trust`: whom the person knows. It sets it.
         self._from = {}  # (sender, hold_id) -> the address, while this process runs
-        self._requests = {}  # address -> [when its hour started, requests since]
+        self._requests = PerAddress()
         self._asking = set()  # the unknown senders about which the app is asked now
 
         self._ended = []
         self._writing = set()
+        self._delivering: dict[str, Stops] = {}  # file name -> what stops its pick-up
         self._idle = {}
         self.rates = {}
         self._turns = {}
@@ -141,6 +172,7 @@ class Room(Records):
             raise ValueError("bad private file name")
         return self.folder / f"{name}.sealed"
 
+    @whole
     def _load(self, now=None) -> tuple[Totals | None, list[dict]]:
         record = self._read("room") or {"totals": None, "placed": []}
         totals = Totals(**record["totals"]) if record["totals"] else None
@@ -149,7 +181,7 @@ class Room(Records):
         if now is None:
             return totals, placed
         past = len(self._ended)
-        self._ended = [e for e in self._ended if now < e["expires_at_ms"]]
+        self._ended = [e for e in self._ended if now < e["expires_at_ms"] + (KEPT if "result" in e else 0)]
         changed = len(self._ended) != past
         for p in placed:
             if "deleting" in p:
@@ -183,6 +215,7 @@ class Room(Records):
             self._store(totals, placed)
         return totals, placed
 
+    @whole
     def trim_ended(self):
         self._store(*self._load())
 
@@ -204,14 +237,18 @@ class Room(Records):
             if "deleting" not in p:
                 continue
             self._writing.discard(p["file"])
+            if stops := self._delivering.get(p["file"]):
+                stops.add(Stop("cancel"))  # it goes once that is over
+                continue
             try:
                 self.path(p).unlink(missing_ok=True)
             except OSError:
                 continue
             self._idle.pop(p["file"], None)
             placed.remove(p)
-            if "evidence" in p and p["deleting"] != "unknown":
-                self._ended.append({k: p[k] for k in ("sender", "hold_id", "expires_at_ms", "deleting")})
+            if "result" in p or "evidence" in p and p["deleting"] != "unknown":
+                fields = ("sender", "hold_id", "expires_at_ms", "deleting", "result")
+                self._ended.append({k: p[k] for k in fields if k in p})
             save()
         here = {_key(p) for p in placed}
         self._from = {key: addr for key, addr in self._from.items() if key in here}
@@ -219,6 +256,7 @@ class Room(Records):
             self.rates.pop(key)
             self._turns.pop(key, None)
 
+    @whole
     def open(self, totals: Totals | None):
         """Turning off a switch also deletes the uploads and held files that it covered."""
         try:
@@ -247,6 +285,7 @@ class Room(Records):
     def held(self):
         return sum("evidence" in p for p in self._load()[1])
 
+    @whole
     def free(self, sender: str, hold_id=None):
         """Unpair the sender or drop just one placement."""
         totals, placed = self._load()
@@ -256,12 +295,87 @@ class Room(Records):
         if any("deleting" in p for p in placed):
             self._store(totals, placed)
 
-    def _terminal(self, request, sender):
+    def _terminal(self, request, sender, placed):
         if request["sender"] == sender:
-            for e in self._ended:
+            for e in (*self._ended, *(p for p in placed if "result" in p)):
                 if _key(e) == _key(request):
-                    return _reply(request, e["deleting"])
+                    return _over(request, e)
         return None
+
+    # --- Pick-up by the recipient ---
+
+    @whole
+    def present(self, sender, hold_id, recipient) -> dict | str:
+        """What to show `recipient` to have it take this file, the same at every attempt. Or its
+        result, if this room has it."""
+        totals, placed = self._load(now_ms())
+        for e in (*self._ended, *placed):
+            if _key(e) != (sender, hold_id):
+                continue
+            if "result" in e:
+                return hold.outcome(e["result"])
+            if "deleting" in e or "evidence" not in e or e["request"]["recipient"] != recipient:
+                break
+            if "pickup_id" not in e:
+                e["pickup_id"] = secrets.token_urlsafe(16)
+                self._store(totals, placed)
+            return {
+                "type": TYPE,
+                "op": "present",
+                "hold_id": hold_id,
+                "sender": sender,
+                "pickup_id": e["pickup_id"],
+                "permission": e["request"]["permission"],
+                **e["evidence"],
+            }
+        raise ValueError("this room has no such file for that peer")
+
+    @whole
+    def presented(self, request, reply) -> str | None:
+        """Takes the recipient's reply. With a valid result the file goes, in one stored step."""
+        if not _echoes(request, reply):
+            return None
+        if reply.get("state") in ("ready", "later"):
+            return reply["state"]
+        totals, placed = self._load()
+        p = next((p for p in placed if _key(p) == _key(request) and "evidence" in p), None)
+        if not p or reply.get("state") != "ended":
+            return None
+        try:
+            held = {"hold_id": p["hold_id"], "recipient": p["request"]["recipient"], "sender": p["sender"]}
+            outcome = hold.read_result(reply.get("result"), **held, sealed_blake3=p["digest"])
+        except hold.Invalid:
+            return None
+        p.update(deleting="ended", result=reply["result"])
+        self._store(totals, placed)
+        return outcome
+
+    @contextmanager
+    def delivering(self, request):
+        """The path of the file and what stops its pick-up, or two None if that can't start now. A stop
+        or the deadline deletes the file only after this."""
+        with self.lock:
+            _, placed = self._load(now_ms())
+            p = next((p for p in placed if _key(p) == _key(request) and "deleting" not in p), None)
+            stops = Stops()
+            if p and p["file"] not in self._delivering:
+                self._delivering[p["file"]] = stops
+            else:
+                p = None
+        try:
+            yield (self.path(p), stops) if p else (None, None)
+        finally:
+            if p:
+                del self._delivering[p["file"]]
+                with suppress(OSError, ValueError):  # `maintain` tries again
+                    self.taken()
+
+    async def watch(self):
+        """Has the deadline of a file end its pick-up in time."""
+        while True:
+            with suppress(OSError, ValueError):
+                self.taken()
+            await asyncio.sleep(1)
 
     def set_rate(self, placement, rate):
         """Bytes per second for (sender, hold_id), or None for the whole room."""
@@ -275,7 +389,7 @@ class Room(Records):
 
     async def maintain(self):
         # Discard orphaned private files only after a successful record read.
-        with suppress(OSError, ValueError):
+        with suppress(OSError, ValueError), self.lock:
             _, placed = self._load()
             owned = {self.path(p) for p in placed if "file" in p}
             for file in self.folder.glob("*.sealed"):
@@ -293,7 +407,7 @@ class Room(Records):
         """Checks 1 and 2: a reply if there is one already, and whether the person knows the sender."""
         denied = _reply(request, "denied")
         known = self._knows(sender)
-        if terminal := self._terminal(request, sender):
+        if terminal := self._terminal(request, sender, placed):
             return terminal, known
         if request["sender"] != sender or not totals or self.trust and self.trust.revoked(sender):
             return denied, known
@@ -321,17 +435,6 @@ class Room(Records):
             and used + request["sealed_bytes"] <= totals.strangers_bytes
         )
 
-    def _may_ask(self, address, now) -> bool:
-        """Counts one request of a stranger from `address`."""
-        hour = self._requests.get(address)
-        if not hour or not hour[0] <= now < hour[0] + HOUR:
-            self._requests.pop(address, None)
-            if len(self._requests) >= ADDRESSES:
-                del self._requests[min(self._requests, key=lambda a: self._requests[a][0])]
-            hour = self._requests[address] = [now, 0]
-        hour[1] += 1
-        return hour[1] <= REQUESTS
-
     @staticmethod
     def _permission(request, me, now) -> hold.Permission | None:
         """The permission of this request, if it covers the placement."""
@@ -342,6 +445,7 @@ class Room(Records):
                 return permission
         return None
 
+    @whole
     def _look(self, request, me, sender, now):
         totals, placed = self._load(now)
         for p in placed:
@@ -350,7 +454,9 @@ class Room(Records):
             if request["op"] == "stop":
                 p.setdefault("deleting", "stopped")
                 self._store(totals, placed)
-                return _reply(request, "pending" if p in placed else p["deleting"])
+                return _reply(request, "pending") if p in placed and "result" not in p else _over(request, p)
+            if "result" in p:
+                return _over(request, p)
             if "deleting" in p:
                 return None
             if request["op"] == "status":
@@ -381,8 +487,9 @@ class Room(Records):
             p["evidence"] = evidence
             self._store(totals, placed)
             return _reply(request, "held", p)
-        return self._terminal(request, sender) or _reply(request, "unknown")
+        return self._terminal(request, sender, placed) or _reply(request, "unknown")
 
+    @whole
     def _reserve(self, request, me, sender, address, answer: Answer, free, now) -> tuple[dict, bool]:
         """Check 6, after the app's yes. Nothing in here waits, so no other request comes between."""
         totals, placed = self._load(now)
@@ -430,7 +537,7 @@ class Room(Records):
         if reply:
             return reply, False
         if not known:  # before the signature, so that a refused one costs next to nothing
-            may = self._may_ask(address, now) and self._stranger_fits(request, address, totals, here)
+            may = self._requests.may_ask(address, now) and self._stranger_fits(request, address, totals, here)
             if not may or sender in self._asking or len(self._asking) >= QUESTIONS:
                 return _reply(request, "full"), False
         permission = self._permission(request, me, now)
@@ -461,31 +568,19 @@ class Room(Records):
         return self._reserve(request, me, sender, address, answer, free(), clock())
 
 
-OVER = ("denied", "gone", "expired")
+OVER = ("denied", "gone", "expired", *hold.OUTCOMES)
 
 
 def _uncertain_copy(p):
     return (p.get("commit_sent") or p.get("confirmed")) and p["state"] not in OVER
 
 
-def _whole(step):
-    @wraps(step)
-    def locked(self, *args, **kwargs):
-        with self._lock:
-            return step(self, *args, **kwargs)
-
-    return locked
-
-
 class Placements(Records):
     """What this sender asked of holders, on disk before it is sent. Each has a `state`: `reserving`,
-    `reserved`, `full`, `denied`, `stopping`, `gone` (the holder has nothing of it) or `expired`."""
+    `reserved`, `full`, `denied`, `stopping`, `gone` (the holder has nothing of it), `expired`, or the
+    `outcome` that the recipient signed."""
 
     kind = "holding"
-
-    def __init__(self, home):
-        super().__init__(home)
-        self._lock = threading.RLock()  # `segments` runs in a worker thread, beside the event loop
 
     def _load(self, now) -> dict[str, dict]:
         sent = (self._read("sent") or {"placements": {}})["placements"]
@@ -500,7 +595,7 @@ class Placements(Records):
             self._store(kept)
         return kept
 
-    @_whole
+    @whole
     def invalidate_restored_holds(self):
         """Before using a restored store. Retry on failure before doing anything else."""
         holding = Holding(self.folder.parent)
@@ -520,7 +615,7 @@ class Placements(Records):
                 p.pop("secret", None)
         self._write("sent", {"placements": sent})
 
-    @_whole
+    @whole
     def all(self, now=None) -> dict[str, dict]:
         now = now_ms() if now is None else now
         sent = self._load(now)
@@ -537,7 +632,7 @@ class Placements(Records):
             me, holder, recipient, seal.sealed_bytes(description["size"]), expires_at_ms, snapshot=description
         )
 
-    @_whole
+    @whole
     def place(self, me, holder, recipient, sealed_bytes, expires_at_ms, now=None, *, snapshot=None) -> str | None:
         """The `hold_id` of a new placement, for `Session.settle_hold`. None if no permission of the
         recipient covers it: then nobody is asked."""
@@ -591,7 +686,7 @@ class Placements(Records):
             raise
         return evidence
 
-    @_whole
+    @whole
     def _begin(self, id, seed, snapshot, source):
         now = now_ms()
         sent = self._load(now)
@@ -624,7 +719,7 @@ class Placements(Records):
             self.stop(id)
             raise
 
-    @_whole
+    @whole
     def _finish(self, id, p, evidence, snapshot, source):
         now = now_ms()
         sent = self._load(now)
@@ -639,7 +734,7 @@ class Placements(Records):
             sent[id]["evidence"] = evidence
             self._store(sent)
 
-    @_whole
+    @whole
     def commit(self, id, now=None):
         """Record a possible hand-off before the first byte of commit can leave."""
         now = now_ms() if now is None else now
@@ -665,7 +760,7 @@ class Placements(Records):
             **p["evidence"],
         }
 
-    @_whole
+    @whole
     def finish_sealing(self, id, state):
         """Only after the holder confirms a complete copy. A lost reply leaves the key intact."""
         sent = self._load(now_ms())
@@ -674,7 +769,7 @@ class Placements(Records):
         sent[id]["confirmed"] = state
         self._store(sent)
 
-    @_whole
+    @whole
     def stop(self, id: str, now=None):
         """The person or the app wants it stopped. `Session.settle_hold` tells the holder."""
         sent = self._load(now_ms() if now is None else now)
@@ -682,7 +777,7 @@ class Placements(Records):
             sent[id]["state"] = "stopping"
             self._store(sent)
 
-    @_whole
+    @whole
     def due(self, id: str, now=None) -> dict | None:
         """What to say to its holder now."""
         now = now_ms() if now is None else now
@@ -710,19 +805,29 @@ class Placements(Records):
         op = "stop" if placement["state"] == "stopping" else "status"
         return {"type": TYPE, "op": op, "hold_id": id, "sender": request["sender"]}
 
-    @_whole
+    @whole
     def heard(self, request: dict, reply: dict | None, now=None) -> bool:
         """Takes the holder's reply to `request`. False if it counts as none."""
         now = now_ms() if now is None else now
-        names = ("op", "hold_id", "sender")
-        if not reply or [reply.get(k) for k in names] != [request[k] for k in names]:
+        if not reply or not _echoes(request, reply):
             return False
         sent = self._load(now)
         placement = sent.get(request["hold_id"])
         if not placement:
             return False
         was, said = placement["state"], (request["op"], reply.get("state"))
-        if said[1] in ("held", "partial") and said[0] in ("reserve", "status", "commit"):
+        if said[1] == "ended":
+            r = placement["request"]
+            held = {k: r[k] for k in ("hold_id", "recipient", "sender")}
+            try:  # whoever brought it
+                outcome = hold.read_result(reply.get("result"), **held, sealed_blake3=placement.get("digest", ""))
+            except hold.Invalid:
+                return False
+            if was not in hold.OUTCOMES or outcome == "saved":  # which wins over any other
+                placement.update(state=outcome, result=reply["result"])
+        elif was in hold.OUTCOMES:
+            return True  # a holder can't take it back
+        elif said[1] in ("held", "partial") and said[0] in ("reserve", "status", "commit"):
             if (
                 reply.get("upload_id") != placement["request"]["upload_id"]
                 or reply.get("expires_at_ms") != placement.get("expires_at_ms")
