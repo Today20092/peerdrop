@@ -4,6 +4,9 @@
 
 mod common;
 
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,7 +23,7 @@ use peerdrop::wire::{DeclineReason, Profile};
 use peerdrop::{
     Accepted, Error, FolderOptions, Host, Incoming, NodeOptions, ReceiveReport, Server,
 };
-use serde_json::Map;
+use serde_json::{Map, Value, json};
 
 const HOLDER: u8 = 9;
 
@@ -68,8 +71,8 @@ impl Host for App {
         &self,
         _: &str,
         kind: &str,
-        _: Map<String, serde_json::Value>,
-    ) -> BoxFuture<Option<Map<String, serde_json::Value>>> {
+        _: Map<String, Value>,
+    ) -> BoxFuture<Option<Map<String, Value>>> {
         self.heard.lock().unwrap().push(kind.to_owned());
         Box::pin(async { None })
     }
@@ -341,6 +344,217 @@ async fn give_and_take_back(seed: u8, fault: Fault, what: &str) -> bool {
 fn wanted_is_on(recipient: &Device) -> bool {
     let choice = recipient.state().holder_choice(&id(S)).unwrap();
     choice.is_some()
+}
+
+/// A Python peer at 127.0.0.1 that does what it is told, one JSON line each.
+const PYTHON: &str = r#"
+import asyncio, json, sys
+from pathlib import Path
+sys.path.insert(0, str(Path.cwd()))
+from iroh import iroh_ffi as iroh
+from peerdrop_py import rules
+from peerdrop_py.peer import Peer
+from peerdrop_py.v2 import persistent
+from peerdrop_py.v2.holding import Choice
+
+options = iroh.EndpointOptions
+iroh.EndpointOptions = lambda **given: options(**given | {"bind_addr": "127.0.0.1:0"})
+
+async def main():
+    peer = await Peer.open(Path(sys.argv[1]), True)
+    peer.holding, met = True, asyncio.Queue()
+
+    async def connected(session, first):
+        met.put_nowait(session)
+        await session.run(first)
+
+    async def ask(message):
+        """The reply to one message, or how the stream ended without one."""
+        async with session._operation() as control:
+            await control.say({"type": "x-peerdrop-hold", **message})
+            try:
+                return await control.hear(10)
+            except rules.Lost as end:
+                return type(end).__name__
+
+    peer.connected = connected
+    serving = asyncio.create_task(peer.serve())
+    session, said = None, {"id": peer.id, "addr": peer.endpoint.bound_sockets()[0]}
+    while True:
+        print(json.dumps(said), flush=True)
+        line = await asyncio.to_thread(sys.stdin.readline)
+        if not line:
+            break
+        order, *args = json.loads(line)
+        said = None
+        if order == "connect":
+            link = rules.Link(args[0], "push", [], [args[1]], None)
+            session = await persistent.connect(peer, link)
+        elif order == "met":
+            session = await met.get()
+        elif order == "pair":
+            peer.trust.pin(args[0], [], "a phone")
+        elif order == "choose":
+            sender, holders = args
+            peer.holds.choose(sender, Choice(tuple(holders), False, 1000) if holders else None)
+        elif order == "settle":
+            said = await session.settle_holding()
+        elif order == "usable":
+            said = [p.holder for p in peer.holds.usable(args[0])]
+        elif order == "ask":
+            said = await ask(args[0])
+    serving.cancel()
+    await peer.endpoint.close()
+
+asyncio.run(main())
+"#;
+
+struct Python {
+    child: Child,
+    orders: Option<ChildStdin>,
+    replies: BufReader<ChildStdout>,
+    id: String,
+    addr: std::net::SocketAddr,
+}
+
+impl Python {
+    fn start(home: &Path) -> Self {
+        let script = home.join("peer.py");
+        std::fs::write(&script, PYTHON).unwrap();
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../interop/python");
+        let mut child = Command::new("uv")
+            .args(["run", "--frozen", "python"])
+            .args([&script, &home.join("home")])
+            .current_dir(folder)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut replies = BufReader::new(child.stdout.take().unwrap());
+        let hello = Self::reply(&mut replies);
+        Self {
+            orders: child.stdin.take(),
+            child,
+            replies,
+            id: hello["id"].as_str().unwrap().into(),
+            addr: hello["addr"].as_str().unwrap().parse().unwrap(),
+        }
+    }
+
+    fn reply(replies: &mut BufReader<ChildStdout>) -> Value {
+        let mut line = String::new();
+        replies.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).expect("the Python peer still runs")
+    }
+
+    fn order(&mut self, order: &Value) -> Value {
+        // The tasks of this side go on while the thread waits.
+        tokio::task::block_in_place(|| {
+            writeln!(self.orders.as_mut().unwrap(), "{order}").unwrap();
+            Self::reply(&mut self.replies)
+        })
+    }
+}
+
+impl Drop for Python {
+    fn drop(&mut self) {
+        // The end of its input ends it.
+        self.orders.take();
+        let _ = self.child.wait();
+    }
+}
+
+/// What this peer hears after `message` on a new control stream of `conn`: the
+/// frame of a reply, or how the stream ended without one.
+async fn raw(conn: &Connection, message: &Value) -> Result<Vec<u8>, String> {
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    let text = message.to_string();
+    let length = u32::try_from(text.len()).unwrap().to_be_bytes();
+    send.write_all(&length).await.unwrap();
+    send.write_all(text.as_bytes()).await.unwrap();
+    let _ = send.finish();
+    let heard = tokio::time::timeout(SOON, recv.read_to_end(1 << 16)).await;
+    heard.unwrap().map_err(|error| error.to_string())
+}
+
+/// A live session between the two implementations, in all four ways.
+#[tokio::test(flavor = "multi_thread")]
+async fn rust_and_python_give_a_permission_and_take_it_back() {
+    for rust_connects in [true, false] {
+        for rust_is_recipient in [true, false] {
+            let what = format!("connects {rust_connects}, recipient {rust_is_recipient}");
+            let home = tempfile::tempdir().unwrap();
+            let rust = Device::new(R).await;
+            let mut python = tokio::task::block_in_place(|| Python::start(home.path()));
+            let there = python.id.clone();
+            let mut raw_conn = None;
+            let session = if rust_connects {
+                let addr = EndpointAddr::new(there.parse().unwrap()).with_ip_addr(python.addr);
+                let conn = rust.endpoint.connect(addr, v2::ALPN).await.unwrap();
+                raw_conn = Some(conn.clone());
+                let me = profile();
+                let listed = [X_PEERDROP_HOLD];
+                let session = Session::open_with(conn, id(R), Some(&me), &listed);
+                let session = session.await.unwrap().keep(rust.app.clone()).unwrap();
+                python.order(&json!(["met"]));
+                session
+            } else {
+                let at = rust.endpoint.bound_sockets()[0].to_string();
+                python.order(&json!(["connect", id(R), at]));
+                until("the session of the Rust peer", || {
+                    !rust.app.sessions.lock().unwrap().is_empty()
+                })
+                .await;
+                rust.app.sessions.lock().unwrap().pop().unwrap()
+            };
+
+            if rust_is_recipient {
+                let choose = |choice| rust.state().choose_holders(&id(R), &there, choice);
+                let rust_key = key(R);
+                let settle = || session.settle_holding(rust.state(), &rust_key);
+                let usable = json!(["usable", id(R)]);
+                choose(Some(choice(false))).unwrap();
+                // Not paired yet.
+                assert!(!settle().await.unwrap(), "{what}");
+                assert_eq!(python.order(&usable), json!([]), "{what}");
+                python.order(&json!(["pair", id(R)]));
+                assert!(settle().await.unwrap(), "{what}");
+                assert_eq!(python.order(&usable), json!([id(HOLDER)]), "{what}");
+                choose(None).unwrap();
+                assert!(settle().await.unwrap(), "{what}");
+                assert_eq!(python.order(&usable), json!([]), "{what}");
+                if let Some(conn) = &raw_conn {
+                    let mut asked = json!({"type": X_PEERDROP_HOLD, "op": "later"});
+                    assert_eq!(raw(conn, &asked).await, Ok(vec![]), "{what}");
+                    asked["op"] = json!("revoke");
+                    let refused = raw(conn, &asked).await;
+                    assert!(refused.is_err(), "{what}: {refused:?}");
+                }
+            } else {
+                let usable = || {
+                    let all = rust.state().hold_permissions(&there).unwrap();
+                    all.into_iter().map(|(_, p)| p.holder).collect::<Vec<_>>()
+                };
+                python.order(&json!(["choose", id(R), [id(HOLDER)]]));
+                assert_eq!(python.order(&json!(["settle"])), json!(false), "{what}");
+                assert_eq!(usable(), [], "{what}");
+                let link = Link::new(there.clone(), Mode::Push);
+                rust.state().import_paired(link, "Phone", 1).unwrap();
+                assert_eq!(python.order(&json!(["settle"])), json!(true), "{what}");
+                assert_eq!(usable(), [Holder::Named(id(HOLDER))], "{what}");
+                python.order(&json!(["choose", id(R), []]));
+                assert_eq!(python.order(&json!(["settle"])), json!(true), "{what}");
+                assert_eq!(usable(), [], "{what}");
+                // `Ended` is a finished stream, and `Lost` one that was reset.
+                for (op, end) in [("later", "Ended"), ("revoke", "Lost")] {
+                    let heard = python.order(&json!(["ask", {"op": op}]));
+                    assert_eq!(heard, json!(end), "{what}: {op}");
+                }
+            }
+            // Neither a missing reply nor a malformed request ended the session.
+            assert!(session.check("unknown").await.is_ok(), "{what}");
+        }
+    }
 }
 
 /// Over a `Node`, which every network can reach.
