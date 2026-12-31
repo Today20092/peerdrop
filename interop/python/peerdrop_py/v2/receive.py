@@ -183,6 +183,8 @@ class Serving:
         if self.peer.previews:
             ours["capabilities"] = [*ours["capabilities"], capability.X_PREVIEW]
         ours["capabilities"] += capability.metadata(self.peer.metadata)
+        if self.peer.holding:
+            ours["capabilities"].append(capability.X_PEERDROP_HOLD)
         negotiated = Negotiated(self.from_id, ours, first)
         if not await route.reached(self.conn, route.CONTROL_PATH, negotiated.routes.control_on):
             return await self.control.say(no_route)

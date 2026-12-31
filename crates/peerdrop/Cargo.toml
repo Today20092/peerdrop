@@ -24,7 +24,7 @@ lan-quic = ["dep:noq", "dep:rcgen", "dep:rustls", "dep:webpki"]
 # The same over TCP, for a network that blocks UDP.
 lan-tcp = ["lan-quic", "dep:tokio-rustls"]
 # An experiment without an outside review, and outside the promise of a stable API (docs/versioning.md):
-# the signed statements of x-peerdrop-hold (§11.11).
+# the signed statements of x-peerdrop-hold, and giving and taking back a permission (§11.11).
 unstable-hold = []
 
 [dependencies]
@@ -117,6 +117,10 @@ required-features = ["relay-server"]
 
 [[test]]
 name = "v2_hold"
+required-features = ["unstable-hold"]
+
+[[test]]
+name = "v2_hold_give"
 required-features = ["unstable-hold"]
 
 [[test]]

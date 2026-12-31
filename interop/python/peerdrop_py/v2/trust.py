@@ -5,6 +5,7 @@ import asyncio
 import time
 
 from .code import Records
+from .holding import Holding
 from .identity import _shown, fingerprint
 from .link import Link
 
@@ -57,9 +58,14 @@ class Trust(Records):
 
     def unpair(self, id: str) -> bool:
         """Ends the trust at once, on this side only. The record stays, so that this peer is kept
-        out also where a stranger may ask. False if it was not paired."""
-        if record := self.paired(id):
-            self._write(id, record | {"trust": "revoked", "revoked": time.time()})
+        out also where a stranger may ask. False if it was not paired. Permissions that depend on
+        that trust end first (§11.11), so that a crash leaves none of a peer that is out. If that
+        fails, the trust ends all the same, and then the error comes."""
+        try:
+            Holding(self.folder.parent).end_trust(id)
+        finally:
+            if record := self.paired(id):
+                self._write(id, record | {"trust": "revoked", "revoked": time.time()})
         return bool(record)
 
     def pin(self, id: str, addrs, claims: str, label=None, replace=None) -> dict:

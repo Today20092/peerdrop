@@ -302,6 +302,10 @@ impl Hub {
         if let Message::Extension(extension) = message {
             return self.extension(control, side, extension).await;
         }
+        #[cfg(feature = "unstable-hold")]
+        if let Message::Hold(asked) = &message {
+            return self.hold(control, side, asked).await;
+        }
         if let Message::DeliveryCheck(check) = &message {
             let state = side.host.map(|host| host.state().clone());
             // Without a host it takes nothing, so it knows of nothing.
@@ -369,6 +373,29 @@ impl Hub {
             .say(&Message::Extension(Extension { kind, body }))
             .await?;
         Ok(Handled::Over)
+    }
+
+    /// Answers a recipient that gives a permission or takes it back (§11.11).
+    #[cfg(feature = "unstable-hold")]
+    async fn hold(
+        &self,
+        control: &mut Control,
+        side: &Answers<'_>,
+        asked: &super::hold::HoldMessage,
+    ) -> Result<Handled, Error> {
+        let peer = self.negotiated.peer().to_string();
+        let answer = match side.host.filter(|_| !self.is_ending()) {
+            Some(host) => host.state().answer_holding(asked, &self.me, &peer)?,
+            None => None,
+        };
+        let Some((answer, done)) = answer else {
+            return Ok(Handled::Refused);
+        };
+        control.say(&Message::Hold(answer)).await?;
+        Ok(match done {
+            true => Handled::Over,
+            false => Handled::Refused,
+        })
     }
 
     /// Runs the session to its end: accepts what the other peer starts, and
@@ -677,21 +704,80 @@ impl Persistent {
         if !capability::is_app(kind) || !self.hub.negotiated.has(kind) {
             return Err(Error::Unsupported("this app's experiment"));
         }
+        let asked = Message::Extension(Extension::new(kind, body));
+        self.ask(&asked, |answer| match answer {
+            Message::Extension(answer) if answer.kind == kind => Some(answer.body),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Sends one message on a control stream of its own (§11.7), and waits for
+    /// the answer, which `read` takes if it has the right type.
+    async fn ask<T>(
+        &self,
+        asked: &Message,
+        read: impl FnOnce(Message) -> Option<T>,
+    ) -> Result<Option<T>, Error> {
         let mut operation = self.hub.open().await?;
         let control = &mut operation.control;
         let answer = async {
-            control
-                .say(&Message::Extension(Extension::new(kind, body)))
-                .await?;
+            control.say(asked).await?;
             match control.reply_or_end().await? {
-                Some(Message::Extension(answer)) if answer.kind == kind => Ok(Some(answer.body)),
-                Some(_) => Err(Error::Unexpected),
+                Some(answer) => read(answer).map(Some).ok_or(Error::Unexpected),
                 None => Ok(None),
             }
         };
         let answer = answer.await;
         operation.over(answer.as_ref().err()).await;
         answer.map_err(|e| self.hub.why(e))
+    }
+
+    /// Tells the other peer, a sender, what this peer's person lets it do while
+    /// this one is away (§11.11): what was taken back, and the permission for
+    /// each holder, signed anew if less than half of its time is left. Call it
+    /// whenever a session with that sender starts, and after
+    /// [`State::choose_holders`]. `key` is the key of this endpoint.
+    ///
+    /// `true`: the sender confirmed all of it. `false`: it refused something or
+    /// gave no reply, so call it again when the two next meet.
+    ///
+    /// [`Error::Unsupported`] if the two did not both turn `x-peerdrop-hold` on.
+    /// Also if the person chose any holder while the route policy is not `auto`:
+    /// an unknown holder could not find this peer, so that permission alone is
+    /// not signed or sent, and the rest is done.
+    #[cfg(feature = "unstable-hold")]
+    pub async fn settle_holding(
+        &self,
+        state: &State,
+        key: &iroh::SecretKey,
+    ) -> Result<bool, Error> {
+        let negotiated = &self.hub.negotiated;
+        negotiated.require(capability::X_PEERDROP_HOLD)?;
+        if key.public().to_string() != self.hub.me {
+            return Err(Error::Unsupported("the key of another peer"));
+        }
+        let sender = negotiated.peer().to_string();
+        let auto = self.hub.ours.policy == super::RoutePolicy::Auto;
+        let (mut tried, mut confirmed) = (Vec::new(), true);
+        while let Some(due) = state.holding_due(key, &sender, auto, &tried, crate::now_ms())? {
+            let asked = Message::Hold(due.message.clone());
+            let answer = self.ask(&asked, |answer| match answer {
+                Message::Hold(answer) => Some(answer),
+                _ => None,
+            });
+            let done = answer.await?.is_some_and(|a| a.confirms(&due.message));
+            if done && due.message.permission_id.is_some() {
+                state.holding_ended(&due.id)?;
+            }
+            confirmed &= done;
+            tried.push(due.id);
+        }
+        let any = state.holder_choice(&sender)?.is_some_and(|c| c.any);
+        if any && !auto {
+            return Err(Error::Unsupported("any holder under this route policy"));
+        }
+        Ok(confirmed)
     }
 
     /// Ends the session once every transfer is over. Nothing new starts on

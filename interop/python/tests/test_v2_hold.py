@@ -7,15 +7,16 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft202012Validator
 
-from peerdrop_py.v2 import hold
+from peerdrop_py.rules import Malformed
+from peerdrop_py.v2 import frames, hold, holding, messages
 
 FOLDER = Path(__file__).parents[3] / "docs/protocol/fixtures"
 ALL = json.loads((FOLDER / "hold-v2.json").read_text("utf-8"))
 SCHEMA = json.loads((FOLDER / "../schema/x-peerdrop-hold.schema.json").read_text("utf-8"))
 SEED = bytes.fromhex(ALL["keys"]["recipient"]["secret_seed"])
-STATEMENT, PERMISSION, RESULT = (
+STATEMENT, PERMISSION, RESULT, REQUEST, REPLY = (
     Draft202012Validator({"$schema": SCHEMA["$schema"], "$ref": f"#/$defs/{name}", "$defs": SCHEMA["$defs"]})
-    for name in ("statement", "permission", "result")
+    for name in ("statement", "permission", "result", "request", "reply")
 )
 
 
@@ -93,3 +94,28 @@ def test_it_signs_what_the_rust_peer_signs():
             hold.sign_result(bytes(32), outcome, now, **held)
         with pytest.raises(hold.Invalid):
             hold.sign_result(SEED, "received", now, **held)
+
+
+@pytest.mark.parametrize("case", named(ALL["conversations"]))
+def test_a_sender_replies_to_each_request(case, tmp_path):
+    recipient, me = ALL["keys"]["recipient"]["peer_id"], ALL["keys"]["sender"]["peer_id"]
+    now = 0
+    for step in case["steps"]:
+        now, wanted = step["now_ms"], step["reply"]
+        kept = holding.Holding(tmp_path)  # a new process each time: all it knows is on the disk
+        try:
+            asked = messages.decode(json.dumps(step["message"]).encode(), frames.GREETING)
+            got = kept.answer(asked, me, recipient, True, now)
+        except Malformed:
+            got = "malformed"
+        assert got == wanted
+        assert REQUEST.is_valid(step["message"]) == (wanted != "malformed")
+        if isinstance(wanted, dict):
+            REPLY.validate(wanted)
+    assert [p.permission_id for p in holding.Holding(tmp_path).usable(recipient, now)] == case["usable"]
+
+
+def test_a_field_twice_in_the_permission_is_malformed():
+    twice = b'{"type":"x-peerdrop-hold","op":"allow","permission":{"body":"a","body":"a","sig":"b"}}'
+    with pytest.raises(Malformed):
+        messages.decode(twice, frames.GREETING)

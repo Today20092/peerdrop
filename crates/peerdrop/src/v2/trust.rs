@@ -129,13 +129,20 @@ impl State {
     }
 
     fn revoke_peer(&self, peer: &str) -> Result<bool> {
-        let Some(mut record) = self.paired(peer)? else {
-            return Ok(false);
-        };
-        record.trust = Trust::Revoked;
-        record.revoked_ms = Some(now_ms());
-        self.put(&key(peer), &record)?;
-        Ok(true)
+        // First, so that a crash leaves no permission of a peer that is out.
+        // One that fails does not keep the peer paired: its error comes after.
+        #[cfg(feature = "unstable-hold")]
+        let held = self.end_holding(peer);
+        #[cfg(not(feature = "unstable-hold"))]
+        let held = Ok(());
+        let paired = self.paired(peer)?;
+        let was_paired = paired.is_some();
+        if let Some(mut record) = paired {
+            record.trust = Trust::Revoked;
+            record.revoked_ms = Some(now_ms());
+            self.put(&key(peer), &record)?;
+        }
+        held.map(|()| was_paired)
     }
 
     /// Trusts the peer behind `link`, which calls itself `claims`. A name that

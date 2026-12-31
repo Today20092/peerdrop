@@ -2923,6 +2923,7 @@ named = permission_body(holder=key_of(HH))
 usual = hold_statement(permission_body())
 usual_raw = compact(permission_body())
 usual_result = hold_statement(result_body(), label=RESULT_LABEL)
+second = hold_statement(permission_body(permission_id="second", holder=key_of(HH)))
 flip = dict(usual, sig=usual["sig"][:-1] + ("0" if usual["sig"][-1] != "0" else "1"))
 signature = bytes.fromhex(usual["sig"])
 unreduced = signature[:32] + (int.from_bytes(signature[32:], "little") + ORDER).to_bytes(32, "little")
@@ -2944,6 +2945,31 @@ LONG_IDENTITY = (2**255 - 18).to_bytes(32, "little")
 
 # A length that leaves base64url with bits to spare.
 spaced = hold_statement(usual_raw + b" " * (1 if len(usual_raw) % 3 == 0 else 0))
+
+
+def hold_message(op, **fields):
+    return {"type": "x-peerdrop-hold", "op": op} | fields
+
+
+def allow(statement):
+    return hold_message("allow", permission=statement)
+
+
+def revoke(id):
+    return hold_message("revoke", permission_id=id)
+
+
+STORED, DENIED = hold_message("allow", state="stored"), hold_message("allow", state="denied")
+REVOKED = hold_message("revoke", state="revoked")
+USUAL_ID = permission_body()["permission_id"]
+
+
+def conversation(name, usable, *steps):
+    """Each step is a message, the reply to it, and how long after HOLD_NOW it comes."""
+    steps = [{"now_ms": HOLD_NOW + (s[2] if len(s) > 2 else 0), "message": s[0], "reply": s[1]} for s in steps]
+    return {"name": name, "steps": steps, "usable": usable}
+
+
 LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 spare_bit = LETTERS[LETTERS.index(spaced["body"][-1]) + 1]
 slashed = hold_statement(permission_body(later="\u07ff" * 3))
@@ -2956,7 +2982,7 @@ def under_small(name, key):
 
 
 FILES["hold-v2.json"] = {
-    "about": "The signed statements of x-peerdrop-hold (§11.11), an experiment that is off unless a person turns it on. `keys` are test peers with the secret seeds of their Ed25519 keys. `permissions` are statements with whether each is a valid permission of `recipient`, and, if so, the object that its body `reads` as. `placements` are valid permissions with whether each `allows` one placement. `results` are statements with the `outcome` that each gives for the file `held`, or null for no result. In `signs` are bodies that a peer signs itself: with the fields in this order and no spaces it gets exactly this statement.",
+    "about": "The signed statements of x-peerdrop-hold (§11.11), an experiment that is off unless a person turns it on. `keys` are test peers with the secret seeds of their Ed25519 keys. `permissions` are statements with whether each is a valid permission of `recipient`, and, if so, the object that its body `reads` as. `placements` are valid permissions with whether each `allows` one placement. `results` are statements with the `outcome` that each gives for the file `held`, or null for no result. In `signs` are bodies that a peer signs itself: with the fields in this order and no spaces it gets exactly this statement. `conversations` are requests that the paired `recipient` sends to the `sender`, who begins each conversation with nothing stored: `reply` is its answer at `now_ms` by its clock, null if it finishes the stream without one, or the text `malformed`. `usable` are the ids of the permissions that it may use after the last step.",
     "permission_label_hex": PERMISSION_LABEL.hex(),
     "result_label_hex": RESULT_LABEL.hex(),
     "keys": {
@@ -3084,6 +3110,44 @@ FILES["hold-v2.json"] = {
         "permissions": [{"body": b, "statement": hold_statement(b)} for b in (permission_body(), named, permission_body(**largest))],
         "results": [{"body": b, "statement": hold_statement(b, label=RESULT_LABEL)} for b in (result_body(outcome=o) for o in ("saved", "declined", "withdrawn"))],
     },
+    "conversations": [
+        conversation("a permission", [USUAL_ID], (allow(usual), STORED)),
+        conversation("the same one again, as after a lost reply", [USUAL_ID], (allow(usual), STORED), (allow(usual), STORED, DAY_MS)),
+        conversation("taken back, twice", [], (allow(usual), STORED), (revoke(USUAL_ID), REVOKED), (revoke(USUAL_ID), REVOKED)),
+        conversation("one that comes after it was taken back", [], (revoke(USUAL_ID), REVOKED), (allow(usual), DENIED)),
+        conversation("one that comes again after it was taken back", [], (allow(usual), STORED), (revoke(USUAL_ID), REVOKED), (allow(usual), DENIED, DAY_MS)),
+        conversation("one of two taken back", ["second"], (allow(usual), STORED), (allow(second), STORED), (revoke(USUAL_ID), REVOKED)),
+        conversation("another statement under the same id", [USUAL_ID], (allow(usual), STORED), (allow(hold_statement(named)), DENIED)),
+        conversation("for another sender", [], (allow(hold_statement(permission_body(sender=key_of(HO)))), DENIED)),
+        conversation("signed by another peer than the one that brings it", [], (allow(hold_statement(permission_body(recipient=key_of(HO)), HO)), DENIED)),
+        conversation("a signature that does not fit", [], (allow(flip), DENIED)),
+        conversation("a result in its place", [], (allow(usual_result), DENIED)),
+        conversation("texts that are no statement", [], (allow({"body": "", "sig": "x"}), DENIED)),
+        conversation("the last millisecond, and then its end", [], (allow(usual), STORED, 29 * DAY_MS - 1), (allow(usual), DENIED, 29 * DAY_MS)),
+        conversation("signed 10 minutes ahead of this clock", [USUAL_ID], (allow(usual), STORED, -DAY_MS - 600_000)),
+        conversation("signed more than 10 minutes ahead", [], (allow(usual), DENIED, -DAY_MS - 600_001)),
+        conversation("fields that this version does not know", [USUAL_ID], (allow(dict(usual, later=[1])) | {"later": {"a": 1}}, STORED)),
+        conversation("null fields", [USUAL_ID], (allow(usual) | {"permission_id": None, "state": None}, STORED)),
+        conversation("an op that this version does not know", [USUAL_ID], (allow(usual), STORED), (hold_message("later", permission_id=USUAL_ID), None)),
+        conversation("malformed messages change nothing", [USUAL_ID], (allow(usual), STORED), *((m, "malformed") for m in (
+            {"type": "x-peerdrop-hold"},
+            {"type": "x-peerdrop-hold", "op": 1},
+            hold_message("Allow", permission=usual),
+            hold_message("allow"),
+            allow(None),
+            allow([usual["body"], usual["sig"]]),
+            allow(usual["body"]),
+            allow({"body": usual["body"]}),
+            allow({"body": usual["body"], "sig": 1}),
+            hold_message("revoke"),
+            revoke(""),
+            revoke(1),
+            revoke("a b"),
+            revoke("i" * 65),
+            hold_message("later", permission_id=1),
+            hold_message("later", state="No"),
+        ))),
+    ],
 }  # fmt: skip
 
 

@@ -3,7 +3,8 @@
 #![allow(clippy::unwrap_used)]
 
 use iroh::SecretKey;
-use peerdrop::v2::hold::{Held, Holder, Invalid, Outcome, Permission, Placement, Statement};
+use peerdrop::v2::Message;
+use peerdrop::v2::hold::{Held, Holder, Invalid, Outcome, Permission, Placement, Statement, Taken};
 use serde_json::{Value, json};
 
 fn all() -> Value {
@@ -127,4 +128,31 @@ fn it_signs_what_the_python_peer_signs() {
         let other = outcome.sign(&SecretKey::generate(), &held(body), now);
         assert_eq!(other, Err(Invalid));
     }
+}
+
+#[test]
+fn a_sender_replies_to_each_request() {
+    let all = all();
+    let [from, me] = ["recipient", "sender"].map(|name| text(&all["keys"][name], "peer_id"));
+    for case in all["conversations"].as_array().unwrap() {
+        let (mut taken, mut now) = (Taken::default(), 0);
+        for step in case["steps"].as_array().unwrap() {
+            now = number(step, "now_ms");
+            let reply = match Message::parse(step["message"].to_string().as_bytes()) {
+                Ok(Message::Hold(asked)) => taken.answer(&asked, me, from, now),
+                _ => Err(Invalid),
+            };
+            let reply = match reply {
+                Ok(reply) => json!(reply.map(Message::Hold)),
+                Err(Invalid) => json!("malformed"),
+            };
+            assert_eq!(reply, step["reply"], "{}: {step}", case["name"]);
+        }
+        let usable = taken.usable(from, now).into_iter();
+        let usable: Vec<_> = usable.map(|(_, p)| p.permission_id).collect();
+        assert_eq!(json!(usable), case["usable"], "{}", case["name"]);
+    }
+    // A field given twice, which no JSON value can show.
+    let twice = br#"{"type":"x-peerdrop-hold","op":"allow","permission":{"body":"a","body":"a","sig":"b"}}"#;
+    assert!(Message::parse(twice).is_err());
 }
