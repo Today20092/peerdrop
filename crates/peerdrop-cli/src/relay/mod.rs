@@ -871,12 +871,14 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::atomic::AtomicU64;
 
+    use rustls::pki_types::CertificateDer;
+
     use super::*;
 
     /// A relay with a name, on a free loopback port, and its certificate.
     struct Named {
         running: Running,
-        root: rustls::pki_types::CertificateDer<'static>,
+        root: CertificateDer<'static>,
         at: SocketAddr,
         _dir: tempfile::TempDir,
     }
@@ -887,7 +889,7 @@ mod tests {
         name: String,
         listener: TcpListener,
         tls: Tls,
-        root: rustls::pki_types::CertificateDer<'static>,
+        root: CertificateDer<'static>,
         limits: Chosen,
         dir: tempfile::TempDir,
     }
@@ -1174,23 +1176,45 @@ mod tests {
 
     /// A peer under `auto` that uses these relays of volunteers.
     async fn peer(relays: &[&Named]) -> peerdrop::Node {
-        let pem = |relay: &&Named| {
-            let der = data_encoding::BASE64.encode(&relay.root);
+        let of = |relay: &&Named| (relay.running.url.clone(), relay.root.clone());
+        peer_of(relays.iter().map(of).collect()).await
+    }
+
+    async fn peer_of(relays: Vec<(String, CertificateDer<'static>)>) -> peerdrop::Node {
+        let pem = |(_, root): &(String, CertificateDer<'static>)| {
+            let der = data_encoding::BASE64.encode(root);
             format!("-----BEGIN CERTIFICATE-----\n{der}\n-----END CERTIFICATE-----\n")
         };
         let options = peerdrop::NodeOptions {
             internet: true,
-            volunteers: relays
-                .iter()
-                .map(|relay| relay.running.url.clone())
-                .collect(),
             private: peerdrop::Private {
                 authorities: relays.iter().map(pem).collect::<String>().into_bytes(),
                 ..Default::default()
             },
+            volunteers: relays.into_iter().map(|(url, _)| url).collect(),
             ..Default::default()
         };
         peerdrop::Node::start(options).await.unwrap()
+    }
+
+    /// Waits until a peer is at home on this relay. iroh alone takes about 50 s to
+    /// leave another one. The node asks it to measure again at once.
+    async fn moves_to(node: &peerdrop::Node, url: &str) {
+        let moved = async {
+            loop {
+                let link = node.link(peerdrop::link::Mode::Push, None).await;
+                let at_home = |relay: &String| crate::volunteer::same(url, relay);
+                if link.relays.first().is_some_and(at_home) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        };
+        let begun = std::time::Instant::now();
+        tokio::time::timeout(Duration::from_secs(30), moved)
+            .await
+            .expect("another home relay");
+        eprintln!("moved to the other relay after {:?}", begun.elapsed());
     }
 
     /// The relay that a peer is at home on, once it has one.
@@ -1366,23 +1390,64 @@ mod tests {
             (&second, &first)
         };
         gone.running.relay.stop().await;
-        let moved = async {
-            loop {
-                let link = node.link(peerdrop::link::Mode::Push, None).await;
-                let at_home = |relay: &String| crate::volunteer::same(&left.running.url, relay);
-                if link.relays.first().is_some_and(at_home) {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-        };
-        let begun = std::time::Instant::now();
-        // iroh alone takes about 50 s. The node asks it to measure again at once.
-        tokio::time::timeout(Duration::from_secs(30), moved)
-            .await
-            .expect("another home relay");
-        eprintln!("moved to the other relay after {:?}", begun.elapsed());
+        moves_to(&node, &left.running.url).await;
         left.running.relay.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_peer_leaves_a_relay_that_stopped_before_it_connected() {
+        let (first, second) = (place("localhost").await, place("localhost").await);
+        let world = around(&[&first]);
+        let port = second.listener.local_addr().unwrap().port();
+        let late = (format!("https://localhost:{port}/"), second.root.clone());
+        let first = open(first, world.clone()).await;
+        let known = (first.running.url.clone(), first.root.clone());
+        let node = peer_of(vec![known, late]).await;
+        // Only the first answers the probes, within half a second. iroh makes it the home after 3 s,
+        // when it stops waiting for QUIC. By then it is gone, so it was never seen connected (#446).
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        first.running.relay.stop().await;
+        let second = open(second, world).await;
+        moves_to(&node, &second.running.url).await;
+        second.running.relay.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_peer_leaves_a_silent_relay_before_its_dial_times_out() {
+        let (first, second) = (place("localhost").await, place("localhost").await);
+        let world = around(&[&first]);
+        let port = second.listener.local_addr().unwrap().port();
+        let late = (format!("https://localhost:{port}/"), second.root.clone());
+        let first = open(first, world.clone()).await;
+        // The peer reaches the first through this door.
+        let door = Arc::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
+        let port = door.local_addr().unwrap().port();
+        let known = (format!("https://localhost:{port}/"), first.root.clone());
+        let (outside, inside) = (Arc::clone(&door), first.at);
+        let passing = tokio::spawn(async move {
+            let mut open = tokio::task::JoinSet::new();
+            loop {
+                let (mut near, _) = outside.accept().await.unwrap();
+                open.spawn(async move {
+                    let mut far = tokio::net::TcpStream::connect(inside).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut near, &mut far).await;
+                });
+            }
+        });
+        let node = peer_of(vec![known, late]).await;
+        let online = home_relay(&node, Duration::from_secs(20)).await;
+        online.expect("a home relay");
+        // iroh dials a lost relay again at once only if it had answered a ping.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let second = open(second, world).await;
+        // Open connections end. The door still listens, so a new one gets no answer,
+        // and iroh reports that dial as failed only after 10 s.
+        passing.abort();
+        let begun = std::time::Instant::now();
+        moves_to(&node, &second.running.url).await;
+        assert!(begun.elapsed() < Duration::from_secs(10));
+        first.running.relay.stop().await;
+        second.running.relay.stop().await;
     }
 
     /// How long 512 KiB take from one device to another over a relay with this

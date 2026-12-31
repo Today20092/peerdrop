@@ -89,10 +89,11 @@ With the same kind of invitation, `local_only`, `direct_only` and `private_only`
 
 ### Checking for another home when the first goes away
 
-With at least two distinct volunteers, a peer that loses its connection to
-its home relay asks iroh to measure the candidates again. It can ask once
-every 15 seconds. If the home goes away twice in that interval, the second
-check waits until the interval ends. A reconnection cancels that wait.
+With at least two distinct volunteers, a peer that loses its home relay, or
+fails to connect to it, asks iroh to measure the candidates again. It asks
+at once, then every 15 seconds until a relay is connected. If the home goes
+away twice in that interval, the second check waits until the interval ends.
+A reconnection cancels that wait.
 The peer keeps the transfer open while the transport decides whether the
 connection is lost.
 

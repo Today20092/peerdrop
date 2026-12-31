@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-31",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "A volunteer's relay that stops is replaced in seconds",
+      "detail": "If the relay that your device had just chosen stopped at once, your device could be out of reach for almost a minute. It now moves to another relay from the list right away. Relays of volunteers are an experiment and off by default.",
+      "href": "/docs/commands#run-a-relay-for-others"
+    }
+  ]
+}
