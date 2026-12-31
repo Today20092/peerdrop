@@ -525,9 +525,14 @@ impl Home {
         replace(&self.word(word, id), what)
     }
 
+    /// What that word holds, if it is there. It stays.
+    pub fn said_this<T: DeserializeOwned>(&self, word: &str, id: &str) -> Result<Option<T>> {
+        Ok(read(&self.word(word, id))?)
+    }
+
     /// What that word holds, if it is there. It is gone then.
     pub fn take_this<T: DeserializeOwned>(&self, word: &str, id: &str) -> Result<Option<T>> {
-        let said = read(&self.word(word, id))?;
+        let said = self.said_this(word, id)?;
         // A message can arrive between a missing read and a removal.
         if said.is_some() {
             self.take_word(word, id)?;

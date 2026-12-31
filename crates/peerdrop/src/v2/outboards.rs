@@ -6,7 +6,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::pin::pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -14,7 +15,8 @@ use bytes::Bytes;
 use n0_future::boxed::BoxFuture;
 use tokio::time::Instant;
 
-use super::persistent::is_large;
+use super::client::Session;
+use super::persistent::{DIGESTS, fills_a_window, is_large};
 use super::ranges::GROUP;
 use super::tree::{Builder, outboard_len};
 use crate::folder::free_space;
@@ -44,6 +46,8 @@ struct Cache {
     /// Paths currently being built by this handle, so concurrent requests for
     /// the same file share one build instead of hashing it twice.
     inflight: Mutex<HashMap<PathBuf, Arc<Inflight>>>,
+    /// Bytes of files read for outboards so far, to tell the pace.
+    read: AtomicU64,
 }
 
 #[derive(Default)]
@@ -138,6 +142,7 @@ impl Outboards {
                 ..Ledger::default()
             }),
             inflight: Mutex::default(),
+            read: AtomicU64::new(0),
         })))
     }
 
@@ -213,6 +218,99 @@ impl Outboards {
         let large = items.iter_mut().filter(|item| is_large(item));
         let until = Instant::now() + within;
         self.digest_each(large, false, until, &stop).await.0
+    }
+
+    /// The ids of the large `items` that have a digest. Keep them with the
+    /// delivery when you offer `items`, for [`digest_far`](Self::digest_far) in
+    /// its next attempt.
+    #[must_use]
+    pub fn offered(items: &[Outgoing]) -> HashSet<String> {
+        let ranged = items
+            .iter()
+            .filter(|i| i.item.blake3.is_some() && fills_a_window(i));
+        ranged.map(|i| i.item.id.clone()).collect()
+    }
+
+    /// [`digest_large`](Self::digest_large) for a first offer on `session`, as
+    /// long as that pays. `None` if it took longer than the other peer waits for
+    /// an offer: then this closed the session and read on. Connect again and
+    /// send `items`, unless `stop` ended the read.
+    ///
+    /// `offered` has the ids of the unfinished files that went with a digest in
+    /// an earlier attempt of the delivery, see [`offered`](Self::offered). The
+    /// receiver may hold them in ranges, which count for nothing without the
+    /// digest. So these are read to the end, however long that takes and however
+    /// near the peer is, and no others.
+    ///
+    /// Not for a session that cannot be opened twice, such as one of a spoken
+    /// code: use [`Session::digests_pay`] and `digest_large` there.
+    pub async fn digest_far(
+        &self,
+        session: Session,
+        items: &mut [Outgoing],
+        offered: &HashSet<String>,
+        stop: impl Fn() -> bool,
+    ) -> Option<Session> {
+        if items.iter().any(|item| lacks(item, offered)) {
+            let mut session = Some(session);
+            let close = || session.take().map_or((), Session::close);
+            self.read_again(items, offered, DIGESTS, close, stop).await;
+            return session;
+        }
+        let (Some(waits), Some(worth)) = (session.digests_pay(items), session.digests_worth(items))
+        else {
+            return Some(session);
+        };
+        let mut session = Some(session);
+        let close = || session.take().map_or((), Session::close);
+        self.read_on(items, waits, worth, close, stop).await;
+        session
+    }
+
+    /// Reads those of `offered` that lack a digest, after `waits` without the
+    /// session.
+    async fn read_again(
+        &self,
+        items: &mut [Outgoing],
+        offered: &HashSet<String>,
+        waits: Duration,
+        close: impl FnOnce(),
+        stop: impl Fn() -> bool,
+    ) {
+        let again = items.iter_mut().filter(|item| lacks(item, offered));
+        // `stop` ends it earlier.
+        let until = Instant::now() + Duration::from_secs(365 * 24 * 60 * 60);
+        let mut reading = pin!(self.digest_each(again, false, until, &stop));
+        if tokio::time::timeout(waits, &mut reading).await.is_err() {
+            close();
+            reading.await;
+        }
+    }
+
+    /// Reads for `waits`, and then until `worth` after `close`, if that will do
+    /// at the pace so far.
+    async fn read_on(
+        &self,
+        items: &mut [Outgoing],
+        waits: Duration,
+        worth: Duration,
+        close: impl FnOnce(),
+        stop: impl Fn() -> bool,
+    ) {
+        let large = items.iter().filter(|item| is_large(item));
+        let size: u64 = large.filter_map(|item| item.item.size).sum();
+        // shortcut: another transfer's reads count too. Then this may read on in
+        // vain, for `worth` at most. Count for each call if apps run many at once.
+        let before = self.0.read.load(Relaxed);
+        let mut reading = pin!(self.digest_large(items, worth, stop));
+        if tokio::time::timeout(waits, &mut reading).await.is_ok() {
+            return;
+        }
+        let read = self.0.read.load(Relaxed) - before;
+        if read > 0 && waits.mul_f64(size as f64 / read as f64) <= worth {
+            close();
+            reading.await;
+        }
     }
 
     /// Spend one digest budget on the unfinished files first. `saved` holds
@@ -291,7 +389,7 @@ impl Outboards {
             let root = match offered {
                 Some(root) => root,
                 None if built => parts.root,
-                None => hash_file(&parts.files.0, size, &flag)?,
+                None => hash_file(&parts.files.0, size, &flag, &cache.read)?,
             };
             if parts.root == root {
                 return Ok(Some(parts));
@@ -314,17 +412,29 @@ impl Outboards {
     }
 }
 
+/// Whether it is one of `offered`, and has no digest this time.
+fn lacks(outgoing: &Outgoing, offered: &HashSet<String>) -> bool {
+    outgoing.item.blake3.is_none() && offered.contains(&outgoing.item.id)
+}
+
 /// Check the actual file again, even if its name, time and length still
 /// match a cached digest. Bound both the read and cancellation latency.
 async fn current_digest(on_disk: OnDisk, size: u64) -> io::Result<blake3::Hash> {
     let gone = Gone(Arc::default());
     let flag = gone.0.clone();
-    tokio::task::spawn_blocking(move || hash_file(&(on_disk.open)()?, size, &flag))
-        .await
-        .map_err(io::Error::other)?
+    tokio::task::spawn_blocking(move || {
+        hash_file(&(on_disk.open)()?, size, &flag, &AtomicU64::new(0))
+    })
+    .await
+    .map_err(io::Error::other)?
 }
 
-fn hash_file(mut file: &File, size: u64, gone: &AtomicBool) -> io::Result<blake3::Hash> {
+fn hash_file(
+    mut file: &File,
+    size: u64,
+    gone: &AtomicBool,
+    read: &AtomicU64,
+) -> io::Result<blake3::Hash> {
     let mut hash = blake3::Hasher::new();
     let mut buf = vec![0; size.saturating_add(1).min(256 * 1024) as usize];
     let mut left = size;
@@ -342,6 +452,7 @@ fn hash_file(mut file: &File, size: u64, gone: &AtomicBool) -> io::Result<blake3
             return Err(io::Error::other("the file changed"));
         }
         hash.update(&buf[..n]);
+        read.fetch_add(n as u64, Relaxed);
         left -= n as u64;
     }
 }
@@ -491,7 +602,7 @@ impl Cache {
         };
 
         // Phase 2 (unlocked): stream the file and write batched hash pairs.
-        let built = write_outboard(file, &outboard, size, PAIR_BATCH, gone);
+        let built = write_outboard(file, &outboard, size, PAIR_BATCH, gone, &self.read);
         if let Err(error) = built {
             drop(outboard);
             if fs::remove_file(&draft).is_err() {
@@ -620,6 +731,7 @@ fn write_outboard(
     size: u64,
     batch: usize,
     gone: &AtomicBool,
+    read: &AtomicU64,
 ) -> io::Result<()> {
     let mut tree = Builder::new(size);
     let mut buf = vec![0; 256 * 1024];
@@ -629,6 +741,7 @@ fn write_outboard(
     loop {
         abandoned(gone)?;
         let n = file.read(&mut buf)?;
+        read.fetch_add(n as u64, Relaxed);
         tree.push(&buf[..n], &mut pairs).map_err(grew)?;
         // Tree order is not disk order. Batching 4096 pairs (256 KiB on disk)
         // covers ~64 MiB of input and writes mostly contiguous runs.
@@ -721,6 +834,109 @@ mod tests {
 
     fn counts(outboards: &Outboards) -> usize {
         lock(&outboards.0.making).counts
+    }
+
+    /// How a first read ends that has `read` bytes when the other peer has
+    /// waited long enough: whether it closed the session, and has the digest.
+    async fn first_read(read: u64) -> (bool, bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let outboards = Outboards::open(dir.path().join("cache"), 1 << 20).unwrap();
+        let path = dir.path().join("large");
+        File::create(&path).unwrap().set_len(8 << 20).unwrap();
+        let mut items = from_paths(&[path]).unwrap().items;
+        let closed = Arc::new(AtomicBool::new(false));
+        let go_on = Arc::new(AtomicBool::new(false));
+        let (cache, go, original) = (
+            outboards.clone(),
+            go_on.clone(),
+            open_of(&mut items[0]).clone(),
+        );
+        *open_of(&mut items[0]) = Arc::new(move || {
+            cache.0.read.fetch_add(read, Relaxed);
+            while !go.load(Relaxed) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            original()
+        });
+        let close = || {
+            closed.store(true, Relaxed);
+            go_on.store(true, Relaxed);
+        };
+        let (waits, worth) = (Duration::from_millis(100), Duration::from_secs(60));
+        outboards
+            .read_on(&mut items, waits, worth, close, || false)
+            .await;
+        go_on.store(true, Relaxed);
+        (closed.load(Relaxed), items[0].item.blake3.is_some())
+    }
+
+    /// The other peer waits 30 s for an offer. A longer first read used to stop
+    /// at 15 s, and the file then had one stream (#291).
+    #[tokio::test]
+    async fn a_long_first_read_goes_on_without_the_session() {
+        assert_eq!(first_read(1 << 20).await, (true, true));
+    }
+
+    /// The receiver may hold these in ranges, which are lost without the digest.
+    #[tokio::test]
+    async fn a_file_that_went_with_a_digest_is_read_however_long_it_takes() {
+        let dir = tempfile::tempdir().unwrap();
+        let outboards = Outboards::open(dir.path().join("cache"), 1 << 20).unwrap();
+        let paths = ["again", "whole"].map(|name| dir.path().join(name));
+        for path in &paths {
+            File::create(path).unwrap().set_len(8 << 20).unwrap();
+        }
+        let mut first = from_paths(&paths).unwrap().items;
+        assert!(Outboards::offered(&first).is_empty());
+        assert!(outboards.digest(&mut first[0]).await.unwrap());
+        let offered = Outboards::offered(&first);
+        assert_eq!(offered, HashSet::from([first[0].item.id.clone()]));
+
+        for stops in [false, true] {
+            let mut items = from_paths(&paths).unwrap().items;
+            let closed = AtomicBool::new(false);
+            let go_on = Arc::new(AtomicBool::new(false));
+            let (go, original) = (go_on.clone(), open_of(&mut items[0]).clone());
+            *open_of(&mut items[0]) = Arc::new(move || {
+                while !go.load(Relaxed) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                original()
+            });
+            let close = || {
+                closed.store(true, Relaxed);
+                go_on.store(!stops, Relaxed);
+            };
+            let stop = || stops && closed.load(Relaxed);
+            let waits = Duration::from_millis(100);
+            outboards
+                .read_again(&mut items, &offered, waits, close, stop)
+                .await;
+            go_on.store(true, Relaxed);
+            assert!(closed.load(Relaxed), "it reads on without the session");
+            let digest = first[0].item.blake3.clone().filter(|_| !stops);
+            assert_eq!(items[0].item.blake3, digest);
+            assert!(items[1].item.blake3.is_none(), "its start needs no digest");
+        }
+    }
+
+    /// A file with an index is read again in full, so its pace counts too.
+    #[tokio::test]
+    async fn reading_a_file_that_has_an_index_counts_for_the_pace() {
+        let dir = tempfile::tempdir().unwrap();
+        let outboards = Outboards::open(dir.path().join("cache"), 1 << 20).unwrap();
+        let paths = write(dir.path(), 1, 100_000);
+        for sent in 1..=2 {
+            let mut items = from_paths(&paths).unwrap().items;
+            assert!(outboards.digest(&mut items[0]).await.unwrap());
+            assert_eq!(outboards.0.read.load(Relaxed), sent * 100_000);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_first_read_that_would_take_too_long_stops_as_before() {
+        assert_eq!(first_read(1 << 10).await, (false, false), "too slow");
+        assert_eq!(first_read(0).await, (false, false), "nothing yet");
     }
 
     #[tokio::test]
@@ -997,7 +1213,7 @@ mod tests {
                 .create_new(true)
                 .open(&out_path)
                 .unwrap();
-            write_outboard(&src, &dst, len as u64, batch, &gone).unwrap();
+            write_outboard(&src, &dst, len as u64, batch, &gone, &AtomicU64::new(0)).unwrap();
             drop(dst);
             assert_eq!(fs::read(&out_path).unwrap(), expected, "batch {batch}");
         }

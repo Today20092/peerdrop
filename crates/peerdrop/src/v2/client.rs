@@ -204,6 +204,12 @@ impl Session {
         digests_pay(rtt, &self.hub.negotiated, items)
     }
 
+    /// The same, if the other peer did not wait for the offer meanwhile.
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn digests_worth(&self, items: &[Outgoing]) -> Option<Duration> {
+        super::persistent::digests_worth(round_trip(&self.hub.conn), &self.hub.negotiated, items)
+    }
+
     /// Keeps the connection for any number of transfers, from both sides.
     /// `host` answers what the other peer starts. The session ends with the last
     /// clone, or with [`Persistent::end`].

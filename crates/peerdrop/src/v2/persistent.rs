@@ -104,7 +104,7 @@ const LARGE: u64 = 4 * WINDOW as u64;
 const FAR: Duration = Duration::from_millis(20);
 const NEAR_STREAMS: u64 = 4;
 /// The other peer waits 30 s for an offer (§3.4).
-const DIGESTS: Duration = Duration::from_secs(15);
+pub(super) const DIGESTS: Duration = Duration::from_secs(15);
 
 /// How many streams of one transfer to have at once. Near, a few fill the
 /// network, and more of them only cost the disk and processor time (a folder of
@@ -114,14 +114,24 @@ pub(super) fn lanes(rtt: Duration, allowed: u64) -> usize {
     allowed.min(most) as usize
 }
 
-/// How long it pays to read the large files of a first offer for their digests.
-/// With one, a file comes in ranges over all the streams (§7.4). Without, it has
-/// one stream, and so one [`WINDOW`] for each round trip.
+/// How long to read the large files of a first offer for their digests while the
+/// other peer waits for it.
+pub(super) fn digests_pay(
+    rtt: Duration,
+    negotiated: &Negotiated,
+    items: &[Outgoing],
+) -> Option<Duration> {
+    Some(digests_worth(rtt, negotiated, items)?.min(DIGESTS))
+}
+
+/// How long it pays to read them, if nobody waits. With a digest, a file comes
+/// in ranges over all the streams (§7.4). Without, it has one stream, and so one
+/// [`WINDOW`] for each round trip.
 ///
 /// At most a quarter of the time that the largest file needs on one stream.
 /// `None` where it does not pay: the peer is near, there are files enough for
 /// all the streams, or ranges would lose the compression.
-pub(super) fn digests_pay(
+pub(super) fn digests_worth(
     rtt: Duration,
     negotiated: &Negotiated,
     items: &[Outgoing],
@@ -138,12 +148,16 @@ pub(super) fn digests_pay(
         return None;
     }
     let trips = largest as f64 / f64::from(WINDOW);
-    Some(rtt.mul_f64(trips / 4.0).min(DIGESTS))
+    Some(rtt.mul_f64(trips / 4.0))
 }
 
 /// Whether a file gains from a digest on a far connection, and has none yet.
 pub(super) fn is_large(outgoing: &Outgoing) -> bool {
-    outgoing.item.blake3.is_none() && outgoing.item.size.is_some_and(|size| size >= LARGE)
+    outgoing.item.blake3.is_none() && fills_a_window(outgoing)
+}
+
+pub(super) fn fills_a_window(outgoing: &Outgoing) -> bool {
+    outgoing.item.size.is_some_and(|size| size >= LARGE)
 }
 
 /// The round trip of the path in use, or of the best one before that is known.
@@ -1280,6 +1294,13 @@ mod tests {
         );
         // The other peer does not wait longer for its offer.
         assert_eq!(pay(far, &plain, &[1 << 40]), Some(DIGESTS));
+        let huge = [file(20 << 30)];
+        let worth = digests_worth(far, &plain, &huge);
+        assert_eq!(
+            worth,
+            Some(Duration::from_secs(256)),
+            "20 GiB, nobody waits"
+        );
         assert_eq!(pay(FAR / 2, &plain, &[large]), None, "near");
         assert_eq!(pay(far, &plain, &[LARGE - 1]), None, "small");
         assert_eq!(pay(far, &plain, &[large; 8]), None, "a stream for each");

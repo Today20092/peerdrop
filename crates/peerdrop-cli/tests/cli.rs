@@ -21,7 +21,7 @@ use peerdrop::state::{Files, State};
 use peerdrop::wire::{DeclineReason, FailReason, Item, ItemResult, Profile};
 use peerdrop::{
     Accepted, Canceller, Destination, Folder, FolderDelivery, FolderOptions, Host, Incoming,
-    ItemWriter, Node, NodeOptions, ReceiveReport, SourceReader, owner_only,
+    ItemWriter, Node, NodeOptions, ReceiveReport, SendOptions, SourceReader, owner_only,
 };
 use serde_json::Value;
 use servers::PrivateServers;
@@ -820,6 +820,63 @@ fn a_send_whose_receiver_dies_goes_on_later() {
     // The same port again, so the same link works.
     let _serve = a.serve(&[]);
     let (code, reply) = b.run(&["retry", "big"]);
+    assert_eq!(code, 0, "{reply}");
+    assert!(reply["resumed_bytes"].as_u64() > Some(0), "{reply}");
+    assert!(std::fs::read(a.path("inbox/big")).unwrap() == noise(60_000_000));
+}
+
+/// A send of `big` in ranges, at 20 MB a second. No later attempt gets time for
+/// a quick digest, as if the file took longer than that to read.
+fn in_ranges(b: &Machine, args: &[&str]) -> Command {
+    std::fs::write(b.path("big"), noise(60_000_000)).unwrap();
+    let send = ["send", "big", "--to", "peer.link", "--local", "--id", "big"];
+    let ranges = ["--experimental-ranges", "--max-rate", "20M"];
+    let mut command = b.command(&[&send[..], &ranges, args].concat());
+    command.env("PEERDROP_TEST_RETRY_DIGEST_MS", "0");
+    command
+}
+
+/// Ranges count for nothing without the digest, and a retry had 2 s to make it.
+/// A larger file started again each time (#291).
+#[test]
+fn retries_of_a_file_in_ranges_go_on_though_its_digest_takes_long() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let _serve = a.serve(&[]);
+    link(&a, &b, &["--into", "inbox"]);
+    let (_, reply) = ended(&in_ranges(&b, &["--timeout", "2s"]).output().unwrap());
+    assert_eq!(reply["reason"], "timeout", "{reply}");
+    let retry = |more: &[&str]| {
+        let mut retry = b.command(&[&["retry", "big"], more].concat());
+        retry.env("PEERDROP_TEST_RETRY_DIGEST_MS", "0");
+        ended(&retry.output().unwrap())
+    };
+    // This one gets little more. If it started again, little would be there.
+    let (_, reply) = retry(&["--max-rate", "1M", "--timeout", "2s"]);
+    assert_eq!(reply["reason"], "timeout", "{reply}");
+    let (code, reply) = retry(&[]);
+    assert_eq!(code, 0, "{reply}");
+    assert!(reply["resumed_bytes"].as_u64() > Some(8_000_000), "{reply}");
+    assert!(std::fs::read(a.path("inbox/big")).unwrap() == noise(60_000_000));
+    assert!(!b.path("home/say/digests-big").exists());
+}
+
+/// The same for the next attempt of one command.
+#[test]
+fn a_new_attempt_at_a_file_in_ranges_goes_on_though_its_digest_takes_long() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let serve = a.serve(&[]);
+    link(&a, &b, &["--into", "inbox"]);
+    let sending = in_ranges(&b, &[]).stdout(Stdio::piped()).spawn().unwrap();
+    let start = std::time::Instant::now();
+    // It has its full length at once.
+    while !holds(&a.path("inbox/.peerdrop-partial"), 60_000_000) {
+        assert!(start.elapsed() < SOON);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(700));
+    drop(serve);
+    let _serve = a.serve(&[]);
+    let (code, reply) = ended(&sending.wait_with_output().unwrap());
     assert_eq!(code, 0, "{reply}");
     assert!(reply["resumed_bytes"].as_u64() > Some(0), "{reply}");
     assert!(std::fs::read(a.path("inbox/big")).unwrap() == noise(60_000_000));
@@ -2154,6 +2211,46 @@ fn a_changed_share_with_the_same_stamp_needs_a_new_delivery() {
     let (code, next) = b.run(&fetch);
     assert_eq!(code, 0, "{next}");
     assert!(std::fs::read(b.path("got/report (2)")).unwrap() == edited);
+}
+
+/// As a sender does that has to read a very large file first (#291).
+#[test]
+fn a_session_without_an_offer_uses_nothing_up() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    for by_token in [true, false] {
+        let (a, b) = (Machine::new(), Machine::new());
+        std::fs::write(b.path("paper"), "abc").unwrap();
+        let inbox: &[&str] = if by_token { &[] } else { &["--inbox", "inbox"] };
+        let mut serve = a.serve(&[inbox, &["--once"]].concat());
+        let to = if by_token {
+            link(
+                &a,
+                &b,
+                &["--into", "inbox", "--ask", "--uses", "1", "--first-peer"],
+            );
+            std::fs::read_to_string(b.path("peer.link")).unwrap()
+        } else {
+            serve.ready["link"].as_str().unwrap().to_owned()
+        };
+        let to = peerdrop::v2::link::parse(to.trim()).unwrap();
+        let node = runtime.block_on(Node::start(NodeOptions::default()));
+        let node = node.unwrap();
+        let items = peerdrop::v2::from_paths(&[b.path("paper")]).unwrap().items;
+        let sending = runtime.spawn(async move {
+            let first = node.connect_v2(&to, SOON, None).await.unwrap();
+            first.close();
+            let second = node.connect_v2(&to, SOON, None).await.unwrap();
+            second
+                .send(items, to.token.as_ref(), SendOptions::default())
+                .await
+        });
+        let first = serve.lines.recv_timeout(SOON).unwrap();
+        assert_eq!(first["event"], "asked", "by token {by_token}: {first}");
+        assert_eq!(a.run(&["approve", first["id"].as_str().unwrap()]).0, 0);
+        assert!(runtime.block_on(sending).unwrap().unwrap().arrived());
+        assert_eq!(serve.until("stopped")["ok"], true);
+        assert_eq!(names(&a.path("inbox")), ["paper"]);
+    }
 }
 
 #[test]

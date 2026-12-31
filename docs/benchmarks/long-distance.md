@@ -7,7 +7,7 @@ Measured on 25 December 2026, for [#34](https://github.com/Today20092/peerdrop/i
 **The change.** Nothing in the protocol changed, and older versions work with newer ones.
 
 - A transfer has up to 8 streams, not 4, when the round trip is 20 ms or more. Nearer peers keep 4: with 8, a folder of 10 MiB files took about a sixth longer on loopback.
-- The sender reads a file of 8 MiB or more for its BLAKE3 digest before the first offer, when the round trip is 20 ms or more. The receiver then asks for it in ranges over all streams (§7.4). This takes at most a quarter of the time that one stream would need, and at most 15 s. It is skipped when there are files enough for every stream, and with compression, which ranges do not have.
+- The sender reads a file of 8 MiB or more for its BLAKE3 digest before the first offer, when the round trip is 20 ms or more. The receiver then asks for it in ranges over all streams (§7.4). This takes at most a quarter of the time that one stream would need. It also took at most 15 s, until [a longer read could go on](#files-that-take-longer-than-15-s-to-read). It is skipped when there are files enough for every stream, and with compression, which ranges do not have.
 
 An offer to a far peer therefore now holds the digest of a large file. A receiver that declines has seen it, beside the name and size.
 
@@ -35,6 +35,44 @@ The last two rows are within the spread of the runs.
 **Tried and dropped:** 16 to 64 streams, ranges of 4 to 8 MiB, and CUBIC in place of BBR3 (a little faster without loss; not measured with it).
 
 The simulation did not cover a real long-distance connection, a relay, a phone or a slow hard disk. [Real links](#real-links) are reported apart. A transfer may now hold 16 MiB in each window, where it held 8.
+
+## Files that take longer than 15 s to read
+
+Measured on 31 December 2026, for [#291](https://github.com/Today20092/peerdrop/issues/291). Base revision `779af8eb`.
+
+**The problem.** A receiver ends a session in which a new peer offers nothing for 30 s, so the first read stopped after 15 s. A file that takes longer to read lost its digest, had one stream, and had been read in vain.
+
+**The change.** After 15 s, `peerdrop send` compares its pace with the quarter of the one-stream time. If the read will end within that, the sender closes the session, reads on, and connects again. If not, it gives up as before. An app gets the same from `Outboards::digest_far`.
+
+- Nothing changed on the wire, and the receiver needs no update: here it ran the base revision. The read never keeps its session open longer than 15 s.
+- A send with a spoken code keeps the limit, because the code lets the sender in once. So does `fetch`, where the peer that serves reads the file.
+- The command says once on stderr that it is reading, after 3 s.
+- A file that went with a digest gets one in every later attempt too, however long the read takes and however near the peer is. What came in ranges counts for nothing without it. A retry had 2 s for that, so a larger file would have started again each time.
+
+A Dell desktop from 2013 was both peers: Core i5-4460, 8 GB of memory, SATA SSD (Patriot P210), Linux in Docker, `tc netem` on loopback with a round trip of 100 ms. The file cache was emptied before each run. Base and new alternated, with [`x-striped`](../protocol/extensions/x-striped.md) as a third in the same rounds. Every file arrived with the right SHA-256. Times are from process start to exit, with the receipt.
+
+| File | Runs of each | Before | After | First byte, before | First byte, after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 GiB | 3 | 14.1 s (13.6–19.0) | 14.2 s (13.8–14.2) | 4.3 s | 4.3 s |
+| 6 GiB | 2 | 393.6 and 397.2 s | 139.4 and 142.4 s | 15.3 s | 22.9 s |
+| 20 GiB, larger than the memory | 1 | 1,268.3 s | 489.9 s | 15.3 s | 83.4 s |
+
+The 1 GiB file is read in 4 s, so nothing changes for it. The load before a run was 0.4 to 3.0 on four cores, and no run was left out. This is one computer and one SSD. A slow hard disk, a relay and a real long-distance link were not measured.
+
+### When the transfer breaks
+
+A retry reads the file again before its offer. It still ends sooner, because the rest comes over several streams. The same computer and round trip, with 6 GiB and an empty file cache before each half. The sender was killed when half of the file had gone, and `peerdrop retry` ran 40 s later. The receiver ran `main` each time. Every file arrived with the right SHA-256.
+
+| Sender | Runs | Until the cut | Retry | Of that, before the offer | Kept from the first part |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `main` at `c96b8453` | 2 | 204.8 and 196.6 s | 204.6 and 214.0 s | 2.3 s | 3.26 and 3.25 GB |
+| This change | 2 | 71.2 and 68.2 s | 96.1 and 103.4 s | 22.7 and 28.3 s | 3.26 and 3.27 GB |
+| This change, but the retry gets 2 s to read | 1 | 70.2 s | 407.4 s | 2.3 s | Nothing |
+
+- **What a retry costs:** one more read of the whole file, here 23 to 28 s for 6 GiB. Each further attempt costs the same again, also the ones that `send` makes by itself.
+- **The last row** is why every attempt now reads to the end. The file had come in ranges, and without its digest it started again over one stream.
+- Short tests of other work, of 2 to 25 s, overlapped two of these runs: the last half minute of the 103.4 s retry, and the first minute before the cut at 196.6 s. A log of the load every 10 s shows little of them, so the runs stayed in.
+- Five earlier runs were dropped and repeated, because builds and tests of other work ran beside them, or could not be told apart from the measurement. They gave the same picture: 205 and 211 s for `main`, 85 and 87 s for this change, and 404 s for the last row.
 
 ## Real links
 
