@@ -157,4 +157,95 @@ An app calls `peerdrop::lan_quic::LanQuic` or `peerdrop::lan_tcp::LanTcp`. With 
 - iroh proves the same key as a raw public key, and here a certificate carries it. An iroh endpoint and a `lan-quic` one refuse each other in the handshake.
 - Anybody on the network sees the certificates' sizes and times, not the certificates. Whoever dials an acceptor learns its key. A dialler shows its key only to the peer that it wanted, as with iroh, if it compares inside the handshake. The Rust library does, and the Python peer does over `lan-tcp`. Its `lan-quic` compares afterwards, as aioquic has no place for it.
 - A paired peer can name addresses of other devices, or of a program on this one, up to 16, and a forged mDNS record can name a port. When this device next looks for that peer, and the usual way does not answer in time, it opens a TCP connection there and sends the start of a TLS handshake, which names neither device. It goes only to addresses on a local network of this device. The Python peer cannot tell a VPN with private addresses from one. A link can cause the same.
-- What still has to happen: this review.
+- What still has to happen: this review, and Windows listener verification beside a VPN ([#335](https://github.com/Today20092/peerdrop/issues/335)).
+
+## 8. Cost and head-of-line delay
+
+Measured on 31 December 2026 on a Windows 11 x64 desktop and its Ubuntu WSL 2 kernel (`6.18.58.1-microsoft-standard-WSL2`, x86_64). The HOL benchmarks ran from commit `b962402b`; after rebasing on main, the clean non-Rust baseline in section 9 was re-run at commit `059f7016` (contract `1245c538885e`). **This PC was not idle**: other work (including [#291](https://github.com/Today20092/peerdrop/issues/291)) ran on the same host, so every measurement alternated bindings across 5 rounds and logged CPU load before and after. Arbitrary line-count and standard-library-only goals from early drafts are retired: a peer uses real TLS 1.3, Ed25519, BLAKE3 and transport libraries.
+
+### Code and dependencies
+
+| Binding | Rust impl lines (excl. unit tests) | Rust crates (standalone / added to `peerdrop`) | Python impl lines | Python clean `site-packages` (Win x64 / Linux x64) |
+| --- | --- | --- | --- | --- |
+| `iroh` | Integrated (`connection.rs` 408) | 325 / baseline | Uses `iroh==2.0.0` directly | 31.71 / 43.80 MiB (8 pkgs with `zeroconf`; 29.18 / 40.02 MiB without) |
+| `lan-quic` | 428 (`lan_quic.rs`) | 108 / +8 (`rcgen` + helpers) | 396 + 127 shared (+ `is_local`) | 15.54 / 23.74 MiB (12 pkgs: `aioquic`, `pyopenssl`, `cryptography`, `blake3`, `pynacl`, `ifaddr`) |
+| `lan-tcp` | 1,364 (`lan_tcp.rs` 459 + `mux.rs` 905) + shared TLS/race | 42 / +0 over `lan-quic` | 699 (`lan_tcp.py` 221 + `mux.py` 478) + 127 shared | 13.62 / 21.56 MiB (7 pkgs: `pyopenssl`, `cryptography`, `blake3`, `pynacl`, `ifaddr`) |
+
+Dependency counts and Python package sizes come from the saved [Rust crate counts](../../benchmarks/lan-deps-rust-2026-12-31.txt) and clean Python installs ([Windows](../../benchmarks/lan-deps-python-windows-2026-12-31.json), [Linux](../../benchmarks/lan-deps-python-linux-2026-12-31.json)). The Python sizes count each transport's own libraries. Today's Python peer still imports the `iroh` package for its types and errors, so it needs `iroh` installed with either binding and does not save that space yet.
+
+`lan-tcp` has the smallest standalone dependency graph (42 crates in Rust, 7 packages in Python), but requires more than three times the Rust implementation code of `lan-quic` because every peer must build and bound the 8-frame multiplexer of section 3. In Python, `aioquic` already depends on `pyopenssl`, so `lan-quic` installs more packages and bytes than `lan-tcp`.
+
+### Head-of-line delay without packet loss
+
+**Native Rust release build on Windows 11 loopback** ([`crates/peerdrop/examples/lan_hol.rs`](../../../crates/peerdrop/examples/lan_hol.rs), `--rounds 5 --mib 32 --probes 3`, CPU 45% before / 28% after, 15/15 overlapping probes per binding, every file checked byte-for-byte with BLAKE3 and `saved` receipt; [result](../../benchmarks/lan-hol-windows-2026-12-31.json)):
+
+| Workload | Metric (median, min–max over 15 probes) | `iroh` | `lan-quic` (`noq`) | `lan-tcp` (`mux.rs`) |
+| --- | --- | ---: | ---: | ---: |
+| Slow reader (8 MiB file paused after 64 KiB) | Control offer | 0.67 ms (0.52–1.61) | 0.77 ms (0.47–1.20) | 0.61 ms (0.48–0.99) |
+| | 4 KiB file saved | 14.21 ms (9.46–35.56) | 15.48 ms (10.87–218.56) | 13.02 ms (11.46–34.32) |
+| Busy bulk (32 MiB file saturating session) | Control offer | 4.57 ms (1.77–18.50) | 3.26 ms (0.65–280.56) | 1.11 ms (0.61–235.89) |
+| | 4 KiB file saved | 54.63 ms (29.92–81.29) | 44.28 ms (27.42–319.47) | 26.47 ms (14.22–290.84) |
+| | 32 MiB bulk saved (5 runs) | 378.5 ms (328–478) | 565.6 ms (359–712) | 303.2 ms (186–662) |
+
+**Verdict (lossless loopback, native Rust):** No measurable head-of-line disadvantage for `lan-tcp` without packet loss. With a paused reader, all three keep control offers under 1 ms and 4 KiB saves at 13–15 ms, bound by Windows disk commit (`fsync`) rather than the transport. `mux.rs` stops sending `CREDIT` on the stalled stream while sibling streams keep moving. Occasional 236–319 ms single-probe spikes occurred across bindings from background load on this non-idle host.
+
+**Python peer slow-reader test on Linux WSL 2 loopback** ([`scripts/lan_hol.py`](../../../scripts/lan_hol.py), slow-reader mode from `--mode both --mib 8 --rounds 5 --probes 3`, `mtu 1500`; [saved result](../../benchmarks/lan-hol-linux-slow-reader-2026-12-31.json)):
+
+- `iroh`: stalled at 1.25 MiB (`1,245,184` bytes); sibling control RTT 1.45 ms (1.01–2.55), sibling 4 KiB delivered 0.74 ms (0.53–1.36). 5/5 passed.
+- `lan-tcp`: stalled at 1.31 MiB (`1,310,720` bytes = 1 MiB window + 256 KiB send buffer); sibling control RTT 0.28 ms (0.23–0.52), sibling 4 KiB delivered 0.14 ms (0.14–0.25). 5/5 passed.
+- `lan-quic` (`aioquic 1.10.0`): **failed 5/5 rounds** (`stalled writer did not hit backpressure (wrote 33554432 bytes)`). `lan_quic.py` appends incoming `StreamDataReceived` events into an unbounded `bytearray` (`stream.got`) without applying receive-side flow control to `aioquic`, so a slow reader lets a sender pump all 32 MiB into receiver RAM.
+
+### Head-of-line delay with packet loss
+
+Run inside a disposable Linux network namespace (`unshare --user --map-root-user --net`) on Ubuntu WSL 2 with `ip link set dev lo mtu 1500` and `tc qdisc replace dev lo root netem limit 20000`, using [`scripts/lan_hol.py`](../../../scripts/lan_hol.py) (`--mode bulk --rounds 5 --probes 3`, Python 3.14.0, host CPU 32% before / 16% after, WSL load average 1.9 → 3.2; [raw run log with `tc` packet and drop counts](../../benchmarks/lan-hol-linux-2026-12-31.txt)). Saved results: [`0 ms, 0%`](../../benchmarks/lan-hol-linux-0ms-0pct-2026-12-31.json), [`10 ms, 0%`](../../benchmarks/lan-hol-linux-10ms-0pct-2026-12-31.json), [`10 ms, 2%`](../../benchmarks/lan-hol-linux-10ms-2pct-2026-12-31.json). Setting `mtu 1500` is essential: Linux `lo` defaults to a 65,536-byte MTU, which masks TCP packet loss by ~50× compared to real 1,500-byte Ethernet frames.
+
+| Profile (`mtu 1500`, 5 rounds × 3 probes) | Metric (median, min–max) | `iroh` (Rust QUIC via FFI) | `lan-quic` (`aioquic`) | `lan-tcp` (TLS/TCP + `mux.py`) |
+| --- | --- | ---: | ---: | ---: |
+| `0 ms, 0%` (32 MiB bulk, 0 drops, 15/15 overlapped) | Control offer | 10.4 ms (6.6–25.9) | 13.6 ms (10.1–18.1) | 9.2 ms (7.0–12.8) |
+| | 4 KiB saved | 49.9 ms (43.8–78.5) | 42.7 ms (32.4–57.9) | 62.3 ms (53.5–72.6) |
+| | Bulk saved / CPU | 339 ms / 595 ms | 4,708 ms / 4,862 ms | 264 ms / 407 ms |
+| `10 ms, 0%` (20 ms RTT, 0 drops / 54,010 pkts, 4 MiB bulk) | Control offer | 14.5 ms (12.0–23.7) | 19.9 ms (12.5–32.2) | 13.8 ms (11.5–90.1) |
+| | 4 KiB saved | 56.5 ms (48.5–65.0) | 74.9 ms (67.7–129.6) | 52.8 ms (45.7–204.1) |
+| `10 ms, 2%` (20 ms RTT, **883 drops** / 64,561 pkts, 4 MiB bulk) | Control offer | **15.7 ms** (12.4–28.4) | **15.0 ms** (12.0–31.6) | **173.2 ms** (28.5–1,043.9) |
+| | 4 KiB saved | **57.3 ms** (51.2–71.7) | **71.2 ms** (52.3–90.5) | **517.3 ms** (66.1–1,991.1) |
+| | Bulk saved / CPU | 1,171 ms / 341 ms | 8,628 ms / 1,915 ms | 3,924 ms / 181 ms |
+
+**Verdict (under 2% packet loss):** `lan-tcp` is **9× slower** for small files (517.3 ms vs 57.3 ms on `iroh`) and **12.5× slower** for control offers compared with its delay-only control (173.2 ms vs 13.8 ms), with tail stalls of 1–2 seconds. Its process CPU stayed at only 181 ms across a 3,924 ms transfer, confirming the limiter is kernel TCP in-order reassembly waiting on lost bulk segments. Both QUIC bindings (`iroh` and `lan-quic`) stayed flat at ~15 ms control and ~57–71 ms small-file saves because independent QUIC streams bypass lost bulk packets. On `10 ms`, 13/15 probes overlapped bulk on `lan-tcp` (15/15 on `iroh` and `lan-quic`); the 2 non-overlapping probes ran after bulk ended, making `lan-tcp`'s reported median conservative.
+
+Reproduce:
+
+```sh
+cargo run --release --locked -p peerdrop --features lan-tcp --example lan_hol -- --rounds 5 --mib 32 --probes 3
+unshare --user --map-root-user --net sh -c '
+  ip link set lo up && ip link set dev lo mtu 1500
+  tc qdisc replace dev lo root netem limit 20000 delay 10ms loss 2%
+  uv run --frozen --project interop/python python scripts/lan_hol.py --mode bulk --mib 4 --rounds 5 --probes 3
+  tc -s qdisc show dev lo
+'
+```
+
+## 9. Independent non-Rust baseline
+
+The Python peer runs as a clean non-Rust pair (both sides `full-peer`, `iroh.Endpoint.bind` forbidden) through the [#175 pair harness](../compatibility/pairs.md#non-rust-python-peer-over-lan-bindings-no-iroh-endpoint):
+
+```sh
+uv run --frozen --project interop/python python interop/python/pair_matrix.py --lan-binding lan-tcp
+uv run --frozen --project interop/python python interop/python/pair_matrix.py --lan-binding lan-quic
+```
+
+- **#175 pair reports (31 December 2026, commit `059f7016`, contract `1245c538885e`):** all 6 jobs (both directions file push, both directions refusal, pending cancel, and folder with empty file/directory) passed with all 7 core capabilities negotiated on Windows 11 ([`lan-tcp`](../compatibility/pairs/2026-12-31-python-lan-tcp-windows.json), [`lan-quic`](../compatibility/pairs/2026-12-31-python-lan-quic-windows.json)) and Ubuntu WSL 2 ([`lan-tcp`](../compatibility/pairs/2026-12-31-python-lan-tcp-linux.json), [`lan-quic`](../compatibility/pairs/2026-12-31-python-lan-quic-linux.json)), on a non-idle host (CPU 20% before / 35% after). Bidirectional Rust ↔ Python interop over both bindings passed 20/20 tests in `cargo test --locked -p peerdrop --features lan-tcp --test lan`.
+- **#180 timing baseline ([`trials.md`](../../benchmarks/trials.md#clean-non-rust-lan-baseline-31-december-2026)):** 7 alternating cold link transfers on Windows 11 loopback (non-idle host, CPU 20% before / 35% after), validated by `scripts/trial_report.py`:
+  - 4 KiB ([record](../../benchmarks/lan-bindings-python-4k-2026-12-31.json)): `lan-tcp` median **31.2 ms** (p95 33.4 ms, connect 15.6 ms, CPU 31 ms) vs `lan-quic` **38.6 ms** (p95 42.1 ms, connect 21.2 ms, CPU 31 ms).
+  - 1 MiB ([record](../../benchmarks/lan-bindings-python-1m-2026-12-31.json)): `lan-tcp` median **41.2 ms** (p95 42.8 ms, connect 14.1 ms, CPU 47 ms) vs `lan-quic` **274.8 ms** (p95 282.0 ms, connect 19.3 ms, CPU 250 ms — 91% of wall time is pure-Python CPU in `aioquic`).
+- **Platform limits and failures:**
+  - `lan-quic` (Python `aioquic 1.10.0`): server mutual auth relies on `_request_client_certificate = True` ("for test purposes only"); client checks expected `peer_id` only after the handshake; pure-Python QUIC is CPU-bound (~3–7 MiB/s; 32 MiB in 4.7 s lossless); **fails 5/5 slow-reader backpressure trials** due to unbounded `stream.got` buffering.
+  - `lan-tcp` (Python `pyopenssl 26.5.1` + `ifaddr 0.2.0`): `ifaddr` cannot distinguish VPN tunnels from physical LAN cards; TCP stalls concurrent control and small files by 9–12× under 2% packet loss; Rust `LanTcp` binds IPv4 only and Windows listener confinement beside a VPN remains open in [#335](https://github.com/Today20092/peerdrop/issues/335).
+
+## 10. Recommendation
+
+Both bindings stay **off by default** and `iroh` stays the common binding. This is a recommendation for the owner, who decides whether either binding is promoted; it does not turn a binding on by default.
+
+| Binding | Recommendation | Why |
+| --- | --- | --- |
+| `lan-quic` | **Go as opt-in LAN binding; defer enabling by default** | Smallest implementation cost (428 Rust lines, 108 standalone crates vs 325 for `iroh`), matches `iroh` on real LANs (~3 s for 200 MB), and eliminates transport head-of-line delay under packet loss (15.0 ms control / 71.2 ms small file at 2% loss). Defer default-on until the multi-model AI security review of the Ed25519 X.509 identity check ([#169](https://github.com/Today20092/peerdrop/issues/169)) completes. Keep the Python `aioquic` implementation test-only until a production Python QUIC library supports mutual auth and receive-side stream backpressure. |
+| `lan-tcp` | **Go as opt-in UDP-blocked fallback only; defer as a general LAN default** | Smallest standalone dependency footprint (42 Rust crates; 13.62 / 21.56 MiB in Python with real OpenSSL TLS 1.3 mutual auth), keeps sibling latency under 1 ms on lossless slow readers via `mux`, and unblocks networks that drop UDP. Defer as a general default because it costs >3× the code of `lan-quic` (1,364 dedicated Rust lines + custom 8-frame multiplexer), degrades small-file latency by ~9× and control latency by ~12.5× under 2% packet loss (with 1–2 s tails), and still needs the AI security review ([#169](https://github.com/Today20092/peerdrop/issues/169)) and two-device Windows VPN listener verification ([#335](https://github.com/Today20092/peerdrop/issues/335)). |

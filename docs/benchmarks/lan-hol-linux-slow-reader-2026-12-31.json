@@ -1,0 +1,696 @@
+{
+  "os": "Linux",
+  "release": "6.18.58.1-microsoft-standard-WSL2",
+  "machine": "x86_64",
+  "python": "3.14.0",
+  "mode": "both",
+  "rounds": 5,
+  "bulk_mib": 8,
+  "probes_per_round": 3,
+  "summary": {
+    "iroh": {
+      "bulk": {
+        "ok": 5,
+        "total": 5,
+        "overlapped_probes": 1,
+        "total_probes": 15,
+        "small_saved_ms": {
+          "n": 15,
+          "median_ms": 10.94,
+          "min_ms": 9.29,
+          "max_ms": 49.58
+        },
+        "control_offer_ms": {
+          "n": 15,
+          "median_ms": 2.86,
+          "min_ms": 2.37,
+          "max_ms": 15.92
+        },
+        "bulk_saved_ms": {
+          "n": 5,
+          "median_ms": 109.92,
+          "min_ms": 106.47,
+          "max_ms": 147.82
+        },
+        "cpu_ms": {
+          "n": 5,
+          "median_ms": 195.67,
+          "min_ms": 182.05,
+          "max_ms": 247.9
+        }
+      },
+      "slow": {
+        "ok": 5,
+        "total": 5,
+        "stalled_bytes_median": 1245184,
+        "control_rtt_ms": {
+          "n": 15,
+          "median_ms": 1.45,
+          "min_ms": 1.01,
+          "max_ms": 2.55
+        },
+        "small_delivered_ms": {
+          "n": 15,
+          "median_ms": 0.74,
+          "min_ms": 0.53,
+          "max_ms": 1.36
+        },
+        "cpu_ms": {
+          "n": 5,
+          "median_ms": 38.15,
+          "min_ms": 37.1,
+          "max_ms": 46.67
+        }
+      }
+    },
+    "lan-quic": {
+      "bulk": {
+        "ok": 5,
+        "total": 5,
+        "overlapped_probes": 15,
+        "total_probes": 15,
+        "small_saved_ms": {
+          "n": 15,
+          "median_ms": 46.76,
+          "min_ms": 35.23,
+          "max_ms": 54.95
+        },
+        "control_offer_ms": {
+          "n": 15,
+          "median_ms": 15.14,
+          "min_ms": 9.99,
+          "max_ms": 18.84
+        },
+        "bulk_saved_ms": {
+          "n": 5,
+          "median_ms": 1297.49,
+          "min_ms": 1103.35,
+          "max_ms": 1358.7
+        },
+        "cpu_ms": {
+          "n": 5,
+          "median_ms": 1341.6,
+          "min_ms": 1139.62,
+          "max_ms": 1407.57
+        }
+      },
+      "slow": {
+        "ok": 0,
+        "total": 5,
+        "stalled_bytes_median": 0,
+        "control_rtt_ms": null,
+        "small_delivered_ms": null,
+        "cpu_ms": null
+      }
+    },
+    "lan-tcp": {
+      "bulk": {
+        "ok": 5,
+        "total": 5,
+        "overlapped_probes": 0,
+        "total_probes": 15,
+        "small_saved_ms": {
+          "n": 15,
+          "median_ms": 7.11,
+          "min_ms": 5.13,
+          "max_ms": 36.17
+        },
+        "control_offer_ms": {
+          "n": 15,
+          "median_ms": 1.82,
+          "min_ms": 1.11,
+          "max_ms": 10.86
+        },
+        "bulk_saved_ms": {
+          "n": 5,
+          "median_ms": 96.22,
+          "min_ms": 81.3,
+          "max_ms": 105.84
+        },
+        "cpu_ms": {
+          "n": 5,
+          "median_ms": 130.98,
+          "min_ms": 113.77,
+          "max_ms": 143.11
+        }
+      },
+      "slow": {
+        "ok": 5,
+        "total": 5,
+        "stalled_bytes_median": 1310720,
+        "control_rtt_ms": {
+          "n": 15,
+          "median_ms": 0.28,
+          "min_ms": 0.23,
+          "max_ms": 0.52
+        },
+        "small_delivered_ms": {
+          "n": 15,
+          "median_ms": 0.14,
+          "min_ms": 0.14,
+          "max_ms": 0.25
+        },
+        "cpu_ms": {
+          "n": 5,
+          "median_ms": 15.22,
+          "min_ms": 14.79,
+          "max_ms": 16.56
+        }
+      }
+    }
+  },
+  "bulk_trials": [
+    {
+      "binding": "iroh",
+      "round": 0,
+      "ok": true,
+      "bulk_ms": 114.07,
+      "cpu_ms": 247.9,
+      "small_ms": [
+        32.28,
+        10.12,
+        9.85
+      ],
+      "control_ms": [
+        9.04,
+        2.37,
+        2.8
+      ],
+      "overlapped": 0,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "lan-quic",
+      "round": 0,
+      "ok": true,
+      "bulk_ms": 1297.49,
+      "cpu_ms": 1362.58,
+      "small_ms": [
+        48.34,
+        53.0,
+        54.95
+      ],
+      "control_ms": [
+        16.88,
+        15.79,
+        18.84
+      ],
+      "overlapped": 3,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "lan-tcp",
+      "round": 0,
+      "ok": true,
+      "bulk_ms": 81.3,
+      "cpu_ms": 118.02,
+      "small_ms": [
+        17.25,
+        5.67,
+        5.13
+      ],
+      "control_ms": [
+        9.88,
+        1.39,
+        1.11
+      ],
+      "overlapped": 0,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "lan-tcp",
+      "round": 1,
+      "ok": true,
+      "bulk_ms": 82.73,
+      "cpu_ms": 113.77,
+      "small_ms": [
+        18.52,
+        6.12,
+        5.22
+      ],
+      "control_ms": [
+        7.37,
+        1.39,
+        1.15
+      ],
+      "overlapped": 0,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "lan-quic",
+      "round": 1,
+      "ok": true,
+      "bulk_ms": 1103.35,
+      "cpu_ms": 1139.62,
+      "small_ms": [
+        42.91,
+        38.36,
+        41.49
+      ],
+      "control_ms": [
+        13.27,
+        13.03,
+        15.4
+      ],
+      "overlapped": 3,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "iroh",
+      "round": 1,
+      "ok": true,
+      "bulk_ms": 109.92,
+      "cpu_ms": 195.67,
+      "small_ms": [
+        33.38,
+        9.29,
+        9.73
+      ],
+      "control_ms": [
+        11.43,
+        2.4,
+        2.43
+      ],
+      "overlapped": 0,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "lan-quic",
+      "round": 2,
+      "ok": true,
+      "bulk_ms": 1297.61,
+      "cpu_ms": 1341.6,
+      "small_ms": [
+        46.76,
+        50.54,
+        47.9
+      ],
+      "control_ms": [
+        13.55,
+        15.14,
+        17.8
+      ],
+      "overlapped": 3,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "lan-tcp",
+      "round": 2,
+      "ok": true,
+      "bulk_ms": 96.22,
+      "cpu_ms": 143.11,
+      "small_ms": [
+        26.14,
+        7.98,
+        7.61
+      ],
+      "control_ms": [
+        8.4,
+        1.84,
+        1.71
+      ],
+      "overlapped": 0,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "iroh",
+      "round": 2,
+      "ok": true,
+      "bulk_ms": 109.27,
+      "cpu_ms": 203.2,
+      "small_ms": [
+        34.31,
+        10.94,
+        10.3
+      ],
+      "control_ms": [
+        9.99,
+        2.86,
+        2.82
+      ],
+      "overlapped": 0,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "iroh",
+      "round": 3,
+      "ok": true,
+      "bulk_ms": 106.47,
+      "cpu_ms": 191.08,
+      "small_ms": [
+        32.02,
+        10.84,
+        9.78
+      ],
+      "control_ms": [
+        12.56,
+        3.26,
+        2.82
+      ],
+      "overlapped": 0,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "lan-tcp",
+      "round": 3,
+      "ok": true,
+      "bulk_ms": 105.84,
+      "cpu_ms": 130.98,
+      "small_ms": [
+        36.17,
+        7.11,
+        6.73
+      ],
+      "control_ms": [
+        10.86,
+        1.64,
+        1.65
+      ],
+      "overlapped": 0,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "lan-quic",
+      "round": 3,
+      "ok": true,
+      "bulk_ms": 1358.7,
+      "cpu_ms": 1407.57,
+      "small_ms": [
+        35.23,
+        40.08,
+        42.89
+      ],
+      "control_ms": [
+        9.99,
+        14.17,
+        13.54
+      ],
+      "overlapped": 3,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "lan-tcp",
+      "round": 4,
+      "ok": true,
+      "bulk_ms": 97.51,
+      "cpu_ms": 134.83,
+      "small_ms": [
+        30.6,
+        6.76,
+        6.48
+      ],
+      "control_ms": [
+        10.32,
+        1.82,
+        1.94
+      ],
+      "overlapped": 0,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "iroh",
+      "round": 4,
+      "ok": true,
+      "bulk_ms": 147.82,
+      "cpu_ms": 182.05,
+      "small_ms": [
+        49.58,
+        29.68,
+        12.46
+      ],
+      "control_ms": [
+        15.92,
+        11.52,
+        2.39
+      ],
+      "overlapped": 1,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "lan-quic",
+      "round": 4,
+      "ok": true,
+      "bulk_ms": 1222.05,
+      "cpu_ms": 1256.09,
+      "small_ms": [
+        43.87,
+        47.37,
+        49.69
+      ],
+      "control_ms": [
+        13.99,
+        17.99,
+        17.86
+      ],
+      "overlapped": 3,
+      "probes": 3,
+      "error": null
+    }
+  ],
+  "slow_trials": [
+    {
+      "binding": "iroh",
+      "round": 0,
+      "ok": true,
+      "stalled_bytes_queued": 1245184,
+      "control_ms": [
+        2.09,
+        1.67,
+        2.55
+      ],
+      "small_ms": [
+        1.36,
+        1.28,
+        0.94
+      ],
+      "cpu_ms": 46.67,
+      "error": null
+    },
+    {
+      "binding": "lan-quic",
+      "round": 0,
+      "ok": false,
+      "stalled_bytes_queued": 33554432,
+      "control_ms": [],
+      "small_ms": [],
+      "cpu_ms": 3500.53,
+      "error": "RuntimeError: stalled writer did not hit backpressure (wrote 33554432 bytes)"
+    },
+    {
+      "binding": "lan-tcp",
+      "round": 0,
+      "ok": true,
+      "stalled_bytes_queued": 1310720,
+      "control_ms": [
+        0.41,
+        0.31,
+        0.24
+      ],
+      "small_ms": [
+        0.14,
+        0.14,
+        0.14
+      ],
+      "cpu_ms": 15.24,
+      "error": null
+    },
+    {
+      "binding": "lan-tcp",
+      "round": 1,
+      "ok": true,
+      "stalled_bytes_queued": 1310720,
+      "control_ms": [
+        0.45,
+        0.28,
+        0.23
+      ],
+      "small_ms": [
+        0.14,
+        0.15,
+        0.14
+      ],
+      "cpu_ms": 14.85,
+      "error": null
+    },
+    {
+      "binding": "lan-quic",
+      "round": 1,
+      "ok": false,
+      "stalled_bytes_queued": 33554432,
+      "control_ms": [],
+      "small_ms": [],
+      "cpu_ms": 3500.03,
+      "error": "RuntimeError: stalled writer did not hit backpressure (wrote 33554432 bytes)"
+    },
+    {
+      "binding": "iroh",
+      "round": 1,
+      "ok": true,
+      "stalled_bytes_queued": 1245184,
+      "control_ms": [
+        2.05,
+        1.07,
+        1.08
+      ],
+      "small_ms": [
+        0.69,
+        0.61,
+        0.53
+      ],
+      "cpu_ms": 37.69,
+      "error": null
+    },
+    {
+      "binding": "lan-quic",
+      "round": 2,
+      "ok": false,
+      "stalled_bytes_queued": 33554432,
+      "control_ms": [],
+      "small_ms": [],
+      "cpu_ms": 3749.86,
+      "error": "RuntimeError: stalled writer did not hit backpressure (wrote 33554432 bytes)"
+    },
+    {
+      "binding": "lan-tcp",
+      "round": 2,
+      "ok": true,
+      "stalled_bytes_queued": 1310720,
+      "control_ms": [
+        0.52,
+        0.25,
+        0.23
+      ],
+      "small_ms": [
+        0.15,
+        0.15,
+        0.14
+      ],
+      "cpu_ms": 15.22,
+      "error": null
+    },
+    {
+      "binding": "iroh",
+      "round": 2,
+      "ok": true,
+      "stalled_bytes_queued": 1245184,
+      "control_ms": [
+        1.72,
+        1.45,
+        1.37
+      ],
+      "small_ms": [
+        0.58,
+        0.59,
+        0.93
+      ],
+      "cpu_ms": 38.15,
+      "error": null
+    },
+    {
+      "binding": "iroh",
+      "round": 3,
+      "ok": true,
+      "stalled_bytes_queued": 1245184,
+      "control_ms": [
+        1.86,
+        1.32,
+        1.21
+      ],
+      "small_ms": [
+        0.92,
+        0.74,
+        0.72
+      ],
+      "cpu_ms": 37.1,
+      "error": null
+    },
+    {
+      "binding": "lan-tcp",
+      "round": 3,
+      "ok": true,
+      "stalled_bytes_queued": 1310720,
+      "control_ms": [
+        0.5,
+        0.24,
+        0.44
+      ],
+      "small_ms": [
+        0.25,
+        0.16,
+        0.15
+      ],
+      "cpu_ms": 16.56,
+      "error": null
+    },
+    {
+      "binding": "lan-quic",
+      "round": 3,
+      "ok": false,
+      "stalled_bytes_queued": 33554432,
+      "control_ms": [],
+      "small_ms": [],
+      "cpu_ms": 3724.77,
+      "error": "RuntimeError: stalled writer did not hit backpressure (wrote 33554432 bytes)"
+    },
+    {
+      "binding": "lan-tcp",
+      "round": 4,
+      "ok": true,
+      "stalled_bytes_queued": 1310720,
+      "control_ms": [
+        0.47,
+        0.24,
+        0.24
+      ],
+      "small_ms": [
+        0.15,
+        0.14,
+        0.14
+      ],
+      "cpu_ms": 14.79,
+      "error": null
+    },
+    {
+      "binding": "iroh",
+      "round": 4,
+      "ok": true,
+      "stalled_bytes_queued": 1245184,
+      "control_ms": [
+        1.79,
+        1.07,
+        1.01
+      ],
+      "small_ms": [
+        1.05,
+        1.08,
+        0.6
+      ],
+      "cpu_ms": 40.33,
+      "error": null
+    },
+    {
+      "binding": "lan-quic",
+      "round": 4,
+      "ok": false,
+      "stalled_bytes_queued": 33554432,
+      "control_ms": [],
+      "small_ms": [],
+      "cpu_ms": 3714.68,
+      "error": "RuntimeError: stalled writer did not hit backpressure (wrote 33554432 bytes)"
+    }
+  ]
+}

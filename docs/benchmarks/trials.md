@@ -75,3 +75,33 @@ covers the delivery task only. It cannot establish full protocol compliance.
 | synthetic | application | True | False | assisted |
 | synthetic | independent | True | False | unverified |
 | synthetic | independent | True | True | one saved copy |
+
+## Clean non-Rust LAN baseline (31 December 2026)
+
+For [#165](https://github.com/Today20092/peerdrop/issues/165) and [#180](https://github.com/Today20092/peerdrop/issues/180),
+these two records measure real cold-link loopback transfers between two full Python peers with
+`iroh.Endpoint.bind` forbidden at commit `059f701676fa1d8e0f13d949d099492508bc7055` on Windows 11 x64
+(non-idle PC, host CPU 20% before / 35% after, 7 alternating trials per binding, durable disk `saved` receipt and
+BLAKE3 byte check on every trial).
+
+```sh
+python3 scripts/trial_report.py docs/benchmarks/lan-bindings-python-4k-2026-12-31.json --table
+python3 scripts/trial_report.py docs/benchmarks/lan-bindings-python-1m-2026-12-31.json --table
+```
+
+**4 KiB generated file** ([`lan-bindings-python-4k-2026-12-31.json`](lan-bindings-python-4k-2026-12-31.json)) — Comparison **comparable**
+
+| Source | App | Success | Median µs | p95 µs | Missing | Timeout | Failed |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| hardware | peerdrop-py-lan-tcp 059f701676fa1d8e0f13d949d099492508bc7055 | 7/7 | 31219 | 33377 | 0 | 0 | 0 |
+| hardware | peerdrop-py-lan-quic 059f701676fa1d8e0f13d949d099492508bc7055 | 7/7 | 38649 | 42141 | 0 | 0 | 0 |
+
+**1 MiB generated file** ([`lan-bindings-python-1m-2026-12-31.json`](lan-bindings-python-1m-2026-12-31.json)) — Comparison **comparable**
+
+| Source | App | Success | Median µs | p95 µs | Missing | Timeout | Failed |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| hardware | peerdrop-py-lan-tcp 059f701676fa1d8e0f13d949d099492508bc7055 | 7/7 | 41152 | 42794 | 0 | 0 | 0 |
+| hardware | peerdrop-py-lan-quic 059f701676fa1d8e0f13d949d099492508bc7055 | 7/7 | 274802 | 281981 | 0 | 0 | 0 |
+
+- **Libraries and clean `site-packages` size of each transport:** `lan-tcp` uses `pyopenssl==26.5.1`, `cryptography==51.0.1`, `blake3==1.0.12`, `pynacl==1.6.2` and `ifaddr==0.2.0` (7 packages, 13.62 MiB Windows / 21.56 MiB Linux). `lan-quic` adds `aioquic==1.10.0` (12 packages, 15.54 MiB Windows / 23.74 MiB Linux). By comparison, the `iroh==2.0.0` Python stack takes 31.71 / 43.80 MiB with `zeroconf` (29.18 / 40.02 MiB without). These sets leave out `iroh`, but today's Python peer still imports that package for its types and errors, so it does not run from the `lan-tcp` or `lan-quic` set alone.
+- **Limiter and failures:** On 1 MiB, `lan-quic` spent 250 ms of 275 ms in pure-Python `aioquic` CPU (vs 47 ms for `lan-tcp`). In the separate slow-reader stress check, Python `lan-quic` failed 5/5 trials (unbounded `stream.got` buffer, 32 MiB accepted without flow-control backpressure), while `lan-tcp` stalled cleanly at 1.31 MiB. Under 2% packet loss (`10 ms` one-way delay, `mtu 1500` in a Linux network namespace), `lan-tcp` suffered 9× small-file and 12.5× control head-of-line delay while QUIC stayed flat. Full results, #175 pair reports and go/defer recommendations are in [`lan-bindings.md`](../protocol/extensions/lan-bindings.md#8-cost-and-head-of-line-delay) and [`pairs.md`](../protocol/compatibility/pairs.md#non-rust-python-peer-over-lan-bindings-no-iroh-endpoint).

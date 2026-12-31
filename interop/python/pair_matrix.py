@@ -31,8 +31,10 @@ from live_v2 import ends, without_a_token
 from peerdrop_kit.browser import WebPeer
 from peerdrop_kit.script import loopback
 from peerdrop_py import rules
-from peerdrop_py.peer import Peer
+from peerdrop_py.bindings import lan_quic, lan_tcp
+from peerdrop_py.peer import Peer, Store
 from peerdrop_py.v2 import capability, frames, link
+from peerdrop_py.v2.pause import Stop, Stops
 from peerdrop_py.v2.persistent import connect
 from playwright.async_api import async_playwright
 
@@ -51,6 +53,15 @@ BROWSER = {
 # The other peers have their own reports, so that the six-job reports keep their meaning.
 SCOPES = {"clean-room": MINIMAL, "browser": BROWSER}
 EVIDENCE = {"clean-room": ("bytes_match", "saved_receipt"), "browser": ("inbox_empty", "refused_route")}
+PYTHON_DIRECTIONS = {
+    "python-a-to-b": ("full-peer", "full-peer"),
+    "python-b-to-a": ("full-peer", "full-peer"),
+}
+PYTHON_LAN = {direction: (direction, "file") for direction in PYTHON_DIRECTIONS}
+PYTHON_LAN.update({f"{direction}-refuse": (direction, "refuse") for direction in PYTHON_DIRECTIONS})
+PYTHON_LAN["python-a-to-b-cancel"] = ("python-a-to-b", "cancel")
+PYTHON_LAN["python-a-to-b-folder"] = ("python-a-to-b", "folder")
+LAN_SCOPES = {"lan-tcp": PYTHON_LAN, "lan-quic": PYTHON_LAN}
 NOT_RUN = {
     "clean-room": {
         "python-both-ways": "untested",
@@ -69,6 +80,19 @@ NOT_RUN = {
         "pipe-from-page": "unsupported",
         "direct-route": "unsupported",
         "android-ios": "hardware-unavailable",
+    },
+    "lan-tcp": {
+        "rust-both-ways": "tested-in-cargo-test-lan",
+        "physical-lan": "untested-in-loopback-matrix",
+        "vpn-listener-windows": "open-in-335",
+        "security-review": "pending-before-default",
+    },
+    "lan-quic": {
+        "rust-both-ways": "tested-in-cargo-test-lan",
+        "physical-lan": "untested-in-loopback-matrix",
+        "aioquic-client-cert-switch": "test-only-in-aioquic",
+        "slow-reader-backpressure": "unbounded-receive-buffer",
+        "security-review": "pending-before-default",
     },
 }
 DIRECTIONS = {
@@ -144,22 +168,31 @@ async def listening(folder, peer, inbox, consent):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def to_python(program, folder, peer, source, inbox, *, decide=None):
-    questions = 0
-    valid = False
+def listed(source):
+    """What an offer of `source` has to list: its files, and its empty directories."""
     paths = [source, *source.rglob("*")] if source.is_dir() else [source]
-    manifest = {
+    return {
         p.relative_to(source.parent).as_posix(): ("dir", None) if p.is_dir() else ("file", p.stat().st_size)
         for p in paths
         if not p.is_dir() or not any(p.iterdir())
     }
 
+
+def lists(offer, manifest):
+    items = offer["items"]
+    actual = {i["path"]: (i["kind"], i.get("size") if i["kind"] == "file" else None) for i in items}
+    return len(items) == len(manifest) and actual == manifest
+
+
+async def to_python(program, folder, peer, source, inbox, *, decide=None):
+    questions = 0
+    valid = False
+    manifest = listed(source)
+
     async def consent(offer):
         nonlocal questions, valid
         questions += 1
-        items = offer["items"]
-        actual = {i["path"]: (i["kind"], i.get("size") if i["kind"] == "file" else None) for i in items}
-        valid = questions == 1 and len(items) == len(manifest) and actual == manifest
+        valid = questions == 1 and lists(offer, manifest)
         return valid and (decide is None or await decide())
 
     async with listening(folder, peer, inbox, consent) as invitation:
@@ -356,8 +389,91 @@ async def browser_exchange(program, folder, source, inbox, job, web):
             await page.close()
 
 
-async def exchange(program, job, *, web=None, accept=True):
-    direction, case = JOBS.get(job, (job, "file"))
+async def lan_python_exchange(binding, folder, source, inbox, job):
+    """Two full Python peers exchanging files over `lan-tcp` or `lan-quic`, with an iroh endpoint forbidden."""
+    from iroh import iroh_ffi as iroh
+
+    direction, case = PYTHON_LAN[job]
+    mod = lan_tcp if binding == "lan-tcp" else lan_quic
+    manifest = listed(source)
+    expected = digests(source.parent)
+
+    def forbidden(*_, **__):
+        raise RuntimeError("iroh endpoint forbidden in non-Rust LAN baseline")
+
+    orig_bind = iroh.Endpoint.bind
+    setattr(iroh.Endpoint, "bind", forbidden)
+    peer_a = peer_b = None
+    serving = None
+    session = None
+    try:
+        store_a, store_b = Store(folder / "a"), Store(folder / "b")
+        ep_a = await mod.Endpoint.bind(store_a.secret_key(), "127.0.0.1", 0)
+        ep_b = await mod.Endpoint.bind(store_b.secret_key(), "127.0.0.1", 0)
+        peer_a, peer_b = Receiver(ep_a, store_a), Receiver(ep_b, store_b)
+        sender, receiver = (peer_a, peer_b) if direction == "python-a-to-b" else (peer_b, peer_a)
+        questions = 0
+        valid = False
+        offered = asyncio.Event()
+
+        async def consent(offer):
+            nonlocal questions, valid
+            questions += 1
+            valid = questions == 1 and lists(offer, manifest)
+            if case == "cancel":
+                offered.set()
+                await asyncio.Future()
+            return valid and case != "refuse"
+
+        receiver.inbox, receiver.ask = inbox, consent
+        serving = asyncio.create_task(receiver.serve())
+        target = rules.Link(receiver.id, "push", [], receiver.endpoint.bound_sockets(), None)
+        session = await connect(sender, target, takes=False)
+        if case == "cancel":
+            wishes = Stops()
+            sending = asyncio.create_task(session.push(paths=[source], wishes=wishes))
+            await offered.wait()
+            wishes.add(Stop("cancel"))
+            result = await sending
+            receipt = "cancelled" if result.get("cancelled") and valid else None
+        else:
+            result = await session.push(paths=[source])
+            if case == "refuse":
+                receipt = result.get("declined") if valid else None
+            else:
+                saved = all(item.get("status") == "saved" for item in result.get("items", []))
+                receipt = "saved" if saved and len(result.get("items", [])) == len(manifest) and valid else None
+        negotiated = session.negotiated
+        features = sorted(name for name in capability.REGISTRY if negotiated and negotiated.has(name))
+        if case in ("refuse", "cancel"):
+            return {
+                "inbox_empty": not digests(inbox),
+                "outcome": receipt if receipt in ("cancelled", "user_declined", "saved") else None,
+                "negotiated": features,
+            }
+        return {
+            "bytes_match": digests(inbox) == expected,
+            "saved_receipt": receipt == "saved",
+            "negotiated": features,
+        }
+    finally:
+        if session is not None:
+            with suppress(Exception):
+                await session.end()
+        if serving is not None:
+            tasks = [serving, *(peer_b.serving if direction == "python-a-to-b" else peer_a.serving)]
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        for p in (peer_a, peer_b):
+            if p is not None:
+                with suppress(Exception):
+                    await p.endpoint.close()
+        setattr(iroh.Endpoint, "bind", orig_bind)
+
+
+async def exchange(program, job, *, web=None, accept=True, binding=None):
+    direction, case = (PYTHON_LAN if binding in LAN_SCOPES else JOBS).get(job, (job, "file"))
     # A child that was just killed can still hold its log on Windows.
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
         folder = Path(temp)
@@ -370,6 +486,8 @@ async def exchange(program, job, *, web=None, accept=True):
         else:
             source.write_bytes(bytes(range(256)) * 16)
         expected = digests(source.parent)
+        if binding in LAN_SCOPES:
+            return await lan_python_exchange(binding, folder, source, inbox, job)
         if job in MINIMAL:
             saved = await minimal_exchange(program, folder, source, inbox, job, accept)
             return {"bytes_match": digests(inbox) == expected, "saved_receipt": saved}
@@ -448,6 +566,8 @@ def context(scope):
         return CONTEXT | {"scope": scope, "network": "loopback-relay", "storage": "per-cell"}
     if scope == "clean-room":
         return CONTEXT | {"scope": scope, "network": "loopback-invitation"}
+    if scope in LAN_SCOPES:
+        return CONTEXT | {"scope": scope, "binding": scope, "network": "loopback-no-iroh"}
     return CONTEXT
 
 
@@ -484,6 +604,8 @@ def context_valid(report, scope=None):
     builds = report.get("builds")
     if report.get("os") not in ("Windows", "Linux", "Darwin", "FreeBSD") or not isinstance(builds, dict):
         return False
+    if scope in LAN_SCOPES:
+        return builds.keys() == {"python"} and valid_build(builds["python"], version)
     if scope == "browser":
         web = builds.get("web")
         return (
@@ -498,6 +620,14 @@ def context_valid(report, scope=None):
 
 
 def identity(job, version, scope=None):
+    if scope in LAN_SCOPES:
+        direction, case = PYTHON_LAN[job]
+        sender, receiver = PYTHON_DIRECTIONS[direction]
+        rerun = (
+            f"uv run --frozen --project interop/python python interop/python/pair_matrix.py "
+            f"--lan-binding {scope} --only {job}"
+        )
+        return dict(id=job, direction=direction, case=case, sender=sender, receiver=receiver, rerun=rerun)
     if scope:
         sender, receiver = SCOPES[scope][job]
         rerun = f"{COMMAND} --{scope}{' WEB --web-tool TOOL' if scope == 'browser' else ''} --only {job}"
@@ -522,7 +652,7 @@ def observations(report, scope=None):
     cells = report.get("cells")
     if not isinstance(cells, list) or not all(isinstance(c, dict) for c in cells):
         return {}
-    jobs = DIRECTIONS if version == 1 else SCOPES.get(scope, JOBS)
+    jobs = DIRECTIONS if version == 1 else LAN_SCOPES[scope] if scope in LAN_SCOPES else SCOPES.get(scope, JOBS)
     key = "direction" if version == 1 else "id"
     if any(not isinstance(c.get(key), str) or c[key] not in jobs for c in cells):
         return {}
@@ -533,7 +663,7 @@ def observations(report, scope=None):
         fields = identity(job, version, scope)
         if job in result or not fields.items() <= cell.items():
             status = "invalid"
-        elif scope and status == outcome(scope):
+        elif scope in SCOPES and status == outcome(scope):
             if cell.keys() != fields.keys() | {"status", *EVIDENCE[scope]} or not all(
                 cell[k] is True for k in EVIDENCE[scope]
             ):
@@ -547,13 +677,14 @@ def observations(report, scope=None):
                 "outcome",
                 "inbox_empty",
             }
-            if scope or cell.keys() - allowed or not delivered(cell, JOBS[job][1]):
+            case = PYTHON_LAN[job][1] if scope in LAN_SCOPES else JOBS[job][1]
+            if (scope in SCOPES) or cell.keys() - allowed or not delivered(cell, case):
                 status = "invalid"
         elif status not in ("skipped", "fail", "timeout", "error"):
             status = "invalid"
         result[job] = {
             "status": status,
-            "negotiated": sorted(cell["negotiated"]) if not scope and status == "pass" else [],
+            "negotiated": sorted(cell["negotiated"]) if (not scope or scope in LAN_SCOPES) and status == "pass" else [],
         }
     return result
 
@@ -732,9 +863,9 @@ def compare(base, candidate, explanations=None):
         return compare_browser_relay(base, candidate, explanations)
     current = kit.contract()
     scope = base.get("scope") if isinstance(base, dict) else None
-    if not isinstance(scope, str) or scope not in SCOPES:
+    if not isinstance(scope, str) or (scope not in SCOPES and scope not in LAN_SCOPES):
         scope = None
-    jobs = SCOPES.get(scope, JOBS)
+    jobs = LAN_SCOPES[scope] if scope in LAN_SCOPES else SCOPES.get(scope, JOBS)
     want = outcome(scope)
     before, after = observations(base, scope), observations(candidate, scope)
     comparable = bool(
@@ -823,7 +954,6 @@ def build_ids(program, revision, scope=None):
     minimal = scope == "clean-room"
     root = ARCHIVE if minimal else HERE
     version = tomllib.loads((root / "pyproject.toml").read_text("utf-8"))["project"]["version"]
-    digest = executable_digest(program)
     source = blake3()
     package = root / ("peerdrop_lite" if minimal else "peerdrop_py")
     for path in sorted([*package.rglob("*.py"), *package.rglob("*.txt"), root / "pyproject.toml", root / "uv.lock"]):
@@ -837,12 +967,16 @@ def build_ids(program, revision, scope=None):
             head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True)
             if not head.returncode:
                 commit = head.stdout.strip()
+    py_build = {
+        "version": version,
+        "revision": commit if re.fullmatch("[a-f0-9]{40}", commit) else None,
+        "blake3": source.hexdigest(),
+    }
+    if scope in LAN_SCOPES:
+        return {"python": py_build}
+    digest = executable_digest(program)
     return {
-        ("clean-room" if minimal else "python"): {
-            "version": version,
-            "revision": commit if re.fullmatch("[a-f0-9]{40}", commit) else None,
-            "blake3": source.hexdigest(),
-        },
+        ("clean-room" if minimal else "python"): py_build,
         "rust": {"version": rust_version(program), "revision": revision, "blake3": digest},
     }
 
@@ -863,7 +997,8 @@ async def run(program, revision=None, only=None, *, scope=None, web=None, accept
         assert web
         del report["builds"]["python"]
         report["builds"]["web"] = {"blake3": web_digest(web[0])}
-    for job in SCOPES.get(scope, JOBS):
+    jobs = LAN_SCOPES[scope] if scope in LAN_SCOPES else SCOPES.get(scope, JOBS)
+    for job in jobs:
         cell = identity(job, 2, scope)
         cell["status"] = "skipped"
         report["cells"].append(cell)
@@ -871,15 +1006,21 @@ async def run(program, revision=None, only=None, *, scope=None, web=None, accept
             continue
         try:
             async with asyncio.timeout(90 if scope == "browser" else 45):
-                cell.update(await exchange(program, job, **({"web": web, "accept": accept} if scope else {})))
-            good = all(cell.get(k) is True for k in EVIDENCE[scope]) if scope else delivered(cell, cell["case"])
+                if scope in LAN_SCOPES:
+                    cell.update(await exchange(None, job, binding=scope))
+                else:
+                    cell.update(await exchange(program, job, **({"web": web, "accept": accept} if scope else {})))
+            if scope in SCOPES:
+                good = all(cell.get(k) is True for k in EVIDENCE[scope])
+            else:
+                good = delivered(cell, cell["case"])
             cell["status"] = outcome(scope) if good else "fail"
         except TimeoutError:
             cell["status"] = "timeout"
         except Exception:
             # Exception text, stderr and peer replies can contain private paths and invitations.
             cell["status"] = "error"
-        if executable_digest(program) != report["builds"]["rust"]["blake3"]:
+        if program is not None and executable_digest(program) != report["builds"]["rust"]["blake3"]:
             raise OSError("peer executable changed during the run")
     want = outcome(scope)
     good = all(c["status"] == want for c in report["cells"]) if scope else complete(report, digest)
@@ -986,6 +1127,11 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--peer", type=Path)
     mode.add_argument("--compare", type=Path, nargs=2, metavar=("BASE", "CANDIDATE"))
+    mode.add_argument(
+        "--lan-binding",
+        choices=LAN_SCOPES,
+        help="run a clean non-Rust Python pair over lan-tcp or lan-quic without an iroh endpoint",
+    )
     parser.add_argument("--explanations", type=Path, help="private JSON object of lost job IDs to reasons")
     parser.add_argument("--rust-revision", help="source commit of that binary, if known")
     other = parser.add_mutually_exclusive_group()
@@ -995,10 +1141,20 @@ def main():
     parser.add_argument(
         "--control", action="store_true", help="with --clean-room, every receiver says no, so every cell must fail"
     )
-    parser.add_argument("--only", choices=JOBS | MINIMAL | BROWSER, help="reproduce a cell, leaving the matrix partial")
+    parser.add_argument(
+        "--only", choices=JOBS | MINIMAL | BROWSER | PYTHON_LAN, help="reproduce a cell, leaving the matrix partial"
+    )
     args = parser.parse_args()
     if args.compare:
-        if args.only or args.rust_revision or args.clean_room or args.browser or args.control or args.web_tool:
+        if (
+            args.only
+            or args.rust_revision
+            or args.clean_room
+            or args.browser
+            or args.control
+            or args.web_tool
+            or args.lan_binding
+        ):
             parser.error("choose a live run or an offline comparison")
         try:
             notes = json.loads(args.explanations.read_text("utf-8-sig")) if args.explanations else {}
@@ -1010,6 +1166,14 @@ def main():
         return int(result["verdict"] == "alert")
     if args.explanations:
         parser.error("--explanations requires --compare")
+    if args.lan_binding:
+        if args.rust_revision or args.clean_room or args.browser or args.control or args.web_tool:
+            parser.error("--lan-binding runs the non-Rust Python pair alone")
+        if args.only and args.only not in PYTHON_LAN:
+            parser.error("choose a job from the selected matrix")
+        report = asyncio.run(run(None, None, args.only, scope=args.lan_binding))
+        print(json.dumps(report, indent=2))
+        return int(report["verdict"] != "pass")
     scope = "clean-room" if args.clean_room else "browser" if args.browser else None
     if args.only and args.only not in (SCOPES[scope] if scope else JOBS):
         parser.error("choose a job from the selected matrix")

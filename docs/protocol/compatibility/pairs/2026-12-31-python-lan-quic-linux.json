@@ -1,0 +1,150 @@
+{
+  "version": 2,
+  "profile": "peerdrop-profiles/1",
+  "kit": "1.1.0",
+  "network": "loopback-no-iroh",
+  "binding": "lan-quic",
+  "storage": "durable",
+  "protocol": "/peerdrop/2",
+  "scope": "lan-quic",
+  "contract_blake3": "1245c538885e5f05609ccff77566e69149ef8592749f50395395cc4ceea0f467",
+  "builds": {
+    "python": {
+      "version": "0.1.0",
+      "revision": "059f701676fa1d8e0f13d949d099492508bc7055",
+      "blake3": "9eec76b5d69417619d6680a349b7426958c2f18638e4fd74a27e29e471b5d9b2"
+    }
+  },
+  "os": "Linux",
+  "tested": "2026-12-31",
+  "outside_focus": {
+    "rust-both-ways": "tested-in-cargo-test-lan",
+    "physical-lan": "untested-in-loopback-matrix",
+    "aioquic-client-cert-switch": "test-only-in-aioquic",
+    "slow-reader-backpressure": "unbounded-receive-buffer",
+    "security-review": "pending-before-default"
+  },
+  "cells": [
+    {
+      "id": "python-a-to-b",
+      "direction": "python-a-to-b",
+      "case": "file",
+      "sender": "full-peer",
+      "receiver": "full-peer",
+      "rerun": "uv run --frozen --project interop/python python interop/python/pair_matrix.py --lan-binding lan-quic --only python-a-to-b",
+      "status": "pass",
+      "bytes_match": true,
+      "saved_receipt": true,
+      "negotiated": [
+        "bao_ranges",
+        "delivery",
+        "fetch",
+        "multi_transfer",
+        "paged_manifest",
+        "pause",
+        "token"
+      ]
+    },
+    {
+      "id": "python-b-to-a",
+      "direction": "python-b-to-a",
+      "case": "file",
+      "sender": "full-peer",
+      "receiver": "full-peer",
+      "rerun": "uv run --frozen --project interop/python python interop/python/pair_matrix.py --lan-binding lan-quic --only python-b-to-a",
+      "status": "pass",
+      "bytes_match": true,
+      "saved_receipt": true,
+      "negotiated": [
+        "bao_ranges",
+        "delivery",
+        "fetch",
+        "multi_transfer",
+        "paged_manifest",
+        "pause",
+        "token"
+      ]
+    },
+    {
+      "id": "python-a-to-b-refuse",
+      "direction": "python-a-to-b",
+      "case": "refuse",
+      "sender": "full-peer",
+      "receiver": "full-peer",
+      "rerun": "uv run --frozen --project interop/python python interop/python/pair_matrix.py --lan-binding lan-quic --only python-a-to-b-refuse",
+      "status": "pass",
+      "inbox_empty": true,
+      "outcome": "user_declined",
+      "negotiated": [
+        "bao_ranges",
+        "delivery",
+        "fetch",
+        "multi_transfer",
+        "paged_manifest",
+        "pause",
+        "token"
+      ]
+    },
+    {
+      "id": "python-b-to-a-refuse",
+      "direction": "python-b-to-a",
+      "case": "refuse",
+      "sender": "full-peer",
+      "receiver": "full-peer",
+      "rerun": "uv run --frozen --project interop/python python interop/python/pair_matrix.py --lan-binding lan-quic --only python-b-to-a-refuse",
+      "status": "pass",
+      "inbox_empty": true,
+      "outcome": "user_declined",
+      "negotiated": [
+        "bao_ranges",
+        "delivery",
+        "fetch",
+        "multi_transfer",
+        "paged_manifest",
+        "pause",
+        "token"
+      ]
+    },
+    {
+      "id": "python-a-to-b-cancel",
+      "direction": "python-a-to-b",
+      "case": "cancel",
+      "sender": "full-peer",
+      "receiver": "full-peer",
+      "rerun": "uv run --frozen --project interop/python python interop/python/pair_matrix.py --lan-binding lan-quic --only python-a-to-b-cancel",
+      "status": "pass",
+      "inbox_empty": true,
+      "outcome": "cancelled",
+      "negotiated": [
+        "bao_ranges",
+        "delivery",
+        "fetch",
+        "multi_transfer",
+        "paged_manifest",
+        "pause",
+        "token"
+      ]
+    },
+    {
+      "id": "python-a-to-b-folder",
+      "direction": "python-a-to-b",
+      "case": "folder",
+      "sender": "full-peer",
+      "receiver": "full-peer",
+      "rerun": "uv run --frozen --project interop/python python interop/python/pair_matrix.py --lan-binding lan-quic --only python-a-to-b-folder",
+      "status": "pass",
+      "bytes_match": true,
+      "saved_receipt": true,
+      "negotiated": [
+        "bao_ranges",
+        "delivery",
+        "fetch",
+        "multi_transfer",
+        "paged_manifest",
+        "pause",
+        "token"
+      ]
+    }
+  ],
+  "verdict": "pass"
+}

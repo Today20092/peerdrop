@@ -116,6 +116,10 @@ interrupt queued writes on cancellation, distinguish FIN from reset, and measure
 sibling during loss. No scheduler can recall data already written to a single TCP stream.
 Test one stalled file beside a short offer under the same conditions as QUIC.
 
+**31 December 2026 update:** The cost comparison, lossless slow-reader and 2% packet-loss
+head-of-line measurements, clean non-Rust baseline reports and per-binding go/defer decisions
+are now in [`lan-bindings.md`](lan-bindings.md#8-cost-and-head-of-line-delay).
+
 ## Discovery proposal for review
 
 Use separate, opt-in endpoints for the draft `lan-quic` and `lan-tcp`

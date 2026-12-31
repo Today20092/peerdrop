@@ -499,3 +499,41 @@ def test_a_decline_is_acknowledged_once_its_sender_is_done(built_cli, tmp_path, 
     words = ("decline-", "declining-", "pending-", "answering-", "request-")
     assert not [p.name for p in (home / "say").iterdir() if p.name.startswith(words)]
     assert not inbox.exists() or not list(inbox.iterdir())
+
+
+@pytest.mark.parametrize("binding", ["lan-tcp", "lan-quic"])
+def test_non_rust_lan_binding_pair_and_compare(binding):
+    report = asyncio.run(matrix.run(None, scope=binding))
+    assert report["verdict"] == "pass", report
+    assert report["binding"] == binding
+    assert report["scope"] == binding
+    assert report["network"] == "loopback-no-iroh"
+    assert report["builds"].keys() == {"python"}
+    assert [c["id"] for c in report["cells"]] == list(matrix.PYTHON_LAN)
+    assert all(c["status"] == "pass" for c in report["cells"])
+    assert not matrix.passed(report, report["contract_blake3"])
+    assert matrix.compare(report, report)["verdict"] == "pass"
+
+    other = "lan-quic" if binding == "lan-tcp" else "lan-tcp"
+    assert not matrix.compare(report, report | {"scope": other, "binding": other})["comparable"]
+
+    broken = deepcopy(report)
+    broken["cells"][0]["saved_receipt"] = False
+    alert = matrix.compare(report, broken)
+    assert alert["verdict"] == "alert" and alert["cells"][0]["needs_explanation"]
+
+    partial = asyncio.run(matrix.run(None, only="python-a-to-b", scope=binding))
+    assert partial["verdict"] == "partial"
+    assert [c["status"] for c in partial["cells"]] == ["pass"] + ["skipped"] * (len(matrix.PYTHON_LAN) - 1)
+
+
+def test_non_rust_lan_report_is_incomparable_with_iroh(result):
+    lan_report = deepcopy(result)
+    lan_report.update(
+        matrix.context("lan-tcp"),
+        builds={"python": result["builds"]["python"]},
+        outside_focus=matrix.NOT_RUN["lan-tcp"],
+        cells=[],
+    )
+    assert not matrix.compare(lan_report, result)["comparable"]
+    assert not matrix.compare(result, lan_report)["comparable"]

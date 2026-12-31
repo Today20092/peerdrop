@@ -1,0 +1,411 @@
+{
+  "os": "Linux",
+  "release": "6.18.58.1-microsoft-standard-WSL2",
+  "machine": "x86_64",
+  "python": "3.14.0",
+  "mode": "bulk",
+  "rounds": 5,
+  "bulk_mib": 4,
+  "probes_per_round": 3,
+  "summary": {
+    "iroh": {
+      "bulk": {
+        "ok": 5,
+        "total": 5,
+        "overlapped_probes": 15,
+        "total_probes": 15,
+        "small_saved_ms": {
+          "n": 15,
+          "median_ms": 57.26,
+          "min_ms": 51.19,
+          "max_ms": 71.7
+        },
+        "control_offer_ms": {
+          "n": 15,
+          "median_ms": 15.67,
+          "min_ms": 12.35,
+          "max_ms": 28.44
+        },
+        "bulk_saved_ms": {
+          "n": 5,
+          "median_ms": 1170.54,
+          "min_ms": 317.27,
+          "max_ms": 3328.31
+        },
+        "cpu_ms": {
+          "n": 5,
+          "median_ms": 340.55,
+          "min_ms": 195.92,
+          "max_ms": 482.72
+        }
+      }
+    },
+    "lan-quic": {
+      "bulk": {
+        "ok": 5,
+        "total": 5,
+        "overlapped_probes": 15,
+        "total_probes": 15,
+        "small_saved_ms": {
+          "n": 15,
+          "median_ms": 71.21,
+          "min_ms": 52.25,
+          "max_ms": 90.45
+        },
+        "control_offer_ms": {
+          "n": 15,
+          "median_ms": 14.97,
+          "min_ms": 12.01,
+          "max_ms": 31.57
+        },
+        "bulk_saved_ms": {
+          "n": 5,
+          "median_ms": 8628.4,
+          "min_ms": 8164.12,
+          "max_ms": 10442.58
+        },
+        "cpu_ms": {
+          "n": 5,
+          "median_ms": 1915.37,
+          "min_ms": 1780.91,
+          "max_ms": 2072.3
+        }
+      }
+    },
+    "lan-tcp": {
+      "bulk": {
+        "ok": 5,
+        "total": 5,
+        "overlapped_probes": 13,
+        "total_probes": 15,
+        "small_saved_ms": {
+          "n": 15,
+          "median_ms": 517.26,
+          "min_ms": 66.12,
+          "max_ms": 1991.06
+        },
+        "control_offer_ms": {
+          "n": 15,
+          "median_ms": 173.19,
+          "min_ms": 28.52,
+          "max_ms": 1043.94
+        },
+        "bulk_saved_ms": {
+          "n": 5,
+          "median_ms": 3923.74,
+          "min_ms": 421.68,
+          "max_ms": 5262.82
+        },
+        "cpu_ms": {
+          "n": 5,
+          "median_ms": 180.84,
+          "min_ms": 95.29,
+          "max_ms": 230.35
+        }
+      }
+    }
+  },
+  "bulk_trials": [
+    {
+      "binding": "iroh",
+      "round": 0,
+      "ok": true,
+      "bulk_ms": 317.27,
+      "cpu_ms": 201.51,
+      "small_ms": [
+        62.97,
+        55.42,
+        53.24
+      ],
+      "control_ms": [
+        18.14,
+        14.85,
+        12.72
+      ],
+      "overlapped": 3,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "lan-quic",
+      "round": 0,
+      "ok": true,
+      "bulk_ms": 9057.75,
+      "cpu_ms": 1933.57,
+      "small_ms": [
+        71.21,
+        65.81,
+        52.25
+      ],
+      "control_ms": [
+        31.31,
+        12.01,
+        13.11
+      ],
+      "overlapped": 3,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "lan-tcp",
+      "round": 0,
+      "ok": true,
+      "bulk_ms": 1949.63,
+      "cpu_ms": 150.28,
+      "small_ms": [
+        223.9,
+        343.1,
+        1354.62
+      ],
+      "control_ms": [
+        88.98,
+        173.19,
+        841.83
+      ],
+      "overlapped": 2,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "lan-tcp",
+      "round": 1,
+      "ok": true,
+      "bulk_ms": 3923.74,
+      "cpu_ms": 180.84,
+      "small_ms": [
+        283.78,
+        568.84,
+        1118.15
+      ],
+      "control_ms": [
+        108.78,
+        192.13,
+        396.11
+      ],
+      "overlapped": 3,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "lan-quic",
+      "round": 1,
+      "ok": true,
+      "bulk_ms": 10442.58,
+      "cpu_ms": 2072.3,
+      "small_ms": [
+        70.04,
+        52.9,
+        72.25
+      ],
+      "control_ms": [
+        30.84,
+        16.26,
+        31.35
+      ],
+      "overlapped": 3,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "iroh",
+      "round": 1,
+      "ok": true,
+      "bulk_ms": 2958.09,
+      "cpu_ms": 429.21,
+      "small_ms": [
+        63.16,
+        52.44,
+        52.45
+      ],
+      "control_ms": [
+        20.97,
+        13.47,
+        13.51
+      ],
+      "overlapped": 3,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "lan-quic",
+      "round": 2,
+      "ok": true,
+      "bulk_ms": 8628.4,
+      "cpu_ms": 1910.21,
+      "small_ms": [
+        86.92,
+        88.13,
+        75.15
+      ],
+      "control_ms": [
+        30.7,
+        13.39,
+        14.97
+      ],
+      "overlapped": 3,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "lan-tcp",
+      "round": 2,
+      "ok": true,
+      "bulk_ms": 421.68,
+      "cpu_ms": 95.29,
+      "small_ms": [
+        243.22,
+        84.19,
+        66.12
+      ],
+      "control_ms": [
+        88.15,
+        28.52,
+        30.69
+      ],
+      "overlapped": 2,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "iroh",
+      "round": 2,
+      "ok": true,
+      "bulk_ms": 1170.54,
+      "cpu_ms": 340.55,
+      "small_ms": [
+        67.15,
+        57.26,
+        53.06
+      ],
+      "control_ms": [
+        20.24,
+        17.22,
+        12.35
+      ],
+      "overlapped": 3,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "iroh",
+      "round": 3,
+      "ok": true,
+      "bulk_ms": 355.89,
+      "cpu_ms": 195.92,
+      "small_ms": [
+        51.19,
+        71.7,
+        55.57
+      ],
+      "control_ms": [
+        12.74,
+        28.44,
+        14.18
+      ],
+      "overlapped": 3,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "lan-tcp",
+      "round": 3,
+      "ok": true,
+      "bulk_ms": 5006.34,
+      "cpu_ms": 219.85,
+      "small_ms": [
+        445.01,
+        650.59,
+        672.43
+      ],
+      "control_ms": [
+        109.53,
+        273.18,
+        332.96
+      ],
+      "overlapped": 3,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "lan-quic",
+      "round": 3,
+      "ok": true,
+      "bulk_ms": 8164.12,
+      "cpu_ms": 1780.91,
+      "small_ms": [
+        71.78,
+        54.27,
+        62.0
+      ],
+      "control_ms": [
+        31.57,
+        14.2,
+        14.83
+      ],
+      "overlapped": 3,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "lan-tcp",
+      "round": 4,
+      "ok": true,
+      "bulk_ms": 5262.82,
+      "cpu_ms": 230.35,
+      "small_ms": [
+        517.26,
+        1402.85,
+        1991.06
+      ],
+      "control_ms": [
+        108.39,
+        514.91,
+        1043.94
+      ],
+      "overlapped": 3,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "iroh",
+      "round": 4,
+      "ok": true,
+      "bulk_ms": 3328.31,
+      "cpu_ms": 482.72,
+      "small_ms": [
+        63.38,
+        59.68,
+        61.28
+      ],
+      "control_ms": [
+        22.35,
+        15.67,
+        16.31
+      ],
+      "overlapped": 3,
+      "probes": 3,
+      "error": null
+    },
+    {
+      "binding": "lan-quic",
+      "round": 4,
+      "ok": true,
+      "bulk_ms": 8412.9,
+      "cpu_ms": 1915.37,
+      "small_ms": [
+        71.3,
+        90.45,
+        65.6
+      ],
+      "control_ms": [
+        31.16,
+        12.53,
+        12.58
+      ],
+      "overlapped": 3,
+      "probes": 3,
+      "error": null
+    }
+  ],
+  "slow_trials": []
+}
