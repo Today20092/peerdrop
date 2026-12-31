@@ -23,6 +23,10 @@ pub struct Facts {
 }
 
 const NOTHING: &str = "changes nothing";
+const SAVED_UNLISTED: (&str, &str) = (
+    "saved_unlisted",
+    "how many saved items have no path in this reply's saved list, if any",
+);
 const STOP_HEARD: &str =
     "whether the transfer accepted the request. Its final reply says how it ended";
 const STOP_ITEMS: &str =
@@ -97,6 +101,7 @@ const FACTS: &[Facts] = &[
                 "served",
                 "with --served: what others sent here or fetched, newest first",
             ),
+            ("served[].saved_unlisted", SAVED_UNLISTED.1),
             (
                 "arrivals",
                 "with --arrivals: at_ms and saved count, newest first, up to 100",
@@ -131,6 +136,7 @@ const FACTS: &[Facts] = &[
             ("can_select", "asked: whether `approve --item` works"),
             ("state", "received and shared: arrived or partial"),
             ("saved", "received: where the files are"),
+            SAVED_UNLISTED,
             ("unmarked", "received: a file has no mark as a download"),
             ("path", WAY),
             ("volunteer_relay", "whether a volunteer's relay carried it"),
@@ -564,6 +570,7 @@ const FETCHED: &[(&str, &str)] = &[
     ("bytes", "with --dry-run: how many"),
     ("into", "the folder"),
     ("saved", "where the files are"),
+    SAVED_UNLISTED,
     ("unmarked", "a file has no mark as a download"),
 ];
 
@@ -577,6 +584,7 @@ const RETRIED: &[(&str, &str)] = &[
     ("resumed_bytes", "what was there before this attempt"),
     ("into", "of a fetch: the folder"),
     ("saved", "of a fetch: where the files are"),
+    SAVED_UNLISTED,
     ("unmarked", "of a fetch: a file has no mark as a download"),
     ("unconfirmed", "of a send: the items that may have arrived"),
     ("unconfirmed_items", "of a send: how many there are"),

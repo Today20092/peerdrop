@@ -567,6 +567,7 @@ fn a_fetch_is_paused_stopped_in_part_and_goes_on_later() {
     assert!(files.iter().any(|name| name == "small"), "{reply}");
     let saved = reply["saved"].as_array().unwrap();
     assert_eq!(saved.len(), files.len(), "{reply}");
+    assert!(reply.get("saved_unlisted").is_none(), "{reply}");
     for name in &files {
         assert!(
             saved
@@ -688,6 +689,90 @@ fn a_repeated_command_makes_one_copy() {
     // A new transfer needs a use that is gone.
     let (code, reply) = b.run(&["send", "a.txt", "--to", "peer.link", "--local"]);
     assert_eq!((code, &reply["reason"]), (3, &"token_used_up".into()));
+}
+
+#[test]
+fn a_continued_fetch_counts_paths_lost_when_the_process_stopped() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let _serve = a.serve(&[]);
+    std::fs::create_dir(a.path("album")).unwrap();
+    std::fs::write(a.path("album/a-small"), "x").unwrap();
+    let big = std::fs::File::create(a.path("album/z-big")).unwrap();
+    big.set_len(64 * 1024 * 1024).unwrap();
+    link(&a, &b, &["--share", "album", "--protocol", "2"]);
+    let mut fetching = wait_for_part(
+        &b,
+        &[
+            "fetch",
+            "--from",
+            "peer.link",
+            "--into",
+            "got",
+            "--local",
+            "--id",
+            "cut",
+        ],
+        &b.path("got/album/a-small"),
+        &b.path("got/.peerdrop-partial"),
+        256 * 1024,
+    );
+    // The fetch cannot record the first path before it exits.
+    fetching.kill().unwrap();
+    fetching.wait().unwrap();
+    let (code, reply) = b.run(&["retry", "cut"]);
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(reply["state"], "arrived", "{reply}");
+    assert_eq!(reply["items"]["counts"]["saved"], 2, "{reply}");
+    assert_eq!(reply["saved"].as_array().unwrap().len(), 1, "{reply}");
+    assert_eq!(reply["saved_unlisted"], 1, "{reply}");
+    assert_eq!(names(&b.path("got/album")), ["a-small", "z-big"]);
+}
+
+#[test]
+fn a_continued_send_counts_paths_missing_from_the_last_attempt() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let mut serve = a.serve(&[]);
+    link(&a, &b, &["--into", "inbox", "--protocol", "2"]);
+    std::fs::write(b.path("small"), "x").unwrap();
+    std::fs::write(b.path("big"), noise(4_000_000)).unwrap();
+    let mut sending = wait_for_part(
+        &b,
+        &[
+            "send",
+            "small",
+            "big",
+            "--to",
+            "peer.link",
+            "--local",
+            "--id",
+            "cut",
+            "--max-rate",
+            "1M",
+        ],
+        &a.path("inbox/small"),
+        &a.path("inbox/.peerdrop-partial"),
+        256 * 1024,
+    );
+    sending.kill().unwrap();
+    sending.wait().unwrap();
+    let first = serve.until("received");
+    assert_eq!(first["items"]["counts"]["saved"], 1, "{first}");
+    assert!(first.get("saved_unlisted").is_none(), "{first}");
+    let (code, reply) = b.run(&["retry", "cut"]);
+    assert_eq!(code, 0, "{reply}");
+    let event = serve.until("received");
+    assert_eq!(event["items"]["counts"]["saved"], 2, "{event}");
+    let (_, log) = a.run(&["list", "--served"]);
+    let row = &log["served"][0];
+    assert_eq!(row["counts"]["saved"], 2, "{row}");
+    for report in [&event, row] {
+        assert_eq!(report["state"], "arrived", "{report}");
+        assert_eq!(report["saved_unlisted"], 1, "{report}");
+        let paths = report["saved"].as_array().unwrap();
+        assert_eq!(paths.len(), 1, "{report}");
+        assert!(Path::new(paths[0].as_str().unwrap()).ends_with("big"));
+    }
+    assert_eq!(names(&a.path("inbox")), ["big", "small"]);
 }
 
 #[test]

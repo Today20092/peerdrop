@@ -106,7 +106,9 @@ Use `--no-labels` with v2 `send` or `fetch` to omit the optional app and device 
 
 `peerdrop serve status` checks for a running receiver in this home.
 `peerdrop list --arrivals --limit 10` gives completion times and saved counts for fully arrived deliveries without names or paths. Check `list --served` for partial deliveries.
-To act on each completed delivery, poll `peerdrop list --served --limit 100` from your own program and handle each `received` row with `"state":"arrived"` once, by its `peer` (`fingerprint` for the LocalSend app) and `id`. After an interruption, earlier rows with the same peer and `id` name the files saved before it. PeerDrop starts no program itself. Senders choose the names in `saved`: never put them in a shell command.
+To act on each completed delivery, poll `peerdrop list --served --limit 100` from your own program and handle each `received` row with `"state":"arrived"` once, by its `peer` (`fingerprint` for the LocalSend app) and `id`. PeerDrop starts no program itself. Senders choose the names in `saved`: never put them in a shell command.
+
+`saved_unlisted` counts saved items missing from this row's `saved` paths. For a PeerDrop `received` row or event, combine distinct paths from all attempts with the same `peer` and `id`. If you still have fewer than `counts.saved` (`items.counts.saved` on an event), check the folder. A continued `fetch` already combines known paths. Check its folder if `saved_unlisted` appears.
 Only when the user asks for a receiver at login, run `peerdrop serve install`.
 It uses plain `serve` with default routing and no public inbox. Keep a foreground process for custom options.
 `peerdrop serve uninstall` removes the login registration and keeps the home.
