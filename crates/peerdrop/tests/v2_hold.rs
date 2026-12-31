@@ -1,0 +1,200 @@
+//! What a recipient signs for a holder (v2 §11.11): the vectors of
+//! `hold-v2.json`, which the Python peer takes too.
+#![allow(clippy::unwrap_used)]
+
+use iroh::SecretKey;
+use peerdrop::link::{Link, Mode};
+use peerdrop::state::{Memory, State};
+use peerdrop::v2::Message;
+use peerdrop::v2::hold::{
+    Held, HoldAnswer, HoldRoom, Holder, Invalid, Outcome, Permission, Placement, Statement, Taken,
+};
+use serde_json::{Value, json};
+
+fn all() -> Value {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/protocol/fixtures/hold-v2.json"
+    );
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+    value[key].as_str().unwrap()
+}
+
+fn number(value: &Value, key: &str) -> u64 {
+    value[key].as_u64().unwrap()
+}
+
+fn permission(case: &Value) -> Result<Permission, Invalid> {
+    let statement = serde_json::from_value::<Statement>(case["statement"].clone());
+    Permission::read(&statement.map_err(|_| Invalid)?, text(case, "recipient"))
+}
+
+fn held(value: &Value) -> Held<'_> {
+    Held {
+        hold_id: text(value, "hold_id"),
+        recipient: text(value, "recipient"),
+        sender: text(value, "sender"),
+        sealed_blake3: text(value, "sealed_blake3"),
+    }
+}
+
+fn recipient(all: &Value) -> SecretKey {
+    let seed = text(&all["keys"]["recipient"], "secret_seed");
+    let seed = data_encoding::HEXLOWER.decode(seed.as_bytes()).unwrap();
+    SecretKey::from_bytes(&seed.try_into().unwrap())
+}
+
+#[test]
+fn permissions_to_take_and_to_refuse() {
+    for case in all()["permissions"].as_array().unwrap() {
+        let read = permission(case);
+        if case["valid"] == json!(false) {
+            assert_eq!(read, Err(Invalid), "{}", case["name"]);
+            continue;
+        }
+        let read = serde_json::to_value(read.unwrap()).unwrap();
+        for (name, value) in read.as_object().unwrap() {
+            assert_eq!(value, &case["reads"][name], "{}: {name}", case["name"]);
+        }
+    }
+}
+
+#[test]
+fn a_permission_covers_only_what_it_names() {
+    for case in all()["placements"].as_array().unwrap() {
+        let asked = &case["placement"];
+        let allows = permission(case).unwrap().allows(&Placement {
+            sender: text(asked, "sender"),
+            holder: text(asked, "holder"),
+            sealed_bytes: number(asked, "sealed_bytes"),
+            now_ms: number(asked, "now_ms"),
+        });
+        assert_eq!(json!(allows), case["allows"], "{}", case["name"]);
+    }
+}
+
+#[test]
+fn only_the_recipient_ends_a_send() {
+    for case in all()["results"].as_array().unwrap() {
+        let statement = serde_json::from_value(case["statement"].clone()).unwrap();
+        let read = Outcome::read(&statement, &held(&case["held"])).ok();
+        assert_eq!(json!(read), case["outcome"], "{}", case["name"]);
+    }
+}
+
+/// The vectors are signed by PyNaCl, and the Python peer signs the same ones.
+#[test]
+fn it_signs_what_the_python_peer_signs() {
+    let all = all();
+    let secret = recipient(&all);
+    for case in all["signs"]["permissions"].as_array().unwrap() {
+        let body = &case["body"];
+        let holder = match text(body, "holder") {
+            "any" => Holder::Any,
+            id => Holder::Named(id.into()),
+        };
+        let permission = Permission {
+            permission_id: text(body, "permission_id").into(),
+            recipient: text(body, "recipient").into(),
+            sender: text(body, "sender").into(),
+            holder,
+            max_sealed_bytes: number(body, "max_sealed_bytes"),
+            signed_ms: number(body, "signed_ms"),
+            expires_at_ms: number(body, "expires_at_ms"),
+        };
+        let signed = permission.sign(&secret).unwrap();
+        assert_eq!(json!(signed), case["statement"]);
+        assert_eq!(permission.sign(&SecretKey::generate()), Err(Invalid));
+        let unclear = Permission {
+            holder: Holder::Named("any".into()),
+            ..permission.clone()
+        };
+        assert_eq!(unclear.sign(&secret), Err(Invalid));
+        let endless = Permission {
+            expires_at_ms: permission.signed_ms,
+            ..permission
+        };
+        assert_eq!(endless.sign(&secret), Err(Invalid));
+    }
+    for case in all["signs"]["results"].as_array().unwrap() {
+        let body = &case["body"];
+        let outcome = match text(body, "outcome") {
+            "saved" => Outcome::Saved,
+            "declined" => Outcome::Declined,
+            _ => Outcome::Withdrawn,
+        };
+        let now = number(body, "signed_ms");
+        let signed = outcome.sign(&secret, &held(body), now).unwrap();
+        assert_eq!(json!(signed), case["statement"]);
+        let other = outcome.sign(&SecretKey::generate(), &held(body), now);
+        assert_eq!(other, Err(Invalid));
+    }
+}
+
+#[test]
+fn a_holder_replies_to_each_request() {
+    let all = all();
+    let [known, me] = ["sender", "holder"].map(|name| text(&all["keys"][name], "peer_id"));
+    for case in all["rooms"].as_array().unwrap() {
+        let state = State::new(Memory::default());
+        let link = Link::new(known.to_owned(), Mode::Push);
+        state.import_paired(link, "a phone", 1).unwrap();
+        let totals = &case["totals"];
+        let room = totals["bytes"].as_u64().map(|max_bytes| HoldRoom {
+            max_bytes,
+            max_placements: totals["placements"].as_u64().unwrap() as usize,
+            strangers_max_bytes: totals["strangers_bytes"].as_u64(),
+        });
+        state.open_hold_room(room).unwrap();
+        for step in case["steps"].as_array().unwrap() {
+            let app = match text(&step["app"], "word") {
+                "yes" => HoldAnswer::Allow {
+                    expires_at_ms: step["app"]["expires_at_ms"].as_u64(),
+                },
+                "full" => HoldAnswer::Full,
+                _ => HoldAnswer::Denied,
+            };
+            let (from, now) = (text(step, "from"), number(step, "now_ms"));
+            let app = (app, step["free"].as_u64());
+            let reply = match Message::parse(step["message"].to_string().as_bytes()) {
+                Ok(Message::Hold(asked)) => state.answer_hold_at(&asked, me, from, app, now).ok(),
+                _ => None,
+            };
+            let reply = match reply {
+                Some(reply) => json!(reply.map(Message::Hold)),
+                None => json!("malformed"),
+            };
+            assert_eq!(reply, step["reply"], "{}: {step}", case["name"]);
+        }
+    }
+}
+
+#[test]
+fn a_sender_replies_to_each_request() {
+    let all = all();
+    let [from, me] = ["recipient", "sender"].map(|name| text(&all["keys"][name], "peer_id"));
+    for case in all["conversations"].as_array().unwrap() {
+        let (mut taken, mut now) = (Taken::default(), 0);
+        for step in case["steps"].as_array().unwrap() {
+            now = number(step, "now_ms");
+            let reply = match Message::parse(step["message"].to_string().as_bytes()) {
+                Ok(Message::Hold(asked)) => taken.answer(&asked, me, from, now),
+                _ => Err(Invalid),
+            };
+            let reply = match reply {
+                Ok(reply) => json!(reply.map(Message::Hold)),
+                Err(Invalid) => json!("malformed"),
+            };
+            assert_eq!(reply, step["reply"], "{}: {step}", case["name"]);
+        }
+        let usable = taken.usable(from, now).into_iter();
+        let usable: Vec<_> = usable.map(|(_, p)| p.permission_id).collect();
+        assert_eq!(json!(usable), case["usable"], "{}", case["name"]);
+    }
+    // A field given twice, which no JSON value can show.
+    let twice = br#"{"type":"x-peerdrop-hold","op":"allow","permission":{"body":"a","body":"a","sig":"b"}}"#;
+    assert!(Message::parse(twice).is_err());
+}

@@ -1171,7 +1171,7 @@ Reservation prevents reuse by an app (§11.7). It confers no support or permissi
 In particular, `x-relay-list` and the names of its documents never go into a session
 greeting (§11.8). See [how to choose an app name](../extensions.md#choose-an-app-name).
 
-`x-exec-mode` and `x-symlink` are specified in §11.4, `x-preview` in §11.5, `x-compress-zstd` in §11.6, `x-relay-list` in §11.8, `x-small-batch` in §11.9 and `x-text-intent` in §11.10. Draft extension RFCs outside this document reserve `x-webrtc` ([`extensions/x-webrtc.md`](extensions/x-webrtc.md)), `x-striped` ([`extensions/x-striped.md`](extensions/x-striped.md)) and `x-content-reuse` ([`extensions/x-content-reuse.md`](extensions/x-content-reuse.md)); `x-content-reuse` needs no wire format for what §9.6 allows today. An experiment becomes part of a later version when it has measurements, two independent implementations and bad-input vectors.
+`x-exec-mode` and `x-symlink` are specified in §11.4, `x-preview` in §11.5, `x-compress-zstd` in §11.6, `x-relay-list` in §11.8, `x-small-batch` in §11.9, `x-text-intent` in §11.10 and the permissions and results of `x-peerdrop-hold` in §11.11. Draft extension RFCs outside this document reserve `x-webrtc` ([`extensions/x-webrtc.md`](extensions/x-webrtc.md)), `x-striped` ([`extensions/x-striped.md`](extensions/x-striped.md)) and `x-content-reuse` ([`extensions/x-content-reuse.md`](extensions/x-content-reuse.md)); `x-content-reuse` needs no wire format for what §9.6 allows today. An experiment becomes part of a later version when it has measurements, two independent implementations and bad-input vectors.
 
 ### 11.2 Meeting by code: `x-short-code` and `x-pake-pair`
 
@@ -1696,6 +1696,206 @@ A text that does not fit is saved as any file, and gets no button. It is no erro
 
 **Schema and vectors.** [`x-text-intent.schema.json`](schema/x-text-intent.schema.json) holds the field. [`text-intent-v2.json`](fixtures/text-intent-v2.json) holds texts with the button each may get, among them addresses to refuse, and malformed items.
 
+### 11.11 Holding on a chosen device: `x-peerdrop-hold`
+
+A sender may hand a sealed file to a **holder**, a third device, and go offline before the recipient collects it. [The design](extensions/x-peerdrop-hold.md) has the whole experiment. This section has the part that is settled in bytes: the two statements that a recipient signs and a holder passes on, the two messages that give a permission and take it back, and the three that ask a holder for room. A **permission** lets one sender use a holder. A **result** says how one held file ended.
+
+Off by default: a peer signs a permission only for a sender that its person chose, and takes one only where its person turned holding on. A peer lists `x-peerdrop-hold` in its `hello` only where its person turned holding on, and only with `multi_transfer`. **No peer holds a file yet.** An app may also carry the statements in messages of its own (§11.7).
+
+**A statement.**
+
+```text
+{ "body": "eyJwZXJtaXNz...", "sig": "5f3a..." }
+```
+
+`body` is the base64url, without padding, of a JSON object in UTF-8 of at most 512 bytes. The bits that the last character leaves over are 0. `sig` is the Ed25519 signature (RFC 8032) by the recipient's peer key, 128 lowercase hex characters, over these bytes:
+
+```text
+label | 0x00 | the bytes that `body` decodes to
+```
+
+| Statement | `label` |
+| --- | --- |
+| Permission | `peerdrop x-peerdrop-hold permission v1` |
+| Result | `peerdrop x-peerdrop-hold result v1` |
+
+The object follows §3.2, and three rules are stricter, so that no two readers take it differently:
+
+- No field appears twice, also none that the reader doesn't know.
+- Every value is text, an integer by §3.2 rule 5, or `null`. An object, a list, `true`, `false` or another number makes the statement invalid, also in a field that the reader doesn't know.
+- A reader ignores a field that it doesn't know. So a new field can never narrow what a statement allows: that needs a new label.
+
+A reader passes `body` and `sig` on as it got them, and never writes the object anew.
+
+**Checking the signature.** The reader knows whose statement it expects, and uses that `peer_id` as the key. It never takes the key from the body. Libraries differ at the edges of Ed25519, so all of these hold:
+
+1. The second half of `sig`, the number S, is less than the group order 2^252 + 27742317777372353535851937790883648493.
+2. The key, and the first half of `sig`, the point R, are each a point in its shortest form, and neither is one of the eight points of small order.
+3. `[S]B = R + [k]A` holds as it is, **without** multiplying by the cofactor 8. Here A is the key, B the base point, and k the SHA-512 of R, A and the signed bytes, modulo the group order.
+
+A statement that breaks a rule of this section is invalid, and counts as none.
+
+**A permission.**
+
+| Field | Rule |
+| --- | --- |
+| `permission_id` | An id (§3.2). The signer takes at least 128 random bits. It gives no access |
+| `recipient` | The `peer_id` that signed |
+| `sender` | The `peer_id` that may use it |
+| `holder` | The `peer_id` of the one holder that may be used, or exactly `any`: any holder that this sender picks. There is no default |
+| `max_sealed_bytes` | The largest sealed file of one placement, at least 1 |
+| `signed_ms` | When it was signed, in Unix milliseconds |
+| `expires_at_ms` | When it ends: later than `signed_ms`, by at most 7,776,000,000 (90 days) |
+
+Every field is required, and no two of the three peers are the same. A permission **covers a placement** when all of these hold:
+
+1. `sender` is the peer that asks, as the transport proved it (§2.1).
+2. `holder` is the peer that would hold the file, or `any`. The holder is never the sender or the recipient.
+3. The sealed file has at most `max_sealed_bytes`.
+4. By the reader's clock, `signed_ms` is at most 600,000 (10 minutes) ahead, and `expires_at_ms` is later than now. A reader that doesn't know the time refuses.
+
+A sender checks this before it connects to a holder, and the holder before it reserves room. Both can do so while the recipient is offline. Neither can see that the recipient took the permission back, so **the recipient looks in its own records again before it takes a file**.
+
+**A result.**
+
+| Field | Rule |
+| --- | --- |
+| `hold_id` | The id (§3.2) of this placement |
+| `recipient` | The `peer_id` that signed |
+| `sender` | The `peer_id` of the file's sender |
+| `sealed_blake3` | The digest of the sealed file |
+| `outcome` | `saved`: verified and durably saved. `declined`: its person, or a rule that they set, doesn't want this file. `withdrawn`: it takes no more copies under this permission, which says nothing about the file |
+| `signed_ms` | When it was signed. For display only: no reader refuses a result by its time |
+
+Every field is required. An unknown `outcome` is invalid, and has no fallback. **Only `saved` and `declined` end the send.** After `withdrawn` it stays open, for a direct delivery or another holder that the recipient permits. A reader takes a result only if `hold_id`, `recipient`, `sender` and `sealed_blake3` all equal its own record. Then it doesn't matter who brought it. **Without a valid result a send stays open**, whatever a holder says about it. A recipient stores a result before it sends it, and never signs two for one `hold_id`.
+
+**Giving a permission, and taking it back.** The recipient and the sender do this in a session of their own, whichever of the two connected. Where both `hello`s list `x-peerdrop-hold`, the operation is that of §11.7: one request as the first message of a new control stream, at most one reply, and both finish the stream. Without that, the message is malformed.
+
+```json
+{ "type": "x-peerdrop-hold", "op": "allow", "permission": { "body": "eyJwZXJt...", "sig": "5f3a..." } }
+```
+
+```json
+{ "type": "x-peerdrop-hold", "op": "revoke", "permission_id": "7Qm2xV9sKfLr4TzB1nWc8A" }
+```
+
+A reply has the same `op` and a `state`:
+
+```json
+{ "type": "x-peerdrop-hold", "op": "allow", "state": "stored" }
+```
+
+| Request, from the recipient | The sender's reply |
+| --- | --- |
+| `allow` with `permission`, a statement | `stored` once the permission is on its disk, else `denied` |
+| `revoke` with `permission_id` | `revoked` once it can't use that permission any more, also after a restart. Also for one that it doesn't have |
+
+`op` and `state` have the form of a code (§3.2, rule 8), `permission_id` is an id, and `permission` is an object whose `body` and `sig` are text. They keep these types in every message of this experiment. A message that breaks this, or a request without the field that its `op` needs, is malformed. A peer that doesn't know an `op` finishes the stream without a reply. A reply with another `op`, or with a `state` that isn't in the table, counts as none.
+
+The sender answers `allow` with `stored` only if all of these hold:
+
+1. The statement is a valid permission, the peer at the other end of this session signed it, and it names this peer as `sender`.
+2. By this peer's clock, `signed_ms` is at most 600,000 ahead, and `expires_at_ms` is later than now.
+3. The other peer never took this ID back, and this peer has no other statement under it. The same statement again is `stored` again.
+4. The other peer is one that its person knows, such as a paired one (§11.3). A stranger could fill the disk otherwise.
+5. There is room. A sender keeps at least 32 live permissions of one recipient.
+
+The sender remembers a `permission_id` that was taken back for 90 days, also one that it never had, because an `allow` can arrive after its `revoke`. It may forget the oldest beyond 64 for one recipient. For a peer that its person doesn't know it stores nothing, and still replies `revoked`. If its person ends the trust in a recipient, it forgets that recipient's permissions.
+
+The recipient keeps these rules:
+
+- It gives a permission only to a sender that its person chose, and names only the holders that the person chose for that sender. It signs `any` only where the person chose that too, and only while its route policy is `auto` (§5.1): under another one an unknown holder can't find it.
+- An ID is on its disk as live before the statement goes out. An ID that isn't there counts as taken back.
+- When it meets the sender and less than half of the life of the newest permission is left, it signs another one. A new one never names more than the person chose, and never ends after a date that the person set.
+- Taking back ends **every** live permission that allows more than what is left of the person's choice, in one stored step, before anything tells the person or a peer that it is done. That is so when the person turns the sender off, turns `any` off, takes one holder away, lowers the size, sets an earlier end, or ends the trust in the sender or in a holder. The last of these ends the permissions of every sender that name this holder.
+- Then it sends one `revoke` for each, and repeats it whenever it meets the sender, until the reply comes or that permission has expired. No reply leaves the outcome unknown, for `allow` too: it sends the same statement again.
+
+**Asking a holder for room.** The sender asks the holder in a session of their own, on a new control stream for each request, as above. No file goes with it: these three messages only reserve, look and free. Each names the placement by a `hold_id` that the sender takes at random (at least 128 bits), and by the sender's own `peer_id`.
+
+```json
+{
+  "type": "x-peerdrop-hold", "op": "reserve",
+  "hold_id": "Zk3vN8qTyB5cRw1XuH6dPg", "sender": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "recipient": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "upload_id": "b7Yt0LmQe9KaVs2JfC4iRw", "sealed_bytes": 1048576, "expires_at_ms": 1800000000000,
+  "permission": { "body": "eyJwZXJt...", "sig": "5f3a..." }
+}
+```
+
+```json
+{ "type": "x-peerdrop-hold", "op": "status", "hold_id": "Zk3vN8qTyB5cRw1XuH6dPg", "sender": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+```
+
+```json
+{ "type": "x-peerdrop-hold", "op": "stop", "hold_id": "Zk3vN8qTyB5cRw1XuH6dPg", "sender": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+```
+
+A reply repeats `op`, `hold_id` and `sender`, and has a `state`. With `reserved` it also has both times:
+
+```json
+{
+  "type": "x-peerdrop-hold", "op": "reserve",
+  "hold_id": "Zk3vN8qTyB5cRw1XuH6dPg", "sender": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "state": "reserved", "reserve_until_ms": 1799990900000, "expires_at_ms": 1800000000000
+}
+```
+
+| Request | `state` | It means |
+| --- | --- | --- |
+| `reserve` | `reserved` | Room is kept until `reserve_until_ms`, also after a restart |
+| | `full` | No room now, for whatever reason. The same request may work later |
+| | `denied` | The holder won't take this request. Asking again doesn't help |
+| `status` | `reserved` | As above |
+| | `unknown` | The holder has no such placement of this sender |
+| `stop` | `stopped` | The room is free, also after a restart |
+| | `unknown` | As for `status` |
+
+`hold_id` and `upload_id` are ids, and `sender` and `recipient` are `peer_id`s. `sealed_bytes` is an integer of at least 1. `expires_at_ms` is the deadline: the sender's in the request, the holder's in the reply. A request without a field that its row above shows is malformed. A reply with another `hold_id` or `sender`, or `reserved` without both times, counts as none.
+
+**How much a holder takes.** Whoever turns holding on, the person or the app, sets two totals for all senders together: the bytes, and the number of placements. The holder checks them itself, beside what its app answers. There is no default, and without both nothing is taken. Every placement that it still has counts, not only reservations.
+
+**What the holder does with `reserve`.** The order matters, because a stranger may ask:
+
+1. If `sender` isn't the peer at the other end of this session, holding files for others is off, which it is until the person turns it on, or `sender` was unpaired: `denied`. If its person doesn't know the sender, and taking unknown senders is off, a second switch with the same default: `denied`.
+2. If it has a placement of this sender with this `hold_id`, and that has not ended: the state it has, with the same times, if all fields are the ones of the first request, `permission` letter by letter. Otherwise `denied`, and nothing changes.
+3. If the sender is unknown and over a limit for unknown senders (below): `full`.
+4. If `permission` isn't a valid one of `recipient` that covers this placement (above), or the deadline isn't later than now: `denied`.
+5. It asks its app, which knows how much room is taken, in all and by this sender. The app says yes, `full` or `denied`, within 10 seconds. An app that sets no decision says `denied`. After 10 seconds the holder finishes the stream without a reply, and a later answer counts for nothing.
+6. After a yes, in one step that no other request can enter, it makes checks 1, 2 and 4 again, because a person may have turned something off meanwhile. It removes what has ended, counts, and stores the reservation. If the new placement would go over a total, over a limit for unknown senders, or over the free room on the disk, the answer is `full`, whatever the app said: two requests may have waited for it at once, and it saw the same room for both. **It replies only after the reservation is on its disk.** If it can't store it, it finishes the stream without a reply.
+
+It stores nothing for `full`, `denied` or no reply.
+
+- `reserve_until_ms` is 15 minutes after that step, or the deadline if that is earlier. Neither a repeat, a `status` nor a restart moves it. A reservation has ended when that time has come, and also when it is more than 15 minutes away, because then the clock was set back. One that has ended is no placement, also while it is still on the disk: a repeat of its `reserve` is a new request, and `status` and `stop` get `unknown`.
+- The deadline that it replies is the earliest of the one asked for, the end of the permission, 30 days from now and what its app sets.
+- Free room on the disk is what is free now, less all bytes that are reserved and not uploaded yet. A holder that can't tell how much is free has none.
+- Turning holding off frees every reservation. Turning unknown senders off frees theirs, and ending the trust in a sender frees that sender's.
+
+**`status` and `stop`.** Only the sender of a placement gets another reply than `unknown`. `status` changes nothing. After `stop` the holder keeps no record, so a second `stop` gets `unknown`. A `reserve` that comes after its `stop` can get room again, which ends by itself.
+
+**Unknown senders.** A permission doesn't protect the holder: anybody can make two keys and sign one for the other. So these limits hold too:
+
+| For senders that the holder's person doesn't know | Limit |
+| --- | --- |
+| Bytes of all of them together | Set by the person or the app, as a part of the total. There is no default, and without one none is taken |
+| Placements | 1 for one sender, 2 for one address. In all 8, or half of the total number of placements if that is less, rounded down |
+| Questions to the app at one time | 1 for one sender, 8 in all |
+| `reserve` that reaches check 3 | 60 for one address in the hour that starts with the first |
+
+The first two rows count every placement that the holder still has, not only reservations. The address is that of the path in use when the `reserve` comes, an IPv6 one by its first 64 bits. All senders that come over a relay, or whose address isn't known, share one address. The holder keeps addresses in memory only: that of each placement as long as it has the placement, and those of the last row in a table of fixed size, which forgets the oldest. After a restart, the address of an earlier placement isn't known, and that placement counts for no address. A reservation gives a stranger's session no longer life (§9.1).
+
+**One person can fill the places for unknown senders**, with keys and addresses made for it. The limits protect the holder's disk and the room of the senders that it knows. They don't protect unknown senders from each other.
+
+**What the sender does.** It checks the permission itself, and stores the whole request on its disk before it sends it, so that a repeat is the same letter by letter.
+
+- No connection, no reply in 30 seconds, or a stream that ends without a reply: the outcome is unknown. It may send the same request again, with growing waits, or ask another holder. Then it sends the first one `stop` when they meet, or lets the reservation end.
+- It stores a `stop` before it sends it, and repeats it until `stopped` or `unknown` comes or the deadline is over. A `stop` can overtake a `reserve` that still waits for the holder's app. If `reserved` arrives for a placement that the sender stopped, it sends `stop` again.
+- It takes a `reserved` only if `expires_at_ms` isn't later than the one it asked for. Any other counts as no reply. Both times are by the holder's clock: it can show them and plan with them, but it asks with `status` before it relies on them.
+- `reserved` is no promise about a file. The sender has to stay reachable.
+
+**What a signature doesn't hide.** A permission shows any reader that this recipient lets this sender use a holder. A result shows how a file ended. Both can be shown to others, who can check them too.
+
+**Schema and vectors.** [`x-peerdrop-hold.schema.json`](schema/x-peerdrop-hold.schema.json) holds the statement, both bodies and the messages. [`hold-v2.json`](fixtures/hold-v2.json) holds statements to take and to refuse, among them signatures that some libraries take and others refuse, placements that a permission covers or not, statements that a peer signs itself, and what a sender replies to a row of requests.
+
 ## 12. Vectors
 
 | File | Proves |
@@ -1721,6 +1921,7 @@ A text that does not fit is saved as any file, and gets no button. It is no erro
 | [`relay-list-v2.json`](fixtures/relay-list-v2.json) | The experiment of §11.8: entries to take and to refuse, and merges in every order. Not part of v2.0 |
 | [`small-batch-v2.json`](fixtures/small-batch-v2.json) | The experiment of §11.9: mode 2 batch headers, multi-file streams, per-item failures, fail-closed rejections and framing errors. Not part of v2.0 |
 | [`text-intent-v2.json`](fixtures/text-intent-v2.json) | The experiment of §11.10: saved texts and the button each may get, and malformed items. Not part of v2.0 |
+| [`hold-v2.json`](fixtures/hold-v2.json) | The experiment of §11.11: permissions and results to take and to refuse, the edges of Ed25519, and what a sender replies to `allow` and `revoke`. Not part of v2.0 |
 
 [`rules-v2.json`](conformance/rules-v2.json) says which rules bind which kind of peer, and [the verification kit](conformance.md#check-a-version-2-peer) checks a peer with these files.
 

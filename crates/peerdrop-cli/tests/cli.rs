@@ -731,6 +731,80 @@ fn a_send_whose_receiver_dies_goes_on_later() {
 }
 
 #[test]
+fn stopping_both_programs_mid_send_leaves_delivery_unconfirmed() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let serve = a.serve(&[]);
+    let bytes = noise(4_000_000);
+    std::fs::write(b.path("big"), &bytes).unwrap();
+    link(
+        &a,
+        &b,
+        &["--into", "inbox", "--uses", "1", "--protocol", "2"],
+    );
+    let send = ["send", "big", "--to", "peer.link", "--local", "--id", "big"];
+    let mut sending = b.stream(&[&send[..], &["--max-rate", "1M"]].concat());
+    let partial = a.path("inbox/.peerdrop-partial");
+    let start = std::time::Instant::now();
+    while !holds(&partial, 256 * 1024) {
+        assert!(sending.child.try_wait().unwrap().is_none(), "send ended");
+        assert!(
+            start.elapsed() < SOON,
+            "{} bytes arrived",
+            biggest(&partial)
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Stop the sender before it can record the outcome.
+    drop(sending);
+    drop(serve);
+    assert!(biggest(&partial) < bytes.len() as u64);
+
+    // A failed connection cannot settle the previous attempt either.
+    let (code, reply) = b.run(&["retry", "big", "--attempts", "1", "--timeout", "1s"]);
+    assert_eq!(code, 4, "{reply}");
+    assert_eq!(reply["reason"], "unconfirmed");
+    assert!(reply["last_problem"].is_string());
+    let message = reply["message"].as_str().unwrap();
+    assert!(message.contains("cannot confirm"), "{message}");
+
+    let _serve = a.serve(&[]);
+    for word in ["check", "retry"] {
+        let (code, reply) = b.run(&[word, "big"]);
+        assert_eq!(code, 4, "{word}: {reply}");
+        assert_eq!(reply["recovery"], "confirm_copy", "{word}: {reply}");
+        assert_eq!(reply["next"][0], "peerdrop retry big --accept-copy");
+        assert_eq!(reply["next_steps"][0]["ready"], false);
+        assert_eq!(reply["next_steps"][0]["needs"][0], "approval");
+        let message = reply["message"].as_str().unwrap();
+        assert!(
+            message.contains("cannot confirm how much arrived"),
+            "{message}"
+        );
+        assert!(message.contains("second copy"), "{message}");
+    }
+    assert!(names(&a.path("inbox")).is_empty());
+    let (code, reply) = b.run(&["retry", "big", "--accept-copy"]);
+    assert_eq!(code, 0, "{reply}");
+    assert!(reply["resumed_bytes"].as_u64() > Some(0), "{reply}");
+    assert_eq!(names(&a.path("inbox")), ["big"]);
+    assert!(std::fs::read(a.path("inbox/big")).unwrap() == bytes);
+
+    // Once it arrived, nobody is asked again and nothing is sent again.
+    let before = b.direct_attempts();
+    for word in ["check", "retry"] {
+        let (code, reply) = b.run(&[word, "big"]);
+        assert_eq!(
+            (code, &reply["state"]),
+            (0, &"arrived".into()),
+            "{word}: {reply}"
+        );
+        assert!(reply["recovery"].is_null(), "{word}: {reply}");
+    }
+    assert_eq!(b.direct_attempts(), before);
+    assert_eq!(names(&a.path("inbox")), ["big"]);
+}
+
+#[test]
 fn an_item_the_receiver_never_noted_is_not_called_arrived() {
     let (a, b) = (Machine::new(), Machine::new());
     let serve = a.serve(&[]);
@@ -905,12 +979,8 @@ fn slow(runtime: &tokio::runtime::Runtime, a: &Machine, b: &Machine) -> (Node, A
     (node, host)
 }
 
-/// The receiver may have saved it, so the cancel is only the last problem (§3.2).
-#[test]
-fn a_cancel_without_a_receipt_leaves_a_whole_file_unconfirmed() {
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let (a, b) = (Machine::new(), Machine::new());
-    let (node, _host) = slow(&runtime, &a, &b);
+/// Send a whole file while the slow receiver holds back the receipt.
+fn awaiting_receipt(b: &Machine) -> Child {
     std::fs::write(b.path("small"), noise(10_000)).unwrap();
     let send = ["send", "small", "--to", "peer.link", "--local", "--id", "t"];
     let mut sending = b.command(&[&send[..], &["--progress", "--timeout", "1m"]].concat());
@@ -919,8 +989,19 @@ fn a_cancel_without_a_receipt_leaves_a_whole_file_unconfirmed() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut told = BufReader::new(sending.stderr.take().unwrap()).lines();
+    // Keep the pipe open for progress while the sender waits for the receipt.
+    let mut told = BufReader::new(sending.stderr.as_mut().unwrap()).lines();
     assert!(told.any(|line| line.unwrap().starts_with("all bytes sent")));
+    sending
+}
+
+/// The receiver may have saved it, so the cancel is only the last problem (§3.2).
+#[test]
+fn a_cancel_without_a_receipt_leaves_a_whole_file_unconfirmed() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (a, b) = (Machine::new(), Machine::new());
+    let (node, _host) = slow(&runtime, &a, &b);
+    let sending = awaiting_receipt(&b);
     // The sender waits longer for the receipt than this waits for the sender.
     let (code, reply) = b.run(&["cancel", "t"]);
     assert_eq!((code, &reply["cancelled"]), (0, &true.into()), "{reply}");
@@ -928,6 +1009,34 @@ fn a_cancel_without_a_receipt_leaves_a_whole_file_unconfirmed() {
     assert_eq!((code, &reply["reason"]), (4, &"unconfirmed".into()));
     assert_eq!(reply["last_problem"], "cancelled", "{reply}");
     runtime.block_on(node.close());
+}
+
+#[test]
+fn timing_out_behind_an_active_delivery_keeps_it_unconfirmed() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (a, b) = (Machine::new(), Machine::new());
+    let (node, _host) = slow(&runtime, &a, &b);
+    let mut sending = awaiting_receipt(&b);
+    sending.kill().unwrap();
+    sending.wait().unwrap();
+    let (_, check) = b.run(&["check", "t"]);
+    assert_eq!(check["state"], "active", "{check}");
+
+    let retry = ["retry", "t", "--attempts", "1", "--timeout", "2s"];
+    let before = b.direct_attempts();
+    let (code, reply) = b.run(&retry);
+    assert_eq!((code, &reply["reason"]), (6, &"timeout".into()), "{reply}");
+    assert_eq!(b.direct_attempts(), before + 1);
+
+    // The next attempt cannot reach the receiver to settle the first send.
+    runtime.block_on(node.close());
+    let (code, reply) = b.run(&retry);
+    assert_eq!(
+        (code, &reply["reason"]),
+        (4, &"unconfirmed".into()),
+        "{reply}"
+    );
+    assert_eq!(reply["last_problem"], "timeout");
 }
 
 #[test]
@@ -1736,8 +1845,14 @@ fn version_2_sends_with_a_token_and_without_one() {
     drop(serve);
     let saved = names(&a.path("inbox"));
     std::fs::rename(a.path("home/state"), a.path("old-state")).unwrap();
-    let _serve = a.serve(&[]);
+    let serve = a.serve(&[]);
     forget();
+    let (code, reply) = b.run(&["check", "job"]);
+    assert_eq!(code, 4, "{reply}");
+    assert_eq!(reply["state"], "unknown");
+    assert_eq!(reply["recovery"], "confirm_copy");
+    let message = reply["message"].as_str().unwrap();
+    assert!(message.contains("cannot confirm"), "{message}");
     let before = b.direct_attempts();
     let (code, reply) = b.run(&["retry", "job"]);
     assert_eq!(
@@ -1747,6 +1862,41 @@ fn version_2_sends_with_a_token_and_without_one() {
     );
     assert_eq!(reply["recovery"], "confirm_copy");
     assert_eq!(b.direct_attempts(), before + 1);
+    assert_eq!(names(&a.path("inbox")), saved);
+
+    // A retry that never connects cannot prove the receiver took nothing.
+    drop(serve);
+    let (code, reply) = b.run(&["retry", "job", "--accept-copy", "--timeout", "1s"]);
+    assert_eq!(code, 6, "{reply}");
+    let _serve = a.serve(&[]);
+    let (code, reply) = b.run(&["check", "job"]);
+    assert_eq!(code, 4, "{reply}");
+    assert_eq!(reply["state"], "unknown");
+    let message = reply["message"].as_str().unwrap();
+    assert!(message.contains("cannot confirm"), "{message}");
+    // That approval went to an attempt that never connected, so ask again.
+    assert_eq!(reply["recovery"], "confirm_copy", "{reply}");
+    assert_eq!(reply["next_steps"][0]["needs"][0], "approval", "{reply}");
+    // This server has no inbox, so a fresh offer would be refused, not unconfirmed.
+    let before = b.direct_attempts();
+    let (code, reply) = b.run(&["retry", "job"]);
+    assert_eq!(
+        (code, &reply["reason"]),
+        (4, &"unconfirmed".into()),
+        "{reply}"
+    );
+    assert_eq!(reply["recovery"], "confirm_copy", "{reply}");
+    assert_eq!(reply["next_steps"][0]["ready"], false, "{reply}");
+    assert_eq!(reply["next_steps"][0]["needs"][0], "approval", "{reply}");
+    assert_eq!(b.direct_attempts(), before + 1);
+    assert_eq!(names(&a.path("inbox")), saved);
+
+    // Refusing this new offer says nothing about the one that may have arrived.
+    let (code, refused) = b.run(&["retry", "job", "--accept-copy"]);
+    assert_eq!(code, 3, "{refused}");
+    let (code, reply) = b.run(&["check", "job"]);
+    assert_eq!(code, 4, "{reply}");
+    assert_eq!(reply["recovery"], "confirm_copy", "{reply}");
     assert_eq!(names(&a.path("inbox")), saved);
 }
 

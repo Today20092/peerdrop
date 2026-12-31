@@ -33,6 +33,9 @@ X_COMPRESS_ZSTD = "x-compress-zstd"
 # Small-file batching (§11.9), off unless a person turns it on.
 X_SMALL_BATCH = "x-small-batch"
 
+# Holding on a chosen device (§11.11), off unless a person turns it on.
+X_PEERDROP_HOLD = "x-peerdrop-hold"
+
 # Metadata (§11.4): execute bits and links, each its own experiment.
 X_EXEC_MODE = "x-exec-mode"
 X_SYMLINK = "x-symlink"

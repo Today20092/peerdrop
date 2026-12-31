@@ -615,9 +615,8 @@ pub async fn retry(home: &Home, id: &str, accept_copy: bool, trying: &Trying) ->
 }
 
 /// Why a person has to decide about a retry (§3.7).
-const FORGOTTEN: &str = "the receiver cannot say what became of this transfer, though its bytes \
-                         were sent: it may have saved them. A retry may make a second copy, so \
-                         ask the user first";
+const FORGOTTEN: &str = "the receiver cannot confirm how much arrived. A retry may make a \
+                         second copy, so ask the user first";
 
 /// Asks what became of a delivery. With `wait`, again until it has ended.
 pub async fn check(home: &Home, id: &str, wait: Option<Duration>) -> Result<Reply> {
@@ -740,7 +739,7 @@ async fn check_once(home: &Home, id: &str) -> Result<Reply> {
         }
         // Unknown, or an answer of a later version.
         _ => reply(Exit::Unconfirmed, "unknown")
-            .with("message", "the receiver never took this transfer")
+            .with("message", "the receiver cannot confirm what arrived")
             .recover(id, Recovery::Retry),
     })
 }
@@ -1097,18 +1096,19 @@ pub fn profile(name: &str) -> Profile {
 
 async fn run_send(
     home: &Home,
-    mut record: Record,
+    record: Record,
     mut first: Option<Vec<Outgoing>>,
     code: Option<v2::Code>,
     accept_copy: bool,
     trying: &Trying,
     seen: Vec<SocketAddr>,
 ) -> Result<Reply> {
-    let id = record.id.clone();
+    let id = record.id.as_str();
     let v2 = record.protocol == Protocol::V2;
 
     let canceller = Canceller::default();
     let attempts = if record.once { 1 } else { trying.attempts };
+    let retry = first.is_none();
     let mut items = || -> Result<Vec<Outgoing>> {
         if let Some(items) = first.take() {
             return Ok(items);
@@ -1117,21 +1117,21 @@ async fn run_send(
         check_sources(&record, &items)?;
         Ok(items)
     };
-    if v2 && !accept_copy && record.outcome.as_deref() == Some("arrived") {
-        // A v1 receiver knows this by itself. Changed content did not arrive.
+    // A retry keeps the same link. A repeated v1 send may have a new target to check.
+    if (v2 || retry) && !accept_copy && record.outcome.as_deref() == Some("arrived") {
         items()?;
         return Ok(Reply::ok(json!({ "id": id, "state": "arrived" })));
     }
-    // Items that may have arrived though nobody said so. An earlier process
-    // that died after the first byte leaves all of them in doubt.
-    let mut doubt = HashSet::new();
-    let sent_before = home.has_word("sent", &id);
+    // The sender marks acceptance before the first byte. After a crash any
+    // item might have arrived, even if the sender never heard back.
+    let sent_before = home.has_word("sent", id);
+    let mut doubt = Doubt {
+        check: HashSet::new(),
+        deferred: sent_before,
+    };
     // Without it, files still go as before.
     let outboards = v2.then(|| home.outboards().ok()).flatten();
     let digests = sent_before || record.ranges;
-    if sent_before && !accept_copy {
-        doubt.extend(record.files.iter().map(|f| f.id.clone()));
-    }
     let trace = Trace::open(trying.trace_out.as_deref(), &record.network)?;
     let mut peer = Peer::start(&record).await?;
     peer.trace = trace;
@@ -1151,9 +1151,15 @@ async fn run_send(
             Tried::Forgotten => None,
         };
         tries(home, attempts, &peer, stopped, broken, async || {
-            let options = send_options(home, &id, &peer, &canceller, trying);
+            if doubt.deferred && !accept_copy {
+                doubt
+                    .check
+                    .extend(record.files.iter().map(|f| f.id.clone()));
+                doubt.deferred = false;
+            }
+            let options = send_options(home, id, &peer, &canceller, trying);
             let result = send_once(
-                &id,
+                id,
                 &peer,
                 items()?,
                 &mut doubt,
@@ -1174,12 +1180,26 @@ async fn run_send(
     let files = record.files.iter();
     let files = v2.then(|| files.map(|f| (f.path.clone(), f.id.clone())).collect());
     let stops = (&Mutex::new(files), &canceller);
-    let (tried, late) = bounded(home, &id, stops, trying.timeout, &peer, work).await?;
+    let (tried, late) = bounded(home, id, stops, trying.timeout, &peer, work).await?;
     peer.close().await;
+    finish_send(home, record, &peer, doubt, tried, late)
+}
+
+fn finish_send(
+    home: &Home,
+    mut record: Record,
+    peer: &Peer,
+    mut doubt: Doubt,
+    tried: Option<std::result::Result<Tried, Error>>,
+    late: bool,
+) -> Result<Reply> {
+    let id = record.id.clone();
+    // Shutdown can time out after acceptance but before we get a report.
+    let reported = matches!(&tried, Some(Ok(Tried::Sent(_))));
     let cancelled = matches!(&tried, Some(Ok(Tried::Sent(r))) if r.cancelled);
     let mut last = match tried {
         Some(Ok(Tried::Sent(report))) if report.arrived() => {
-            doubt.clear();
+            doubt = Doubt::default();
             resumed(sent_reply(report), &peer.kept)
         }
         Some(Ok(Tried::Forgotten)) => {
@@ -1200,17 +1220,16 @@ async fn run_send(
     } else if peer.code.is_some() && last.reason() == Some("unauthorized") {
         last = last.with("message", WRONG_CODE);
     }
-    if doubt.is_empty() {
-        home.take_word("sent", &id)?;
-        return finish(home, &mut record, last, &peer.trace);
+    if doubt.check.is_empty() {
+        let clear_sent = reported && !doubt.deferred;
+        return finish(home, &mut record, last, &peer.trace, clear_sent);
     }
     // Whatever went wrong last, these may have arrived before it.
-    let names = record.files.iter().filter(|f| doubt.contains(&f.id));
+    let names = record.files.iter().filter(|f| doubt.check.contains(&f.id));
     let names: Vec<_> = names.map(|f| f.path.clone()).collect();
-    let mut reply =
-        unconfirmed()
-            .with("unconfirmed_items", doubt.len())
-            .cut("unconfirmed", names, SAVED);
+    let mut reply = unconfirmed()
+        .with("unconfirmed_items", doubt.check.len())
+        .cut("unconfirmed", names, SAVED);
     // Keep the cause even when the final attempt itself has an unconfirmed item.
     let problem = last.reason().filter(|r| *r != "unconfirmed");
     if let Some(reason) = problem.or(cancelled.then_some("cancelled")) {
@@ -1223,7 +1242,7 @@ async fn run_send(
             .with("items", items.clone())
             .dropped("items.not_arrived", left);
     }
-    finish(home, &mut record, reply, &peer.trace)
+    finish(home, &mut record, reply, &peer.trace, false)
 }
 
 enum Tried {
@@ -1260,13 +1279,20 @@ impl Sending {
     }
 }
 
-/// One attempt. Items in `doubt` are asked about before anything is offered
-/// again (§3.7).
+#[derive(Default)]
+struct Doubt {
+    /// Items to ask about before the next offer (§3.7).
+    check: HashSet<String>,
+    /// An earlier send still needs a receipt, even if this offer can go ahead.
+    deferred: bool,
+}
+
+/// One attempt.
 async fn send_once(
     id: &str,
     peer: &Peer,
     mut items: Vec<Outgoing>,
-    doubt: &mut HashSet<String>,
+    doubt: &mut Doubt,
     options: SendOptions,
     (outboards, digests): (Option<&v2::Outboards>, bool),
     stopped: impl Fn() -> bool,
@@ -1276,7 +1302,7 @@ async fn send_once(
         Protocol::V1 => Sending::V1(peer.dial().await?),
     };
     let mut saved = HashSet::new();
-    if !doubt.is_empty() && !settled(session.check(id).await, doubt, &mut saved)? {
+    if !doubt.check.is_empty() && !can_offer(session.check(id).await, doubt, &mut saved)? {
         return Ok(Tried::Forgotten);
     }
     // Read file contents for digests only after connecting, resolving any
@@ -1297,32 +1323,35 @@ async fn send_once(
     let report = session
         .send(items, peer.link.token.as_ref(), options)
         .await?;
-    doubt.extend(unsure(&report));
+    doubt.check.extend(unsure(&report));
     Ok(Tried::Sent(report))
 }
 
-/// Whether the receiver's answer leaves no item in `doubt`.
-fn settled(
+/// Whether it is safe to offer the files again.
+fn can_offer(
     answer: std::result::Result<Answer, Error>,
-    doubt: &mut HashSet<String>,
+    doubt: &mut Doubt,
     saved: &mut HashSet<String>,
 ) -> std::result::Result<bool, Error> {
     match answer {
         Ok(Answer::Ended(results)) => {
             for result in results {
-                doubt.remove(&result.id);
+                doubt.check.remove(&result.id);
                 if result.arrived() {
                     saved.insert(result.id);
                 }
             }
         }
-        // The offer waits for that attempt's end, and hears its results.
-        Ok(Answer::Active) => doubt.clear(),
+        // The offer waits for the earlier attempt, but may time out before it ends.
+        Ok(Answer::Active) => {
+            doubt.check.clear();
+            doubt.deferred = true;
+        }
         // Unknown, or an answer of a later version: nothing is settled.
         Ok(_) | Err(Error::Unsupported(_)) => {}
         Err(error) => return Err(error),
     }
-    Ok(doubt.is_empty())
+    Ok(doubt.check.is_empty())
 }
 
 fn send_options(
@@ -1467,6 +1496,7 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
         &mut record,
         reply.with("into", into.display().to_string()),
         &peer.trace,
+        false,
     )
 }
 
@@ -1583,7 +1613,13 @@ const REVIEW_SELECTION: &str =
     "the receiver skipped some items. Review the selection before offering them again";
 
 /// Keeps the outcome, and says how to go on.
-fn finish(home: &Home, record: &mut Record, reply: Reply, trace: &Trace) -> Result<Reply> {
+fn finish(
+    home: &Home,
+    record: &mut Record,
+    reply: Reply,
+    trace: &Trace,
+    clear_sent: bool,
+) -> Result<Reply> {
     let id = &record.id;
     let outcome = match reply.exit {
         Exit::Ok => "arrived",
@@ -1608,6 +1644,9 @@ fn finish(home: &Home, record: &mut Record, reply: Reply, trace: &Trace) -> Resu
     let reply = reply.with("protocol", u8::from(record.protocol));
     trace.reply("ended", &reply);
     home.save(record)?;
+    if clear_sent {
+        home.take_word("sent", id)?;
+    }
     Ok(reply)
 }
 
@@ -1653,7 +1692,7 @@ pub fn sent_reply(report: SendReport) -> Reply {
 }
 
 fn unconfirmed() -> Reply {
-    let message = "the bytes were sent, but the receiver did not say that it saved them";
+    let message = "the sender cannot confirm that the receiver saved everything";
     Reply::fail(Exit::Unconfirmed, "unconfirmed", message)
 }
 
@@ -2080,27 +2119,96 @@ impl Record {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_deadline_during_backoff_does_not_count_another_attempt() {
-    use crate::trace::{Fact, connections};
-
-    let dir = tempfile::tempdir().unwrap();
-    let home = Home::open(Some(dir.path().to_owned())).unwrap();
+#[cfg(test)]
+fn local_record(protocol: Protocol) -> Record {
     let mut link = Link::new(crate::peer_id(&[1; 32]), Mode::Push);
     link.addrs.push("127.0.0.1:1".parse().unwrap());
     let network = Network {
         local: true,
         ..Network::default()
     };
-    let record = Record::new(
-        Kind::Send,
-        None,
-        &link,
-        network,
-        Protocol::V2,
-        home::new_key(),
-    );
+    Record::new(Kind::Send, None, &link, network, protocol, home::new_key())
+}
+
+#[cfg(test)]
+async fn local_sender() -> (Record, Peer) {
+    let record = local_record(Protocol::V2);
     let peer = Peer::start(&record).await.unwrap();
+    (record, peer)
+}
+
+#[test]
+fn a_failed_outcome_write_preserves_acceptance() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(Some(dir.path().to_owned())).unwrap();
+    let mut record = local_record(Protocol::V2);
+    home.say("sent", &record.id).unwrap();
+    std::fs::remove_dir(dir.path().join("transfers")).unwrap();
+    let arrived = Reply::ok(json!({ "state": "arrived" }));
+    assert!(finish(&home, &mut record, arrived, &Trace::default(), true).is_err());
+    assert!(home.has_word("sent", &record.id));
+}
+
+#[tokio::test]
+async fn a_confirmed_v1_retry_needs_no_connection() {
+    use clap::Parser;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(Some(dir.path().to_owned())).unwrap();
+    let mut record = local_record(Protocol::V1);
+    record.text = Some("delivered".into());
+    record.files = stamps(&collect(&record).unwrap().0);
+    home.say("sent", &record.id).unwrap();
+    let arrived = Reply::ok(json!({ "state": "arrived" }));
+    finish(&home, &mut record, arrived, &Trace::default(), true).unwrap();
+    assert!(!home.has_word("sent", &record.id));
+    // An existing trace path would fail before opening a socket.
+    let cli = crate::Cli::parse_from(["peerdrop", "retry", &record.id, "--trace-out", "."]);
+    let reply = crate::dispatch(&home, cli.command).await.unwrap();
+    assert_eq!(reply.get("state"), Some(&json!("arrived")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_deadline_without_a_report_preserves_acceptance() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(Some(dir.path().to_owned())).unwrap();
+    let (record, peer) = local_sender().await;
+    let id = record.id.clone();
+    let work = async |_: &AtomicBool| {
+        home.say("sent", &id)?;
+        std::future::pending().await
+    };
+    let stops = (&Mutex::new(None), &Canceller::default());
+    let (tried, late) = bounded(&home, &id, stops, Duration::from_secs(1), &peer, work)
+        .await
+        .unwrap();
+    assert!(late && tried.is_none());
+    // Neither a dropped future nor a timeout returned during shutdown is a report.
+    for outcome in [tried, Some(Err(Error::Timeout))] {
+        let reply = finish_send(
+            &home,
+            record.clone(),
+            &peer,
+            Doubt::default(),
+            outcome,
+            late,
+        )
+        .unwrap();
+        assert_eq!(reply.reason(), Some("timeout"));
+        assert!(
+            home.has_word("sent", &id),
+            "a timeout cannot rule out a saved copy"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_deadline_during_backoff_does_not_count_another_attempt() {
+    use crate::trace::{Fact, connections};
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(Some(dir.path().to_owned())).unwrap();
+    let (record, peer) = local_sender().await;
     let canceller = Canceller::default();
     let work = async |late: &AtomicBool| {
         tries(

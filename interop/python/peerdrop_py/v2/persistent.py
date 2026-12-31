@@ -8,8 +8,8 @@ from contextlib import asynccontextmanager, suppress
 from iroh import iroh_ffi as iroh
 
 from ..rules import Lost, Malformed
-from . import capability, frames, preview
-from .session import Control, Streams, stop
+from . import capability, frames, preview, room
+from .session import Control, Ended, Streams, stop
 
 FAREWELL = 5  # seconds that the other peer has to finish a stream that is over
 REFUSED = 64  # the most operations of the other peer that came to nothing
@@ -30,6 +30,8 @@ async def connect(peer, link, about=None, takes=True) -> "Session":
         control = Control(await conn.open_bi())
         ours = hello.ours(shared.ABOUT if about is None else about, peer.route_policy, peer.compress, peer.small_batch)
         ours["capabilities"] += capability.metadata(peer.metadata)
+        if peer.holding:
+            ours["capabilities"].append(capability.X_PEERDROP_HOLD)
         negotiated = await greet(conn, control, ours)
         negotiated.require("multi_transfer")
     except BaseException as e:
@@ -238,6 +240,8 @@ class Session:
         if message["type"] == "delivery_check":
             await tell_status(self.peer, control, self.negotiated.peer_id, message)
             return False
+        if message["type"] == capability.X_PEERDROP_HOLD:
+            return await self._answer_hold(control, message)
         transfer = opens(message)
         self._claim(transfer)
         reason = "busy"
@@ -255,6 +259,39 @@ class Session:
             self.peer.report({"event": "declined", "from": serving.from_id, "reason": reason})
         await control.say({"type": "decline", "transfer_id": transfer, "reason": reason})
         return False
+
+    async def _answer_hold(self, control, message) -> bool:
+        """As the sender, answers a recipient that gives a permission or takes it back; as the holder, a
+        sender that asks for room (§11.11). A session that is ending gives no answer."""
+        if self._ending.is_set():
+            return False
+        peer, recipient = self.peer, self.negotiated.peer_id
+        if message["op"] in room.OPS:
+            where = room.address_of(self.conn)
+            reply, reserved = await peer.room.answer(
+                message, peer.id, recipient, where, self._decide_hold, peer.hold_free
+            )
+            if reply:
+                await control.say(reply)
+            return reserved
+        known = bool(peer.trust.paired(recipient))
+        reply = peer.holds.answer(message, peer.id, recipient, known)
+        if reply:
+            await control.say(reply)
+        # For a stranger nothing was done, whatever the reply says.
+        return known and bool(reply) and reply["state"] != "denied"
+
+    async def _decide_hold(self, request):
+        """The app's answer, or none once the sender is gone."""
+        asked, gone = asyncio.ensure_future(self.peer.hold(request)), asyncio.ensure_future(self.conn.closed())
+        try:
+            await asyncio.wait({asked, gone}, return_when=asyncio.FIRST_COMPLETED)
+            if not asked.done():
+                raise TimeoutError
+            return asked.result()
+        finally:
+            asked.cancel()
+            gone.cancel()
 
     # --- What this side starts ---
 
@@ -303,6 +340,45 @@ class Session:
             sending.control = control
             await sending.prepare(token)
             await sending.run()
+
+    async def settle_holding(self) -> bool:
+        """As the recipient, tells the other peer what the person chose with `Peer.holds` (§11.11):
+        what was taken back, and the permission for each holder. True once it confirmed all of it;
+        else call this again when the two next meet. It leaves out `any` unless the route policy is
+        `auto`."""
+        self.negotiated.require(capability.X_PEERDROP_HOLD)
+        peer, confirmed = self.peer, True
+        seed, findable = peer.store.secret_key(), peer.route_policy == "auto"
+        for request in peer.holds.due(seed, peer.id, self.negotiated.peer_id, findable):
+            confirmed &= peer.holds.settled(request, await self._ask_hold(request))
+        return confirmed
+
+    async def _ask_hold(self, request) -> dict | None:
+        async with self._operation() as control:
+            await control.say(request)
+            try:
+                reply = await control.hear(frames.FIRST_MESSAGE)
+            except Ended:  # it finished the stream without one
+                return None
+            if reply["type"] != capability.X_PEERDROP_HOLD:
+                raise Malformed("not a reply to this")
+            return reply
+
+    async def settle_hold(self, id: str) -> str | None:
+        """As the sender, tells the other peer, a holder, what is due for a placement of
+        `Peer.placements`: asks for room, asks how it is, or stops it (§11.11). Its state after that.
+        None without a reply: the holder may have reserved room all the same, so call this again, with
+        growing waits, or stop it."""
+        self.negotiated.require(capability.X_PEERDROP_HOLD)
+        placements = self.peer.placements
+        if placements.all()[id]["holder"] != self.negotiated.peer_id:
+            raise ValueError("a placement at another holder")
+        while request := placements.due(id):
+            if not placements.heard(request, await self._ask_hold(request)):
+                return None
+            if placements.all()[id]["state"] != "stopping":
+                break
+        return placements.all()[id]["state"]
 
     async def check(self, delivery) -> dict:
         """What the other side knows of a delivery, like `send.check`. It may be one that this

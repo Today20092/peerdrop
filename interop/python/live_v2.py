@@ -632,6 +632,9 @@ async def the_peer_pairs_with_own(by):
     check(f"{what}: a private probe", seen == {"name": own.about["device_name"]}, seen)
     out = await says(home, "send", own.id)
     check(f"{what}: an offer", out == {"arrived": True, "declined": None}, out)
+    own.shared = live.ALBUM
+    out = await says(home, "fetch", own.id)
+    check(f"{what}: no access to the share", out == {"declined": "unauthorized"})
     own.trust.unpair(requests[0]["peer"])
     out = await says(home, "send", own.id)
     good = out == {"arrived": False, "declined": "unauthorized"}
