@@ -178,19 +178,23 @@ impl Context {
     }
 }
 
-struct Segments {
-    size: u64,
+pub(super) struct Segments {
+    pub size: u64,
     c: Key,
     secret: Zeroizing<Key>,
 }
 
 impl Segments {
-    fn length(&self, i: u64) -> Result<usize, Invalid> {
+    pub fn count(&self) -> u64 {
+        count(self.size)
+    }
+
+    pub fn length(&self, i: u64) -> Result<usize, Invalid> {
         require(i < count(self.size))?;
         usize::try_from((self.size - i * BLOCK).min(BLOCK)).map_err(|_| Invalid)
     }
 
-    fn transform(&self, i: u64, bytes: &[u8], opening: bool) -> Result<Vec<u8>, Invalid> {
+    pub fn transform(&self, i: u64, bytes: &[u8], opening: bool) -> Result<Vec<u8>, Invalid> {
         let n = count(self.size);
         require(bytes.len() == self.length(i)? + if opening { 16 } else { 0 })?;
         let mut aad = b"peerdrop x-peerdrop-hold segment v1\0".to_vec();
@@ -395,13 +399,17 @@ impl Sealer<'_> {
     }
 }
 
+/// What only the recipient's private key shows.
+pub(super) struct Opened {
+    pub item: Item,
+    /// The BLAKE3 digest of the plain file.
+    pub m: blake3::Hash,
+    pub segments: Segments,
+}
+
 impl Verified {
-    pub fn open(
-        &self,
-        private: &Key,
-        source: &mut impl Read,
-        partial: &mut impl Write,
-    ) -> Result<Item, Invalid> {
+    /// Opens the envelope alone.
+    pub fn envelope(&self, private: &Key) -> Result<Opened, Invalid> {
         let key = Private::from_bytes(private).map_err(|_| Invalid)?;
         let enc = <KemX as Kem>::EncappedKey::from_bytes(&self.e[..32]).map_err(|_| Invalid)?;
         let record = Zeroizing::new(
@@ -417,15 +425,28 @@ impl Verified {
         );
         let size = original_bytes(self.ctx.sealed_bytes)?;
         require(record.len() == 512 && record[32..40] == size.to_be_bytes())?;
-        let item = Item::decode(&record[72..])?;
-        let segments = Segments {
-            size,
-            c: self.c,
-            secret: Zeroizing::new(record[..32].try_into().map_err(|_| Invalid)?),
-        };
+        Ok(Opened {
+            item: Item::decode(&record[72..])?,
+            m: blake3::Hash::from_slice(&record[40..72]).map_err(|_| Invalid)?,
+            segments: Segments {
+                size,
+                c: self.c,
+                secret: Zeroizing::new(record[..32].try_into().map_err(|_| Invalid)?),
+            },
+        })
+    }
+
+    pub fn open(
+        &self,
+        private: &Key,
+        source: &mut impl Read,
+        partial: &mut impl Write,
+    ) -> Result<Item, Invalid> {
+        let opened = self.envelope(private)?;
+        let segments = &opened.segments;
         let mut m = blake3::Hasher::new();
         let mut t = blake3::Hasher::new();
-        for i in 0..count(size) {
+        for i in 0..segments.count() {
             let mut raw = vec![0; segments.length(i)? + 16];
             source.read_exact(&mut raw).map_err(|_| Invalid)?;
             t.update(&raw);
@@ -436,8 +457,8 @@ impl Verified {
         require(
             source.read(&mut [0]).map_err(|_| Invalid)? == 0
                 && t.finalize().as_bytes() == &self.t
-                && m.finalize().as_bytes() == &record[40..72],
+                && m.finalize() == opened.m,
         )?;
-        Ok(item)
+        Ok(opened.item)
     }
 }

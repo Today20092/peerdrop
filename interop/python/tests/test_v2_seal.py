@@ -242,7 +242,11 @@ def test_failed_result_write_returns_nothing(tmp_path, monkeypatch):
         s, r, id, ask, _ = setup(tmp_path, f)
         evidence = s.seal_file(id, SENDER, VERSION, f, BytesIO())
 
+    write = r._write
+
     def fail(name, record):
+        if name.startswith("declined-"):
+            return write(name, record)
         assert name.startswith("accepted-") and record["result"]
         raise OSError("result write failed")
 

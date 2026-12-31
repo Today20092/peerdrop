@@ -928,7 +928,7 @@ fn an_item_the_receiver_never_noted_is_not_called_arrived() {
         // A record, and then a line for each change.
         let lines = text.lines().map(serde_json::from_str::<Value>);
         if let Ok(mut lines) = lines.collect::<Result<Vec<_>, _>>()
-            && lines[0]["items"].is_array()
+            && lines.first().is_some_and(|line| line["items"].is_array())
         {
             let second = lines[0]["items"][1]["id"].clone();
             for item in lines

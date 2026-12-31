@@ -7,11 +7,12 @@ mod common;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{Fault, Receiver, SOON, profile, routed, state_in, until};
+use bytes::Bytes;
+use common::{Fault, Receiver, SOON, mortal_state_in, profile, routed, until};
 use iroh::endpoint::{Connection, PortmapperConfig, RelayMode, presets};
 use iroh::{Endpoint, EndpointAddr, SecretKey};
 use n0_future::boxed::BoxFuture;
@@ -19,15 +20,17 @@ use peerdrop::link::{Link, Mode};
 use peerdrop::state::State;
 use peerdrop::v2::capability::X_PEERDROP_HOLD;
 use peerdrop::v2::hold::{
-    HoldAnswer, HoldPlacement, HoldRequest, HoldRoom, HoldState, Holder, HolderChoice,
+    HeldOffer, HoldAnswer, HoldPlacement, HoldRequest, HoldRoom, HoldState, Holder, HolderChoice,
+    Outcome,
 };
 use peerdrop::v2::{self, PathKind, Persistent, RoutePolicy, Session};
-use peerdrop::wire::{DeclineReason, Profile};
+use peerdrop::wire::{DeclineReason, FailReason, Item, ItemResult, Profile};
 use peerdrop::{
-    Accepted, Error, FolderOptions, Host, Incoming, NodeOptions, ReceiveReport, Server,
+    Accepted, Cancel, Destination, Error, Folder, FolderOptions, Host, Incoming, Intent,
+    ItemWriter, NodeOptions, ReceiveReport, Server, SourceReader,
 };
 use serde_json::{Map, Value, json};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 const HOLDER: u8 = 9;
 
@@ -50,6 +53,104 @@ struct App {
     /// says yes at once.
     waits: AtomicBool,
     questions: Mutex<Vec<(HoldRequest, oneshot::Sender<HoldAnswer>)>>,
+    key: SecretKey,
+    inbox: Folder,
+    /// What a holder brought, and how this app answers: `None` takes it.
+    brought: Mutex<Vec<HeldOffer>>,
+    refuses: Mutex<Option<DeclineReason>>,
+    gate: Arc<Gate>,
+    reports: Mutex<Vec<ReceiveReport>>,
+}
+
+/// Holds a writer once `most` bytes went through, until it is `open`.
+struct Gate {
+    most: AtomicU64,
+    seen: AtomicU64,
+    /// Instead, once the file has its name.
+    named: AtomicBool,
+    open: watch::Sender<bool>,
+}
+
+impl Gate {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            most: AtomicU64::new(u64::MAX),
+            seen: AtomicU64::new(0),
+            named: AtomicBool::new(false),
+            open: watch::channel(false).0,
+        })
+    }
+
+    async fn reached(&self) {
+        until("the writer at the gate", || {
+            self.seen.load(Ordering::SeqCst) >= self.most.load(Ordering::SeqCst)
+        })
+        .await;
+    }
+}
+
+struct Gated<T>(T, Arc<Gate>);
+
+impl Destination for Gated<Box<dyn Destination>> {
+    fn prepare(&self, items: &[Item]) -> BoxFuture<Result<(), DeclineReason>> {
+        self.0.prepare(items)
+    }
+
+    fn partial(&self, item: &Item) -> BoxFuture<Option<(u64, SourceReader)>> {
+        self.0.partial(item)
+    }
+
+    fn open(&self, item: &Item, offset: u64) -> BoxFuture<Result<Box<dyn ItemWriter>, FailReason>> {
+        let (opening, gate) = (self.0.open(item, offset), self.1.clone());
+        Box::pin(async move { Ok(Box::new(Gated(opening.await?, gate)) as Box<dyn ItemWriter>) })
+    }
+
+    fn dir(&self, item: &Item) -> BoxFuture<ItemResult> {
+        self.0.dir(item)
+    }
+
+    fn text(&self, item: &Item) -> BoxFuture<ItemResult> {
+        self.0.text(item)
+    }
+
+    fn discard_partials(&self) -> BoxFuture<()> {
+        self.0.discard_partials()
+    }
+}
+
+impl ItemWriter for Gated<Box<dyn ItemWriter>> {
+    fn write(&mut self, bytes: Bytes) -> BoxFuture<Result<(), FailReason>> {
+        let (len, gate) = (bytes.len() as u64, self.1.clone());
+        let writing = self.0.write(bytes);
+        Box::pin(async move {
+            writing.await?;
+            let seen = gate.seen.fetch_add(len, Ordering::SeqCst) + len;
+            if seen >= gate.most.load(Ordering::SeqCst) {
+                let _ = gate.open.subscribe().wait_for(|open| *open).await;
+            }
+            Ok(())
+        })
+    }
+
+    fn commit(self: Box<Self>, intent: Intent) -> BoxFuture<ItemResult> {
+        let (commit, gate) = (self.0.commit(intent), self.1);
+        Box::pin(async move {
+            let result = commit.await;
+            if gate.named.load(Ordering::SeqCst) {
+                gate.seen.store(u64::MAX, Ordering::SeqCst);
+                let _ = gate.open.subscribe().wait_for(|open| *open).await;
+            }
+            result
+        })
+    }
+
+    fn keep(self: Box<Self>) -> BoxFuture<()> {
+        self.0.keep()
+    }
+
+    fn discard(self: Box<Self>) -> BoxFuture<()> {
+        self.0.discard()
+    }
 }
 
 const YES: HoldAnswer = HoldAnswer::Allow {
@@ -69,7 +170,22 @@ impl Host for App {
         Box::pin(async { Err(DeclineReason::Unauthorized) })
     }
 
-    fn received(&self, _: ReceiveReport) {}
+    fn received(&self, report: ReceiveReport) {
+        self.reports.lock().unwrap().push(report);
+    }
+
+    fn hold_key(&self) -> Option<SecretKey> {
+        Some(self.key.clone())
+    }
+
+    fn held(&self, offer: HeldOffer) -> BoxFuture<Result<Accepted, DeclineReason>> {
+        let to = self.inbox.delivery(&offer.sender, &offer.delivery_id);
+        self.brought.lock().unwrap().push(offer);
+        let to: Box<dyn Destination> = Box::new(to);
+        let yes = Accepted::new(Box::new(Gated(to, self.gate.clone())), Cancel::never());
+        let answer = self.refuses.lock().unwrap().map_or(Ok(yes), Err);
+        Box::pin(async { answer })
+    }
 
     fn connected(&self, session: Persistent) {
         self.sessions.lock().unwrap().push(session);
@@ -109,6 +225,7 @@ struct Device {
     home: tempfile::TempDir,
     endpoint: Endpoint,
     app: Arc<App>,
+    dead: Arc<AtomicBool>,
     serving: tokio::task::JoinHandle<()>,
 }
 
@@ -129,8 +246,9 @@ impl Device {
             .bind()
             .await
             .unwrap();
+        let (state, dead, _) = mortal_state_in(&home.path().join("state"), fault);
         let app = Arc::new(App {
-            state: Arc::new(state_in(&home.path().join("state"), fault)),
+            state: Arc::new(state),
             experiments: holding
                 .then(|| X_PEERDROP_HOLD.into())
                 .into_iter()
@@ -139,6 +257,12 @@ impl Device {
             heard: Mutex::default(),
             waits: AtomicBool::new(false),
             questions: Mutex::default(),
+            key: key(seed),
+            inbox: Folder::open(home.path().join("inbox"), FolderOptions::default()).unwrap(),
+            brought: Mutex::default(),
+            refuses: Mutex::default(),
+            gate: Gate::new(),
+            reports: Mutex::default(),
         });
         let serving = tokio::spawn({
             let (endpoint, app) = (endpoint.clone(), app.clone());
@@ -158,6 +282,7 @@ impl Device {
             home,
             endpoint,
             app,
+            dead,
             serving,
         }
     }
@@ -788,6 +913,409 @@ async fn either_peer_may_die_at_every_write_about_room() {
     assert_eq!(died, 2 * (3 + 2));
 }
 
+impl Device {
+    /// The name and bytes of each file that arrived here.
+    fn inbox(&self) -> Vec<(String, Vec<u8>)> {
+        let files = std::fs::read_dir(self.home.path().join("inbox")).unwrap();
+        let files = files.map(|file| file.unwrap().path());
+        let files = files.filter(|path| path.is_file());
+        let mut files: Vec<_> = files
+            .map(|path| {
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                (name, std::fs::read(path).unwrap())
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    /// Where files are that did not arrive whole.
+    fn partials(&self) -> std::path::PathBuf {
+        self.home.path().join("inbox/.peerdrop-partial")
+    }
+
+    /// Brings R what this holder has, over a new session.
+    async fn deliver(&self, r: &Self, hold_id: &str) -> Result<Option<Outcome>, Error> {
+        let (at_h, _at_r) = self.meet(r).await;
+        at_h.deliver_hold(self.state(), &id(S), hold_id).await
+    }
+
+    fn held(&self) -> usize {
+        self.state().hold_usage().unwrap().held
+    }
+
+    fn private_files(&self) -> usize {
+        std::fs::read_dir(self.home.path().join("state/uploads")).map_or(0, Iterator::count)
+    }
+
+    async fn settle(&self, holder: &Self, hold_id: &str) -> HoldState {
+        let (at_s, _at_h) = self.meet(holder).await;
+        let said = at_s.settle_hold(self.state(), hold_id).await.unwrap();
+        said.unwrap().state
+    }
+}
+
+/// R, S and H, which holds these `bytes` of S for R.
+async fn a_held_file(bytes: &[u8]) -> (Device, Device, Device, String) {
+    let (r, s, h) = (
+        Device::new(R).await,
+        Device::new(S).await,
+        Device::new(HOLDER).await,
+    );
+    s.pair(R);
+    r.pair(S);
+    h.pair(S);
+    r.choose(S, Some(choice(false)));
+    let (at_r, _at_s) = r.meet(&s).await;
+    assert!(at_r.settle_holding(r.state(), &key(R)).await.unwrap());
+    h.state().open_hold_room(Some(room(1 << 30))).unwrap();
+    let hold_id = place_file(&s, &h, bytes).await;
+    (r, s, h, hold_id)
+}
+
+async fn place_file(s: &Device, h: &Device, bytes: &[u8]) -> String {
+    let (at_s, _at_h) = s.meet(h).await;
+    place_over(&at_s, s, &id(h.seed), &id(R), bytes).await
+}
+
+/// S leaves a file for `recipient` with `holder`, over their session.
+async fn place_over(
+    at_s: &Persistent,
+    s: &Device,
+    holder: &str,
+    recipient: &str,
+    bytes: &[u8],
+) -> String {
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(bytes).unwrap();
+    let snapshot = v2::hold::Snapshot {
+        file: &mut file,
+        version: "v1",
+        item: &upload_item(),
+    };
+    let ends = now_ms() + 86_400_000;
+    let placed = s
+        .state()
+        .place_hold_file(&id(S), holder, recipient, &snapshot, ends)
+        .unwrap()
+        .unwrap();
+    let held = at_s
+        .upload_hold(s.state(), &key(S), &placed.hold_id, &snapshot)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(held.state, HoldState::Held);
+    placed.hold_id
+}
+
+/// Bytes that differ from segment to segment.
+fn content(len: usize) -> Vec<u8> {
+    (0..len)
+        .map(|i| (i / 1000) as u8 ^ (i >> 20) as u8)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recipient_gets_a_file_while_its_sender_is_away() {
+    for len in [0, (2 << 20) + 5] {
+        let bytes = content(len);
+        let (r, s, h, hold_id) = a_held_file(&bytes).await;
+        s.serving.abort();
+        s.endpoint.close().await;
+        let (r, h) = (r.restart(None).await, h.restart(None).await);
+        assert_eq!(
+            h.state().held_for(&id(R)).unwrap(),
+            [(id(S), hold_id.clone())]
+        );
+        assert_eq!(h.deliver(&r, &hold_id).await.unwrap(), Some(Outcome::Saved));
+        assert_eq!(r.inbox(), [("private.txt".into(), bytes)]);
+        {
+            let brought = r.app.brought.lock().unwrap();
+            let [offer] = brought.as_slice() else {
+                panic!("asked once")
+            };
+            assert_eq!((&offer.sender, &offer.holder), (&id(S), &id(HOLDER)));
+            assert_eq!(offer.item.size, Some(len as u64));
+            assert!(!offer.accepted_before);
+            let reports = r.app.reports.lock().unwrap();
+            assert_eq!((&reports[0].peer, reports.len()), (&id(S), 1));
+            assert!(reports[0].arrived());
+        }
+        // The holder has nothing left, and nothing to bring.
+        assert_eq!((h.held(), h.private_files()), (0, 0));
+        let again = h.deliver(&r, &hold_id).await;
+        assert!(matches!(again, Err(Error::Unsupported(_))), "{again:?}");
+
+        // The sender is back, and hears it from either of them after restarts.
+        let (h, r) = (h.restart(None).await, r.restart(None).await);
+        let s = Device::on(s.home, S, true, None).await;
+        let (at_s, _at_r) = s.meet(&r).await;
+        let said = at_s.hold_result(s.state(), &hold_id).await.unwrap();
+        let said = said.unwrap();
+        assert_eq!(said.state, HoldState::Saved);
+        assert!(said.result.is_some());
+        assert_eq!(s.settle(&h, &hold_id).await, HoldState::Saved);
+        let straight = at_s.check("delivery").await.unwrap();
+        assert!(format!("{straight:?}").contains("Saved"), "{straight:?}");
+        assert!(!s.state().stop_hold(&hold_id).unwrap());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_no_is_signed_and_a_not_now_is_not() {
+    let (r, s, h, hold_id) = a_held_file(b"secret").await;
+    for reason in [DeclineReason::Busy, DeclineReason::Unauthorized] {
+        *r.app.refuses.lock().unwrap() = Some(reason);
+        assert_eq!(h.deliver(&r, &hold_id).await.unwrap(), None);
+        assert_eq!(h.held(), 1);
+        let (at_s, _at_r) = s.meet(&r).await;
+        let none = at_s.hold_result(s.state(), &hold_id).await.unwrap();
+        assert_eq!(none, None);
+        assert_eq!(s.placement(&hold_id).state, HoldState::Held);
+    }
+    *r.app.refuses.lock().unwrap() = Some(DeclineReason::UserDeclined);
+    let declined = h.deliver(&r, &hold_id).await.unwrap();
+    assert_eq!(declined, Some(Outcome::Declined));
+    assert_eq!((h.held(), h.private_files()), (0, 0));
+    assert_eq!(s.settle(&h, &hold_id).await, HoldState::Declined);
+    assert!(r.inbox().is_empty());
+
+    // Three in a day, and the next one waits, also after a restart.
+    for _ in 0..2 {
+        let next = place_file(&s, &h, b"more").await;
+        let declined = h.deliver(&r, &next).await.unwrap();
+        assert_eq!(declined, Some(Outcome::Declined));
+    }
+    let next = place_file(&s, &h, b"more").await;
+    let r = r.restart(None).await;
+    assert_eq!(h.deliver(&r, &next).await.unwrap(), None);
+    assert!(r.app.brought.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recipient_that_took_its_permission_back_says_so() {
+    let (r, s, h, hold_id) = a_held_file(b"secret").await;
+    // The person knows this holder, so it hears why.
+    r.pair(HOLDER);
+    r.choose(S, None);
+    let said = h.deliver(&r, &hold_id).await.unwrap();
+    assert_eq!(said, Some(Outcome::Withdrawn));
+    assert_eq!(h.held(), 0);
+    assert_eq!(s.settle(&h, &hold_id).await, HoldState::Withdrawn);
+    assert!(r.app.brought.lock().unwrap().is_empty());
+}
+
+/// The connection ends in the middle. The next attempt brings only the rest, from
+/// the first segment that is not as it was written.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pick_up_goes_on_after_the_recipient_was_restarted() {
+    let bytes = content((9 << 20) + 77);
+    for damaged in [false, true] {
+        let (r, s, h, hold_id) = a_held_file(&bytes).await;
+        let second = place_file(&s, &h, &bytes).await;
+        r.app.gate.most.store(5 << 20, Ordering::SeqCst);
+        let cut = async {
+            r.app.gate.reached().await;
+            r.endpoint.close().await;
+            r.app.gate.open.send_replace(true);
+        };
+        let (first, ()) = tokio::join!(h.deliver(&r, &hold_id), cut);
+        assert!(!matches!(first, Ok(Some(_))), "{first:?}");
+        until("the end of the first attempt", || {
+            r.app.reports.lock().unwrap().len() == 1 && Arc::strong_count(r.state()) == 1
+        })
+        .await;
+        assert!(r.inbox().is_empty());
+        assert_eq!(h.held(), 2);
+        if damaged {
+            flip(&r.partials(), (2 << 20) + 9);
+        }
+        let r = r.restart(None).await;
+        // The person said yes to this file, whichever copy of it comes next.
+        *r.app.refuses.lock().unwrap() = Some(DeclineReason::Busy);
+        assert_eq!(h.deliver(&r, &second).await.unwrap(), None);
+        *r.app.refuses.lock().unwrap() = None;
+        assert_eq!(h.deliver(&r, &hold_id).await.unwrap(), Some(Outcome::Saved));
+        assert_eq!(r.inbox(), [("private.txt".into(), bytes.clone())]);
+        let came = r.app.gate.seen.load(Ordering::SeqCst);
+        let kept = bytes.len() as u64 - came;
+        match damaged {
+            true => assert_eq!(kept, 2 << 20),
+            false => assert!(kept >= 4 << 20, "{kept}"),
+        }
+        let brought = r.app.brought.lock().unwrap();
+        let before: Vec<_> = brought.iter().map(|offer| offer.accepted_before).collect();
+        assert_eq!(before, [true, true]);
+    }
+}
+
+/// Changes one byte of the only partial file below `path`.
+fn flip(path: &Path, at: usize) {
+    for entry in std::fs::read_dir(path).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            flip(&path, at);
+        } else {
+            let mut bytes = std::fs::read(&path).unwrap();
+            bytes[at] ^= 1;
+            std::fs::write(&path, bytes).unwrap();
+        }
+    }
+}
+
+/// Whoever ends it in the middle, nothing of the file stays with the recipient.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pick_up_that_is_ended_in_the_middle_leaves_nothing() {
+    for ended_by in ["recipient", "sender", "holder"] {
+        let (r, s, h, hold_id) = a_held_file(&content(4 << 20)).await;
+        r.app.gate.most.store(2 << 20, Ordering::SeqCst);
+        let end = async {
+            r.app.gate.reached().await;
+            assert!(walk(&r.partials()) > 0, "{ended_by}");
+            match ended_by {
+                "recipient" => r.choose(S, None),
+                "holder" => assert!(h.state().drop_hold(&id(S), &hold_id).unwrap()),
+                _ => {
+                    assert!(s.state().stop_hold(&hold_id).unwrap());
+                    let (at_s, _at_h) = s.meet(&h).await;
+                    let said = at_s.settle_hold(s.state(), &hold_id).await.unwrap();
+                    // The recipient has the last word.
+                    assert_eq!(said, None);
+                    assert_eq!(s.placement(&hold_id).state, HoldState::Stopping);
+                }
+            }
+            r.app.gate.open.send_replace(true);
+        };
+        let (said, ()) = tokio::join!(h.deliver(&r, &hold_id), end);
+        assert!(r.inbox().is_empty(), "{ended_by}");
+        assert_eq!(walk(&r.partials()), 0, "{ended_by}");
+        let (said, state) = (said.unwrap(), s.settle(&h, &hold_id).await);
+        match ended_by {
+            // It is no longer let in, so it hears nothing.
+            "recipient" => assert_eq!((said, state), (None, HoldState::Held)),
+            _ => {
+                assert_eq!((said, state), (None, HoldState::Gone), "{ended_by}");
+                assert_eq!((h.held(), h.private_files()), (0, 0), "{ended_by}");
+            }
+        }
+    }
+}
+
+/// The sender stops it when the recipient already has the file.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_wins_over_a_stop() {
+    let (r, s, h, hold_id) = a_held_file(b"secret").await;
+    r.app.gate.named.store(true, Ordering::SeqCst);
+    let stop = async {
+        r.app.gate.reached().await;
+        assert!(s.state().stop_hold(&hold_id).unwrap());
+        let (at_s, _at_h) = s.meet(&h).await;
+        let said = at_s.settle_hold(s.state(), &hold_id).await.unwrap();
+        assert_eq!(said, None);
+        r.app.gate.open.send_replace(true);
+    };
+    let (said, ()) = tokio::join!(h.deliver(&r, &hold_id), stop);
+    assert_eq!(said.unwrap(), Some(Outcome::Saved));
+    assert_eq!(r.inbox(), [("private.txt".into(), b"secret".to_vec())]);
+    assert_eq!((h.held(), h.private_files()), (0, 0));
+    assert_eq!(s.settle(&h, &hold_id).await, HoldState::Saved);
+}
+
+/// Two copies of one item, as after a sender that tried a second holder.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_copy_of_a_saved_file_brings_no_bytes() {
+    let (r, s, h, first) = a_held_file(b"secret").await;
+    let second = place_file(&s, &h, b"secret").await;
+    let other = place_file(&s, &h, b"others").await;
+    assert_eq!(h.deliver(&r, &first).await.unwrap(), Some(Outcome::Saved));
+    let came = r.app.gate.seen.load(Ordering::SeqCst);
+    assert_eq!(h.deliver(&r, &second).await.unwrap(), Some(Outcome::Saved));
+    // The same ids with other bytes are no item that this record knows.
+    assert_eq!(h.deliver(&r, &other).await.unwrap(), None);
+    assert_eq!(r.app.gate.seen.load(Ordering::SeqCst), came);
+    assert_eq!(r.app.brought.lock().unwrap().len(), 1);
+    assert_eq!(r.inbox(), [("private.txt".into(), b"secret".to_vec())]);
+    assert_eq!(s.settle(&h, &second).await, HoldState::Saved);
+    assert_eq!(s.settle(&h, &other).await, HoldState::Held);
+}
+
+/// One of the two dies before or after each write of a pick-up. In the end the
+/// recipient has the file once, and everyone knows.
+#[tokio::test(flavor = "multi_thread")]
+async fn either_peer_may_die_at_every_write_of_a_pick_up() {
+    let mut cases = tokio::task::JoinSet::new();
+    let writes = [
+        (R, "hold-accepted-", 2),
+        (R, "hold-parts-", 2),
+        (R, "got-", 2),
+        (R, "will-", 2),
+        (HOLDER, "hold-room", 2),
+    ];
+    for (seed, key, writes) in writes {
+        for nth in 1..=writes {
+            for after in [false, true] {
+                // More of them starve each other where there are few cores.
+                if cases.len() == 8 {
+                    cases.join_next().await.unwrap().unwrap();
+                }
+                cases.spawn(die_in_a_pick_up(seed, Fault { key, nth, after }));
+            }
+        }
+    }
+    while let Some(case) = cases.join_next().await {
+        case.unwrap();
+    }
+}
+
+async fn die_in_a_pick_up(seed: u8, fault: Fault) {
+    let what = format!("{} {} {}", fault.key, fault.nth, fault.after);
+    let bytes = content((1 << 20) + 5);
+    let (mut r, s, mut h, hold_id) = a_held_file(&bytes).await;
+    match seed {
+        R => r = r.restart(Some(fault)).await,
+        _ => h = h.restart(Some(fault)).await,
+    }
+    let (at_h, _at_r) = h.meet(&r).await;
+    let (state, id_there) = (h.state().clone(), hold_id.clone());
+    // A task of its own, because a write that kills it panics.
+    let act = tokio::spawn(async move { at_h.deliver_hold(&state, &id(S), &id_there).await });
+    let dies = if seed == R { &r } else { &h };
+    // Several cases run at once, so a slow machine needs a while to get there.
+    until(&format!("the death at {what}"), || {
+        dies.dead.load(Ordering::SeqCst)
+    })
+    .await;
+    // The other one may not hear of it.
+    let _ = tokio::time::timeout(Duration::from_secs(3), act).await;
+    let (r, h) = (r.restart(None).await, h.restart(None).await);
+    let mut held = h.state().held_for(&id(R)).unwrap().len();
+    if held == 1 {
+        let said = h.deliver(&r, &hold_id).await;
+        assert!(matches!(said, Ok(Some(Outcome::Saved))), "{what}: {said:?}");
+        held = h.held();
+    }
+    assert_eq!((held, h.private_files()), (0, 0), "{what}");
+    assert!(r.inbox() == [("private.txt".into(), bytes)], "{what}");
+    assert_eq!(walk(&r.partials()), 0, "{what}");
+    assert_eq!(s.settle(&h, &hold_id).await, HoldState::Saved, "{what}");
+}
+
+/// How many bytes are in the files below `path`.
+fn walk(path: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    let sizes = entries.map(|entry| {
+        let entry = entry.unwrap();
+        match entry.file_type().unwrap().is_dir() {
+            true => walk(&entry.path()),
+            // Windows lists a file that is still open with an old size.
+            false => std::fs::metadata(entry.path()).unwrap().len(),
+        }
+    });
+    sizes.sum()
+}
+
 /// A Python peer at 127.0.0.1 that does what it is told, one JSON line each.
 const PYTHON: &str = r#"
 import asyncio, json, sys
@@ -836,10 +1364,10 @@ async def main():
         elif order == "met":
             session = await met.get()
         elif order == "pair":
-            peer.trust.pin(args[0], [], "a phone")
+            peer.trust.pin(args[0], [], args[0][:16])
         elif order == "choose":
             sender, holders = args
-            peer.holds.choose(peer.id, sender, Choice(tuple(holders), False, 1000) if holders else None)
+            peer.holds.choose(peer.id, sender, Choice(tuple(holders), False, 2**30) if holders else None)
         elif order == "settle":
             said = await session.settle_holding()
         elif order == "usable":
@@ -865,6 +1393,16 @@ async def main():
             said = peer.placements.place(peer.id, *args)
         elif order == "stop":
             peer.placements.stop(args[0])
+        elif order == "placed":
+            said = list(peer.placements.all())
+        elif order == "deliver":
+            said = await session.deliver_hold(*args)
+        elif order == "result":
+            said = await session.hold_result(args[0])
+        elif order == "take":
+            async def take(offer):
+                return "yes"
+            peer.held, peer.inbox = take, Path(args[0])
         elif order == "settle_hold":
             said = await session.settle_hold(args[0])
         elif order == "ask":
@@ -1133,6 +1671,127 @@ async fn rust_and_python_ask_each_other_for_room() {
             assert_eq!(python.order(&json!(["held"])), json!(1));
         }
     }
+}
+
+/// One of the three is the Python peer, and the others are Rust ones.
+#[tokio::test(flavor = "multi_thread")]
+async fn rust_and_python_bring_each_other_a_held_file() {
+    let mut roles = tokio::task::JoinSet::new();
+    roles.spawn(python_picks_up());
+    roles.spawn(python_holds());
+    roles.spawn(python_sends());
+    while let Some(role) = roles.join_next().await {
+        role.unwrap();
+    }
+}
+
+impl Python {
+    /// A session that this peer makes, at the other side.
+    async fn meets(&mut self, device: &Device) -> Persistent {
+        let at = device.endpoint.bound_sockets()[0].to_string();
+        self.order(&json!(["connect", id(device.seed), at]));
+        let sessions = &device.app.sessions;
+        until("the session with the Python peer", || {
+            !sessions.lock().unwrap().is_empty()
+        })
+        .await;
+        sessions.lock().unwrap().pop().unwrap()
+    }
+
+    fn is_paired_with(&mut self, device: &Device) {
+        self.order(&json!(["pair", id(device.seed)]));
+        let link = Link::new(self.id.clone(), Mode::Push);
+        device.state().import_paired(link, "Phone", 1).unwrap();
+    }
+}
+
+async fn python_picks_up() {
+    let home = tempfile::tempdir().unwrap();
+    let (s, h) = (Device::new(S).await, Device::new(HOLDER).await);
+    let mut python = tokio::task::block_in_place(|| Python::start(home.path()));
+    python.is_paired_with(&s);
+    h.pair(S);
+    h.state().open_hold_room(Some(room(1 << 30))).unwrap();
+    python.order(&json!(["choose", id(S), [id(HOLDER)]]));
+    python.meets(&s).await;
+    assert_eq!(python.order(&json!(["settle"])), json!(true));
+
+    let bytes = content((1 << 20) + 5);
+    let (at_s, _at_h) = s.meet(&h).await;
+    let hold_id = place_over(&at_s, &s, &id(HOLDER), &python.id, &bytes).await;
+    let at_h = python.meets(&h).await;
+    let sender = id(S);
+    let deliver = || at_h.deliver_hold(h.state(), &sender, &hold_id);
+    // Its app takes nothing yet.
+    assert_eq!(deliver().await.unwrap(), None);
+    python.order(&json!(["take", home.path().join("inbox")]));
+    assert_eq!(deliver().await.unwrap(), Some(Outcome::Saved));
+    let saved = std::fs::read(home.path().join("inbox/private.txt"));
+    assert!(saved.unwrap() == bytes);
+    assert_eq!(s.settle(&h, &hold_id).await, HoldState::Saved);
+    let at_s = python.meets(&s).await;
+    let said = at_s.hold_result(s.state(), &hold_id).await.unwrap();
+    assert_eq!(said.unwrap().state, HoldState::Saved);
+}
+
+async fn python_holds() {
+    let home = tempfile::tempdir().unwrap();
+    let (r, s) = (Device::new(R).await, Device::new(S).await);
+    let mut python = tokio::task::block_in_place(|| Python::start(home.path()));
+    s.pair(R);
+    let mut given = choice(false);
+    given.holders = vec![python.id.clone()];
+    r.choose(S, Some(given));
+    let (at_r, _at_s) = r.meet(&s).await;
+    assert!(at_r.settle_holding(r.state(), &key(R)).await.unwrap());
+    python.order(&json!(["pair", id(S)]));
+    python.order(&json!(["open", 1 << 30]));
+
+    let bytes = content((1 << 20) + 5);
+    let at_s = python.meets(&s).await;
+    let hold_id = place_over(&at_s, &s, &python.id, &id(R), &bytes).await;
+    python.meets(&r).await;
+    let deliver = json!(["deliver", id(S), hold_id]);
+    assert_eq!(python.order(&deliver), json!("saved"));
+    assert!(r.inbox() == [("private.txt".into(), bytes)]);
+    assert_eq!(python.order(&json!(["held"])), json!(0));
+    let at_s = python.meets(&s).await;
+    let said = at_s.settle_hold(s.state(), &hold_id).await.unwrap();
+    assert_eq!(said.unwrap().state, HoldState::Saved);
+}
+
+async fn python_sends() {
+    let home = tempfile::tempdir().unwrap();
+    let (r, h) = (Device::new(R).await, Device::new(HOLDER).await);
+    let mut python = tokio::task::block_in_place(|| Python::start(home.path()));
+    let there = python.id.clone();
+    python.is_paired_with(&r);
+    python.is_paired_with(&h);
+    let given = r
+        .state()
+        .choose_holders(&id(R), &there, Some(choice(false)));
+    given.unwrap();
+    h.state().open_hold_room(Some(room(1 << 30))).unwrap();
+    let at_r = python.meets(&r).await;
+    assert!(at_r.settle_holding(r.state(), &key(R)).await.unwrap());
+    python.meets(&h).await;
+    let ends = now_ms() + 3_600_000;
+    let upload = json!(["upload", id(HOLDER), id(R), ends]);
+    assert_eq!(python.order(&upload), json!("held"));
+    let hold_id = python.order(&json!(["placed"]))[0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (at_h, _at_r) = h.meet(&r).await;
+    let said = at_h.deliver_hold(h.state(), &there, &hold_id).await;
+    assert_eq!(said.unwrap(), Some(Outcome::Saved));
+    assert_eq!(r.inbox(), [("private.txt".into(), vec![b'x'; 2048])]);
+    let settle = json!(["settle_hold", hold_id]);
+    assert_eq!(python.order(&settle), json!("saved"));
+    python.meets(&r).await;
+    let result = json!(["result", hold_id]);
+    assert_eq!(python.order(&result), json!("saved"));
 }
 
 /// Over a `Node`, which every network can reach.

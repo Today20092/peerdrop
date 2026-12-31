@@ -5,10 +5,12 @@ Settled for building in [#263](https://github.com/Today20092/peerdrop/issues/263
 [the five rules](#the-five-rules), [what others can learn](#what-a-holder-and-a-stranger-can-learn-or-do)
 and [the slices](#build-it-in-slices).
 [ADR 0003](../../adr/0003-offline-delivery.md) accepts the experiment. Nothing here is
-required for v2.0. [Slices 1 to 5](#build-it-in-slices) cover signed permissions and results,
+required for v2.0. [Slices 1 to 6](#build-it-in-slices) cover signed permissions and results,
 giving and withdrawing permission, reserving space, sealing and opening a file locally,
-and hand-off through `held` ([§11.11](../peerdrop-v2.md#1111-holding-on-a-chosen-device-x-peerdrop-hold)).
-Pickup is still open.
+hand-off through `held`, and the pickup ([§11.11](../peerdrop-v2.md#1111-holding-on-a-chosen-device-x-peerdrop-hold)).
+They end with the pickup: R fetches the file from H while S is away, and signs how it ended.
+Direct delivery beside a held copy is still open. No person outside the project has reviewed
+the cryptography.
 The [v2 specification](../peerdrop-v2.md) still governs every ordinary transfer. See [alternatives and precedents](../../research-holding-2026-12-27.md).
 
 ## The promise to the sender
@@ -346,8 +348,8 @@ Before enabling `any` for this sender, tell R's person “Devices you have never
 
 | | Holder H | Stranger |
 | --- | --- | --- |
-| **Learns** | The peer IDs of S and R, and that R allows S to do this. Their addresses on a direct path. The sealed size and hence the exact original size. When it was sent, when R is online, and when and how it ended | A device that takes unknown senders does so, and whether it is full. That a device R has the experiment on, while R has a live permission for `any` |
-| **Can do** | Refuse, slow, drop or delay a file. Lie about its space, about `held` and about having deleted. Keep the sealed bytes for good and open them if R's key ever leaks. Show others R's signed permission and result | Ask a volunteer for space with keys made for it, up to its limits. Open a session to R within the limits of §9.1, while R has a live permission for `any` |
+| **Learns** | The peer IDs of S and R, and that R allows S to do this. Their addresses on a direct path. The sealed size and hence the exact original size. When it was sent, when R is online, and when and how it ended | A device that takes unknown senders does so, and whether it is full. That a device R has the experiment on, while R has a live permission for `any`. Whether R says `ready` or `later` to a file that S did seal for R with this very stranger as its holder, and R's signed result |
+| **Can do** | Refuse, slow, drop or delay a file. Lie about its space, about `held` and about having deleted. Keep the sealed bytes for good and open them if R's key ever leaks. Show others R's signed permission and result | Ask a volunteer for space with keys made for it, up to its limits. Open a session to R within the limits of §9.1, while R has a live permission for `any`. Send `present` there: R checks at most 60 in an hour from one address, and says nothing to one without a valid permission and proof |
 | **Can't do** | Read or change the file, its name, type or time. Make a `saved` or `declined`. Pass the copy to another holder that R would take it from. Use the permission for another sender, recipient or file. Offer R anything else | Use a permission or proof that it found. Learn whether a `hold_id` exists. Reach R's prompt by this way, or S's file. Stop or query somebody else's placement |
 
 - **S** learns R's result and which holder has the file, but not where R saved it.
@@ -369,7 +371,7 @@ peers, generated files and a temporary `PEERDROP_HOME`.
 | **3**, built | **Ask a holder.** `reserve`, `status` and `stop`, the app's decision, its limits, and the answers of rule 4. No file bytes | S and H: full, denied, unsupported, not permitted, unreachable, a silent app. Two requests for the last room. Restart, repeated and conflicting requests, and one that comes again after `full`. A permission of another recipient |
 | **4**, built | **Seal and open.** The key for sealing in the permission, the segments, the proof and the envelope, as functions without network. Several AI models review it, each on its own | Vectors for both peers. Empty, one segment, exact edges. Start again at a segment without reading the ones before it. Changed source, moved, missing and cut segments, wrong recipient |
 | **5**, built | **Hand off.** Upload, resume, `commit`, speed limit and cleanup, up to `held` | Cut at 50 %, restart H, lose the answer to `commit`. Set H's clock back and forward during an upload: the placement stays. A changed file is refused. No second full copy at S |
-| 6 | **Pick up.** `present` from a holder that R doesn't know, resume, save, result, deadline and stop during a pickup | S is off after hand-off. All five rules end to end, each table row above. One S with many holder keys gets no more prompts. No unknown holder gets in after the last `any` has ended. A permission for another holder, sender or size is refused, also while `any` is on for another S. A save whose reply was lost stays `saved` after R takes the permission back. One saved file and its digest. Both peers in all three roles |
+| **6**, built | **Pick up.** `present` from a holder that R doesn't know, resume, save, result, deadline and stop during a pickup | S is off after hand-off. All five rules end to end, each table row above. One S with many holder keys gets no more prompts. No unknown holder gets in after the last `any` has ended. A permission for another holder, sender or size is refused, also while `any` is on for another S. A save whose reply was lost stays `saved` after R takes the permission back. One saved file and its digest. Both peers in all three roles |
 | 7 | **Direct delivery first.** Standby, `activate`, and one record for both ways | Accept directly at 50 % and just after `commit`. Direct failure. Never two saved files |
 | 8 | **Show it outside.** An example program that uses only the public library, and the measured 10 GB run on a phone and a desktop | [The trial below](#how-to-decide-whether-to-build-it) |
 
@@ -436,7 +438,7 @@ also check both implementations against the fixed envelope in `hold-v2.json`.
 - **Open tests.** Restart on both sides of every durable write and race concurrent decisions. In slice 5 check that S keeps F across an uncertain commit. In slice 6 cover all three stored outcomes, a lost reply after expiry and withdrawal, an excluded H and S’s separate status lookup.
 - Size the proposed compact `present` JSON with two 64-byte ids, a 64-character sender, two statements with 512-byte decoded bodies and the 748-character envelope. It takes **2,720 bytes** before the frame prefix. Check the 4,096-byte control limit and reject frames over the negotiated bound.
 
-### Resume in slices 5 and 6 (not built)
+### Resume in slices 5 and 6
 
 These checks belong to hand-off and pickup. Slice 4 proves only that S can seek to a segment.
 
@@ -464,11 +466,11 @@ S checks the requested prefix under §7.2. Mismatch restarts at zero. A peer wit
 
 #### Slice 6 · Pickup
 
-R still needs cleanup for `hold-accepted-…` records 30 days after the placement deadline. Without it an allowed sender can make the store grow without bound.
+[§11.11](../peerdrop-v2.md#pick-up-by-the-recipient) settles this slice. R forgets the record of a placement 30 days after its deadline, and signs for at most 60 placements of one sender in an hour. Without both, an allowed sender could make the store grow without bound.
 
 R keeps only authenticated complete plaintext segments in its private partial. Store protected digests of those plaintext segments bound to the verified placement and corresponding sealed prefix. R never writes F to disk. On restart check authority and open the envelope again with the still-live private key. Ending the permission removes that key and stops the work.
 
-Before **either** recovery method, R compares the actual bytes in the partial with the stored plaintext digests. Use the same checked bytes under exclusive control. Only then use the protected sealed list or seal those bytes again with F to recover the ciphertext prefix. Never reseal modified input. If integrity, identity or the binding is uncertain, discard the partial and request offset zero. Test corruption before each method, revocation during a pause, and a cut through a tag. Do not publish before the complete stream and current authority pass all checks.
+Before **either** recovery method, R compares the actual bytes in the partial with the stored plaintext digests. Use the same checked bytes under exclusive control. Only then seal those bytes again with F to recover the ciphertext prefix, or use a protected list of sealed digests, which neither peer keeps. Never reseal modified input. If integrity, identity or the binding is uncertain, discard the partial and request offset zero. Test corruption before each method, revocation during a pause, and a cut through a tag. Do not publish before the complete stream and current authority pass all checks.
 
 ## Proposed conversation
 
@@ -493,9 +495,9 @@ names are proposed extension fields and states only. They add no v2 result codes
 | Ordinary upload | S to H on a separate v2 operation after H echoes `upload_id` | Set `x-peerdrop-hold` to `hold_id` and `delivery_id` to `upload_id`. Accept exactly one opaque file named `0` of the reserved size from that sender. H rechecks space and authority, verifies and durably stages it. |
 | `commit` | S to H with `upload_id`, `sealed_blake3`, `envelope`, `proof` and `standby` | Check stored file, sender evidence and deadline. Persist the file and recovery record before answering `held` or `standby`. Incomplete data stays `partial`. |
 | `activate` | S to H | Move a complete standby to `held`. Only an active holder can offer pickup. |
-| `present` | H to R with `pickup_id`, `permission`, `proof` and `envelope` | R makes [its checks](#1-the-recipients-permission), then reads its delivery record. H sends it again to ask for a lost result. Return `ready`, `later`, or `ended` with a signed `result`. Silence never means refusal. |
+| `present` | H to R with `pickup_id`, `permission`, `proof` and `envelope` | R makes [its checks](#1-the-recipients-permission), then reads its delivery record. H sends it again after every end of the pickup, and so gets the result or asks for a lost one. Return `ready`, `later`, or `ended` with a signed `result`. Silence never means refusal. |
 | Ordinary pickup | H to R on a separate v2 operation | Bind `pickup_id` as above. R reserves working and final space, asks for consent as needed and accepts the matching offer only. Verify, decrypt and commit under [storage rules](../../bindings/storage.md). |
-| `result` | R to H, then H to S with unchanged `result` | Persist before acknowledging `recorded`. Retry a lost reply. S verifies R's signed result even when H forwards it. |
+| A result | No operation of its own. It is in the replies `ended` to `present`, and to whatever S asks H or R | H and S store it before they act on it. S verifies R's signature even when H forwards it. |
 | `status` | S to H, or S to R | Read only. Return the current placement or matching `result`, otherwise `unknown`. R answers S only with a result. Never initiate a transfer or extend expiry. |
 | `stop` | S to H, including before an uncertain commit | Block new work, cancel pending work and remove staged data. After `commit`, persist a terminal record. Reply `stopped` only after local cleanup, otherwise `pending`. An existing `result` wins. Reply `unknown` for a placement that H doesn't have. |
 

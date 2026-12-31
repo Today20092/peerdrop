@@ -3178,11 +3178,60 @@ def upload_frames(file):
 
 
 sealed = sealed_file()
+
+
+def present(id="trial-01", at=HH, signer=HS, permit=None, upload_id="upload", ends=HOLD_NOW + DAY_MS, **fields):
+    """A request that brings a placement at the holder `at`. Nobody opens its envelope yet, so any one does."""
+    permit = permit or bytes.fromhex(sealed["permission_signed_hex"])[len(PERMISSION_LABEL) :]
+    signed = hold_statement(permit)
+    z, envelope = sealed["reservation"]["sealed_bytes"], sealed["envelope"]
+    context = b"peerdrop x-peerdrop-hold placement v1\0" + bytes.fromhex(key_of(signer) + key_of(at) + key_of(HR))
+    for text in (id.encode(), upload_id.encode()):
+        context += struct.pack(">H", len(text)) + text
+    context += struct.pack(">QQH", z, ends, len(permit)) + permit + bytes.fromhex(signed["sig"])
+    proof = dict(
+        upload_id=upload_id,
+        sealed_bytes=z,
+        expires_at_ms=ends,
+        context_blake3=blake3(context).hexdigest(),
+        sealed_blake3=sealed["sealed_blake3"],
+        envelope_blake3=blake3(base64.b64decode(envelope)).hexdigest(),
+    )
+    asked = dict(
+        pickup_id="pickup", permission=signed, proof=hold_statement(proof, signer, PROOF_LABEL), envelope=envelope
+    )
+    return about("present", id, signer, **{k: v for k, v in (asked | fields).items() if v is not ...})
+
+
+def ended(outcome, op="present", id="trial-01", at=0, sender=HS):
+    fields = dict(sealed_blake3=sealed["sealed_blake3"], outcome=outcome, signed_ms=HOLD_NOW + at)
+    result = hold_statement(result_body(hold_id=id, sender=key_of(sender), **fields), label=RESULT_LABEL)
+    return about(op, id, sender, state="ended", result=result)
+
+
+def pickup(name, *steps, live=None, known=(HS,), blocked=(), auto=True):
+    """Each step is who asks, the message, the reply, and how long after HOLD_NOW it comes."""
+    steps = [
+        {"from": key_of(s[0]), "now_ms": HOLD_NOW + s[3] if len(s) > 3 else HOLD_NOW, "message": s[1], "reply": s[2]}
+        for s in steps
+    ]
+    peers = {"known": [key_of(k) for k in known], "blocked": [key_of(k) for k in blocked]}
+    return (
+        {"name": name, "live": [sealed["permission"]] if live is None else live, "auto": auto}
+        | peers
+        | {"steps": steps}
+    )
+
+
+READY = answered("present", "ready")
+for_named = compact(permission_body(permission_id="named", holder=key_of(HH), seal_key=sealed["enc"]))
+altered = present()
+altered["envelope"] = "A" + altered["envelope"][1:]
 FILES["hold-v2.json"] = {
     "sealing": sealed,
     "upload_frames": upload_frames(sealed),
     "proof_label_hex": PROOF_LABEL.hex(),
-    "about": "The three signed statements (permission, result and sender proof) of x-peerdrop-hold (§11.11), an experiment that is off unless a person turns it on. `keys` are test peers with the secret seeds of their Ed25519 keys. `permissions` are statements with whether each is a valid permission of `recipient`, and, if so, the object that its body `reads` as. `placements` are valid permissions with whether each `allows` one placement. `results` are statements with the `outcome` that each gives for the file `held`, or null for no result. In `signs` are bodies that a peer signs itself: with the fields in this order and no spaces it gets exactly this statement. `conversations` are requests that the paired `recipient` sends to the `sender`, who begins each conversation with nothing stored: `reply` is its answer at `now_ms` by its clock, null if it finishes the stream without one, or the text `malformed`. `usable` are the ids of the permissions that it may use after the last step. `rooms` are requests to the `holder`, who begins with nothing reserved and `totals` for what it takes (null: it holds nothing for others; `strangers_bytes` null: no senders that its person does not know). It knows only the `sender`. In each step `from` is the peer at the other end, `app` what its app says if it is asked (`yes`, `full` or `denied`, and for a yes maybe an earlier deadline), `free` the bytes that are free on its disk, or null if it can not tell, and `reply` as above. All come over a relay.",
+    "about": "The three signed statements (permission, result and sender proof) of x-peerdrop-hold (§11.11), an experiment that is off unless a person turns it on. `keys` are test peers with the secret seeds of their Ed25519 keys. `permissions` are statements with whether each is a valid permission of `recipient`, and, if so, the object that its body `reads` as. `placements` are valid permissions with whether each `allows` one placement. `results` are statements with the `outcome` that each gives for the file `held`, or null for no result. In `signs` are bodies that a peer signs itself: with the fields in this order and no spaces it gets exactly this statement. `conversations` are requests that the paired `recipient` sends to the `sender`, who begins each conversation with nothing stored: `reply` is its answer at `now_ms` by its clock, null if it finishes the stream without one, or the text `malformed`. `usable` are the ids of the permissions that it may use after the last step. `rooms` are requests to the `holder`, who begins with nothing reserved and `totals` for what it takes (null: it holds nothing for others; `strangers_bytes` null: no senders that its person does not know). It knows only the `sender`. In each step `from` is the peer at the other end, `app` what its app says if it is asked (`yes`, `full` or `denied`, and for a yes maybe an earlier deadline), `free` the bytes that are free on its disk, or null if it can not tell, and `reply` as above. All come over a relay. `pickups` are requests to the `recipient`, who begins with nothing saved or bound: `live` are the permissions that it gave and that have not ended, `known` and `blocked` the peers that its person knows or unpaired, `auto` whether its route policy is `auto`, and `steps` as in `rooms`. No offer follows a `ready`.",
     "permission_label_hex": PERMISSION_LABEL.hex(),
     "result_label_hex": RESULT_LABEL.hex(),
     "keys": {
@@ -3395,6 +3444,35 @@ FILES["hold-v2.json"] = {
             reserve(expires_at_ms=None), reserve(recipient=key_of(HR).upper()), reserve(upload_id="a b"),
             about("status") | {"hold_id": ""}, about("status") | {"sender": "any"}, about("stop") | {"hold_id": 1},
         )), (about("status"), reserved(op="status"))),
+    ],
+    "pickups": [
+        pickup("a holder that only a permission for any lets in", (HH, present(), READY), (HH, present(), READY, 1000)),
+        pickup("a holder that the permission names", (HH, present(permit=for_named), READY), live=[hold_statement(for_named)], auto=False),
+        pickup("a permission for any under another route policy", (HH, present(), None), auto=False),
+        pickup("the same from a holder that the person knows", (HH, present(), READY), auto=False, known=(HS, HH)),
+        pickup("no live permission lets this holder in", (HH, present(), None), live=[]),
+        pickup("a live permission names another holder", (HO, present(at=HO), None), live=[hold_statement(for_named)]),
+        pickup("a permission that was taken back, and the same result ever after", (HH, present(), ended("withdrawn")), (HH, present(), ended("withdrawn"), 1000), (HH, present(pickup_id="again"), ended("withdrawn"), 40 * DAY_MS), live=[], known=(HS, HH)),
+        pickup("taken back, and let in by another permission", (HH, present(), ended("withdrawn")), live=[hold_statement(for_named)]),
+        pickup("the sender asks for the result", (HS, about("status"), answered("status", "unknown")), (HH, present(), ended("withdrawn")), (HS, about("status"), ended("withdrawn", "status"), 5000), (HO, about("status"), answered("status", "unknown")), (HH, about("status"), answered("status", "unknown")), live=[], known=(HS, HH)),
+        pickup("another placement under a settled hold_id", (HH, present(), ended("withdrawn")), (HH, present(upload_id="other"), None), (HH, present(), ended("withdrawn"), 1), live=[], known=(HS, HH)),
+        pickup("two senders with the same hold_id", (HH, present(), ended("withdrawn")), (HH, present(signer=HO, permit=compact(permission_body(sender=key_of(HO), seal_key=sealed["enc"]))), ended("withdrawn", sender=HO)), live=[], known=(HS, HH)),
+        pickup("the deadline is over", (HH, present(), READY, DAY_MS - 1), (HH, present(), None, DAY_MS)),
+        pickup("a permission signed too far ahead", (HH, present(), READY, -DAY_MS - 600_000), (HH, present(), None, -DAY_MS - 600_001)),
+        pickup("a blocked holder", (HH, present(), None), blocked=(HH,)),
+        pickup("a blocked sender", (HH, present(), None), blocked=(HS,), known=(HH,)),
+        pickup("a placement at another holder", (HO, present(), None)),
+        pickup("the name of another sender", (HH, present() | {"sender": key_of(HO)}, None)),
+        pickup("another hold_id", (HH, present() | {"hold_id": "trial-02"}, None)),
+        pickup("another envelope", (HH, altered, None)),
+        pickup("a proof of another signer", (HH, present() | {"proof": hold_statement(bytes.fromhex(sealed["proof_signed_hex"])[len(PROOF_LABEL) :], HO, PROOF_LABEL)}, None)),
+        pickup("a permission without a key for sealing", (HH, present(permit=usual_raw), None), live=[usual]),
+        pickup("eight wait for their bytes", *((HH, present(f"trial-{i}"), answered("present", "ready", f"trial-{i}")) for i in range(8)), (HH, present("trial-8"), answered("present", "later", "trial-8")), (HH, present("trial-0"), answered("present", "ready", "trial-0"))),
+        pickup("malformed messages change nothing", *((HH, m, "malformed") for m in (
+            *(present(**{field: ...}) for field in ("pickup_id", "permission", "proof", "envelope")),
+            *({k: v for k, v in present().items() if k != field} for field in ("hold_id", "sender")),
+            present(pickup_id="a b"), present(proof="x"),
+        )), (HH, present(), READY)),
     ],
 }  # fmt: skip
 

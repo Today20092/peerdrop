@@ -230,7 +230,7 @@
   ]
  },
  "proof_label_hex": "7065657264726f7020782d7065657264726f702d686f6c642070726f6f6620763100",
- "about": "The three signed statements (permission, result and sender proof) of x-peerdrop-hold (\u00a711.11), an experiment that is off unless a person turns it on. `keys` are test peers with the secret seeds of their Ed25519 keys. `permissions` are statements with whether each is a valid permission of `recipient`, and, if so, the object that its body `reads` as. `placements` are valid permissions with whether each `allows` one placement. `results` are statements with the `outcome` that each gives for the file `held`, or null for no result. In `signs` are bodies that a peer signs itself: with the fields in this order and no spaces it gets exactly this statement. `conversations` are requests that the paired `recipient` sends to the `sender`, who begins each conversation with nothing stored: `reply` is its answer at `now_ms` by its clock, null if it finishes the stream without one, or the text `malformed`. `usable` are the ids of the permissions that it may use after the last step. `rooms` are requests to the `holder`, who begins with nothing reserved and `totals` for what it takes (null: it holds nothing for others; `strangers_bytes` null: no senders that its person does not know). It knows only the `sender`. In each step `from` is the peer at the other end, `app` what its app says if it is asked (`yes`, `full` or `denied`, and for a yes maybe an earlier deadline), `free` the bytes that are free on its disk, or null if it can not tell, and `reply` as above. All come over a relay.",
+ "about": "The three signed statements (permission, result and sender proof) of x-peerdrop-hold (\u00a711.11), an experiment that is off unless a person turns it on. `keys` are test peers with the secret seeds of their Ed25519 keys. `permissions` are statements with whether each is a valid permission of `recipient`, and, if so, the object that its body `reads` as. `placements` are valid permissions with whether each `allows` one placement. `results` are statements with the `outcome` that each gives for the file `held`, or null for no result. In `signs` are bodies that a peer signs itself: with the fields in this order and no spaces it gets exactly this statement. `conversations` are requests that the paired `recipient` sends to the `sender`, who begins each conversation with nothing stored: `reply` is its answer at `now_ms` by its clock, null if it finishes the stream without one, or the text `malformed`. `usable` are the ids of the permissions that it may use after the last step. `rooms` are requests to the `holder`, who begins with nothing reserved and `totals` for what it takes (null: it holds nothing for others; `strangers_bytes` null: no senders that its person does not know). It knows only the `sender`. In each step `from` is the peer at the other end, `app` what its app says if it is asked (`yes`, `full` or `denied`, and for a yes maybe an earlier deadline), `free` the bytes that are free on its disk, or null if it can not tell, and `reply` as above. All come over a relay. `pickups` are requests to the `recipient`, who begins with nothing saved or bound: `live` are the permissions that it gave and that have not ended, `known` and `blocked` the peers that its person knows or unpaired, `auto` whether its route policy is `auto`, and `steps` as in `rooms`. No offer follows a `ready`.",
  "permission_label_hex": "7065657264726f7020782d7065657264726f702d686f6c64207065726d697373696f6e20763100",
  "result_label_hex": "7065657264726f7020782d7065657264726f702d686f6c6420726573756c7420763100",
  "keys": {
@@ -5508,6 +5508,1617 @@
       "state": "reserved",
       "reserve_until_ms": 1798737300000,
       "expires_at_ms": 1798822800000
+     }
+    }
+   ]
+  }
+ ],
+ "pickups": [
+  {
+   "name": "a holder that only a permission for any lets in",
+   "live": [
+    {
+     "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+     "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+    }
+   ],
+   "auto": true,
+   "known": [
+    "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454"
+   ],
+   "blocked": [],
+   "steps": [
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "ready"
+     }
+    },
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736401000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "ready"
+     }
+    }
+   ]
+  },
+  {
+   "name": "a holder that the permission names",
+   "live": [
+    {
+     "body": "eyJwZXJtaXNzaW9uX2lkIjoibmFtZWQiLCJyZWNpcGllbnQiOiIwMTJmOGRkYjM0YjM4ZmYxYmFhZjljYjFjMmIzODRlMGU5ZWIyZjVlMTVkOGNhY2VjMjVhYWQ4YzJhNzY0NzRhIiwic2VuZGVyIjoiZDc4Y2EwM2U5NTM3NmQ0YWExODA5OTdhOWJkMDlmMTNjMDdjNTAwOWM0MzM2ZGUwNzhmYzYzNDFiNDBhYzQ1NCIsImhvbGRlciI6IjUwZDdkYjdkYWU5NmQ1NWRlNTY2OWM5MzMwMWUwMTlmNDk0MmNmMGQ2NjA4NzY3YTJiYzIzYTU0OTc4NWUzYjQiLCJtYXhfc2VhbGVkX2J5dGVzIjoyMTQ3NDgzNjQ4MCwic2lnbmVkX21zIjoxNzk4NjUwMDAwMDAwLCJleHBpcmVzX2F0X21zIjoxODAxMjQyMDAwMDAwLCJzZWFsX2tleSI6ImFlM2JmMWNkODdjMmQyZWQyNWFmNGExYTIzOWVlZDA0YTk5MGYwMGU3NDAzZTRjODA2NTkyN2RlMDEwZmQxN2EifQ",
+     "sig": "d4da50afb19dbe64a4b2e308627eb2ddc361c342f6a7465e449c0e261520c9cd8ef09f29ccc6cd26a669636733199a7b80417d49c316f46e59fda2c9884a2406"
+    }
+   ],
+   "auto": false,
+   "known": [
+    "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454"
+   ],
+   "blocked": [],
+   "steps": [
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoibmFtZWQiLCJyZWNpcGllbnQiOiIwMTJmOGRkYjM0YjM4ZmYxYmFhZjljYjFjMmIzODRlMGU5ZWIyZjVlMTVkOGNhY2VjMjVhYWQ4YzJhNzY0NzRhIiwic2VuZGVyIjoiZDc4Y2EwM2U5NTM3NmQ0YWExODA5OTdhOWJkMDlmMTNjMDdjNTAwOWM0MzM2ZGUwNzhmYzYzNDFiNDBhYzQ1NCIsImhvbGRlciI6IjUwZDdkYjdkYWU5NmQ1NWRlNTY2OWM5MzMwMWUwMTlmNDk0MmNmMGQ2NjA4NzY3YTJiYzIzYTU0OTc4NWUzYjQiLCJtYXhfc2VhbGVkX2J5dGVzIjoyMTQ3NDgzNjQ4MCwic2lnbmVkX21zIjoxNzk4NjUwMDAwMDAwLCJleHBpcmVzX2F0X21zIjoxODAxMjQyMDAwMDAwLCJzZWFsX2tleSI6ImFlM2JmMWNkODdjMmQyZWQyNWFmNGExYTIzOWVlZDA0YTk5MGYwMGU3NDAzZTRjODA2NTkyN2RlMDEwZmQxN2EifQ",
+       "sig": "d4da50afb19dbe64a4b2e308627eb2ddc361c342f6a7465e449c0e261520c9cd8ef09f29ccc6cd26a669636733199a7b80417d49c316f46e59fda2c9884a2406"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNzU0MWIyNDcxMWQ2MThiMWRiZTY1NWZiZGI2ODIyMzNiNjJjNTMwNGNiNTEzN2Y4MDQ4NzgyOTJlMGUwZjJkMSIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "5a0eb129ea858bc186466e842f146014e1a972de53e467eb3481ea1b5bd2337b347916addfd49e4283a41c93eb656ae1c353459ff2f2b876fd899bb769a1b809"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "ready"
+     }
+    }
+   ]
+  },
+  {
+   "name": "a permission for any under another route policy",
+   "live": [
+    {
+     "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+     "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+    }
+   ],
+   "auto": false,
+   "known": [
+    "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454"
+   ],
+   "blocked": [],
+   "steps": [
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": null
+    }
+   ]
+  },
+  {
+   "name": "the same from a holder that the person knows",
+   "live": [
+    {
+     "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+     "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+    }
+   ],
+   "auto": false,
+   "known": [
+    "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+    "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4"
+   ],
+   "blocked": [],
+   "steps": [
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "ready"
+     }
+    }
+   ]
+  },
+  {
+   "name": "no live permission lets this holder in",
+   "live": [],
+   "auto": true,
+   "known": [
+    "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454"
+   ],
+   "blocked": [],
+   "steps": [
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": null
+    }
+   ]
+  },
+  {
+   "name": "a live permission names another holder",
+   "live": [
+    {
+     "body": "eyJwZXJtaXNzaW9uX2lkIjoibmFtZWQiLCJyZWNpcGllbnQiOiIwMTJmOGRkYjM0YjM4ZmYxYmFhZjljYjFjMmIzODRlMGU5ZWIyZjVlMTVkOGNhY2VjMjVhYWQ4YzJhNzY0NzRhIiwic2VuZGVyIjoiZDc4Y2EwM2U5NTM3NmQ0YWExODA5OTdhOWJkMDlmMTNjMDdjNTAwOWM0MzM2ZGUwNzhmYzYzNDFiNDBhYzQ1NCIsImhvbGRlciI6IjUwZDdkYjdkYWU5NmQ1NWRlNTY2OWM5MzMwMWUwMTlmNDk0MmNmMGQ2NjA4NzY3YTJiYzIzYTU0OTc4NWUzYjQiLCJtYXhfc2VhbGVkX2J5dGVzIjoyMTQ3NDgzNjQ4MCwic2lnbmVkX21zIjoxNzk4NjUwMDAwMDAwLCJleHBpcmVzX2F0X21zIjoxODAxMjQyMDAwMDAwLCJzZWFsX2tleSI6ImFlM2JmMWNkODdjMmQyZWQyNWFmNGExYTIzOWVlZDA0YTk5MGYwMGU3NDAzZTRjODA2NTkyN2RlMDEwZmQxN2EifQ",
+     "sig": "d4da50afb19dbe64a4b2e308627eb2ddc361c342f6a7465e449c0e261520c9cd8ef09f29ccc6cd26a669636733199a7b80417d49c316f46e59fda2c9884a2406"
+    }
+   ],
+   "auto": true,
+   "known": [
+    "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454"
+   ],
+   "blocked": [],
+   "steps": [
+    {
+     "from": "48172809f3513decc143daa13303037981523a8a30508dff330adff2e4d4899e",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjI1OWU1MzhjNmRjMjkzNWYzNTljNDU1NWVkNjcxYjQ2MDAwNGNlYTM3MTg5Yjc4YjgwYjAwZWJkY2Q5NTMwZCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "cf7d4c11ab3879f85e2b6cdfe1d4e97bfdd115795faf612725dfc5dd910cc368505de0f688a434acca6f9f945bbc28ff95f83a92d9185de60ab31f972c56b80b"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": null
+    }
+   ]
+  },
+  {
+   "name": "a permission that was taken back, and the same result ever after",
+   "live": [],
+   "auto": true,
+   "known": [
+    "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+    "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4"
+   ],
+   "blocked": [],
+   "steps": [
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "ended",
+      "result": {
+       "body": "eyJob2xkX2lkIjoidHJpYWwtMDEiLCJyZWNpcGllbnQiOiIwMTJmOGRkYjM0YjM4ZmYxYmFhZjljYjFjMmIzODRlMGU5ZWIyZjVlMTVkOGNhY2VjMjVhYWQ4YzJhNzY0NzRhIiwic2VuZGVyIjoiZDc4Y2EwM2U5NTM3NmQ0YWExODA5OTdhOWJkMDlmMTNjMDdjNTAwOWM0MzM2ZGUwNzhmYzYzNDFiNDBhYzQ1NCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwib3V0Y29tZSI6IndpdGhkcmF3biIsInNpZ25lZF9tcyI6MTc5ODczNjQwMDAwMH0",
+       "sig": "0906645edbe535d79757f077a21ad8b122a892db8a64a0444cd1d9436a487f9ff0988644f968f89aae675be365f200d2462f944e1f9e2954d7d96434e8692705"
+      }
+     }
+    },
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736401000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "ended",
+      "result": {
+       "body": "eyJob2xkX2lkIjoidHJpYWwtMDEiLCJyZWNpcGllbnQiOiIwMTJmOGRkYjM0YjM4ZmYxYmFhZjljYjFjMmIzODRlMGU5ZWIyZjVlMTVkOGNhY2VjMjVhYWQ4YzJhNzY0NzRhIiwic2VuZGVyIjoiZDc4Y2EwM2U5NTM3NmQ0YWExODA5OTdhOWJkMDlmMTNjMDdjNTAwOWM0MzM2ZGUwNzhmYzYzNDFiNDBhYzQ1NCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwib3V0Y29tZSI6IndpdGhkcmF3biIsInNpZ25lZF9tcyI6MTc5ODczNjQwMDAwMH0",
+       "sig": "0906645edbe535d79757f077a21ad8b122a892db8a64a0444cd1d9436a487f9ff0988644f968f89aae675be365f200d2462f944e1f9e2954d7d96434e8692705"
+      }
+     }
+    },
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1802192400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "again",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "ended",
+      "result": {
+       "body": "eyJob2xkX2lkIjoidHJpYWwtMDEiLCJyZWNpcGllbnQiOiIwMTJmOGRkYjM0YjM4ZmYxYmFhZjljYjFjMmIzODRlMGU5ZWIyZjVlMTVkOGNhY2VjMjVhYWQ4YzJhNzY0NzRhIiwic2VuZGVyIjoiZDc4Y2EwM2U5NTM3NmQ0YWExODA5OTdhOWJkMDlmMTNjMDdjNTAwOWM0MzM2ZGUwNzhmYzYzNDFiNDBhYzQ1NCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwib3V0Y29tZSI6IndpdGhkcmF3biIsInNpZ25lZF9tcyI6MTc5ODczNjQwMDAwMH0",
+       "sig": "0906645edbe535d79757f077a21ad8b122a892db8a64a0444cd1d9436a487f9ff0988644f968f89aae675be365f200d2462f944e1f9e2954d7d96434e8692705"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "taken back, and let in by another permission",
+   "live": [
+    {
+     "body": "eyJwZXJtaXNzaW9uX2lkIjoibmFtZWQiLCJyZWNpcGllbnQiOiIwMTJmOGRkYjM0YjM4ZmYxYmFhZjljYjFjMmIzODRlMGU5ZWIyZjVlMTVkOGNhY2VjMjVhYWQ4YzJhNzY0NzRhIiwic2VuZGVyIjoiZDc4Y2EwM2U5NTM3NmQ0YWExODA5OTdhOWJkMDlmMTNjMDdjNTAwOWM0MzM2ZGUwNzhmYzYzNDFiNDBhYzQ1NCIsImhvbGRlciI6IjUwZDdkYjdkYWU5NmQ1NWRlNTY2OWM5MzMwMWUwMTlmNDk0MmNmMGQ2NjA4NzY3YTJiYzIzYTU0OTc4NWUzYjQiLCJtYXhfc2VhbGVkX2J5dGVzIjoyMTQ3NDgzNjQ4MCwic2lnbmVkX21zIjoxNzk4NjUwMDAwMDAwLCJleHBpcmVzX2F0X21zIjoxODAxMjQyMDAwMDAwLCJzZWFsX2tleSI6ImFlM2JmMWNkODdjMmQyZWQyNWFmNGExYTIzOWVlZDA0YTk5MGYwMGU3NDAzZTRjODA2NTkyN2RlMDEwZmQxN2EifQ",
+     "sig": "d4da50afb19dbe64a4b2e308627eb2ddc361c342f6a7465e449c0e261520c9cd8ef09f29ccc6cd26a669636733199a7b80417d49c316f46e59fda2c9884a2406"
+    }
+   ],
+   "auto": true,
+   "known": [
+    "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454"
+   ],
+   "blocked": [],
+   "steps": [
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "ended",
+      "result": {
+       "body": "eyJob2xkX2lkIjoidHJpYWwtMDEiLCJyZWNpcGllbnQiOiIwMTJmOGRkYjM0YjM4ZmYxYmFhZjljYjFjMmIzODRlMGU5ZWIyZjVlMTVkOGNhY2VjMjVhYWQ4YzJhNzY0NzRhIiwic2VuZGVyIjoiZDc4Y2EwM2U5NTM3NmQ0YWExODA5OTdhOWJkMDlmMTNjMDdjNTAwOWM0MzM2ZGUwNzhmYzYzNDFiNDBhYzQ1NCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwib3V0Y29tZSI6IndpdGhkcmF3biIsInNpZ25lZF9tcyI6MTc5ODczNjQwMDAwMH0",
+       "sig": "0906645edbe535d79757f077a21ad8b122a892db8a64a0444cd1d9436a487f9ff0988644f968f89aae675be365f200d2462f944e1f9e2954d7d96434e8692705"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "the sender asks for the result",
+   "live": [],
+   "auto": true,
+   "known": [
+    "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+    "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4"
+   ],
+   "blocked": [],
+   "steps": [
+    {
+     "from": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "status",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454"
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "status",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "unknown"
+     }
+    },
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "ended",
+      "result": {
+       "body": "eyJob2xkX2lkIjoidHJpYWwtMDEiLCJyZWNpcGllbnQiOiIwMTJmOGRkYjM0YjM4ZmYxYmFhZjljYjFjMmIzODRlMGU5ZWIyZjVlMTVkOGNhY2VjMjVhYWQ4YzJhNzY0NzRhIiwic2VuZGVyIjoiZDc4Y2EwM2U5NTM3NmQ0YWExODA5OTdhOWJkMDlmMTNjMDdjNTAwOWM0MzM2ZGUwNzhmYzYzNDFiNDBhYzQ1NCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwib3V0Y29tZSI6IndpdGhkcmF3biIsInNpZ25lZF9tcyI6MTc5ODczNjQwMDAwMH0",
+       "sig": "0906645edbe535d79757f077a21ad8b122a892db8a64a0444cd1d9436a487f9ff0988644f968f89aae675be365f200d2462f944e1f9e2954d7d96434e8692705"
+      }
+     }
+    },
+    {
+     "from": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+     "now_ms": 1798736405000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "status",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454"
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "status",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "ended",
+      "result": {
+       "body": "eyJob2xkX2lkIjoidHJpYWwtMDEiLCJyZWNpcGllbnQiOiIwMTJmOGRkYjM0YjM4ZmYxYmFhZjljYjFjMmIzODRlMGU5ZWIyZjVlMTVkOGNhY2VjMjVhYWQ4YzJhNzY0NzRhIiwic2VuZGVyIjoiZDc4Y2EwM2U5NTM3NmQ0YWExODA5OTdhOWJkMDlmMTNjMDdjNTAwOWM0MzM2ZGUwNzhmYzYzNDFiNDBhYzQ1NCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwib3V0Y29tZSI6IndpdGhkcmF3biIsInNpZ25lZF9tcyI6MTc5ODczNjQwMDAwMH0",
+       "sig": "0906645edbe535d79757f077a21ad8b122a892db8a64a0444cd1d9436a487f9ff0988644f968f89aae675be365f200d2462f944e1f9e2954d7d96434e8692705"
+      }
+     }
+    },
+    {
+     "from": "48172809f3513decc143daa13303037981523a8a30508dff330adff2e4d4899e",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "status",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454"
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "status",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "unknown"
+     }
+    },
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "status",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454"
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "status",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "unknown"
+     }
+    }
+   ]
+  },
+  {
+   "name": "another placement under a settled hold_id",
+   "live": [],
+   "auto": true,
+   "known": [
+    "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+    "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4"
+   ],
+   "blocked": [],
+   "steps": [
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "ended",
+      "result": {
+       "body": "eyJob2xkX2lkIjoidHJpYWwtMDEiLCJyZWNpcGllbnQiOiIwMTJmOGRkYjM0YjM4ZmYxYmFhZjljYjFjMmIzODRlMGU5ZWIyZjVlMTVkOGNhY2VjMjVhYWQ4YzJhNzY0NzRhIiwic2VuZGVyIjoiZDc4Y2EwM2U5NTM3NmQ0YWExODA5OTdhOWJkMDlmMTNjMDdjNTAwOWM0MzM2ZGUwNzhmYzYzNDFiNDBhYzQ1NCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwib3V0Y29tZSI6IndpdGhkcmF3biIsInNpZ25lZF9tcyI6MTc5ODczNjQwMDAwMH0",
+       "sig": "0906645edbe535d79757f077a21ad8b122a892db8a64a0444cd1d9436a487f9ff0988644f968f89aae675be365f200d2462f944e1f9e2954d7d96434e8692705"
+      }
+     }
+    },
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJvdGhlciIsInNlYWxlZF9ieXRlcyI6NDE5NDQ1NywiZXhwaXJlc19hdF9tcyI6MTc5ODgyMjgwMDAwMCwiY29udGV4dF9ibGFrZTMiOiJhNTIzOGViYzBlYjMyZWY3NGNkYjIyMWExMDU2ZTgwMjMyMGQ3NzUwY2E4ZTVjMWE0MDZlYzNiMWVlMDBiNjM3Iiwic2VhbGVkX2JsYWtlMyI6IjIyNDMyY2QyNmM0OWE2ZmU4YmYzZGM5OWJkM2U5ZDNjMGMwZGU4ODRkZDE4MzQ3ZGViNTIyMTQ0ZDdhNDk2OGIiLCJlbnZlbG9wZV9ibGFrZTMiOiJiOTc4ODg0Y2FkY2JmYWUyNzkxMjU5MDg1NThhY2JhZDFhNjk3NGJhOGY1MDBmOWI4MmJkZmQ1YjY0MDg2NzVmIn0",
+       "sig": "8efa10e1cd930908b7f6691d6bf9077f1db64749dbba6ffeefe913ca6c6c41c5596f6bc951cdde430f07b043523c39cfcaa6bec18d1cde128b0d8427e9ffb309"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": null
+    },
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400001,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "ended",
+      "result": {
+       "body": "eyJob2xkX2lkIjoidHJpYWwtMDEiLCJyZWNpcGllbnQiOiIwMTJmOGRkYjM0YjM4ZmYxYmFhZjljYjFjMmIzODRlMGU5ZWIyZjVlMTVkOGNhY2VjMjVhYWQ4YzJhNzY0NzRhIiwic2VuZGVyIjoiZDc4Y2EwM2U5NTM3NmQ0YWExODA5OTdhOWJkMDlmMTNjMDdjNTAwOWM0MzM2ZGUwNzhmYzYzNDFiNDBhYzQ1NCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwib3V0Y29tZSI6IndpdGhkcmF3biIsInNpZ25lZF9tcyI6MTc5ODczNjQwMDAwMH0",
+       "sig": "0906645edbe535d79757f077a21ad8b122a892db8a64a0444cd1d9436a487f9ff0988644f968f89aae675be365f200d2462f944e1f9e2954d7d96434e8692705"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "two senders with the same hold_id",
+   "live": [],
+   "auto": true,
+   "known": [
+    "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+    "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4"
+   ],
+   "blocked": [],
+   "steps": [
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "ended",
+      "result": {
+       "body": "eyJob2xkX2lkIjoidHJpYWwtMDEiLCJyZWNpcGllbnQiOiIwMTJmOGRkYjM0YjM4ZmYxYmFhZjljYjFjMmIzODRlMGU5ZWIyZjVlMTVkOGNhY2VjMjVhYWQ4YzJhNzY0NzRhIiwic2VuZGVyIjoiZDc4Y2EwM2U5NTM3NmQ0YWExODA5OTdhOWJkMDlmMTNjMDdjNTAwOWM0MzM2ZGUwNzhmYzYzNDFiNDBhYzQ1NCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwib3V0Y29tZSI6IndpdGhkcmF3biIsInNpZ25lZF9tcyI6MTc5ODczNjQwMDAwMH0",
+       "sig": "0906645edbe535d79757f077a21ad8b122a892db8a64a0444cd1d9436a487f9ff0988644f968f89aae675be365f200d2462f944e1f9e2954d7d96434e8692705"
+      }
+     }
+    },
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "48172809f3513decc143daa13303037981523a8a30508dff330adff2e4d4899e",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI0ODE3MjgwOWYzNTEzZGVjYzE0M2RhYTEzMzAzMDM3OTgxNTIzYThhMzA1MDhkZmYzMzBhZGZmMmU0ZDQ4OTllIiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiJhZTNiZjFjZDg3YzJkMmVkMjVhZjRhMWEyMzllZWQwNGE5OTBmMDBlNzQwM2U0YzgwNjU5MjdkZTAxMGZkMTdhIn0",
+       "sig": "74689992064e7344ebf9e7f18a607a3c45482d36cee858704f05518b3de0f7e82c35b6fe5a3820425b33180b78d3a8ad6d830f7f1318cc8bde20b9fb07e22b07"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiMWM4Y2IzNzc2MWZhODkyMmFlYTI2MjgxMmZiYWY2ZGFhZDYxZjczMGMwYTMwMjBkY2ZhZWRjM2JhMTIxMzhkYyIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "fa5542f69ce6ca801e50930b166e57605210dcf1ef9aec7bc13a15d3efbe30a2fcbd6f9172ef9dfa50ba96664e66b160c23b669d13c35eec3b2da55da3a76208"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "48172809f3513decc143daa13303037981523a8a30508dff330adff2e4d4899e",
+      "state": "ended",
+      "result": {
+       "body": "eyJob2xkX2lkIjoidHJpYWwtMDEiLCJyZWNpcGllbnQiOiIwMTJmOGRkYjM0YjM4ZmYxYmFhZjljYjFjMmIzODRlMGU5ZWIyZjVlMTVkOGNhY2VjMjVhYWQ4YzJhNzY0NzRhIiwic2VuZGVyIjoiNDgxNzI4MDlmMzUxM2RlY2MxNDNkYWExMzMwMzAzNzk4MTUyM2E4YTMwNTA4ZGZmMzMwYWRmZjJlNGQ0ODk5ZSIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwib3V0Y29tZSI6IndpdGhkcmF3biIsInNpZ25lZF9tcyI6MTc5ODczNjQwMDAwMH0",
+       "sig": "f629014fc74101d680b52824347ffce31f5386231c525ed601dd39a753795e669c25d46b6fb1bf45d99da822b27f8844546182ccf77ec55d1019694e1e19500d"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "the deadline is over",
+   "live": [
+    {
+     "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+     "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+    }
+   ],
+   "auto": true,
+   "known": [
+    "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454"
+   ],
+   "blocked": [],
+   "steps": [
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798822799999,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "ready"
+     }
+    },
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798822800000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": null
+    }
+   ]
+  },
+  {
+   "name": "a permission signed too far ahead",
+   "live": [
+    {
+     "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+     "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+    }
+   ],
+   "auto": true,
+   "known": [
+    "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454"
+   ],
+   "blocked": [],
+   "steps": [
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798649400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "ready"
+     }
+    },
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798649399999,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": null
+    }
+   ]
+  },
+  {
+   "name": "a blocked holder",
+   "live": [
+    {
+     "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+     "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+    }
+   ],
+   "auto": true,
+   "known": [
+    "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454"
+   ],
+   "blocked": [
+    "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4"
+   ],
+   "steps": [
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": null
+    }
+   ]
+  },
+  {
+   "name": "a blocked sender",
+   "live": [
+    {
+     "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+     "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+    }
+   ],
+   "auto": true,
+   "known": [
+    "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4"
+   ],
+   "blocked": [
+    "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454"
+   ],
+   "steps": [
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": null
+    }
+   ]
+  },
+  {
+   "name": "a placement at another holder",
+   "live": [
+    {
+     "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+     "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+    }
+   ],
+   "auto": true,
+   "known": [
+    "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454"
+   ],
+   "blocked": [],
+   "steps": [
+    {
+     "from": "48172809f3513decc143daa13303037981523a8a30508dff330adff2e4d4899e",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": null
+    }
+   ]
+  },
+  {
+   "name": "the name of another sender",
+   "live": [
+    {
+     "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+     "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+    }
+   ],
+   "auto": true,
+   "known": [
+    "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454"
+   ],
+   "blocked": [],
+   "steps": [
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "48172809f3513decc143daa13303037981523a8a30508dff330adff2e4d4899e",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": null
+    }
+   ]
+  },
+  {
+   "name": "another hold_id",
+   "live": [
+    {
+     "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+     "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+    }
+   ],
+   "auto": true,
+   "known": [
+    "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454"
+   ],
+   "blocked": [],
+   "steps": [
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-02",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": null
+    }
+   ]
+  },
+  {
+   "name": "another envelope",
+   "live": [
+    {
+     "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+     "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+    }
+   ],
+   "auto": true,
+   "known": [
+    "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454"
+   ],
+   "blocked": [],
+   "steps": [
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "AjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": null
+    }
+   ]
+  },
+  {
+   "name": "a proof of another signer",
+   "live": [
+    {
+     "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+     "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+    }
+   ],
+   "auto": true,
+   "known": [
+    "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454"
+   ],
+   "blocked": [],
+   "steps": [
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "a8305d418317fe89a3626ae079637d7a87a9b1bdc584871d866446d23102eb372d50142cadc4ad07ec2143f4901cb70a67b181ddd3a7990686164dc7e6f46505"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": null
+    }
+   ]
+  },
+  {
+   "name": "a permission without a key for sealing",
+   "live": [
+    {
+     "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+     "sig": "52361efa984cd4043414090b0b9342bf99b915c8cb98d1aff05d73d5ea2188b2e0c04a7b989e2d278cb8aa2773c908433a764d65d0aa60b32e6db73a63809905"
+    }
+   ],
+   "auto": true,
+   "known": [
+    "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454"
+   ],
+   "blocked": [],
+   "steps": [
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "52361efa984cd4043414090b0b9342bf99b915c8cb98d1aff05d73d5ea2188b2e0c04a7b989e2d278cb8aa2773c908433a764d65d0aa60b32e6db73a63809905"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiOWJlNjU1MWFmNTM3OTZkMzYxZDRhNTY0ZGY3ZTJkMzBkNzUyNmM5ODAwNTM0OGVkMTcwMWJkMWM1NDA2ZDY1MSIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "69b4a32d6feddd6b3e96f2fe5de7147b64e5b32580d6369d5b44e0560175fae1af034c9354b7a23e279d533ffbf90c24189ad713fe6dfc19b5e7fe5bc6f27e02"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": null
+    }
+   ]
+  },
+  {
+   "name": "eight wait for their bytes",
+   "live": [
+    {
+     "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+     "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+    }
+   ],
+   "auto": true,
+   "known": [
+    "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454"
+   ],
+   "blocked": [],
+   "steps": [
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-0",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjNiZTMwY2E2MGZjMTJkMjQ4ZTc4YmM3NzI0MjJiZDU2MmQ2ZDBkYmMwNWRiMzZjN2ZhZDAwNzRhNzMxMmQyNyIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "7d2cc088b72c08405b9940eec8049f6856d9b9cb635ac2f0005ff90fa653864ed7a7a1feba7bfed653e9776c1403a7d90058679dd33afe77424b9d4bcd2ac401"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-0",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "ready"
+     }
+    },
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-1",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiOGY4NjFkYzE5MTc1MzI5ZDk5OTAwZWI1M2JlZTNjNjc4MDVhNzA0ZDAwYWM4M2FhNTk0Mzc1OWE4MDNlZDgyMCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "08bc84e11993ce4c5c91ce4b7be3a2da6a1f775eca62bd23bc85f0834fc31812bcf467230e7179a9a68911a4c0021c00117dce909490e94bbfa5fa3ca8426e01"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-1",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "ready"
+     }
+    },
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-2",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjQyMGY4ZmM2NjVlMWVmZDk1MDdlZjA1YmY4ZTE0NzQ1M2I3OWZiZDVkNGEwMmE2YzljYTNiMDFjM2E4NWUzNSIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "4b51bbe8e291e681973262e90dbc92c12b8217a3f387f5a42e0f787d849e1dd010fe92a800ac18c7af883bb61e6c0644bcd8bcc0377678b030d6aa18316a3806"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-2",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "ready"
+     }
+    },
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-3",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiYmQ3MTg3YTI3NzU5YzAwNjFlOGVjNjYzYTQyYjAyZjBkZDI2YzM3ZWZmY2UzOWFjNGQ0ZmZlNDBkZmNhMWJiNCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "748028c51229e8dab8c022f3b611aaf9a8e2c0f64b7cfbffdfc5ad72ac92afa683e9aa76cd34075df78ae719a8ad08b016d321cce93cc8d237f56156a1821f08"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-3",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "ready"
+     }
+    },
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-4",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiMTUyNzg1MTYzM2U3NTNmZWJhYTNmYjJiMzA1NWE3MmEyMzlmNDhjYjRkZTA0Zjg4MTI2YjU4ZGMwNGE0YmQwNyIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "40d3d4bcab4f24e73943322570622e31e9dd5a732c334a9b272e27b166b65c076650b8940b1de251648b8689d2d7046e8bc00b565da63fd7608260144c20cd09"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-4",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "ready"
+     }
+    },
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-5",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiZjRhNDZiYjMyMTAwMTM0MzhlZDczMTZlM2EwYWNmYWEzYjU2M2MzNDBmZGMxNjcyYjdmNjNjMmQxNTRjYzQ1ZiIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "d74d7fdf0474bba6820f3b0281d6ea2f2e5901dc50b00674045b351fab5ed7dad9d942fc7326585ff32ee88e746878dfe83afa27286784b23b7a9367a44b110c"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-5",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "ready"
+     }
+    },
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-6",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiZjJjNDY3NjQ5MTFkZTU5NzkwMzY3NTdhZmQzYzA0NWUzN2U5ZWM1Y2NhNDQ0MTU5MTg3OWY2YmYwMGRkMWYxZiIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "13794b48b4666f8f0c30a55786281886933d04982c5dd0ce3b2071a81b43226671723c08cbab45dd6422ed6e2c06474cbe0cc1038d5678f10431e824b71cc90d"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-6",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "ready"
+     }
+    },
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-7",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiYmRmNjFkYzYxZjQ0M2Q3ZTljNjNlZTljYjJiZjI2OTk2NmIzYzQyMTdmYmVjNzBlM2UwNjRjOWQ1NDRiYTM3MCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "cc782b7a5e5277fd144f029490a16c3c23feef3ad4fe8f4195da94fa488386e1d98f32f45b711352595bc1ca5e06b99e0ceda664cda415c563eb2f1a5379110e"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-7",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "ready"
+     }
+    },
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-8",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiYjJhNTUyOGY1N2U2YWUzYzJhNDY0NWQ4ODU4MWYyYzI5ZDZlNThjM2NiZjM2NGM2MzQxN2FkMTdlNzRkNzkzMSIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "9bd8107ddb46d928d66e3b0b7c45d30c25458ff2e073a695ddf6183c29730748549c6326208b94db26cd7c2a942f7e3f343b4a184ad4b370e58a92cfb0cb3505"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-8",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "later"
+     }
+    },
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-0",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjNiZTMwY2E2MGZjMTJkMjQ4ZTc4YmM3NzI0MjJiZDU2MmQ2ZDBkYmMwNWRiMzZjN2ZhZDAwNzRhNzMxMmQyNyIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "7d2cc088b72c08405b9940eec8049f6856d9b9cb635ac2f0005ff90fa653864ed7a7a1feba7bfed653e9776c1403a7d90058679dd33afe77424b9d4bcd2ac401"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-0",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "ready"
+     }
+    }
+   ]
+  },
+  {
+   "name": "malformed messages change nothing",
+   "live": [
+    {
+     "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+     "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+    }
+   ],
+   "auto": true,
+   "known": [
+    "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454"
+   ],
+   "blocked": [],
+   "steps": [
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": "malformed"
+    },
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": "malformed"
+    },
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": "malformed"
+    },
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      }
+     },
+     "reply": "malformed"
+    },
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": "malformed"
+    },
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": "malformed"
+    },
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "a b",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": "malformed"
+    },
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": "x",
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": "malformed"
+    },
+    {
+     "from": "50d7db7dae96d55de5669c93301e019f4942cf0d6608767a2bc23a549785e3b4",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "pickup_id": "pickup",
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMCwic2VhbF9rZXkiOiI4ZjQwYzVhZGI2OGYyNTYyNGFlNWIyMTRlYTc2N2E2ZWM5NGQ4MjlkM2Q3YjVlMWFkMWJhNmYzZTIxMzgyODVmIn0",
+       "sig": "71f032932d1f57b1394ef4820ab8e109cefc9c1fab3132a19f7123d6f6e5a662fdd3e001e670506a77b772c45aa9ff015b22c3d6630c685ed6c009223e055c0c"
+      },
+      "proof": {
+       "body": "eyJ1cGxvYWRfaWQiOiJ1cGxvYWQiLCJzZWFsZWRfYnl0ZXMiOjQxOTQ0NTcsImV4cGlyZXNfYXRfbXMiOjE3OTg4MjI4MDAwMDAsImNvbnRleHRfYmxha2UzIjoiNjMxNDhhYjMwYTA5MzcxZmVkYzdlMzkzNGI0MWU3YTMwNzNmOTUzZjIzMTBhZThhZDk4MzYxMGRhMjhhODU0OCIsInNlYWxlZF9ibGFrZTMiOiIyMjQzMmNkMjZjNDlhNmZlOGJmM2RjOTliZDNlOWQzYzBjMGRlODg0ZGQxODM0N2RlYjUyMjE0NGQ3YTQ5NjhiIiwiZW52ZWxvcGVfYmxha2UzIjoiYjk3ODg4NGNhZGNiZmFlMjc5MTI1OTA4NTU4YWNiYWQxYTY5NzRiYThmNTAwZjliODJiZGZkNWI2NDA4Njc1ZiJ9",
+       "sig": "883e719ffc493b30b9ce7ca593e8e44b4a6bd1fa34158f2619880e413e8031470e5fc4fa2aaf76b154a4df90ceb2c299ae6ebac665089023a1120329a26b4a05"
+      },
+      "envelope": "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+     },
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "present",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "ready"
      }
     }
    ]

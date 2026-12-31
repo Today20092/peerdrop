@@ -49,7 +49,7 @@ pub enum Message {
     /// Only with `x-peerdrop-hold` (§11.11).
     #[cfg(feature = "unstable-hold")]
     #[serde(rename = "x-peerdrop-hold")]
-    Hold(super::hold::HoldMessage),
+    Hold(Box<super::hold::HoldMessage>),
     /// Only with an app's own experiment (§11.7), whose name is its `type`.
     #[serde(skip)]
     Extension(Extension),

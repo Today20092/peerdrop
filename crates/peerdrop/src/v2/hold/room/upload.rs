@@ -23,6 +23,8 @@ type FileId = [u8; 16];
 #[derive(Default)]
 pub(crate) struct Uploads {
     pub(super) writing: HashSet<FileId>,
+    /// The files that are on their way to their recipients.
+    pub(super) sending: HashMap<FileId, crate::control::Canceller>,
     counted: HashMap<FileId, Instant>,
     running: bool,
     total: Option<crate::control::Pace>,
@@ -44,7 +46,7 @@ impl State {
         let pace = bytes_per_second
             .and_then(std::num::NonZeroU64::new)
             .map(crate::control::Pace::new);
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         if let Some((sender, id)) = placement {
             if !self.shelf()?.placed.iter().any(|p| p.is(sender, id)) {
                 return Err(StateError::new("unknown placement"));
@@ -64,7 +66,7 @@ impl State {
     /// Actual sealed bytes through the last durable checkpoint, including retries.
     /// This excludes unused credit and bytes lost in a crash.
     pub fn hold_received(&self, sender: &str, id: &str) -> Result<Option<u64>> {
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         Ok(self
             .shelf()?
             .placed
@@ -89,7 +91,7 @@ impl State {
             .rates
             .retain(|(s, id), _| shelf.placed.iter().any(|p| p.is(s, id)));
     }
-    fn upload_path(&self, file: FileId) -> Result<PathBuf> {
+    pub(super) fn upload_path(&self, file: FileId) -> Result<PathBuf> {
         let dir = self
             .storage()
             .hold_directory()
@@ -103,6 +105,9 @@ impl State {
             let Some(u) = &p.upload else { return false };
             let mut uploads = lock(&self.uploads);
             uploads.writing.remove(&u.file);
+            if let Some(delivery) = uploads.sending.get(&u.file) {
+                delivery.cancel();
+            }
             drop(uploads);
             let Ok(path) = self.upload_path(u.file) else {
                 return true;
@@ -189,9 +194,14 @@ impl State {
             return;
         }
         {
-            let _peers = lock(&self.peers);
-            if let Ok(shelf) = self.live_shelf(crate::now_ms()) {
+            let alone = self.alone();
+            if alone.is_ok()
+                && let Ok(shelf) = self.live_shelf(crate::now_ms())
+            {
                 let _ = self.remove_orphans(&shelf);
+            }
+            if alone.is_ok() {
+                let _ = self.forget_accepted(crate::now_ms());
             }
         }
         let state = Arc::downgrade(self);
@@ -235,14 +245,15 @@ impl State {
         if from != sender {
             return Ok(say(UNKNOWN));
         }
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         let now = clock();
         let mut shelf = self.live_shelf(now)?;
         if shelf.pending(from, id) {
             return Err(StateError::new("deletion pending").into());
         }
         let Some(p) = shelf.placed.iter_mut().find(|p| p.is(from, id)) else {
-            return Ok(say(shelf.terminal(from, id).unwrap_or(UNKNOWN)));
+            let over = shelf.terminal("commit", from, id);
+            return Ok(over.unwrap_or_else(|| say(UNKNOWN)));
         };
         if standby || *upload != p.upload_id {
             return Ok(say(DENIED));
@@ -339,7 +350,7 @@ impl State {
         clock: impl FnOnce() -> u64,
     ) -> std::result::Result<Stage, Error> {
         use crate::wire::DeclineReason::{Busy, StorageFull, Unauthorized};
-        let _peers = lock(&self.peers);
+        let _peers = self.alone()?;
         let now = clock();
         let mut shelf = self.live_shelf(now)?;
         let asked = Asked::of(reservation).ok_or(Error::Unexpected)?;
@@ -425,7 +436,7 @@ impl Stage {
     }
 
     fn update(&self, now: u64, change: impl FnOnce(&mut Upload, u64) -> Result<()>) -> Result<()> {
-        let _peers = lock(&self.state.peers);
+        let _peers = self.state.alone()?;
         let mut shelf = self.state.shelf()?;
         self.state.count_idle(&mut shelf, Instant::now());
         let (u, size) = shelf

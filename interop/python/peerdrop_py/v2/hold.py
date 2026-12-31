@@ -164,6 +164,11 @@ def read_result(statement, *, hold_id: str, recipient: str, sender: str, sealed_
     return body["outcome"]
 
 
+def outcome(statement) -> str:
+    """What a result says that `read_result` took before."""
+    return parse(base64.urlsafe_b64decode(statement["body"] + "==="))["outcome"]
+
+
 def sign_result(secret_seed: bytes, outcome: str, now_ms: int, **held: str) -> dict:
     """`held` is what `read_result` takes. Store the result before it is sent, and never sign two for one file."""
     if held["recipient"] != _public(secret_seed):
