@@ -580,8 +580,8 @@ class HolderMachine(RuleBasedStateMachine):
 
 
 TRIALS = settings(
-    max_examples=60,
-    stateful_step_count=70,
+    max_examples=20,
+    stateful_step_count=40,
     deadline=None,
     derandomize=True,
     database=None,

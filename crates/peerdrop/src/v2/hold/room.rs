@@ -1067,6 +1067,55 @@ mod tests {
     }
 
     #[test]
+    fn unpair_trims_records_that_become_strangers() {
+        let state = open(Some(10_000));
+        pair(&state, 10);
+        state
+            .open_hold_room(Some(HoldRoom {
+                max_bytes: 10_000,
+                max_placements: 2,
+                strangers_max_bytes: Some(10_000),
+            }))
+            .unwrap();
+        let mut shelf = state.shelf().unwrap();
+        for (sender, hold_id) in [(10, "b1"), (10, "b2"), (12, "c")] {
+            shelf.ended.push(Ended {
+                sender: id(sender),
+                hold_id: hold_id.into(),
+                expires_at_ms: NOW + RESERVE_MS,
+                stopped: true,
+            });
+        }
+        state.put(ROOM, &shelf).unwrap();
+        assert!(state.unpair(&id(10)).unwrap());
+        assert_eq!(state.shelf().unwrap().ended.len(), 2);
+    }
+
+    #[test]
+    fn holding_off_and_on_trims_ended_records() {
+        let state = open(Some(10_000));
+        let room = HoldRoom {
+            max_bytes: 10_000,
+            max_placements: 2,
+            strangers_max_bytes: Some(10_000),
+        };
+        state.open_hold_room(Some(room)).unwrap();
+        let mut shelf = state.shelf().unwrap();
+        for n in 0..3 {
+            shelf.ended.push(Ended {
+                sender: id(12),
+                hold_id: format!("e{n}"),
+                expires_at_ms: NOW + RESERVE_MS,
+                stopped: true,
+            });
+        }
+        state.put(ROOM, &shelf).unwrap();
+        state.open_hold_room(None).unwrap();
+        state.open_hold_room(Some(room)).unwrap();
+        assert_eq!(state.shelf().unwrap().ended.len(), 2);
+    }
+
+    #[test]
     fn a_record_that_cannot_be_read_does_not_stop_the_person() {
         let state = open(None);
         pair(&state, 10);
