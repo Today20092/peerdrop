@@ -4,13 +4,13 @@ two peers that only this device can reach."""
 import asyncio
 
 import pytest
-from test_v2_holding import DAY, H2, SEED, H, R, S, device, loopback, meet, pair, run
+from test_v2_holding import DAY, H2, SEED, H, R, S, device, meet, pair, run
 
 from peerdrop_py.v2 import hold, holding, room
 from peerdrop_py.v2.room import Answer, Placements, Room, Totals
 from peerdrop_py.v2.trust import Trust
 
-assert loopback  # a fixture that each test here uses
+pytestmark = pytest.mark.usefixtures("loopback_only")
 NOW = 1_800_000_000_000
 YES = Answer("yes")
 
