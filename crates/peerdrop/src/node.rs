@@ -1427,10 +1427,11 @@ mod tests {
         let stranger = Node::start(local()).await.unwrap();
         stranger.endpoint.set_alpns(vec![b"another app".to_vec()]);
         let answers = crate::dial::tests::accept(&stranger.endpoint);
-        let sockets = stranger.endpoint.bound_sockets();
-        let port = sockets.iter().find(|s| s.is_ipv4()).unwrap().port();
         let mut link = stranger.link(Mode::Push, None).await;
-        link.addrs = vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))];
+        // It has a socket for each network, each with a port of its own.
+        link.addrs = stranger.endpoint.bound_sockets();
+        link.addrs.retain(|own| own.ip() == Ipv4Addr::LOCALHOST);
+        assert_eq!(link.addrs.len(), 1);
         let silent = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         for found in [None, silent.local_addr().ok()] {
             let asks = Node::start(local()).await.unwrap();
