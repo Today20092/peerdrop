@@ -1,0 +1,199 @@
+{
+  "tested": "2026-12-31",
+  "revision": "4f8a531aa5b341aefd4d7003858bb91c8f5185c2",
+  "run": "https://github.com/Today20092/peerdrop/actions/runs/52964212554",
+  "reports": {
+    "Windows x64": {
+      "ok": true,
+      "crate": "peerdrop-0.3.2.crate",
+      "bytes": 752350,
+      "sha256": "22d1efa0dee4387eab26b1ffe2cd7d85099548194d4c23efe14a288e3e4ea17d",
+      "version": "0.3.2",
+      "license": "MIT OR Apache-2.0",
+      "rust-version": "1.92",
+      "rustc": "rustc 1.92.0 (ded5c06cf 2025-12-08)",
+      "target": "x86_64-pc-windows-msvc",
+      "system": "Windows 2025Server",
+      "example": "examples/swap.rs",
+      "python": {
+        "version": "0.1.0",
+        "send": "saved",
+        "refused": true,
+        "fetch": "saved",
+        "cancelled": true,
+        "runtime": "3.12.10",
+        "wheel": "peerdrop_py-0.1.0-py3-none-any.whl",
+        "bytes": 183511,
+        "sha256": "585b7406ab5df500d81c92c33563308a9f47b7a5075de1a71db03513807f4399"
+      },
+      "javascript": {
+        "package": "peerdrop-local-0.3.2.tgz",
+        "bytes": 6223,
+        "sha256": "06468bbbae7780cdcb12752d51bb2713b2d122e000b5b519df7d9782da05ffee",
+        "cli": "7e8d6c24db118a7d65706351697130d0e840763d1d6c35d4902a59a5463be862",
+        "version": "0.3.2",
+        "example": "swap.mjs",
+        "node": {
+          "version": "0.1.0",
+          "send": "saved",
+          "refused": true,
+          "fetch": "saved",
+          "cancelled": true,
+          "runtime": "v22.24.0"
+        },
+        "bun": {
+          "version": "0.1.0",
+          "send": "saved",
+          "refused": true,
+          "fetch": "saved",
+          "cancelled": true,
+          "runtime": "1.5.0"
+        }
+      }
+    },
+    "Linux x64": {
+      "ok": true,
+      "crate": "peerdrop-0.3.2.crate",
+      "bytes": 752350,
+      "sha256": "22d1efa0dee4387eab26b1ffe2cd7d85099548194d4c23efe14a288e3e4ea17d",
+      "version": "0.3.2",
+      "license": "MIT OR Apache-2.0",
+      "rust-version": "1.92",
+      "rustc": "rustc 1.92.0 (ded5c06cf 2025-12-08)",
+      "target": "x86_64-unknown-linux-gnu",
+      "system": "Linux 6.8.0-1077-azure",
+      "example": "examples/swap.rs",
+      "python": {
+        "version": "0.1.0",
+        "send": "saved",
+        "refused": true,
+        "fetch": "saved",
+        "cancelled": true,
+        "runtime": "3.12.16",
+        "wheel": "peerdrop_py-0.1.0-py3-none-any.whl",
+        "bytes": 183511,
+        "sha256": "585b7406ab5df500d81c92c33563308a9f47b7a5075de1a71db03513807f4399"
+      },
+      "javascript": {
+        "package": "peerdrop-local-0.3.2.tgz",
+        "bytes": 6223,
+        "sha256": "06468bbbae7780cdcb12752d51bb2713b2d122e000b5b519df7d9782da05ffee",
+        "cli": "23012c4453648ce94e4b373805d70d716275e48b748e4564cfa1a2159f7ee634",
+        "version": "0.3.2",
+        "example": "swap.mjs",
+        "node": {
+          "version": "0.1.0",
+          "send": "saved",
+          "refused": true,
+          "fetch": "saved",
+          "cancelled": true,
+          "runtime": "v22.24.0"
+        },
+        "bun": {
+          "version": "0.1.0",
+          "send": "saved",
+          "refused": true,
+          "fetch": "saved",
+          "cancelled": true,
+          "runtime": "1.5.0"
+        }
+      }
+    },
+    "Linux arm64": {
+      "ok": true,
+      "crate": "peerdrop-0.3.2.crate",
+      "bytes": 752350,
+      "sha256": "22d1efa0dee4387eab26b1ffe2cd7d85099548194d4c23efe14a288e3e4ea17d",
+      "version": "0.3.2",
+      "license": "MIT OR Apache-2.0",
+      "rust-version": "1.92",
+      "rustc": "rustc 1.92.0 (ded5c06cf 2025-12-08)",
+      "target": "aarch64-unknown-linux-gnu",
+      "system": "Linux 6.8.0-1077-azure",
+      "example": "examples/swap.rs",
+      "python": {
+        "version": "0.1.0",
+        "send": "saved",
+        "refused": true,
+        "fetch": "saved",
+        "cancelled": true,
+        "runtime": "3.12.16",
+        "wheel": "peerdrop_py-0.1.0-py3-none-any.whl",
+        "bytes": 183511,
+        "sha256": "585b7406ab5df500d81c92c33563308a9f47b7a5075de1a71db03513807f4399"
+      },
+      "javascript": {
+        "package": "peerdrop-local-0.3.2.tgz",
+        "bytes": 6223,
+        "sha256": "06468bbbae7780cdcb12752d51bb2713b2d122e000b5b519df7d9782da05ffee",
+        "cli": "26a65bae17fa3d54a0e97caacaec6fafe008ad20c50fe9c54f3a4304778f1ea3",
+        "version": "0.3.2",
+        "example": "swap.mjs",
+        "node": {
+          "version": "0.1.0",
+          "send": "saved",
+          "refused": true,
+          "fetch": "saved",
+          "cancelled": true,
+          "runtime": "v22.24.0"
+        },
+        "bun": {
+          "version": "0.1.0",
+          "send": "saved",
+          "refused": true,
+          "fetch": "saved",
+          "cancelled": true,
+          "runtime": "1.5.0"
+        }
+      }
+    },
+    "macOS arm64": {
+      "ok": true,
+      "crate": "peerdrop-0.3.2.crate",
+      "bytes": 752350,
+      "sha256": "22d1efa0dee4387eab26b1ffe2cd7d85099548194d4c23efe14a288e3e4ea17d",
+      "version": "0.3.2",
+      "license": "MIT OR Apache-2.0",
+      "rust-version": "1.92",
+      "rustc": "rustc 1.92.0 (ded5c06cf 2025-12-08)",
+      "target": "aarch64-apple-darwin",
+      "system": "Darwin 25.6.0",
+      "example": "examples/swap.rs",
+      "python": {
+        "version": "0.1.0",
+        "send": "saved",
+        "refused": true,
+        "fetch": "saved",
+        "cancelled": true,
+        "runtime": "3.12.10",
+        "wheel": "peerdrop_py-0.1.0-py3-none-any.whl",
+        "bytes": 183511,
+        "sha256": "585b7406ab5df500d81c92c33563308a9f47b7a5075de1a71db03513807f4399"
+      },
+      "javascript": {
+        "package": "peerdrop-local-0.3.2.tgz",
+        "bytes": 6223,
+        "sha256": "06468bbbae7780cdcb12752d51bb2713b2d122e000b5b519df7d9782da05ffee",
+        "cli": "75a87d9b0c106eef7c5e663d59562006cc333c15e2786a3ccbe14ab62cc219e9",
+        "version": "0.3.2",
+        "example": "swap.mjs",
+        "node": {
+          "version": "0.1.0",
+          "send": "saved",
+          "refused": true,
+          "fetch": "saved",
+          "cancelled": true,
+          "runtime": "v22.24.0"
+        },
+        "bun": {
+          "version": "0.1.0",
+          "send": "saved",
+          "refused": true,
+          "fetch": "saved",
+          "cancelled": true,
+          "runtime": "1.5.0"
+        }
+      }
+    }
+  }
+}

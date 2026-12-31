@@ -67,6 +67,7 @@ LIBRARIES: dict[str, dict] = {
         "language": "Rust",
         "manifest": "crates/peerdrop/Cargo.toml",
         "platforms": ["Linux", "Windows", "macOS"],
+        "published": True,
         "sides": ["initiator", "acceptor"],
         "storage": "durable, or what the app's own destination says",
         "limits": "Mobile apps need their own binding",
@@ -93,7 +94,7 @@ LIBRARIES: dict[str, dict] = {
     "peerdrop-local (Node.js and Bun)": {
         "language": "TypeScript",
         "manifest": "crates/peerdrop-cli/Cargo.toml",
-        "platforms": ["Linux", "Windows"],
+        "platforms": ["Linux", "Windows", "macOS"],
         "sides": ["initiator"],
         "storage": "durable",
         "limits": "Starts the installed command. Sends, fetches and checks, no inbox",
@@ -451,9 +452,9 @@ def libraries():
         package = manifest.get("package") or manifest["project"]
         yield {
             "name": name,
+            "published": False,
             **about,
             "version": package["version"],
-            "published": False,
             "maintainer": "Today20092/peerdrop",
             "license": "MIT OR Apache-2.0",
             "binding": "iroh",
