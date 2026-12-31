@@ -14,11 +14,11 @@ use n0_future::boxed::BoxFuture;
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::{Memory, State};
 use peerdrop::token::{Grant, Policy, Token};
-use peerdrop::v2::{Chosen, Outboards};
-use peerdrop::wire::{DeclineReason, FailReason};
+use peerdrop::v2::{Chosen, Outboards, PauseReason};
+use peerdrop::wire::{DeclineReason, FailReason, Status};
 use peerdrop::{
-    Error, Event, Events, FetchOptions, Folder, FolderOptions, Incoming, Node, ReceiveReport,
-    SendEnd,
+    Canceller, Error, Event, Events, FetchOptions, Folder, FolderOptions, Incoming, Node,
+    ReceiveReport, SendEnd,
 };
 
 /// A device that shares files, and one that fetches them.
@@ -283,6 +283,83 @@ async fn a_cut_fetch_in_ranges_goes_on_after_a_long_read() {
     // It waits 11 minutes for the offer (§3.4), which has to arrive before.
     let within = host.read_again.lock().unwrap()[0].1;
     assert!(within < Duration::from_secs(10 * 60), "{within:?}");
+}
+
+/// Only the file that did not arrive needs the long read.
+#[tokio::test]
+async fn files_that_arrived_do_not_use_up_the_long_read() {
+    let (small, large) = (noise(50_000), noise(40_000_000));
+    let pair = Pair::new(&[("a", &small), ("b", &small), ("c", &large)]).await;
+    let total = 2 * small.len() as u64 + large.len() as u64;
+    let token = pair.token(|t| (t.max_uses, t.max_total_bytes) = (Some(1), Some(total)));
+    let host = &pair.sharer.host;
+    let cache = tempfile::tempdir().unwrap();
+    let outboards = Outboards::open(cache.path(), 1 << 30).unwrap();
+    *host.reads.lock().unwrap() = Some((outboards, Duration::ZERO));
+    let paths = ["a", "b", "c"].map(|name| pair.path(name));
+    let items = peerdrop::from_paths(&paths).unwrap().items;
+    let [a, b, c] = [0, 1, 2].map(|n: usize| items[n].item.id.clone());
+    // The other two go on, so the results of all three come.
+    let (canceller, paused) = (Canceller::default(), c.clone());
+    let options = FetchOptions {
+        cancel: canceller.token(),
+        events: Events::new(move |event| {
+            if matches!(event, Event::Progress { done, .. } if done > 0) {
+                canceller.pause_items([paused.clone()], PauseReason::UserPaused);
+            }
+        }),
+        ..carried_on()
+    };
+    let first = pair.fetch(Some(&token), options).await.unwrap();
+    let ends: Vec<_> = first.items.iter().map(|item| item.result.status).collect();
+    assert_eq!(ends, [Status::Saved, Status::Saved, Status::Paused]);
+    until("the sharer knows", || {
+        !host.shared.lock().unwrap().is_empty()
+    })
+    .await;
+    let second = pair.fetch(Some(&token), carried_on()).await.unwrap();
+    assert!(second.arrived(), "{second:?}");
+    assert_eq!(second.delivery_id, first.delivery_id);
+    let read = host.read_again.lock().unwrap().clone();
+    assert_eq!(read.len(), 2, "{read:?}");
+    assert!(
+        read[0].0 == [c] && read[0].1 > Duration::from_secs(8 * 60),
+        "{read:?}"
+    );
+    assert_eq!(read[1], (vec![a, b], Duration::from_secs(60)));
+    let want = [file("a", &small), file("b", &small), file("c", &large)];
+    assert_eq!(pair.got(), want);
+    assert_eq!(host.state.uses(&token.id()).unwrap(), 1);
+    assert_eq!(pair.bytes_used(&token), total);
+}
+
+/// Nothing of it is missing, so nobody waits long for its digest.
+#[tokio::test]
+async fn a_finished_share_is_read_for_a_minute_at_most() {
+    let content = noise(50_000);
+    let pair = Pair::new(&[("a", &content)]).await;
+    let token = pair.token(|t| t.max_uses = Some(1));
+    let host = &pair.sharer.host;
+    let cache = tempfile::tempdir().unwrap();
+    let outboards = Outboards::open(cache.path(), 1 << 30).unwrap();
+    *host.reads.lock().unwrap() = Some((outboards, Duration::ZERO));
+    let first = pair.fetch(Some(&token), carried_on()).await.unwrap();
+    assert!(first.arrived(), "{first:?}");
+    until("the sharer knows", || {
+        !host.shared.lock().unwrap().is_empty()
+    })
+    .await;
+    let again = FetchOptions {
+        delivery_id: Some(first.delivery_id.clone()),
+        ..FetchOptions::default()
+    };
+    let second = pair.fetch(Some(&token), again).await.unwrap();
+    assert!(second.arrived() && second.delivery_id == first.delivery_id);
+    let read = host.read_again.lock().unwrap().clone();
+    assert_eq!(read.len(), 1, "{read:?}");
+    assert_eq!(read[0].1, Duration::from_secs(60));
+    assert_eq!(pair.got(), [file("a", &content)]);
+    assert_eq!(host.state.uses(&token.id()).unwrap(), 1);
 }
 
 /// A read of minutes is not worth its end once the peer may not have the file.

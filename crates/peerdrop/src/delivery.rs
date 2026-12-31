@@ -225,12 +225,13 @@ impl Record {
         self.kept(id)?.blake3.as_deref()
     }
 
-    /// Whether some of this file may have come in ranges, which need its digest
-    /// to count (v2 §7.4): it had one, and did not arrive.
+    /// Whether some of a file this side sent may be there in ranges, which need
+    /// its digest to count (v2 §7.4): it had one, and is not known to have
+    /// arrived.
     pub(crate) fn in_ranges(&self, id: &str) -> bool {
         self.kept(id).is_some_and(|kept| {
             let arrived = kept.result.as_ref().is_some_and(ItemResult::arrived);
-            kept.blake3.is_some() && !arrived && !kept.dropped
+            kept.blake3.is_some() && !arrived
         })
     }
 

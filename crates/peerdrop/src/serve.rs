@@ -382,8 +382,8 @@ pub trait Host: Send + Sync + 'static {
     /// lacks (§7.4). Reading them may take up to `within`, and is dropped if the
     /// other peer leaves. By default this calls [`digest`](Self::digest).
     ///
-    /// It is called first for the files that had a digest before and did not
-    /// arrive: without one they start again, so they get nearly all the time that
+    /// It is called first for the files that had a digest before and are not
+    /// known to have arrived: without one they start again, so they get nearly all the time that
     /// the other peer waits. The rest gets up to a minute, in a second call.
     fn digest_again(&self, items: Vec<Outgoing>, within: Duration) -> BoxFuture<Vec<Outgoing>> {
         let _ = within;

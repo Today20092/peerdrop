@@ -14,10 +14,10 @@ use super::{AcceptItem, Close, Fetch, Item, Negotiated, Offer, capability, from_
 use crate::control::{Cancel, Canceller, Error, Events, follow, unless};
 use crate::counted::counted_source;
 use crate::delivery::{Key, Reservation, Side};
-use crate::send::{Outgoing, sources};
+use crate::send::{Outgoing, SendEnd, sources};
 use crate::serve::{ANSWER, TURN};
 use crate::token::{Operation, new_id};
-use crate::wire::{self, DeclineReason};
+use crate::wire::{self, DeclineReason, ItemResult, Status};
 
 /// How long a retry may read files that can go on without a digest (§7.2).
 const WHOLE: Duration = Duration::from_secs(60);
@@ -135,7 +135,7 @@ impl Serving<'_> {
         // Already now, and not with the `accept`: that may get lost, and the
         // receiver then comes back for this delivery.
         let snapshot = offer.snapshot().map(str::to_owned);
-        state.journal_of(&key, &peer, &delivery, &items, scope, snapshot)?;
+        let mut journal = state.journal_of(&key, &peer, &delivery, &items, scope, snapshot)?;
         if let Some(allowance) = reserved.as_ref().and_then(Reservation::allowance) {
             for one in outgoing.iter_mut().filter(|o| o.item.size.is_none()) {
                 let source = one.source.take();
@@ -183,10 +183,22 @@ impl Serving<'_> {
         report.path = path;
         let refused = report.declined.is_some();
         let wrong = report.error.clone().filter(broken);
+        // A retry reads these last. Only the receiver's own results say so: after
+        // a lost connection there are none.
+        let arrived = report.items.iter().filter_map(|sent| {
+            let status = match sent.end {
+                SendEnd::Saved => Status::Saved,
+                SendEnd::Received => Status::Received,
+                _ => return None,
+            };
+            Some(ItemResult::new(&sent.id, status))
+        });
+        let noted = journal.close(&arrived.collect::<Vec<_>>());
         self.host.shared(peer, report);
         if let Some(error) = wrong {
             return Err(error);
         }
+        noted?;
         if refused {
             return Ok(Handled::Refused);
         }

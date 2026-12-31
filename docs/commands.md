@@ -243,7 +243,7 @@ Without the option, a first offer to a peer 20 ms or more away has digests for f
 
 On a v2 retry after a lost receipt, the sender asks what the receiver kept before reading file contents for digests. It prepares unfinished files first. For saved files it checks the current bytes without building a new range index up front. An unanswered delivery check still requires a decision about possible duplicates.
 
-When a `fetch` is cut and tried again, the serving side reads the files that came in ranges once more, so that they go on where they stopped. For a very large file on a slow disk this can take up to about nine minutes before the first byte. A file that takes longer starts again.
+When a `fetch` is cut and tried again, the serving side reads the files that came in ranges once more, so that they go on where they stopped. For very large files on a slow disk this can take up to about nine minutes before the first byte. What it can't read in that time starts again. After a pause or a failed file it reads only what is still missing for that long. After a lost connection it doesn't know which files arrived, so all of them share the nine minutes, in the order of the offer.
 
 `retry ID` remembers the transfer's options. When repeating `send` or `fetch` with `--id`, include the experimental flags you still want. Version 1 uses its existing transfer format.
 
