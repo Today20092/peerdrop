@@ -15,6 +15,13 @@
 //! sender it finds what it was given in
 //! [`State::hold_permissions`](crate::State::hold_permissions).
 //!
+//! For an immutable file, use [`State::place_hold_file`](crate::State::place_hold_file)
+//! before reserving room and [`State::seal_hold_file`](crate::State::seal_hold_file)
+//! afterwards. H checks [`seal::Evidence::check`]. R uses
+//! [`State::open_hold_file`](crate::State::open_hold_file) with a private partial.
+//! Report a detected backup restore with [`State::invalidate_restored_holds`](crate::State::invalidate_restored_holds)
+//! before any further use. Use one process per store.
+//!
 //! A holder opens its room with
 //! [`State::open_hold_room`](crate::State::open_hold_room) and answers
 //! [`Host::hold`](crate::Host::hold). A sender asks for it with

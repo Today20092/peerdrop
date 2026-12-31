@@ -472,6 +472,7 @@ impl State {
         let old: Book = self.get(GIVEN)?.unwrap_or_default();
         let mut book = old.clone();
         book.given.retain(|given| now_ms < given.expires_at_ms);
+        book.enforce();
         change(&mut book)?;
         book.enforce();
         if book != old {
@@ -523,6 +524,14 @@ impl State {
             id: live.permission_id.clone(),
             message: HoldMessage::allow(statement),
         }))
+    }
+
+    pub(super) fn invalidate_restored_permissions(&self) -> Result<()> {
+        self.change_book(now_ms(), |book| {
+            book.choices.clear();
+            Ok(())
+        })?;
+        Ok(())
     }
 
     /// The caller holds peers and has verified the signed statement against this recipient.

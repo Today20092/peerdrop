@@ -100,7 +100,9 @@ class Holding(Records):
         record = self._read("given") or {"choices": {}, "permissions": []}
         choices = {s: Choice(**c | {"holders": tuple(c["holders"])}) for s, c in record["choices"].items()}
         permissions = [p for p in record["permissions"] if p["expires_at_ms"] > now]
-        if len(permissions) != len(record["permissions"]):
+        if len(permissions) != len(record["permissions"]) or any(
+            not p["ended"] and p.get("seal_key") and not p.get("private") for p in permissions
+        ):
             self._keep(choices, permissions)
         return choices, permissions
 
@@ -236,17 +238,22 @@ class Holding(Records):
 
     def _opening_key(self, verified, now):
         ctx, p = verified.ctx, verified.p
-        if (
-            not hold._integer(now)
-            or now >= ctx.expires_at_ms
-            or not p.allows(p.sender, ctx.holder, ctx.sealed_bytes, now)
-        ):
-            raise hold.Invalid("deadline")
+        if not hold._integer(now) or not now:
+            raise hold.Invalid("clock")
         _, given = self._given(now)
+        if now >= ctx.expires_at_ms or not p.allows(p.sender, ctx.holder, ctx.sealed_bytes, now):
+            raise hold.Invalid("deadline")
         for entry in given:
             if entry.get("signed") == ctx.permission and not entry["ended"] and entry.get("private"):
                 return bytes.fromhex(entry["private"])
         return None
+
+    def stored_result(self, recipient, holder, hold_id, sender, permission, evidence, *, admitted):
+        """Recover a lost answer after admission using only public information."""
+        if not admitted(holder):
+            raise hold.Invalid("admission")
+        v = seal.verify(recipient, holder, hold_id, sender, permission, evidence)
+        return self._binding(v)[1].get("result")
 
     def open_file(
         self,
@@ -275,6 +282,10 @@ class Holding(Records):
         now = clock()
         if not allowed(v) or not seal.usable(v.p.seal_key):
             raise hold.Invalid("policy")
+        # A policy callback can itself record a decision. Recheck before writing.
+        name, record = self._binding(v)
+        if "result" in record:
+            return record["result"]
         key = self._opening_key(v, now)
         if key is None or decline:
             outcome = "withdrawn" if key is None else "declined"
@@ -285,7 +296,12 @@ class Holding(Records):
             return record["result"]
         self._write(name, record)
         item = seal._open(v, key, source, partial)
-        if not admitted(holder) or not allowed(v) or self._opening_key(v, clock()) != key:
+        if (
+            not admitted(holder)
+            or not allowed(v)
+            or self._opening_key(v, clock()) != key
+            or "result" in self._binding(v)[1]
+        ):
             raise hold.Invalid("authority changed")
         return item
 

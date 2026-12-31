@@ -69,13 +69,6 @@ impl HoldPlacement {
         matches!(self.state, Denied | Expired | Gone)
     }
 
-    fn at(mut self, now_ms: u64) -> Self {
-        if !self.is_over() && self.expires_at_ms <= now_ms {
-            self.state = HoldState::Expired;
-        }
-        self
-    }
-
     /// Always the same bytes, so that a holder knows a repeat.
     fn reserve(&self, me: &str) -> HoldMessage {
         HoldMessage {
@@ -200,6 +193,8 @@ struct Sealing {
     context: Option<[u8; 32]>,
     secret: Option<[u8; 32]>,
     evidence: Option<Evidence>,
+    #[serde(default)]
+    confirmed: bool,
 }
 
 /// For the sender.
@@ -285,6 +280,7 @@ impl State {
                 context: None,
                 secret: None,
                 evidence: None,
+                confirmed: false,
             }),
         });
         self.put(SENT, &sent)?;
@@ -293,15 +289,52 @@ impl State {
 
     fn holds_sent(&self, now_ms: u64) -> Result<Vec<Sent>> {
         let mut sent: Vec<Sent> = self.get(SENT)?.unwrap_or_default();
+        let count = sent.len();
         sent.retain(|old| now_ms < old.placement.expires_at_ms.saturating_add(REMEMBERED_MS));
+        let mut changed = sent.len() != count;
+        for entry in &mut sent {
+            let p = &mut entry.placement;
+            let deadline = match p.state {
+                HoldState::Reserved { expires_at_ms, .. } => expires_at_ms,
+                _ => p.expires_at_ms,
+            };
+            if !p.is_over() && deadline <= now_ms {
+                p.state = HoldState::Expired;
+                if let Some(file) = &mut entry.file {
+                    file.secret = None;
+                }
+                changed = true;
+            }
+        }
+        if changed {
+            self.put(SENT, &sent)?;
+        }
         Ok(sent)
+    }
+
+    /// Call before using a restored store. Retry on error before resuming any holding.
+    /// Restored permissions need fresh consent. Unfinished copies need a stop, never a retry.
+    pub fn invalidate_restored_holds(&self) -> Result<()> {
+        let _peers = lock(&self.peers);
+        self.invalidate_restored_permissions()?;
+        let mut sent = self.holds_sent(now_ms())?;
+        for entry in &mut sent {
+            if !entry.placement.is_over() && !entry.file.as_ref().is_some_and(|f| f.confirmed) {
+                entry.placement.state = HoldState::Stopping;
+                entry.file = None;
+            }
+        }
+        self.put(SENT, &sent)
     }
 
     /// Every placement of this sender, until 30 days after its deadline.
     pub fn hold_placements(&self) -> Result<Vec<HoldPlacement>> {
-        let now = now_ms();
-        let all = self.holds_sent(now)?.into_iter();
-        Ok(all.map(|p| p.placement.at(now)).collect())
+        let _peers = lock(&self.peers);
+        Ok(self
+            .holds_sent(now_ms())?
+            .into_iter()
+            .map(|p| p.placement)
+            .collect())
     }
 
     /// Write to a private staging sink. Discard its bytes on any error. With an index,
@@ -319,6 +352,12 @@ impl State {
             .sealing
             .try_lock()
             .map_err(|_| StateError::new(Invalid))?;
+        self.edit_file(id, |place, file| {
+            if file.confirmed || !matches!(place.state, HoldState::Reserved { .. }) {
+                return Err(StateError::new(Invalid));
+            }
+            Ok(())
+        })?;
         let mut attempt = || {
             let (ctx, p, file) = self.begin_sealing(id, key, snapshot)?;
             let secret = file.secret.ok_or_else(|| StateError::new(Invalid))?;
@@ -434,11 +473,16 @@ impl State {
 
     /// Only after H confirms held or standby. A lost answer is not confirmation.
     pub fn confirm_hold_sealed(&self, id: &str) -> Result<()> {
-        self.edit_file(id, |_, file| {
-            if file.evidence.is_none() {
+        let _writer = self
+            .sealing
+            .try_lock()
+            .map_err(|_| StateError::new(Invalid))?;
+        self.edit_file(id, |place, file| {
+            if file.evidence.is_none() || !matches!(place.state, HoldState::Reserved { .. }) {
                 return Err(StateError::new(Invalid));
             }
             file.secret = None;
+            file.confirmed = true;
             Ok(())
         })
     }
@@ -471,7 +515,7 @@ impl State {
             return Ok(None);
         };
         let old = sent[at].clone();
-        let mut placement = old.placement.clone().at(now_ms);
+        let mut placement = old.placement.clone();
         let changed = change(&mut placement);
         if placement != old.placement {
             if let Some(file) = &mut sent[at].file {
@@ -553,7 +597,11 @@ impl State {
             heard.then_some(())
         });
         if heard?.flatten().is_some() {
-            self.hold_placement(hold_id)
+            Ok(self
+                .holds_sent(now_ms)?
+                .into_iter()
+                .map(|p| p.placement)
+                .find(|p| p.hold_id == *hold_id))
         } else {
             Ok(None)
         }

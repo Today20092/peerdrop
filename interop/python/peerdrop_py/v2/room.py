@@ -298,10 +298,29 @@ class Placements(Records):
 
     def _load(self, now) -> dict[str, dict]:
         sent = (self._read("sent") or {"placements": {}})["placements"]
-        for p in sent.values():
-            if p["state"] not in OVER and p["request"]["expires_at_ms"] <= now:
+        kept = {id: p for id, p in sent.items() if now < p["request"]["expires_at_ms"] + LONGEST}
+        changed = len(kept) != len(sent)
+        for p in kept.values():
+            deadline = p["expires_at_ms"] if p["state"] == "reserved" else p["request"]["expires_at_ms"]
+            if p["state"] not in OVER and deadline <= now:
                 p["state"] = "expired"
-        return {id: p for id, p in sent.items() if now < p["request"]["expires_at_ms"] + LONGEST}
+                changed = True
+        if changed:
+            self._store(kept)
+        return kept
+
+    def invalidate_restored_holds(self):
+        """Before using a restored store. Retry on failure before doing anything else."""
+        holding = Holding(self.folder.parent)
+        now = now_ms()
+        _, permissions = holding._given(now)
+        holding._keep({}, permissions)
+        sent = self._load(now)
+        for p in sent.values():
+            if p["state"] not in OVER and not p.get("confirmed"):
+                p["state"] = "stopping"
+                p.pop("evidence", None)
+        self._store(sent)
 
     def _store(self, sent):
         for p in sent.values():
@@ -393,20 +412,27 @@ class Placements(Records):
                 at=at,
                 previous=p.get("evidence"),
             )
-            if p["snapshot"] != snapshot.describe(source):
+            now = now_ms()
+            if (
+                p["snapshot"] != snapshot.describe(source)
+                or now >= min(p["expires_at_ms"], p["reserve_until_ms"])
+                or (self.due(id, now) or {}).get("op") != "status"
+                or p != self._load(now).get(id)
+            ):
                 raise hold.Invalid("changed source")
         except (ValueError, OSError):
             self.stop(id)
             raise
         if evidence:
-            p["evidence"] = evidence
+            sent = self._load(now)
+            sent[id]["evidence"] = evidence
             self._store(sent)
         return evidence
 
     def finish_sealing(self, id, state):
         """Only after the holder confirms a complete copy. A lost reply leaves the key intact."""
         sent = self._load(now_ms())
-        if state not in ("held", "standby") or not sent[id].get("evidence"):
+        if state not in ("held", "standby") or sent[id]["state"] != "reserved" or not sent[id].get("evidence"):
             raise hold.Invalid("confirmation")
         sent[id]["confirmed"] = state
         self._store(sent)

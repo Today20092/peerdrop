@@ -69,6 +69,7 @@ impl Verified {
             sealed_bytes: self.ctx.sealed_bytes,
             now_ms: now,
         };
+        let private = state.opening_key(&self.ctx.permission, now)?;
         if now == 0 || now >= self.ctx.expires_at_ms || !self.p.allows(&place) || !self.p.can_seal()
         {
             return Err(StateError::new(Invalid));
@@ -78,7 +79,7 @@ impl Verified {
                 return Err(StateError::new(Invalid));
             }
         }
-        state.opening_key(&self.ctx.permission, now)
+        Ok(private)
     }
 }
 

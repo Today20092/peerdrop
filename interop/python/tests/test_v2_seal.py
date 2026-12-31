@@ -1,6 +1,10 @@
 """Local §11.11 sealing. No connections, shared homes or user files."""
 
 import base64
+import json
+import secrets
+import sys
+from pathlib import Path
 from io import BytesIO
 from jsonschema import Draft202012Validator
 from test_v2_hold import ALL, SCHEMA, body_of
@@ -82,7 +86,12 @@ def test_local_roundtrip(tmp_path, size):
             hold.read_result(result, hold_id=id, recipient=R, sender=S, sealed_blake3=seal._digest(raw).hex())
             == "withdrawn"
         )
-        assert open_file(holding.Holding(tmp_path), id, ask, evidence, b"", BytesIO(), clock=lambda: None) == result
+        reopened = holding.Holding(tmp_path)
+        assert open_file(reopened, id, ask, evidence, b"", BytesIO(), clock=lambda: None) == result
+        args = (R, H, id, S, ask["permission"], evidence)
+        assert reopened.stored_result(*args, admitted=lambda _: True) == result
+        with pytest.raises(hold.Invalid):
+            reopened.stored_result(*args, admitted=lambda _: False)
 
 
 @pytest.mark.parametrize("change", [-1, 1])
@@ -95,6 +104,33 @@ def test_new_deadline_ends_sealing_only_after_reply_checks(tmp_path, change):
         assert s.heard(ask, reply | {"expires_at_ms": reply["expires_at_ms"] + change})
         assert s.all()[id]["state"] == "stopping"
         assert "secret" not in s._read("sent")["placements"][id]
+
+
+@pytest.mark.parametrize("reason", ["restore", "expired", "changed", "confirmed", "lost"])
+def test_no_resurrection(tmp_path, reason):
+    with (tmp_path / "source").open("w+b") as f:
+        s, r, id, ask, reply = setup(tmp_path, f)
+        evidence = s.seal_file(id, SENDER, VERSION, f, BytesIO())
+        if reason == "restore":
+            s.invalidate_restored_holds()
+            assert not r._read("given")["choices"]
+            assert all("private" not in p for p in r._read("given")["permissions"])
+        elif reason == "expired":
+            s.all(reply["expires_at_ms"])
+        elif reason == "lost":
+            book = r._read("given")
+            del book["permissions"][0]["private"]
+            r._write("given", book)
+            result = open_file(r, id, ask, evidence, b"", BytesIO())
+            assert result and r._read("given")["permissions"][0]["ended"]
+            return
+        elif reason == "confirmed":
+            s.finish_sealing(id, "held")
+        version = VERSION._replace(version="v2") if reason == "changed" else VERSION
+        with pytest.raises(hold.Invalid):
+            s.seal_file(id, SENDER, version, f, BytesIO())
+        assert "secret" not in s._read("sent")["placements"][id]
+        assert s.all()[id]["state"] == {"confirmed": "reserved", "expired": "expired"}.get(reason, "stopping")
 
 
 def test_shared_sealing_vector():
@@ -142,3 +178,29 @@ def test_impossible_lengths_and_keys():
             seal.original(z)
     assert not seal.usable("00" * 32)
     assert not seal.usable(None)
+
+
+if __name__ == "__main__":
+    # Called only by the Rust exchange_fresh_files test with its temporary folder.
+    folder = Path(sys.argv[1])
+    keys, v = ALL["keys"], ALL["sealing"]
+    r, h, s = (keys[name]["peer_id"] for name in ("recipient", "holder", "sender"))
+    evidence = json.loads((folder / "rust.json").read_bytes())
+    verified = seal.verify(r, h, v["hold_id"], s, v["permission"], evidence)
+    original = bytes([77]) * v["size"]
+    item = seal.Item("d", "i", "résumé", 0)
+    with (folder / "rust.bin").open("rb") as source:
+        partial = BytesIO()
+        assert seal._open(verified, bytes.fromhex(v["recipient_private"]), source, partial) == item
+        assert partial.getvalue() == original
+    with (folder / "python.bin").open("wb") as dest:
+        made = seal._seal(
+            bytes.fromhex(keys["sender"]["secret_seed"]),
+            verified.ctx,
+            verified.p,
+            secrets.token_bytes(32),
+            BytesIO(original),
+            dest,
+            item,
+        )
+    (folder / "python.json").write_text(json.dumps(made), encoding="utf-8")

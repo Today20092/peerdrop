@@ -120,7 +120,12 @@ fn roundtrip(size: u64) {
     let mut recovered = Vec::new();
     assert!(matches!(open(&bytes,&mut recovered).unwrap(),Opening::Verified(got) if got==item));
     assert_eq!(original, recovered);
-    receiver.choose_holders(&r, &s, None).unwrap();
+    if size == 1 {
+        receiver.invalidate_restored_holds().unwrap();
+        assert!(receiver.holder_choice(&s).unwrap().is_none());
+    } else {
+        receiver.choose_holders(&r, &s, None).unwrap();
+    }
     let Opening::Result(result) = open(&[], &mut Vec::new()).unwrap() else {
         panic!("no withdrawal")
     };
@@ -136,6 +141,33 @@ fn roundtrip(size: u64) {
             sender
                 .seal_hold_file(id, &sk, &mut snapshot, &mut Vec::new(), None)
                 .is_err()
+        );
+        assert!(matches!(
+            sender.hold_placement(id).unwrap().unwrap().state,
+            HoldState::Reserved { .. }
+        ));
+    } else if size == 1 {
+        sender.invalidate_restored_holds().unwrap();
+        assert_eq!(
+            sender.hold_placement(id).unwrap().unwrap().state,
+            HoldState::Stopping
+        );
+    } else if size == BLOCK {
+        sender.hold_due(&s, id, wanted).unwrap();
+        assert_eq!(
+            sender.hold_placement(id).unwrap().unwrap().state,
+            HoldState::Expired
+        );
+    } else if size == BLOCK + 1 {
+        snapshot.version = "changed";
+        assert!(
+            sender
+                .seal_hold_file(id, &sk, &mut snapshot, &mut Vec::new(), None)
+                .is_err()
+        );
+        assert_eq!(
+            sender.hold_placement(id).unwrap().unwrap().state,
+            HoldState::Stopping
         );
     } else {
         reply.expires_at_ms = Some(if size % 2 == 0 {
@@ -190,6 +222,16 @@ fn fixed_envelope(pk: &[u8], info: &[u8], record: &[u8]) -> Vec<u8> {
 
 #[test]
 fn shared_sealing_vector() {
+    check_vector(false);
+}
+
+#[test]
+#[ignore = "requires the Python peer's frozen uv environment"]
+fn exchange_fresh_files() {
+    check_vector(true);
+}
+
+fn check_vector(exchange: bool) {
     use data_encoding::HEXLOWER;
     let all: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../../docs/protocol/fixtures/hold-v2.json"
@@ -233,11 +275,15 @@ fn shared_sealing_vector() {
     let sealer = seal::Sealer {
         ctx: &verified.ctx,
         permission: &verified.p,
-        secret: bytes("file_secret").try_into().unwrap(),
+        secret: if exchange {
+            rand::random()
+        } else {
+            bytes("file_secret").try_into().unwrap()
+        },
         item: &item,
-        previous: Some(&evidence),
+        previous: (!exchange).then_some(&evidence),
     };
-    sealer
+    let made = sealer
         .write(
             &SecretKey::from_bytes(&seed.try_into().unwrap()),
             &mut Cursor::new(&original),
@@ -245,6 +291,45 @@ fn shared_sealing_vector() {
             None,
         )
         .unwrap();
+    if exchange {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        std::fs::write(folder.join("rust.bin"), sealed).unwrap();
+        std::fs::write(
+            folder.join("rust.json"),
+            serde_json::to_vec(&made.unwrap()).unwrap(),
+        )
+        .unwrap();
+        let ok = std::process::Command::new("uv")
+            .env("PYTHONPATH", "../../interop/python")
+            .args([
+                "run",
+                "--frozen",
+                "--project",
+                "../../interop/python",
+                "python",
+                "../../interop/python/tests/test_v2_seal.py",
+            ])
+            .arg(folder)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let fresh: seal::Evidence =
+            serde_json::from_slice(&std::fs::read(folder.join("python.json")).unwrap()).unwrap();
+        let mut recovered = Vec::new();
+        let opened = fresh
+            .verify(r, h, id, s, &permit)
+            .unwrap()
+            .open(
+                &bytes("recipient_private").try_into().unwrap(),
+                &mut std::fs::File::open(folder.join("python.bin")).unwrap(),
+                &mut recovered,
+            )
+            .unwrap();
+        assert!(opened == item);
+        assert_eq!(recovered, original);
+        return;
+    }
     for (i, segment) in sealed.chunks((BLOCK + 16) as usize).enumerate() {
         assert_eq!(
             blake3::hash(segment).to_hex().as_str(),
