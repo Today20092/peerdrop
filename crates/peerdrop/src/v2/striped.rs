@@ -936,7 +936,7 @@ pub(crate) struct CommitJob<'a> {
     pub(crate) file: Arc<dyn PartWriter>,
     pub(crate) file_size: u64,
     pub(crate) start_offset: u64,
-    pub(crate) block_cvs: Vec<Option<blake3::Hash>>,
+    pub(crate) block_cvs: BTreeMap<usize, blake3::Hash>,
     pub(crate) done_blake3: String,
 }
 
@@ -976,9 +976,11 @@ struct RecvItem<'a> {
     file: Option<Arc<dyn PartWriter>>,
     active: Intervals,
     verified: Intervals,
-    block_cvs: Vec<Option<blake3::Hash>>,
+    block_cvs: BTreeMap<usize, blake3::Hash>,
     done: Option<StripeDone>,
     retries: HashMap<StripeSpan, u8>,
+    total_retries: usize,
+    stripes_seen: u64,
     pending_retries: BTreeSet<StripeSpan>,
     progress: Arc<AtomicU64>,
     max_written: u64,
@@ -1002,9 +1004,11 @@ impl<'a> RecvItem<'a> {
             file: None,
             active: Intervals::default(),
             verified: Intervals::default(),
-            block_cvs: vec![None; num_blocks(file_size)],
+            block_cvs: BTreeMap::new(),
             done: None,
             retries: HashMap::new(),
+            total_retries: 0,
+            stripes_seen: 0,
             pending_retries: BTreeSet::new(),
             progress: Arc::new(AtomicU64::new(0)),
             max_written: 0,
@@ -1013,6 +1017,27 @@ impl<'a> RecvItem<'a> {
             failed: None,
             stop: Canceller::default(),
         }
+    }
+
+    fn record_retry(&mut self, span: StripeSpan) -> bool {
+        let next_total = self.total_retries.saturating_add(1);
+        let tries = self.retries.entry(span).or_default();
+        let next_span = tries.saturating_add(1);
+        if next_total > MAX_TOTAL_RETRIES || next_span > MAX_STRIPE_RETRIES {
+            return false;
+        }
+        self.total_retries = next_total;
+        *tries = next_span;
+        self.pending_retries.insert(span);
+        true
+    }
+
+    fn reserve_stripe_slot(&mut self) -> bool {
+        if self.stripes_seen >= MAX_STRIPES {
+            return false;
+        }
+        self.stripes_seen += 1;
+        true
     }
 
     fn ready_to_commit(&self) -> bool {
@@ -1181,6 +1206,19 @@ impl<'a> StripedItems<'a> {
             arrived.refuse();
             return Err(None);
         }
+        if !state.reserve_stripe_slot() {
+            arrived.refuse();
+            state.failed = Some(FailReason::NotReceived);
+            state.pending_retries.clear();
+            state.stop.cancel();
+            if state.active.is_empty()
+                && let Some(removed) = self.items.remove(&id)
+            {
+                cleanup_partial(removed, false).await;
+                return Err(Some((id, FailReason::NotReceived)));
+            }
+            return Err(None);
+        }
 
         if restart_now {
             state.start_offset = 0;
@@ -1326,9 +1364,7 @@ impl<'a> StripedItems<'a> {
             Ok(cvs) => {
                 state.verified.insert_merge(offset, end);
                 for (idx, cv) in cvs {
-                    if let Some(slot) = state.block_cvs.get_mut(idx) {
-                        *slot = Some(cv);
-                    }
+                    state.block_cvs.insert(idx, cv);
                 }
                 if let Some(commit) = state.take_commit() {
                     return RecvNext::Commit(commit);
@@ -1354,10 +1390,7 @@ impl<'a> StripedItems<'a> {
             Err(
                 err @ (StripeError::HashMismatch | StripeError::Truncated | StripeError::Trailing),
             ) => {
-                let tries = state.retries.entry(done.span).or_default();
-                *tries = tries.saturating_add(1);
-                if *tries <= MAX_STRIPE_RETRIES {
-                    state.pending_retries.insert(done.span);
+                if state.record_retry(done.span) {
                     return RecvNext::Continue;
                 }
                 let reason = match err {
@@ -1606,13 +1639,15 @@ pub(crate) async fn commit_striped(job: CommitJob<'_>, intents: &Arc<Intents>) -
                 hasher.update(&bytes);
                 pos += bytes.len() as u64;
             }
-            if let Some(slot) = block_cvs.get_mut(block_idx as usize) {
-                *slot = Some(finish_block(&hasher, total_blocks));
-            }
+            block_cvs.insert(block_idx as usize, finish_block(&hasher, total_blocks));
         }
     }
 
-    let Some(cvs): Option<Vec<blake3::Hash>> = block_cvs.into_iter().collect() else {
+    let total_blocks = num_blocks(file_size);
+    let Some(cvs): Option<Vec<blake3::Hash>> = (0..total_blocks)
+        .map(|idx| block_cvs.get(&idx).copied())
+        .collect()
+    else {
         file.discard().await;
         return failed(FailReason::HashMismatch);
     };
@@ -1862,5 +1897,75 @@ mod tests {
         let mut raw = enc;
         raw[5] = 2;
         assert_eq!(DataHeader::parse(&raw), Err(WireError::BadHeader));
+    }
+
+    #[test]
+    fn recv_item_stays_lazy_and_caps_retries_and_stripes() {
+        struct NoopDest;
+        impl Destination for NoopDest {
+            fn prepare(
+                &self,
+                _: &[WireItem],
+            ) -> n0_future::boxed::BoxFuture<Result<(), crate::wire::DeclineReason>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn partial(
+                &self,
+                _: &WireItem,
+            ) -> n0_future::boxed::BoxFuture<Option<(u64, crate::send::SourceReader)>> {
+                Box::pin(async { None })
+            }
+            fn open(
+                &self,
+                _: &WireItem,
+                _: u64,
+            ) -> n0_future::boxed::BoxFuture<Result<Box<dyn crate::receive::ItemWriter>, FailReason>>
+            {
+                Box::pin(async { Err(FailReason::NotSaved) })
+            }
+            fn dir(&self, item: &WireItem) -> n0_future::boxed::BoxFuture<ItemResult> {
+                let id = item.id.clone();
+                Box::pin(async move { ItemResult::failed(&id, FailReason::NotSaved) })
+            }
+            fn text(&self, item: &WireItem) -> n0_future::boxed::BoxFuture<ItemResult> {
+                let id = item.id.clone();
+                Box::pin(async move { ItemResult::failed(&id, FailReason::NotSaved) })
+            }
+            fn discard_partials(&self) -> n0_future::boxed::BoxFuture<()> {
+                Box::pin(async {})
+            }
+        }
+
+        let item = WireItem {
+            id: "1".into(),
+            kind: crate::wire::ItemKind::File,
+            path: Some("huge.bin".into()),
+            size: Some(MAX_INTEGER),
+            ..WireItem::default()
+        };
+        let dest = NoopDest;
+        let mut recv = RecvItem::new(&item, &dest, 0);
+        assert!(recv.block_cvs.is_empty());
+
+        // Per-span cap of MAX_STRIPE_RETRIES (2).
+        assert!(recv.record_retry((0, STRIPE_UNIT)));
+        assert!(recv.record_retry((0, STRIPE_UNIT)));
+        assert!(!recv.record_retry((0, STRIPE_UNIT)));
+
+        // Total cap of MAX_TOTAL_RETRIES (256) across distinct spans.
+        let mut accepted = recv.total_retries;
+        for i in 1..=(MAX_TOTAL_RETRIES as u64 + 5) {
+            if recv.record_retry((i * STRIPE_UNIT, STRIPE_UNIT)) {
+                accepted += 1;
+            }
+        }
+        assert_eq!(accepted, MAX_TOTAL_RETRIES);
+        assert_eq!(recv.total_retries, MAX_TOTAL_RETRIES);
+
+        // Total accepted stripes cap of MAX_STRIPES (65,536).
+        for _ in 0..MAX_STRIPES {
+            assert!(recv.reserve_stripe_slot());
+        }
+        assert!(!recv.reserve_stripe_slot());
     }
 }
