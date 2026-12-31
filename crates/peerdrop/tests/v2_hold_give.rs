@@ -929,6 +929,11 @@ impl Device {
         files
     }
 
+    /// Where files are that did not arrive whole.
+    fn partials(&self) -> std::path::PathBuf {
+        self.home.path().join("inbox/.peerdrop-partial")
+    }
+
     /// Brings R what this holder has, over a new session.
     async fn deliver(&self, r: &Self, hold_id: &str) -> Result<Option<Outcome>, Error> {
         let (at_h, _at_r) = self.meet(r).await;
@@ -1100,31 +1105,62 @@ async fn a_recipient_that_took_its_permission_back_says_so() {
     assert!(r.app.brought.lock().unwrap().is_empty());
 }
 
-/// The connection ends in the middle. The next attempt brings only the rest.
+/// The connection ends in the middle. The next attempt brings only the rest, from
+/// the first segment that is not as it was written.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pick_up_goes_on_after_the_recipient_was_restarted() {
     let bytes = content((9 << 20) + 77);
-    let (r, _s, h, hold_id) = a_held_file(&bytes).await;
-    r.app.gate.most.store(5 << 20, Ordering::SeqCst);
-    let cut = async {
-        r.app.gate.reached().await;
-        r.endpoint.close().await;
-        r.app.gate.open.send_replace(true);
-    };
-    let (first, ()) = tokio::join!(h.deliver(&r, &hold_id), cut);
-    assert!(!matches!(first, Ok(Some(_))), "{first:?}");
-    until("the end of the first attempt", || {
-        r.app.reports.lock().unwrap().len() == 1 && Arc::strong_count(r.state()) == 1
-    })
-    .await;
-    assert!(r.inbox().is_empty());
-    assert_eq!(h.held(), 1);
-    let r = r.restart(None).await;
-    assert_eq!(h.deliver(&r, &hold_id).await.unwrap(), Some(Outcome::Saved));
-    assert_eq!(r.inbox(), [("private.txt".into(), bytes.clone())]);
-    let came = r.app.gate.seen.load(Ordering::SeqCst);
-    assert!(came <= bytes.len() as u64 - (4 << 20), "{came}");
-    assert!(r.app.brought.lock().unwrap()[0].accepted_before);
+    for damaged in [false, true] {
+        let (r, s, h, hold_id) = a_held_file(&bytes).await;
+        let second = place_file(&s, &h, &bytes).await;
+        r.app.gate.most.store(5 << 20, Ordering::SeqCst);
+        let cut = async {
+            r.app.gate.reached().await;
+            r.endpoint.close().await;
+            r.app.gate.open.send_replace(true);
+        };
+        let (first, ()) = tokio::join!(h.deliver(&r, &hold_id), cut);
+        assert!(!matches!(first, Ok(Some(_))), "{first:?}");
+        until("the end of the first attempt", || {
+            r.app.reports.lock().unwrap().len() == 1 && Arc::strong_count(r.state()) == 1
+        })
+        .await;
+        assert!(r.inbox().is_empty());
+        assert_eq!(h.held(), 2);
+        if damaged {
+            flip(&r.partials(), (2 << 20) + 9);
+        }
+        let r = r.restart(None).await;
+        // The person said yes to this file, whichever copy of it comes next.
+        *r.app.refuses.lock().unwrap() = Some(DeclineReason::Busy);
+        assert_eq!(h.deliver(&r, &second).await.unwrap(), None);
+        *r.app.refuses.lock().unwrap() = None;
+        assert_eq!(h.deliver(&r, &hold_id).await.unwrap(), Some(Outcome::Saved));
+        assert_eq!(r.inbox(), [("private.txt".into(), bytes.clone())]);
+        let came = r.app.gate.seen.load(Ordering::SeqCst);
+        let kept = bytes.len() as u64 - came;
+        match damaged {
+            true => assert_eq!(kept, 2 << 20),
+            false => assert!(kept >= 4 << 20, "{kept}"),
+        }
+        let brought = r.app.brought.lock().unwrap();
+        let before: Vec<_> = brought.iter().map(|offer| offer.accepted_before).collect();
+        assert_eq!(before, [true, true]);
+    }
+}
+
+/// Changes one byte of the only partial file below `path`.
+fn flip(path: &Path, at: usize) {
+    for entry in std::fs::read_dir(path).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            flip(&path, at);
+        } else {
+            let mut bytes = std::fs::read(&path).unwrap();
+            bytes[at] ^= 1;
+            std::fs::write(&path, bytes).unwrap();
+        }
+    }
 }
 
 /// Whoever ends it in the middle, nothing of the file stays with the recipient.
@@ -1135,6 +1171,7 @@ async fn a_pick_up_that_is_ended_in_the_middle_leaves_nothing() {
         r.app.gate.most.store(2 << 20, Ordering::SeqCst);
         let end = async {
             r.app.gate.reached().await;
+            assert!(walk(&r.partials()) > 0, "{ended_by}");
             match ended_by {
                 "recipient" => r.choose(S, None),
                 "holder" => assert!(h.state().drop_hold(&id(S), &hold_id).unwrap()),
@@ -1151,9 +1188,7 @@ async fn a_pick_up_that_is_ended_in_the_middle_leaves_nothing() {
         };
         let (said, ()) = tokio::join!(h.deliver(&r, &hold_id), end);
         assert!(r.inbox().is_empty(), "{ended_by}");
-        let partials = r.home.path().join("inbox/.peerdrop");
-        let left = walk(&partials);
-        assert_eq!(left, 0, "{ended_by}");
+        assert_eq!(walk(&r.partials()), 0, "{ended_by}");
         let (said, state) = (said.unwrap(), s.settle(&h, &hold_id).await);
         match ended_by {
             // It is no longer let in, so it hears nothing.
@@ -1261,8 +1296,7 @@ async fn die_in_a_pick_up(seed: u8, fault: Fault) {
     }
     assert_eq!((held, h.private_files()), (0, 0), "{what}");
     assert!(r.inbox() == [("private.txt".into(), bytes)], "{what}");
-    let left = walk(&r.home.path().join("inbox/.peerdrop"));
-    assert_eq!(left, 0, "{what}");
+    assert_eq!(walk(&r.partials()), 0, "{what}");
     assert_eq!(s.settle(&h, &hold_id).await, HoldState::Saved, "{what}");
 }
 
@@ -1275,7 +1309,8 @@ fn walk(path: &Path) -> u64 {
         let entry = entry.unwrap();
         match entry.file_type().unwrap().is_dir() {
             true => walk(&entry.path()),
-            false => entry.metadata().unwrap().len(),
+            // Windows lists a file that is still open with an old size.
+            false => std::fs::metadata(entry.path()).unwrap().len(),
         }
     });
     sizes.sum()

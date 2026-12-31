@@ -119,8 +119,9 @@ pub struct HeldOffer {
     pub item: Item,
     /// Until when the holder keeps it, in Unix milliseconds.
     pub expires_at_ms: u64,
-    /// This peer took it before, and an attempt broke off. Don't ask the person
-    /// again.
+    /// This peer took it before, by any way, and that attempt ended early. Don't
+    /// ask the person again. If it was the person who cancelled it, say
+    /// [`DeclineReason::UserDeclined`], or the holder brings it again.
     pub accepted_before: bool,
 }
 
@@ -701,6 +702,8 @@ impl Hub {
             return no(DeclineReason::Busy);
         };
         let known = state.record(&original)?;
+        // Whichever way it was accepted, also by another holder.
+        let accepted_before = accepted_before || known.is_some();
         if let Some(known) = &known {
             let arrived = known.result(&item.id).is_some_and(ItemResult::arrived);
             if arrived && known.digest(&item.id) == item.blake3.as_deref() {
