@@ -29,8 +29,8 @@ let report = offer.send(events).await;
 - **Do not delete the originals because of it.** `report.sent()` means that the other device acknowledged every byte. sendme
   never says that it saved them, so each item is `Unconfirmed` at best.
 - Whoever has the ticket can fetch the files. The ticket holds the addresses of your device, local ones too.
-- One device at a time. One that is silent or takes nothing for 30 seconds loses its place, so a receiver that crashed can
-  come back after about that time. `sendme receive` then goes on with what it has. Such a send ends with `Error::Unproven`.
+- One device at a time. One that leaves can come back at once. One that is silent or takes nothing for 30 seconds loses its
+  place, so a receiver that crashed can come back after about that time. `sendme receive` then goes on with what it has. Such a send ends with `Error::Unproven`.
 - It ends when every byte arrived and the receiver left, by your `cancel`, when a file changed, or after a day without anybody.
   It also ends once it read or sent about four times the size of the files and their names (and 16 MiB), so that nobody can use the
   line without end. Going on far into a big file counts what has to be read again. The ticket is dead afterwards.
@@ -40,8 +40,8 @@ let report = offer.send(events).await;
 
 It received from the unmodified sendme 0.37.3
 [between two Windows computers](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/compatibility/bridges.md#the-sendme-crate-and-the-command)
-that met over a relay and then connected directly, and sent to it between two that connected directly. It is **not yet
-tested** with files that go over a relay, or on other systems. It does not go on with a receive
+that met over a relay and then connected directly, and sent to it between two that connected directly, and on one Linux
+computer. It is **not yet tested** with files that go over a relay, or on macOS. It does not go on with a receive
 that broke, or run in browsers.
 
 **No person outside the project has reviewed its security**, only AI models. See

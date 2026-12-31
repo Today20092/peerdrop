@@ -3006,6 +3006,7 @@ dependencies = [
  "iroh",
  "iroh-blobs",
  "iroh-io",
+ "noq-proto",
  "peerdrop",
  "postcard",
  "tempfile",
