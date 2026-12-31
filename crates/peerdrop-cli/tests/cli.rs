@@ -4211,6 +4211,8 @@ fn a_relay_of_this_program_carries_a_transfer_and_counts_it() {
         "1G",
         "--cap-period",
         "day",
+        "--upload-mbit",
+        "10",
         "--save",
     ];
     let mut relay = r.stream(&run);
@@ -4221,6 +4223,9 @@ fn a_relay_of_this_program_carries_a_transfer_and_counts_it() {
     assert_eq!(ready["port_mapping"], "by_hand");
     assert_eq!(ready["limits"]["total_rate"], 8 << 20);
     assert_eq!(ready["limits"]["device_rate"], 2 << 20);
+    // A suggestion, and no more: the limits above are those that were given.
+    assert_eq!(ready["suggested_limits"]["total_rate"], 1_250_000);
+    assert_eq!(ready["suggested_limits"]["cap_period"], "month");
     assert_eq!(ready["announces"], false);
     // Its port is taken now.
     let port = ready["port"].to_string();

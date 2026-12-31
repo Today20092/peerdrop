@@ -86,6 +86,11 @@ pub struct RunArgs {
     /// options and for `relay install`
     #[arg(long)]
     pub save: bool,
+    /// The upload speed of your line in Mbit/s, as your provider states it,
+    /// rounded down. The `ready` line then suggests limits for it. This
+    /// changes no limit, measures nothing and is not kept
+    #[arg(long, value_name = "MBIT", value_parser = clap::value_parser!(u64).range(1..=100_000))]
+    pub upload_mbit: Option<u64>,
 }
 
 /// Every choice of a relay. The file in the home holds the same fields.
@@ -221,6 +226,25 @@ impl Settings {
         limits.period = self.cap_period.unwrap_or_default();
         limits
     }
+}
+
+/// Limits for a line that uploads `mbit` Mbit/s, in the proportions of the
+/// defaults.
+fn suggested(mbit: u64) -> Chosen {
+    let usual = Chosen::default();
+    // The relay counts every byte twice, in and out. So a total as large as
+    // the upload leaves half of the upload to its owner.
+    let total = mbit * 1_000_000 / 8;
+    let mut limits = usual;
+    limits.total_rate = Some(total);
+    limits.device_rate = Some(total / 2);
+    // As many seconds at the full rate as the defaults allow. Never more bytes
+    // than they do: the speed says nothing of what the provider allows.
+    limits.cap = usual
+        .cap
+        .zip(usual.total_rate)
+        .map(|(cap, rate)| cap.min(cap / rate * total));
+    limits
 }
 
 /// How the relay is reached.
@@ -608,7 +632,7 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
         announce: settings.announce,
     };
     let running = Running::start(start, &files.0)?;
-    let ready = json!({
+    let mut ready = json!({
         "url": running.url,
         "key": running.book.key(),
         "reached_by": reach.kind(),
@@ -617,6 +641,9 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
         "limits": limits_shown(limits),
         "announces": settings.announce,
     });
+    if let Some(mbit) = args.upload_mbit {
+        ready["suggested_limits"] = limits_shown(suggested(mbit));
+    }
     let stopping = crate::service::asked_to_stop();
     crate::serve::say("ready", &Reply::ok(ready).next("peerdrop relay check"));
 
@@ -1143,6 +1170,23 @@ mod tests {
         assert_eq!(book.count(), 1);
         a.running.relay.stop().await;
         b.running.relay.stop().await;
+    }
+
+    #[test]
+    fn suggested_limits_leave_half_of_the_upload_and_keep_the_usual_cap() {
+        let of = |mbit| {
+            let limits = suggested(mbit);
+            limits.validate().unwrap();
+            assert_eq!(limits.period, Period::Month);
+            let all = (limits.device_rate, limits.total_rate, limits.cap);
+            (all.0.unwrap(), all.1.unwrap(), all.2.unwrap())
+        };
+        // 10 Mbit/s are 1.25 MB/s: 625 kB/s come in and go out again.
+        assert_eq!(of(10), (625_000, 1_250_000, 32_000_000_000));
+        assert_eq!(of(1), (62_500, 125_000, 3_200_000_000));
+        // A fast line gets faster limits, and no more data than the default.
+        assert_eq!(of(1000), (62_500_000, 125_000_000, 100 << 30));
+        assert_eq!(of(100_000).2, 100 << 30);
     }
 
     #[tokio::test(flavor = "multi_thread")]
