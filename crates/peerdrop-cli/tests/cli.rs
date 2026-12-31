@@ -3856,6 +3856,7 @@ fn the_interface_describes_itself() {
         "peerdrop pair join",
         "peerdrop localsend receive",
         "peerdrop wormhole send",
+        "peerdrop sendme send",
         "peerdrop relay run",
     ];
     assert_eq!(streams, wanted);
@@ -4521,4 +4522,62 @@ fn files_come_from_sendme_and_no_other_relay_hears_of_it() {
     assert_eq!(names(&inbox), ["day 1", "photo (2).jpg", "photo.jpg"]);
     assert!(std::fs::read(inbox.join("photo (2).jpg")).unwrap() == photo);
     assert_eq!(std::fs::read(inbox.join("photo.jpg")).unwrap(), b"mine");
+}
+
+/// Both ends are this command. The real one is checked apart, as above.
+#[test]
+fn files_go_to_sendme_by_a_ticket_that_only_its_file_holds() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let photo = noise(3_000_000);
+    std::fs::create_dir_all(a.path("trip/empty")).unwrap();
+    std::fs::write(a.path("trip/photo.jpg"), &photo).unwrap();
+    std::fs::write(a.path("trip/a.txt"), "hello").unwrap();
+    let file = b.path("ticket");
+    let file = file.to_str().unwrap();
+    let send = ["sendme", "send", "trip", "--direct", "--ticket-out", file];
+
+    let mut sending = a.stream(&send);
+    let ready = sending.until("ready");
+    let ticket = std::fs::read_to_string(file).unwrap();
+    assert!(owner_only::is_private(Path::new(file)).unwrap());
+    let receive = ["sendme", "receive", "--ticket", "ticket", "--direct"];
+    let (exit, reply) = b.run(&[&receive[..], &["--into", "inbox"]].concat());
+    assert_eq!((exit, &reply["state"]), (0, &"arrived".into()), "{reply}");
+    assert!(std::fs::read(b.path("inbox/trip/photo.jpg")).unwrap() == photo);
+    let ended = sending.until("ended");
+    assert_eq!(ended["state"], "sent", "{ended}");
+    assert_eq!(ended["items"]["counts"]["unconfirmed"], 2, "{ended}");
+    assert_eq!(ended["left_out"][0], "trip/empty (an empty folder)");
+    assert_eq!(sending.child.wait().unwrap().code(), Some(0));
+    for line in [ready, ended] {
+        assert!(!line.to_string().contains(&ticket));
+    }
+
+    // The old ticket stays as it is, and a new one that nobody uses ends.
+    let (exit, reply) = a.run(&send);
+    assert_eq!((exit, &reply["reason"]), (1, &"link_file_exists".into()));
+    assert_eq!(std::fs::read_to_string(file).unwrap(), ticket);
+    std::fs::remove_file(file).unwrap();
+    let mut sending = a.stream(&[&send[..], &["--timeout", "2s"]].concat());
+    let ended = sending.until("ended");
+    assert_eq!(ended["reason"], "timeout", "{ended}");
+    assert_eq!(sending.child.wait().unwrap().code(), Some(6));
+
+    // This receiver leaves after a part of the file, the one that proves its size.
+    std::fs::remove_file(file).unwrap();
+    let send = ["sendme", "send", "trip/photo.jpg", "--direct"];
+    let part = ["--ticket-out", file, "--timeout", "8s"];
+    let mut sending = a.stream(&[send, part].concat());
+    sending.until("ready");
+    let less = ["--into", "inbox", "--max-bytes", "1000"];
+    let (_, reply) = b.run(&[&receive[..], &less].concat());
+    assert_eq!(reply["reason"], "too_large", "{reply}");
+    let ended = sending.until("ended");
+    assert_eq!(ended["reason"], "unconfirmed", "{ended}");
+    assert_eq!(ended["items"]["counts"]["unconfirmed"], 1, "{ended}");
+    assert_eq!(sending.child.wait().unwrap().code(), Some(4));
+
+    // The folder for the ticket is looked at before the files are.
+    let (_, reply) = a.run(&["sendme", "send", "gone", "--ticket-out", "nowhere/ticket"]);
+    assert_eq!(reply["reason"], "io", "{reply}");
 }

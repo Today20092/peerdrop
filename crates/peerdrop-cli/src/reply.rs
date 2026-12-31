@@ -97,7 +97,10 @@ pub const REASONS: [(&str, &str); 46] = [
         "a paired or named device has another key now; only a person can check it",
     ),
     ("link_damaged", "the text is not a usable PeerDrop link"),
-    ("link_file_exists", "the file for the link is there already"),
+    (
+        "link_file_exists",
+        "the file for the link or the ticket is there already",
+    ),
     (
         "no_checker",
         "no other relay could be asked to reach this one from outside",
