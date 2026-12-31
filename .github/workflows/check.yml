@@ -355,6 +355,9 @@ jobs:
         env:
           SITE_URL: ${{ vars.SITE_URL }}
           PUBLIC_CF_BEACON_TOKEN: ${{ vars.CF_BEACON_TOKEN }}
+      # A change to site/ alone skips check-python, but the TypeScript package is built with the tools of site/.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv run --frozen --project ../interop/python pytest -q ../interop/python/tests/test_sdk_package.py -k node_consumer_installs
 
   # What the change does to each peer's results, rule by rule, against the base revision (#56).
   # docs/protocol/compatibility/README.md says how to read it and how to run it yourself.
