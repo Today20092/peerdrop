@@ -342,7 +342,6 @@ def connected_room(home, sender, holder):
     assert sender.holds.answer(allow, sender.id, R, True)["state"] == "stored"
 
 
-@pytest.mark.usefixtures("loopback_only")
 def test_resume_after_disconnect_and_missing_commit_response(tmp_path, monkeypatch):
     from test_v2_holding import R, device, meet, run
     from test_v2_hold_room import yes
@@ -403,7 +402,6 @@ def test_resume_after_disconnect_and_missing_commit_response(tmp_path, monkeypat
         run(transfer(source))
 
 
-@pytest.mark.usefixtures("loopback_only")
 @pytest.mark.parametrize("why", ["route_policy", "too_large"])
 def test_an_upload_keeps_to_the_routes_and_caps_of_any_offer(tmp_path, monkeypatch, why):
     from test_v2_holding import R, device, meet, run
@@ -444,7 +442,6 @@ def test_an_upload_keeps_to_the_routes_and_caps_of_any_offer(tmp_path, monkeypat
         run(transfer(source))
 
 
-@pytest.mark.usefixtures("loopback_only")
 def test_a_packed_stream_that_was_not_agreed_ends_the_session(tmp_path, monkeypatch):
     from test_v2_holding import R, device, meet, run
     from peerdrop_py.v2 import send
@@ -465,7 +462,6 @@ def test_a_packed_stream_that_was_not_agreed_ends_the_session(tmp_path, monkeypa
         run(transfer(source))
 
 
-@pytest.mark.usefixtures("loopback_only")
 @pytest.mark.skipif(os.environ.get("PEERDROP_HOLD_GIB") != "1", reason="opt in to the 1 GiB comparison")
 def test_compare_ordinary_and_held_gib(tmp_path):
     from test_v2_holding import R, device, meet

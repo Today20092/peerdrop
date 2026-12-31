@@ -21,7 +21,6 @@ from peerdrop_py.v2.holding import Choice, Holding
 from peerdrop_py.v2.room import Placements, Totals
 from peerdrop_py.v2.trust import KeyChanged, Trust
 
-pytestmark = pytest.mark.usefixtures("loopback_only")
 B, STRIDE = seal.B, seal.B + seal.TAG
 
 
