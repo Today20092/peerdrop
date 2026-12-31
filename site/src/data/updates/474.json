@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-31",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Keep your device's key out of its files",
+      "detail": "With peerdrop keys move, your device's key goes into the password store of Windows, macOS or Linux, and your saved tokens are locked with it. A copy of the folder alone, such as a backup, then gives nobody your access. This is an experiment and off by default.",
+      "href": "/docs/commands#keep-the-key-in-the-systems-store-experiment"
+    }
+  ]
+}
