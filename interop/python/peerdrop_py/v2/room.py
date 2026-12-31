@@ -396,10 +396,10 @@ class Placements(Records):
             ):
                 raise hold.Invalid("permission")
             c = ctx.digest(permission).hex()
-            if "context" not in p:
+            if not p.keys() & {"context", "secret", "evidence"}:
                 p.update(context=c, secret=secrets.token_hex(32))
                 self._store(sent)
-            if c != p["context"] or not p.get("secret"):
+            if c != p.get("context") or not p.get("secret") or len(p["secret"]) != 64:
                 raise hold.Invalid("state")
             evidence = seal._seal(
                 seed,

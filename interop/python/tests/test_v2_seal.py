@@ -180,6 +180,75 @@ def test_impossible_lengths_and_keys():
     assert not seal.usable(None)
 
 
+@pytest.mark.parametrize("time", [None, 0, 2**53 - 1])
+def test_metadata(time):
+    item = seal.Item("d" * 64, "i" * 64, "a" * 255, time)
+    raw = bytes(72) + item.encode()
+    assert len(raw) == 470
+    record = raw.ljust(512, b"\0")
+    assert seal._unpack(record, 0) == item
+    for bad in (
+        record[:-1] + b"x",
+        record[:461] + b"\x02" + record[462:],
+        record[:461] + b"\0" + (1).to_bytes(8) + record[470:],
+    ):
+        with pytest.raises(hold.Invalid):
+            seal._unpack(bad, 0)
+    for name in ("", ".", "..", "a/b", "a\\b", "x:", "\n", "é" * 128):
+        with pytest.raises(hold.Invalid):
+            item._replace(name=name).encode()
+
+
+def test_result_binding(tmp_path):
+    # Both senders choose the same id. Each gets only its own answer.
+    r = holding.Holding(tmp_path)
+    now = holding.now_ms()
+    id = "same"
+    for seed in (SENDER, bytes([8]) * 32):
+        s = hold._public(seed)
+        r.choose(R, s, holding.Choice((H,), False, GIB))
+        permit = r.due(SEED, R, s, False, now)[0]["permission"]
+        p = hold.read_permission(permit, R)
+        ctx = seal.Context(H, id, "upload", 16, now + DAY, permit)
+
+        def make():
+            return seal._seal(seed, ctx, p, secrets.token_bytes(32), BytesIO(), BytesIO(), ITEM)
+
+        first = make()
+        args = (SEED, H, id, s, permit, first, BytesIO(), BytesIO())
+        decision = r.open_file(*args, admitted=lambda _: True, allowed=lambda _: True, decline=True)
+        assert (
+            hold.read_result(
+                decision, hold_id=id, recipient=R, sender=s, sealed_blake3=body_of(first["proof"])["sealed_blake3"]
+            )
+            == "declined"
+        )
+        with pytest.raises(hold.Invalid):
+            r.stored_result(R, H, id, s, permit, make(), admitted=lambda _: True)
+        assert r.stored_result(R, H, id, s, permit, first, admitted=lambda _: True) == decision
+
+
+def test_before_reserve_filters_keys(tmp_path):
+    r = holding.Holding(tmp_path)
+    now = holding.now_ms()
+    r.choose(R, S, holding.Choice((H,), False, GIB))
+    good = r.due(SEED, R, S, False, now)[0]["permission"]
+    p = hold.read_permission(good, R)
+    other = [
+        hold.sign_permission(
+            SEED, p._replace(permission_id=str(i), seal_key=k, signed_ms=now + 1, expires_at_ms=p.expires_at_ms + 1)
+        )
+        for i, k in enumerate((None, "00" * 32))
+    ]
+    s = room.Placements(tmp_path)
+    with (tmp_path / "source").open("w+b") as f:
+        r._write(f"from-{R}", {"permissions": other})
+        assert s.place_file(S, H, R, VERSION, f, now + DAY) is None
+        r._write(f"from-{R}", {"permissions": [good, *other]})
+        id = s.place_file(S, H, R, VERSION, f, now + DAY)
+        assert id and s.all()[id]["request"]["permission"] == good
+
+
 if __name__ == "__main__":
     # Called only by the Rust exchange_fresh_files test with its temporary folder.
     folder = Path(sys.argv[1])

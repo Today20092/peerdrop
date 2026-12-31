@@ -249,6 +249,20 @@ fn check_vector(exchange: bool) {
     let evidence: seal::Evidence = serde_json::from_value(v.clone()).unwrap();
     let permit = serde_json::from_value(v["permission"].clone()).unwrap();
     let verified = evidence.verify(r, h, id, s, &permit).unwrap();
+    let mut unusable = verified.p.clone();
+    unusable.seal_key = Some("00".repeat(32));
+    assert!(!unusable.can_seal());
+    assert!(
+        evidence
+            .verify(
+                r,
+                &SecretKey::generate().public().to_string(),
+                id,
+                s,
+                &permit
+            )
+            .is_err()
+    );
     let pk = HEXLOWER
         .decode(verified.p.seal_key.as_ref().unwrap().as_bytes())
         .unwrap();
@@ -330,6 +344,22 @@ fn check_vector(exchange: bool) {
         assert_eq!(recovered, original);
         return;
     }
+    let stride = (BLOCK + 16) as usize;
+    let private = bytes("recipient_private").try_into().unwrap();
+    assert!(
+        verified
+            .open(&[19; 32], &mut Cursor::new(&sealed), &mut Vec::new())
+            .is_err()
+    );
+    let (first, more) = sealed.split_at_mut(stride);
+    first.swap_with_slice(&mut more[..stride]);
+    assert!(
+        verified
+            .open(&private, &mut Cursor::new(&sealed), &mut Vec::new())
+            .is_err()
+    );
+    let (first, more) = sealed.split_at_mut(stride);
+    first.swap_with_slice(&mut more[..stride]);
     for (i, segment) in sealed.chunks((BLOCK + 16) as usize).enumerate() {
         assert_eq!(
             blake3::hash(segment).to_hex().as_str(),
@@ -339,11 +369,7 @@ fn check_vector(exchange: bool) {
     let mut recovered = Vec::new();
     assert!(
         verified
-            .open(
-                &bytes("recipient_private").try_into().unwrap(),
-                &mut Cursor::new(sealed),
-                &mut recovered
-            )
+            .open(&private, &mut Cursor::new(sealed), &mut recovered)
             .unwrap()
             == item
     );
