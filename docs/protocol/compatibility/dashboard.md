@@ -1,6 +1,6 @@
 # PeerDrop interoperability dashboard
 
-Current contract `079fdaafba65d7e5c03adc693b1c4a09f961d864a51e30763dc91ef81d710f94`. Each label covers one build and role or pair.
+Current contract `d7d18ad01cd6714da0b8c211bdacc87f56c51dd43f5082d3bc93658681a9a9fe`. Each label covers one build and role or pair.
 Read the [assessment rules](directory.md) or [try an example](../minimal-v2.md).
 A saved result means the peer committed the file. A handoff cannot confirm a final save.
 
@@ -19,20 +19,20 @@ A saved result means the peer committed the file. A handoff cannot confirm a fin
 
 ### peerdrop-cli 0.3.2
 
-[`historical`](peerdrop-cli.json) · agent-cli · initiator and acceptor · durable
+[`manual-pending`](peerdrop-cli.json) · agent-cli · initiator and acceptor · durable
 
-- Tested 2026-12-30 on Windows with iroh. The kit reported `pass`.
-- Build `488b8e40f296`, kit 1.1.0, contract `cebdf80616f3`.
+- Tested 2026-12-31 on Windows with iroh. The kit reported `pass`.
+- Build `1a9724f6b00d`, kit 1.1.0, contract `d7d18ad01cd6`.
 - Today20092/peerdrop · MIT OR Apache-2.0
 - Limits: This report is from Windows. No role report from macOS.
 - Manual checks (12): route.fail_closed, route.before_dialling, route.no_relayed_bytes, progress.rate, result.saved, result.no_names, token.storage, receive.remote_strangers, receive.reserve, receive.contained, receive.quarantine, link.policy.
 
 ### peerdrop-py 0.1.0
 
-[`historical`](peerdrop-py.json) · full-peer · initiator and acceptor · durable
+[`manual-pending`](peerdrop-py.json) · full-peer · initiator and acceptor · durable
 
-- Tested 2026-12-30 on Windows with iroh. The kit reported `pass`.
-- Build `488b8e40f296`, kit 1.1.0, contract `cebdf80616f3`.
+- Tested 2026-12-31 on Windows with iroh. The kit reported `pass`.
+- Build `1a9724f6b00d`, kit 1.1.0, contract `d7d18ad01cd6`.
 - Today20092/peerdrop · MIT OR Apache-2.0
 - Limits: Reference peer. Asks for ranges only up to 4 MiB.
 - Manual checks (12): route.fail_closed, route.before_dialling, route.no_relayed_bytes, progress.rate, result.saved, result.no_names, token.storage, receive.remote_strangers, receive.reserve, receive.contained, receive.quarantine, link.policy.
@@ -41,8 +41,8 @@ A saved result means the peer committed the file. A handoff cannot confirm a fin
 
 [`failed`](clean-room-sender.json) · minimal-sender · initiator · durable
 
-- Tested 2026-12-30 on Windows with iroh. The kit reported `fail`.
-- Build `488b8e40f296`, kit 1.1.0, contract `cebdf80616f3`.
+- Tested 2026-12-31 on Windows with iroh. The kit reported `fail`.
+- Build `1a9724f6b00d`, kit 1.1.0, contract `d7d18ad01cd6`.
 - Unmaintained trial · MIT OR Apache-2.0
 - Limits: Failed checks. A trial, not for use.
 - Manual checks (5): route.fail_closed, route.before_dialling, route.no_relayed_bytes, progress.rate, link.policy.
@@ -51,8 +51,8 @@ A saved result means the peer committed the file. A handoff cannot confirm a fin
 
 [`failed`](clean-room-receiver.json) · minimal-receiver · acceptor · durable
 
-- Tested 2026-12-30 on Windows with iroh. The kit reported `fail`.
-- Build `488b8e40f296`, kit 1.1.0, contract `cebdf80616f3`.
+- Tested 2026-12-31 on Windows with iroh. The kit reported `fail`.
+- Build `1a9724f6b00d`, kit 1.1.0, contract `d7d18ad01cd6`.
 - Unmaintained trial · MIT OR Apache-2.0
 - Limits: Failed checks. A trial, not for use.
 - Manual checks (10): route.fail_closed, route.before_dialling, route.no_relayed_bytes, progress.rate, result.saved, result.no_names, receive.remote_strangers, receive.reserve, receive.contained, receive.quarantine.
@@ -61,8 +61,8 @@ A saved result means the peer committed the file. A handoff cannot confirm a fin
 
 [`partial`](browser-durable.json) · browser-peer · initiator and acceptor · durable
 
-- Tested 2026-12-29 on Windows with iroh. The kit reported `partial`.
-- Build `1072094d8a6b`, kit 1.1.0, contract `4bd5b7981a18`.
+- Tested 2026-12-31 on Windows with iroh. The kit reported `partial`.
+- Build `1a9724f6b00d`, kit 1.1.0, contract `d7d18ad01cd6`.
 - Today20092/peerdrop · MIT OR Apache-2.0
 - Limits: Needs a relay. Private browser storage, which the browser may delete.
 - Manual coverage unknown.
@@ -71,8 +71,8 @@ A saved result means the peer committed the file. A handoff cannot confirm a fin
 
 [`partial`](browser-handed_off.json) · browser-peer · initiator and acceptor · handed_off
 
-- Tested 2026-12-29 on Windows with iroh. The kit reported `partial`.
-- Build `1072094d8a6b`, kit 1.1.0, contract `4bd5b7981a18`.
+- Tested 2026-12-31 on Windows with iroh. The kit reported `partial`.
+- Build `1a9724f6b00d`, kit 1.1.0, contract `d7d18ad01cd6`.
 - Today20092/peerdrop · MIT OR Apache-2.0
 - Limits: Needs a relay. A download cannot confirm a final save.
 - Manual coverage unknown.

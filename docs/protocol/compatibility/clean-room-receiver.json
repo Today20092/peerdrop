@@ -57,7 +57,7 @@
  "summary": {
   "pass": 368,
   "fail": 1,
-  "unsupported": 425
+  "unsupported": 426
  },
  "peer": {
   "name": "peerdrop-lite",
@@ -73,18 +73,18 @@
    "python",
    "interop/clean-room/app/adapter.py"
   ],
-  "commit": "488b8e40f296678b3f6cb09ca8297cf7c2c12dbc"
+  "commit": "1a9724f6b00d3d109bae0cdfadf1cdcc0e5950a4"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0",
-  "contract_blake3": "cebdf80616f33c14219a67f0b0da647db9c5b1618949affe90d38370054cb003"
+  "contract_blake3": "d7d18ad01cd6714da0b8c211bdacc87f56c51dd43f5082d3bc93658681a9a9fe"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-30T22:59:19Z"
+  "started": "2026-12-31T00:34:00Z"
  },
  "tools": {
   "python": "3.15.3",
@@ -3039,6 +3039,12 @@
   },
   {
    "test_id": "experiment.hold.permission.a_short_signature",
+   "status": "unsupported",
+   "spec_section": "§11.11",
+   "reason": "the peer does not implement x-peerdrop-hold"
+  },
+  {
+   "test_id": "experiment.hold.permission.a_statement_as_a_list",
    "status": "unsupported",
    "spec_section": "§11.11",
    "reason": "the peer does not implement x-peerdrop-hold"
