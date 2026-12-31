@@ -17,6 +17,8 @@ export const GET: APIRoute = () =>
 
 Every page of this site is also Markdown: add .md to its address, or ask for it with Accept: text/markdown. Links that carry a token are secrets: pass such a file to the program by name and leave it unread.
 
+${line("first-transfer")}
+
 ## Move files
 
 - Install the latest release with \`${install.unix}\` or, in Windows PowerShell, \`${install.windows}\`. Run \`peerdrop --version\` to confirm which release you installed.

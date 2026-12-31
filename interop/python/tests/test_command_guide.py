@@ -1,13 +1,16 @@
-"""The example in docs/commands.md that acts when files arrive."""
+"""The examples that people and agents copy from docs/commands.md and docs/protocol/minimal-v2.md."""
 
 import json
+import os
 import re
+import signal
 import subprocess
 from pathlib import Path
 
 import pytest
 
-GUIDE = Path(__file__).resolve().parents[3] / "docs/commands.md"
+ROOT = Path(__file__).resolve().parents[3]
+GUIDE = ROOT / "docs/commands.md"
 
 
 def test_each_completed_arrival_is_handled_once(tmp_path, monkeypatch):
@@ -44,3 +47,57 @@ def test_each_completed_arrival_is_handled_once(tmp_path, monkeypatch):
     assert [(row.get("peer"), row["id"]) for row in handled] == [("a", "1"), ("b", "1"), (None, "1")]
     ask(handled.append)
     assert len(handled) == 3
+
+
+def shown(heading):
+    """The shell blocks under one heading of the first guide."""
+    page = (ROOT / "docs/protocol/minimal-v2.md").read_text("utf-8")
+    (section,) = re.findall(rf"^## {heading}\n(.*?)^## ", page, re.M | re.S)
+    return re.findall(r"^```sh\n(.*?)^```", section, re.M | re.S)
+
+
+def shell(script, cwd):
+    return subprocess.run(["bash", "-ec", script], cwd=cwd, capture_output=True, encoding="utf-8", timeout=900)
+
+
+@pytest.fixture
+def receiver(built_cli, tmp_path, monkeypatch):
+    """The folder of the first guide, with its receiver running on the command of this checkout."""
+    if os.name == "nt":
+        pytest.skip("the guide is written for a shell on Linux or macOS")
+    monkeypatch.setenv("PATH", str(built_cli.parent), prepend=os.pathsep)
+    _install, serve, *_ = shown("Move files")
+    process = subprocess.Popen(
+        ["bash", "-ec", serve], cwd=tmp_path, stdout=subprocess.PIPE, encoding="utf-8", start_new_session=True
+    )
+    try:
+        assert process.stdout
+        assert any(json.loads(line)["event"] == "ready" for line in process.stdout), "serve ended before it was ready"
+        yield tmp_path / "peerdrop-test"
+    finally:
+        os.killpg(process.pid, signal.SIGTERM)
+        process.communicate()
+
+
+def test_the_first_guide_moves_a_file(receiver):
+    _install, _serve, send, check = shown("Move files")
+    done = shell(send + check, receiver)
+    assert done.returncode == 0, done.stderr
+    replies = [json.loads(line) for line in done.stdout.splitlines()]
+    assert [reply.get("state") for reply in replies] == [None, "arrived", "arrived"]
+    assert [path.name for path in (receiver / "inbox").iterdir()] == ["sample.bin"]
+
+
+@pytest.mark.skipif(
+    os.getenv("GITHUB_EVENT_NAME") not in ("schedule", "workflow_dispatch"),
+    reason="builds the released crate from crates.io, so it runs each night",
+)
+def test_the_first_guide_puts_the_released_library_into_a_program(receiver):
+    make, send, again = shown("Put a peer into an app")
+    sample = "head -c 1024 /dev/urandom > sample.bin\n"  # The job before this one leaves it.
+    done = shell(sample + make + send, receiver)
+    assert done.returncode == 0, done.stderr
+    assert "arrived: true" in done.stdout
+    done = shell(again, receiver)
+    assert (done.returncode, done.stdout.strip()) == (1, "arrived: false"), done.stderr
+    assert [path.name for path in (receiver / "app-inbox").iterdir()] == ["sample.bin"]

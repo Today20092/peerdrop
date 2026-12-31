@@ -10,6 +10,9 @@ REFERENCES = {
     "docs/versioning.md": ("`peerdrop` and `peerdrop-cli` ", ", tag `v", "| `peerdrop-local` | "),
     "docs/bindings/packages.md": ("pnpm add ./peerdrop-local-",),
     "site/src/data/compare.ts": ('release: "PeerDrop ',),
+    "site/src/data/build.ts": ('peerdrop = "',),
+    # Every version in the first guide is the release that it tells people to install.
+    "docs/protocol/minimal-v2.md": (),
 }
 
 
@@ -43,6 +46,8 @@ def pages():
                 text = with_version(text, f"| `{crate}` | ", manifest["package"]["version"], name)
             peer = tomllib.loads((registry.ROOT / "interop/python/pyproject.toml").read_text("utf-8"))
             text = with_version(text, "| `peerdrop-py` | ", peer["project"]["version"], name)
+        if name == "docs/protocol/minimal-v2.md":
+            text = re.sub(r"\b0\.[0-9]+\.[0-9]+\b", version, text)
         result[path] = text
     result[registry.OUT / "dashboard.md"] = "\n".join(registry.table(registry.directory())) + "\n"
     return result
