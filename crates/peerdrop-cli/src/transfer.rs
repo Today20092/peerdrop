@@ -1306,6 +1306,7 @@ async fn send_once(
     if !doubt.check.is_empty() && !can_offer(session.check(id).await, doubt, &mut saved)? {
         return Ok(Tried::Forgotten);
     }
+    let mut first = None;
     // Read file contents for digests only after connecting, resolving any
     // doubt and negotiating ranges. The offer must still prove saved files,
     // including ones changed without changing their length or time.
@@ -1317,10 +1318,23 @@ async fn send_once(
             outboards
                 .digest_retry_until(&mut items, &saved, until, &stopped)
                 .await;
+        } else if peer.code.is_none() {
+            first = Some(outboards);
+        // A code lets this device in once, so its session has to stay.
         } else if let Some(within) = v2.digests_pay(&items) {
-            outboards.digest_large(&mut items, within, stopped).await;
+            outboards.digest_large(&mut items, within, &stopped).await;
         }
     }
+    let session = match (session, first) {
+        (Sending::V2(v2), Some(outboards)) => {
+            let open = outboards.digest_far(v2, &mut items, stopped).await;
+            Sending::V2(match open {
+                Some(v2) => v2,
+                None => peer.dial_v2().await?,
+            })
+        }
+        (session, _) => session,
+    };
     let report = session
         .send(items, peer.link.token.as_ref(), options)
         .await?;

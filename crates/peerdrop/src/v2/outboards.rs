@@ -6,7 +6,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::pin::pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -14,6 +15,7 @@ use bytes::Bytes;
 use n0_future::boxed::BoxFuture;
 use tokio::time::Instant;
 
+use super::client::Session;
 use super::persistent::is_large;
 use super::ranges::GROUP;
 use super::tree::{Builder, outboard_len};
@@ -44,6 +46,8 @@ struct Cache {
     /// Paths currently being built by this handle, so concurrent requests for
     /// the same file share one build instead of hashing it twice.
     inflight: Mutex<HashMap<PathBuf, Arc<Inflight>>>,
+    /// Bytes of files read for outboards so far, to tell the pace.
+    read: AtomicU64,
 }
 
 #[derive(Default)]
@@ -138,6 +142,7 @@ impl Outboards {
                 ..Ledger::default()
             }),
             inflight: Mutex::default(),
+            read: AtomicU64::new(0),
         })))
     }
 
@@ -213,6 +218,55 @@ impl Outboards {
         let large = items.iter_mut().filter(|item| is_large(item));
         let until = Instant::now() + within;
         self.digest_each(large, false, until, &stop).await.0
+    }
+
+    /// [`digest_large`](Self::digest_large) for a first offer on `session`, as
+    /// long as that pays. `None` if it took longer than the other peer waits for
+    /// an offer: then this closed the session and read on. Connect again and
+    /// send `items`.
+    ///
+    /// Not for a session that cannot be opened twice, such as one of a spoken
+    /// code: use [`Session::digests_pay`] and `digest_large` there.
+    pub async fn digest_far(
+        &self,
+        session: Session,
+        items: &mut [Outgoing],
+        stop: impl Fn() -> bool,
+    ) -> Option<Session> {
+        let (Some(waits), Some(worth)) = (session.digests_pay(items), session.digests_worth(items))
+        else {
+            return Some(session);
+        };
+        let mut session = Some(session);
+        let close = || session.take().map_or((), Session::close);
+        self.read_on(items, waits, worth, close, stop).await;
+        session
+    }
+
+    /// Reads for `waits`, and then until `worth` after `close`, if that will do
+    /// at the pace so far.
+    async fn read_on(
+        &self,
+        items: &mut [Outgoing],
+        waits: Duration,
+        worth: Duration,
+        close: impl FnOnce(),
+        stop: impl Fn() -> bool,
+    ) {
+        let large = items.iter().filter(|item| is_large(item));
+        let size: u64 = large.filter_map(|item| item.item.size).sum();
+        // shortcut: another transfer's reads count too. Then this may read on in
+        // vain, for `worth` at most. Count for each call if apps run many at once.
+        let before = self.0.read.load(Relaxed);
+        let mut reading = pin!(self.digest_large(items, worth, stop));
+        if tokio::time::timeout(waits, &mut reading).await.is_ok() {
+            return;
+        }
+        let read = self.0.read.load(Relaxed) - before;
+        if read > 0 && waits.mul_f64(size as f64 / read as f64) <= worth {
+            close();
+            reading.await;
+        }
     }
 
     /// Spend one digest budget on the unfinished files first. `saved` holds
@@ -491,7 +545,7 @@ impl Cache {
         };
 
         // Phase 2 (unlocked): stream the file and write batched hash pairs.
-        let built = write_outboard(file, &outboard, size, PAIR_BATCH, gone);
+        let built = write_outboard(file, &outboard, size, PAIR_BATCH, gone, &self.read);
         if let Err(error) = built {
             drop(outboard);
             if fs::remove_file(&draft).is_err() {
@@ -620,6 +674,7 @@ fn write_outboard(
     size: u64,
     batch: usize,
     gone: &AtomicBool,
+    read: &AtomicU64,
 ) -> io::Result<()> {
     let mut tree = Builder::new(size);
     let mut buf = vec![0; 256 * 1024];
@@ -629,6 +684,7 @@ fn write_outboard(
     loop {
         abandoned(gone)?;
         let n = file.read(&mut buf)?;
+        read.fetch_add(n as u64, Relaxed);
         tree.push(&buf[..n], &mut pairs).map_err(grew)?;
         // Tree order is not disk order. Batching 4096 pairs (256 KiB on disk)
         // covers ~64 MiB of input and writes mostly contiguous runs.
@@ -721,6 +777,53 @@ mod tests {
 
     fn counts(outboards: &Outboards) -> usize {
         lock(&outboards.0.making).counts
+    }
+
+    /// How a first read ends that has `read` bytes when the other peer has
+    /// waited long enough: whether it closed the session, and has the digest.
+    async fn first_read(read: u64) -> (bool, bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let outboards = Outboards::open(dir.path().join("cache"), 1 << 20).unwrap();
+        let path = dir.path().join("large");
+        File::create(&path).unwrap().set_len(8 << 20).unwrap();
+        let mut items = from_paths(&[path]).unwrap().items;
+        let closed = Arc::new(AtomicBool::new(false));
+        let go_on = Arc::new(AtomicBool::new(false));
+        let (cache, go, original) = (
+            outboards.clone(),
+            go_on.clone(),
+            open_of(&mut items[0]).clone(),
+        );
+        *open_of(&mut items[0]) = Arc::new(move || {
+            cache.0.read.fetch_add(read, Relaxed);
+            while !go.load(Relaxed) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            original()
+        });
+        let close = || {
+            closed.store(true, Relaxed);
+            go_on.store(true, Relaxed);
+        };
+        let (waits, worth) = (Duration::from_millis(100), Duration::from_secs(60));
+        outboards
+            .read_on(&mut items, waits, worth, close, || false)
+            .await;
+        go_on.store(true, Relaxed);
+        (closed.load(Relaxed), items[0].item.blake3.is_some())
+    }
+
+    /// The other peer waits 30 s for an offer. A longer first read used to stop
+    /// at 15 s, and the file then had one stream (#291).
+    #[tokio::test]
+    async fn a_long_first_read_goes_on_without_the_session() {
+        assert_eq!(first_read(1 << 20).await, (true, true));
+    }
+
+    #[tokio::test]
+    async fn a_first_read_that_would_take_too_long_stops_as_before() {
+        assert_eq!(first_read(1 << 10).await, (false, false), "too slow");
+        assert_eq!(first_read(0).await, (false, false), "nothing yet");
     }
 
     #[tokio::test]
@@ -997,7 +1100,7 @@ mod tests {
                 .create_new(true)
                 .open(&out_path)
                 .unwrap();
-            write_outboard(&src, &dst, len as u64, batch, &gone).unwrap();
+            write_outboard(&src, &dst, len as u64, batch, &gone, &AtomicU64::new(0)).unwrap();
             drop(dst);
             assert_eq!(fs::read(&out_path).unwrap(), expected, "batch {batch}");
         }
