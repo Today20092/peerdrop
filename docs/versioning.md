@@ -45,7 +45,7 @@ An annotated tag on GitHub starts publication of the command archives. The two c
    ```sh
    git tag -a --cleanup=verbatim -F ../peerdrop-VERSION.md vVERSION && git push origin refs/tags/vVERSION
    ```
-3. The `package` workflow builds and tries the archive of every system. Only if all pass does it publish them, with the two installers. Done when `gh release view vVERSION` shows 12 files.
+3. The `package` workflow builds and tries the archive of every system, and refuses stale compatibility reports. Only if all pass does it publish them, with the two installers. Done when `gh release view vVERSION` shows 12 files.
 
 If a release is broken, withdraw the affected archives and follow the registry checklist below for any published crates. Removing the GitHub release makes the latest installer use the preceding release. For `0.3.2` that is `0.3.1`, which speaks the same frozen protocol. Rolling back `0.3.0` to `0.2.0` returns to the draft. Publish the fix under a new version and keep the old tag intact.
 
@@ -84,7 +84,19 @@ At the `v0.3.0` tag, `contract_blake3` is `4bd5b7981a183a0663c3e8f174b80640c6678
 
 The last reviewed inputs have `contract_blake3` `737f4b97255a7ee786a0fb80e6d02a3a26906a630e4816367e6ce45248e4a9a9`. Since `v0.3.0` they add the signed statements of the experiment `x-peerdrop-hold`, the messages that give and withdraw permission or ask for room, and the rules for sealing and opening a file locally. These changes cover §11.11, its conformance rule, its vectors and its reserved name. They also add one vector of `x-relay-list`, which refuses an entry written as a list. Sections 11.2 and 11.3 now point to the draft TCP binding, and `x-lan-tcp` is reserved for its pairing field. Every rule, field and vector of the baseline is unchanged.
 
-CI compares the current inputs with this second value. If it changes, inspect the changes to the specification, schema, rules and vectors. Keep the tag's original digest. For a permitted extension, document the new digest and its scope, update the test to use the reviewed revision and repeat the compatibility checks. A new digest alone says nothing about whether an old peer still works.
+CI compares the current inputs with this second value. If it changes, inspect the changes to the specification, schema, rules and vectors. Keep the tag's original digest. For a permitted extension, document the new digest and its scope, update the test to use the reviewed revision, regenerate the vectors and run the compatibility comparison. That pull request carries the new digest, matching vectors and a regenerated dashboard and badges:
+
+```sh
+uv run --frozen --project interop/python python interop/python/registry.py --table --badges docs/protocol/compatibility/badges > docs/protocol/compatibility/dashboard.md
+```
+
+It carries no compatibility reports; the old ones show as `historical`. Refresh them in one regular pull request: download the six reports that CI's `compatibility` job made for a main commit into `docs/protocol/compatibility/` and run:
+
+```sh
+uv run --frozen --project interop/python python interop/python/compatibility.py --write-docs
+```
+
+The [package workflow](https://github.com/Today20092/peerdrop/blob/main/.github/workflows/package.yml) refuses a release when a committed report's `contract_blake3` differs from the current digest. A new digest alone says nothing about whether an old peer still works.
 
 - A new feature must be a new capability, which a peer without it ignores. [The way in](extensions.md) is the same for everybody.
 - A change that makes two version 2 peers fail together needs version 3, with a new name on the wire.

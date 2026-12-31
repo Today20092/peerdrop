@@ -3,9 +3,9 @@
 import json
 
 import pytest
-from compatibility import OUT, PRIVATE, REPORTS, published, readme, stored
+from compatibility import ALL_REPORTS, OUT, PRIVATE, REPORTS, published, readme, stale_reports, stored
 from jsonschema import Draft202012Validator
-from kit import REPORT
+from kit import REPORT, contract
 
 
 @pytest.mark.parametrize("name", REPORTS)
@@ -35,6 +35,15 @@ def test_the_page_says_what_the_reports_say():
     page = (OUT / "README.md").read_text("utf-8")
     assert page == readme(stored())
     assert not PRIVATE.search(page)
+
+
+def test_stale_reports_are_named(tmp_path):
+    for name in ALL_REPORTS:
+        (tmp_path / f"{name}.json").write_text(json.dumps({"kit": {"contract_blake3": contract()}}), "utf-8")
+    assert stale_reports(tmp_path) == []
+    (tmp_path / "peerdrop-py.json").write_text(json.dumps({"kit": {"contract_blake3": "0" * 64}}), "utf-8")
+    (tmp_path / "browser-durable.json").unlink()
+    assert stale_reports(tmp_path) == ["peerdrop-py", "browser-durable"]
 
 
 def failing(reason="x"):

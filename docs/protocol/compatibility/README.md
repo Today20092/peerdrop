@@ -125,9 +125,23 @@ Record the OS build, interfaces, policy, transfer result and capture summary for
 
 Checks are single tests. Rules are the [rules of the protocol by role](../conformance/rules-v2.md), and one rule may need many checks.
 
-## Make them again
+## Make the reports again
 
-You need [uv](https://docs.astral.sh/uv/), [Rust](https://rustup.rs) and a C compiler. From a clean checkout, run:
+A pull request that changes a protocol rule does not make these reports. It carries the new contract digest, matching vectors, and regenerated dashboard and badges. The old reports stay as they are and show as `historical`. Regenerate the dashboard and badges after the digest or a report changes with one command from the checkout root:
+
+```sh
+uv run --frozen --project interop/python python interop/python/registry.py --table --badges docs/protocol/compatibility/badges > docs/protocol/compatibility/dashboard.md
+```
+
+To refresh the published reports from CI's own result, download the six reports that the `compatibility` job made for a main commit (its `head` reports), put them in `docs/protocol/compatibility/`, and run one command:
+
+```sh
+uv run --frozen --project interop/python python interop/python/compatibility.py --write-docs
+```
+
+It rewrites this page, `dashboard.md` and `badges/` from those reports. Open the result as one regular pull request, not the rule pull request.
+
+You can also make the reports locally. You need [uv](https://docs.astral.sh/uv/), [Rust](https://rustup.rs) and a C compiler. From a clean checkout, run:
 
 ```sh
 uv run --frozen --project interop/python python interop/python/compatibility.py
