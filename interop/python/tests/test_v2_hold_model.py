@@ -281,7 +281,7 @@ class HolderMachine(RuleBasedStateMachine):
         stored = self.stored(p.sender, p.hold_id)
         path = self.path_of(p.sender, p.hold_id)
         ok = (
-            reply.get("state") == "held"
+            reply.get("state") in ("held", "standby")
             and reply.get("sealed_blake3") == digest
             and stored is not None
             and "evidence" in stored
@@ -475,12 +475,12 @@ class HolderMachine(RuleBasedStateMachine):
                 "sender": p.sender,
                 "upload_id": p.request["upload_id"],
                 "sealed_blake3": ev["digest"],
-                "standby": False,
+                "standby": self.placements.index(p) % 2 == 1,
                 "envelope": ev["envelope"],
                 "proof": ev["proof"],
             }
             reply, _ = self.answer(req, p.sender)
-            if reply and reply.get("state") == "held":
+            if reply and reply.get("state") in ("held", "standby"):
                 self.check_held(p, reply)
                 self.held[(p.sender, p.hold_id)] = p
                 p.seen_held = True
@@ -700,6 +700,7 @@ def test_hold_sender_model(tmp_path, monkeypatch):
         f.flush()
         s, _, id, _, _ = setup(tmp_path / "sender", f)
         s.seal_file(id, SENDER, VERSION, f, BytesIO())
+    s.uploaded(id)
     assert s.commit(id, proxy.wall()) is not None
     for reopened in (s, Placements(tmp_path / "sender")):
         for now in (proxy.wall(), proxy.wall() + 60_000, proxy.wall() - 60_000):

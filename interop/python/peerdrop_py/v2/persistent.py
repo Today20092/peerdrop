@@ -305,6 +305,8 @@ class Session:
                 elif message["op"] == "stop":
                     self._reserved.pop(message["hold_id"], None)
                 await control.say(reply)
+                # A sender renews its standby as long as its direct attempt runs.
+                reserved |= (reply["op"], reply["state"]) == ("commit", "standby")
             return reserved
         known = bool(peer.trust.paired(recipient))
         reply = peer.holds.answer(message, peer.id, recipient, known)
@@ -396,8 +398,13 @@ class Session:
                 raise Malformed("not a reply to this")
             return reply
 
-    async def upload_hold(self, id, snapshot, source):
-        """Explicit consent for this upload or resume. Never reserves again after a possible commit."""
+    async def upload_hold(self, id, snapshot, source, *, standby=False, wishes=None):
+        """Explicit consent for this upload or resume. Never reserves again after a possible commit.
+
+        `standby`: this sender tries the recipient directly meanwhile (§11.11). It then goes on with
+        `commit_hold`, also if this returns `reserved`: the holder has the file, but does not know
+        standby, so it was not told yet that the file is whole. `wishes`, a `pause.Stops`, stops this
+        upload. After a `pause` the holder keeps what arrived for a while."""
         from .send import Sending
         from .upload import SealedReader
 
@@ -406,6 +413,8 @@ class Session:
         p = placements.all()[id]
         if p["holder"] != self.negotiated.peer_id:
             raise ValueError("a placement at another holder")
+        if p.get("commit_sent") and p["state"] in ("reserved", "standby"):
+            return await self.commit_hold(id, standby=standby)
         if p.get("commit_sent") or p.get("confirmed") or p["state"] == "stopping":
             return await self.settle_hold(id)
         due = placements.due(id)
@@ -417,6 +426,8 @@ class Session:
                 return None
             if placements.all()[id]["state"] != "reserved":
                 return await self.settle_hold(id)
+            if p.get("uploaded"):
+                return await self.commit_hold(id, standby=standby)
         request = p["request"]
         reply = await self._ask_hold(request)
         if not reply or not placements.heard(request, reply):
@@ -439,11 +450,22 @@ class Session:
             return SealedReader(lambda: placements.segments(id, seed, snapshot, source))
 
         sending = Sending(self.peer, offer, {"0": open_file}, False)
-        await sending.attempt(self.run_sending(sending))
+        await sending.attempt(self.run_sending(sending, wishes=wishes))
         if not sending.whole.get("0") or sending.results.get("0", {}).get("status") != "saved":
             return None
-        commit = placements.commit(id)
-        if not commit or not placements.heard(commit, await self._ask_hold(commit)):
+        placements.uploaded(id)
+        return await self.commit_hold(id, standby=standby)
+
+    async def commit_hold(self, id, *, standby=False) -> str | None:
+        """As the sender, after the whole upload: what the holder does with the file. With `standby` it
+        does not present it for 60 seconds, so call this about every 20 while the direct attempt runs.
+        Without, it presents it from now on, and that is for good. Its state after that, or None
+        without a reply. After a direct save, or a no of the recipient's person, stop it instead."""
+        placements = self.peer.placements
+        if placements.all()[id]["holder"] != self.negotiated.peer_id:
+            raise ValueError("a placement at another holder")
+        commit = placements.commit(id, standby=standby)
+        if commit and not placements.heard(commit, await self._ask_hold(commit)):
             return None
         if placements.all()[id]["state"] == "stopping":
             return await self.settle_hold(id)

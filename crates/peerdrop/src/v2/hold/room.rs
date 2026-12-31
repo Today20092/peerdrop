@@ -23,6 +23,8 @@ use crate::v2::Trust;
 
 /// How long a reservation lasts without an upload: 15 minutes.
 pub const RESERVE_MS: u64 = 900_000;
+/// How long a copy on standby is not presented after its last renewal.
+const STANDBY: std::time::Duration = std::time::Duration::from_secs(60);
 /// The latest deadline of a placement from its reservation: 30 days.
 const MAX_DEADLINE_MS: u64 = 2_592_000_000;
 
@@ -129,6 +131,9 @@ struct Upload {
     idle_ms: u64,
     digest: Option<String>,
     committed: Option<super::seal::Evidence>,
+    /// The sender tries the recipient itself, so this complete copy waits.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    standby: bool,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -171,10 +176,13 @@ impl Placed {
     fn reply(&self, op: &str) -> HoldMessage {
         let state = match &self.upload {
             None => RESERVED,
+            Some(u) if u.standby => "standby",
             Some(u) if u.committed.is_some() => "held",
             Some(_) => "partial",
         };
         HoldMessage {
+            // Says that this holder can keep a copy on standby.
+            standby: matches!(state, RESERVED | "partial").then_some(true),
             reserve_until_ms: self.upload.is_none().then_some(self.reserve_until_ms),
             expires_at_ms: Some(self.expires_at_ms),
             upload_id: self.upload.as_ref().map(|_| self.upload_id.clone()),
@@ -439,7 +447,8 @@ impl State {
         let mut shelf = self.shelf()?;
         let before = (shelf.placed.len(), shelf.ended.len());
         self.check_files(&mut shelf)?;
-        let ticked = self.count_idle(&mut shelf, Instant::now());
+        let now = Instant::now();
+        let ticked = self.count_idle(&mut shelf, now) | self.end_standby(&mut shelf, now);
         // The attempt that a stop waited for is over.
         let sending = |p: &Placed| {
             let file = p.upload.as_ref().map(|u| u.file);

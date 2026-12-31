@@ -239,6 +239,8 @@ def test_restart_after_commit(tmp_path, stop):
         assert resumed.read(111) == first
         sealed = first + resumed.read(8192)
         assert resumed.read(1) == b""
+        assert s.commit(id) is None  # nothing was uploaded yet
+        s.uploaded(id)
         commit = s.commit(id)
         assert commit and commit["sealed_blake3"] == blake3(sealed).hexdigest()
     now = holding.now_ms()

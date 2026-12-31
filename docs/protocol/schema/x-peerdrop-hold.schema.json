@@ -96,7 +96,7 @@
       "properties": {"hold_id": {"type": "string"}, "sender": {"type": "string"}}
     },
     "reserved": {
-      "description": "An upload-capable H echoes upload_id. After a possible commit this answer to status means the upload was lost.",
+      "description": "An upload-capable H echoes upload_id. One that supports standby adds `standby: true`, here and to `partial`. After a possible commit this answer to status means the upload was lost.",
       "$ref": "#/$defs/placement",
       "required": ["state", "reserve_until_ms", "expires_at_ms"],
       "properties": {
@@ -194,10 +194,10 @@
           "$ref": "#/$defs/placement",
           "required": ["state", "upload_id", "expires_at_ms"],
           "properties": {
-            "op": {"enum": ["reserve", "status", "commit"]}, "state": {"enum": ["partial", "held"]},
+            "op": {"enum": ["reserve", "status", "commit"]}, "state": {"enum": ["partial", "held", "standby"]},
             "upload_id": {"type": "string"}, "expires_at_ms": {"type": "integer"}
           },
-          "if": {"properties": {"state": {"const": "held"}}},
+          "if": {"properties": {"state": {"enum": ["held", "standby"]}}},
           "then": {"required": ["sealed_blake3"], "properties": {"sealed_blake3": {"type": "string"}}}
         },
         {

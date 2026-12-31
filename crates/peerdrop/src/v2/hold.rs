@@ -18,7 +18,10 @@
 //! For an immutable file, use [`State::place_hold_file`](crate::state::State::place_hold_file)
 //! and [`Persistent::upload_hold`](super::Persistent::upload_hold) with the same snapshot.
 //! On resume the sender rereads and seals the prefix to check it. Only [`HoldState::Held`]
-//! confirms custody. H checks [`seal::Evidence::check`].
+//! and [`HoldState::Standby`] confirm custody. H checks [`seal::Evidence::check`].
+//!
+//! S can try R itself meanwhile, with the copy on standby. Then
+//! [`Persistent::commit_hold`](super::Persistent::commit_hold) renews that and ends it.
 //!
 //! When H meets R, it brings each file of [`State::held_for`](crate::state::State::held_for)
 //! with [`Persistent::deliver_hold`](super::Persistent::deliver_hold). R answers
