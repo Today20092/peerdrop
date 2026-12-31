@@ -345,7 +345,7 @@ impl Outboards {
             let root = match offered {
                 Some(root) => root,
                 None if built => parts.root,
-                None => hash_file(&parts.files.0, size, &flag)?,
+                None => hash_file(&parts.files.0, size, &flag, &cache.read)?,
             };
             if parts.root == root {
                 return Ok(Some(parts));
@@ -373,12 +373,19 @@ impl Outboards {
 async fn current_digest(on_disk: OnDisk, size: u64) -> io::Result<blake3::Hash> {
     let gone = Gone(Arc::default());
     let flag = gone.0.clone();
-    tokio::task::spawn_blocking(move || hash_file(&(on_disk.open)()?, size, &flag))
-        .await
-        .map_err(io::Error::other)?
+    tokio::task::spawn_blocking(move || {
+        hash_file(&(on_disk.open)()?, size, &flag, &AtomicU64::new(0))
+    })
+    .await
+    .map_err(io::Error::other)?
 }
 
-fn hash_file(mut file: &File, size: u64, gone: &AtomicBool) -> io::Result<blake3::Hash> {
+fn hash_file(
+    mut file: &File,
+    size: u64,
+    gone: &AtomicBool,
+    read: &AtomicU64,
+) -> io::Result<blake3::Hash> {
     let mut hash = blake3::Hasher::new();
     let mut buf = vec![0; size.saturating_add(1).min(256 * 1024) as usize];
     let mut left = size;
@@ -396,6 +403,7 @@ fn hash_file(mut file: &File, size: u64, gone: &AtomicBool) -> io::Result<blake3
             return Err(io::Error::other("the file changed"));
         }
         hash.update(&buf[..n]);
+        read.fetch_add(n as u64, Relaxed);
         left -= n as u64;
     }
 }
@@ -818,6 +826,19 @@ mod tests {
     #[tokio::test]
     async fn a_long_first_read_goes_on_without_the_session() {
         assert_eq!(first_read(1 << 20).await, (true, true));
+    }
+
+    /// A file with an index is read again in full, so its pace counts too.
+    #[tokio::test]
+    async fn reading_a_file_that_has_an_index_counts_for_the_pace() {
+        let dir = tempfile::tempdir().unwrap();
+        let outboards = Outboards::open(dir.path().join("cache"), 1 << 20).unwrap();
+        let paths = write(dir.path(), 1, 100_000);
+        for sent in 1..=2 {
+            let mut items = from_paths(&paths).unwrap().items;
+            assert!(outboards.digest(&mut items[0]).await.unwrap());
+            assert_eq!(outboards.0.read.load(Relaxed), sent * 100_000);
+        }
     }
 
     #[tokio::test]
