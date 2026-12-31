@@ -205,6 +205,12 @@ one byte or removing the package gave `unavailable` on the next call. An upload
 already running finished after removal. Separate hostile helpers exposed the
 [limits of process cleanup](../../bindings/local-adapters.md#trust-and-removal).
 
+## croc fetch
+
+At `afdf8f5c`, a [second newcomer](https://github.com/Today20092/peerdrop/issues/200#issuecomment-8245803164)
+used the guide alone to fetch 4,096 bytes and an empty file with croc 11.7.5 over
+Ubuntu loopback. Both files matched, and all six failure cases behaved as predicted.
+
 ## Limits found during review
 
 An initial run lost the upload handle when the launcher had closed stdin.

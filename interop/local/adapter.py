@@ -198,7 +198,7 @@ def closing(handle):
         CloseHandle(handle)
 
 
-def resume(pid):
+def resume(pid, before_resume):
     """Let a suspended process run. Popen keeps no handle of its first thread, so look for it."""
     with closing(CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)) as threads:
         entry = ThreadEntry(size=ctypes.sizeof(ThreadEntry))
@@ -206,6 +206,7 @@ def resume(pid):
         while found:
             if entry.process == pid:
                 with closing(OpenThread(THREAD_SUSPEND_RESUME, False, entry.thread)) as thread:
+                    before_resume()
                     checked(ResumeThread(thread))
                 return
             found = Thread32Next(threads, ctypes.byref(entry))
@@ -213,7 +214,7 @@ def resume(pid):
 
 
 @contextmanager
-def confined(child):
+def confined(child, before_resume=lambda: None):
     """End the helper and the programs that it started when the block ends."""
     if sys.platform != "win32":
         try:
@@ -231,7 +232,7 @@ def confined(child):
             with closing(OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, False, child.pid)) as process:
                 checked(AssignProcessToJobObject(job, process))
             try:
-                resume(child.pid)
+                resume(child.pid, before_resume)
                 yield
             finally:
                 TerminateJobObject(job, 1)
@@ -306,6 +307,15 @@ def consume(child, outputs, deadline, stopped):
     return line(bytes(buffers.pop("reply"))), buffers
 
 
+class CancelledBeforeStart(Exception):
+    """No helper code has run, even if Windows already holds a suspended process."""
+
+
+def check_start(deadline, stopped):
+    if stopped() or monotonic() >= deadline:
+        raise CancelledBeforeStart
+
+
 def exchange(source, operation, items, deadline, stopped):
     with workspace() as work, ExitStack() as stack:
         # Execute the verified snapshot. A replacement needs a new approval.
@@ -330,6 +340,8 @@ def exchange(source, operation, items, deadline, stopped):
             streams.append({"slot": slot, **named(handle), "size": item.size})
             handles.append(handle)
         request = json.dumps({"v": 1, "op": operation, "items": streams}).encode() + b"\n"
+        inheritance = inherit(streams)
+        check_start(deadline, stopped)
         with subprocess.Popen(
             [sys.executable, "-I", "-B", script],
             stdin=subprocess.PIPE,
@@ -337,9 +349,9 @@ def exchange(source, operation, items, deadline, stopped):
             stderr=subprocess.DEVNULL,
             cwd=work,
             env=ENVIRONMENT,
-            **inherit(streams),
+            **inheritance,
         ) as child:
-            with confined(child):
+            with confined(child, before_resume=lambda: check_start(deadline, stopped)):
                 for handle in handles:
                     handle.close()
                 if child.stdin is None:
@@ -372,9 +384,8 @@ def transfer(approved, selection, requirements, items, *, consent, stopped=lambd
             return "unsupported", ()
         if item.source is not None and not item.matches(item.source):
             return "changed", ()
-    if monotonic() >= deadline or stopped():
-        return "cancelled", ()
     try:
+        check_start(deadline, stopped)
         reply, data = exchange(source, info["operation"], items, deadline, stopped)
         if set(reply) == {"v", "state"}:
             state = reply["state"]
@@ -384,6 +395,8 @@ def transfer(approved, selection, requirements, items, *, consent, stopped=lambd
                 return "acknowledged", ()
             if not upload and state == "received" and all(item.matches(data[i]) for i, item in enumerate(items)):
                 return "received", tuple(bytes(data[i]) for i in range(len(items)))
+    except CancelledBeforeStart:
+        return "cancelled", ()
     except (OSError, ValueError, RecursionError, subprocess.TimeoutExpired):
         pass
     # A late cancellation, a crash or an empty reply cannot prove the remote stopped.
