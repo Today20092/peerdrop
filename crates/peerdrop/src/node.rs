@@ -906,7 +906,7 @@ impl Node {
     }
 }
 
-/// Ask for fresh measurements when a previously working volunteer goes away.
+/// Ask for fresh measurements while the home relay cannot be reached.
 fn follow_home(endpoint: &Endpoint, map: RelayMap) -> Arc<n0_future::task::AbortOnDropHandle<()>> {
     use iroh::Watcher;
 
@@ -915,25 +915,19 @@ fn follow_home(endpoint: &Endpoint, map: RelayMap) -> Arc<n0_future::task::Abort
     let watch = async move {
         let mut homes = endpoint.home_relay_status();
         let mut current = homes.get();
-        let mut live = None;
         let mut last = None;
         loop {
-            if let Some(connected) = current.iter().find(|s| s.is_connected()) {
-                live = Some(connected.url().clone());
-            }
-            let lost = current
-                .iter()
-                .any(|s| !s.is_connected() && Some(s.url()) == live.as_ref());
+            // Its error says that it is lost. That it was connected may pass between two looks (#446).
+            let failed = current.iter().find(|s| s.last_error().is_some());
+            let lost = failed.and_then(|s| Some((s.url().clone(), map.get(s.url())?)));
             tokio::select! {
                 biased;
                 changed = homes.updated() => match changed {
                     Ok(next) => current = next,
                     Err(_) => return,
                 },
-                () = probe_due(&mut last), if lost => {
-                    if let Some(url) = live.take()
-                        && let Some(config) = map.get(&url)
-                    {
+                () = probe_due(&mut last), if lost.is_some() => {
+                    if let Some((url, config)) = lost {
                         // shortcut: iroh 1.6 probes again when it replaces a relay. Recheck on upgrade.
                         endpoint.insert_relay(url, config).await;
                     }
@@ -947,8 +941,8 @@ fn follow_home(endpoint: &Endpoint, map: RelayMap) -> Arc<n0_future::task::Abort
     Arc::new(n0_future::task::AbortOnDropHandle::new(task))
 }
 
-/// Probe immediately on the first loss. A second loss within 15 seconds
-/// waits out the interval unless the relay reconnects first.
+/// Probe immediately on the first loss, then every 15 seconds until a relay
+/// is connected. A second loss within 15 seconds waits out the interval.
 async fn probe_due(last: &mut Option<n0_future::time::Instant>) {
     use n0_future::time::{Instant, sleep_until};
 
