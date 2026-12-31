@@ -133,11 +133,11 @@ random search thin, so both models also play a few fixed lists of steps
 
 ```sh
 # Short fixed runs (part of normal checks; Rust about 10 s, Python about 20 s)
-cargo test --locked -p peerdrop --test v2_pair model::
+PEERDROP_TEST_LOOPBACK=1 cargo test --locked -p peerdrop --test v2_pair model::
 uv run --frozen --project interop/python pytest interop/python/tests/test_v2_pairing_model.py -q
 
 # Long random runs
-PAIRING_MODEL_SEED=123456 PAIRING_MODEL_SECONDS=540 cargo test --locked -p peerdrop --test v2_pair model::pairing_model_long -- --ignored --exact --nocapture
+PAIRING_MODEL_SEED=123456 PAIRING_MODEL_SECONDS=540 PEERDROP_TEST_LOOPBACK=1 cargo test --locked -p peerdrop --test v2_pair model::pairing_model_long -- --ignored --exact --nocapture
 PAIRING_MODEL_SEED=123456 PAIRING_MODEL_SECONDS=540 uv run --frozen --project interop/python pytest interop/python/tests/test_v2_pairing_model.py::test_pairing_model_long -q -s
 ```
 

@@ -204,10 +204,8 @@ class PairingMachine(RuleBasedStateMachine):
             else:
                 end = "paired"
 
-        said = {"label": people.their_label, "replace": people.theirs == "replace"}
+        said = {"label": people.their_label, "replace": bool(replaces["theirs"])}
         to.device.answers[me] = {"no": None, "hang_up": "waits"}.get(people.theirs, said)
-        if said["replace"] and not warned:
-            said["replace"] = False
 
         async def confirm(number, _):
             numbers.append(number)
@@ -444,6 +442,12 @@ FIXED = {
         ("wrong_code", (1, 0), YES),
         ("restart", (1, 0), YES),
         ("pair_code", (2, 0), YES),
+    ],
+    "a_joiner_remembers_its_tries_after_a_restart": [
+        ("open_code", (1, 0), YES),
+        ("pair_code", (1, 0), YES),
+        ("restart", (0, 1), YES),
+        ("pair_code", (1, 0), YES),
     ],
     "an_unpaired_peer_stays_out": [
         ("pair_qr", (1, 0), YES),

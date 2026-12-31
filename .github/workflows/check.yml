@@ -209,6 +209,7 @@ jobs:
             rust: -p peerdrop --test v2_pair model::pairing_model_long
     env:
       CARGO_INCREMENTAL: "0"
+      PEERDROP_TEST_LOOPBACK: "1"
       MODEL: ${{ matrix.model }}
       RUST_TEST: ${{ matrix.rust }}
     steps:

@@ -32,4 +32,5 @@ model expects, with the right labels.
    token lets its holder in whether or not it is paired, or was unpaired.
 
 The Python model replaces the slow password function of a code by a quick one.
-`spake2-v2.json` checks the real one.
+`spake2-v2.json` checks the real one. The Python peer has no function that closes
+its codes, so only the Rust model checks that part of rule 2.

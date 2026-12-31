@@ -773,6 +773,13 @@ fn fixed_steps() {
             (CloseCodes, (1, 0), yes),
             (PairCode, (1, 0), yes),
         ],
+        // The one that typed the code forgets no try.
+        vec![
+            (OpenCode, (1, 0), yes),
+            (PairCode, (1, 0), yes),
+            (Restart, (0, 1), yes),
+            (PairCode, (1, 0), yes),
+        ],
         // An unpaired peer stays out.
         vec![
             (PairQr, (1, 0), yes),
