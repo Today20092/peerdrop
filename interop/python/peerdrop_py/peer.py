@@ -377,6 +377,32 @@ def partials_in(root: Path) -> Path:
     return folder
 
 
+def remove_partials(*partials: Path):
+    """Leaves nothing of them that a later attempt could go on from."""
+    for partial in partials:
+        try:
+            partial.unlink(missing_ok=True)
+        except OSError:  # Windows removes none that is open
+            with suppress(OSError):
+                os.truncate(partial, 0)
+
+
+async def to_disk(sync, *partials: Path):
+    """Runs `sync` in a thread. If the disk refuses, the partials go: it may say yes the second time,
+    with those bytes gone. A cancel waits for the answer, or nobody would hear of a refusal."""
+    work, cancelled = asyncio.ensure_future(asyncio.to_thread(sync)), None
+    while not work.done():
+        try:
+            await asyncio.wait({work})
+        except asyncio.CancelledError as e:
+            cancelled = e
+    if work.exception():
+        remove_partials(*partials)
+    if cancelled:
+        raise cancelled
+    work.result()
+
+
 def mark(file: Path) -> bool:
     """Marks a file from somebody else, before it has its name (v2 §9.2.1). False if the disk has
     no place for the mark; any other failure keeps the file from its final name."""
@@ -1302,7 +1328,7 @@ class Peer:
                     f.seek(offset)
                     write = self._writer(f, inc, item)
                     await rules.read_file_body(stream.read, length, item, offset, hasher, write)
-                    await asyncio.to_thread(os.fsync, f.fileno())
+                    await to_disk(lambda: os.fsync(f.fileno()), partial)
                 # Nothing from here to the return waits, so a cancel cannot come in between.
                 intend = self._intend(inc, id, hasher.hexdigest())
                 self._move(partial, inc.root, inc.names[id], intend)

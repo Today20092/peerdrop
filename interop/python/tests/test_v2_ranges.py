@@ -9,7 +9,7 @@ from blake3 import blake3
 from peerdrop_py import rules
 from peerdrop_py.v2 import bao, fetch, receive, send
 from test_fixtures import cases
-from test_peer import Pair, run
+from test_peer import Pair, refuse_a_sync, run
 from test_v2_code import without_a_token
 from test_v2_contract import BAO, payload_of
 
@@ -234,6 +234,80 @@ def test_only_what_is_missing_or_damaged_comes_again(tmp_path, monkeypatch):
             assert sorted(sent) == [(2, 4), (5, 6)]
             assert [p.name for p in inbox.iterdir()] == ["file.bin"]
             assert (inbox / "file.bin").read_bytes() == file.read_bytes()
+
+    run(go())
+
+
+@pytest.mark.parametrize("ranged, paused", [(True, False), (True, True), (False, True)])
+def test_what_the_disk_refused_to_save_comes_again(tmp_path, monkeypatch, ranged, paused):
+    """The disk may say yes the second time, and the bytes are gone all the same."""
+    size, sent, real = 7 * GROUP + 100, [], send.Sending._send_range
+
+    async def send_range(self, item, range_):
+        sent.append(range_)
+        await real(self, item, range_)
+
+    monkeypatch.setattr(send.Sending, "_send_range", send_range)
+    monkeypatch.setattr(fetch, "PIECE", 2)
+    file = tmp_path / "file.bin"
+    file.write_bytes(blake3(b"").digest(length=size))
+
+    async def go():
+        async with Pair(tmp_path) as pair:
+            inbox = pair.a.inbox = tmp_path / "inbox"
+            pair.a.ask = lambda offer: asyncio.sleep(0, True)
+            link = rules.Link(pair.a.id, "push", [], without_a_token(pair.a).addrs, None)
+
+            async def push():
+                sent.clear()
+                out = await send.push(pair.b, link, [file], delivery="d", digests=ranged)
+                return [(i["status"], i.get("reason")) for i in out["items"]]
+
+            refused = refuse_a_sync(monkeypatch, inbox, pair.a.pause if paused else None)
+            assert await push() == [("paused", None) if paused else ("failed", "not_saved")]
+            assert refused and not [*inbox.rglob("*.part")]
+            assert await push() == [("saved", None)]
+            assert sorted(sent) == ([(0, 2), (2, 4), (4, 6), (6, 8)] if ranged else [])
+            assert pair.events[-1]["resumed"] == ({"1": 0} if ranged else {})
+            assert (inbox / "file.bin").read_bytes() == file.read_bytes()
+
+    run(go())
+
+
+def test_a_range_that_cannot_be_written_keeps_the_others(tmp_path, monkeypatch):
+    size, sent, taken = 7 * GROUP + 100, [], []
+    real, real_take = send.Sending._send_range, fetch.Fetch.take
+
+    async def send_range(self, item, range_):
+        sent.append(range_)
+        await real(self, item, range_)
+
+    async def take(self, range_, read, wrote):
+        if range_ == (2, 4) and len(taken) < 4:
+            while len(taken) < 3:
+                await asyncio.sleep(0.01)
+            taken.append(range_)
+            raise OSError("bad disk")
+        out = await real_take(self, range_, read, wrote)
+        taken.append(range_)
+        return out
+
+    monkeypatch.setattr(send.Sending, "_send_range", send_range)
+    monkeypatch.setattr(fetch.Fetch, "take", take)
+    monkeypatch.setattr(fetch, "PIECE", 2)
+    file = tmp_path / "file.bin"
+    file.write_bytes(blake3(b"").digest(length=size))
+
+    async def go():
+        async with Pair(tmp_path) as pair:
+            pair.a.inbox = tmp_path / "inbox"
+            pair.a.ask = lambda offer: asyncio.sleep(0, True)
+            link = rules.Link(pair.a.id, "push", [], without_a_token(pair.a).addrs, None)
+            for status in ("failed", "saved"):
+                sent.clear()
+                out = await send.push(pair.b, link, [file], delivery="d", digests=True)
+                assert [i["status"] for i in out["items"]] == [status]
+            assert sent == [(2, 4)]
 
     run(go())
 

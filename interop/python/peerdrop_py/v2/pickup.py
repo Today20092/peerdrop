@@ -456,7 +456,7 @@ class Taking:
                 await rules.read_file_body(stream.read, header.body_len, sealed, header.offset, self.sealed, write)
                 if self.plain.digest() != self.digest:
                     raise ItemFailed("hash_mismatch")
-                await asyncio.to_thread(os.fsync, f.fileno())
+                await shared.to_disk(lambda: os.fsync(f.fileno()), self.partial)
         except (ItemFailed, iroh.IrohError) as e:
             if self.serving.conn.close_reason() is not None:
                 raise Lost from e
