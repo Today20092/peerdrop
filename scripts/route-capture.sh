@@ -181,6 +181,15 @@ quiet off
 
 # The room taken, not the length: a file that comes in ranges is long at once.
 arrived() { du -s --block-size=1 b-inbox 2>/dev/null | cut -f1 || echo 0; }
+# What a retry did, when its check failed. The reply also holds an id and names,
+# so only these fields of it. The trace holds no name or address by design.
+# An unfinished file of full length came in ranges. Then only a digest of the
+# file lets the retry go on, and it has 2 s for that, before `offered`.
+explain_retry() { # name ms length-before room-before
+    echo "      the retry took $2 ms: $(grep -oE '"(ok|state|reason|resumed_bytes)":[^,}]*' "$1.again" | paste -sd' ')"
+    echo "      of $(stat -c %s big) bytes, the unfinished file had a length of $3 and took $4 on the disk"
+    echo "      $(sed -nE '/"progress"/d; s/^\{"at_ms":([0-9]+),"event":"([a-z_]+)".*/\2 at \1 ms/p' "$1.trace" 2>/dev/null | head -30 | paste -sd,)"
+}
 interrupted() { # name policy-of-a policy-of-b: blocks the direct way in the middle of big
     capture "$1"
     serve "$1.log" "$3"
@@ -203,9 +212,12 @@ interrupted() { # name policy-of-a policy-of-b: blocks the direct way in the mid
             until [ "$(grep -c '"asked"' "$1.log")" -gt 1 ]; do sleep 0.1; done
             b approve "$(grep '"asked"' "$1.log" | tail -1 | sed 's/.*"id":"\([^"]*\)".*/\1/')" > /dev/null
         ) &
-        a retry "$(sed 's/.*"id":"\([^"]*\)".*/\1/' "$1.out")" > "$1.again" 2>/dev/null || cat "$1.again"
+        local long="$(stat -c %s "$part" 2>/dev/null || echo 0)" room_before="$(arrived)" began="$(date +%s%3N)"
+        a retry "$(sed 's/.*"id":"\([^"]*\)".*/\1/' "$1.out")" --trace-out "$1.trace" > "$1.again" 2>/dev/null || cat "$1.again"
+        local took=$(($(date +%s%3N) - began))
         check "$1: back on the direct way the file arrives" cmp -s big b-inbox/big
         check "$1: with what was there before" grep -q '"resumed_bytes"' "$1.again"
+        grep -q '"resumed_bytes"' "$1.again" || explain_retry "$1" "$took" "$long" "$room_before"
         check "$1: and once" [ "$(find b-inbox -type f | wc -l)" = 1 ]
     fi
     stop_serve

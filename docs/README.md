@@ -11,7 +11,8 @@ Take the one that fits your job. The website shows the first three groups at [/d
 
 ## Build with it
 
-- [First verified transfer](protocol/minimal-v2.md) and [host application examples](bindings/application.md)
+- [First verified transfer](protocol/minimal-v2.md): move a file, put a peer into an app or write your own, each with a prompt, commands and a check
+- [Host application examples](bindings/application.md): a draft interface
 - [Try a host and child process](bindings/stdio.md) with a generated file
 - [Bundle LocalSend, Magic Wormhole or sendme in a Rust app](bindings/adapter-crates.md)
 - [Try the MCP tools over standard streams](bindings/mcp-stdio.md) with one generated transfer

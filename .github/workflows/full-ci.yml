@@ -39,6 +39,16 @@ jobs:
         run: brew list llvm >/dev/null 2>&1 || brew install llvm
       - run: uv run --frozen playwright install --with-deps chromium
         working-directory: interop/python
+      # tests/test_sdk_package.py compiles, packs and installs the TypeScript client with these.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: site/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: site/pnpm-lock.yaml
+      - run: pnpm --dir site install --frozen-lockfile
       - run: uv run --no-project python scripts/check.py --real-timeouts --no-site
       - name: Check the registry packages outside the workspace
         shell: bash

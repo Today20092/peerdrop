@@ -5,7 +5,7 @@ description: Build PeerDrop v2 (peer-to-peer file transfer) into an app, library
 
 # Build PeerDrop v2 into an app
 
-Start with `docs/protocol/minimal-v2.md` for the seven steps, JSON checks in five languages, a deliberately broken sender and a receiver restart. Keep implementation source out of independent build trials.
+Start with `docs/protocol/minimal-v2.md`: "Write your own peer" for the kit with a deliberately broken sender and a receiver restart, then the seven steps and JSON checks in five languages. Keep implementation source out of independent build trials.
 
 A **peer** is your program speaking `/peerdrop/2`. You build the smallest one first, prove it with the **verification kit**, then add one capability at a time. The kit plays the other side and judges; your own impression that it works does not count.
 

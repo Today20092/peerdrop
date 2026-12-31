@@ -62,7 +62,8 @@ jobs:
           git switch --detach FETCH_HEAD
           uv run --frozen --project interop/python python interop/python/release_docs.py
           git add -u -- crates/peerdrop/README.md crates/peerdrop-cli/README.md docs/versioning.md \
-            docs/bindings/packages.md docs/protocol/compatibility/dashboard.md site/src/data/compare.ts
+            docs/bindings/packages.md docs/protocol/compatibility/dashboard.md docs/protocol/minimal-v2.md \
+            site/src/data/build.ts site/src/data/compare.ts
       - name: Commit the refreshed pages as the release bot
         if: steps.proposal.outputs.prs_created == 'true'
         env:

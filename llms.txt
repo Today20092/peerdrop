@@ -4,6 +4,8 @@
 
 Take the one line that fits your job. Links that carry a token are secrets: pass such a file to the program by name and leave it unread.
 
+- [First verified transfer](docs/protocol/minimal-v2.md): move a file, put a peer into a Rust app or write your own peer, in a new folder. Each job has a prompt, commands for the current release and a check
+
 ## Move files
 
 - Install the `peerdrop` command: `curl -fsSL https://github.com/Today20092/peerdrop/releases/latest/download/install.sh | sh`. On Windows, in PowerShell: `irm https://github.com/Today20092/peerdrop/releases/latest/download/install.ps1 | iex`
@@ -20,7 +22,6 @@ Take the one line that fits your job. Links that carry a token are secrets: pass
 
 ## Build it into an app
 
-- [First verified transfer](docs/protocol/minimal-v2.md) with prompts and terminal checks for the command, SDK and independent peer
 - [Install the two local packages](docs/bindings/packages.md) and verify a send, refusal and fetch with `python scripts/sdk_package.py --pair`
 - [Skill to implement PeerDrop v2](skills/implement-peerdrop/SKILL.md): the steps in order, in any language, each with its check
 - [Rust library](crates/peerdrop/README.md): for an app in Rust

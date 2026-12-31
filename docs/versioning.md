@@ -40,7 +40,7 @@ The [release proposal workflow](https://github.com/Today20092/peerdrop/blob/main
 
 An annotated tag on GitHub starts publication of the command archives. The two crates use the [registry checklist](#registry-release-checklist) below.
 
-1. Raise the command and library versions together. Update the command's library requirement and `Cargo.lock`. The bot also runs `uv run --frozen --project interop/python python interop/python/release_docs.py` to refresh both crate READMEs, the version tables, package example, comparison page and [dashboard](protocol/compatibility/dashboard.md). Run it yourself for a manual release. Review the resulting diff and checks before merging.
+1. Raise the command and library versions together. Update the command's library requirement and `Cargo.lock`. The bot also runs `uv run --frozen --project interop/python python interop/python/release_docs.py` to refresh both crate READMEs, the version tables, package example, [first guide](protocol/minimal-v2.md), comparison page and [dashboard](protocol/compatibility/dashboard.md). Run it yourself for a manual release. Review the resulting diff and checks before merging.
 2. Replace `VERSION` with the new package version. Write the release notes in `../peerdrop-VERSION.md`, including any changes on the wire and how to upgrade or roll back. Tag the merged commit on `main`. GitHub uses the tag message as the release notes. Use `--cleanup=verbatim` to preserve Markdown headings.
    ```sh
    git tag -a --cleanup=verbatim -F ../peerdrop-VERSION.md vVERSION && git push origin refs/tags/vVERSION

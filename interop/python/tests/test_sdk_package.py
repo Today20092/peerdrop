@@ -6,6 +6,7 @@
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -19,6 +20,7 @@ import registry
 import release_docs
 
 ROOT = Path(__file__).resolve().parents[3]
+CI = bool(os.getenv("CI"))  # It has the JavaScript tools, so a test that misses them fails there.
 spec = importlib.util.spec_from_file_location("sdk_package", ROOT / "scripts" / "sdk_package.py")
 assert spec and spec.loader
 sdk = importlib.util.module_from_spec(spec)
@@ -28,6 +30,13 @@ spec.loader.exec_module(sdk)
 def test_the_library_and_command_ship_together():
     for path, expected in release_docs.pages().items():
         assert path.read_text("utf-8") == expected, f"refresh {path.name} with interop/python/release_docs.py"
+
+
+def test_the_release_bot_commits_every_page_that_it_refreshes():
+    workflow = (ROOT / ".github/workflows/release-pr.yml").read_text("utf-8")
+    (added,) = re.findall(r"git add -u -- ((?:.*\\\n)*.*)", workflow)
+    pages = {path.relative_to(ROOT).as_posix() for path in release_docs.pages()}
+    assert pages == set(added.replace("\\\n", " ").split())
 
 
 def test_release_pages_require_matching_pre_1_0_versions(tmp_path, monkeypatch):
@@ -54,6 +63,8 @@ def test_release_pages_require_matching_pre_1_0_versions(tmp_path, monkeypatch):
     pages = propose("0.99.1", "0.99.1")
     assert all("0.99.1" in page for page in pages.values())
     assert "tag `v0.99.1`" in pages[tmp_path / "docs/versioning.md"]
+    guide = pages[tmp_path / "docs/protocol/minimal-v2.md"]
+    assert set(re.findall(r"0\.[0-9]+\.[0-9]+", guide)) == {"0.99.1"}
     with pytest.raises(ValueError, match="owner"):
         propose("1.0.0", "1.0.0")
 
@@ -134,7 +145,7 @@ def test_only_the_peer_and_its_metadata_ship_in_the_wheel(tmp_path):
 
 @pytest.fixture(scope="module")
 def node_package(tmp_path_factory):
-    if not shutil.which("pnpm") or not (ROOT / "site/node_modules/tsrs").is_dir():
+    if not CI and (not shutil.which("pnpm") or not (ROOT / "site/node_modules/tsrs").is_dir()):
         pytest.skip("install the locked site tools with pnpm")
     return sdk.node_package(tmp_path_factory.mktemp("consumer"), "0.0.0")
 
@@ -148,6 +159,16 @@ def test_node_consumer_installs_only_compiled_code_types_and_licenses(node_packa
     manifest = json.loads((packed.parent / "node_modules/peerdrop-local/package.json").read_text("utf-8"))
     assert manifest["version"] == "0.0.0" and manifest["private"] is True
     assert not manifest.get("dependencies")
+
+
+@pytest.fixture(scope="module")
+def node():
+    program = shutil.which("node")
+    # Node 22.18 and later run TypeScript without a build.
+    if not program or subprocess.check_output([program, "-p", "process.features.typescript"]).strip() != b"strip":
+        assert not CI, "Node.js 22.18 or later is missing"
+        pytest.skip("install Node.js 22.18 or later")
+    return program
 
 
 CLI_VERSION = tomllib.loads((ROOT / "crates/peerdrop-cli/Cargo.toml").read_text("utf-8"))["package"]["version"]
@@ -174,11 +195,7 @@ CLI_VERSION = tomllib.loads((ROOT / "crates/peerdrop-cli/Cargo.toml").read_text(
         ({"ok": True, "v": 1}, "unconfirmed"),
     ],
 )
-def test_node_client_checks_the_version_of_the_command(tmp_path, reply, outcome):
-    node = shutil.which("node")
-    # Node 22.18 and later run TypeScript without a build.
-    if not node or subprocess.check_output([node, "-p", "process.features.typescript"]).strip() != b"strip":
-        pytest.skip("install Node.js 22.18 or later")
+def test_node_client_checks_the_version_of_the_command(tmp_path, node, reply, outcome):
     # `node describe` runs the file of that name.
     (tmp_path / "describe").write_text(f"console.log({json.dumps(json.dumps(reply))})", "utf-8")
     job = {"executable": str(Path(node).resolve()), "home": str(tmp_path / "home"), "id": "existing", "op": "check"}
@@ -188,6 +205,43 @@ def test_node_client_checks_the_version_of_the_command(tmp_path, reply, outcome)
         f"import {{ transfer }} from {json.dumps(client)}\nconsole.log(await transfer({json.dumps(job)}))\n", "utf-8"
     )
     assert subprocess.check_output([node, script], cwd=tmp_path, timeout=20).decode().strip() == outcome
+
+
+TRACES = json.loads((ROOT / "docs/bindings/send-traces.json").read_text("utf-8"))["examples"]
+EXITS = json.loads((ROOT / "docs/bindings/application-v1.json").read_text("utf-8"))["exit_codes"]
+
+
+@pytest.mark.parametrize("trace", TRACES.values(), ids=TRACES)
+def test_node_client_ends_as_the_shared_traces_do(tmp_path, node, trace):
+    end = trace[-1]
+    if arrived := end["outcome"] in ("saved", "received"):
+        code, reply = 0, {"state": "arrived", "items": {"counts": {end["outcome"]: 1}}}
+    else:
+        code = EXITS["unreachable" if end["reason"] == "connection_lost" else end["outcome"]]
+        reply = {"reason": end["reason"], "recovery": end.get("recovery")}
+    replies = {"describe": [0, {"ok": True, "v": 1, "version": CLI_VERSION}]}
+    replies["send"] = [code, {"ok": arrived, "v": 1, "id": "d1", **reply}]
+    here = str(tmp_path / "x")
+    job = {"executable": here, "home": here, "id": "d1", "op": "send", "source": here, "link": here}
+    script = tmp_path / "trace.mjs"
+    # Only the start of the command is replaced. Its reply goes through the client as it is.
+    script.write_text(
+        'import process from "node:child_process"\n'
+        'import { syncBuiltinESMExports } from "node:module"\n'
+        f"const replies = {json.dumps(replies)}\n"
+        "process.execFile = (_, args, options, done) => {\n"
+        '  const [code, reply] = replies[args[0] === "describe" ? "describe" : args[2]]\n'
+        "  done(code ? Object.assign(new Error(), { code }) : null, JSON.stringify(reply))\n"
+        "  return {}\n"
+        "}\n"
+        "syncBuiltinESMExports()\n"
+        f"const {{ transfer }} = await import({json.dumps((ROOT / 'interop/node/index.ts').as_uri())})\n"
+        f"console.log(await transfer({json.dumps(job)}))\n",
+        "utf-8",
+    )
+    outcome = subprocess.check_output([node, script], cwd=tmp_path, timeout=20).decode().strip()
+    # The client asks for a check after a failure too, because it cannot tell that nothing arrived.
+    assert outcome == ("unconfirmed" if end["outcome"] == "failed" else end["outcome"])
 
 
 @pytest.mark.parametrize("runtime", ["node", "bun"])
