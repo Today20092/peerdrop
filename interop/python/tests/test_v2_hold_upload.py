@@ -4,7 +4,7 @@ import asyncio
 import json
 import os
 import threading
-from time import perf_counter
+from time import perf_counter, sleep
 from io import BytesIO
 
 import pytest
@@ -106,6 +106,57 @@ def test_unpairing_ends_an_upload_at_once(tmp_path):
             assert writer.offset == 16
         assert holder.taken(now) == (0, 0)
         assert not writer.path.exists()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("at", ["a broken stream", "the end"])
+def test_a_stop_during_the_last_save_loses_nothing(tmp_path, monkeypatch, at):
+    """The stream of a sender that pauses may end before its `pause` is here, which then finds the disk busy."""
+    holder = room.Room(tmp_path / "h")
+    holder.open(room.Totals(2**30, 4, 2**20))
+    now = holding.now_ms()
+
+    async def run():
+        with (tmp_path / "source").open("w+b") as f:
+            f.write(b"x" * 1000)
+            f.flush()
+            _, _, id, ask, _ = setup(tmp_path / "s", f)
+        size = ask["sealed_bytes"]
+        raw = b"s" * size
+        sent = 16 if at == "a broken stream" else size
+        item = {"id": "0", "kind": "file", "path": "0", "size": size}
+        marked = {"delivery_id": ask["upload_id"], "x-peerdrop-hold": id, "items": [item]}
+
+        async def yes(_):
+            return room.Answer("yes")
+
+        def free():
+            return 2**40
+
+        class Breaks(Stream):
+            async def read(self, n):
+                if self.read_from.tell() == sent < size:
+                    raise OSError("reset")
+                return await super().read(min(n, 16))
+
+        reply, _ = await holder.answer(ask, H, S, "127.0.0.1", yes, free, lambda: now)
+        assert reply and reply["state"] == "reserved"
+        with upload.stage(holder, H, S, ask, marked, free, lambda: now) as writer:
+            stream = Breaks(raw + blake3(raw).digest())
+            taking = asyncio.create_task(writer.receive(Header("t", "0", 0, size), stream, item, None))
+            loop, fsync = asyncio.get_running_loop(), os.fsync
+
+            def stops(fd):
+                if fd == writer.file.fileno() and not taking.cancelling():
+                    loop.call_soon_threadsafe(taking.cancel)
+                    sleep(0.05)
+                fsync(fd)
+
+            monkeypatch.setattr(os, "fsync", stops)
+            await asyncio.wait({taking})
+        [placed] = holder._load()[1]
+        assert (placed["offset"], placed["received"]) == (sent, sent)
 
     asyncio.run(run())
 
