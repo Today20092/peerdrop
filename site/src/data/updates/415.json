@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-31",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Use a proxy to reach your private servers",
+      "detail": "With private_only, give --private-proxy-file the path to a file containing your proxy URL. PeerDrop uses it for every listed relay and web lookup. If NO_PROXY excludes one of them, PeerDrop stops before connecting. Retries read the file again.",
+      "href": "/docs/commands#use-only-your-own-servers"
+    }
+  ]
+}
