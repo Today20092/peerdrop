@@ -225,6 +225,8 @@ def verify(recipient, holder, hold_id, sender, permission, evidence):
     p = hold.read_permission(permission, recipient)
     if p.sender != sender:
         raise Invalid("sender")
+    if not isinstance(evidence, dict):
+        raise Invalid("evidence")
     fields = hold._open(evidence.get("proof"), p.sender, PROOF)
     if not fields.keys() >= {"upload_id", "sealed_bytes", "expires_at_ms"}:
         raise Invalid("proof")

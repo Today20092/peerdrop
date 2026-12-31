@@ -37,7 +37,7 @@ def setup(home, source):
     return s, r, id, ask, reply
 
 
-def open_file(r, id, ask, evidence, raw, partial, **kwargs):
+def open_file(r, id, ask, evidence, raw, partial, *, allowed=lambda _: True, **kwargs):
     return r.open_file(
         SEED,
         H,
@@ -48,7 +48,7 @@ def open_file(r, id, ask, evidence, raw, partial, **kwargs):
         BytesIO(raw),
         partial,
         admitted=lambda _: True,
-        allowed=lambda _: True,
+        allowed=allowed,
         **kwargs,
     )
 
@@ -106,7 +106,23 @@ def test_new_deadline_ends_sealing_only_after_reply_checks(tmp_path, change):
         assert "secret" not in s._read("sent")["placements"][id]
 
 
-@pytest.mark.parametrize("reason", ["restore", "expired", "changed", "confirmed", "lost"])
+def test_deadline_passes_while_deciding(tmp_path):
+    with (tmp_path / "source").open("w+b") as f:
+        s, r, id, ask, reply = setup(tmp_path, f)
+        evidence = s.seal_file(id, SENDER, VERSION, f, BytesIO())
+    now = reply["expires_at_ms"] - 1
+
+    def decide(_):
+        nonlocal now
+        now += 1
+        return True
+
+    with pytest.raises(hold.Invalid, match="deadline"):
+        open_file(r, id, ask, evidence, b"", BytesIO(), allowed=decide, clock=lambda: now, decline=True)
+    assert r.stored_result(R, H, id, S, ask["permission"], evidence, admitted=lambda _: True) is None
+
+
+@pytest.mark.parametrize("reason", ["restore", "expired", "changed", "confirmed", "lost", "empty-evidence"])
 def test_no_resurrection(tmp_path, reason):
     with (tmp_path / "source").open("w+b") as f:
         s, r, id, ask, reply = setup(tmp_path, f)
@@ -116,7 +132,13 @@ def test_no_resurrection(tmp_path, reason):
             assert not r._read("given")["choices"]
             assert all("private" not in p for p in r._read("given")["permissions"])
         elif reason == "expired":
-            s.all(reply["expires_at_ms"])
+            ends = reply["expires_at_ms"]
+            assert s.heard(ask, reply | {"expires_at_ms": ends - 1}, now=ends)
+            assert s.due(id, ends) is None
+        elif reason == "empty-evidence":
+            sent = s._read("sent")
+            sent["placements"][id]["evidence"] = {}
+            s._write("sent", sent)
         elif reason == "lost":
             book = r._read("given")
             del book["permissions"][0]["private"]
@@ -131,6 +153,14 @@ def test_no_resurrection(tmp_path, reason):
             s.seal_file(id, SENDER, version, f, BytesIO())
         assert "secret" not in s._read("sent")["placements"][id]
         assert s.all()[id]["state"] == {"confirmed": "reserved", "expired": "expired"}.get(reason, "stopping")
+
+
+@pytest.mark.parametrize("bad", [None, [], ""])
+def test_non_object_evidence(bad):
+    keys, v = ALL["keys"], ALL["sealing"]
+    r, h, s = (keys[name]["peer_id"] for name in ("recipient", "holder", "sender"))
+    with pytest.raises(hold.Invalid):
+        seal.verify(r, h, v["hold_id"], s, v["permission"], bad)
 
 
 def test_shared_sealing_vector():
@@ -200,11 +230,10 @@ def test_metadata(time):
 
 
 def test_result_binding(tmp_path):
-    # Both senders choose the same id. Each gets only its own answer.
+    # The sender and the exact case of the id both distinguish placements.
     r = holding.Holding(tmp_path)
     now = holding.now_ms()
-    id = "same"
-    for seed in (SENDER, bytes([8]) * 32):
+    for seed, id in ((SENDER, "same"), (bytes([8]) * 32, "same"), (SENDER, "Same")):
         s = hold._public(seed)
         r.choose(R, s, holding.Choice((H,), False, GIB))
         permit = r.due(SEED, R, s, False, now)[0]["permission"]

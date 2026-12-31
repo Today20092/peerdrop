@@ -223,7 +223,7 @@ class Holding(Records):
 
     def _binding(self, verified):
         ctx = verified.ctx
-        name = "accepted-" + verified.p.sender + "-" + ctx.hold_id
+        name = "accepted-" + seal._digest((verified.p.sender + ctx.hold_id).encode()).hex()
         binding = dict(
             holder=ctx.holder,
             permission=ctx.permission,
@@ -279,9 +279,9 @@ class Holding(Records):
         name, record = self._binding(v)
         if "result" in record:
             return record["result"]
-        now = clock()
         if not allowed(v) or not seal.usable(v.p.seal_key):
             raise hold.Invalid("policy")
+        now = clock()
         # A policy callback can itself record a decision. Recheck before writing.
         name, record = self._binding(v)
         if "result" in record:

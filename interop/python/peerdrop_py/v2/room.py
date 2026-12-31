@@ -401,6 +401,8 @@ class Placements(Records):
                 self._store(sent)
             if c != p.get("context") or not p.get("secret") or len(p["secret"]) != 64:
                 raise hold.Invalid("state")
+            if "evidence" in p and not p["evidence"]:
+                raise hold.Invalid("evidence")
             evidence = seal._seal(
                 seed,
                 ctx,
@@ -482,7 +484,7 @@ class Placements(Records):
                 return False
             if was in ("stopping", "gone", "denied"):  # it came late: this peer wants no room any more
                 placement["state"] = "stopping"
-            elif "context" in placement and ends != placement["expires_at_ms"]:
+            elif was == "reserved" and "context" in placement and ends != placement["expires_at_ms"]:
                 placement["state"] = "stopping"
             elif was != "expired":
                 placement |= {"state": "reserved", "reserve_until_ms": until, "expires_at_ms": ends}
