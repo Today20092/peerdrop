@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-31",
+  "notes": [
+    {
+      "kind": "improved",
+      "title": "Try PeerDrop in an empty folder",
+      "detail": "Move a file, put PeerDrop into a Rust program or test a peer of your own. Each job has a prompt for your agent, commands for you and a check at the end. The commands are for Linux and macOS.",
+      "href": "/docs/first-transfer"
+    }
+  ]
+}
