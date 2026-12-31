@@ -161,7 +161,7 @@ An app calls `peerdrop::lan_quic::LanQuic` or `peerdrop::lan_tcp::LanTcp`. With 
 
 ## 8. Cost and head-of-line delay
 
-Measured on 31 December 2026 on `desktop-ayoub`, a Windows 11 x64 desktop, and its Ubuntu WSL 2 kernel (`6.18.58.1-microsoft-standard-WSL2`, x86_64). The HOL benchmarks ran from commit `b962402b`; after rebasing on main, the clean non-Rust baseline in section 9 was re-run at commit `059f7016` (contract `1245c538885e`). **This PC was not idle**: other work (including [#291](https://github.com/Today20092/peerdrop/issues/291)) ran on the same host, so every measurement alternated bindings across 5 rounds and logged CPU load before and after. Arbitrary line-count and standard-library-only goals from early drafts are retired: a peer uses real TLS 1.3, Ed25519, BLAKE3 and transport libraries.
+Measured on 31 December 2026 on a Windows 11 x64 desktop and its Ubuntu WSL 2 kernel (`6.18.58.1-microsoft-standard-WSL2`, x86_64). The HOL benchmarks ran from commit `b962402b`; after rebasing on main, the clean non-Rust baseline in section 9 was re-run at commit `059f7016` (contract `1245c538885e`). **This PC was not idle**: other work (including [#291](https://github.com/Today20092/peerdrop/issues/291)) ran on the same host, so every measurement alternated bindings across 5 rounds and logged CPU load before and after. Arbitrary line-count and standard-library-only goals from early drafts are retired: a peer uses real TLS 1.3, Ed25519, BLAKE3 and transport libraries.
 
 ### Code and dependencies
 
@@ -177,7 +177,7 @@ Dependency counts and Python package sizes come from the saved [Rust crate count
 
 ### Head-of-line delay without packet loss
 
-**Native Rust release build on `desktop-ayoub` Windows 11 loopback** ([`crates/peerdrop/examples/lan_hol.rs`](../../../crates/peerdrop/examples/lan_hol.rs), `--rounds 5 --mib 32 --probes 3`, CPU 45% before / 28% after, 15/15 overlapping probes per binding, every file checked byte-for-byte with BLAKE3 and `saved` receipt; [result](../../benchmarks/lan-hol-windows-2026-12-31.json), [raw run log](../../benchmarks/lan-hol-windows-2026-12-31.txt)):
+**Native Rust release build on Windows 11 loopback** ([`crates/peerdrop/examples/lan_hol.rs`](../../../crates/peerdrop/examples/lan_hol.rs), `--rounds 5 --mib 32 --probes 3`, CPU 45% before / 28% after, 15/15 overlapping probes per binding, every file checked byte-for-byte with BLAKE3 and `saved` receipt; [result](../../benchmarks/lan-hol-windows-2026-12-31.json), [raw run log](../../benchmarks/lan-hol-windows-2026-12-31.txt)):
 
 | Workload | Metric (median, min–max over 15 probes) | `iroh` | `lan-quic` (`noq`) | `lan-tcp` (`mux.rs`) |
 | --- | --- | ---: | ---: | ---: |
