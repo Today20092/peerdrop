@@ -20,12 +20,14 @@ Make the wrapper a crate of its own and give it few, large calls: open a peer, s
 
 Whatever the language, show `saved` only when the report says it (§6.8), and treat links that hold a token as passwords.
 
-For repeated requests, keep the node alive. In Rust, check for the negotiated
-`v2::capability::MULTI_TRANSFER` and call
-[`Session::keep_outbound()`](../crates/peerdrop/src/v2/client.rs) to send,
-fetch and check deliveries without accepting new work from the other end.
-Keep one session per authenticated peer and route policy. End it when the
-app signs out or changes its trust settings. For a peer without that
+For repeated requests, keep the node alive. In Rust, ask
+[`Node::warm()`](../crates/peerdrop/src/node.rs) for the open session with the
+peer. If there is none, connect, check for the negotiated
+`v2::capability::MULTI_TRANSFER` and call `Node::keep_warm()`. It sends,
+fetches and checks deliveries without accepting new work from the other end.
+The node keeps one session per authenticated peer and
+[lets go of it](../crates/peerdrop/README.md#send-several-jobs-to-the-same-peer)
+after 60 idle seconds, on another network or after a change to the pairing. For a peer without that
 capability, use one session per job. Persist the delivery ID before sending.
 
 To send from or save to something that is not a file, read [sources and storage of your own](bindings/storage.md).

@@ -58,6 +58,19 @@ Use `peerdrop::v2::transport()` for PeerDrop's QUIC settings. If your app sets i
 
 ## Send several jobs to the same peer
 
-Set `NodeOptions::route_policy` before connecting. Use one offer for files that belong together. For independent jobs over v2, call `session.negotiated().has(v2::capability::MULTI_TRANSFER)` after `Node::connect_v2`. With that capability, `session.keep_outbound()?` gives you a cloneable client for `send`, `fetch` and `check`. It declines transfers initiated by the other peer. Use `keep(host)` to accept incoming work, or a single `Session::send` or `Session::fetch` if the capability is absent. Call `end().await` when finished. [The API example](src/v2/client.rs) shows both branches.
+Set `NodeOptions::route_policy` before connecting. Use one offer for files that belong together. For independent jobs over v2, ask `Node::warm` for an open session first. If there is none, connect, and call `session.negotiated().has(v2::capability::MULTI_TRANSFER)`. With that capability, `node.keep_warm(session, &state)?` gives you a cloneable client for `send`, `fetch` and `check`. It declines transfers initiated by the other peer. Use `keep(host)` to accept incoming work, or a single `Session::send` or `Session::fetch` if the capability is absent. [The example of `Node::warm`](src/node.rs) shows both branches.
+
+The node keeps one session for each peer. `warm` gives it back only where a new connection would do the same, and otherwise says `None`:
+
+| The session goes when | How soon |
+| --- | --- |
+| Nothing used it for 60 seconds | Within a second |
+| The device joins or leaves a local network | Within a second |
+| The peer was paired or unpaired since, in the `State` that you pass | At the next `warm` |
+| No path is left that both route policies allow for files | At the next `warm` |
+| The peer gives no sign of life for a second, or three round trips if that is longer. Asked after 5 idle seconds, and not over TCP | At the next `warm` |
+| `Node::close`, or the end of the connection | At once |
+
+What still runs on it ends first. Another node never gets it, also one with the same key: it may have another route policy. On an endpoint of your own, use `session.keep_outbound()?`, keep the client yourself, and call `end().await` when finished.
 
 Persist the sender identity and `SendOptions::delivery_id` before a job that must survive a restart. Inspect each item's `SendEnd`. Only `Saved` confirms a save. `Received` confirms bytes, and `Unconfirmed` calls for a delivery check before you risk a duplicate. Keep the same ID for an unchanged retry. Use a fresh ID for changed content.

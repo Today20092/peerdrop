@@ -20,7 +20,7 @@ use n0_future::StreamExt;
 use n0_future::boxed::BoxFuture;
 use peerdrop::link::{Link, Mode};
 use peerdrop::nearby::{Nearby, Sighting};
-use peerdrop::state::{Files, State};
+use peerdrop::state::{Files, Memory, State};
 use peerdrop::v2::Persistent;
 use peerdrop::wire::{DeclineReason, Item, ItemKind, Profile};
 use peerdrop::{
@@ -279,27 +279,28 @@ fn outcome(
     }
 }
 
-/// One connection, opened before the first trial and kept.
+/// One connection, opened before the first trial. Each trial asks the node for it,
+/// as an app does.
 struct Warm {
     sender: Node,
     receiver: Receiver,
+    state: Arc<State>,
     ours: Persistent,
-    _home: tempfile::TempDir,
 }
 
 impl Warm {
     async fn open() -> Self {
         let receiver = Receiver::start(false).await;
-        let home = tempfile::tempdir().unwrap();
+        let state = Arc::new(State::new(Memory::default()));
         let sender = Node::start(NodeOptions::default()).await.unwrap();
         let link = receiver.node.link(Mode::Push, None).await;
         let session = sender.connect_v2(&link, TRIAL, None).await.unwrap();
-        let ours = session.keep(Takes::new(home.path())).unwrap();
+        let ours = sender.keep_warm(session, &state).unwrap();
         Self {
             sender,
             receiver,
+            state,
             ours,
-            _home: home,
         }
     }
 
@@ -309,7 +310,9 @@ impl Warm {
         let mut at = Moments::default();
         let trial = async {
             at.start = Some(Instant::now());
-            let report = self.ours.send(items, None, SendOptions::default()).await;
+            let open = self.sender.warm(&self.state, &self.receiver.node.id());
+            let open = open.await.expect("the session is open");
+            let report = open.send(items, None, SendOptions::default()).await;
             at.receipt = Some(Instant::now());
             report
         };

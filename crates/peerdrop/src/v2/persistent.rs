@@ -181,7 +181,7 @@ pub(crate) struct Hub {
     reserved: Mutex<std::collections::HashMap<String, super::hold::HoldMessage>>,
     inboxes: Inboxes,
     /// How many more operations this side may open now.
-    slots: Semaphore,
+    pub(super) slots: Semaphore,
     /// Whether one side wants to end the session.
     ending: watch::Sender<bool>,
 }
@@ -257,6 +257,27 @@ impl Hub {
 
     fn is_ending(&self) -> bool {
         *self.ending.borrow()
+    }
+
+    /// Whether this side can start something here.
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn is_open(&self) -> bool {
+        !self.is_ending() && self.conn.close_reason().is_none()
+    }
+
+    /// Whether something runs that this side started.
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn is_busy(&self) -> bool {
+        self.slots.available_permits() < most(&self.negotiated)
+    }
+
+    /// Whether the peer is paired in `state` as it was when the session started:
+    /// not unpaired, paired or paired anew since.
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn same_trust(&self, state: &State) -> bool {
+        let then = self.trust.as_ref().and_then(|(_, paired)| paired.as_ref());
+        let now = state.paired(&self.negotiated.peer().to_string());
+        now.is_ok_and(|now| now.map(|p| p.paired_ms) == then.map(|p| p.paired_ms))
     }
 
     /// `error`, or [`Error::NoRoute`] if the session closed for its route.
@@ -664,7 +685,7 @@ impl Operation<'_> {
 /// of its own, with its own consent, proof and results.
 #[derive(Clone)]
 pub struct Persistent {
-    hub: Arc<Hub>,
+    pub(super) hub: Arc<Hub>,
     /// Ends a session that this side opened, when the last clone goes.
     _kept: Option<Arc<Kept>>,
 }

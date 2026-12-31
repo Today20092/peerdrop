@@ -3,7 +3,7 @@
 This benchmark measures where a small transfer to a nearby peer spends its time, from the send request until the sender holds the receipt that the file was saved and checked. It runs each case 30 times, with 1 KiB and with 1 MiB files:
 
 - **Cold:** both peers are new in every trial: new keys, new nodes, an empty state and an empty receive folder. The sender finds the receiver by mDNS, connects, and sends.
-- **Warm:** one connection stays open ([§4.2](../protocol/peerdrop-v2.md#42-streams-and-order)). It is opened before the first trial and is not timed. Each trial is one more transfer over it.
+- **Warm:** one connection stays open ([§4.2](../protocol/peerdrop-v2.md#42-streams-and-order)). It is opened before the first trial and is not timed. Each trial asks `Node::warm` for it, as an app does, and is one more transfer over it.
 
 [`ttfb.json`](ttfb.json) holds every sample and the summaries. The code is [`ttfb.rs`](../../crates/peerdrop/benches/ttfb.rs).
 
@@ -120,8 +120,8 @@ whichever is shorter. The remaining time bounds one iroh dial with the eligible
 addresses. Iroh schedules the paths. The [two-slot race](../../interop/python/tests/test_route_selection.py)
 is a simulation. Its stagger and timeout are test inputs.
 
-Reuse `keep_outbound()` only for the same peer and policy with `multi_transfer`
-negotiated. Retire it on closure, a policy change or a changed local network.
+Since #177 the node keeps that session and lets go of it itself:
+[when it goes](../../crates/peerdrop/README.md#send-several-jobs-to-the-same-peer).
 The [route test](../../crates/peerdrop/tests/routes.rs) supplies a silent hint beside
 a usable one. One session makes one offer. After restarting the receiver it opens
 a new connection and checks the earlier delivery ID. The receiver reports one

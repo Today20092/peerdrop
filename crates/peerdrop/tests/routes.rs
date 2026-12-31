@@ -14,6 +14,7 @@ use common::{Receiver, SOON, noise, partials, profile, routed, until};
 use iroh::endpoint::{RelayMode, presets};
 use iroh::{Endpoint, RelayMap, RelayUrl};
 use peerdrop::link::{Link, Mode};
+use peerdrop::state::{Memory, State};
 use peerdrop::v2::{PathKind, RoutePolicy};
 use peerdrop::{Answer, Error, FolderOptions, Node, SendOptions};
 use serde_json::Value;
@@ -27,6 +28,10 @@ const POLICIES: [RoutePolicy; 4] = [
 
 async fn node(policy: RoutePolicy) -> Node {
     routed(None, policy).await
+}
+
+fn memory() -> Arc<State> {
+    Arc::new(State::new(Memory::default()))
 }
 
 async fn receiver(policy: RoutePolicy) -> Receiver {
@@ -51,8 +56,8 @@ async fn all_sixteen_pairs_keep_to_what_both_allow() {
             let receiver = receiver(one).await;
             let link = receiver.link(Mode::Push, None).await;
             let sender = node(other).await;
-            let session = sender.connect_v2(&link, SOON, Some(&profile())).await;
-            let session = session.unwrap();
+            let connect = async || sender.connect_v2(&link, SOON, Some(&profile())).await;
+            let session = connect().await.unwrap();
             let negotiated = session.negotiated();
             assert_eq!(negotiated.theirs().route_policy, one);
             assert_eq!(negotiated.ours().route_policy, other);
@@ -61,22 +66,40 @@ async fn all_sixteen_pairs_keep_to_what_both_allow() {
             let pair = pairs
                 .iter()
                 .find(|p| p["one"] == name(one) && p["other"] == name(other));
+            let want = pair.unwrap();
             let routes = negotiated.routes();
-            for (path, key) in [
+            let paths = [
                 (PathKind::LanDirect, "lan_direct"),
                 (PathKind::OtherDirect, "other_direct"),
                 (PathKind::PrivateRelay, "private_relay"),
                 (PathKind::PublicRelay, "public_relay"),
-            ] {
-                let want = &pair.unwrap();
+            ];
+            for (path, key) in paths {
                 assert_eq!(routes.control_on(path), want["control_on"][key], "{key}");
                 assert_eq!(routes.payload_on(path), want["payload_on"][key], "{key}");
             }
             let items = peerdrop::v2::from_paths(&[dir.path().join("a.txt")]);
-            let sent = session.send(items.unwrap().items, None, SendOptions::default());
+            let state = memory();
+            let kept = sender.keep_warm(session, &state).unwrap();
+            let sent = kept.send(items.unwrap().items, None, SendOptions::default());
             let sent = sent.await.unwrap();
             assert!(sent.error.is_none() && sent.declined.is_none(), "{sent:?}");
             assert_eq!(receiver.files(), [("a.txt".into(), b"hello".to_vec())]);
+
+            // The next transfer reuses the session only on a path that both allow.
+            let peer = receiver.node.endpoint().id();
+            for (path, key) in paths {
+                if sender.warm(&state, &link.peer).await.is_none() {
+                    let session = connect().await.unwrap();
+                    sender.keep_warm(session, &state).unwrap();
+                }
+                peerdrop::v2::see_paths_as(peer, Some(path));
+                let warm = sender.warm(&state, &link.peer).await;
+                peerdrop::v2::see_paths_as(peer, None);
+                let both = want["control_on"][key] == true && want["payload_on"][key] == true;
+                assert_eq!(warm.is_some(), both, "{one:?} {other:?} {key}");
+            }
+            assert_eq!(receiver.host.offers.lock().unwrap().len(), 1);
         }
     }
 }
@@ -198,6 +221,31 @@ async fn local_only_ignores_a_call_from_outside_and_answers_nothing() {
     // The same call from the network that it is on gets through.
     std::fs::write(&networks, "127.0.0.1/8").unwrap();
     assert!(calls(SOON).await.is_ok());
+
+    // No warm session outlives the networks that it was opened on, whatever the
+    // policy, and also if nobody asks for it.
+    let state = memory();
+    for policy in POLICIES {
+        for asked in [true, false] {
+            std::fs::write(&networks, "127.0.0.1/8").unwrap();
+            let sender = node(policy).await;
+            let session = sender.connect_v2(&link, SOON, None).await.unwrap();
+            sender.keep_warm(session, &state).unwrap();
+            let open = sender.warm(&state, &link.peer).await.unwrap();
+            let sessions = &receiver.host.sessions;
+            until("the session", || !sessions.lock().unwrap().is_empty()).await;
+            let there = sessions.lock().unwrap().pop().unwrap();
+            drop(open);
+            std::fs::write(&networks, "127.0.0.1/8\n10.0.0.1/8").unwrap();
+            if asked {
+                assert!(sender.warm(&state, &link.peer).await.is_none());
+            }
+            tokio::time::timeout(SOON, there.closed()).await.unwrap();
+            std::fs::write(&networks, "127.0.0.1/8").unwrap();
+            assert!(sender.warm(&state, &link.peer).await.is_none());
+            sender.close().await;
+        }
+    }
 }
 
 /// §5.1: a `local_only` receiver closes a connection that has a path outside,
@@ -238,10 +286,13 @@ async fn direct_only_can_use_a_later_hint_when_the_first_is_silent() {
     let mut link = receiver.link(Mode::Push, None).await;
     let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     link.addrs.insert(0, silent.local_addr().unwrap());
-    let link = peerdrop::v2::link::parse(&peerdrop::v2::link::expose(&link)).unwrap();
-    let sender = node(RoutePolicy::DirectOnly).await;
+    let mut link = peerdrop::v2::link::parse(&peerdrop::v2::link::expose(&link)).unwrap();
+    // It would answer at once, but `direct_only` may not call it.
+    let (relay, calls) = trap().await;
+    link.relays = vec![relay.to_string()];
+    let (sender, state) = (node(RoutePolicy::DirectOnly).await, memory());
     let session = sender.connect_v2(&link, SOON, None).await.unwrap();
-    let warm = session.keep_outbound().unwrap();
+    let warm = sender.keep_warm(session, &state).unwrap();
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("one");
     std::fs::write(&file, b"saved once").unwrap();
@@ -264,7 +315,10 @@ async fn direct_only_can_use_a_later_hint_when_the_first_is_silent() {
     let receiver = receiver.restart().await;
     tokio::time::timeout(SOON, warm.closed()).await.unwrap();
     assert!(warm.check(&report.delivery_id).await.is_err());
-    let updated = receiver.link(Mode::Push, None).await;
+    assert!(sender.warm(&state, &link.peer).await.is_none(), "stale");
+    let mut updated = receiver.link(Mode::Push, None).await;
+    updated.addrs.insert(0, silent.local_addr().unwrap());
+    updated.relays.clone_from(&link.relays);
     assert_eq!(updated.peer, link.peer);
     let mut fresh = sender.connect_v2(&updated, SOON, None).await.unwrap();
     assert_eq!(
@@ -278,6 +332,7 @@ async fn direct_only_can_use_a_later_hint_when_the_first_is_silent() {
     assert_eq!(results[0].status, peerdrop::wire::Status::Saved);
     assert!(receiver.host.offers.lock().unwrap().is_empty());
     assert_eq!(receiver.files(), [("one".into(), b"saved once".to_vec())]);
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
     sender.close().await;
     receiver.node.close().await;
 }

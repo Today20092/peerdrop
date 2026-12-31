@@ -116,7 +116,7 @@ A capability takes effect only if both peers announce it in `hello` (§4.3). Ann
 | To find peers on the network | no capability: `_peerdrop._udp` over mDNS | §10.2 |
 | To stay on one network, or off public relays | no capability: a route policy | §5 |
 
-For a Rust client without an inbox, check `v2::capability::MULTI_TRANSFER` on the negotiated session, then call `keep_outbound()` to reuse it. Otherwise send or fetch one job per connection. Test both branches. A browser using this project's WebAssembly transport needs a relay. Refuse a direct-only request there. See `docs/bindings.md` for platform choices.
+For a Rust client that stays alive between jobs, ask `Node::warm()` for an open session first. If there is none, connect, check `v2::capability::MULTI_TRANSFER` on the negotiated session, and call `Node::keep_warm()`. Otherwise send or fetch one job per connection. Test both branches. A browser using this project's WebAssembly transport needs a relay. Refuse a direct-only request there. See `docs/bindings.md` for platform choices.
 
 §11 holds experiments, such as spoken codes and pairing. They are outside v2.0 and nobody outside the project has reviewed their cryptography: leave them off unless the user asks for one by name.
 
