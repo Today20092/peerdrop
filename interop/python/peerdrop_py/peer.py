@@ -557,6 +557,37 @@ class Incoming:
     delivery: list  # the key of its record
 
 
+@dataclass
+class Ways:
+    """What lets a transfer go on: a token of this side, and the pairing with the other peer. It
+    stops when either ends (§3.4, v2 §11.3), and when the person cancels everything."""
+
+    peer: "Peer"
+    token: str | None  # its id
+    paired: dict | None
+
+    def ended(self) -> str | None:
+        """The reason, once one of them ended."""
+        if not self.peer.trust.stands(self.paired):
+            return "unauthorized"
+        if self.token and not self.peer.store.read("tokens", self.token):
+            return "token_invalid"
+        return None
+
+    def over(self) -> bool:
+        return self.peer.cancelled.is_set() or bool(self.ended())
+
+    async def wait(self):
+        """Returns once this is over. An unpairing takes it a second to see, so ask `over` as well
+        where an answer comes in."""
+        revoked = self.peer._stop(self.token).wait()
+        await race(stopped=self.peer.stopped(self.paired), revoked=revoked)
+
+
+async def say_cancel(control, transfer):
+    await control.send({"type": "cancel", "transfer_id": transfer, "reason": "user_cancelled"})
+
+
 class Peer:
     def __init__(self, endpoint, store: Store, report=lambda event: None):
         self.endpoint, self.store, self.report = endpoint, store, report
@@ -856,9 +887,11 @@ class Peer:
                 regarding = {"transfer_id": message["transfer_id"]} if kind == "offer" else {}
                 try:
                     used, challenge = challenge, None  # one challenge, one proof
+                    paired = self.trust.paired(peer)
                     token, record = await self._check_proof(message, used, peer, conn)
+                    ways = Ways(self, token, paired)
                     if kind == "fetch":
-                        return await self._share(conn, peer, control, message, token, record)
+                        return await self._share(conn, peer, control, message, ways, record)
                     delivery = message.get("delivery_id", message["transfer_id"])
                     into = Path(record["target"]) if record else self.inbox
                     assert into  # without an inbox, only a token lets an offer in
@@ -866,7 +899,7 @@ class Peer:
                     with self._use(token, record, peer, delivery) as spend:
                         await self._receive(
                             conn, peer, control, message, into, caps or set(), place,
-                            spend, self._stop(token), self.ask,
+                            spend, ways, self.ask,
                         )  # fmt: skip
                     return
                 except Declined as declined:
@@ -1078,16 +1111,16 @@ class Peer:
                     on_cancel()
                 await conn.closed()
 
-    async def _receive(self, conn, peer, control, offer, into, caps, place, spend, stop, ask=None) -> dict:
+    async def _receive(self, conn, peer, control, offer, into, caps, place, spend, ways, ask=None) -> dict:
         """Answers an offer, saves what comes and confirms it. Returns the results by id."""
         transfer, delivery = offer["transfer_id"], offer.get("delivery_id", offer["transfer_id"])
         lock = self._lock(peer, delivery)
         results = None
-        if await self._until_cancel(control, transfer, lock.acquire(), stop, waits=True):
+        if await self._until_cancel(control, transfer, lock.acquire(), ways, waits=True):
             try:
                 await self._reconcile(peer, delivery)
                 results = await self._receive_one(
-                    conn, peer, control, offer, delivery, into, caps, place, spend, stop, ask
+                    conn, peer, control, offer, delivery, into, caps, place, spend, ways, ask
                 )
             finally:
                 try:
@@ -1095,12 +1128,12 @@ class Peer:
                 finally:
                     lock.release()
         if results is None:  # cancelled before the answer
-            if stop.is_set():
+            if ways.over():
                 await self._linger(conn, control)
             return {i["id"]: {"id": i["id"], "status": "cancelled"} for i in offer["items"]}
         return results
 
-    async def _receive_one(self, conn, peer, control, offer, delivery, into, caps, place, spend, stop, ask):
+    async def _receive_one(self, conn, peer, control, offer, delivery, into, caps, place, spend, ways, ask):
         transfer, items = offer["transfer_id"], {i["id"]: i for i in offer["items"]}
         marks = {id: [rules.item_digest(i), i.get("blake3")] for id, i in items.items()}
         known, before = self._remembered(peer, delivery)
@@ -1162,10 +1195,14 @@ class Peer:
                 (root / rules.PARTIALS).rmdir()
 
         check_room()
-        if wanted and ask:
-            yes = await self._until_cancel(control, transfer, ask(offer), stop, waits=True)
+        if wanted:
+            yes = not ask or await self._until_cancel(control, transfer, ask(offer), ways, waits=True)
             if yes is None:
                 return None
+            if reason := ways.ended():
+                raise Declined(reason)
+            if self.cancelled.is_set():
+                return await say_cancel(control, transfer)
             if not yes:
                 raise Declined("user_declined")
             check_room()  # the answer may have taken a while
@@ -1188,7 +1225,7 @@ class Peer:
                     arrived = await self._until_cancel(control, transfer, self._take_files(
                         conn, Incoming(transfer, root, files, partials, starts, names, held,
                                        limit - total, settle, [peer, delivery]),
-                    ), stop)  # fmt: skip
+                    ), ways)  # fmt: skip
             for item in refused:
                 settle(item["id"], "skipped")
         except Lost:
@@ -1210,13 +1247,14 @@ class Peer:
         await self._linger(conn, control, drop_partials)
         return results
 
-    async def _until_cancel(self, control, transfer, work, stop, waits=False):
+    async def _until_cancel(self, control, transfer, work, ways, waits=False):
         """What `work` returns, or None once either side cancels.
 
-        An offer that still `waits` for its answer is declined when its token is revoked (§3.4).
+        An offer that still `waits` for its answer is declined when its token is revoked (§3.4) or its
+        peer unpaired.
         """
         work = asyncio.ensure_future(work)
-        stopped = asyncio.create_task(stop.wait())
+        stopped = asyncio.create_task(ways.wait())
         # A cancel and the resets it caused may come together. This must then not swallow it.
         tasks = [work, stopped, asyncio.create_task(control.arrival())]
         try:
@@ -1224,12 +1262,9 @@ class Peer:
             if work.done():
                 return work.result()
             if stopped.done():
-                if waits and not self.cancelled.is_set():
-                    raise Declined("token_invalid")
-                await control.send({
-                    "type": "cancel", "transfer_id": transfer, "reason": "user_cancelled",
-                })  # fmt: skip
-                return None
+                if waits and (reason := ways.ended()):
+                    raise Declined(reason)
+                return await say_cancel(control, transfer)
             try:
                 message = await control.receive()
             except EOFError:
@@ -1440,13 +1475,13 @@ class Peer:
 
     # --- The sender ---
 
-    async def _share(self, conn, peer, control, fetch, token, record):
+    async def _share(self, conn, peer, control, fetch, ways, record):
         """Answers a `fetch` whose proof is good."""
         try:
             items, sources = await asyncio.to_thread(collect, [record["target"]], record["text"])
         except (OSError, ValueError):
             raise Declined("internal") from None
-        mark, key = short_hash(items), [token, peer]
+        mark, key = short_hash(items), [ways.token, peer]
         lines = self.store.read("shares", key)
         offered = {line["delivery"]: line["mark"] for line in lines if "mark" in line}
         delivery = fetch.get("delivery_id")
@@ -1456,22 +1491,22 @@ class Peer:
         if new:
             delivery = secrets.token_hex(16)
         event = {"event": "shared", "to": peer, "delivery_id": delivery}
-        with self._use(token, record, peer, delivery) as spend:
+        with self._use(ways.token, record, peer, delivery) as spend:
 
             def answered(kind):
                 self.store.append("shares", key, {"answered": delivery})
-                if kind != "decline":
+                if kind not in ("decline", "cancel"):  # nothing leaves after these
                     spend()
 
             async with self._lock("share", peer, delivery):
+                if reason := ways.ended():  # while this read the files and waited
+                    raise Declined(reason)
                 if new:
                     self.store.append("shares", key, {"delivery": delivery, "mark": mark})
                 if record["text"] is not None:
                     spend()  # the offer itself shows the text
                 try:
-                    results, starts, _ = await self._send(
-                        conn, control, {}, items, sources, delivery, self._stop(token), answered
-                    )
+                    results, starts, _ = await self._send(conn, control, {}, items, sources, delivery, ways, answered)
                     self.report(event | {"items": list(results.values()), "resumed": starts})
                 except Declined as declined:
                     self.report(event | {"declined": declined.reason})
@@ -1484,7 +1519,7 @@ class Peer:
         return out
 
     async def _send(
-        self, conn, control, auth, items, sources, delivery, stop, answered=lambda kind: None
+        self, conn, control, auth, items, sources, delivery, ways, answered=lambda kind: None
     ) -> tuple[dict, dict, bool]:
         """Offers the items and sends what is accepted.
 
@@ -1498,7 +1533,7 @@ class Peer:
         })  # fmt: skip
         items = {i["id"]: i for i in items}
         tasks, starts, accepted, cancelled = [], {}, False, False
-        stopped = asyncio.create_task(stop.wait())
+        stopped = asyncio.create_task(ways.wait())
         heard, deadline = None, time.monotonic() + ANSWER
         try:
             while True:
@@ -1515,15 +1550,17 @@ class Peer:
                     deadline = time.monotonic() + ANSWER
                 if stopped in done:
                     cancelled = True
-                    await control.send({
-                        "type": "cancel", "transfer_id": transfer, "reason": "user_cancelled",
-                    })  # fmt: skip
+                    await say_cancel(control, transfer)
                 elif heard in done:
                     message, heard = heard.result(), None
                     kind = message["type"]
                     if message.get("transfer_id", transfer) != transfer:
                         raise Malformed("another transfer")
-                    if not accepted and kind in ("accept", "complete", "decline"):
+                    if kind == "accept" and not accepted and not cancelled and ways.over():
+                        cancelled = True
+                        await say_cancel(control, transfer)
+                        answered("cancel")
+                    elif not accepted and kind in ("accept", "complete", "decline"):
                         answered(kind)
                     if kind == "decline" and not accepted:
                         raise Declined(message["reason"])
@@ -1707,6 +1744,7 @@ class Peer:
         token = link.token and rules.token_id(rules.token_secret(link.token))
         delivery = delivery or short_hash(link.peer, token, items)
         results, resumed, hash_retried = {}, {}, set()
+        ways = Ways(self, None, self.trust.paired(link.peer))
         started = cancelled = False
 
         def again(id) -> bool:
@@ -1731,10 +1769,11 @@ class Peer:
             offered = [i for i in items if again(i["id"])]
             hash_retried.update(id for id, r in results.items() if r.get("reason") == "hash_mismatch")
             if offered:
+                if ways.over():  # while this dialled, or waited to try again
+                    cancelled = True
+                    return
                 auth = self._auth(link, hello, "offer")
-                got, starts, cancelled = await self._send(
-                    conn, control, auth, offered, sources, delivery, self.cancelled
-                )
+                got, starts, cancelled = await self._send(conn, control, auth, offered, sources, delivery, ways)
                 results.update(got)
                 resumed.update(starts)
 
@@ -1752,7 +1791,7 @@ class Peer:
             ended = {"reason": f"broken protocol: {e}"}
         unsure = self._unconfirmed(delivery)
         for id in (i["id"] for i in items):
-            status = "unconfirmed" if id in unsure else "not_delivered"
+            status = "unconfirmed" if id in unsure else "cancelled" if cancelled else "not_delivered"
             results.setdefault(id, {"id": id, "status": status})
         return {
             "delivery_id": delivery, **ended, "cancelled": cancelled,
@@ -1763,7 +1802,7 @@ class Peer:
         """Fetches, and goes on with the last fetch of this link into this folder."""
         root = str(Path(into).resolve())
         key = [link.peer, link.token, root]
-        out = {}
+        ways, out = Ways(self, None, self.trust.paired(link.peer)), {}
 
         async def attempt(conn, control, hello):
             if "fetch" not in hello["capabilities"]:
@@ -1786,7 +1825,7 @@ class Peer:
                 self.store.append("fetches", key, {"delivery": offered})
                 results = await self._receive(
                     conn, link.peer, control, offer, Path(into), set(hello["capabilities"]),
-                    short_hash(root, "fetch"), lambda: None, self.cancelled,
+                    short_hash(root, "fetch"), lambda: None, ways,
                 )  # fmt: skip
             except Declined as declined:
                 await control.send({

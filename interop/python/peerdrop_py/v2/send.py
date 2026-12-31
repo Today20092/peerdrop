@@ -394,7 +394,7 @@ class Sending:
                 self.error = who
         elif who != "answer":
             await self._withdraw(who)
-        elif answer["type"] == "accept" and not self.peer.trust.stands(self.paired):
+        elif answer["type"] == "accept" and (self.wishes.halt() == "cancel" or self._ways().ended()):
             await self._withdraw("user_cancelled", answer)
         elif answer["type"] == "accept":
             try:
@@ -406,9 +406,11 @@ class Sending:
 
     async def _over(self):
         """Returns once what let this go on is gone, or the person cancelled it all."""
-        revoked = self.peer._stop(self.token).wait()
         wished = self.wishes.until(lambda: self.wishes.halt() == "cancel")
-        await race(stopped=self.peer.stopped(self.paired), revoked=revoked, wished=wished)
+        await race(ways=self._ways().wait(), wished=wished)
+
+    def _ways(self) -> shared.Ways:
+        return shared.Ways(self.peer, self.token, self.paired)
 
     async def _cancel_when_over(self):
         await self._over()
