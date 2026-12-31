@@ -1133,6 +1133,7 @@ mod tests {
                 hold_id: hold_id.into(),
                 expires_at_ms: NOW + RESERVE_MS,
                 stopped: true,
+                result: None,
             });
         }
         state.put(ROOM, &shelf).unwrap();
@@ -1156,6 +1157,7 @@ mod tests {
                 hold_id: format!("e{n}"),
                 expires_at_ms: NOW + RESERVE_MS,
                 stopped: true,
+                result: None,
             });
         }
         state.put(ROOM, &shelf).unwrap();
