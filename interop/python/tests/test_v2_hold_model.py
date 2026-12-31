@@ -2,14 +2,17 @@
 
 import asyncio
 import base64
+import itertools
 import os
 import tempfile
+import time
 from io import BytesIO
 from pathlib import Path
 
+import pytest
 from blake3 import blake3
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
-from hypothesis import HealthCheck, Phase, settings
+from hypothesis import HealthCheck, Phase, seed, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, rule, run_state_machine_as_test
 
@@ -606,12 +609,11 @@ class HolderMachine(RuleBasedStateMachine):
         self.action(data.draw(st.sampled_from(self.choices())))
 
 
-LONG = os.environ.get("HOLD_MODEL_LONG") == "1"
 TRIALS = settings(
-    max_examples=1_000_000 if LONG else 20,
-    stateful_step_count=180 if LONG else 40,
+    max_examples=20,
+    stateful_step_count=40,
     deadline=None,
-    derandomize=not LONG,
+    derandomize=True,
     database=None,
     phases=(Phase.generate, Phase.explain),
     suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large],
@@ -640,6 +642,26 @@ def test_hold_model(tmp_path, monkeypatch):
     HolderMachine.base_dir = tmp_path
     HolderMachine.shared_proxy = proxy
     run_state_machine_as_test(HolderMachine, settings=TRIALS)
+
+
+@pytest.mark.skipif("HOLD_MODEL_SEED" not in os.environ, reason="nightly long random search")
+def test_hold_model_long(tmp_path, monkeypatch):
+    """Rounds with the seeds from HOLD_MODEL_SEED up, for HOLD_MODEL_SECONDS (one round without it).
+    It ends by itself, so that a timeout is a failure."""
+
+    class Long(HolderMachine):  # so that the seed stays off the short test
+        pass
+
+    proxy = ClockProxy()
+    patch_time(monkeypatch, proxy)
+    HolderMachine.base_dir = tmp_path
+    HolderMachine.shared_proxy = proxy
+    end = time.monotonic() + int(os.environ.get("HOLD_MODEL_SECONDS", "0"))
+    for n in itertools.count(int(os.environ["HOLD_MODEL_SEED"])):
+        print(f"HOLD_MODEL_SEED={n}", flush=True)
+        run_state_machine_as_test(seed(n)(Long), settings=settings(TRIALS, stateful_step_count=180, derandomize=False))
+        if time.monotonic() >= end:
+            break
 
 
 def test_a_restart_keeps_the_idle_time(tmp_path, monkeypatch):

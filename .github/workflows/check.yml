@@ -167,26 +167,28 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Build the long Rust hold model
         run: cargo test --locked -p peerdrop --features unstable-hold --lib v2::hold::room::upload::model::holder_state_machine_long --no-run
-      - name: Long random hold models (10 minutes each, side by side)
+      - name: Long random hold models (9 minutes each, side by side)
         shell: bash
         run: |
           set -euo pipefail
-          rust_seed=$(( (RANDOM << 15) ^ RANDOM ))
-          py_seed=$(( (RANDOM << 15) ^ RANDOM ))
-          echo "Rust replay: HOLD_MODEL_SEED=$rust_seed cargo test --locked -p peerdrop --features unstable-hold --lib v2::hold::room::upload::model::holder_state_machine_long -- --ignored --exact --nocapture"
-          echo "Python replay: HOLD_MODEL_LONG=1 uv run --frozen --project interop/python pytest --hypothesis-seed=$py_seed interop/python/tests/test_v2_hold_model.py::test_hold_model -q"
-          set +e
-          HOLD_MODEL_SEED=$rust_seed timeout 600s cargo test --locked -p peerdrop --features unstable-hold --lib v2::hold::room::upload::model::holder_state_machine_long -- --ignored --exact --nocapture > rust.log 2>&1 &
+          export HOLD_MODEL_SEED=$(( (RANDOM << 15) ^ RANDOM )) HOLD_MODEL_SECONDS=540
+          echo "Replay the last HOLD_MODEL_SEED that a log shows:"
+          echo "HOLD_MODEL_SEED=<seed> cargo test --locked -p peerdrop --features unstable-hold --lib v2::hold::room::upload::model::holder_state_machine_long -- --ignored --exact --nocapture"
+          echo "HOLD_MODEL_SEED=<seed> uv run --frozen --project interop/python pytest interop/python/tests/test_v2_hold_model.py::test_hold_model_long -q -s"
+          # Both end by themselves after 9 minutes. Exit 124, the timeout, is a hang.
+          timeout 840s cargo test --locked -p peerdrop --features unstable-hold --lib v2::hold::room::upload::model::holder_state_machine_long -- --ignored --exact --nocapture > rust.log 2>&1 &
           rust_pid=$!
-          HOLD_MODEL_LONG=1 timeout 600s uv run --frozen --project interop/python pytest --hypothesis-seed=$py_seed interop/python/tests/test_v2_hold_model.py::test_hold_model -q > py.log 2>&1 &
+          timeout 840s uv run --frozen --project interop/python pytest interop/python/tests/test_v2_hold_model.py::test_hold_model_long -q -s > py.log 2>&1 &
           py_pid=$!
-          wait "$rust_pid"; rust_code=$?
-          wait "$py_pid"; py_code=$?
-          set -e
-          cat rust.log
-          cat py.log
-          if [ "$rust_code" -ne 0 ] && [ "$rust_code" -ne 124 ]; then exit 1; fi
-          if [ "$py_code" -ne 0 ] && [ "$py_code" -ne 124 ]; then exit 1; fi
+          rust_code=0 py_code=0
+          wait "$rust_pid" || rust_code=$?
+          wait "$py_pid" || py_code=$?
+          cat rust.log py.log
+          echo "exit codes: rust=$rust_code python=$py_code"
+          [ "$rust_code$py_code" = 00 ]
+          # A renamed or skipped test exits 0 too.
+          grep -q "1 passed" rust.log
+          grep -q "1 passed" py.log
 
   check-python:
     needs: [changes]

@@ -36,17 +36,20 @@ random seeds for the nightly job. Their shared rules are in
 cargo test --locked -p peerdrop --features unstable-hold --lib v2::hold::room::upload::model
 uv run --frozen --project interop/python pytest interop/python/tests/test_v2_hold_model.py -q
 
-# Long random runs (10 minutes each; nightly job hold-model-nightly in check.yml)
-rust_seed=123456
-HOLD_MODEL_SEED=$rust_seed timeout 600s cargo test --locked -p peerdrop --features unstable-hold --lib v2::hold::room::upload::model::holder_state_machine_long -- --ignored --exact --nocapture
-py_seed=123456
-HOLD_MODEL_LONG=1 timeout 600s uv run --frozen --project interop/python pytest --hypothesis-seed=$py_seed interop/python/tests/test_v2_hold_model.py::test_hold_model -q
+# Long random runs (nightly job hold-model-nightly in check.yml). Set
+# HOLD_MODEL_SECONDS=540 to repeat rounds with the next seeds for 9 minutes;
+# leave it unset for one round.
+export HOLD_MODEL_SEED=123456
+cargo test --locked -p peerdrop --features unstable-hold --lib v2::hold::room::upload::model::holder_state_machine_long -- --ignored --exact --nocapture
+uv run --frozen --project interop/python pytest interop/python/tests/test_v2_hold_model.py::test_hold_model_long -q -s
 ```
 
-The nightly job prints both seeds and the exact replay commands. A failing run
-also prints its seed and the failing action steps/trace; copy that seed and
-command to repeat the same failure in one command. The short fixed runs do not
-run the long tests.
+The nightly job sets a random `HOLD_MODEL_SEED` and `HOLD_MODEL_SECONDS=540`,
+prints both replay commands, and runs both long tests side by side. Each long
+test ends by itself; the job's outer `timeout` (840 s) is a failure, not a pass,
+and the job also fails unless each log has `1 passed`. A failing round prints its
+seed and the failing action steps/trace; copy that seed and command to repeat
+the same failure in one command. The short fixed runs do not run the long tests.
 
 To add a rule:
 

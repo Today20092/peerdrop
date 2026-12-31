@@ -10,7 +10,7 @@ use crate::v2::hold::Snapshot;
 use crate::v2::hold::seal::{self, Evidence, Item, Sealer};
 use iroh::SecretKey;
 use proptest::prelude::*;
-use proptest::test_runner::RngSeed;
+use proptest::test_runner::{RngSeed, TestRunner};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Cursor, Write};
@@ -942,23 +942,6 @@ fn run_holder(picks: &[u8]) -> R {
     Ok(())
 }
 
-fn long_seed() -> u64 {
-    static SEED: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *SEED.get_or_init(|| {
-        let seed = std::env::var("HOLD_MODEL_SEED")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or_else(|| {
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos() as u64
-            });
-        eprintln!("HOLD_MODEL_SEED={seed}");
-        seed
-    })
-}
-
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: 24,
@@ -974,18 +957,29 @@ proptest! {
     }
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig {
-        cases: 1_000_000,
-        rng_seed: RngSeed::Fixed(long_seed()),
-        failure_persistence: None,
-        ..ProptestConfig::default()
-    })]
-    #[test]
-    #[ignore = "nightly long random search"]
-    fn holder_state_machine_long(picks in prop::collection::vec(any::<u8>(), 1..180)) {
-        if let Err(error) = run_holder(&picks) {
-            return Err(TestCaseError::fail(error));
+/// Rounds with the seeds from `HOLD_MODEL_SEED` up, for `HOLD_MODEL_SECONDS`
+/// (one round without it). It ends by itself, so that a timeout is a failure.
+#[test]
+#[ignore = "nightly long random search"]
+fn holder_state_machine_long() {
+    let number = |name| std::env::var(name).map_or(0, |v| v.parse::<u64>().expect(name));
+    let end = Instant::now() + Duration::from_secs(number("HOLD_MODEL_SECONDS"));
+    for seed in number("HOLD_MODEL_SEED").. {
+        eprintln!("HOLD_MODEL_SEED={seed}");
+        let config = ProptestConfig {
+            cases: 24,
+            rng_seed: RngSeed::Fixed(seed),
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        };
+        let picks = prop::collection::vec(any::<u8>(), 1..180);
+        TestRunner::new(config)
+            .run(&picks, |picks| {
+                run_holder(&picks).map_err(TestCaseError::fail)
+            })
+            .unwrap_or_else(|error| panic!("HOLD_MODEL_SEED={seed}: {error}"));
+        if Instant::now() >= end {
+            break;
         }
     }
 }
