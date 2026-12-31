@@ -104,6 +104,8 @@ struct Person {
     answer_within: Mutex<Duration>,
     /// What it says to the next offers: `yes`, `no` or `waits`.
     to_offers: Mutex<String>,
+    /// What happens just before the next yes to an offer.
+    before_yes: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     asked: Mutex<Vec<Incoming>>,
     sessions: Mutex<Vec<v2::Persistent>>,
     share: Mutex<Vec<Outgoing>>,
@@ -139,7 +141,11 @@ impl Host for Person {
         let delivery = folder.unwrap().delivery(&offer.peer, &offer.delivery_id);
         self.asked.lock().unwrap().push(offer);
         let says = self.to_offers.lock().unwrap().clone();
+        let before_yes = self.before_yes.lock().unwrap().take();
         Box::pin(async move {
+            if let Some(happens) = before_yes {
+                happens();
+            }
             match says.as_str() {
                 "yes" => Ok(Accepted::new(Box::new(delivery), peerdrop::Cancel::never())),
                 "no" => Err(DeclineReason::UserDeclined),
@@ -256,6 +262,7 @@ impl Device {
             paired: Mutex::default(),
             answer_within: Mutex::new(MINUTE),
             to_offers: Mutex::default(),
+            before_yes: Mutex::default(),
             asked: Mutex::default(),
             sessions: Mutex::default(),
             share: Mutex::default(),
@@ -1084,6 +1091,50 @@ async fn unpairing_stops_what_this_side_sends() {
         let report = tokio::time::timeout(SOON, both).await;
         let report = report.unwrap_or_else(|_| panic!("{over:?} went on"));
         assert!(report.unwrap().cancelled, "{over:?}");
+    }
+}
+
+/// The person thinks, one side unpairs the other, and the yes comes in the same
+/// second.
+#[tokio::test]
+async fn a_yes_right_after_the_unpairing_brings_nothing() {
+    let (host, guest) = (Device::new("host").await, Device::new("guest").await);
+    *host.person.to_offers.lock().unwrap() = "yes".into();
+    let token = Token::new(Grant::Push("in".into()), Policy::Ask);
+    host.state().issue(&token).unwrap();
+    for (v2, by_sender) in [(true, true), (false, false), (true, false)] {
+        let say = format!("v2: {v2}, by the sender: {by_sender}");
+        befriend(&guest, &host).await;
+        let (at, whom) = match by_sender {
+            true => (guest.state().clone(), host.node.id()),
+            false => (host.state().clone(), guest.node.id()),
+        };
+        let unpair = move || assert!(at.unpair(&whom).unwrap());
+        *host.person.before_yes.lock().unwrap() = Some(Box::new(unpair));
+        // In memory, so all of it is ready at the first look.
+        let flow = Arc::new(common::Flow::default());
+        let mut items = vec![common::Generated::file("a", 5, &flow)];
+        let options = SendOptions::default();
+        let report = if v2 {
+            let (link, profile) = (host.link().await, guest.person.profile());
+            let session = guest.node.connect_v2(&link, SOON, Some(&profile)).await;
+            let session = session.unwrap().trusting(guest.state()).unwrap();
+            session.send(items, None, options).await
+        } else {
+            items.push(peerdrop::from_text("in the offer itself").unwrap());
+            let link = host.node.link(Mode::Push, Some(token.secret.clone()));
+            let mut session = guest.node.connect(&link.await, SOON).await.unwrap();
+            session.greet(&guest.person.profile()).await.unwrap();
+            session.send(items, Some(&token.secret), options).await
+        };
+        let report = report.unwrap();
+        assert!(host.person.before_yes.lock().unwrap().is_none(), "{say}");
+        let inbox = files_in(&host.person.home.path().join("inbox"));
+        assert_eq!(inbox, [], "{say}: {report:?}");
+        assert_eq!(flow.made.load(Ordering::Relaxed), 0, "{say}: {report:?}");
+        assert_eq!(report.cancelled, by_sender, "{say}: {report:?}");
+        let expected = (!by_sender).then_some(DeclineReason::Unauthorized);
+        assert_eq!(report.declined, expected, "{say}: {report:?}");
     }
 }
 

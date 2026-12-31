@@ -581,6 +581,8 @@ class Serving:
             return "token_invalid"  # revoked meanwhile
         if who == "stopped" or not answer:
             return "user_declined"
+        if not peer.trust.stands(self.paired):
+            return "unauthorized"
         if answer is not True:
             selected = set(answer)
             take = [i for i in take if i["id"] in selected]

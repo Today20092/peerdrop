@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-31",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Unpairing stops a waiting offer at once",
+      "detail": "If one side unpairs the other while an offer waits for an answer, a yes no longer lets it through. Before, a yes within the next second could still send the files.",
+      "href": "/docs/commands"
+    }
+  ]
+}
