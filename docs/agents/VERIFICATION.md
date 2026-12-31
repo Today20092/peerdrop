@@ -88,6 +88,11 @@ copy that seed and command to repeat the same failure in one command. In
 Rust, a race can change the later steps; the printed trace is what ran. The short
 fixed runs do not run the long tests.
 
+A nightly run of `check` or `package` that fails opens the issue "Nightly run of
+... failed", or adds a comment to it, with the seed, the steps and the command
+(`nightly-issue.yml`). Close it when the cause is fixed, not when a later night
+passes: that one searched with other seeds.
+
 To add a rule:
 
 1. Write it once in [delivery-model-rules.md](delivery-model-rules.md), with the
