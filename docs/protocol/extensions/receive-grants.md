@@ -96,7 +96,8 @@ a bug. The Python peer is written from this page and not from the Rust code.
 
 **Nothing is on the wire.** There is no message, field, capability or reason for a grant, so it
 needs no `x-` name. Version 1 has no pairing, so it has no grants. While the experiment is off,
-stored grants are not read and every offer is handled as without them.
+no offer looks at stored grants and each is handled as without them. Unpairing still marks them
+revoked ([G1](#g1-what-a-grant-is)).
 
 ### G1. What a grant is
 
@@ -152,7 +153,7 @@ own person, and is that of the first row that fits.
 | `ended` | Its end is now or before, or was seen to pass once |
 | `clock` | Now is before the grant was made, or before its last use |
 | `asked_before` | The receiver has a record of this delivery (§9.3) without the note that a grant accepted it |
-| `content` | An item is not a plain `file` with a `size`: a `dir`, a text, a link, a file with an execute bit or a text hint that the receiver would apply, or a file of unknown length |
+| `content` | An item is not a plain `file` with a `size`: a `dir`, a link, a file with an execute bit or a text hint that the receiver would apply, or a file of unknown length |
 | `files` | It has more items than a delivery may have |
 | `file_size` | A file is larger than one may be |
 | `daily_deliveries` | It costs a delivery, and none is left |
@@ -207,13 +208,16 @@ one id again and again to pass the daily limits.
   not only between the tasks of one.
 - **A store that cannot lock out other processes has no grants:** none can be made there, and none
   covers anything. The same goes for a drive without file locks.
-- The grant and its uses are two records. Receiving writes only the uses, so counting can never
-  bring a revoked grant back.
+- The grant and its uses are two records. Counting writes only the uses, so it can never bring a
+  revoked grant back.
 - A delivery that runs is held in a way that the system frees after a crash, such as a lock on one
   file for each delivery at once. A list on disk would keep dead ones.
-- Once an end was seen to pass, that is stored. Setting the clock back does not undo it.
+- Once an end was seen to pass, that is stored. Setting the clock back does not undo it. This note is
+  all that receiving writes in the grant: under the lock, in the record as it is then, and never in
+  one that was read before.
 - If the clock was wrong once, a last use can lie in the future, and `clock` would hold for as long.
-  When the person makes a new grant, uses with a later time are moved to now. They still count.
+  When the person makes a new grant, the time of the last use and uses with a later time are moved
+  to now. They still count.
 
 | Peer | The lock |
 | --- | --- |
@@ -222,9 +226,11 @@ one id again and again to pass the daily limits.
 
 ### G6. While it runs
 
-- **Just before `accept`** the receiver reads the grant again. If it was revoked, paused, replaced
-  or has ended, the use is given back and **the person is asked about this same offer**. `"busy"`
-  would not do: the Python peer tries again after it, but the `peerdrop` command does not.
+- **Just before `accept`** the receiver reads the grant again. If it was revoked, paused, replaced,
+  has ended or cannot be read, the use is given back and **the person is asked about this same
+  offer**. `"busy"` would not do: the Python peer tries again after it, but the `peerdrop` command
+  does not. If the pairing has ended, nobody is asked: the answer is `"unauthorized"`, as without a
+  grant (§11.3).
 - **During the transfer** it looks at least once a second. If the grant was revoked, paused,
   replaced, has ended or cannot be read, or the pairing has ended, the receiver cancels (§6.7).
   What was saved stays, and unfinished files go.
@@ -258,7 +264,7 @@ the text of paths: a link or another spelling may lead to one of them.
 | The root of a drive or file system | Its parent is itself, or is on another file system. This also refuses a Btrfs subvolume |
 | The home folder of the user, or one that contains it | The same folder as home or one of its parents. If the receiver does not know the home folder, no grant can be made |
 | PeerDrop's state folder, one that contains it, or one inside it | The same folder as the state folder or one of its parents, or the state folder is a parent of it. An app names its own state folder too |
-| A place for settings below the home folder | In its resolved path below home, a name starts with a dot, or the first one is `Library` (macOS) or `AppData` (Windows). Programs that start by themselves and SSH keys live there |
+| A place for settings below the home folder | In its resolved path below home, a name starts with a dot, or the first one is `Library` (macOS) or `AppData` (Windows), compared without capitals. Programs that start by themselves and SSH keys live there |
 
 The last row is a list and not a proof. The person still has to choose a folder that nothing runs
 files from.
@@ -291,7 +297,7 @@ earlier files (§9.6) is off.
 ### G10. What the person sees
 
 - **A list of grants.** Each has its device, folder, routes, end and state: `active`, `paused`,
-  `revoked`, `pairing_ended`, `ended`, `folder` or `unreadable`. It shows the last use, the
+  `revoked`, `pairing_ended`, `ended`, `clock`, `folder` or `unreadable`. It shows the last use, the
   deliveries and bytes used of the last 24 hours beside their limits, and what runs now.
 - **A notice** for each delivery that a grant accepted, with the device and the folder.
 - **A question** that a grant did not cover says why, with the word of G3.
@@ -424,7 +430,7 @@ Each is a pull request that can be merged alone.
 | 2 | The Rust library, local network only, behind the feature `unstable-receive-grants` | `state.rs`, `folder.rs`, `v2/trust.rs`, `v2/serve.rs`, one new module |
 | 3 | The Python peer, from this page. Then Rust and Python together, both ways | `v2/trust.py`, `v2/receive.py` |
 | 4 | The command, only with an experimental option, and the event for apps | `peerdrop-cli` |
-| 5 | "From anywhere", in both peers and the command. Until then that value is one the program does not know, so such a grant covers nothing | The same |
+| 5 | "From anywhere", in both peers and the command. Until then that value is one the program does not know, so such a grant covers nothing, and a peer leaves out the case "from anywhere, by choice" | The same |
 | 6 | The specification: a new §11.12, and a pointer to it in §11.3 | `peerdrop-v2.md` |
 
 **Slice 6 comes before a release with slice 4.** §11.3 says today that a paired peer's offers still
@@ -436,7 +442,8 @@ slice 4.
 **Existing code that a grant cannot use as it is:** `Folder::open` makes a missing folder, follows a
 link and clears old partial files before anybody could look which folder it is.
 `Incoming::is_nearby` also counts a path of some seconds ago. Without a token, links and execute
-bits are applied once the person turned them on.
+bits are applied once the person turned them on. Python's `os.stat` gives no creation time on Linux,
+so the Python peer has to ask the system (`statx`) itself.
 
 ### What the random tests check
 

@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from jsonschema import Draft202012Validator
 
 PAGE = Path(__file__).resolve().parents[3] / "docs/protocol/extensions/receive-grants.md"
 RULES = PAGE.read_text("utf-8")
@@ -16,6 +17,7 @@ TABLE = json.loads(PAGE.with_suffix(".json").read_text("utf-8"))
 CASES, FOLDERS = TABLE["cases"], TABLE["folders"]
 DAY = 24 * 60 * 60 * 1000
 FIELDS = TABLE["base"]["grant"].keys()
+WORDS = re.findall(r"^\| `(\w+)` \|", RULES.split("### G3.")[1].split("### G4.")[0], re.MULTILINE)
 
 
 def merge(base, change):
@@ -72,7 +74,7 @@ def decide(s):
         "free_space": s.get("free_bytes", 0) - s["still_to_write"] - size < s["must_stay_free"],
         "not_local": grant["routes"] == "local" and s["local_path"] != "now",
     }
-    why = next((word for word, fits in rows.items() if fits), None)
+    why = next((word for word in WORDS if rows.get(word)), None)
     return ("ask", why, None) if why else ("accept", None, {"deliveries": deliveries, "bytes": cost})
 
 
@@ -83,11 +85,22 @@ def test_case(case):
 
 
 def test_every_reason_has_a_case_and_the_page_names_it():
-    words = re.findall(r"^\| `(\w+)` \|", RULES.split("### G3.")[1].split("### G4.")[0], re.MULTILINE)
-    assert set(words) == {case["why"] for case in CASES if case["result"] == "ask"}
+    assert set(WORDS) == {case["why"] for case in CASES if case["result"] == "ask"}
     assert all(f"### {case['rule']}. " in RULES for case in CASES)
     names = [case["name"] for case in CASES]
     assert len(names) == len(set(names))
+
+
+def test_a_peer_can_be_sent_every_item():
+    core, *more = (
+        json.loads((PAGE.parents[1] / f"schema/{name}.schema.json").read_text("utf-8"))
+        for name in ("peerdrop-v2", "x-metadata", "x-text-intent")
+    )
+    item = {"$defs": core["$defs"], "allOf": [{"$ref": "#/$defs/offer_item"}, *more]}
+    for case in CASES:
+        state = merge(TABLE["base"], case["change"])
+        for sent in state["offer"]["items"] + state["record"]["items"]:
+            Draft202012Validator(item).validate(sent)
 
 
 def refused(folder: Path, home: Path, state: Path) -> bool:
@@ -103,8 +116,8 @@ def refused(folder: Path, home: Path, state: Path) -> bool:
     if above(home, folder) or above(state, folder) or above(folder, state):
         return True
     below = folder.relative_to(home).parts if above(folder, home) else ()
-    system = {"darwin": "Library", "win32": "AppData"}.get(sys.platform)
-    return any(name.startswith(".") for name in below) or below[:1] == (system,)
+    system = {"darwin": "library", "win32": "appdata"}.get(sys.platform)
+    return any(name.startswith(".") for name in below) or [name.lower() for name in below[:1]] == [system]
 
 
 def test_refused_folders(tmp_path):
