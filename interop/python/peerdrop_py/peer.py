@@ -678,10 +678,12 @@ class Peer:
     async def serve(self):
         # Soon after the start: a person may move or change a file later.
         recovering = asyncio.create_task(self._recover())
+        holding = asyncio.create_task(self.room.maintain())
         try:
             await self._accept()
         finally:
             recovering.cancel()
+            holding.cancel()
 
     async def _accept(self):
         while incoming := await self.endpoint.accept_next():

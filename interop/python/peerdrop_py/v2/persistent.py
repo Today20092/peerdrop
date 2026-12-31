@@ -85,6 +85,7 @@ class Session:
         self._slots = asyncio.Semaphore(self.most)  # what this side may still open
         self._used = set()  # the transfer_id of every operation so far, from either side
         self._inboxes = {}  # by transfer_id, where its data streams go
+        self._reserved = {}  # marked offers require reserve on this session
         self._open = 0  # what the other side opened and is not over
         self._quiet = asyncio.Event()
         self._quiet.set()  # while none of these runs
@@ -251,9 +252,13 @@ class Session:
                 serving.agreed(self.negotiated)
                 serving.number, serving.initiator = self._invited, self.initiator
                 serving.previews = self.previews
-                if message["type"] == "offer":
-                    self._invited = None
-                over, reason = await serving.operate(message)
+                if message["type"] == "offer" and "x-peerdrop-hold" in message:
+                    grant = self._reserved.pop(message["x-peerdrop-hold"], None)
+                    over, reason = await serving.upload(message, grant)
+                else:
+                    if message["type"] == "offer":
+                        self._invited = None
+                    over, reason = await serving.operate(message)
             if not reason:
                 return over
             self.peer.report({"event": "declined", "from": serving.from_id, "reason": reason})
@@ -272,6 +277,18 @@ class Session:
                 message, peer.id, recipient, where, self._decide_hold, peer.hold_free
             )
             if reply:
+                if message["op"] == "reserve" and reply["state"] in ("reserved", "partial"):
+                    if len(self._reserved) >= REFUSED:
+                        self._reserved.clear()
+                    self._reserved[message["hold_id"]] = message
+                    reply["upload_id"] = message["upload_id"]
+                    rates = [
+                        peer.room.rates[k] for k in (None, (recipient, message["hold_id"])) if k in peer.room.rates
+                    ]
+                    if rates:
+                        reply["max_rate"] = min(rates)
+                elif message["op"] == "stop":
+                    self._reserved.pop(message["hold_id"], None)
                 await control.say(reply)
             return reserved
         known = bool(peer.trust.paired(recipient))

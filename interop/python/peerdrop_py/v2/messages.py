@@ -47,7 +47,7 @@ def needs(message: dict) -> list[str]:
     needs = {
         "fetch": kind == "fetch", "paged_manifest": paged, "delivery": delivery,
         "bao_ranges": ranges, "pause": pause, "x-preview": kind.startswith("x-preview_"),
-        "x-peerdrop-hold": kind == "x-peerdrop-hold",
+        "x-peerdrop-hold": kind == "x-peerdrop-hold" or "x-peerdrop-hold" in message,
         "x-exec-mode": any("x-exec" in i for i in offered),  # §11.4
         "x-symlink": any(i["kind"] == "x-symlink" for i in offered),
         "x-text-intent": any("x-text-intent" in i for i in offered),  # §11.10

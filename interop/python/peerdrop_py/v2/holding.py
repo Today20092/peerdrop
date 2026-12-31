@@ -1,7 +1,7 @@
 """Giving a permission to use a holder, and taking it back (§11.11): the messages of `x-peerdrop-hold`,
 and what the recipient and the sender keep.
 
-An experiment, off unless a person turns it on with `Peer.holding`. No file is held yet.
+An experiment, off unless a person turns it on with `Peer.holding`.
 """
 
 import re
@@ -15,6 +15,7 @@ from ..rules import _int
 from . import frames, hold, seal
 from .code import Records
 from .frames import Malformed
+from .offer import _bool, _from
 
 TYPE = "x-peerdrop-hold"
 ANY = "any"
@@ -54,6 +55,8 @@ message = frames.fields({
     "hold_id?": _form(ID), "upload_id?": _form(ID), "sender?": _form(PEER), "recipient?": _form(PEER),
     "sealed_bytes?": _positive, "reserve_until_ms?": _int, "expires_at_ms?": _int,
     "permission?": frames.fields({"body": _text, "sig": _text}),
+    "proof?": frames.fields({"body": _text, "sig": _text}),
+    "sealed_blake3?": _form(PEER), "envelope?": _text, "standby?": _bool, "max_rate?": _from(16_384),
 })  # fmt: skip
 
 
