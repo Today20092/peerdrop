@@ -1726,8 +1726,9 @@ label | 0x00 | the bytes that `body` decodes to
 
 Decode `body` from canonical unpadded base64url to the original UTF-8 JSON bytes (at most 512). Decode `sig` from 128 lowercase hex digits to 64 bytes. The signed bytes are the label text, one zero byte and the decoded body, with no length prefix. Forward the exact statement. Never serialize the JSON anew to verify it or take a verification key from the statement it would verify.
 
-The object follows §3.2, and three rules are stricter, so that no two readers take it differently:
+The object follows §3.2, and these rules are stricter, so that no two readers take it differently:
 
+- A `seal_key` in a permission cannot be `null`.
 - No field appears twice, also none that the reader doesn't know.
 - Every value is text, an integer by §3.2 rule 5, or `null`. An object, a list, `true`, `false` or another number makes the statement invalid, also in a field that the reader doesn't know.
 - A reader ignores a field that it doesn't know. So a new field can never narrow what a statement allows: that needs a new label.
@@ -1964,7 +1965,7 @@ S verifies EOF and computes T = D(all sealed bytes in order) and M = D(all origi
 
 For absent modified_ms use one byte 00 and time = 0. For a present value use one byte 01 and time = modified_ms, even at the Unix epoch. Follow §6.1 for an unknown or unrepresentable time. Reject any other flag, nonzero absent time or integer outside §3.2. At most 470 bytes precede the zero padding. Check every padding byte. The fixed size hides the name length.
 
-Use single-shot [HPKE Base, RFC 9180 §6.1](https://www.rfc-editor.org/rfc/rfc9180#section-6.1) with DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and ChaCha20Poly1305 (0x0020, 0x0001, 0x0003). Use R's signed seal_key, info = D(label("envelope") | C | T) and empty associated data ([RFC 9180 §8.1](https://www.rfc-editor.org/rfc/rfc9180#section-8.1)). Hash the 101 input bytes to 32 for the [RFC 9180 §7.2.1](https://www.rfc-editor.org/rfc/rfc9180#section-7.2.1) interoperability recommendation. Use fresh encapsulation randomness. E = enc | ciphertext with lengths 32 and 528. The envelope field is E in canonical standard padded base64 (748 characters). No other length or spelling. S authenticates the envelope separately because anyone who knows the public key can encrypt to R.
+Use single-shot [HPKE Base, RFC 9180 section 6.1](https://www.rfc-editor.org/rfc/rfc9180#section-6.1) with DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and ChaCha20Poly1305 (0x0020, 0x0001, 0x0003). Use R's signed seal_key, info = D(label("envelope") | C | T) and empty associated data ([RFC 9180 section 8.1](https://www.rfc-editor.org/rfc/rfc9180#section-8.1)). Hash the 101 input bytes to 32 for the [RFC 9180 section 7.2.1](https://www.rfc-editor.org/rfc/rfc9180#section-7.2.1) interoperability recommendation. Use fresh encapsulation randomness. E = enc | ciphertext with lengths 32 and 528. The envelope field is E in canonical standard padded base64 (748 characters). No other length or spelling. S authenticates the envelope separately because anyone who knows the public key can encrypt to R.
 
 S signs the proof under the label in the table above. All six fields are required.
 

@@ -1,6 +1,9 @@
 """Local §11.11 sealing. No connections, shared homes or user files."""
 
+import base64
 from io import BytesIO
+from jsonschema import Draft202012Validator
+from test_v2_hold import ALL, SCHEMA, body_of
 
 import pytest
 from test_v2_holding import DAY, GIB, H, H2, R, S, SEED
@@ -92,6 +95,44 @@ def test_new_deadline_ends_sealing_only_after_reply_checks(tmp_path, change):
         assert s.heard(ask, reply | {"expires_at_ms": reply["expires_at_ms"] + change})
         assert s.all()[id]["state"] == "stopping"
         assert "secret" not in s._read("sent")["placements"][id]
+
+
+def test_shared_sealing_vector():
+    keys, v = ALL["keys"], ALL["sealing"]
+    assert seal.PROOF.hex() == ALL["proof_label_hex"]
+    for name in ("permission", "proof", "result"):
+        raw = v[name]["body"]
+        assert (
+            v[name + "_signed_hex"]
+            == ALL[name + "_label_hex"] + base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)).hex()
+        )
+        Draft202012Validator({"$ref": f"#/$defs/{name}", "$defs": SCHEMA["$defs"]}).validate(body_of(v[name]))
+    r, h, s = (keys[name]["peer_id"] for name in ("recipient", "holder", "sender"))
+    verified = seal.verify(r, h, v["hold_id"], s, v["permission"], v)
+    assert verified.c.hex() == v["context_blake3"] == seal._digest(bytes.fromhex(v["placement_hex"])).hex()
+    out = BytesIO()
+    original = bytes([77]) * v["size"]
+    item = seal.Item("d", "i", "résumé", 0)
+    seal._seal(
+        bytes.fromhex(keys["sender"]["secret_seed"]),
+        verified.ctx,
+        verified.p,
+        bytes.fromhex(v["file_secret"]),
+        BytesIO(original),
+        out,
+        item,
+        previous=v,
+    )
+    raw = out.getvalue()
+    stride = seal.B + 16
+    assert [seal._digest(raw[i : i + stride]).hex() for i in range(0, len(raw), stride)] == v["segment_blake3"]
+    partial = BytesIO()
+    assert seal._open(verified, bytes.fromhex(v["recipient_private"]), BytesIO(raw), partial) == item
+    assert partial.getvalue() == original
+    assert (
+        hold.read_result(v["result"], hold_id=v["hold_id"], recipient=r, sender=s, sealed_blake3=verified.t.hex())
+        == "saved"
+    )
 
 
 def test_impossible_lengths_and_keys():

@@ -1,6 +1,10 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["blake3==1.0.12", "pynacl==1.6.2"]
+# dependencies = [
+#     "blake3==1.0.12",
+#     "cryptography==51.0.1",
+#     "pynacl==1.6.2",
+# ]
 # ///
 """Writes the PeerDrop v2 test vectors, the `*-v2.json` files next to this one.
 
@@ -3022,7 +3026,107 @@ def under_small(name, key):
     return permission_case(name, statement, recipient=peer)
 
 
+PROOF_LABEL = b"peerdrop x-peerdrop-hold proof v1\0"
+
+
+def sealed_file():
+    """Test keys only. The Rust HPKE test reproduces the fixed encapsulation from its ikm."""
+    from cryptography.hazmat.primitives import hashes, hpke
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCMSIV
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+    def length(raw):
+        return len(raw).to_bytes(2) + raw
+
+    def digest(raw):
+        return blake3(raw).digest()
+
+    def label(word):
+        return b"peerdrop x-peerdrop-hold " + word + b" v1\0"
+
+    sk = X25519PrivateKey.from_private_bytes(bytes(range(32)))
+    pk = sk.public_key().public_bytes_raw()
+    permit = permission_body(seal_key=pk.hex())
+    signed = hold_statement(permit)
+    block = 1 << 20
+    size = 4 * block + 73
+    source = b"\x4d" * size
+    z = size + 5 * 16
+    ends = HOLD_NOW + DAY_MS
+    prefix = (
+        label(b"placement")
+        + bytes.fromhex(key_of(HS) + key_of(HH) + key_of(HR))
+        + length(b"trial-01")
+        + length(b"upload")
+        + struct.pack(">QQ", z, ends)
+        + length(compact(permit))
+        + bytes.fromhex(signed["sig"])
+    )
+    c = digest(prefix)
+    secret = bytes(range(32, 64))
+    segments = []
+    for i in range(5):
+        aad = label(b"segment") + c + struct.pack(">QQQB", size, 5, i, i == 4)
+        key = HKDF(hashes.SHA256(), 44, c, aad).derive(secret)
+        segments.append(AESGCMSIV(key[:32]).encrypt(key[32:], source[i * block : (i + 1) * block], aad))
+    t = digest(b"".join(segments))
+    info = digest(label(b"envelope") + c + t)
+    record = (
+        secret
+        + size.to_bytes(8)
+        + digest(source)
+        + length(b"d")
+        + length(b"i")
+        + length("résumé".encode())
+        + b"\x01"
+        + bytes(8)
+    ).ljust(512, b"\0")
+    # PyCA deliberately exposes no fixed-randomness encryptor. Open the exact output of
+    # hpke::single_shot_seal_with_rng with the test ikm below. Neither peer imports this script.
+    ephemeral = "98a300999027ec7ab4e1ed2c0d39ce965d9d2dec29a0c88d4ab6cb527c588b7d"
+    envelope = "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
+    e = base64.b64decode(envelope)
+    suite = hpke.Suite(hpke.KEM.X25519, hpke.KDF.HKDF_SHA256, hpke.AEAD.CHACHA20_POLY1305)
+    assert suite.decrypt(e, sk, info) == record
+    fields = dict(
+        upload_id="upload",
+        sealed_bytes=z,
+        expires_at_ms=ends,
+        context_blake3=c.hex(),
+        sealed_blake3=t.hex(),
+        envelope_blake3=digest(e).hex(),
+    )
+    result = result_body(sealed_blake3=t.hex())
+    return {
+        "about": "Test keys only. The file repeats byte 77. The test ephemeral ikm is input to DeriveKeyPair (RFC 9180 section 7.1.3), not a private key.",
+        "size": size,
+        "hold_id": "trial-01",
+        "permission": signed,
+        "proof": hold_statement(fields, HS, PROOF_LABEL),
+        "result": hold_statement(result, HR, RESULT_LABEL),
+        "permission_signed_hex": (PERMISSION_LABEL + compact(permit)).hex(),
+        "proof_signed_hex": (PROOF_LABEL + compact(fields)).hex(),
+        "result_signed_hex": (RESULT_LABEL + compact(result)).hex(),
+        "placement_hex": prefix.hex(),
+        "context_blake3": c.hex(),
+        "file_secret": secret.hex(),
+        "segment_blake3": [digest(s).hex() for s in segments],
+        "sealed_blake3": t.hex(),
+        "plaintext_blake3": digest(source).hex(),
+        "record_hex": record.hex(),
+        "info_hex": info.hex(),
+        "recipient_private": sk.private_bytes_raw().hex(),
+        "ephemeral_ikm": (b"\x42" * 32).hex(),
+        "ephemeral_private": ephemeral,
+        "enc": e[:32].hex(),
+        "envelope": envelope,
+    }
+
+
 FILES["hold-v2.json"] = {
+    "sealing": sealed_file(),
+    "proof_label_hex": PROOF_LABEL.hex(),
     "about": "The three signed statements (permission, result and sender proof) of x-peerdrop-hold (§11.11), an experiment that is off unless a person turns it on. `keys` are test peers with the secret seeds of their Ed25519 keys. `permissions` are statements with whether each is a valid permission of `recipient`, and, if so, the object that its body `reads` as. `placements` are valid permissions with whether each `allows` one placement. `results` are statements with the `outcome` that each gives for the file `held`, or null for no result. In `signs` are bodies that a peer signs itself: with the fields in this order and no spaces it gets exactly this statement. `conversations` are requests that the paired `recipient` sends to the `sender`, who begins each conversation with nothing stored: `reply` is its answer at `now_ms` by its clock, null if it finishes the stream without one, or the text `malformed`. `usable` are the ids of the permissions that it may use after the last step. `rooms` are requests to the `holder`, who begins with nothing reserved and `totals` for what it takes (null: it holds nothing for others; `strangers_bytes` null: no senders that its person does not know). It knows only the `sender`. In each step `from` is the peer at the other end, `app` what its app says if it is asked (`yes`, `full` or `denied`, and for a yes maybe an earlier deadline), `free` the bytes that are free on its disk, or null if it can not tell, and `reply` as above. All come over a relay.",
     "permission_label_hex": PERMISSION_LABEL.hex(),
     "result_label_hex": RESULT_LABEL.hex(),

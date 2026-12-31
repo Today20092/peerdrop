@@ -147,3 +147,130 @@ fn roundtrip(size: u64) {
         assert_eq!(after.state, HoldState::Stopping);
     }
 }
+
+// Fixture-only entropy for the RFC 9180 DeriveKeyPair input. Never compiled into a peer.
+struct TestIkm;
+
+impl hpke::rand_core::TryRng for TestIkm {
+    type Error = std::convert::Infallible;
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        unreachable!()
+    }
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        unreachable!()
+    }
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+        assert_eq!(dst.len(), 32);
+        dst.fill(0x42);
+        Ok(())
+    }
+}
+impl hpke::rand_core::TryCryptoRng for TestIkm {}
+
+fn fixed_envelope(pk: &[u8], info: &[u8], record: &[u8]) -> Vec<u8> {
+    use hpke::{Deserializable, Kem, Serializable, kem::X25519HkdfSha256 as X};
+    let public = <X as Kem>::PublicKey::from_bytes(pk).unwrap();
+    let (private, ephemeral) = X::derive_keypair(&[0x42; 32]);
+    let (enc, ct) =
+        hpke::single_shot_seal_with_rng::<hpke::aead::ChaCha20Poly1305, hpke::kdf::HkdfSha256, X>(
+            &hpke::OpModeS::Base,
+            &public,
+            info,
+            record,
+            &[],
+            &mut TestIkm,
+        )
+        .unwrap();
+    assert_eq!(ephemeral.to_bytes(), enc.to_bytes());
+    let mut bytes = private.to_bytes().to_vec();
+    bytes.extend(enc.to_bytes());
+    bytes.extend(ct);
+    bytes
+}
+
+#[test]
+fn shared_sealing_vector() {
+    use data_encoding::HEXLOWER;
+    let all: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../docs/protocol/fixtures/hold-v2.json"
+    ))
+    .unwrap();
+    let v = &all["sealing"];
+    let bytes = |name: &str| {
+        HEXLOWER
+            .decode(v[name].as_str().unwrap().as_bytes())
+            .unwrap()
+    };
+    let key = |name: &str| all["keys"][name]["peer_id"].as_str().unwrap();
+    let (r, h, s) = (key("recipient"), key("holder"), key("sender"));
+    let id = v["hold_id"].as_str().unwrap();
+    let evidence: seal::Evidence = serde_json::from_value(v.clone()).unwrap();
+    let permit = serde_json::from_value(v["permission"].clone()).unwrap();
+    let verified = evidence.verify(r, h, id, s, &permit).unwrap();
+    let pk = HEXLOWER
+        .decode(verified.p.seal_key.as_ref().unwrap().as_bytes())
+        .unwrap();
+    let fixed = fixed_envelope(&pk, &bytes("info_hex"), &bytes("record_hex"));
+    assert_eq!(&fixed[..32], bytes("ephemeral_private"));
+    assert_eq!(&fixed[32..], verified.e);
+    assert_eq!(verified.c.as_slice(), bytes("context_blake3"));
+    let original = vec![77; v["size"].as_u64().unwrap() as usize];
+    let item = Item {
+        delivery_id: "d".into(),
+        item_id: "i".into(),
+        name: "résumé".into(),
+        modified_ms: Some(0),
+    };
+    let seed = HEXLOWER
+        .decode(
+            all["keys"]["sender"]["secret_seed"]
+                .as_str()
+                .unwrap()
+                .as_bytes(),
+        )
+        .unwrap();
+    let mut sealed = vec![];
+    let sealer = seal::Sealer {
+        ctx: &verified.ctx,
+        permission: &verified.p,
+        secret: bytes("file_secret").try_into().unwrap(),
+        item: &item,
+        previous: Some(&evidence),
+    };
+    sealer
+        .write(
+            &SecretKey::from_bytes(&seed.try_into().unwrap()),
+            &mut Cursor::new(&original),
+            &mut sealed,
+            None,
+        )
+        .unwrap();
+    for (i, segment) in sealed.chunks((BLOCK + 16) as usize).enumerate() {
+        assert_eq!(
+            blake3::hash(segment).to_hex().as_str(),
+            v["segment_blake3"][i]
+        );
+    }
+    let mut recovered = Vec::new();
+    assert!(
+        verified
+            .open(
+                &bytes("recipient_private").try_into().unwrap(),
+                &mut Cursor::new(sealed),
+                &mut recovered
+            )
+            .unwrap()
+            == item
+    );
+    assert_eq!(recovered, original);
+    let held = Held {
+        hold_id: id,
+        recipient: r,
+        sender: s,
+        sealed_blake3: v["sealed_blake3"].as_str().unwrap(),
+    };
+    assert_eq!(
+        Outcome::read(&serde_json::from_value(v["result"].clone()).unwrap(), &held),
+        Ok(Outcome::Saved)
+    );
+}
