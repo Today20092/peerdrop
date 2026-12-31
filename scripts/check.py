@@ -436,7 +436,9 @@ def rust(args):
     target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
     peer = target / "debug" / ("peerdrop.exe" if os.name == "nt" else "peerdrop")
     # They start this build, so they cannot run beside the other Python tests, which run while it is made.
-    tests = [f"tests/test_{name}.py" for name in ("app_contract", "pair_matrix", "sidecar", "text_intent")]
+    tests = [
+        f"tests/test_{name}.py" for name in ("app_contract", "pair_matrix", "sidecar", "text_intent", "v2_invitations")
+    ]
     ok &= step(
         "app and pair tests",
         "uv",

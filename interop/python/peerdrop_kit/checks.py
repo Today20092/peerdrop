@@ -371,6 +371,33 @@ def vectors():
         if "text" in case:  # the long ones are for a peer's own tests
             expected = {"refused": True} if case.get("refused") else {"entries": case["entries"]}
             yield relay("relay_copy", case, {"text": case["text"], "now": case["now"]}, expected)
+    holds = load("hold")
+
+    def hold(kind, case, *keys, expected):
+        wanted = {"kind": kind, "input": {k: case[k] for k in keys}, "expected": expected}
+        id = f"experiment.hold.{kind.removeprefix('hold_')}.{slug(case['name'])}"
+        return Check(id, None, "§11.11", vector=wanted, experiment="x-peerdrop-hold")
+
+    fields = ("permission_id", "recipient", "sender", "holder", "max_sealed_bytes", "signed_ms", "expires_at_ms")
+    for case in holds["permissions"]:
+        reads = {"permission": {k: case["reads"][k] for k in fields}} if case["valid"] else {}
+        yield hold("hold_permission", case, "recipient", "statement", expected={"valid": case["valid"], **reads})
+    for case in holds["placements"]:
+        yield hold("hold_placement", case, "recipient", "statement", "placement", expected={"allows": case["allows"]})
+    for case in holds["results"]:
+        yield hold("hold_result", case, "held", "statement", expected={"outcome": case["outcome"]})
+    recipient, sender = (holds["keys"][name]["peer_id"] for name in ("recipient", "sender"))
+    for case in holds["conversations"]:
+        steps = [{k: step[k] for k in ("message", "now_ms")} for step in case["steps"]]
+        input = {"name": case["name"], "recipient": recipient, "sender": sender, "steps": steps}
+        expected = {"replies": [step["reply"] for step in case["steps"]], "usable": case["usable"]}
+        yield hold("hold_conversation", input, "recipient", "sender", "steps", expected=expected)
+    for case in holds["rooms"]:
+        steps = [{k: v for k, v in step.items() if k != "reply"} for step in case["steps"]]
+        input = {"name": case["name"], "holder": holds["keys"]["holder"]["peer_id"], "known": sender}
+        input |= {"totals": case["totals"], "steps": steps}
+        expected = {"replies": [step["reply"] for step in case["steps"]]}
+        yield hold("hold_room", input, "holder", "known", "totals", "steps", expected=expected)
 
 
 def scenarios():

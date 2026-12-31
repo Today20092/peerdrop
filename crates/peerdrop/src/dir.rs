@@ -396,8 +396,9 @@ mod sys {
         FILE_SYNCHRONOUS_IO_NONALERT, FileRenameInformation, NtCreateFile, NtSetInformationFile,
     };
     use windows_sys::Win32::Foundation::{
-        ERROR_DELETE_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS,
-        OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, STATUS_DELETE_PENDING, UNICODE_STRING,
+        ERROR_DELETE_PENDING, ERROR_INVALID_PARAMETER, GENERIC_READ, GENERIC_WRITE, HANDLE,
+        INVALID_HANDLE_VALUE, NTSTATUS, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError,
+        STATUS_DELETE_PENDING, UNICODE_STRING,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         DELETE, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
@@ -411,7 +412,9 @@ mod sys {
     };
     use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
     use windows_sys::Win32::System::Ioctl::{FILE_SET_SPARSE_BUFFER, FSCTL_SET_SPARSE};
-    use windows_sys::Win32::System::SystemServices::FILE_NAMED_STREAMS;
+    use windows_sys::Win32::System::SystemServices::{
+        FILE_NAMED_STREAMS, FILE_SUPPORTS_REPARSE_POINTS,
+    };
 
     /// `FILE_TRAVERSE` also makes the share mode count.
     const FOLDER: u32 = FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
@@ -502,14 +505,23 @@ mod sys {
     fn tag(file: &File) -> io::Result<u32> {
         let mut info = FILE_ATTRIBUTE_TAG_INFO::default();
         // SAFETY: `info` is as large as the call is told.
-        yes(unsafe {
+        let told = yes(unsafe {
             GetFileInformationByHandleEx(
                 file.as_raw_handle(),
                 FileAttributeTagInfo,
                 (&raw mut info).cast(),
                 size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
             )
-        })?;
+        });
+        if let Err(error) = told {
+            // exFAT does not know this question, and has no links.
+            let unknown = error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32);
+            return if unknown && lacks(file, FILE_SUPPORTS_REPARSE_POINTS) {
+                Ok(0)
+            } else {
+                Err(error)
+            };
+        }
         let tagged = info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
         Ok(if tagged { info.ReparseTag } else { 0 })
     }
@@ -733,6 +745,16 @@ mod sys {
     }
 
     fn failed_mark(file: &File, error: io::Error) -> io::Result<bool> {
+        if lacks(file, FILE_NAMED_STREAMS) {
+            Ok(false)
+        } else {
+            Err(error)
+        }
+    }
+
+    /// Whether the volume of `file` says that it does not have `feature`. A
+    /// volume that does not answer says nothing.
+    fn lacks(file: &File, feature: u32) -> bool {
         let mut flags = 0;
         // SAFETY: `flags` is writable, and null leaves the rest out.
         let known = unsafe {
@@ -747,11 +769,25 @@ mod sys {
                 0,
             )
         };
-        if known != 0 && flags & FILE_NAMED_STREAMS == 0 {
-            Ok(false)
-        } else {
-            Err(error)
-        }
+        known != 0 && flags & feature == 0
+    }
+
+    #[cfg(test)]
+    fn root(volume: &str) -> io::Result<File> {
+        File::options()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(volume)
+    }
+
+    #[test]
+    fn only_a_volume_that_says_it_has_no_links_may_not_know_about_them() -> io::Result<()> {
+        // Both answer the question for the tag as exFAT does. The pipes are a
+        // volume without links. The null device has no volume to ask.
+        assert_eq!(tag(&root(r"\\.\pipe\")?)?, 0);
+        let error = tag(&File::open(r"\\.\NUL")?).map_err(|e| e.raw_os_error());
+        assert_eq!(error, Err(Some(ERROR_INVALID_PARAMETER as i32)));
+        Ok(())
     }
 
     #[test]

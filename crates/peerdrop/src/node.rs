@@ -295,6 +295,14 @@ impl Node {
                 )
                 .map_err(Error::connection)?;
         }
+        // Interop tests use the real command and examples, with no LAN listeners.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("PEERDROP_TEST_LOOPBACK").is_some() {
+            builder = builder
+                .clear_ip_transports()
+                .bind_addr((Ipv4Addr::LOCALHOST, options.port.unwrap_or(0)))
+                .map_err(Error::connection)?;
+        }
         let endpoint = builder.bind().await.map_err(Error::connection)?;
         private.look_up(&endpoint, &relays)?;
         Ok(Self {

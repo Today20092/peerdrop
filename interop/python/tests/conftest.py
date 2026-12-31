@@ -6,6 +6,7 @@ from pathlib import Path
 
 import ifaddr
 import pytest
+from iroh import iroh_ffi as iroh
 
 from peerdrop_py.v2 import route
 
@@ -17,6 +18,18 @@ OWN = {
     for adapter in ifaddr.get_adapters()
     for addr in adapter.ips
 }
+
+
+@pytest.fixture
+def loopback_only(monkeypatch):
+    """Nothing here listens where another device could reach it."""
+    options = iroh.EndpointOptions
+
+    def bound(**given):
+        given["bind_addr"] = given["bind_addr"].replace("0.0.0.0", "127.0.0.1")
+        return options(**given)
+
+    monkeypatch.setattr(iroh, "EndpointOptions", bound)
 
 
 @pytest.fixture(autouse=True)

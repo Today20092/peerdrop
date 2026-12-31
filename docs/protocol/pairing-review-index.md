@@ -31,6 +31,40 @@ and [test_v2_pair](../../interop/python/tests/test_v2_pair.py).
 | A separate grant, §8.2 and §11.3 | `a_pairing_and_a_token_are_two_ways_in` | `test_a_pairing_and_a_token_are_two_ways_in` |
 | Pairing alone cannot fetch a share, §11.3 | No equivalent isolated Rust case recorded here | `test_a_pairing_opens_no_share` |
 
+## Rust and Python together
+
+The columns name the **joiner** who enters the code and sends the offer. The other peer
+shows the invitation. [Live checks](../../interop/python/live_v2.py) already cover the
+first two rows and unpairing without a restart. The [invitation tests](../../interop/python/tests/test_v2_invitations.py)
+exercise both code extensions with separate homes on loopback. Their `host` parameter
+names the peer showing the code.
+
+| Case | Rust joins Python | Python joins Rust |
+| --- | --- | --- |
+| Correct, wrong and used spoken code, matching number | `the_peer_says_owns_code` | `own_says_the_peers_code` |
+| Pair by code or QR, probe, offer, unpair | `the_peer_pairs_with_own` | `own_pairs_with_the_peer` |
+| Wrong, interrupted, wrong, then a correct fourth try refused, also across restart | `test_three_attempts` | `test_three_attempts` |
+| One joiner restarts and changes hosts, sends no fourth share | `test_joiner_budget` | `test_joiner_budget` |
+| Two correct exchanges overlap, one reaches a decision, a no spends the code | `test_one_use_even_after_no` | `test_one_use_even_after_no` |
+| Already expired, or used before restart | `test_expired`, `test_used_after_restart` | `test_expired`, `test_used_after_restart` |
+| Paired offer prompts after restart, refusal saves nothing, unpairing persists | `test_rust_offers_after_restart` | `test_python_offers_after_restart` |
+| Paired fetch without a grant refused | `the_peer_pairs_with_own` | `test_python_offers_after_restart` |
+
+Run the [full check](../../scripts/check.py) for both suites. To repeat just the invitation tests
+use a current debug build of the command and [pair example](../../crates/peerdrop/examples/pair.rs).
+Set `PEERDROP_CLI` to the command's path and run
+`uv run --frozen --project interop/python pytest -q -rs interop/python/tests/test_v2_invitations.py`.
+The tests bind both peers to loopback and disable multicast discovery before startup.
+They refuse release binaries, which ignore `PEERDROP_TEST_LOOPBACK`. The command replaces
+old codes at startup. The example beside it in `examples/` can reopen the same home or set
+a zero lifetime. Without it, those Rust-host cases skip locally.
+
+The interruption comes after the host counted the first share and before confirmation.
+Restart means reopening durable state, with a new process for Rust and a new peer for Python.
+These checks do not simulate power loss, expiry mid-exchange, loss of the final pairing
+message or unpairing in the middle of a file. They do not exercise a device UI or assess
+the cryptography. Both experiments stay off by default.
+
 ## Push decisions
 
 [Loopback regression tests](../../interop/python/tests/test_v2_pair_consent.py) pin a generated

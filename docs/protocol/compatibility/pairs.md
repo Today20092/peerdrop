@@ -74,7 +74,8 @@ a lost receipt and sender process exit. Those results are outside the matrix. De
 browser, Rust-to-Rust release, independent minimal peer, external app and changing-network runs need
 separate evidence. [Other peers](#other-peers) has the browser and the minimal peer. The full check
 (`scripts/check.py`) runs the live cases against the program that it built, which adds about
-a minute on a Windows PC. No job is scheduled.
+a minute on a Windows PC. The [weekly job](../../../.github/workflows/weekly.yml) makes these
+reports on Linux and keeps them as `pair-reports`.
 
 ## Other peers
 
@@ -162,6 +163,11 @@ All four transfers and all four route refusals had the same outcomes.
 Both reports identify the command, page and study files by digest.
 
 This checks the two peers on one machine. It gives no public relay speed or uptime.
+
+The weekly job runs the same script on Linux and keeps its report as `browser-relay.json`.
+The script writes the report only after all eight cells had their expected outcome. A cell
+that fails, or a run that cannot start, leaves the file empty and makes the job red. The log
+then names the last cell that started. `browser.json` beside it is the refused route below.
 
 ### Web page
 

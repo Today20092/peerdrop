@@ -46,6 +46,10 @@ pub enum Message {
     PreviewRequest(PreviewRequest),
     #[serde(rename = "x-preview_data")]
     PreviewData(PreviewData),
+    /// Only with `x-peerdrop-hold` (§11.11).
+    #[cfg(feature = "unstable-hold")]
+    #[serde(rename = "x-peerdrop-hold")]
+    Hold(super::hold::HoldMessage),
     /// Only with an app's own experiment (§11.7), whose name is its `type`.
     #[serde(skip)]
     Extension(Extension),
@@ -145,6 +149,10 @@ impl Message {
         if let Self::Extension(extension) = self {
             return vec![extension.kind.as_str()];
         }
+        #[cfg(feature = "unstable-hold")]
+        if let Self::Hold(_) = self {
+            return vec![capability::X_PEERDROP_HOLD];
+        }
         let paged = match self {
             Self::ManifestAck(_) => true,
             Self::Offer(offer) => offer.page_index.is_some(),
@@ -209,6 +217,8 @@ impl Message {
             Self::Pair(pair) => pair.valid(),
             Self::PreviewRequest(request) => request.valid(),
             Self::PreviewData(data) => data.valid(),
+            #[cfg(feature = "unstable-hold")]
+            Self::Hold(hold) => hold.valid(),
             Self::Extension(extension) => {
                 capability::is_app(&extension.kind) && !extension.body.contains_key("type")
             }

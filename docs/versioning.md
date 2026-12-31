@@ -82,7 +82,9 @@ If a release is broken, withdraw the affected archives and follow the registry c
 
 At the `v0.3.0` tag, `contract_blake3` is `4bd5b7981a183a0663c3e8f174b80640c66789b5633cd430b8a9a821d5231f83`.
 
-CI compares the current inputs with this value. If it changes, inspect the changes to the specification, schema, rules and vectors. Keep the tag's original digest. For a permitted extension, document the new digest and its scope, update the test to use the reviewed revision and repeat the compatibility checks. A new digest alone says nothing about whether an old peer still works.
+The last reviewed inputs have `contract_blake3` `79affababd50417bbc3d3e63c7c97fc3b69b38e0184f803168a2cb6ac9e8f578`. Since `v0.3.0` they add the signed statements of the experiment `x-peerdrop-hold`, the messages that give a permission and take it back, and those that ask a holder for room: §11.11, its rule, its vectors and its reserved name. They also add one vector of `x-relay-list`, which refuses an entry written as a list. Every rule, field and vector of the baseline is unchanged.
+
+CI compares the current inputs with this second value. If it changes, inspect the changes to the specification, schema, rules and vectors. Keep the tag's original digest. For a permitted extension, document the new digest and its scope, update the test to use the reviewed revision and repeat the compatibility checks. A new digest alone says nothing about whether an old peer still works.
 
 - A new feature must be a new capability, which a peer without it ignores. [The way in](extensions.md) is the same for everybody.
 - A change that makes two version 2 peers fail together needs version 3, with a new name on the wire.
@@ -106,6 +108,8 @@ Cargo does not see a change in behaviour on the wire. The notes of a release mus
 - A type marked `#[non_exhaustive]` may get a new variant or field. In a `match` on such an enum, keep a `_` arm. To make a `Link` or an `Accepted`, call `Link::new` or `Accepted::new`, then set the fields you need.
 - A settings type, such as `NodeOptions`, `SendOptions`, `FetchOptions`, `FolderOptions` or `NearbyOptions`, may get a new field with a default. Make it with `..Default::default()`, or set its fields on `Default::default()`. Do not list every field.
 - The types of version 1, in `peerdrop::wire`, do not change, as that version is frozen.
+
+**A Cargo feature that starts with `unstable-` is outside all of this.** What it adds may change or go in any release, and `cargo semver-checks` leaves it out. Today that is `unstable-hold`, the signed statements and the permission messages of [§11.11](protocol/peerdrop-v2.md#1111-holding-on-a-chosen-device-x-peerdrop-hold).
 
 ## The command and its JSON
 
@@ -144,7 +148,7 @@ The [verification kit](protocol/conformance.md), `peerdrop_kit`, is at 1.1.0. A 
 | `peerdrop-py` | 0.1.0 | Build the Python reference peer locally |
 | `peerdrop-local` | 0.3.2 | The private Node.js and Bun example takes the Rust library's version when packed |
 | `peerdrop-localsend` | 0.1.0 | A Rust app can exchange files with LocalSend |
-| `peerdrop-sendme` | 0.1.1 | A Rust app can exchange files with sendme |
+| `peerdrop-sendme` | 0.1.1 | A Rust app can exchange files with sendme. crates.io has 0.1.0, which receives only |
 | `peerdrop-wormhole` | 0.1.1 | A Rust app can exchange files with Magic Wormhole programs |
 
 Each adapter speaks another program’s protocol and has its own version. The release proposal updates the adapter’s dependency on `peerdrop` when the library changes. It leaves the adapter’s version alone. Check its manifest and registry entry before telling an app which version it can install.

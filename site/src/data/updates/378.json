@@ -3,8 +3,8 @@
   "notes": [
     {
       "kind": "new",
-      "title": "Send files to sendme from a Rust app",
-      "detail": "Version 0.1.1 of the peerdrop-sendme crate makes a ticket for the files your app chose and sends them to whoever enters it in sendme. sendme never says that it saved them, so keep the originals. Tested between two Windows computers that connected directly. The peerdrop command does not send to sendme yet.",
+      "title": "Sending to sendme from a Rust app is on its way",
+      "detail": "Sending comes with version 0.1.1 of the peerdrop-sendme crate, which is not on crates.io yet. Version 0.1.0 receives only. The new version makes a ticket for the files your app chose and sends them to whoever enters it in sendme. sendme never says that it saved them, so keep the originals. Tested between two Windows computers that connected directly. The peerdrop command does not send to sendme yet.",
       "href": "/docs/packages"
     }
   ]

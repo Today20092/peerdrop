@@ -236,7 +236,10 @@ pub trait Host: Send + Sync + 'static {
     }
 
     /// This app's own experiments (v2 §11.7), which this peer lists in its
-    /// `hello`: `x-` codes that §11 does not take. Others are left out. Where
+    /// `hello`: `x-` codes that §11 does not take. Others are left out, but with
+    /// the feature `unstable-hold` not `x-peerdrop-hold` (v2 §11.11), whose
+    /// messages the library answers itself: list it only where a person turned
+    /// it on. Where
     /// the other peer lists one too, either side can send the other its
     /// messages with [`v2::Persistent::extension`].
     fn experiments(&self) -> Vec<String> {
@@ -255,6 +258,24 @@ pub trait Host: Send + Sync + 'static {
     ) -> BoxFuture<Option<serde_json::Map<String, serde_json::Value>>> {
         let _ = (peer, kind, body);
         Box::pin(async { None })
+    }
+
+    /// A sender asks whether this peer will hold a sealed file for a recipient
+    /// (v2 §11.11). Asked only while [`State::open_hold_room`] is on, with every
+    /// check that the library can make done. The library counts again after a
+    /// yes, so this can only be stricter. Dropped after 10 s, and then nothing is
+    /// reserved.
+    #[cfg(feature = "unstable-hold")]
+    fn hold(&self, request: v2::hold::HoldRequest) -> BoxFuture<v2::hold::HoldAnswer> {
+        let _ = request;
+        Box::pin(async { v2::hold::HoldAnswer::Denied })
+    }
+
+    /// How many bytes are free now where this peer would hold files. `None`, as
+    /// by default, counts as no room.
+    #[cfg(feature = "unstable-hold")]
+    fn hold_free(&self) -> Option<u64> {
+        None
     }
 
     /// Whether peers may prove with a spoken code that they were invited:
