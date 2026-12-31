@@ -260,6 +260,24 @@ pub trait Host: Send + Sync + 'static {
         Box::pin(async { None })
     }
 
+    /// A sender asks whether this peer will hold a sealed file for a recipient
+    /// (v2 §11.11). Asked only while [`State::open_hold_room`] is on, with every
+    /// check that the library can make done. The library counts again after a
+    /// yes, so this can only be stricter. Dropped after 10 s, and then nothing is
+    /// reserved.
+    #[cfg(feature = "unstable-hold")]
+    fn hold(&self, request: v2::hold::HoldRequest) -> BoxFuture<v2::hold::HoldAnswer> {
+        let _ = request;
+        Box::pin(async { v2::hold::HoldAnswer::Denied })
+    }
+
+    /// How many bytes are free now where this peer would hold files. `None`, as
+    /// by default, counts as no room.
+    #[cfg(feature = "unstable-hold")]
+    fn hold_free(&self) -> Option<u64> {
+        None
+    }
+
     /// Whether peers may prove with a spoken code that they were invited:
     /// [`State::open_code`] for `x-short-code` makes one. An experiment whose
     /// cryptography has had no outside review, so only a person turns it on.

@@ -5,8 +5,8 @@ Settled for building in [#263](https://github.com/Today20092/peerdrop/issues/263
 [the five rules](#the-five-rules), [what others can learn](#what-a-holder-and-a-stranger-can-learn-or-do)
 and [the slices](#build-it-in-slices).
 [ADR 0003](../../adr/0003-offline-delivery.md) accepts the experiment. Nothing here is
-required for v2.0. [Slices 1 and 2](#build-it-in-slices) are built: the permission, the signed result,
-and how a recipient gives a permission and takes it back
+required for v2.0. [Slices 1 to 3](#build-it-in-slices) are built: the permission, the signed result,
+how a recipient gives a permission and takes it back, and how a sender asks a holder for room
 ([§11.11](../peerdrop-v2.md#1111-holding-on-a-chosen-device-x-peerdrop-hold)). No peer holds a file yet.
 The [v2 specification](../peerdrop-v2.md) still governs every ordinary transfer. See [alternatives and precedents](../../research-holding-2026-12-27.md).
 
@@ -234,8 +234,8 @@ from an invented one, and has to know when to delete.
 **Rule.** H reserves nothing, on disk or in its count, before its app said yes to this request.
 An app that sets no such decision answers `denied`.
 
-The library checks the frame, then the five points of rule 1, then whether it knows the
-`hold_id` already. Only then does it ask the app. The app gets S, R, `sealed_bytes`, the
+The library checks the frame, its two switches, whether it knows the `hold_id` already, the limits for
+strangers, and then the five points of rule 1. Only then does it ask the app. The app gets S, R, `sealed_bytes`, the
 deadline, whether the permission names H or says `any`, and what is reserved and stored
 now, in all and for this S. It answers one of:
 
@@ -243,8 +243,10 @@ now, in all and for this S. It answers one of:
 - **full**: not now, whatever the reason (space, count, data for today);
 - **denied**: not this request.
 
-After "allow", the library reserves space and count in one step. If another request took
-the room meanwhile, the answer is `full`. The app has 10 seconds, because this is a rule
+Turning holding on needs a total in bytes and a number of placements for all senders, which the app
+sets and the library checks. The app's answer can only be stricter. After "allow", the library checks everything again and reserves space and count in one step: a
+person may have turned holding off or unpaired S meanwhile. If another request took the room, the
+answer is `full`. Free space is what the disk has now, less what is reserved and not uploaded yet. The app has 10 seconds, because this is a rule
 and not a question to a person. After that nothing is reserved and H gives no answer.
 
 **Strangers.** A holder that takes unknown senders says so in its app, off by default. It lets
@@ -252,7 +254,12 @@ a stranger open a session for `reserve`, `commit`, `activate`, `status`, `stop` 
 Its ordinary inbox stays closed to them. A permission doesn't protect H from abuse:
 anybody can make two keys and sign one. H is protected by its limits in all, by
 address and for each sender, which hold before anything is stored. Limits for each
-sender alone don't stop somebody with many keys.
+sender alone don't stop somebody with many keys. The switch for strangers needs a total in bytes for all
+of them together, which the app sets as a part of the total for everybody: a limit in number alone lets one huge request take all
+the room. They also get at most half of the placements, because a small holder could otherwise be full of
+strangers with one byte each. One person can still fill the strangers' places, as many IPv6 networks belong to one line. The
+limits protect H's disk and the senders that it knows, not strangers from each other.
+[§11.11](../peerdrop-v2.md#1111-holding-on-a-chosen-device-x-peerdrop-hold) has the numbers.
 
 **Speed.** The app can set bytes per second for one placement and for all, also while one runs.
 H slows down by reading or writing less, so nothing changes on the wire. The lowest limit
@@ -265,6 +272,8 @@ reports bytes in and out for each placement, which is what a data limit counts.
 | No upload starts, or it stands still | The reservation ends after 15 minutes without verified progress |
 | The app changes its mind | It drops the placement: H deletes the file, stores `dropped` and tells S at the next `status` |
 | H restarts | It counts records and files again, and removes what expired, before it answers anybody |
+| H's person turns holding off, or strangers off, or unpairs S | The reservations that this covered are freed |
+| H's clock was set back | A reservation that would end more than 15 minutes from now has ended. This and the 15 minutes are only for a reservation: a placement with an upload on its way or a stored file doesn't disappear because the clock moved |
 | The same `reserve` comes again | For a placement that H has a record of, its current state, without asking the app or counting twice. Other values under that `hold_id` are `denied` and change nothing. H stores nothing after `full` or `denied`, so it decides again |
 
 ### 4. Full, denied and unreachable
@@ -279,7 +288,7 @@ choose the next holder: that is the app's.
 | `denied` | H | H won't take this request. Asking again doesn't help | Yes |
 | not permitted | S's own check | No permission of R fits. H was not contacted | Yes, if one fits the next holder |
 | unsupported | S's own view | H is there and doesn't have the experiment on | Yes |
-| unreachable | S's own view | No connection, or no answer in 30 s | Yes, before `commit` was sent. After it, see below |
+| unreachable | S's own view | No connection, or no answer: none in 30 s, or H finished the stream without one, as it does for a silent app | Yes, before `commit` was sent. After it, see below |
 
 H gives `denied` no reason, and its app may keep one for its own user. A lost answer
 to `reserve` is harmless: no file bytes went, and the room frees itself. **A lost answer to `commit`
@@ -319,12 +328,14 @@ be asked.
 | --- | --- |
 | Stop while H sends to R | H ends the pickup first. If R saved already, H answers with the result instead |
 | Stop before H ever saw the placement | H answers `unknown` and stores nothing. A `reserve` that arrives late gets no upload and frees itself in 15 minutes |
-| H answered `stopped`, and S's stop comes again | `stopped` again. H keeps that small record until the deadline |
+| H answered `stopped`, and S's stop comes again | Before `commit` H kept no record, so `unknown`: S reads it as "no copy there". After `commit`, `stopped` again, from a small record that H keeps until the deadline |
+| Stop overtakes a `reserve` that waits for H's app | H answers `unknown`, and may answer `reserved` later. S then sends `stop` again |
 | H stays away | S's record goes from `stopping` to `expired` or `unconfirmed` at the deadline. An honest H deletes the file by its own clock |
 | S restarts | It reads its records and goes on with unfinished stops and questions. It never starts an upload again without its app |
 
-H keeps no record of a stop for an unknown ID. An earlier draft did, but strangers could fill
-a volunteer's disk with those.
+H keeps no record of a stop for an unknown ID, nor of one before `commit`. Earlier drafts did, but strangers
+could fill a volunteer's disk with those. So H refuses an upload or a `commit` for a `hold_id` that
+it has no record of. That keeps a stopped placement from coming back.
 
 #### Sending again after `unconfirmed`
 
@@ -358,9 +369,9 @@ peers, generated files and a temporary `PEERDROP_HOME`.
 | --- | --- | --- |
 | **1**, built | **Permission and signed result.** Sign and check both statements. No message, storage or cryptography beyond Ed25519 | Shared vectors to take and refuse: wrong signer, wrong label, swapped IDs, `holder` missing, too long, too large, expired, signed in the future, a field twice, unknown outcome. The edges of Ed25519, such as an `S` that isn't reduced and a key of small order: both peers take and refuse the same. The largest permission, with an ID of 64 characters and the later key for sealing, fits 512 bytes. Rust checks what Python signed, and the other way round. The functions are marked experimental, outside the promise of a stable API |
 | **2**, built | **Give and take back.** `allow` and `revoke` between R and S, with their records | Two peers in both roles. Restart each before and after every write. Loss of either answer. Two live permissions for one S: each row of [taking it back](#taking-it-back) ends the right ones. No `any` under a policy other than `auto`. A peer without the experiment sees none of it |
-| 3 | **Ask a holder.** `reserve`, `status` and `stop`, the app's decision, its limits, and the answers of rule 4. No file bytes | S and H: full, denied, unsupported, not permitted, unreachable, a silent app. Two requests for the last room. Restart, repeated and conflicting requests, and one that comes again after `full`. A permission of another recipient |
+| **3**, built | **Ask a holder.** `reserve`, `status` and `stop`, the app's decision, its limits, and the answers of rule 4. No file bytes | S and H: full, denied, unsupported, not permitted, unreachable, a silent app. Two requests for the last room. Restart, repeated and conflicting requests, and one that comes again after `full`. A permission of another recipient |
 | 4 | **Seal and open.** The key for sealing in the permission, the segments, the proof and the envelope, as functions without network. Several AI models review it, each on its own | Vectors for both peers. Empty, one segment, exact edges. Start again at a segment without reading the ones before it. Changed source, moved, missing and cut segments, wrong recipient |
-| 5 | **Hand off.** Upload, resume, `commit`, speed limit and cleanup, up to `held` | Cut at 50 %, restart H, lose the answer to `commit`. A changed file is refused. No second full copy at S |
+| 5 | **Hand off.** Upload, resume, `commit`, speed limit and cleanup, up to `held` | Cut at 50 %, restart H, lose the answer to `commit`. Set H's clock back and forward during an upload: the placement stays. A changed file is refused. No second full copy at S |
 | 6 | **Pick up.** `present` from a holder that R doesn't know, resume, save, result, deadline and stop during a pickup | S is off after hand-off. All five rules end to end, each table row above. One S with many holder keys gets no more prompts. No unknown holder gets in after the last `any` has ended. A permission for another holder, sender or size is refused, also while `any` is on for another S. A save whose reply was lost stays `saved` after R takes the permission back. One saved file and its digest. Both peers in all three roles |
 | 7 | **Direct delivery first.** Standby, `activate`, and one record for both ways | Accept directly at 50 % and just after `commit`. Direct failure. Never two saved files |
 | 8 | **Show it outside.** An example program that uses only the public library, and the measured 10 GB run on a phone and a desktop | [The trial below](#how-to-decide-whether-to-build-it) |
@@ -440,7 +451,7 @@ names are proposed extension fields and states only. They add no v2 result codes
 | Ordinary pickup | H to R on a separate v2 operation | Bind `pickup_id` as above. R reserves working and final space, asks for consent as needed and accepts the matching offer only. Verify, decrypt and commit under [storage rules](../../bindings/storage.md). |
 | `result` | R to H, then H to S with unchanged `result` | Persist before acknowledging `recorded`. Retry a lost reply. S verifies R's signed result even when H forwards it. |
 | `status` | S to H, or S to R | Read only. Return the current placement or matching `result`, otherwise `unknown`. R answers S only with a result. Never initiate a transfer or extend expiry. |
-| `stop` | S to H, including before an uncertain commit | Block new work, cancel pending work, remove staged data and persist a terminal record. Reply `stopped` only after local cleanup, otherwise `pending`. An existing `result` wins. Reply `unknown` for a placement that H doesn't have. |
+| `stop` | S to H, including before an uncertain commit | Block new work, cancel pending work and remove staged data. After `commit`, persist a terminal record. Reply `stopped` only after local cleanup, otherwise `pending`. An existing `result` wins. Reply `unknown` for a placement that H doesn't have. |
 
 For example, the phone can send this request on an already authorized session
 after a lost commit reply. The desktop reads its durable record and replies on
@@ -516,7 +527,8 @@ R answers `later` and H retains its copy only within the agreed limits.
 conclude. A direct result uses existing v2 evidence.
 A verified result tells H to stop delivery, delete the held bytes and pass the result on.
 Keep minimal result records until 30 days after the original deadline.
-Ignore late attempts to resurrect a stopped placement.
+Refuse an upload or `commit` for a `hold_id` without a record, so that a stopped placement
+doesn't come back. A late `reserve` for one gets at most a reservation, which ends by itself.
 
 At expiry or known revocation block new access, stop active work and reclaim
 space. An offline stop remains pending. A deletion acknowledgment cannot recall

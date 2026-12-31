@@ -179,8 +179,51 @@ pub(crate) fn answer(kind: &str, v: &Value) -> Option<Value> {
             let usable: Vec<_> = usable.map(|(_, p)| p.permission_id).collect();
             json!({"replies": replies, "usable": usable})
         }
+        "hold_room" => json!({"replies": hold_room(v)?}),
         _ => return None,
     })
+}
+
+/// The replies of a holder, whose person knows one sender.
+fn hold_room(v: &Value) -> Option<Vec<Value>> {
+    use peerdrop::state::{Memory, State};
+    use v2::hold::{HoldAnswer, HoldRoom};
+    let state = State::new(Memory::default());
+    let known = peerdrop::link::Link::new(v["known"].as_str()?.to_owned(), Mode::Push);
+    state.import_paired(known, "a phone", 1).ok()?;
+    let totals = &v["totals"];
+    let room = totals["bytes"].as_u64().map(|max_bytes| HoldRoom {
+        max_bytes,
+        max_placements: totals["placements"].as_u64().unwrap_or(0) as usize,
+        strangers_max_bytes: totals["strangers_bytes"].as_u64(),
+    });
+    state.open_hold_room(room).ok()?;
+    let mut replies = Vec::new();
+    for step in v["steps"].as_array()? {
+        let app = &step["app"];
+        let answer = match app["word"].as_str()? {
+            "yes" => HoldAnswer::Allow {
+                expires_at_ms: app["expires_at_ms"].as_u64(),
+            },
+            "full" => HoldAnswer::Full,
+            _ => HoldAnswer::Denied,
+        };
+        let (me, from) = (v["holder"].as_str()?, step["from"].as_str()?);
+        let decided = (answer, step["free"].as_u64());
+        let now = step["now_ms"].as_u64()?;
+        let asked = v2::Message::parse(step["message"].to_string().as_bytes());
+        let reply = match &asked {
+            Ok(v2::Message::Hold(asked)) => {
+                state.answer_hold_at(asked, me, from, decided, now).ok()
+            }
+            _ => None,
+        };
+        replies.push(match reply {
+            Some(reply) => json!(reply.map(v2::Message::Hold)),
+            None => json!("malformed"),
+        });
+    }
+    Some(replies)
 }
 
 fn statement(v: &Value) -> Option<v2::hold::Statement> {

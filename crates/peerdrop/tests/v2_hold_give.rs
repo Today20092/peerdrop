@@ -1,5 +1,5 @@
 //! A recipient gives a sender its permission for a holder and takes it back
-//! (v2 §11.11), in sessions over endpoints that only this device can reach.
+//! and a sender asks a holder for room (v2 §11.11), in sessions over endpoints that only this device can reach.
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -7,6 +7,7 @@ mod common;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,13 +18,16 @@ use n0_future::boxed::BoxFuture;
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::State;
 use peerdrop::v2::capability::X_PEERDROP_HOLD;
-use peerdrop::v2::hold::{Holder, HolderChoice};
+use peerdrop::v2::hold::{
+    HoldAnswer, HoldPlacement, HoldRequest, HoldRoom, HoldState, Holder, HolderChoice,
+};
 use peerdrop::v2::{self, Persistent, RoutePolicy, Session};
 use peerdrop::wire::{DeclineReason, Profile};
 use peerdrop::{
     Accepted, Error, FolderOptions, Host, Incoming, NodeOptions, ReceiveReport, Server,
 };
 use serde_json::{Map, Value, json};
+use tokio::sync::oneshot;
 
 const HOLDER: u8 = 9;
 
@@ -42,7 +46,15 @@ struct App {
     sessions: Mutex<Vec<Persistent>>,
     /// Messages that the library left to the app.
     heard: Mutex<Vec<String>>,
+    /// Whether a question about room waits in `questions`. Otherwise the app
+    /// says yes at once.
+    waits: AtomicBool,
+    questions: Mutex<Vec<(HoldRequest, oneshot::Sender<HoldAnswer>)>>,
 }
+
+const YES: HoldAnswer = HoldAnswer::Allow {
+    expires_at_ms: None,
+};
 
 impl Host for App {
     fn state(&self) -> &Arc<State> {
@@ -75,6 +87,19 @@ impl Host for App {
     ) -> BoxFuture<Option<Map<String, Value>>> {
         self.heard.lock().unwrap().push(kind.to_owned());
         Box::pin(async { None })
+    }
+
+    fn hold(&self, request: HoldRequest) -> BoxFuture<HoldAnswer> {
+        if !self.waits.load(Ordering::SeqCst) {
+            return Box::pin(async { YES });
+        }
+        let (say, answer) = oneshot::channel();
+        self.questions.lock().unwrap().push((request, say));
+        Box::pin(async { answer.await.unwrap() })
+    }
+
+    fn hold_free(&self) -> Option<u64> {
+        Some(1 << 40)
     }
 }
 
@@ -112,6 +137,8 @@ impl Device {
                 .collect(),
             sessions: Mutex::default(),
             heard: Mutex::default(),
+            waits: AtomicBool::new(false),
+            questions: Mutex::default(),
         });
         let serving = tokio::spawn({
             let (endpoint, app) = (endpoint.clone(), app.clone());
@@ -369,6 +396,273 @@ fn wanted_is_on(recipient: &Device) -> bool {
     choice.is_some()
 }
 
+fn now_ms() -> u64 {
+    let since = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap();
+    since.as_millis() as u64
+}
+
+fn room(max_bytes: u64) -> HoldRoom {
+    HoldRoom {
+        max_bytes,
+        max_placements: 10,
+        strangers_max_bytes: None,
+    }
+}
+
+impl Device {
+    /// Places a file of `bytes` for R at the holder.
+    fn place(&self, bytes: u64) -> String {
+        let ends = now_ms() + 3_600_000;
+        let placed = self
+            .state()
+            .place_hold(&id(self.seed), &id(HOLDER), &id(R), bytes, ends);
+        placed.unwrap().expect("a permission").hold_id
+    }
+
+    fn placement(&self, hold_id: &str) -> HoldPlacement {
+        let mut all = self.state().hold_placements().unwrap().into_iter();
+        all.find(|placement| placement.hold_id == hold_id).unwrap()
+    }
+
+    async fn questions(&self, count: usize) {
+        until("the questions to the app", || {
+            self.app.questions.lock().unwrap().len() == count
+        })
+        .await;
+    }
+
+    fn say(&self, answer: HoldAnswer) {
+        let (_, say) = self.app.questions.lock().unwrap().remove(0);
+        let _ = say.send(answer);
+    }
+}
+
+/// S, which has a permission of R, and H, which takes 10,000 bytes.
+async fn sender_and_holder() -> (Device, Device) {
+    let (r, s, h) = (
+        Device::new(R).await,
+        Device::new(S).await,
+        Device::new(HOLDER).await,
+    );
+    s.pair(R);
+    h.pair(S);
+    r.choose(S, Some(choice(false)));
+    let (at_r, _at_s) = r.meet(&s).await;
+    assert!(at_r.settle_holding(r.state(), &key(R)).await.unwrap());
+    h.state().open_hold_room(Some(room(10_000))).unwrap();
+    (s, h)
+}
+
+fn settling(
+    session: &Persistent,
+    sender: &Device,
+    hold_id: &str,
+) -> tokio::task::JoinHandle<Result<Option<HoldPlacement>, Error>> {
+    let (session, state, id) = (session.clone(), sender.state().clone(), hold_id.to_owned());
+    tokio::spawn(async move { session.settle_hold(&state, &id).await })
+}
+
+fn is_reserved(placement: &HoldPlacement) -> bool {
+    matches!(placement.state, HoldState::Reserved { .. })
+}
+
+#[tokio::test]
+async fn a_sender_asks_for_room_looks_and_stops_also_after_restarts() {
+    let (mut s, mut h) = sender_and_holder().await;
+    let hold_id = s.place(6000);
+    let (at_s, _at_h) = s.meet(&h).await;
+    let first = at_s.settle_hold(s.state(), &hold_id).await.unwrap();
+    let first = first.unwrap();
+    assert!(is_reserved(&first), "{first:?}");
+    let usage = h.state().hold_usage().unwrap();
+    assert_eq!((usage.placements, usage.bytes), (1, 6000));
+
+    (s, h) = (s.restart(None).await, h.restart(None).await);
+    assert_eq!(s.placement(&hold_id).state, first.state);
+    let (at_s, _at_h) = s.meet(&h).await;
+    let again = at_s.settle_hold(s.state(), &hold_id).await.unwrap();
+    assert_eq!(again.unwrap().state, first.state);
+    let full = s.place(6000);
+    let said = at_s.settle_hold(s.state(), &full).await.unwrap().unwrap();
+    assert_eq!(said.state, HoldState::Full);
+
+    assert!(s.state().stop_hold(&hold_id).unwrap());
+    s = s.restart(None).await;
+    let (at_s, _at_h) = s.meet(&h).await;
+    let said = at_s.settle_hold(s.state(), &hold_id).await.unwrap();
+    assert_eq!(said.unwrap().state, HoldState::Gone);
+    assert!(!s.state().stop_hold(&hold_id).unwrap());
+    // The same request that was full before.
+    let said = at_s.settle_hold(s.state(), &full).await.unwrap().unwrap();
+    assert!(is_reserved(&said));
+    // No permission is for this holder, and H holds nothing for others.
+    let ends = now_ms() + 1000;
+    let other = s.state().place_hold(&id(S), &id(7), &id(R), 1, ends);
+    assert_eq!(other.unwrap(), None);
+    h.state().open_hold_room(None).unwrap();
+    let denied = s.place(1);
+    let said = at_s.settle_hold(s.state(), &denied).await.unwrap();
+    assert_eq!(said.unwrap().state, HoldState::Denied);
+}
+
+/// The app sees room for either, and says yes to both.
+#[tokio::test]
+async fn of_two_requests_at_once_the_last_room_goes_to_one() {
+    let (s, h) = sender_and_holder().await;
+    h.app.waits.store(true, Ordering::SeqCst);
+    let (at_s, _at_h) = s.meet(&h).await;
+    let ids = [s.place(6000), s.place(6000)];
+    let asked = ids.each_ref().map(|id| settling(&at_s, &s, id));
+    h.questions(2).await;
+    for (request, _) in &*h.app.questions.lock().unwrap() {
+        assert_eq!((request.all.bytes, request.known), (0, true));
+    }
+    h.say(YES);
+    h.say(YES);
+    let mut states = Vec::new();
+    for asked in asked {
+        states.push(asked.await.unwrap().unwrap().unwrap());
+    }
+    assert_eq!(states.iter().filter(|p| is_reserved(p)).count(), 1);
+    let full = states.iter().filter(|p| p.state == HoldState::Full);
+    assert_eq!(full.count(), 1);
+    assert_eq!(h.state().hold_usage().unwrap().bytes, 6000);
+}
+
+/// Ten seconds are enough for a person to turn it off.
+#[tokio::test]
+async fn a_yes_counts_for_nothing_once_the_person_turned_it_off() {
+    let acts: [fn(&State); 3] = [
+        |holder| holder.open_hold_room(None).unwrap(),
+        |holder| assert!(holder.unpair(&id(S)).unwrap()),
+        // Smaller than what the app was asked about.
+        |holder| holder.open_hold_room(Some(room(99))).unwrap(),
+    ];
+    let wanted = [HoldState::Denied, HoldState::Denied, HoldState::Full];
+    for (act, wanted) in acts.into_iter().zip(wanted) {
+        let (s, h) = sender_and_holder().await;
+        h.app.waits.store(true, Ordering::SeqCst);
+        let (at_s, _at_h) = s.meet(&h).await;
+        let asked = settling(&at_s, &s, &s.place(100));
+        h.questions(1).await;
+        act(h.state());
+        h.say(YES);
+        assert_eq!(asked.await.unwrap().unwrap().unwrap().state, wanted);
+        assert_eq!(h.state().hold_usage().unwrap().placements, 0);
+    }
+}
+
+#[tokio::test]
+async fn an_app_that_says_nothing_reserves_nothing() {
+    let (s, h) = sender_and_holder().await;
+    h.app.waits.store(true, Ordering::SeqCst);
+    let (at_s, _at_h) = s.meet(&h).await;
+    let hold_id = s.place(100);
+    let start = std::time::Instant::now();
+    assert_eq!(at_s.settle_hold(s.state(), &hold_id).await.unwrap(), None);
+    // At once when the holder gives up, and not after the sender's own 30 s.
+    let waited = start.elapsed().as_secs();
+    assert!((9..20).contains(&waited), "{waited}");
+    assert_eq!(s.placement(&hold_id).state, HoldState::Reserving);
+    // Its answer comes too late.
+    assert!(h.app.questions.lock().unwrap().remove(0).1.is_closed());
+    assert_eq!(h.state().hold_usage().unwrap().placements, 0);
+}
+
+#[tokio::test]
+async fn a_stop_that_overtakes_its_request_wins() {
+    let (s, h) = sender_and_holder().await;
+    h.app.waits.store(true, Ordering::SeqCst);
+    let (at_s, _at_h) = s.meet(&h).await;
+    let hold_id = s.place(100);
+    let asked = settling(&at_s, &s, &hold_id);
+    h.questions(1).await;
+    assert!(s.state().stop_hold(&hold_id).unwrap());
+    let stopped = at_s.settle_hold(s.state(), &hold_id).await.unwrap();
+    assert_eq!(stopped.unwrap().state, HoldState::Gone);
+    h.say(YES);
+    // It hears `reserved`, and stops it again by itself.
+    let said = asked.await.unwrap().unwrap().unwrap();
+    assert_eq!(said.state, HoldState::Gone);
+    assert_eq!(h.state().hold_usage().unwrap().placements, 0);
+}
+
+#[tokio::test]
+async fn a_sender_stops_what_its_recipient_took_back() {
+    let (s, h) = sender_and_holder().await;
+    let (at_s, _at_h) = s.meet(&h).await;
+    let hold_id = s.place(100);
+    let said = at_s.settle_hold(s.state(), &hold_id).await.unwrap();
+    assert!(is_reserved(&said.unwrap()));
+    s.state().unpair(&id(R)).unwrap();
+    let said = at_s.settle_hold(s.state(), &hold_id).await.unwrap();
+    assert_eq!(said.unwrap().state, HoldState::Gone);
+    assert_eq!(h.state().hold_usage().unwrap().placements, 0);
+    // Of another holder, or of none.
+    let other = at_s.settle_hold(s.state(), "other").await;
+    assert!(matches!(other, Err(Error::Unsupported(_))), "{other:?}");
+}
+
+/// Asks for room and stops, while one of the two dies before or after one of its
+/// writes. After it is back, the same is asked for again.
+#[tokio::test(flavor = "multi_thread")]
+async fn either_peer_may_die_at_every_write_about_room() {
+    let mut died = 0;
+    for (seed, name, writes) in [(S, "hold-sent", 3), (HOLDER, "hold-room", 2)] {
+        for nth in 1..=writes {
+            for after in [false, true] {
+                let what = format!("{name} {nth} {after}");
+                let (mut s, mut h) = sender_and_holder().await;
+                let hold_id = s.place(100);
+                let fault = Fault {
+                    key: name,
+                    nth,
+                    after,
+                };
+                match seed {
+                    S => s = s.restart(Some(fault)).await,
+                    _ => h = h.restart(Some(fault)).await,
+                }
+                let mut was_reserved = None;
+                for stop in [false, true] {
+                    let mut done = false;
+                    for _ in 0..3 {
+                        let (at_s, _at_h) = s.meet(&h).await;
+                        let (state, id) = (s.state().clone(), hold_id.clone());
+                        // A task of its own, because a write that kills it panics.
+                        let act = tokio::spawn(async move {
+                            if stop {
+                                state.stop_hold(&id).unwrap();
+                            }
+                            at_s.settle_hold(&state, &id).await
+                        });
+                        let act = tokio::time::timeout(Duration::from_secs(2), act).await;
+                        done = matches!(act, Ok(Ok(Ok(Some(_)))));
+                        if done {
+                            break;
+                        }
+                        died += 1;
+                        (s, h) = (s.restart(None).await, h.restart(None).await);
+                    }
+                    assert!(done, "{what}");
+                    let placements = h.state().hold_usage().unwrap().placements;
+                    assert_eq!(placements, usize::from(!stop), "{what}");
+                    let state = s.placement(&hold_id).state;
+                    match stop {
+                        false => was_reserved = Some(state),
+                        true => assert_eq!(state, HoldState::Gone, "{what}"),
+                    }
+                }
+                let reserved = matches!(was_reserved, Some(HoldState::Reserved { .. }));
+                assert!(reserved, "{what}");
+            }
+        }
+    }
+    // The sender writes the reply, the stop and its confirmation; the holder
+    // writes the reservation and its end.
+    assert_eq!(died, 2 * (3 + 2));
+}
+
 /// A Python peer at 127.0.0.1 that does what it is told, one JSON line each.
 const PYTHON: &str = r#"
 import asyncio, json, sys
@@ -379,6 +673,7 @@ from peerdrop_py import rules
 from peerdrop_py.peer import Peer
 from peerdrop_py.v2 import persistent
 from peerdrop_py.v2.holding import Choice
+from peerdrop_py.v2.room import Answer, Totals
 
 options = iroh.EndpointOptions
 iroh.EndpointOptions = lambda **given: options(**given | {"bind_addr": "127.0.0.1:0"})
@@ -424,6 +719,19 @@ async def main():
             said = await session.settle_holding()
         elif order == "usable":
             said = [p.holder for p in peer.holds.usable(args[0])]
+        elif order == "open":
+            async def yes(request):
+                return Answer("yes")
+            peer.room.open(Totals(args[0], 10))
+            peer.hold, peer.hold_free = yes, lambda: 2**40
+        elif order == "taken":
+            said = peer.room.taken()
+        elif order == "place":
+            said = peer.placements.place(peer.id, *args)
+        elif order == "stop":
+            peer.placements.stop(args[0])
+        elif order == "settle_hold":
+            said = await session.settle_hold(args[0])
         elif order == "ask":
             said = await ask(args[0])
     serving.cancel()
@@ -576,6 +884,94 @@ async fn rust_and_python_give_a_permission_and_take_it_back() {
             }
             // Neither a missing reply nor a malformed request ended the session.
             assert!(session.check("unknown").await.is_ok(), "{what}");
+        }
+    }
+}
+
+/// R is a Rust peer. Of S and H, one is the Python peer and the other a Rust one.
+#[tokio::test(flavor = "multi_thread")]
+async fn rust_and_python_ask_each_other_for_room() {
+    for rust_is_holder in [true, false] {
+        let home = tempfile::tempdir().unwrap();
+        let r = Device::new(R).await;
+        let rust = Device::new(if rust_is_holder { HOLDER } else { S }).await;
+        let mut python = tokio::task::block_in_place(|| Python::start(home.path()));
+        let there = python.id.clone();
+        let (sender, holder) = match rust_is_holder {
+            true => (there.clone(), id(HOLDER)),
+            false => (id(S), there.clone()),
+        };
+        let mut given = choice(false);
+        given.holders = vec![holder.clone()];
+        r.state()
+            .choose_holders(&id(R), &sender, Some(given))
+            .unwrap();
+        let ends = now_ms() + 3_600_000;
+        let pair = |device: &Device| {
+            let link = Link::new(there.clone(), Mode::Push);
+            device.state().import_paired(link, "Phone", 1).unwrap();
+        };
+        if rust_is_holder {
+            python.order(&json!(["pair", id(R)]));
+            let at = |device: &Device| device.endpoint.bound_sockets()[0].to_string();
+            python.order(&json!(["connect", id(R), at(&r)]));
+            until("the session of R", || {
+                !r.app.sessions.lock().unwrap().is_empty()
+            })
+            .await;
+            let at_r = r.app.sessions.lock().unwrap().pop().unwrap();
+            assert!(at_r.settle_holding(r.state(), &key(R)).await.unwrap());
+            pair(&rust);
+            rust.state().open_hold_room(Some(room(10_000))).unwrap();
+            python.order(&json!(["connect", id(HOLDER), at(&rust)]));
+            let place = json!(["place", id(HOLDER), id(R), 6000, ends]);
+            let first = python.order(&place);
+            let second = python.order(&place);
+            for (wanted, about) in [
+                ("reserved", &first),
+                ("reserved", &first),
+                ("full", &second),
+            ] {
+                assert_eq!(python.order(&json!(["settle_hold", about])), json!(wanted));
+            }
+            assert_eq!(rust.state().hold_usage().unwrap().bytes, 6000);
+            python.order(&json!(["stop", first]));
+            for (wanted, about) in [("gone", &first), ("reserved", &second)] {
+                assert_eq!(python.order(&json!(["settle_hold", about])), json!(wanted));
+            }
+            assert_eq!(rust.state().hold_usage().unwrap().placements, 1);
+        } else {
+            rust.pair(R);
+            let (at_r, _at_s) = r.meet(&rust).await;
+            assert!(at_r.settle_holding(r.state(), &key(R)).await.unwrap());
+            python.order(&json!(["pair", id(S)]));
+            python.order(&json!(["open", 10_000]));
+            let addr = EndpointAddr::new(there.parse().unwrap()).with_ip_addr(python.addr);
+            let conn = rust.endpoint.connect(addr, v2::ALPN).await.unwrap();
+            let me = profile();
+            let session = Session::open_with(conn, id(S), Some(&me), &[X_PEERDROP_HOLD]);
+            let session = session.await.unwrap().keep(rust.app.clone()).unwrap();
+            let place = || {
+                let placed = rust.state().place_hold(&id(S), &there, &id(R), 6000, ends);
+                placed.unwrap().unwrap().hold_id
+            };
+            let settle = |hold_id: &str| {
+                let hold_id = hold_id.to_owned();
+                let (session, state) = (&session, rust.state());
+                async move {
+                    let said = session.settle_hold(state, &hold_id).await;
+                    said.unwrap().unwrap()
+                }
+            };
+            let (first, second) = (place(), place());
+            assert!(is_reserved(&settle(&first).await));
+            assert!(is_reserved(&settle(&first).await));
+            assert_eq!(settle(&second).await.state, HoldState::Full);
+            assert_eq!(python.order(&json!(["taken"])), json!([1, 6000]));
+            assert!(rust.state().stop_hold(&first).unwrap());
+            assert_eq!(settle(&first).await.state, HoldState::Gone);
+            assert!(is_reserved(&settle(&second).await));
+            assert_eq!(python.order(&json!(["taken"])), json!([1, 6000]));
         }
     }
 }

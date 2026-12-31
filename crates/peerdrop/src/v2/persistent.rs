@@ -38,6 +38,9 @@ use crate::wire::DeclineReason;
 const OPERATIONS: usize = 10_000;
 /// How long the other peer has to finish a stream that is over.
 const FAREWELL: Duration = Duration::from_secs(5);
+/// How long an app has to say whether it holds a file (§11.11).
+#[cfg(feature = "unstable-hold")]
+const HOLD_ANSWER: Duration = Duration::from_secs(10);
 /// The most that may be on its way in one stream. noq ends the connection once
 /// a stream holds more than 1024 parts with holes between them, and a burst of
 /// loss makes a hole per two packets of 1200 bytes, so more than about 2.3 MB
@@ -375,7 +378,8 @@ impl Hub {
         Ok(Handled::Over)
     }
 
-    /// Answers a recipient that gives a permission or takes it back (§11.11).
+    /// Answers a recipient that gives a permission or takes it back, or a sender
+    /// that asks for room (§11.11).
     #[cfg(feature = "unstable-hold")]
     async fn hold(
         &self,
@@ -385,6 +389,9 @@ impl Hub {
     ) -> Result<Handled, Error> {
         let peer = self.negotiated.peer().to_string();
         let answer = match side.host.filter(|_| !self.is_ending()) {
+            Some(host) if super::hold::is_for_a_holder(asked) => {
+                self.hold_room(host, asked, &peer).await?
+            }
             Some(host) => host.state().answer_holding(asked, &self.me, &peer)?,
             None => None,
         };
@@ -396,6 +403,39 @@ impl Hub {
             true => Handled::Over,
             false => Handled::Refused,
         })
+    }
+
+    /// The holder's answer, and whether it reserved room. `None` if its app gave
+    /// none in time or the sender left.
+    #[cfg(feature = "unstable-hold")]
+    async fn hold_room(
+        &self,
+        host: &dyn Host,
+        asked: &super::hold::HoldMessage,
+        peer: &str,
+    ) -> Result<Option<(super::hold::HoldMessage, bool)>, Error> {
+        use super::hold::Step;
+        let paths = self.conn.paths();
+        let used = paths.iter().find(|path| path.selected);
+        let address = crate::serve::came_from(used.and_then(|path| match &path.remote {
+            iroh::TransportAddr::Ip(addr) => Some(addr.ip()),
+            _ => None,
+        }));
+        let (state, clock) = (host.state(), crate::now_ms);
+        let (request, _question) = match state.hold_asked(asked, &self.me, peer, address, clock)? {
+            Step::Say(reply) => return Ok(Some((reply, false))),
+            Step::Ask(request, question) => (request, question),
+        };
+        let answer = tokio::select! {
+            answer = timeout(HOLD_ANSWER, host.hold(request)) => answer.ok(),
+            _ = self.conn.closed() => None,
+        };
+        let Some(answer) = answer else {
+            return Ok(None);
+        };
+        let free = host.hold_free();
+        let decided = state.hold_decided(asked, &self.me, (peer, address), answer, free, clock);
+        decided.map(Some)
     }
 
     /// Runs the session to its end: accepts what the other peer starts, and
@@ -778,6 +818,50 @@ impl Persistent {
             return Err(Error::Unsupported("any holder under this route policy"));
         }
         Ok(confirmed)
+    }
+
+    /// Tells the other peer, a holder, what is due for a placement of
+    /// [`State::place_hold`] (§11.11): asks for room, asks how it is, or stops
+    /// it. Call it whenever the two meet, with growing waits after no reply.
+    ///
+    /// `None`: no reply. The holder may have reserved room all the same, so ask
+    /// again, or [`State::stop_hold`] it before another holder gets the file.
+    /// An error of the connection leaves it just as open.
+    ///
+    /// [`Error::Unsupported`] if the two did not both turn `x-peerdrop-hold` on,
+    /// or if this session is not with the holder of that placement.
+    #[cfg(feature = "unstable-hold")]
+    pub async fn settle_hold(
+        &self,
+        state: &State,
+        hold_id: &str,
+    ) -> Result<Option<super::hold::HoldPlacement>, Error> {
+        let negotiated = &self.hub.negotiated;
+        negotiated.require(capability::X_PEERDROP_HOLD)?;
+        let holder = negotiated.peer().to_string();
+        loop {
+            let due = state.hold_due(&self.hub.me, hold_id, crate::now_ms())?;
+            let asked = match due {
+                Some((at, asked)) if at == holder => asked,
+                _ => return Err(Error::Unsupported("a placement at another holder")),
+            };
+            let Some(asked) = asked else {
+                return Ok(state.hold_placement(hold_id)?);
+            };
+            let message = Message::Hold(asked.clone());
+            let answer = self.ask(&message, |answer| match answer {
+                Message::Hold(answer) => Some(answer),
+                _ => None,
+            });
+            let Some(answer) = answer.await? else {
+                return Ok(None);
+            };
+            match state.hold_heard(&asked, &answer, crate::now_ms())? {
+                // Room for something that was stopped meanwhile.
+                Some(placement) if placement.state == super::hold::HoldState::Stopping => {}
+                heard => return Ok(heard),
+            }
+        }
     }
 
     /// Ends the session once every transfer is over. Nothing new starts on

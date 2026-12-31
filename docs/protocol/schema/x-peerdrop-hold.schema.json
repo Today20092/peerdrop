@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Today20092/peerdrop/blob/main/docs/protocol/schema/x-peerdrop-hold.schema.json",
   "title": "PeerDrop v2 §11.11: the signed statements and the messages of x-peerdrop-hold",
-  "description": "An experiment, apart from peerdrop-v2.schema.json because it is never part of the v2.0 contract. The root is a statement as it travels. `$defs/permission` and `$defs/result` are the objects that its `body` decodes to. `$defs/request` and `$defs/reply` are the messages that give a permission and take it back. Whether a signature verifies, how two times or two peers compare, and whether a permission covers a placement is beyond a schema: hold-v2.json holds them.",
+  "description": "An experiment, apart from peerdrop-v2.schema.json because it is never part of the v2.0 contract. The root is a statement as it travels. `$defs/permission` and `$defs/result` are the objects that its `body` decodes to. `$defs/request` and `$defs/reply` are the messages that give a permission and take it back, and that ask a holder for room. Whether a signature verifies, how two times or two peers compare, and whether a permission covers a placement is beyond a schema: hold-v2.json holds them.",
   "$ref": "#/$defs/statement",
   "$defs": {
     "integer": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
@@ -60,7 +60,29 @@
           "properties": {"body": {"type": "string"}, "sig": {"type": "string"}}
         },
         "permission_id": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/id"}]},
+        "hold_id": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/id"}]},
+        "sender": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/hex"}]},
+        "recipient": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/hex"}]},
+        "upload_id": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/id"}]},
+        "sealed_bytes": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/integer", "minimum": 1}]},
+        "reserve_until_ms": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/integer"}]},
+        "expires_at_ms": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/integer"}]},
         "state": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/code"}]}
+      }
+    },
+    "placement": {
+      "description": "What names a placement, in a request and in its reply.",
+      "required": ["hold_id", "sender"],
+      "properties": {"hold_id": {"type": "string"}, "sender": {"type": "string"}}
+    },
+    "reserved": {
+      "$ref": "#/$defs/placement",
+      "required": ["state", "reserve_until_ms", "expires_at_ms"],
+      "properties": {
+        "op": {"enum": ["reserve", "status"]},
+        "state": {"const": "reserved"},
+        "reserve_until_ms": {"type": "integer"},
+        "expires_at_ms": {"type": "integer"}
       }
     },
     "request": {
@@ -73,6 +95,24 @@
         {
           "if": {"properties": {"op": {"const": "revoke"}}},
           "then": {"required": ["permission_id"], "properties": {"permission_id": {"type": "string"}}}
+        },
+        {
+          "if": {"properties": {"op": {"const": "reserve"}}},
+          "then": {
+            "$ref": "#/$defs/placement",
+            "required": ["recipient", "upload_id", "sealed_bytes", "expires_at_ms", "permission"],
+            "properties": {
+              "recipient": {"type": "string"},
+              "upload_id": {"type": "string"},
+              "sealed_bytes": {"type": "integer"},
+              "expires_at_ms": {"type": "integer"},
+              "permission": {"type": "object"}
+            }
+          }
+        },
+        {
+          "if": {"properties": {"op": {"enum": ["status", "stop"]}}},
+          "then": {"$ref": "#/$defs/placement"}
         }
       ]
     },
@@ -80,7 +120,11 @@
       "$ref": "#/$defs/message",
       "oneOf": [
         {"required": ["state"], "properties": {"op": {"const": "allow"}, "state": {"enum": ["stored", "denied"]}}},
-        {"required": ["state"], "properties": {"op": {"const": "revoke"}, "state": {"const": "revoked"}}}
+        {"required": ["state"], "properties": {"op": {"const": "revoke"}, "state": {"const": "revoked"}}},
+        {"$ref": "#/$defs/reserved"},
+        {"$ref": "#/$defs/placement", "required": ["state"], "properties": {"op": {"const": "reserve"}, "state": {"enum": ["full", "denied"]}}},
+        {"$ref": "#/$defs/placement", "required": ["state"], "properties": {"op": {"const": "status"}, "state": {"const": "unknown"}}},
+        {"$ref": "#/$defs/placement", "required": ["state"], "properties": {"op": {"const": "stop"}, "state": {"enum": ["stopped", "unknown"]}}}
       ]
     }
   }

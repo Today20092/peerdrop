@@ -9,6 +9,7 @@ import secrets
 import time
 from typing import NamedTuple
 
+from ..rules import _int
 from . import frames, hold
 from .code import Records
 from .frames import Malformed
@@ -39,9 +40,17 @@ def _text(value):
     return value
 
 
-CODE = r"[a-z0-9_-]{1,64}"
+def _positive(value):
+    if not _int(value):
+        raise Malformed("nothing to hold")
+    return value
+
+
+CODE, ID, PEER = r"[a-z0-9_-]{1,64}", r"[A-Za-z0-9_-]{1,64}", r"[0-9a-f]{64}"
 message = frames.fields({
-    "type": _text, "op": _form(CODE), "state?": _form(CODE), "permission_id?": _form(r"[A-Za-z0-9_-]{1,64}"),
+    "type": _text, "op": _form(CODE), "state?": _form(CODE), "permission_id?": _form(ID),
+    "hold_id?": _form(ID), "upload_id?": _form(ID), "sender?": _form(PEER), "recipient?": _form(PEER),
+    "sealed_bytes?": _positive, "reserve_until_ms?": _int, "expires_at_ms?": _int,
     "permission?": frames.fields({"body": _text, "sig": _text}),
 })  # fmt: skip
 
