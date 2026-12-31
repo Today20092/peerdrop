@@ -1108,6 +1108,7 @@ async fn run_send(
 
     let canceller = Canceller::default();
     let attempts = if record.once { 1 } else { trying.attempts };
+    let retry = first.is_none();
     let mut items = || -> Result<Vec<Outgoing>> {
         if let Some(items) = first.take() {
             return Ok(items);
@@ -1116,8 +1117,8 @@ async fn run_send(
         check_sources(&record, &items)?;
         Ok(items)
     };
-    if v2 && !accept_copy && record.outcome.as_deref() == Some("arrived") {
-        // A v1 receiver knows this by itself. Changed content did not arrive.
+    // A retry keeps the same link. A repeated v1 send may have a new target to check.
+    if (v2 || retry) && !accept_copy && record.outcome.as_deref() == Some("arrived") {
         items()?;
         return Ok(Reply::ok(json!({ "id": id, "state": "arrived" })));
     }
@@ -1220,10 +1221,8 @@ fn finish_send(
         last = last.with("message", WRONG_CODE);
     }
     if doubt.check.is_empty() {
-        if reported && !doubt.deferred {
-            home.take_word("sent", &id)?;
-        }
-        return finish(home, &mut record, last, &peer.trace);
+        let clear_sent = reported && !doubt.deferred;
+        return finish(home, &mut record, last, &peer.trace, clear_sent);
     }
     // Whatever went wrong last, these may have arrived before it.
     let names = record.files.iter().filter(|f| doubt.check.contains(&f.id));
@@ -1243,7 +1242,7 @@ fn finish_send(
             .with("items", items.clone())
             .dropped("items.not_arrived", left);
     }
-    finish(home, &mut record, reply, &peer.trace)
+    finish(home, &mut record, reply, &peer.trace, false)
 }
 
 enum Tried {
@@ -1497,6 +1496,7 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
         &mut record,
         reply.with("into", into.display().to_string()),
         &peer.trace,
+        false,
     )
 }
 
@@ -1613,7 +1613,13 @@ const REVIEW_SELECTION: &str =
     "the receiver skipped some items. Review the selection before offering them again";
 
 /// Keeps the outcome, and says how to go on.
-fn finish(home: &Home, record: &mut Record, reply: Reply, trace: &Trace) -> Result<Reply> {
+fn finish(
+    home: &Home,
+    record: &mut Record,
+    reply: Reply,
+    trace: &Trace,
+    clear_sent: bool,
+) -> Result<Reply> {
     let id = &record.id;
     let outcome = match reply.exit {
         Exit::Ok => "arrived",
@@ -1638,6 +1644,9 @@ fn finish(home: &Home, record: &mut Record, reply: Reply, trace: &Trace) -> Resu
     let reply = reply.with("protocol", u8::from(record.protocol));
     trace.reply("ended", &reply);
     home.save(record)?;
+    if clear_sent {
+        home.take_word("sent", id)?;
+    }
     Ok(reply)
 }
 
@@ -2111,23 +2120,52 @@ impl Record {
 }
 
 #[cfg(test)]
-async fn local_sender() -> (Record, Peer) {
+fn local_record(protocol: Protocol) -> Record {
     let mut link = Link::new(crate::peer_id(&[1; 32]), Mode::Push);
     link.addrs.push("127.0.0.1:1".parse().unwrap());
     let network = Network {
         local: true,
         ..Network::default()
     };
-    let record = Record::new(
-        Kind::Send,
-        None,
-        &link,
-        network,
-        Protocol::V2,
-        home::new_key(),
-    );
+    Record::new(Kind::Send, None, &link, network, protocol, home::new_key())
+}
+
+#[cfg(test)]
+async fn local_sender() -> (Record, Peer) {
+    let record = local_record(Protocol::V2);
     let peer = Peer::start(&record).await.unwrap();
     (record, peer)
+}
+
+#[test]
+fn a_failed_outcome_write_preserves_acceptance() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(Some(dir.path().to_owned())).unwrap();
+    let mut record = local_record(Protocol::V2);
+    home.say("sent", &record.id).unwrap();
+    std::fs::remove_dir(dir.path().join("transfers")).unwrap();
+    let arrived = Reply::ok(json!({ "state": "arrived" }));
+    assert!(finish(&home, &mut record, arrived, &Trace::default(), true).is_err());
+    assert!(home.has_word("sent", &record.id));
+}
+
+#[tokio::test]
+async fn a_confirmed_v1_retry_needs_no_connection() {
+    use clap::Parser;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(Some(dir.path().to_owned())).unwrap();
+    let mut record = local_record(Protocol::V1);
+    record.text = Some("delivered".into());
+    record.files = stamps(&collect(&record).unwrap().0);
+    home.say("sent", &record.id).unwrap();
+    let arrived = Reply::ok(json!({ "state": "arrived" }));
+    finish(&home, &mut record, arrived, &Trace::default(), true).unwrap();
+    assert!(!home.has_word("sent", &record.id));
+    // An existing trace path would fail before opening a socket.
+    let cli = crate::Cli::parse_from(["peerdrop", "retry", &record.id, "--trace-out", "."]);
+    let reply = crate::dispatch(&home, cli.command).await.unwrap();
+    assert_eq!(reply.get("state"), Some(&json!("arrived")));
 }
 
 #[tokio::test(start_paused = true)]
