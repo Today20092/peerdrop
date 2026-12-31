@@ -75,6 +75,8 @@ class Trust(Records):
         finally:
             if record := self.paired(id):
                 self._write(id, record | {"trust": "revoked", "revoked": time.time()})
+        if record:
+            self.room.trim_ended()
         return bool(record)
 
     def pin(self, id: str, addrs, claims: str, label=None, replace=None) -> dict:

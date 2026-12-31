@@ -427,6 +427,12 @@ impl State {
         Ok(shelf)
     }
 
+    /// Trim ended records after trust changed. Hold `peers`.
+    pub(crate) fn trim_ended(&self) -> Result<()> {
+        let mut shelf = self.shelf()?;
+        self.save_shelf(&mut shelf)
+    }
+
     fn save_shelf(&self, shelf: &mut Shelf) -> Result<()> {
         if let Some(room) = shelf.room
             && shelf.ended.len() > room.max_placements
@@ -754,7 +760,7 @@ mod tests {
         expires_at_ms: None,
     };
 
-    fn id(seed: u8) -> String {
+    pub(super) fn id(seed: u8) -> String {
         SecretKey::from_bytes(&[seed; 32]).public().to_string()
     }
 
@@ -773,7 +779,7 @@ mod tests {
         state
     }
 
-    fn pair(state: &State, seed: u8) {
+    pub(super) fn pair(state: &State, seed: u8) {
         let name = format!("device {seed}");
         let link = Link::new(id(seed), Mode::Push);
         state.import_paired(link, &name, 1).unwrap();
@@ -1058,6 +1064,55 @@ mod tests {
         state.open_hold_room(None).unwrap();
         assert!(left(&state).is_empty());
         assert_eq!(ask(&state, &reserve(11, "a"), None, NOW), DENIED);
+    }
+
+    #[test]
+    fn unpair_trims_records_that_become_strangers() {
+        let state = open(Some(10_000));
+        pair(&state, 10);
+        state
+            .open_hold_room(Some(HoldRoom {
+                max_bytes: 10_000,
+                max_placements: 2,
+                strangers_max_bytes: Some(10_000),
+            }))
+            .unwrap();
+        let mut shelf = state.shelf().unwrap();
+        for (sender, hold_id) in [(10, "b1"), (10, "b2"), (12, "c")] {
+            shelf.ended.push(Ended {
+                sender: id(sender),
+                hold_id: hold_id.into(),
+                expires_at_ms: NOW + RESERVE_MS,
+                stopped: true,
+            });
+        }
+        state.put(ROOM, &shelf).unwrap();
+        assert!(state.unpair(&id(10)).unwrap());
+        assert_eq!(state.shelf().unwrap().ended.len(), 2);
+    }
+
+    #[test]
+    fn holding_off_and_on_trims_ended_records() {
+        let state = open(Some(10_000));
+        let room = HoldRoom {
+            max_bytes: 10_000,
+            max_placements: 2,
+            strangers_max_bytes: Some(10_000),
+        };
+        state.open_hold_room(Some(room)).unwrap();
+        let mut shelf = state.shelf().unwrap();
+        for n in 0..3 {
+            shelf.ended.push(Ended {
+                sender: id(12),
+                hold_id: format!("e{n}"),
+                expires_at_ms: NOW + RESERVE_MS,
+                stopped: true,
+            });
+        }
+        state.put(ROOM, &shelf).unwrap();
+        state.open_hold_room(None).unwrap();
+        state.open_hold_room(Some(room)).unwrap();
+        assert_eq!(state.shelf().unwrap().ended.len(), 2);
     }
 
     #[test]
