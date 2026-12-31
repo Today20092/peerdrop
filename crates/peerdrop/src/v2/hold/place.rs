@@ -87,7 +87,7 @@ pub struct HoldPlacement {
     knows_standby: bool,
     /// The holder has every byte, though it was not told yet that they are all.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    uploaded: bool,
+    pub(crate) uploaded: bool,
 }
 
 impl HoldPlacement {

@@ -413,6 +413,8 @@ class Session:
         p = placements.all()[id]
         if p["holder"] != self.negotiated.peer_id:
             raise ValueError("a placement at another holder")
+        if p.get("commit_sent") and p["state"] in ("reserved", "standby"):
+            return await self.commit_hold(id, standby=standby)
         if p.get("commit_sent") or p.get("confirmed") or p["state"] == "stopping":
             return await self.settle_hold(id)
         due = placements.due(id)
@@ -424,6 +426,8 @@ class Session:
                 return None
             if placements.all()[id]["state"] != "reserved":
                 return await self.settle_hold(id)
+            if p.get("uploaded"):
+                return await self.commit_hold(id, standby=standby)
         request = p["request"]
         reply = await self._ask_hold(request)
         if not reply or not placements.heard(request, reply):

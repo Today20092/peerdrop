@@ -989,7 +989,8 @@ impl Persistent {
     /// Upload or resume the immutable file of [`State::place_hold_file`].
     /// Call again only with consent to resume. Only [`super::hold::HoldState::Held`]
     /// and [`super::hold::HoldState::Standby`] confirm custody. On silence or
-    /// connection loss use [`Self::settle_hold`].
+    /// connection loss use [`Self::settle_hold`]. Not while the direct attempt
+    /// runs: it can end the standby, so call this again or [`Self::commit_hold`].
     ///
     /// `standby`: this peer tries the recipient directly meanwhile. It goes on
     /// with [`Self::commit_hold`], also after
@@ -1023,7 +1024,7 @@ impl Persistent {
                 super::hold::HoldState::Reserving | super::hold::HoldState::Full | Reserved { .. }
             )
         {
-            return self.settle_hold(state, hold_id).await;
+            return self.commit_hold(state, hold_id, standby).await;
         }
         if matches!(place.state, Reserved { .. }) {
             let checked = self.settle_hold(state, hold_id).await?;
@@ -1032,6 +1033,9 @@ impl Persistent {
                 .is_some_and(|p| matches!(p.state, Reserved { .. }) && p.commit.is_none())
             {
                 return Ok(checked);
+            }
+            if place.uploaded {
+                return self.commit_hold(state, hold_id, standby).await;
             }
         }
         let Some((_, Some(due))) = state.hold_due(me, hold_id, crate::now_ms())? else {

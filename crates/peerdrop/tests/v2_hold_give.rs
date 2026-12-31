@@ -1577,10 +1577,13 @@ async fn die_in_a_hand_off(at: usize, fault: Fault) -> bool {
     }
     let mut died = false;
     let mut done = false;
+    // Whether S asked for the end of the standby, and whether it ended before.
+    let (asked, early) = (Arc::new(AtomicBool::new(false)), Arc::default());
     for _ in 0..3 {
         let (at_s, _at_h) = s.meet(&h).await;
         let (state, name) = (s.state().clone(), hold_id.clone());
         let mut file = file.try_clone().unwrap();
+        let (asked, early) = (asked.clone(), Arc::<AtomicBool>::clone(&early));
         // A task of its own, because a write that kills it panics.
         let act = tokio::spawn(async move {
             let snapshot = v2::hold::Snapshot {
@@ -1590,7 +1593,11 @@ async fn die_in_a_hand_off(at: usize, fault: Fault) -> bool {
             };
             let (never, ours) = (Cancel::never(), key(S));
             let upload = at_s.upload_hold(&state, &ours, &name, &snapshot, true, never);
-            upload.await?;
+            let up = upload.await?;
+            if !asked.swap(true, Ordering::SeqCst) && up.is_some_and(|p| p.state == HoldState::Held)
+            {
+                early.store(true, Ordering::SeqCst);
+            }
             at_s.commit_hold(&state, &name, false).await
         });
         let act = tokio::time::timeout(Duration::from_secs(5), act).await;
@@ -1603,6 +1610,7 @@ async fn die_in_a_hand_off(at: usize, fault: Fault) -> bool {
         (s, h) = (s.restart(None).await, h.restart(None).await);
     }
     assert!(done, "{what}: {:?}", s.placement(&hold_id));
+    assert!(!early.load(Ordering::SeqCst), "{what}: held too early");
     // Its death at a later write is no case of this test.
     let (s, h) = (s.restart(None).await, h.restart(None).await);
     let said = h.deliver(&r, &hold_id).await.unwrap();

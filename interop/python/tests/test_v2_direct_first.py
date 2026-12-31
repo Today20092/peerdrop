@@ -9,7 +9,7 @@ from test_v2_holding import meet
 from test_v2_pickup import B, run, trio
 
 from peerdrop_py.rules import Lost
-from peerdrop_py.v2 import room, upload
+from peerdrop_py.v2 import persistent, room, upload
 from peerdrop_py.v2.pause import Stop, Stops
 
 pytestmark = pytest.mark.usefixtures("loopback_only")
@@ -160,11 +160,37 @@ def test_a_failed_direct_attempt_leaves_it_to_the_holder(tmp_path, monkeypatch, 
             assert [ask for ask in said if ask[0] == "commit"] == [("commit", True)] * known
             # Nobody lets the direct offer in. Now the holder may present the file.
             assert "declined" in str(await direct(t, s, path))
-            assert await ours.commit_hold(id) == "held"
+            if known:
+                assert await ours.commit_hold(id) == "held"
+            else:  # it has every byte, so nobody reads the source again
+                assert await ours.upload_hold(id, snapshot, None) == "held"
             assert said[-1] == ("commit", False)
             assert await ours.commit_hold(id) == "held"
             await ours.end()
             assert await t.deliver(id) == "saved" and len(t.saved()) == 1
+
+    run(go())
+
+
+def test_a_lost_commit_does_not_end_the_standby(tmp_path, monkeypatch):
+    async def go():
+        async with trio(tmp_path) as t, t.sender() as s:
+            path = t.source()
+            id, snapshot = t.place(s, path)
+            ours, _ = await meet(s, t.h)
+            ask = persistent.Session._ask_hold
+
+            async def lossy(self, request):
+                return None if request["op"] == "commit" else await ask(self, request)
+
+            with path.open("rb") as source:
+                with monkeypatch.context() as patch:
+                    patch.setattr(persistent.Session, "_ask_hold", lossy)
+                    assert await ours.upload_hold(id, snapshot, source, standby=True) is None
+                assert state(t, id) == "partial"
+                assert await ours.upload_hold(id, snapshot, source, standby=True) == "standby"
+                assert await ours.upload_hold(id, snapshot, source) == "held"
+            await ours.end()
 
     run(go())
 
