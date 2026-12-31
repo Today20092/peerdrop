@@ -131,22 +131,56 @@ checks listener startup with the relay's file TLS configuration. It does not mea
      distinct-subnet nodes (succeeding as soon as ≥2 confirm, or ≥1 if the pool is tiny).
    - The **joiner** queries its top **`R = 5`** distinct-subnet nodes **in parallel** (checking
      both `current_bucket` and `previous_bucket` near a 10-minute boundary to tolerate clock skew).
-   - Even if 1–2 volunteers go offline between registration and lookup, or the two devices hold
-     only 75% overlapping volunteer lists from different seeds, the probability that `top-3` and
-     `top-5` intersect on at least one live node stays above **99%**.
+   - The two devices then meet as often as the [measured placement](#how-often-two-devices-meet)
+     says. These numbers replace the earlier claim of more than 99%.
    - **Ambiguity rule:** identical hints across replicas collapse to one match; two conflicting
      live hints for the same locator stop the meeting fail-closed.
 3. **2-party crowded room & ephemeral `peer_id`:**
    - Borrowing [Magic Wormhole's mailbox](https://github.com/magic-wormhole/magic-wormhole-protocols/blob/main/server-protocol.md#mailboxes),
      each HTTPS rendezvous node tracks slot occupancy and refuses a **third** caller as crowded,
-     stopping internet scrapers from learning the hint and exhausting the listener's 3 PAKE guesses.
+     so later scrapers don't learn the hint. It does **not** stop a scraper who comes first: that
+     one gets the hint, can use up the listener's 3 PAKE guesses, and the real caller is refused.
+     The size of the locator and the rate limits make that rare.
    - For `x-short-code`, the listener binds a **throwaway per-meeting `peer_id`** so public
      directory nodes never see a long-lived device identifier. Only `x-pake-pair` binds a lasting
      identity, after the PAKE check succeeds.
 4. **Public locator size:** with uncoordinated global meetings, 1–999 slots have a **9.44%**
-   collision chance at 100 simultaneous meetings (`1 - (1 - 1/999)^99`). A 6-digit locator
-   (1–999,999, e.g. `417-829-abandon-zebra-useful` or 4-word code where word 1 + 2 digits are
-   public) drops that to **0.0099%** while keeping the 3 PAKE words strictly off the wire.
+   collision chance at 100 simultaneous meetings (`1 - (1 - 1/999)^99`). Two numbers of 1–999, as
+   in `417-829-abandon-zebra-useful`, give 998,001 locators and drop that to **0.0099%** while
+   keeping the 3 PAKE words strictly off the wire. The second number stays the slot of
+   [§11.2](protocol/peerdrop-v2.md#112-meeting-by-code-x-short-code-and-x-pake-pair).
+   If a node answers 120 lookups a minute, scrapers can ask it 1,200 times in the ten minutes of
+   a code: every one of 999 slots, or 0.12% of 998,001 locators.
+
+#### How often two devices meet
+
+Measured on 2026-12-31 with the hash above, `W = 3` and `R = 5`, over 10,000 meetings for each
+row. "Lists alike" is the share of volunteers that both devices know. "Lost" are volunteers of the
+three that go away after the listener registered.
+
+| Volunteers on each list | Lists alike | None lost | One lost | Two lost |
+| --- | --- | --- | --- | --- |
+| 8 | 100% | 100.0% | 100.0% | 100.0% |
+| 8 | 90% | 100.0% | 100.0% | 87.0% |
+| 8 | 75% | 100.0% | 96.2% | 74.6% |
+| 20 | 100% | 100.0% | 100.0% | 100.0% |
+| 20 | 90% | 100.0% | 99.4% | 90.2% |
+| 20 | 75% | 98.9% | 94.5% | 74.8% |
+| 100 | 100% | 100.0% | 100.0% | 100.0% |
+| 100 | 90% | 99.9% | 99.1% | 89.7% |
+| 100 | 75% | 98.7% | 93.9% | 73.6% |
+
+[The test](../interop/python/tests/test_rendezvous_placement.py) computes this table again on every
+run. It takes each volunteer to be in a network of its own, to answer in time and to be honest. It
+opens no connection, so it says nothing about speed or about DNS answers that differ between the devices.
+
+**Fetch the list again shortly before a meeting.** Devices with the same list met every time, also
+after two of the three volunteers were lost.
+
+**One bad node can stop a meeting.** Conflicting hints end the attempt, so a node that answers with a
+false hint is enough. The caller asks five: if 5% of the volunteers are bad, `1 - 0.95^5` = 23% of
+meetings ask at least one, and 41% if 10% are. A false hint still opens nothing, because the words
+have to match at the endpoints.
 
 ## Vocabulary for agents and design reviews
 
@@ -161,7 +195,7 @@ Ranked by impact on what gets built. Every link below was verified directly on 2
 | 5. **Peak EWMA & Power of Two Choices (P2C)** | Rank relays by recent observed latency, throughput, and errors across a small random pair instead of trusting claimed bandwidth. | [Finagle](https://twitter.github.io/finagle/guide/Clients.html), [Linkerd](https://linkerd.io/2.16/features/load-balancing/), [Envoy](https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/upstream/load_balancing/load_balancers) | Track per-relay observed MB/s and error decay locally; demote slow-uplink relays even when their ping is low. |
 | 6. **Hysteresis** | Keep the current home relay until a challenger is meaningfully faster (≥33%), preventing mid-transfer relay flapping. | [iroh `net_report.rs`](https://github.com/n0-computer/iroh/blob/v1.6.0/iroh/src/net_report.rs) | Keep home relay stable during active transfers; switch immediately only on probe/keepalive failure. |
 | 7. **Happy Eyeballs (RFC 8305)** | Race multiple candidate connections/lookups in parallel or tightly staggered windows and cancel losers once the first succeeds. | [RFC 8305](https://www.rfc-editor.org/rfc/rfc8305.html) | Query `R = 5` HRW nodes in parallel and advertise 2 relays in `r=` links to cut failover from ~60 s to ~6 s. |
-| 8. **Crowded Room** | Refuse a third device on an active meeting slot so internet scrapers cannot steal hints or burn the listener's 3 PAKE guesses. | [Magic Wormhole protocol](https://github.com/magic-wormhole/magic-wormhole-protocols/blob/main/server-protocol.md) | Enforce a 2-party slot cap on HTTPS rendezvous nodes while preserving endpoint 3-guess durability. |
+| 8. **Crowded Room** | Refuse a third device on an active meeting slot, so later scrapers get no hint. A scraper who comes first still does. | [Magic Wormhole protocol](https://github.com/magic-wormhole/magic-wormhole-protocols/blob/main/server-protocol.md) | Enforce a 2-party slot cap on HTTPS rendezvous nodes while preserving endpoint 3-guess durability. |
 | 9. **QUIC Address Discovery** | Relay-assisted public address reflection so ~90% of transfers punch through NAT and move off volunteer relays. | [Tailscale DERP](https://github.com/tailscale/tailscale/blob/main/derp/README.md), [Syncthing Relaying](https://docs.syncthing.net/users/relaying.html) | Enable UDP address discovery on `peerdrop relay` (`#106`) and measure direct vs. relayed transfer share. |
 | 10. **Short-lived IP Certificate** | Publicly trusted 6-day TLS cert bound directly to an IPv4/IPv6 address, letting home volunteers join without buying a domain. | [Let's Encrypt (2026-01-15)](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability) | Allow CA-verified IP-literal relay/directory URLs in §11.8 once ACME `shortlived` IP issuance is verified. |
 
