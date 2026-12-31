@@ -579,7 +579,157 @@ def passed(report, expected):
     return complete(report, expected) and report.get("verdict") == "pass" and current_scope(report)
 
 
+RELAY_CELLS = [
+    f"{route}/{mode}/{direction}"
+    for route in ("private_only", "auto_volunteer")
+    for mode in ("durable", "downloads")
+    for direction in ("cli-to-page", "page-to-cli")
+]
+RELAY_RERUN = "bash interop/studies/volunteer_browser.sh target/debug/peerdrop target/web"
+
+
+def relay_outcome(route, mode, direction):
+    if route == "private_only":
+        return "route_policy"
+    return "received" if direction == "cli-to-page" and mode == "downloads" else "saved"
+
+
+def relay_like(report):
+    return isinstance(report, dict) and ("schema" in report or "page_blake3" in report)
+
+
+def relay_header(report):
+    if not isinstance(report, dict):
+        return False
+    fields = {
+        "schema",
+        "kit",
+        "contract_blake3",
+        "platform",
+        "route",
+        "protocol",
+        "playwright",
+        "study_blake3",
+        "cli_version",
+        "cli_blake3",
+        "page_blake3",
+        "relay_bytes",
+        "cells",
+    }
+    if report.keys() != fields:
+        return False
+    if report.get("schema") != 1 or report.get("protocol") != 2:
+        return False
+    if report.get("route") != "isolated HTTPS volunteer relay":
+        return False
+    if report.get("platform") not in ("Windows", "Linux", "Darwin", "FreeBSD"):
+        return False
+    label = report.get("kit")
+    if not isinstance(label, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", label):
+        return False
+    for key in ("contract_blake3", "cli_blake3", "page_blake3"):
+        if not isinstance(report.get(key), str) or not re.fullmatch("[a-f0-9]{64}", report[key]):
+            return False
+    if not isinstance(report.get("playwright"), str) or not report["playwright"]:
+        return False
+    if report.get("cli_version") is not None and not isinstance(report["cli_version"], str):
+        return False
+    studies = report.get("study_blake3")
+    if not isinstance(studies, dict) or not studies:
+        return False
+    if not all(
+        isinstance(name, str) and name and isinstance(digest, str) and re.fullmatch("[a-f0-9]{64}", digest)
+        for name, digest in studies.items()
+    ):
+        return False
+    if type(report.get("relay_bytes")) is not int or report["relay_bytes"] < 0:
+        return False
+    return isinstance(report.get("cells"), list)
+
+
+def relay_state(cell):
+    keys = {"direction", "chromium", "page_receive_mode", "route", "outcome", "matched_bytes"}
+    if not isinstance(cell, dict) or cell.keys() != keys:
+        return "invalid", 0
+    if not isinstance(cell["chromium"], str) or not cell["chromium"]:
+        return "invalid", 0
+    outcome = cell["outcome"]
+    size = cell["matched_bytes"]
+    if outcome not in ("route_policy", "saved", "received") or type(size) is not int or size < 0:
+        return "invalid", 0
+    return outcome, size
+
+
+def relay_observations(report):
+    if not relay_header(report):
+        return None
+    seen = {}
+    for cell in report["cells"]:
+        if not isinstance(cell, dict):
+            return None
+        route, mode, direction = (
+            cell.get("route"),
+            cell.get("page_receive_mode"),
+            cell.get("direction"),
+        )
+        job = f"{route}/{mode}/{direction}"
+        if job in seen or job not in RELAY_CELLS:
+            return None
+        state, size = relay_state(cell)
+        claim = state == relay_outcome(route, mode, direction) and (size == 0 if route == "private_only" else size > 0)
+        seen[job] = {"state": state, "bytes": size, "claim": claim}
+    return seen
+
+
+def compare_browser_relay(base, candidate, explanations=None):
+    current = kit.contract()
+    before, after = relay_observations(base), relay_observations(candidate)
+    comparable = bool(
+        before is not None
+        and after is not None
+        and base["kit"] == candidate["kit"] == kit.VERSION
+        and base["contract_blake3"] == candidate["contract_blake3"] == current
+        and base["platform"] == candidate["platform"]
+        and base["playwright"] == candidate["playwright"]
+    )
+    rows = []
+    for job in RELAY_CELLS:
+        old, new = (before or {}).get(job), (after or {}).get(job)
+        old_status = old["state"] if old else "untested"
+        new_status = new["state"] if new else "untested"
+        old_bytes = old["bytes"] if old else 0
+        new_bytes = new["bytes"] if new else 0
+        lost = bool(old and old["claim"] and (not (new and new["claim"]) or new_bytes < old_bytes))
+        note = explanations.get(job) if isinstance(explanations, dict) else None
+        rows.append(
+            {
+                "id": job,
+                "base": old_status,
+                "candidate": new_status,
+                "base_bytes": old_bytes,
+                "candidate_bytes": new_bytes,
+                "lost_bytes": max(0, old_bytes - new_bytes) if lost else 0,
+                "lost_claim": lost,
+                "needs_explanation": lost and not (isinstance(note, str) and note.strip()),
+                "rerun": RELAY_RERUN,
+            }
+        )
+
+    claims = [item["claim"] for observed in (before, after) for item in (observed or {}).values()]
+    ok = comparable and len(claims) == 2 * len(RELAY_CELLS) and all(claims)
+    return {
+        "comparison_version": 1,
+        "comparable": comparable,
+        "base_blake3": fingerprint(base),
+        "candidate_blake3": fingerprint(candidate),
+        "cells": rows,
+        "verdict": "pass" if ok and not any(row["lost_claim"] for row in rows) else "alert",
+    }
+
+
 def compare(base, candidate, explanations=None):
+    if relay_like(base) or relay_like(candidate):
+        return compare_browser_relay(base, candidate, explanations)
     current = kit.contract()
     scope = base.get("scope") if isinstance(base, dict) else None
     if not isinstance(scope, str) or scope not in SCOPES:

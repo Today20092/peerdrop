@@ -27,7 +27,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang llvm libnss3-tools
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang llvm libnss3-tools iproute2 iptables tcpdump
       - run: uv run --frozen playwright install --with-deps chromium firefox webkit
         working-directory: interop/python
       - name: Build the command, the page and its tool
@@ -69,7 +69,13 @@ jobs:
           # The sysctl: the study needs its own user namespace, and Ubuntu denies one. This runner is thrown away.
           { sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0 &&
             bash interop/studies/volunteer_browser.sh target/debug/peerdrop target/web > "$RUNNER_TEMP/reports/browser-relay.json"; } || failed=1
+          uv run --frozen --project interop/python python interop/python/interruption_matrix.py \
+            --peer target/debug/peerdrop --previous "$PEERDROP_PREVIOUS_CLI" --rust-revision "$GITHUB_SHA" \
+            > "$RUNNER_TEMP/reports/interrupted.json" || failed=1
           exit "$failed"
+      - name: A network change during a transfer
+        if: ${{ !cancelled() }}
+        run: sudo bash scripts/network-change.sh "$GITHUB_WORKSPACE/target/debug/peerdrop"
       # Fixed words, digests and version numbers only, so it is safe to keep.
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
