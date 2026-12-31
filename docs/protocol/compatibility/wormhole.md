@@ -5,7 +5,7 @@ An unchanged editor transferred generated files in both directions through a loc
 **Keep Waft's existing adapter.** The [18 observations](bridges/wormhole-v1.json)
 and the later ones below cover isolated trials. The released command now has an independent
 app example and rollback rehearsal [below](#from-an-independent-app). A released public helper
-and a person's sign-off still gate [Waft #843](https://github.com/Today20092/waft/issues/843).
+and an outside app's sign-off still gate [Waft #843](https://github.com/Today20092/waft/issues/843).
 
 ## Application contract
 
@@ -256,6 +256,8 @@ Limits:
 - The folder was four files, one nested, with a non-ASCII name and an empty file. Empty folders
   and file times do not cross (as the command documents). No large successful transfer was
   tried.
+- After these trials the app learned to name what was saved when a receive stops partway, and to
+  count saved files the reply does not list. Only the offline test covers that.
 - Rollback used 0.3.1, which has no Wormhole commands. It was not tried with a build that keeps
   the commands but changes their output or route.
 
@@ -263,7 +265,8 @@ Limits:
 
 - **Code entry by a person.** The released command takes a typed code through `--code -`, and
   the example app prompts for it. In the trials a program typed the code through the app's
-  input; no person has typed one yet.
+  input; no person has typed one yet. `peerdrop-adapter/1` still carries no code across the
+  host, so somebody has to decide whether a helper or its application asks for it.
 - **A released public helper.** Publishing is the owner's step. The helper in this study is
   a test fixture.
 - **An outside app's sign-off.** The example app passed the trials and rollback above, but it

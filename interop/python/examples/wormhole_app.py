@@ -83,9 +83,16 @@ def explain(kind, final, asked):
         if final.get("reason") == "timeout":
             return False, "stopped: the time was up; nothing is confirmed."
     else:
+        saved = ", ".join(final.get("saved") or [])
+        # The reply lists only the first paths, and counts the others.
+        if more := (final.get("dropped") or {}).get("saved"):
+            saved += f" and {more} more"
         if final.get("state") == "arrived":
-            saved = final.get("saved") or []
-            return True, "confirmed: checked and saved in " + ", ".join(saved)
+            return True, "confirmed: checked and saved in " + saved
+        if saved:
+            # A folder is saved file by file, so a stop can leave some of them there.
+            why = final.get("reason") or "unknown reason"
+            return False, f"not complete ({why}): only these were checked and saved: {saved}"
         if final.get("reason") == "code_wrong":
             return False, "refused: that code is wrong or was used; nothing was written."
         if final.get("reason") == "cancelled":

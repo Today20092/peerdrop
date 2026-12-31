@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[3]
 APP = ROOT / "interop/python/examples/wormhole_app.py"
 FAKE = r"""
@@ -47,6 +49,9 @@ if args[:2] == ["wormhole", "receive"]:
             raise SystemExit(130)
     if code == "7-wrong-words":
         reply({"v": 1, "ok": False, "reason": "code_wrong", "message": "that code is wrong or was used"}, 3)
+    if code.startswith("7-part-"):
+        reason = code.removeprefix("7-part-")
+        reply({"v": 1, "ok": False, "reason": reason, "saved": ["/tmp/inbox/a.txt"], "dropped": {"saved": 2}}, 7)
     reply({"v": 1, "ok": True, "state": "arrived", "saved": ["/tmp/inbox/a.txt"]})
 raise SystemExit("unexpected arguments")
 """
@@ -138,6 +143,13 @@ def test_wrong_code_is_refused(tmp_path):
     done, calls = run(tmp_path, ["receive", "--into", str(tmp_path / "inbox")], input_text="7-wrong-words\n")
     assert done.returncode == 3 and "refused: that code is wrong" in done.stdout
     assert calls[-1]["code"] == "7-wrong-words"
+
+
+@pytest.mark.parametrize("reason", ["cancelled", "timeout", "items_failed"])
+def test_a_receive_that_stops_partway_names_what_was_saved(tmp_path, reason):
+    done, _ = run(tmp_path, ["receive", "--into", str(tmp_path / "inbox")], input_text=f"7-part-{reason}\n")
+    assert done.returncode == 7 and "nothing was published" not in done.stdout
+    assert f"not complete ({reason})" in done.stdout and "saved: /tmp/inbox/a.txt and 2 more" in done.stdout
 
 
 def test_cancel_stops_a_running_send_and_says_it_is_not_confirmed(tmp_path):
