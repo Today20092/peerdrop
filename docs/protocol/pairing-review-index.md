@@ -51,11 +51,13 @@ names the peer showing the code.
 | Paired fetch without a grant refused | `the_peer_pairs_with_own` | `test_python_offers_after_restart` |
 
 Run the [full check](../../scripts/check.py) for both suites. To repeat just the invitation tests
-with a built command, set `PEERDROP_CLI` to its path and run
+use a current debug build of the command and [pair example](../../crates/peerdrop/examples/pair.rs).
+Set `PEERDROP_CLI` to the command's path and run
 `uv run --frozen --project interop/python pytest -q -rs interop/python/tests/test_v2_invitations.py`.
-The command replaces old codes at startup. The Rust [pair example](../../crates/peerdrop/examples/pair.rs)
-beside it in `examples/` can instead reopen the same home or set a zero lifetime. A release
-archive lacks that example, so those Rust-host cases skip locally.
+The tests bind both peers to loopback and disable multicast discovery before startup.
+They refuse release binaries, which ignore `PEERDROP_TEST_LOOPBACK`. The command replaces
+old codes at startup. The example beside it in `examples/` can reopen the same home or set
+a zero lifetime. Without it, those Rust-host cases skip locally.
 
 The interruption comes after the host counted the first share and before confirmation.
 Restart means reopening durable state, with a new process for Rust and a new peer for Python.

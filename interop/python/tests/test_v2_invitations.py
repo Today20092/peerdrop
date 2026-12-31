@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import mmap
 import os
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
@@ -25,8 +26,17 @@ both = pytest.mark.parametrize("host", ["rust", "python"])
 codes = pytest.mark.parametrize("kind", ["short", "pair"])
 
 
+def require_loopback(program):
+    # A release or an older debug build would ignore the test switch and advertise on the LAN.
+    with program.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as binary:
+        if binary.find(b"PEERDROP_TEST_LOOPBACK") < 0:
+            pytest.fail("build the current debug CLI and pair example for loopback-only tests")
+
+
 @pytest.fixture
-def homes():
+def homes(built_cli, loopback_only, monkeypatch):
+    require_loopback(built_cli)
+    monkeypatch.setenv("PEERDROP_TEST_LOOPBACK", "1")
     # Remove the generated invitations and temporary identities even on failure.
     with TemporaryDirectory() as folder:
         yield Path(folder)
@@ -55,7 +65,18 @@ async def answer(program, home, event, yes):
 
 def local(shown):
     target = link.parse(shown["link"])
-    return replace(target, addrs=loopback(target.addrs), relays=[], hosts=[])
+    assert target.addrs and target.addrs == loopback(target.addrs)
+    assert not target.relays and not target.hosts
+    return target
+
+
+def test_discovery_is_off(built_cli, homes):
+    async def go():
+        # A live discovery stream would wait the full two minutes, past the test deadline.
+        reply = await command(built_cli, homes / "observer", "discover", "--time", "120s")
+        assert reply["peers"] == []
+
+    run(go())
 
 
 @asynccontextmanager
@@ -91,6 +112,7 @@ async def invitation(program, root, host, kind, mode="cli"):
     example = program.parent / "examples" / f"pair{program.suffix}"
     if not example.is_file() and not os.getenv("CI"):
         pytest.skip("needs the Rust pair example")
+    require_loopback(example)
     args = [] if mode == "new" else [mode]
     server = await asyncio.create_subprocess_exec(
         example,
