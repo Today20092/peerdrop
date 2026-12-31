@@ -98,6 +98,16 @@ def test_an_address_is_kept_with_its_placement_but_not_over_a_restart(tmp_path):
     assert ask(again, reserve(peer_id(12)), now=NOW + 1) == "reserved"
 
 
+@pytest.mark.parametrize("op", ["status", "stop"])
+@pytest.mark.parametrize("when", [NOW - 1, NOW + room.LASTS])
+def test_an_ended_reservation_does_not_return_when_the_clock_recovers(tmp_path, op, when):
+    kept = opened(tmp_path)
+    assert ask(kept, reserve()) == "reserved"
+    request = {"op": op, "hold_id": "a", "sender": S}
+    assert ask(kept, request, now=when) == "unknown"
+    assert ask(Room(tmp_path), request | {"op": "status"}) == "unknown"
+
+
 def test_a_stranger_that_reserves_and_stops_in_turn_leaves_nothing(tmp_path):
     kept, one = opened(tmp_path, strangers=10_000), peer_id(10)
 
@@ -108,6 +118,7 @@ def test_a_stranger_that_reserves_and_stops_in_turn_leaves_nothing(tmp_path):
     for n in range(room.REQUESTS):
         assert turn(n, NOW) == ("reserved", "stopped")
         assert kept._load()[1] == []
+        assert not kept._from
     assert turn(99, NOW + room.HOUR - 1) == ("full", "unknown")
     assert ask(kept, reserve(peer_id(11))) == "full"
     assert ask(kept, reserve(peer_id(12)), room.RELAYED) == "reserved"
@@ -266,6 +277,21 @@ def test_a_reservation_that_comes_after_a_stop_is_stopped_again(tmp_path):
     late = said(request, "reserved", reserve_until_ms=1, expires_at_ms=request["expires_at_ms"])
     assert kept.heard(request, late)
     assert kept.due(id) == stop
+
+
+@pytest.mark.parametrize("when", [NOW + 90 * DAY, NOW - hold.MAX_AHEAD_MS - 1])
+def test_a_retry_needs_a_permission_that_still_covers_the_placement(tmp_path, when):
+    holding.Holding(tmp_path).answer({"op": "allow", "permission": permit()}, S, R, True, NOW)
+    kept = Placements(tmp_path)
+    id = kept.place(S, H, R, 100, NOW + 91 * DAY, NOW)
+    assert id is not None
+    request = kept.due(id, NOW)
+    assert request and request["op"] == "reserve"
+    assert kept.heard(request, said(request, "full"), NOW)
+    assert kept.due(id, NOW + 90 * DAY - 1) == request
+    stop = kept.due(id, when)
+    assert stop and stop["op"] == "stop"
+    assert Placements(tmp_path).all(NOW)[id]["state"] == "stopping"
 
 
 def test_a_sender_asks_only_with_a_permission_and_stops_without_it(tmp_path):

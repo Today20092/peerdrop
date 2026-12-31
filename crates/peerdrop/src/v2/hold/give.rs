@@ -854,6 +854,38 @@ mod tests {
     }
 
     #[test]
+    fn retries_recheck_the_permission_and_old_placements_disappear() {
+        let sender = State::new(Memory::default());
+        let link = Link::new(id(R), Mode::Push);
+        sender.import_paired(link, "Phone", 1).unwrap();
+        let now = now_ms();
+        let recipient = State::new(Memory::default());
+        let key = SecretKey::from_bytes(&[R; 32]);
+        let on = Some(choice(&[H], false));
+        recipient.choose_holders(&id(R), &id(S), on).unwrap();
+        let allow = recipient
+            .holding_due(&key, &id(S), true, &[], now)
+            .unwrap()
+            .unwrap();
+        sender
+            .answer_holding(&allow.message, &id(S), &id(R))
+            .unwrap();
+        let ends = now + 2 * DAY;
+        let mut placed = sender
+            .place_hold(&id(S), &id(H), &id(R), 1, ends)
+            .unwrap()
+            .unwrap();
+        let due = |at| sender.hold_due(&id(S), &placed.hold_id, at).unwrap();
+        assert_eq!(due(now - MAX_AHEAD_MS).unwrap().1.unwrap().op, RESERVE);
+        assert_eq!(due(now - MAX_AHEAD_MS - 1).unwrap().1.unwrap().op, STOP);
+        assert!(due(ends + 30 * DAY - 1).is_some());
+        assert!(due(ends + 30 * DAY).is_none());
+        placed.expires_at_ms = now - 31 * DAY;
+        sender.put("hold-sent", &[placed]).unwrap();
+        assert!(sender.hold_placements().unwrap().is_empty());
+    }
+
+    #[test]
     fn a_stranger_leaves_nothing_on_the_disk() {
         let key = SecretKey::from_bytes(&[R; 32]);
         let recipient = State::new(Memory::default());

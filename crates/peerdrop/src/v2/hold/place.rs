@@ -164,21 +164,22 @@ impl State {
             upload_id: crate::token::new_id(),
             permission,
         };
-        let mut sent = self.holds_sent()?;
-        sent.retain(|old| now < old.expires_at_ms.saturating_add(REMEMBERED_MS));
+        let mut sent = self.holds_sent(now)?;
         sent.push(new.clone());
         self.put(SENT, &sent)?;
         Ok(Some(new))
     }
 
-    fn holds_sent(&self) -> Result<Vec<HoldPlacement>> {
-        Ok(self.get(SENT)?.unwrap_or_default())
+    fn holds_sent(&self, now_ms: u64) -> Result<Vec<HoldPlacement>> {
+        let mut sent: Vec<HoldPlacement> = self.get(SENT)?.unwrap_or_default();
+        sent.retain(|old| now_ms < old.expires_at_ms.saturating_add(REMEMBERED_MS));
+        Ok(sent)
     }
 
     /// Every placement of this sender, until 30 days after its deadline.
     pub fn hold_placements(&self) -> Result<Vec<HoldPlacement>> {
         let now = now_ms();
-        let all = self.holds_sent()?.into_iter();
+        let all = self.holds_sent(now)?.into_iter();
         Ok(all.map(|placement| placement.at(now)).collect())
     }
 
@@ -205,7 +206,7 @@ impl State {
         now_ms: u64,
         change: impl FnOnce(&mut HoldPlacement) -> T,
     ) -> Result<Option<T>> {
-        let mut sent = self.holds_sent()?;
+        let mut sent = self.holds_sent(now_ms)?;
         let Some(at) = sent.iter().position(|p| p.hold_id == hold_id) else {
             return Ok(None);
         };
@@ -228,13 +229,20 @@ impl State {
         now_ms: u64,
     ) -> Result<Option<(String, Option<HoldMessage>)>> {
         let _peers = lock(&self.peers);
-        let sent = self.holds_sent()?;
+        let sent = self.holds_sent(now_ms)?;
         let Some(placement) = sent.iter().find(|p| p.hold_id == hold_id) else {
             return Ok(None);
         };
-        // Taken back by the recipient, or by this peer's own person.
+        let proposed = Placement {
+            sender: me,
+            holder: &placement.holder,
+            sealed_bytes: placement.sealed_bytes,
+            now_ms,
+        };
         let usable = self.hold_permissions(&placement.recipient)?;
-        let usable = usable.iter().any(|(s, _)| *s == placement.permission);
+        let usable = usable
+            .iter()
+            .any(|(s, p)| *s == placement.permission && p.allows(&proposed));
         self.change_sent(hold_id, now_ms, |placement| {
             if !placement.is_over() && !usable {
                 placement.state = HoldState::Stopping;
