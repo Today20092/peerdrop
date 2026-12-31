@@ -31,7 +31,7 @@ from .v2.room import Answer, Placements
 from .v2.session import race
 from .v2.trust import Trust
 from .v2 import receive as receive_v2
-from .v2.pickup import Pickups
+from .v2 import pickup as pickup_v2
 from .v2.pause import Stop, Stops
 from .v2.route import enforced, reached
 
@@ -497,7 +497,7 @@ class Peer:
         # As the recipient, whether to take a file from a holder: async (pickup.Held) -> "yes", which
         # saves it in `inbox`, "no", which its sender hears for good, or "later". None says "later".
         self.held = None
-        self.pickups = Pickups(self)
+        self.pickups = pickup_v2.Pickups(self)
         # The experiments of §11.4 and §11.10 that a person turned on: "x-exec-mode", "x-symlink",
         # "x-text-intent". Both
         # sending and receiving; an offer with a token applies only those its token names.

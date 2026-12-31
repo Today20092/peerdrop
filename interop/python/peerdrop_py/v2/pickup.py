@@ -499,7 +499,7 @@ class Taking:
 
         return write
 
-    def _incoming(self, held) -> shared.Incoming:
+    def _incoming(self, held) -> "shared.Incoming":
         def settle(id, status):
             line = {"id": id, "status": status, "blake3": self.digest.hex()}
             self.peer.store.append("deliveries", self.delivery, line)
