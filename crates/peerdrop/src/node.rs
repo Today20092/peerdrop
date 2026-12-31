@@ -1015,7 +1015,7 @@ fn follow_home(
             tokio::select! {
                 biased;
                 changed = homes.updated() => match changed {
-                    Ok(next) => current = next,
+                    Ok(next) => (current, doubted) = (next, false),
                     Err(_) => return,
                 },
                 () = doubt.notified(), if !doubted => doubted = true,
