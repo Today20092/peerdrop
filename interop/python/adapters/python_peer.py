@@ -208,6 +208,12 @@ class Adapter:
                 except hold.Invalid:
                     return {"valid": False}
                 return {"valid": True, "permission": {k: v for k, v in got._asdict().items() if v is not None}}
+            case "hold_frame":
+                try:
+                    messages.decode(json.dumps(input["message"]).encode(), frames.GREETING)
+                except rules.Malformed:
+                    return {"valid": False}
+                return {"valid": True}
             case "hold_proof":
                 try:
                     ctx = seal.Context(**input["reservation"])

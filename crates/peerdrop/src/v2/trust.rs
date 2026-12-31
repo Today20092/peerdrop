@@ -121,6 +121,8 @@ impl State {
     /// Ends the trust in `peer`: its probes and offers are refused from now on,
     /// and its transfers are cancelled within a second, also those of another
     /// process. Only this side forgets. False if it was not paired.
+    /// With experimental holding, also drops this sender's reservations,
+    /// partial uploads and held files on this device.
     ///
     /// A token that the peer holds still opens its folder after that: revoke it
     /// too, if the peer should get nothing any more.

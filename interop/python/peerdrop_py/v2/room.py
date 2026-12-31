@@ -1,13 +1,18 @@
 """Asking a holder for room (§11.11): `reserve`, `status` and `stop` of `x-peerdrop-hold`, and what the
 holder and the sender keep.
 
-An experiment, off unless a person turns it on. Only room is reserved: no file goes yet.
+An experiment, off unless a person turns it on. Only a separate marked offer carries a file.
 """
 
 import asyncio
 import ipaddress
 import secrets
+import threading
+import time
+from collections import Counter
+from pathlib import Path
 from contextlib import suppress
+from functools import wraps
 from typing import NamedTuple
 
 from . import hold, seal
@@ -15,7 +20,7 @@ from .code import Records
 from .frames import Malformed
 from .holding import TYPE, Holding, now_ms
 
-OPS = ("reserve", "status", "stop")
+OPS = ("reserve", "status", "stop", "commit")
 HOUR, DAY = 3_600_000, 86_400_000
 LASTS = 900_000  # a reservation without an upload: 15 minutes
 LONGEST = 30 * DAY  # from a reservation to its deadline
@@ -75,12 +80,27 @@ def _taken(placed) -> tuple[int, int]:
     return len(placed), sum(p["sealed_bytes"] for p in placed)
 
 
+def _key(p):
+    return p["sender"], p["hold_id"]
+
+
+def _uncertain(p, permission, now):
+    return not now or max(p["made_ms"], permission.signed_ms) > now + hold.MAX_AHEAD_MS
+
+
 def _lasts(placed: dict, now) -> bool:
     """Not one that would last longer than any can: then the clock was set back."""
     return now < placed["reserve_until_ms"] <= now + LASTS
 
 
 def _reply(request, state, placed=None) -> dict:
+    if placed and "file" in placed:
+        state = "held" if "evidence" in placed else "partial"
+        reply = _reply(request, state)
+        reply.update(upload_id=placed["request"]["upload_id"], expires_at_ms=placed["expires_at_ms"])
+        if state == "held":
+            reply["sealed_blake3"] = placed["digest"]
+        return reply
     times = {k: placed[k] for k in ("reserve_until_ms", "expires_at_ms")} if placed else {}
     return {"type": TYPE, **{k: request[k] for k in ("op", "hold_id", "sender")}, "state": state, **times}
 
@@ -90,6 +110,8 @@ def check(request: dict):
     needed = ["hold_id", "sender"]
     if request["op"] == "reserve":
         needed += ["recipient", "upload_id", "sealed_bytes", "expires_at_ms", "permission"]
+    if request["op"] == "commit":
+        needed += ["upload_id", "proof", "sealed_blake3", "envelope", "standby"]
     if missing := [name for name in needed if name not in request]:
         raise Malformed(f"no {missing[0]}")
 
@@ -102,49 +124,163 @@ class Room(Records):
 
     def __init__(self, home):
         super().__init__(home)
-        self.trust = None  # a `Trust`: whom the person knows. `Peer` sets it.
+        self.trust = None  # a `Trust`: whom the person knows. It sets it.
         self._from = {}  # (sender, hold_id) -> the address, while this process runs
         self._requests = {}  # address -> [when its hour started, requests since]
         self._asking = set()  # the unknown senders about which the app is asked now
+
+        self._ended = []
+        self._writing = set()
+        self._idle = {}
+        self.rates = {}
+        self._turns = {}
+
+    def path(self, p) -> Path:
+        name = p["file"]
+        if len(name) != 32 or any(c not in "0123456789abcdef" for c in name):
+            raise ValueError("bad private file name")
+        return self.folder / f"{name}.sealed"
 
     def _load(self, now=None) -> tuple[Totals | None, list[dict]]:
         record = self._read("room") or {"totals": None, "placed": []}
         totals = Totals(**record["totals"]) if record["totals"] else None
         placed = record["placed"]
-        if now is not None:
-            placed = [p for p in placed if _lasts(p, now)]
-            if len(placed) != len(record["placed"]):  # keep them gone if the clock moves again
-                self._store(totals, placed)
+        self._ended = record.get("ended", [])
+        if now is None:
+            return totals, placed
+        past = len(self._ended)
+        self._ended = [e for e in self._ended if now < e["expires_at_ms"]]
+        changed = len(self._ended) != past
+        for p in placed:
+            if "deleting" in p:
+                changed = True
+                continue
+            if "file" not in p:
+                if not _lasts(p, now):
+                    p["deleting"] = "unknown"
+                    changed = True
+                continue
+            try:
+                size = self.path(p).stat().st_size
+            except FileNotFoundError:
+                size = -1
+            if now >= p["expires_at_ms"] or size < p["offset"] or ("evidence" in p and size != p["sealed_bytes"]):
+                p["deleting"] = "unknown"
+                changed = True
+            elif "evidence" not in p:
+                at = time.monotonic()
+                used = int(1000 * (at - self._idle.setdefault(p["file"], at)))
+                if used >= 30_000 or used + p["idle"] >= LASTS:
+                    self._idle[p["file"]] = at
+                    p["idle"] += used
+                    changed = True
+                if p["idle"] >= LASTS or (
+                    p["received"] >= 3 * p["sealed_bytes"] and "digest" not in p and p["file"] not in self._writing
+                ):
+                    p["deleting"] = "unknown"
+                    changed = True
+        if changed:
+            self._store(totals, placed)
         return totals, placed
 
     def _store(self, totals, placed):
-        self._write("room", {"totals": totals and totals._asdict(), "placed": placed})
-        here = {(p["sender"], p["hold_id"]) for p in placed}
-        self._from = {place: at for place, at in self._from.items() if place in here}
+        def save():
+            self._write("room", {"totals": totals and totals._asdict(), "placed": placed, "ended": self._ended})
+
+        placed[:] = [p for p in placed if "deleting" not in p or "file" in p]
+        save()
+        for p in placed.copy():
+            if "deleting" not in p:
+                continue
+            self._writing.discard(p["file"])
+            try:
+                self.path(p).unlink(missing_ok=True)
+            except OSError:
+                continue
+            self._idle.pop(p["file"], None)
+            placed.remove(p)
+            if "evidence" in p and p["deleting"] != "unknown":
+                self._ended.append({k: p[k] for k in ("sender", "hold_id", "expires_at_ms", "deleting")})
+                counts = Counter()
+                limit = totals.placements if totals else len(self._ended)
+                for e in reversed(self._ended.copy()):
+                    group = e["sender"] if self._knows(e["sender"]) else None
+                    counts[group] += 1
+                    if counts[group] > limit:
+                        self._ended.remove(e)
+            save()
+        here = {_key(p) for p in placed}
+        self._from = {key: addr for key, addr in self._from.items() if key in here}
+        for key in self.rates.keys() - here - {None}:
+            self.rates.pop(key)
+            self._turns.pop(key, None)
 
     def open(self, totals: Totals | None):
-        """Holds up to `totals` for others; None turns it off. What that no longer covers is freed on
-        disk when this returns: everything, or the placements of strangers."""
-        if totals is None:  # also if the record can't be read
+        """Turning off a switch also deletes the uploads and held files that it covered."""
+        try:
+            _, placed = self._load()
+        except (ValueError, OSError):
+            if totals is not None:
+                raise
             (self.folder / "room.json").unlink(missing_ok=True)
+            for file in self.folder.glob("*.sealed"):
+                file.unlink(missing_ok=True)
             self._from.clear()
             return
-        placed = self._load()[1]
-        if totals.strangers_bytes is None:
-            placed = [p for p in placed if self._knows(p["sender"])]
+        for p in placed:
+            if not totals or totals.strangers_bytes is None and not self._knows(p["sender"]):
+                p.setdefault("deleting", "dropped")
         self._store(totals, placed)
 
     def taken(self, now=None) -> tuple[int, int]:
-        """How many placements there are, and their bytes."""
-        now = now_ms() if now is None else now
-        return _taken(self._load(now)[1])
+        """Counts placements and bytes, including blocked deletions."""
+        return _taken(self._load(now_ms() if now is None else now)[1])
 
-    def free(self, sender: str):
-        """The person ended the trust in `sender`."""
+    def received(self, sender, id):
+        """Synced payload including retries, excluding unused credit and bytes lost in a crash."""
+        return next((p.get("synced_bytes", 0) for p in self._load()[1] if _key(p) == (sender, id)), None)
+
+    def held(self):
+        return sum("evidence" in p for p in self._load()[1])
+
+    def free(self, sender: str, hold_id=None):
+        """Unpair the sender or drop just one placement."""
         totals, placed = self._load()
-        left = [p for p in placed if p["sender"] != sender]
-        if left != placed:
-            self._store(totals, left)
+        for p in placed:
+            if p["sender"] == sender and hold_id in (None, p["hold_id"]):
+                p.setdefault("deleting", "dropped")
+        if any("deleting" in p for p in placed):
+            self._store(totals, placed)
+
+    def _terminal(self, request, sender):
+        if request["sender"] == sender:
+            for e in self._ended:
+                if _key(e) == _key(request):
+                    return _reply(request, e["deleting"])
+        return None
+
+    def set_rate(self, placement, rate):
+        """Bytes per second for (sender, hold_id), or None for the whole room."""
+        if rate is None:
+            self.rates.pop(placement, None)
+        elif not hold._integer(rate) or rate < 16_384:
+            raise ValueError("invalid upload rate")
+        else:
+            self.rates[placement] = rate
+        self._turns.pop(placement, None)
+
+    async def maintain(self):
+        # Discard orphaned private files only after a successful record read.
+        with suppress(OSError, ValueError):
+            _, placed = self._load()
+            owned = {self.path(p) for p in placed if "file" in p}
+            for file in self.folder.glob("*.sealed"):
+                if file not in owned and len(file.stem) == 32 and all(c in "0123456789abcdef" for c in file.stem):
+                    file.unlink(missing_ok=True)
+        while True:
+            with suppress(OSError, ValueError):
+                self.taken()
+            await asyncio.sleep(30)
 
     def _knows(self, sender) -> bool:
         return bool(self.trust and self.trust.paired(sender))
@@ -153,12 +289,16 @@ class Room(Records):
         """Checks 1 and 2: a reply if there is one already, and whether the person knows the sender."""
         denied = _reply(request, "denied")
         known = self._knows(sender)
+        if terminal := self._terminal(request, sender):
+            return terminal, known
         if request["sender"] != sender or not totals or self.trust and self.trust.revoked(sender):
             return denied, known
         if not known and totals.strangers_bytes is None:
             return denied, known
         for p in placed:
             if (p["sender"], p["hold_id"]) == (sender, request["hold_id"]):
+                if "deleting" in p:
+                    return _reply(request, "full"), known
                 same = all(p["request"][k] == request[k] for k in p["request"])
                 return (_reply(request, "reserved", p) if same else denied), known
         return None, known
@@ -198,17 +338,46 @@ class Room(Records):
                 return permission
         return None
 
-    def _look(self, request, sender, now) -> dict:
-        """`status` and `stop`."""
+    def _look(self, request, me, sender, now):
         totals, placed = self._load(now)
         for p in placed:
-            mine = request["sender"] == sender == p["sender"] and p["hold_id"] == request["hold_id"]
-            if mine:
-                if request["op"] == "status":
-                    return _reply(request, "reserved", p)
-                self._store(totals, [other for other in placed if other is not p])
-                return _reply(request, "stopped")
-        return _reply(request, "unknown")
+            if request["sender"] != sender or _key(p) != _key(request):
+                continue
+            if request["op"] == "stop":
+                p.setdefault("deleting", "stopped")
+                self._store(totals, placed)
+                return _reply(request, "pending" if p in placed else p["deleting"])
+            if "deleting" in p:
+                return None
+            if request["op"] == "status":
+                return _reply(request, "reserved", p)
+            if "file" not in p:
+                break
+            r = p["request"]
+            denied = _reply(request, "denied")
+            if request["standby"] or request["upload_id"] != r["upload_id"]:
+                return denied
+            evidence = {k: request[k] for k in ("envelope", "proof")}
+            if "evidence" in p:
+                if evidence != p["evidence"] or request["sealed_blake3"] != p["digest"]:
+                    return denied
+                return _reply(request, "held", p)
+            try:
+                permission = hold.read_permission(r["permission"], r["recipient"])
+                if _uncertain(p, permission, now) or "digest" not in p or p["file"] in self._writing:
+                    return _reply(request, "partial", p)
+                if request["sealed_blake3"] != p["digest"]:
+                    return denied
+                ctx = seal.Context(
+                    me, p["hold_id"], r["upload_id"], p["sealed_bytes"], p["expires_at_ms"], r["permission"]
+                )
+                seal.check(r["recipient"], sender, ctx, evidence, self.path(p).stat().st_size, p["digest"])
+            except hold.Invalid:
+                return denied
+            p["evidence"] = evidence
+            self._store(totals, placed)
+            return _reply(request, "held", p)
+        return self._terminal(request, sender) or _reply(request, "unknown")
 
     def _reserve(self, request, me, sender, address, answer: Answer, free, now) -> tuple[dict, bool]:
         """Check 6, after the app's yes. Nothing in here waits, so no other request comes between."""
@@ -224,9 +393,9 @@ class Room(Records):
         if ends <= now:
             return _reply(request, "denied"), False
         count, used = _taken(placed)
-        needs = used + request["sealed_bytes"]  # nothing of it is uploaded yet, so the disk needs it all
+        needs = used + request["sealed_bytes"]
         room = totals and count < totals.placements and needs <= totals.bytes
-        if not room or free is None or needs > free:
+        if not room or free is None or needs - sum(p.get("offset", 0) for p in placed) > free:
             return _reply(request, "full"), False
         if not known and not self._stranger_fits(request, address, totals, placed):
             return _reply(request, "full"), False
@@ -236,6 +405,7 @@ class Room(Records):
             "hold_id": request["hold_id"],
             "sealed_bytes": request["sealed_bytes"],
             "request": {k: request[k] for k in fields},
+            "made_ms": now,
             "reserve_until_ms": min(ends, now + LASTS),
             "expires_at_ms": ends,
         }
@@ -250,7 +420,7 @@ class Room(Records):
         check(request)
         now = clock()
         if request["op"] != "reserve":
-            return self._look(request, sender, now), False
+            return self._look(request, me, sender, now), False
         totals, here = self._load(now)
         reply, known = self._first_checks(request, sender, totals, here)
         if reply:
@@ -290,25 +460,43 @@ class Room(Records):
 OVER = ("denied", "gone", "expired")
 
 
+def _uncertain_copy(p):
+    return (p.get("commit_sent") or p.get("confirmed")) and p["state"] not in OVER
+
+
+def _whole(step):
+    @wraps(step)
+    def locked(self, *args, **kwargs):
+        with self._lock:
+            return step(self, *args, **kwargs)
+
+    return locked
+
+
 class Placements(Records):
     """What this sender asked of holders, on disk before it is sent. Each has a `state`: `reserving`,
     `reserved`, `full`, `denied`, `stopping`, `gone` (the holder has nothing of it) or `expired`."""
 
     kind = "holding"
 
+    def __init__(self, home):
+        super().__init__(home)
+        self._lock = threading.RLock()  # `segments` runs in a worker thread, beside the event loop
+
     def _load(self, now) -> dict[str, dict]:
         sent = (self._read("sent") or {"placements": {}})["placements"]
-        kept = {id: p for id, p in sent.items() if now < p["request"]["expires_at_ms"] + LONGEST}
+        kept = {id: p for id, p in sent.items() if _uncertain_copy(p) or now < p["request"]["expires_at_ms"] + LONGEST}
         changed = len(kept) != len(sent)
         for p in kept.values():
             deadline = p["expires_at_ms"] if p["state"] == "reserved" else p["request"]["expires_at_ms"]
-            if p["state"] not in OVER and deadline <= now:
+            if not _uncertain_copy(p) and p["state"] not in OVER and deadline <= now:
                 p["state"] = "expired"
                 changed = True
         if changed:
             self._store(kept)
         return kept
 
+    @_whole
     def invalidate_restored_holds(self):
         """Before using a restored store. Retry on failure before doing anything else."""
         holding = Holding(self.folder.parent)
@@ -328,11 +516,15 @@ class Placements(Records):
                 p.pop("secret", None)
         self._write("sent", {"placements": sent})
 
+    @_whole
     def all(self, now=None) -> dict[str, dict]:
-        return {
-            id: {k: v for k, v in p.items() if k != "secret"}
-            for id, p in self._load(now_ms() if now is None else now).items()
-        }
+        now = now_ms() if now is None else now
+        sent = self._load(now)
+        for p in sent.values():
+            p.pop("secret", None)
+            if _uncertain_copy(p) and now >= p["expires_at_ms"]:
+                p["state"] = "unconfirmed"
+        return sent
 
     def place_file(self, me, holder, recipient, snapshot: seal.Snapshot, source, expires_at_ms):
         """The app guarantees an immutable version, also after a restart."""
@@ -341,6 +533,7 @@ class Placements(Records):
             me, holder, recipient, seal.sealed_bytes(description["size"]), expires_at_ms, snapshot=description
         )
 
+    @_whole
     def place(self, me, holder, recipient, sealed_bytes, expires_at_ms, now=None, *, snapshot=None) -> str | None:
         """The `hold_id` of a new placement, for `Session.settle_hold`. None if no permission of the
         recipient covers it: then nobody is asked."""
@@ -377,11 +570,30 @@ class Placements(Records):
 
     def seal_file(self, id, seed, snapshot: seal.Snapshot, source, output, *, at=None):
         """Write sealed bytes, returning the evidence only after a complete pass and durable write."""
+        try:
+            return seal._copy(self.segments(id, seed, snapshot, source, at=at), output)
+        except OSError:
+            self.stop(id)
+            raise
+
+    def segments(self, id, seed, snapshot, source, *, at=None):
+        """Closing the reader on a broken connection keeps F and the immutable binding."""
+        p, args = self._begin(id, seed, snapshot, source)
+        try:
+            evidence = yield from seal._segments(*args, at=at, previous=p.get("evidence"))
+            self._finish(id, p, evidence, snapshot, source)
+        except (ValueError, OSError):
+            self.stop(id)
+            raise
+        return evidence
+
+    @_whole
+    def _begin(self, id, seed, snapshot, source):
         now = now_ms()
         sent = self._load(now)
         p = sent[id]
         req = p["request"]
-        if p["state"] != "reserved" or p.get("confirmed") or hold._public(seed) != req["sender"]:
+        if p["state"] != "reserved" or _uncertain_copy(p) or hold._public(seed) != req["sender"]:
             raise hold.Invalid("placement")
         try:
             if p.get("snapshot") != snapshot.describe(source) or now >= p["expires_at_ms"]:
@@ -403,34 +615,53 @@ class Placements(Records):
                 raise hold.Invalid("state")
             if "evidence" in p and not p["evidence"]:
                 raise hold.Invalid("evidence")
-            evidence = seal._seal(
-                seed,
-                ctx,
-                permission,
-                bytes.fromhex(p["secret"]),
-                source,
-                output,
-                snapshot.item,
-                at=at,
-                previous=p.get("evidence"),
-            )
-            now = now_ms()
-            if (
-                p["snapshot"] != snapshot.describe(source)
-                or now >= p["expires_at_ms"]
-                or (self.due(id, now) or {}).get("op") != "status"
-                or p != self._load(now).get(id)
-            ):
-                raise hold.Invalid("changed source")
+            return p, (seed, ctx, permission, bytes.fromhex(p["secret"]), source, snapshot.item)
         except (ValueError, OSError):
             self.stop(id)
             raise
+
+    @_whole
+    def _finish(self, id, p, evidence, snapshot, source):
+        now = now_ms()
+        sent = self._load(now)
+        if (
+            p["snapshot"] != snapshot.describe(source)
+            or now >= p["expires_at_ms"]
+            or (self.due(id, now) or {}).get("op") != "status"
+            or p != sent.get(id)
+        ):
+            raise hold.Invalid("changed source")
         if evidence:
-            sent = self._load(now)
             sent[id]["evidence"] = evidence
             self._store(sent)
-        return evidence
 
+    @_whole
+    def commit(self, id, now=None):
+        """Record a possible hand-off before the first byte of commit can leave."""
+        now = now_ms() if now is None else now
+        if (self.due(id, now) or {}).get("op") != "status":
+            return None
+        sent = self._load(now)
+        p = sent[id]
+        if p["state"] != "reserved" or not p.get("evidence") or p.get("confirmed"):
+            return None
+        r = p["request"]
+        proof = seal.verify(r["recipient"], p["holder"], id, r["sender"], r["permission"], p["evidence"])
+        if not p.get("commit_sent"):
+            p.update(commit_sent=True, digest=proof.t.hex())
+            self._store(sent)
+        return {
+            "type": TYPE,
+            "op": "commit",
+            "sender": r["sender"],
+            "hold_id": id,
+            "upload_id": r["upload_id"],
+            "sealed_blake3": p["digest"],
+            "standby": False,
+            **p["evidence"],
+        }
+
+    @_whole
     def finish_sealing(self, id, state):
         """Only after the holder confirms a complete copy. A lost reply leaves the key intact."""
         sent = self._load(now_ms())
@@ -439,6 +670,7 @@ class Placements(Records):
         sent[id]["confirmed"] = state
         self._store(sent)
 
+    @_whole
     def stop(self, id: str, now=None):
         """The person or the app wants it stopped. `Session.settle_hold` tells the holder."""
         sent = self._load(now_ms() if now is None else now)
@@ -446,6 +678,7 @@ class Placements(Records):
             sent[id]["state"] = "stopping"
             self._store(sent)
 
+    @_whole
     def due(self, id: str, now=None) -> dict | None:
         """What to say to its holder now."""
         now = now_ms() if now is None else now
@@ -455,11 +688,17 @@ class Placements(Records):
             return None
         request = placement["request"]
         if placement["state"] != "stopping":
-            given = Holding(self.folder.parent)._read(f"from-{request['recipient']}") or {"permissions": []}
+            given = Holding(self.folder.parent)._read(f"from-{request['recipient']}")
             permission = hold.read_permission(request["permission"], request["recipient"])
-            if request["permission"] not in given["permissions"] or not permission.allows(
-                request["sender"], placement["holder"], request["sealed_bytes"], now
-            ):
+            if _uncertain_copy(placement):
+                ended = not given or any(r["id"] == permission.permission_id for r in given["revoked"])
+            else:
+                ended = (
+                    not given
+                    or request["permission"] not in given["permissions"]
+                    or not permission.allows(request["sender"], placement["holder"], request["sealed_bytes"], now)
+                )
+            if ended:
                 placement["state"] = "stopping"
                 self._store(sent)
         if placement["state"] in ("reserving", "full"):
@@ -467,6 +706,7 @@ class Placements(Records):
         op = "stop" if placement["state"] == "stopping" else "status"
         return {"type": TYPE, "op": op, "hold_id": id, "sender": request["sender"]}
 
+    @_whole
     def heard(self, request: dict, reply: dict | None, now=None) -> bool:
         """Takes the holder's reply to `request`. False if it counts as none."""
         now = now_ms() if now is None else now
@@ -478,12 +718,39 @@ class Placements(Records):
         if not placement:
             return False
         was, said = placement["state"], (request["op"], reply.get("state"))
-        if said in (("reserve", "reserved"), ("status", "reserved")):
+        if said[1] in ("held", "partial") and said[0] in ("reserve", "status", "commit"):
+            if (
+                reply.get("upload_id") != placement["request"]["upload_id"]
+                or reply.get("expires_at_ms") != placement.get("expires_at_ms")
+                or was in OVER
+            ):
+                return False
+            if said[1] == "held":
+                if not placement.get("commit_sent") or reply.get("sealed_blake3") != placement.get("digest"):
+                    return False
+                if was != "stopping":
+                    placement.update(state="held", confirmed="held")
+            elif placement.get("confirmed") and was != "stopping":
+                placement["state"] = "unconfirmed"
+        elif said == ("commit", "denied"):
+            placement["state"] = "stopping"
+        elif said == ("stop", "pending"):
+            return False
+        elif (
+            said in (("reserve", "stopped"), ("status", "stopped"), ("commit", "stopped"))
+            or said[1] == "dropped"
+            and said[0] in ("reserve", "status", "commit", "stop")
+        ):
+            placement["state"] = "gone"
+        elif said in (("reserve", "reserved"), ("status", "reserved")):
             until, ends = reply.get("reserve_until_ms"), reply.get("expires_at_ms")
             if until is None or ends is None or ends > placement["request"]["expires_at_ms"]:
                 return False
             if was in ("stopping", "gone", "denied"):  # it came late: this peer wants no room any more
                 placement["state"] = "stopping"
+            elif _uncertain_copy(placement):
+                if said[0] == "status":
+                    placement["state"] = "unconfirmed"
             elif was == "reserved" and "context" in placement and ends != placement["expires_at_ms"]:
                 placement["state"] = "stopping"
             elif was != "expired":
@@ -491,8 +758,10 @@ class Placements(Records):
         elif said in (("reserve", "full"), ("reserve", "denied")):
             if was in ("reserving", "full"):
                 placement["state"] = said[1]
-        elif said == ("status", "unknown"):
-            if was == "reserved":
+        elif said in (("status", "unknown"), ("commit", "unknown")):
+            if _uncertain_copy(placement) and was != "stopping":
+                placement["state"] = "unconfirmed"
+            elif was == "reserved":
                 placement["state"] = "gone"
         elif said in (("stop", "stopped"), ("stop", "unknown")):
             placement["state"] = "gone"

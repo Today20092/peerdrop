@@ -43,12 +43,21 @@ _item = fields({
 _auth = fields({"token_id": _str, "mac": _str})
 _offer = fields({
     "type": _str, "transfer_id": valid_id, "delivery_id?": valid_id, "auth?": _auth, "items": listed(_item),
-    "manifest?": _manifest, "page_index?": _int, "first_item?": _int,
+    "manifest?": _manifest, "page_index?": _int, "first_item?": _int, "x-peerdrop-hold?": valid_id,
 })  # fmt: skip
+
+_sealed = _from(16, (2**20 + 16) * 2**32)  # from an empty segment to 2^32 full ones (§11.11)
 
 
 def offer(v):
     out = _offer(v)
+    if "x-peerdrop-hold" in out:
+        if out.keys() != {"type", "transfer_id", "delivery_id", "items", "x-peerdrop-hold"} or len(out["items"]) != 1:
+            raise Malformed("not a private upload")
+        item = out["items"][0]
+        plain = {"id": "0", "path": "0", "kind": "file", "size": _sealed(item.get("size")), "seekable": True}
+        if {"seekable": True} | item != plain:
+            raise Malformed("not a sealed file")
     if len({i["id"] for i in out["items"]}) != len(out["items"]):
         raise Malformed("two items with one id")
     for item in out["items"]:

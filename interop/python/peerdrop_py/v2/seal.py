@@ -175,7 +175,20 @@ def _info(c, t):
     return _digest(_label(b"envelope") + c + t)
 
 
+def _copy(segments, output):
+    while True:
+        try:
+            segment = next(segments)
+        except StopIteration as done:
+            return done.value
+        _write(output, segment)
+
+
 def _seal(seed, ctx, p, secret, source, output, item, *, at=None, previous=None):
+    return _copy(_segments(seed, ctx, p, secret, source, item, at=at, previous=previous), output)
+
+
+def _segments(seed, ctx, p, secret, source, item, *, at=None, previous=None):
     """A seek yields only that segment. Evidence needs the entire stream."""
     c = ctx.digest(p)
     size = original(ctx.sealed_bytes)
@@ -186,7 +199,7 @@ def _seal(seed, ctx, p, secret, source, output, item, *, at=None, previous=None)
     for i in range(count(size)) if at is None else (at,):
         data = _read(source, min(B, size - i * B))
         segment = _segment(secret, c, size, i, data)
-        _write(output, segment)
+        yield segment
         m.update(data)
         t.update(segment)
     if at is not None:

@@ -34,6 +34,10 @@ pub enum HoldState {
         reserve_until_ms: u64,
         expires_at_ms: u64,
     },
+    /// The holder confirmed this sealed copy, not a recipient save.
+    Held,
+    /// A commit may have reached the holder, but the file cannot be confirmed.
+    Unconfirmed,
     /// No room now. The same request may work later.
     Full,
     /// The holder does not take this request.
@@ -59,8 +63,11 @@ pub struct HoldPlacement {
     pub state: HoldState,
     /// When the holder last said something about it.
     pub confirmed_ms: Option<u64>,
-    upload_id: String,
+    pub(crate) upload_id: String,
     permission: Statement,
+    // Digest and effective deadline. Store this before the first commit attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) commit: Option<(String, u64)>,
 }
 
 impl HoldPlacement {
@@ -70,7 +77,7 @@ impl HoldPlacement {
     }
 
     /// Always the same bytes, so that a holder knows a repeat.
-    fn reserve(&self, me: &str) -> HoldMessage {
+    pub(crate) fn reserve(&self, me: &str) -> HoldMessage {
         HoldMessage {
             recipient: Some(self.recipient.clone()),
             upload_id: Some(self.upload_id.clone()),
@@ -86,6 +93,40 @@ impl HoldPlacement {
         use HoldState::{Denied, Expired, Full, Gone, Reserved, Reserving, Stopping};
         let state = reply.state.as_deref().unwrap_or_default();
         let next = match (op, state) {
+            (RESERVE | STATUS | "commit", "partial" | "held") => {
+                if self.is_over() || reply.upload_id.as_ref() != Some(&self.upload_id) {
+                    return false;
+                }
+                let end = match self.state {
+                    Reserved { expires_at_ms, .. } => Some(expires_at_ms),
+                    _ => self.commit.as_ref().map(|(_, end)| *end),
+                };
+                if end.is_none() || reply.expires_at_ms != end {
+                    return false;
+                }
+                if self.state == Stopping {
+                    Stopping
+                } else if state == "held" {
+                    if self.commit.is_none()
+                        || reply.sealed_blake3.as_ref()
+                            != self.commit.as_ref().map(|(digest, _)| digest)
+                    {
+                        return false;
+                    }
+                    HoldState::Held
+                } else if self.state == HoldState::Held {
+                    HoldState::Unconfirmed
+                } else {
+                    self.state
+                }
+            }
+            ("commit", DENIED) if self.commit.is_some() && !self.is_over() => Stopping,
+            (RESERVE | STATUS | "commit" | STOP, "stopped" | "dropped") => Gone,
+            (STATUS | "commit", "unknown")
+                if self.commit.is_some() && !self.is_over() && self.state != Stopping =>
+            {
+                HoldState::Unconfirmed
+            }
             (RESERVE | STATUS, RESERVED) => {
                 let times = reply.reserve_until_ms.zip(reply.expires_at_ms);
                 let Some((reserve_until_ms, expires_at_ms)) =
@@ -97,6 +138,8 @@ impl HoldPlacement {
                     // It came late: a stop or another answer overtook it.
                     Stopping | Gone | Denied => Stopping,
                     Expired => Expired,
+                    _ if self.commit.is_some() && op == STATUS => HoldState::Unconfirmed,
+                    _ if self.commit.is_some() => self.state,
                     _ => Reserved {
                         reserve_until_ms,
                         expires_at_ms,
@@ -112,7 +155,7 @@ impl HoldPlacement {
                 Reserved { .. } => Gone,
                 now => now,
             },
-            (STOP, "stopped" | "unknown") => Gone,
+            (STOP, "unknown") => Gone,
             _ => return false,
         };
         self.state = next;
@@ -197,8 +240,23 @@ struct Sealing {
     confirmed: bool,
 }
 
+struct SealGuard<'a>(&'a State, &'a str);
+
+impl Drop for SealGuard<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.sealing).remove(self.1);
+    }
+}
+
 /// For the sender.
 impl State {
+    fn claim_sealing<'a>(&'a self, id: &'a str) -> Result<SealGuard<'a>> {
+        if !lock(&self.sealing).insert(id.to_owned()) {
+            return Err(StateError::new(Invalid));
+        }
+        Ok(SealGuard(self, id))
+    }
+
     /// Writes down that this peer, `me`, wants `holder` to keep a sealed file of
     /// `sealed_bytes` for `recipient` until `expires_at_ms`. Then
     /// [`Persistent::settle_hold`](crate::v2::Persistent::settle_hold) asks for
@@ -270,6 +328,7 @@ impl State {
             state: HoldState::Reserving,
             confirmed_ms: None,
             upload_id: crate::token::new_id(),
+            commit: None,
             permission,
         };
         let mut sent = self.holds_sent(now)?;
@@ -290,9 +349,19 @@ impl State {
     fn holds_sent(&self, now_ms: u64) -> Result<Vec<Sent>> {
         let mut sent: Vec<Sent> = self.get(SENT)?.unwrap_or_default();
         let count = sent.len();
-        sent.retain(|old| now_ms < old.placement.expires_at_ms.saturating_add(REMEMBERED_MS));
+        let pending = |entry: &Sent| {
+            !entry.placement.is_over()
+                && (entry.placement.commit.is_some()
+                    || entry.file.as_ref().is_some_and(|f| f.confirmed))
+        };
+        sent.retain(|old| {
+            pending(old) || now_ms < old.placement.expires_at_ms.saturating_add(REMEMBERED_MS)
+        });
         let mut changed = sent.len() != count;
         for entry in &mut sent {
+            if pending(entry) {
+                continue;
+            }
             let p = &mut entry.placement;
             let deadline = match p.state {
                 HoldState::Reserved { expires_at_ms, .. } => expires_at_ms,
@@ -327,13 +396,32 @@ impl State {
         self.put(SENT, &sent)
     }
 
-    /// Every placement of this sender, until 30 days after its deadline.
+    /// Forget only the local record. This cannot recall a copy at a holder.
+    pub fn forget_hold(&self, id: &str) -> Result<bool> {
+        let _peers = lock(&self.peers);
+        let mut sent = self.holds_sent(now_ms())?;
+        let Some(at) = sent.iter().position(|s| s.placement.hold_id == id) else {
+            return Ok(false);
+        };
+        sent.remove(at);
+        self.put(SENT, &sent)?;
+        Ok(true)
+    }
+
+    /// Unresolved commits stay until a final answer or an explicit forget.
     pub fn hold_placements(&self) -> Result<Vec<HoldPlacement>> {
         let _peers = lock(&self.peers);
+        let now = now_ms();
         Ok(self
-            .holds_sent(now_ms())?
+            .holds_sent(now)?
             .into_iter()
-            .map(|p| p.placement)
+            .map(|mut s| {
+                let p = &mut s.placement;
+                if !p.is_over() && p.commit.as_ref().is_some_and(|(_, end)| now >= *end) {
+                    p.state = HoldState::Unconfirmed
+                }
+                s.placement
+            })
             .collect())
     }
 
@@ -347,13 +435,25 @@ impl State {
         out: &mut impl Write,
         at: Option<u64>,
     ) -> Result<Option<Evidence>> {
-        // One writer per store. Do not hold peers across user I/O.
-        let _writer = self
-            .sealing
-            .try_lock()
-            .map_err(|_| StateError::new(Invalid))?;
+        self.seal_to(id, key, snapshot, out, at, |_| false)
+    }
+
+    fn seal_to<W: Write>(
+        &self,
+        id: &str,
+        key: &SecretKey,
+        snapshot: &mut Snapshot<'_>,
+        out: &mut W,
+        at: Option<u64>,
+        disconnected: impl FnOnce(&W) -> bool,
+    ) -> Result<Option<Evidence>> {
+        // Exclude only a second writer for this placement across user I/O.
+        let _writer = self.claim_sealing(id)?;
         self.edit_file(id, |place, file| {
-            if file.confirmed || !matches!(place.state, HoldState::Reserved { .. }) {
+            if file.confirmed
+                || place.commit.is_some()
+                || !matches!(place.state, HoldState::Reserved { .. })
+            {
                 return Err(StateError::new(Invalid));
             }
             Ok(())
@@ -387,7 +487,7 @@ impl State {
             Ok(evidence)
         };
         let result = attempt();
-        if result.is_err() {
+        if result.is_err() && !disconnected(out) {
             self.stop_hold(id)?;
         }
         result
@@ -468,12 +568,47 @@ impl State {
         })
     }
 
+    pub(crate) fn hold_commit(&self, me: &str, id: &str, now: u64) -> Result<Option<HoldMessage>> {
+        let _peers = lock(&self.peers);
+        let mut sent = self.holds_sent(now)?;
+        let Some(entry) = sent.iter_mut().find(|s| s.placement.hold_id == id) else {
+            return Ok(None);
+        };
+        let p = &mut entry.placement;
+        let HoldState::Reserved { expires_at_ms, .. } = p.state else {
+            return Ok(None);
+        };
+        if self.withdrawn(&p.recipient, &p.permission)? {
+            return Ok(None);
+        }
+        let Some(file) = entry.file.as_ref().filter(|f| !f.confirmed) else {
+            return Ok(None);
+        };
+        let Some(e) = &file.evidence else {
+            return Ok(None);
+        };
+        let v = e
+            .verify(&p.recipient, &p.holder, id, me, &p.permission)
+            .map_err(StateError::new)?;
+        let t = data_encoding::HEXLOWER.encode(&v.t);
+        let asked = HoldMessage {
+            upload_id: Some(p.upload_id.clone()),
+            sealed_blake3: Some(t.clone()),
+            proof: Some(e.proof.clone()),
+            envelope: Some(e.envelope.clone()),
+            standby: Some(false),
+            ..HoldMessage::ask("commit", id, me)
+        };
+        if p.commit.is_none() {
+            p.commit = Some((t, expires_at_ms));
+            self.put(SENT, &sent)?;
+        }
+        Ok(Some(asked))
+    }
+
     /// Only after H confirms held or standby. A lost answer is not confirmation.
     pub fn confirm_hold_sealed(&self, id: &str) -> Result<()> {
-        let _writer = self
-            .sealing
-            .try_lock()
-            .map_err(|_| StateError::new(Invalid))?;
+        let _writer = self.claim_sealing(id)?;
         self.edit_file(id, |place, file| {
             if file.evidence.is_none() || !matches!(place.state, HoldState::Reserved { .. }) {
                 return Err(StateError::new(Invalid));
@@ -522,7 +657,13 @@ impl State {
                 {
                     placement.state = HoldState::Stopping;
                 }
-                if !matches!(placement.state, HoldState::Reserved { .. }) {
+                if placement.state == HoldState::Held {
+                    file.confirmed = true;
+                }
+                if !matches!(
+                    placement.state,
+                    HoldState::Reserved { .. } | HoldState::Unconfirmed
+                ) {
                     file.secret = None;
                 }
             }
@@ -542,30 +683,33 @@ impl State {
     ) -> Result<Option<(String, Option<HoldMessage>)>> {
         let _peers = lock(&self.peers);
         let sent = self.holds_sent(now_ms)?;
-        let Some(placement) = sent
-            .iter()
-            .map(|p| &p.placement)
-            .find(|p| p.hold_id == hold_id)
-        else {
+        let Some(entry) = sent.iter().find(|s| s.placement.hold_id == hold_id) else {
             return Ok(None);
         };
+        let placement = &entry.placement;
         let proposed = Placement {
             sender: me,
             holder: &placement.holder,
             sealed_bytes: placement.sealed_bytes,
             now_ms,
         };
-        let usable = self.hold_permissions(&placement.recipient)?;
-        let usable = usable
-            .iter()
-            .any(|(s, p)| *s == placement.permission && p.allows(&proposed));
+        let usable =
+            if placement.commit.is_some() || entry.file.as_ref().is_some_and(|f| f.confirmed) {
+                !self.withdrawn(&placement.recipient, &placement.permission)?
+            } else {
+                self.hold_permissions(&placement.recipient)?
+                    .iter()
+                    .any(|(s, p)| *s == placement.permission && p.allows(&proposed))
+            };
         self.change_sent(hold_id, now_ms, |placement| {
             if !placement.is_over() && !usable {
                 placement.state = HoldState::Stopping;
             }
             let due = match placement.state {
                 HoldState::Reserving | HoldState::Full => Some(placement.reserve(me)),
-                HoldState::Reserved { .. } => Some(HoldMessage::ask(STATUS, hold_id, me)),
+                HoldState::Reserved { .. } | HoldState::Held | HoldState::Unconfirmed => {
+                    Some(HoldMessage::ask(STATUS, hold_id, me))
+                }
                 HoldState::Stopping => Some(HoldMessage::ask(STOP, hold_id, me)),
                 HoldState::Denied | HoldState::Gone | HoldState::Expired => None,
             };
@@ -607,5 +751,82 @@ impl State {
     pub(crate) fn hold_placement(&self, hold_id: &str) -> Result<Option<HoldPlacement>> {
         let mut all = self.hold_placements()?.into_iter();
         Ok(all.find(|placement| placement.hold_id == hold_id))
+    }
+}
+
+struct Pipe {
+    writer: tokio::io::DuplexStream,
+    closed: bool,
+}
+
+impl Write for Pipe {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        use tokio::io::AsyncWriteExt;
+        let result = tokio::runtime::Handle::current().block_on(self.writer.write(bytes));
+        self.closed = result.is_err();
+        result
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl HoldPlacement {
+    pub(crate) fn outgoing(
+        &self,
+        state: &std::sync::Arc<State>,
+        key: &SecretKey,
+        snapshot: &Snapshot<'_>,
+    ) -> Result<crate::Outgoing> {
+        use std::sync::{Arc, Mutex};
+        // Reopening after a prefix mismatch must wait for the old producer to exit.
+        let file = snapshot.file.try_clone().map_err(StateError::new)?;
+        let job = Arc::new((
+            Arc::clone(state),
+            self.hold_id.clone(),
+            key.clone(),
+            snapshot.version.to_owned(),
+            snapshot.item.clone(),
+            Mutex::new(file),
+        ));
+        let source = crate::Source::new(move || {
+            let job = Arc::clone(&job);
+            Box::pin(async move {
+                let (writer, reader) = tokio::io::duplex(crate::send::CHUNK);
+                tokio::task::spawn_blocking(move || {
+                    let (state, id, key, version, item, file) = job.as_ref();
+                    let mut pipe = Pipe {
+                        writer,
+                        closed: false,
+                    };
+                    let mut file = lock(file);
+                    let mut snapshot = Snapshot {
+                        version,
+                        item,
+                        file: &mut file,
+                    };
+                    // EOF without evidence can never lead to commit.
+                    let _ = state.seal_to(id, key, &mut snapshot, &mut pipe, None, |p| p.closed);
+                });
+                Ok(Box::pin(reader) as crate::SourceReader)
+            })
+        });
+        Ok(crate::Outgoing {
+            item: crate::wire::Item {
+                id: "0".into(),
+                path: Some("0".into()),
+                kind: crate::wire::ItemKind::File,
+                size: Some(self.sealed_bytes),
+                mime: None,
+                modified_ms: None,
+                blake3: None,
+                text: None,
+                exec: false,
+                link: None,
+                text_intent: None,
+            },
+            source: Some(source),
+        })
     }
 }

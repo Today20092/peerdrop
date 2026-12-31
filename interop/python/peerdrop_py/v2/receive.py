@@ -389,9 +389,64 @@ class Serving:
             return None, None, "unauthorized"
         return token, record, None
 
+    async def upload(self, offer, grant):
+        """A private §11.11 upload does not use the inbox or delivery history."""
+        from .upload import stage
+
+        if not grant:
+            return False, "unauthorized"
+        # As for any offer, and before anything is on disk (§4.5, §5.2).
+        if over_a_cap(offer["items"], self.limits):
+            return False, "too_large"
+        if not await route.reached(self.conn, route.CONTROL_PATH, self.negotiated.routes.payload_on):
+            return False, "route_policy"
+        transfer = offer["transfer_id"]
+        try:
+            with stage(self.peer.room, self.peer.id, self.from_id, grant, offer, self.peer.hold_free) as upload:
+                have = upload.offset
+                want = {"id": "0"}
+                prefix = None
+                if have:
+                    prefix = await self._hash(Board(transfer), "0", upload.path, have)
+                    want.update(offset=have, prefix_blake3=prefix.hexdigest())
+                self.offered = {"0"}
+                self.told = Told({"0": have} if have else {})
+                await self._say_all({"type": "accept", "transfer_id": transfer}, [want], offer)
+
+                async def take():
+                    header, stream = await self.streams.next()
+                    try:
+                        await upload.receive(header, stream, offer["items"][0], prefix)
+                    finally:
+                        await stop(stream)
+
+                who, _ = await race(
+                    data=take(),
+                    cancel=self._word(offer),
+                    route=route.lost(self.conn, self.negotiated.routes.payload_on),
+                    silent=stalled(
+                        lambda: upload.offset,
+                        lambda: self.told.total,
+                        lambda: frames.HASHING if have and upload.offset == have else frames.DATA,
+                    ),
+                )
+                if who != "data":
+                    return False, None
+                result = {"id": "0", "status": "saved"}
+        except Declined as e:
+            return False, e.reason
+        except ItemFailed as e:
+            result = {"id": "0", "status": "failed", "reason": e.reason}
+        except (OSError, iroh.IrohError):
+            return False, None
+        await self._tell(offer, {"0": result})
+        return result["status"] == "saved", None
+
     async def _offer(self, offer) -> str | None:
         """Receives what `offer` holds. Returns why it is declined, or None when it is over."""
         peer = self.peer
+        if "x-peerdrop-hold" in offer:
+            return "unauthorized"
         # Once more for one that came in pages: the token may have gone or run out meanwhile.
         token, record, reason = await self._refused(offer)
         if reason:

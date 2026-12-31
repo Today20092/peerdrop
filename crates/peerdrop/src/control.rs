@@ -445,7 +445,7 @@ pub(crate) struct Meter {
 
 /// The most bytes per second over every stream of a transfer, and when the
 /// next of them may go.
-struct Pace {
+pub(crate) struct Pace {
     per_second: std::num::NonZeroU64,
     next: std::sync::Mutex<n0_future::time::Instant>,
 }
@@ -455,8 +455,23 @@ struct Pace {
 const CATCH_UP: Duration = Duration::from_millis(100);
 
 impl Pace {
+    pub(crate) fn new(per_second: std::num::NonZeroU64) -> Self {
+        Self {
+            per_second,
+            next: std::sync::Mutex::new(n0_future::time::Instant::now()),
+        }
+    }
+
+    #[cfg(all(feature = "unstable-hold", not(target_family = "wasm")))]
+    pub(crate) fn rate(&self) -> u64 {
+        self.per_second.get()
+    }
     /// When a piece of `len` bytes may go, asked at `now`.
-    fn turn(&self, len: usize, now: n0_future::time::Instant) -> n0_future::time::Instant {
+    pub(crate) fn turn(
+        &self,
+        len: usize,
+        now: n0_future::time::Instant,
+    ) -> n0_future::time::Instant {
         let mut next = crate::state::lock(&self.next);
         let at = (*next).max(now.checked_sub(CATCH_UP).unwrap_or(now));
         *next = at + Duration::from_secs_f64(len as f64 / self.per_second.get() as f64);
@@ -476,10 +491,7 @@ impl Meter {
 
     /// Sends no faster than `per_second`, when there is one.
     pub(crate) fn paced(mut self, per_second: Option<std::num::NonZeroU64>) -> Self {
-        self.pace = per_second.map(|per_second| Pace {
-            per_second,
-            next: std::sync::Mutex::new(n0_future::time::Instant::now()),
-        });
+        self.pace = per_second.map(Pace::new);
         self
     }
 

@@ -135,7 +135,10 @@ pub(crate) fn answer(kind: &str, v: &Value) -> Option<Value> {
             Ok(entries) => json!({"entries": v2::relays::merge(entries, v["now"].as_u64()?).len()}),
             Err(_) => json!({"refused": true}),
         },
-        // §11.11, signed statements and reservations.
+        // §11.11
+        "hold_frame" => {
+            json!({"valid": v2::Message::parse(v["message"].to_string().as_bytes()).is_ok()})
+        }
         "hold_proof" => {
             let evidence: v2::hold::seal::Evidence =
                 serde_json::from_value(v["evidence"].clone()).ok()?;

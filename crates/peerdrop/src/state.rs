@@ -25,6 +25,12 @@ pub type Result<T> = std::result::Result<T, StateError>;
 /// protocol answers peers on the strength of it. Keys are letters, digits and
 /// `-`. Values hold token secrets, so keep them where only their user can read.
 pub trait Storage: Send + Sync + 'static {
+    /// Private directory for sealed uploads, exclusively owned by this store.
+    /// Without one the peer may reserve room but never accepts an upload.
+    #[cfg(feature = "unstable-hold")]
+    fn hold_directory(&self) -> Option<std::path::PathBuf> {
+        None
+    }
     /// Recheck the contents of an already published browser file after restart.
     #[cfg(target_family = "wasm")]
     fn published_digest(&self, _name: String) -> n0_future::boxed::BoxFuture<Option<blake3::Hash>> {
@@ -132,6 +138,11 @@ impl Files {
 
 #[cfg(not(target_family = "wasm"))]
 impl Storage for Files {
+    #[cfg(feature = "unstable-hold")]
+    fn hold_directory(&self) -> Option<std::path::PathBuf> {
+        Some(self.0.join("uploads"))
+    }
+
     fn load(&self, key: &str) -> Result<Option<String>> {
         match std::fs::read(self.path(key)?) {
             // A crash can cut an appended line within a letter.
@@ -253,10 +264,12 @@ pub struct State {
     /// (v2 §11.11).
     pub(crate) peers: Mutex<()>,
     #[cfg(feature = "unstable-hold")]
-    pub(crate) sealing: Mutex<()>,
+    pub(crate) sealing: Mutex<std::collections::HashSet<String>>,
     /// Senders that this holder's person does not know (v2 §11.11).
     #[cfg(feature = "unstable-hold")]
     pub(crate) strangers: Mutex<crate::v2::hold::Strangers>,
+    #[cfg(feature = "unstable-hold")]
+    pub(crate) uploads: Mutex<crate::v2::hold::Uploads>,
 }
 
 /// How many paged offers may run at once, and how many of them for strangers.
@@ -299,6 +312,8 @@ impl State {
             sealing: Mutex::default(),
             #[cfg(feature = "unstable-hold")]
             strangers: Mutex::default(),
+            #[cfg(feature = "unstable-hold")]
+            uploads: Mutex::default(),
         };
         // They hold names, so they go also if no large offer ever comes again.
         let _ = crate::v2::prune_manifests(&state);

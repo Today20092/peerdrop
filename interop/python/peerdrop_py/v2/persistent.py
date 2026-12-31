@@ -85,6 +85,7 @@ class Session:
         self._slots = asyncio.Semaphore(self.most)  # what this side may still open
         self._used = set()  # the transfer_id of every operation so far, from either side
         self._inboxes = {}  # by transfer_id, where its data streams go
+        self._reserved = {}  # marked offers require reserve on this session
         self._open = 0  # what the other side opened and is not over
         self._quiet = asyncio.Event()
         self._quiet.set()  # while none of these runs
@@ -190,6 +191,8 @@ class Session:
                 header, stream = await streams.next()
                 if header.mode == 2 and not self.negotiated.has(capability.X_SMALL_BATCH):
                     raise Malformed("a batch stream without x-small-batch")
+                if header.zstd and not self.negotiated.has(capability.X_COMPRESS_ZSTD):
+                    raise Malformed("a packed stream without x-compress-zstd")
                 if inbox := self._inboxes.get(header.transfer):
                     inbox.put((header, stream))
                 else:
@@ -251,9 +254,13 @@ class Session:
                 serving.agreed(self.negotiated)
                 serving.number, serving.initiator = self._invited, self.initiator
                 serving.previews = self.previews
-                if message["type"] == "offer":
-                    self._invited = None
-                over, reason = await serving.operate(message)
+                if message["type"] == "offer" and "x-peerdrop-hold" in message:
+                    grant = self._reserved.pop(message["x-peerdrop-hold"], None)
+                    over, reason = await serving.upload(message, grant)
+                else:
+                    if message["type"] == "offer":
+                        self._invited = None
+                    over, reason = await serving.operate(message)
             if not reason:
                 return over
             self.peer.report({"event": "declined", "from": serving.from_id, "reason": reason})
@@ -272,6 +279,18 @@ class Session:
                 message, peer.id, recipient, where, self._decide_hold, peer.hold_free
             )
             if reply:
+                if message["op"] == "reserve" and reply["state"] in ("reserved", "partial"):
+                    if len(self._reserved) >= REFUSED:
+                        self._reserved.clear()
+                    self._reserved[message["hold_id"]] = message
+                    reply["upload_id"] = message["upload_id"]
+                    rates = [
+                        peer.room.rates[k] for k in (None, (recipient, message["hold_id"])) if k in peer.room.rates
+                    ]
+                    if rates:
+                        reply["max_rate"] = min(rates)
+                elif message["op"] == "stop":
+                    self._reserved.pop(message["hold_id"], None)
                 await control.say(reply)
             return reserved
         known = bool(peer.trust.paired(recipient))
@@ -364,6 +383,59 @@ class Session:
                 raise Malformed("not a reply to this")
             return reply
 
+    async def upload_hold(self, id, snapshot, source):
+        """Explicit consent for this upload or resume. Never reserves again after a possible commit."""
+        from .send import Sending
+        from .upload import SealedReader
+
+        self.negotiated.require(capability.X_PEERDROP_HOLD)
+        placements = self.peer.placements
+        p = placements.all()[id]
+        if p["holder"] != self.negotiated.peer_id:
+            raise ValueError("a placement at another holder")
+        if p.get("commit_sent") or p.get("confirmed") or p["state"] == "stopping":
+            return await self.settle_hold(id)
+        due = placements.due(id)
+        if not due or due["op"] == "stop":
+            return await self.settle_hold(id)
+        if due["op"] == "status":
+            status = await self._ask_hold(due)
+            if not placements.heard(due, status):
+                return None
+            if placements.all()[id]["state"] != "reserved":
+                return await self.settle_hold(id)
+        request = p["request"]
+        reply = await self._ask_hold(request)
+        if not reply or not placements.heard(request, reply):
+            return None
+        if placements.all()[id]["state"] != "reserved":
+            return placements.all()[id]["state"]
+        if reply.get("upload_id") != request["upload_id"] or reply["state"] not in ("reserved", "partial"):
+            return None
+        item = {"kind": "file", "id": "0", "path": "0", "size": request["sealed_bytes"]}
+        offer = {
+            "type": "offer",
+            "transfer_id": secrets.token_urlsafe(16),
+            "delivery_id": request["upload_id"],
+            "x-peerdrop-hold": id,
+            "items": [item],
+        }
+        seed = self.peer.store.secret_key()
+
+        def open_file():
+            return SealedReader(lambda: placements.segments(id, seed, snapshot, source))
+
+        sending = Sending(self.peer, offer, {"0": open_file}, False)
+        await sending.attempt(self.run_sending(sending))
+        if not sending.whole.get("0") or sending.results.get("0", {}).get("status") != "saved":
+            return None
+        commit = placements.commit(id)
+        if not commit or not placements.heard(commit, await self._ask_hold(commit)):
+            return None
+        if placements.all()[id]["state"] == "stopping":
+            return await self.settle_hold(id)
+        return placements.all()[id]["state"]
+
     async def settle_hold(self, id: str) -> str | None:
         """As the sender, tells the other peer, a holder, what is due for a placement of
         `Peer.placements`: asks for room, asks how it is, or stops it (§11.11). Its state after that.
@@ -374,8 +446,13 @@ class Session:
         if placements.all()[id]["holder"] != self.negotiated.peer_id:
             raise ValueError("a placement at another holder")
         while request := placements.due(id):
-            if not placements.heard(request, await self._ask_hold(request)):
+            reply = await self._ask_hold(request)
+            if not reply or not placements.heard(request, reply):
                 return None
+            if reply["state"] == "partial" and placements.all()[id].get("commit_sent"):
+                commit = placements.commit(id)
+                if commit and not placements.heard(commit, await self._ask_hold(commit)):
+                    return None
             if placements.all()[id]["state"] != "stopping":
                 break
         return placements.all()[id]["state"]

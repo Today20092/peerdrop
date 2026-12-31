@@ -24,7 +24,18 @@ fn lengths_are_bounded_both_ways() {
 
 #[test]
 fn local_files() {
-    for size in [0, 1, BLOCK - 1, BLOCK, BLOCK + 1, 2 * BLOCK, 4 * BLOCK + 73] {
+    for size in [
+        0,
+        1,
+        2,
+        3,
+        4,
+        BLOCK - 1,
+        BLOCK,
+        BLOCK + 1,
+        2 * BLOCK,
+        4 * BLOCK + 73,
+    ] {
         roundtrip(size);
     }
 }
@@ -153,6 +164,124 @@ fn roundtrip(size: u64) {
             sender.hold_placement(id).unwrap().unwrap().state,
             HoldState::Stopping
         );
+    } else if (2..=4).contains(&size) {
+        let commit = sender.hold_commit(&s, id, now).unwrap().unwrap();
+        let past = now - 2 * 365 * 86_400_000;
+        let again = reopen("s");
+        let status = again.hold_due(&s, id, past).unwrap().unwrap().1.unwrap();
+        assert_eq!(status.op, "status");
+        assert_eq!(
+            again.hold_commit(&s, id, past).unwrap(),
+            Some(commit.clone())
+        );
+        reply.op = "status".into();
+        reply.expires_at_ms = Some(wanted - 100);
+        if size == 4 {
+            let lost = again.hold_heard(&status, &reply, now).unwrap().unwrap();
+            assert_eq!(lost.state, HoldState::Unconfirmed);
+            assert_eq!(
+                again.hold_due(&s, id, now).unwrap().unwrap().1.unwrap().op,
+                "status"
+            );
+            return;
+        }
+        reply.state = Some("held".into());
+        reply.upload_id = commit.upload_id;
+        reply.sealed_blake3 = Some("00".repeat(32));
+        assert!(again.hold_heard(&status, &reply, now).unwrap().is_none());
+        reply.sealed_blake3 = commit.sealed_blake3;
+        assert_eq!(
+            again
+                .hold_heard(&status, &reply, now)
+                .unwrap()
+                .unwrap()
+                .state,
+            HoldState::Held
+        );
+        let other = again
+            .place_hold(&s, &h, &r, 1, now + 60 * 86_400_000)
+            .unwrap()
+            .unwrap();
+        again
+            .hold_due(&s, &other.hold_id, now + 40 * 86_400_000)
+            .unwrap();
+        let after = reopen("s");
+        assert_eq!(
+            after.hold_placement(id).unwrap().unwrap().state,
+            HoldState::Held
+        );
+        assert_eq!(
+            after.hold_due(&s, id, past).unwrap().unwrap().1.unwrap().op,
+            "status"
+        );
+        if size == 2 {
+            after.stop_hold(id).unwrap();
+        } else {
+            let p = Permission::read(ask.permission.as_ref().unwrap(), &r).unwrap();
+            let revoke = HoldMessage {
+                op: "revoke".into(),
+                permission_id: Some(p.permission_id),
+                ..HoldMessage::default()
+            };
+            after.answer_holding(&revoke, &s, &r).unwrap();
+        }
+        assert_eq!(
+            after.hold_due(&s, id, past).unwrap().unwrap().1.unwrap().op,
+            "stop"
+        );
+    } else if size == 2 * BLOCK {
+        use tokio::io::AsyncReadExt;
+        let state = std::sync::Arc::new(sender);
+        let placed = state.hold_placement(id).unwrap().unwrap();
+        let file = placed.outgoing(&state, &sk, &snapshot).unwrap();
+        let source = file.source.unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let mut reader = source.open().await.unwrap();
+                reader.read_exact(&mut [0; 1024]).await.unwrap();
+                // The first producer is blocked on its bounded pipe.
+                assert!(state.confirm_hold_sealed(id).is_err());
+                assert!(
+                    state
+                        .seal_hold_file(id, &sk, &mut snapshot, &mut Vec::new(), None)
+                        .is_err()
+                );
+                let mut other_file = tempfile::tempfile().unwrap();
+                let mut other = Snapshot {
+                    version: "v2",
+                    item: &item,
+                    file: &mut other_file,
+                };
+                let p = state
+                    .place_hold_file(&s, &h, &r, &other, wanted)
+                    .unwrap()
+                    .unwrap();
+                let mut reserved = HoldMessage::about("reserve", &p.hold_id, &s, "reserved");
+                reserved.reserve_until_ms = Some(now + 60_000);
+                reserved.expires_at_ms = Some(wanted);
+                state
+                    .hold_heard(&p.reserve(&s), &reserved, now)
+                    .unwrap()
+                    .unwrap();
+                state
+                    .seal_hold_file(&p.hold_id, &sk, &mut other, &mut Vec::new(), None)
+                    .unwrap()
+                    .unwrap();
+                state.confirm_hold_sealed(&p.hold_id).unwrap();
+                drop(reader);
+                let mut resumed = Vec::new();
+                source
+                    .open()
+                    .await
+                    .unwrap()
+                    .read_to_end(&mut resumed)
+                    .await
+                    .unwrap();
+                assert_eq!(resumed, bytes);
+            });
+        assert!(state.hold_commit(&s, id, now).unwrap().is_some());
     } else if size == BLOCK {
         sender.hold_due(&s, id, wanted).unwrap();
         assert_eq!(

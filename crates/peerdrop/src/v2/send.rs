@@ -81,7 +81,7 @@ pub(crate) enum Pages {
 
 pub(crate) fn pages(offer: &mut Offer, negotiated: &Negotiated) -> Result<Pages, Error> {
     let limits = negotiated.limits();
-    let paged = negotiated.has(capability::PAGED_MANIFEST);
+    let paged = offer.hold_id.is_none() && negotiated.has(capability::PAGED_MANIFEST);
     // It binds an offer in one frame too (§4.5), and `paged` refuses the offer.
     if paged && offer.items.len() as u64 > limits.max_total_items {
         return manifest::paged(offer, limits).map(Pages::Manifest);
@@ -99,6 +99,8 @@ struct OfferPage<'a> {
     transfer_id: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     delivery_id: Option<&'a str>,
+    #[serde(rename = "x-peerdrop-hold", skip_serializing_if = "Option::is_none")]
+    hold_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     auth: Option<&'a Auth>,
     items: &'a [Item],
@@ -205,6 +207,7 @@ fn single_frame(offer: &Offer, limits: &Limits) -> Result<Vec<u8>, Error> {
     let page = OfferPage {
         transfer_id: &offer.transfer_id,
         delivery_id: offer.delivery_id.as_deref(),
+        hold_id: offer.hold_id.as_deref(),
         auth: offer.auth.as_ref(),
         items: &offer.items,
         manifest: offer.manifest.as_ref(),
@@ -372,6 +375,7 @@ impl Run<'_> {
         let page0 = OfferPage {
             transfer_id: tid,
             delivery_id: self.offer.delivery_id.as_deref(),
+            hold_id: None,
             auth: self.offer.auth.as_ref(),
             items: &self.offer.items[first_range],
             manifest: self.offer.manifest.as_ref(),
@@ -426,6 +430,7 @@ impl Run<'_> {
                 let page = OfferPage {
                     transfer_id: tid,
                     delivery_id: None,
+                    hold_id: None,
                     auth: None,
                     items: &self.offer.items[range],
                     manifest: None,
@@ -523,6 +528,9 @@ impl Run<'_> {
         }
         if self.offer.manifest.is_none() {
             accept.check(&self.offer)?;
+            if self.offer.hold_id.is_some() && accept.items.iter().any(|i| i.ranges.is_some()) {
+                return Err(WireError::Malformed.into());
+            }
             return Ok(Some(accept.items));
         }
         let heard = &mut self.heard.accept;
@@ -733,8 +741,8 @@ impl Run<'_> {
         let stops = ledger.stops.clone();
         let skips = ledger.skips.clone();
         let can_pause = self.control.has(capability::PAUSE);
-        let packs = self.control.has(capability::X_COMPRESS_ZSTD);
-        let use_batch = self.control.has(capability::X_SMALL_BATCH);
+        let packs = self.offer.hold_id.is_none() && self.control.has(capability::X_COMPRESS_ZSTD);
+        let use_batch = self.offer.hold_id.is_none() && self.control.has(capability::X_SMALL_BATCH);
         let board = Board::new(&self.offer.transfer_id);
         let mut told = Told::of(
             files
@@ -1788,6 +1796,22 @@ fn many_isolated_groups_still_add_up_to_a_whole_file() {
         coverage.record((g, g + 1));
     }
     assert!(coverage.whole(size));
+}
+
+#[test]
+fn private_upload_keeps_its_marker_in_the_fast_frame() {
+    let offer: Offer = serde_json::from_value(serde_json::json!({
+        "transfer_id":"t","delivery_id":"u","x-peerdrop-hold":"h",
+        "items":[{"id":"0","kind":"file","path":"0","size":16}]
+    }))
+    .unwrap();
+    let frame = single_frame(&offer, &Limits::OURS).unwrap();
+    assert_eq!(
+        frame,
+        Message::Offer(offer)
+            .frame(FrameLimits::of(&Limits::OURS))
+            .unwrap()
+    );
 }
 
 #[test]
