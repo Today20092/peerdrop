@@ -80,19 +80,28 @@ def receiver(built_cli, tmp_path, monkeypatch):
 
 
 def test_the_first_guide_moves_a_file(receiver):
-    _install, _serve, send, check = shown("Move files")
+    _install, _serve, send, check, interrupt = shown("Move files")
     done = shell(send + check, receiver)
     assert done.returncode == 0, done.stderr
     replies = [json.loads(line) for line in done.stdout.splitlines()]
     assert [reply.get("state") for reply in replies] == [None, "arrived", "arrived"]
     assert [path.name for path in (receiver / "inbox").iterdir()] == ["sample.bin"]
+    # `check` may fail here: the receiver has not settled the cut yet. The last line compares the files.
+    done = shell("export PEERDROP_HOME=$PWD/sender; set +e\n" + interrupt, receiver)
+    assert done.returncode == 0, done.stderr
+    _token, cut, retried = [json.loads(line) for line in done.stdout.splitlines()]
+    assert cut["id"] == "big" and cut["state"] != "arrived"
+    assert retried["state"] == "arrived"
+    kept = {path.name for path in (receiver / "inbox").iterdir() if not path.name.startswith(".")}
+    assert kept == {"sample.bin", "big.bin"}
 
 
 @pytest.mark.skipif(
     os.getenv("GITHUB_EVENT_NAME") not in ("schedule", "workflow_dispatch"),
     reason="builds the released crate from crates.io, so it runs each night",
 )
-def test_the_first_guide_puts_the_released_library_into_a_program(receiver):
+def test_the_first_guide_puts_the_released_library_into_a_program(receiver, tmp_path, monkeypatch):
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path / "target"))
     make, send, again = shown("Put a peer into an app")
     sample = "head -c 1024 /dev/urandom > sample.bin\n"  # The job before this one leaves it.
     done = shell(sample + make + send, receiver)
@@ -101,3 +110,14 @@ def test_the_first_guide_puts_the_released_library_into_a_program(receiver):
     done = shell(again, receiver)
     assert (done.returncode, done.stdout.strip()) == (1, "arrived: false"), done.stderr
     assert [path.name for path in (receiver / "app-inbox").iterdir()] == ["sample.bin"]
+
+    # A program made with the first library of protocol 2.0 moves to this release with its code unchanged.
+    (version,) = set(re.findall(r"peerdrop@(\S+)", make))
+    (receiver / "app").rename(receiver / "new")
+    upgrade = f"cargo add --manifest-path app/Cargo.toml peerdrop@{version}\nrm app.secret\n"
+    done = shell("rm app.secret\n" + make.replace(version, "0.3.0") + send + upgrade + send, receiver)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.count("arrived: true") == 2
+    # The inbox numbers a name that is taken, and the page's `cmp` sees only the first file.
+    copies = [path.read_bytes() for path in (receiver / "app-inbox").iterdir()]
+    assert copies == [(receiver / "sample.bin").read_bytes()] * 3

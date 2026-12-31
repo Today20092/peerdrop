@@ -53,7 +53,21 @@ Expect `"state": "arrived"` with one `saved` item. `cmp` prints nothing when the
 peerdrop check first
 ```
 
-Expect `arrived` again. If a reply has a `recovery` field, do what it says with the same ID. A new ID can make a second copy.
+Expect `arrived` again.
+
+**Interrupt it.** This sends 20 MB slowly, kills the sender after two seconds and then goes on with the same ID:
+
+```sh
+PEERDROP_HOME="$PWD/receiver" peerdrop token create --into inbox --expires 1h --uses 1 --link-file big.secret
+head -c 20000000 /dev/urandom > big.bin
+peerdrop send big.bin --to big.secret --local --max-rate 4M --id big &
+sleep 2; kill -9 $!
+peerdrop check big
+peerdrop retry big
+cmp big.bin inbox/big.bin
+```
+
+Right after the cut, `check` can say `active` or name a `recovery`. After `retry`, expect `arrived` and equal files. If a reply has a `recovery` field, do what it says with the same ID. A new ID can make a second copy. At `confirm_copy`, stop and ask the person who owns the files.
 
 Next: [send between two computers](../commands.md#send-files-to-a-program).
 
