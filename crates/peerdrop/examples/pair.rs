@@ -88,11 +88,20 @@ impl Host for App {
             "key_changed": request.key_changed.is_some(),
         });
         println!("{asked}");
-        Box::pin(async { Ok((profile(), PairAs::default())) })
+        let how = known_as(&request.peer);
+        Box::pin(async { Ok((profile(), how)) })
     }
 
     fn paired(&self, peer: PairedPeer) {
         println!("{}", json!({ "paired": peer.peer, "label": peer.label }));
+    }
+}
+
+/// Every device here gives itself one name, and no two paired peers share one.
+fn known_as(peer: &str) -> PairAs {
+    PairAs {
+        label: peer.get(..8).map(str::to_owned),
+        ..PairAs::default()
     }
 }
 
@@ -171,7 +180,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let link = v2::link::parse(link)?;
             let pairing = node.pair(&link, SOON, &state, code.as_ref()).await?;
             let (number, print) = (pairing.number().map(str::to_owned), pairing.fingerprint());
-            let (ours, how) = (profile(), PairAs::default());
+            let (ours, how) = (profile(), known_as(&link.peer));
             let label = pairing.confirm(&state, &ours, how).await?.label;
             json!({ "paired": link.peer, "label": label, "number": number, "fingerprint": print })
         }
