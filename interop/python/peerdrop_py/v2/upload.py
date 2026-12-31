@@ -3,6 +3,7 @@
 import asyncio
 import os
 import secrets
+import threading
 import time
 from contextlib import contextmanager
 from blake3 import blake3
@@ -168,6 +169,7 @@ class SealedReader:
 
     def __init__(self, segments):
         self.segments = segments
+        self._reading = threading.Lock()  # a cancelled read goes on in its thread, and `close` waits for it
         self.seek(0)
 
     def seek(self, offset):
@@ -177,13 +179,15 @@ class SealedReader:
         self.remaining = b""
 
     def read(self, n):
-        if not self.remaining:
-            try:
-                self.remaining = next(self.iterator, b"")
-            except (ValueError, OSError) as e:
-                raise OSError("sealed source changed") from e
-        data, self.remaining = self.remaining[:n], self.remaining[n:]
-        return data
+        with self._reading:
+            if not self.remaining:
+                try:
+                    self.remaining = next(self.iterator, b"")
+                except (ValueError, OSError) as e:
+                    raise OSError("sealed source changed") from e
+            data, self.remaining = self.remaining[:n], self.remaining[n:]
+            return data
 
     def close(self):
-        self.iterator.close()
+        with self._reading:
+            self.iterator.close()

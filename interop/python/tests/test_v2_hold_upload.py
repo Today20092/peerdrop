@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import threading
 from time import perf_counter
 from io import BytesIO
 
@@ -277,6 +278,56 @@ def test_restart_after_commit(tmp_path, stop):
     assert (room.Placements(tmp_path).due(id, behind) or {})["op"] == "stop"
 
 
+def test_a_stop_while_the_worker_saves_its_proof_is_kept(tmp_path, monkeypatch):
+    with (tmp_path / "source").open("w+b") as f:
+        f.write(b"abc")
+        f.flush()
+        s, _, id, _, _ = setup(tmp_path, f)
+        store, stopping = room.Placements._store, threading.Thread(target=s.stop, args=(id,))
+
+        def slow(self, sent):
+            if "evidence" in sent[id] and threading.current_thread() is not stopping:
+                stopping.start()
+                stopping.join(0.3)  # it waits for this step, or writes in the middle of it
+            store(self, sent)
+
+        monkeypatch.setattr(room.Placements, "_store", slow)
+        reader = upload.SealedReader(lambda: s.segments(id, SENDER, VERSION, f))
+        while reader.read(8192):
+            pass
+        stopping.join()
+    assert s.all()[id]["state"] == "stopping"
+
+
+def test_closing_a_sealed_reader_waits_for_a_read(tmp_path):
+    with (tmp_path / "source").open("w+b") as f:
+        f.write(b"abc")
+        f.flush()
+        s, _, id, _, _ = setup(tmp_path, f)
+        reading, go_on = threading.Event(), threading.Event()
+
+        class Slow:
+            def __getattr__(self, name):
+                return getattr(f, name)
+
+            def read(self, n):
+                reading.set()
+                go_on.wait(5)
+                return f.read(n)
+
+        reader = upload.SealedReader(lambda: s.segments(id, SENDER, VERSION, Slow()))
+        worker = threading.Thread(target=reader.read, args=(8192,))
+        worker.start()
+        assert reading.wait(5)
+        threading.Timer(0.2, go_on.set).start()
+        try:
+            reader.close()
+        finally:
+            go_on.set()
+            worker.join()
+    assert s.all()[id]["state"] == "reserved"
+
+
 def connected_room(home, sender, holder):
     from test_v2_holding import R, SEED, pair
     from test_v2_hold_room import yes
@@ -384,6 +435,27 @@ def test_an_upload_keeps_to_the_routes_and_caps_of_any_offer(tmp_path, monkeypat
             assert await ours.settle_hold(id) == "reserved"
             assert await ours.upload_hold(id, VERSION, source) == "held"
             await ours.end()
+
+    with (tmp_path / "source").open("w+b") as source:
+        source.write(b"a" * 4096)
+        source.flush()
+        run(transfer(source))
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_a_packed_stream_that_was_not_agreed_ends_the_session(tmp_path, monkeypatch):
+    from test_v2_holding import R, device, meet, run
+    from peerdrop_py.v2 import send
+
+    async def transfer(source):
+        async with device(tmp_path / "s") as s, device(tmp_path / "h") as h:
+            sender, holder = s[0], h[0]
+            connected_room(tmp_path, sender, holder)
+            id = sender.placements.place_file(sender.id, holder.id, R, VERSION, source, holding.now_ms() + DAY)
+            ours, _ = await meet(s, h)
+            monkeypatch.setattr(send, "Header", lambda *args, **kwargs: Header(*args, **kwargs | {"zstd": True}))
+            assert await ours.upload_hold(id, VERSION, source) is None
+            await asyncio.wait_for(ours.conn.closed(), 10)  # §7.1: not only this upload
 
     with (tmp_path / "source").open("w+b") as source:
         source.write(b"a" * 4096)

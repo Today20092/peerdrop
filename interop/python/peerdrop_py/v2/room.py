@@ -7,10 +7,12 @@ An experiment, off unless a person turns it on. Only a separate marked offer car
 import asyncio
 import ipaddress
 import secrets
+import threading
 import time
 from collections import Counter
 from pathlib import Path
 from contextlib import suppress
+from functools import wraps
 from typing import NamedTuple
 
 from . import hold, seal
@@ -462,11 +464,24 @@ def _uncertain_copy(p):
     return (p.get("commit_sent") or p.get("confirmed")) and p["state"] not in OVER
 
 
+def _whole(step):
+    @wraps(step)
+    def locked(self, *args, **kwargs):
+        with self._lock:
+            return step(self, *args, **kwargs)
+
+    return locked
+
+
 class Placements(Records):
     """What this sender asked of holders, on disk before it is sent. Each has a `state`: `reserving`,
     `reserved`, `full`, `denied`, `stopping`, `gone` (the holder has nothing of it) or `expired`."""
 
     kind = "holding"
+
+    def __init__(self, home):
+        super().__init__(home)
+        self._lock = threading.RLock()  # `segments` runs in a worker thread, beside the event loop
 
     def _load(self, now) -> dict[str, dict]:
         sent = (self._read("sent") or {"placements": {}})["placements"]
@@ -481,6 +496,7 @@ class Placements(Records):
             self._store(kept)
         return kept
 
+    @_whole
     def invalidate_restored_holds(self):
         """Before using a restored store. Retry on failure before doing anything else."""
         holding = Holding(self.folder.parent)
@@ -500,6 +516,7 @@ class Placements(Records):
                 p.pop("secret", None)
         self._write("sent", {"placements": sent})
 
+    @_whole
     def all(self, now=None) -> dict[str, dict]:
         now = now_ms() if now is None else now
         sent = self._load(now)
@@ -516,6 +533,7 @@ class Placements(Records):
             me, holder, recipient, seal.sealed_bytes(description["size"]), expires_at_ms, snapshot=description
         )
 
+    @_whole
     def place(self, me, holder, recipient, sealed_bytes, expires_at_ms, now=None, *, snapshot=None) -> str | None:
         """The `hold_id` of a new placement, for `Session.settle_hold`. None if no permission of the
         recipient covers it: then nobody is asked."""
@@ -560,6 +578,17 @@ class Placements(Records):
 
     def segments(self, id, seed, snapshot, source, *, at=None):
         """Closing the reader on a broken connection keeps F and the immutable binding."""
+        p, args = self._begin(id, seed, snapshot, source)
+        try:
+            evidence = yield from seal._segments(*args, at=at, previous=p.get("evidence"))
+            self._finish(id, p, evidence, snapshot, source)
+        except (ValueError, OSError):
+            self.stop(id)
+            raise
+        return evidence
+
+    @_whole
+    def _begin(self, id, seed, snapshot, source):
         now = now_ms()
         sent = self._load(now)
         p = sent[id]
@@ -586,33 +615,27 @@ class Placements(Records):
                 raise hold.Invalid("state")
             if "evidence" in p and not p["evidence"]:
                 raise hold.Invalid("evidence")
-            evidence = yield from seal._segments(
-                seed,
-                ctx,
-                permission,
-                bytes.fromhex(p["secret"]),
-                source,
-                snapshot.item,
-                at=at,
-                previous=p.get("evidence"),
-            )
-            now = now_ms()
-            if (
-                p["snapshot"] != snapshot.describe(source)
-                or now >= p["expires_at_ms"]
-                or (self.due(id, now) or {}).get("op") != "status"
-                or p != self._load(now).get(id)
-            ):
-                raise hold.Invalid("changed source")
+            return p, (seed, ctx, permission, bytes.fromhex(p["secret"]), source, snapshot.item)
         except (ValueError, OSError):
             self.stop(id)
             raise
+
+    @_whole
+    def _finish(self, id, p, evidence, snapshot, source):
+        now = now_ms()
+        sent = self._load(now)
+        if (
+            p["snapshot"] != snapshot.describe(source)
+            or now >= p["expires_at_ms"]
+            or (self.due(id, now) or {}).get("op") != "status"
+            or p != sent.get(id)
+        ):
+            raise hold.Invalid("changed source")
         if evidence:
-            sent = self._load(now)
             sent[id]["evidence"] = evidence
             self._store(sent)
-        return evidence
 
+    @_whole
     def commit(self, id, now=None):
         """Record a possible hand-off before the first byte of commit can leave."""
         now = now_ms() if now is None else now
@@ -638,6 +661,7 @@ class Placements(Records):
             **p["evidence"],
         }
 
+    @_whole
     def finish_sealing(self, id, state):
         """Only after the holder confirms a complete copy. A lost reply leaves the key intact."""
         sent = self._load(now_ms())
@@ -646,6 +670,7 @@ class Placements(Records):
         sent[id]["confirmed"] = state
         self._store(sent)
 
+    @_whole
     def stop(self, id: str, now=None):
         """The person or the app wants it stopped. `Session.settle_hold` tells the holder."""
         sent = self._load(now_ms() if now is None else now)
@@ -653,6 +678,7 @@ class Placements(Records):
             sent[id]["state"] = "stopping"
             self._store(sent)
 
+    @_whole
     def due(self, id: str, now=None) -> dict | None:
         """What to say to its holder now."""
         now = now_ms() if now is None else now
@@ -680,6 +706,7 @@ class Placements(Records):
         op = "stop" if placement["state"] == "stopping" else "status"
         return {"type": TYPE, "op": op, "hold_id": id, "sender": request["sender"]}
 
+    @_whole
     def heard(self, request: dict, reply: dict | None, now=None) -> bool:
         """Takes the holder's reply to `request`. False if it counts as none."""
         now = now_ms() if now is None else now

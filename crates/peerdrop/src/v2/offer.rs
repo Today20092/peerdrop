@@ -192,6 +192,8 @@ impl Offer {
                     && item.id == "0"
                     && item.path == "0"
                     && item.seekable()
+                    // From an empty segment to 2^32 full ones.
+                    && item.size.is_some_and(|z| (16..=((1 << 20) + 16) << 32).contains(&z))
                     && item.modified_ms.is_none()
                     && item.mime.is_none()
                     && item.blake3.is_none()

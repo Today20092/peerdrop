@@ -166,6 +166,34 @@
     ]
    },
    {
+    "type": "offer",
+    "transfer_id": "attempt",
+    "delivery_id": "upload",
+    "x-peerdrop-hold": "trial-01",
+    "items": [
+     {
+      "kind": "file",
+      "id": "0",
+      "path": "0",
+      "size": 15
+     }
+    ]
+   },
+   {
+    "type": "offer",
+    "transfer_id": "attempt",
+    "delivery_id": "upload",
+    "x-peerdrop-hold": "trial-01",
+    "items": [
+     {
+      "kind": "file",
+      "id": "0",
+      "path": "0",
+      "size": 4503668346847233
+     }
+    ]
+   },
+   {
     "type": "x-peerdrop-hold",
     "op": "reserve",
     "hold_id": "trial-01",

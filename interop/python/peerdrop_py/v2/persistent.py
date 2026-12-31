@@ -191,6 +191,8 @@ class Session:
                 header, stream = await streams.next()
                 if header.mode == 2 and not self.negotiated.has(capability.X_SMALL_BATCH):
                     raise Malformed("a batch stream without x-small-batch")
+                if header.zstd and not self.negotiated.has(capability.X_COMPRESS_ZSTD):
+                    raise Malformed("a packed stream without x-compress-zstd")
                 if inbox := self._inboxes.get(header.transfer):
                     inbox.put((header, stream))
                 else:

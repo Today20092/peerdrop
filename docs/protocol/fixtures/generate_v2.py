@@ -3168,6 +3168,8 @@ def upload_frames(file):
         "malformed": [
             offer | {"items": [item | {"path": "private.txt"}]},
             offer | {"items": [item | {"seekable": False}]},
+            offer | {"items": [item | {"size": 15}]},
+            offer | {"items": [item | {"size": (2**20 + 16) * 2**32 + 1}]},
             partial | {"max_rate": 16383},
             held | {"sealed_blake3": "AB" * 32},
             commit | {"standby": "false"},
