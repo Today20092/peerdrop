@@ -23,6 +23,8 @@ type FileId = [u8; 16];
 #[derive(Default)]
 pub(crate) struct Uploads {
     pub(super) writing: HashSet<FileId>,
+    /// The files that are on their way to their recipients.
+    pub(super) sending: HashMap<FileId, crate::control::Canceller>,
     counted: HashMap<FileId, Instant>,
     running: bool,
     total: Option<crate::control::Pace>,
@@ -89,7 +91,7 @@ impl State {
             .rates
             .retain(|(s, id), _| shelf.placed.iter().any(|p| p.is(s, id)));
     }
-    fn upload_path(&self, file: FileId) -> Result<PathBuf> {
+    pub(super) fn upload_path(&self, file: FileId) -> Result<PathBuf> {
         let dir = self
             .storage()
             .hold_directory()
@@ -103,6 +105,9 @@ impl State {
             let Some(u) = &p.upload else { return false };
             let mut uploads = lock(&self.uploads);
             uploads.writing.remove(&u.file);
+            if let Some(delivery) = uploads.sending.get(&u.file) {
+                delivery.cancel();
+            }
             drop(uploads);
             let Ok(path) = self.upload_path(u.file) else {
                 return true;
@@ -195,6 +200,9 @@ impl State {
             {
                 let _ = self.remove_orphans(&shelf);
             }
+            if alone.is_ok() {
+                let _ = self.forget_accepted(crate::now_ms());
+            }
         }
         let state = Arc::downgrade(self);
         n0_future::task::spawn(async move {
@@ -244,7 +252,8 @@ impl State {
             return Err(StateError::new("deletion pending").into());
         }
         let Some(p) = shelf.placed.iter_mut().find(|p| p.is(from, id)) else {
-            return Ok(say(shelf.terminal(from, id).unwrap_or(UNKNOWN)));
+            let over = shelf.terminal("commit", from, id);
+            return Ok(over.unwrap_or_else(|| say(UNKNOWN)));
         };
         if standby || *upload != p.upload_id {
             return Ok(say(DENIED));

@@ -29,40 +29,72 @@ pub enum Opening {
     Result(Statement),
 }
 
-#[derive(Serialize, Deserialize)]
-struct Record {
-    ctx: Context,
-    digest: [u8; 32],
+const ACCEPTED: &str = "hold-accepted-";
+/// How long a placement stays bound after its deadline: 30 days.
+const REMEMBERED_MS: u64 = 2_592_000_000;
+
+/// What this recipient keeps of a placement: digests and ids, and no name, path
+/// or key. While it is there, no other placement has this pair of sender and
+/// `hold_id`.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Record {
+    placement: [u8; 32],
     sealed: [u8; 32],
     envelope: [u8; 32],
-    result: Option<Statement>,
+    expires_at_ms: u64,
+    /// Set before the first byte is accepted.
+    #[serde(default)]
+    pub(super) original: Option<Original>,
+    pub(super) result: Option<Statement>,
+}
+
+/// The delivery and item that the sender sealed.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Original {
+    pub(super) delivery_id: String,
+    pub(super) item_id: String,
+    pub(super) blake3: String,
+}
+
+/// Where the record of this pair is.
+pub(super) fn accepted(sender: &str, hold_id: &str) -> String {
+    let mut hash = blake3::Hasher::new();
+    hash.update(sender.as_bytes()).update(hold_id.as_bytes());
+    format!("{ACCEPTED}{}", hash.finalize().to_hex())
+}
+
+/// Where the digests of the segments that are here are.
+pub(super) fn parts(accepted: &str) -> String {
+    accepted.replace(ACCEPTED, "hold-parts-")
 }
 
 impl Verified {
-    fn record(&self, state: &State) -> Result<(String, Record)> {
-        let mut hash = blake3::Hasher::new();
-        hash.update(self.p.sender.as_bytes())
-            .update(self.ctx.hold_id.as_bytes());
-        let name = format!("hold-accepted-{}", hash.finalize().to_hex());
-        let envelope = blake3::hash(&self.e).into();
-        let record: Record = state.get(&name)?.unwrap_or_else(|| Record {
-            ctx: self.ctx.clone(),
-            digest: self.c,
+    /// An error if the pair belongs to another placement.
+    pub(super) fn record(&self, state: &State) -> Result<(String, Record)> {
+        let name = accepted(&self.p.sender, &self.ctx.hold_id);
+        let new = Record {
+            placement: self.c,
             sealed: self.t,
-            envelope,
+            envelope: blake3::hash(&self.e).into(),
+            expires_at_ms: self.ctx.expires_at_ms,
+            original: None,
             result: None,
-        });
-        if record.ctx != self.ctx
-            || record.digest != self.c
-            || record.sealed != self.t
-            || record.envelope != envelope
-        {
-            return Err(StateError::new(Invalid));
-        }
-        Ok((name, record))
+        };
+        let Some(record) = state.get::<Record>(&name)? else {
+            return Ok((name, new));
+        };
+        let same = Record {
+            original: record.original.clone(),
+            result: record.result.clone(),
+            ..new
+        } == record;
+        same.then_some((name, record))
+            .ok_or_else(|| StateError::new(Invalid))
     }
 
-    fn current(&self, state: &State, now: u64) -> Result<Option<[u8; 32]>> {
+    /// The key to open it with, if that still may happen. `None`: the person
+    /// took the permission back. An error: nothing may happen now.
+    pub(super) fn current(&self, state: &State, now: u64) -> Result<Option<[u8; 32]>> {
         let place = Placement {
             sender: &self.p.sender,
             holder: &self.ctx.holder,
@@ -84,6 +116,33 @@ impl Verified {
 }
 
 impl State {
+    /// Writes the record of a placement. Hold `peers`.
+    pub(super) fn keep_accepted(&self, name: &str, record: &Record, now_ms: u64) -> Result<()> {
+        if self.storage().load(name)?.is_none() {
+            self.forget_accepted(now_ms)?;
+        }
+        self.put(name, record)?;
+        if record.result.is_some() {
+            self.storage().remove(&parts(name))?;
+        }
+        Ok(())
+    }
+
+    /// Forgets the placements whose deadline is 30 days over. Hold `peers`.
+    pub(super) fn forget_accepted(&self, now_ms: u64) -> Result<()> {
+        for name in self.storage().list(ACCEPTED)? {
+            // One that can't be read binds its pair for good.
+            let Ok(Some(record)) = self.get::<Record>(&name) else {
+                continue;
+            };
+            if now_ms >= record.expires_at_ms.saturating_add(REMEMBERED_MS) {
+                self.storage().remove(&parts(&name))?;
+                self.storage().remove(&name)?;
+            }
+        }
+        Ok(())
+    }
+
     /// After admission, recover a lost reply without a clock or either private key.
     pub fn stored_hold_result(
         &self,
@@ -160,10 +219,10 @@ impl State {
                 };
                 let result = outcome.sign(key, &held, now).map_err(StateError::new)?;
                 record.result = Some(result.clone());
-                self.put(&name, &record)?;
+                self.keep_accepted(&name, &record, now)?;
                 return Ok(Opening::Result(result));
             }
-            self.put(&name, &record)?;
+            self.keep_accepted(&name, &record, now)?;
             zeroize::Zeroizing::new(private.ok_or_else(|| StateError::new(Invalid))?)
         };
         let item = v.open(&private, source, partial).map_err(StateError::new)?;

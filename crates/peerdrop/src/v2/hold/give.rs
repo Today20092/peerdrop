@@ -43,6 +43,13 @@ pub(super) const RESERVE: &str = "reserve";
 pub(super) const STATUS: &str = "status";
 pub(super) const STOP: &str = "stop";
 pub(super) const RESERVED: &str = "reserved";
+#[cfg(not(target_family = "wasm"))]
+pub(super) const PRESENT: &str = "present";
+#[cfg(not(target_family = "wasm"))]
+pub(super) const READY: &str = "ready";
+#[cfg(not(target_family = "wasm"))]
+pub(super) const LATER: &str = "later";
+pub(super) const ENDED: &str = "ended";
 
 /// Whether a holder answers this one, and not a sender.
 pub(crate) fn is_for_a_holder(message: &HoldMessage) -> bool {
@@ -69,6 +76,8 @@ pub struct HoldMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upload_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pickup_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sealed_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sealed_blake3: Option<String>,
@@ -84,6 +93,9 @@ pub struct HoldMessage {
     pub reserve_until_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at_ms: Option<u64>,
+    /// What the recipient signed. An [`Outcome`](super::Outcome) reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Statement>,
 }
 
 impl HoldMessage {
@@ -121,11 +133,24 @@ impl HoldMessage {
         }
     }
 
+    /// Asks how it is.
+    pub(crate) fn look(hold_id: &str, sender: &str) -> Self {
+        Self::ask(STATUS, hold_id, sender)
+    }
+
     /// The reply about it.
     pub(super) fn about(op: &str, hold_id: &str, sender: &str, state: &str) -> Self {
         Self {
             state: Some(state.into()),
             ..Self::ask(op, hold_id, sender)
+        }
+    }
+
+    /// The reply that it is over, with what the recipient signed about it.
+    pub(super) fn ended(op: &str, hold_id: &str, sender: &str, result: Statement) -> Self {
+        Self {
+            result: Some(result),
+            ..Self::about(op, hold_id, sender, ENDED)
         }
     }
 
@@ -137,9 +162,14 @@ impl HoldMessage {
         };
         code(&self.op)
             && self.state.as_deref().is_none_or(code)
-            && [&self.permission_id, &self.hold_id, &self.upload_id]
-                .iter()
-                .all(|id| id.as_deref().is_none_or(valid_id))
+            && [
+                &self.permission_id,
+                &self.hold_id,
+                &self.upload_id,
+                &self.pickup_id,
+            ]
+            .iter()
+            .all(|id| id.as_deref().is_none_or(valid_id))
             && [&self.sender, &self.recipient]
                 .iter()
                 .all(|id| id.as_deref().is_none_or(|id| hex::<32>(id).is_ok()))
@@ -338,7 +368,16 @@ struct Book {
     choices: BTreeMap<String, HolderChoice>,
     /// The oldest first.
     given: Vec<Given>,
+    /// When this peer last declined held files of a sender, the oldest first.
+    #[serde(default)]
+    declined: BTreeMap<String, Vec<u64>>,
 }
+
+/// After so many refusals within a day, a sender's held files wait for a day.
+#[cfg(not(target_family = "wasm"))]
+const DECLINES: usize = 3;
+#[cfg(not(target_family = "wasm"))]
+const DAY_MS: u64 = 86_400_000;
 
 impl Book {
     /// Ends every permission that allows more than the choices do now.
@@ -538,6 +577,94 @@ impl State {
             id: live.permission_id.clone(),
             message: HoldMessage::allow(statement),
         }))
+    }
+
+    /// Whether `holder` may bring anything here (§11.11), and then whether the
+    /// person knows it. Hold `peers`.
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn admits_holder(
+        &self,
+        holder: &str,
+        auto: bool,
+        now_ms: u64,
+    ) -> Result<Option<bool>> {
+        match self.peer(holder)?.map(|peer| peer.trust) {
+            Some(Trust::Paired) => return Ok(Some(true)),
+            Some(Trust::Revoked) => return Ok(None),
+            None => {}
+        }
+        let book = self.change_book(now_ms, |_| Ok(()))?;
+        let lets_in = |g: &Given| {
+            !g.ended && now_ms > 0 && (g.holder == holder || (g.holder == super::ANY && auto))
+        };
+        Ok(book.given.iter().any(lets_in).then_some(false))
+    }
+
+    /// Whether this peer refused so many held files of `sender` that others wait
+    /// now. Hold `peers`.
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn declines_much(&self, sender: &str, now_ms: u64) -> Result<bool> {
+        let book: Book = self.get(GIVEN)?.unwrap_or_default();
+        // Never more than `DECLINES` are kept.
+        let times = book.declined.get(sender).filter(|t| t.len() == DECLINES);
+        Ok(times.is_some_and(|t| {
+            let (first, last) = (t[0], t[DECLINES - 1]);
+            last.saturating_sub(first) < DAY_MS && now_ms.saturating_sub(last) < DAY_MS
+        }))
+    }
+
+    /// Counts a refusal of a held file of `sender`. Hold `peers`.
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn note_declined(&self, sender: &str, now_ms: u64) -> Result<()> {
+        self.change_book(now_ms, |book| {
+            book.declined
+                .retain(|_, times| times.last().is_some_and(|t| now_ms < t + DAY_MS));
+            let times = book.declined.entry(sender.to_owned()).or_default();
+            times.push(now_ms);
+            let old = times.len().saturating_sub(DECLINES);
+            times.drain(..old);
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    /// Gives a permission with keys from outside: for test vectors.
+    #[doc(hidden)]
+    pub fn give_as_vector(
+        &self,
+        me: &str,
+        statement: &Statement,
+        private: [u8; 32],
+        now_ms: u64,
+    ) -> Result<()> {
+        let p = Permission::read(statement, me).map_err(StateError::new)?;
+        let _peers = self.alone()?;
+        self.change_book(now_ms, |book| {
+            let any = p.holder == Holder::Any;
+            let choice = HolderChoice {
+                holders: (!any)
+                    .then(|| p.holder.as_str().into())
+                    .into_iter()
+                    .collect(),
+                any,
+                max_sealed_bytes: p.max_sealed_bytes,
+                ends_ms: None,
+            };
+            book.choices.insert(p.sender.clone(), choice);
+            book.given.push(Given {
+                permission_id: p.permission_id.clone(),
+                sender: p.sender.clone(),
+                holder: p.holder.as_str().into(),
+                max_sealed_bytes: p.max_sealed_bytes,
+                signed_ms: p.signed_ms,
+                expires_at_ms: p.expires_at_ms,
+                ended: false,
+                private: Some(private),
+                signed: Some(statement.clone()),
+            });
+            Ok(())
+        })?;
+        Ok(())
     }
 
     pub(super) fn invalidate_restored_permissions(&self) -> Result<()> {

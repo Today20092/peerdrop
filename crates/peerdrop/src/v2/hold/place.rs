@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::Write;
 
-use super::give::{DENIED, HoldMessage, RESERVE, RESERVED, STATUS, STOP};
-use super::{Invalid, MAX_INT, Placement, Statement};
+use super::give::{DENIED, ENDED, HoldMessage, RESERVE, RESERVED, STATUS, STOP};
+use super::{Held, Invalid, MAX_INT, Outcome, Placement, Statement};
 use crate::now_ms;
 use crate::state::{Result, State, StateError, lock};
 
@@ -48,6 +48,13 @@ pub enum HoldState {
     Gone,
     /// The deadline is over.
     Expired,
+    /// The recipient signed that it verified and saved the file.
+    Saved,
+    /// The recipient signed that its person does not want this file.
+    Declined,
+    /// The recipient signed that it takes no copies under this permission any
+    /// more. It says nothing about the file, so the send stays open.
+    Withdrawn,
 }
 
 /// A sealed file that this sender wants a holder to keep for a recipient.
@@ -63,6 +70,9 @@ pub struct HoldPlacement {
     pub state: HoldState,
     /// When the holder last said something about it.
     pub confirmed_ms: Option<u64>,
+    /// What the recipient signed, for `Saved`, `Declined` and `Withdrawn`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Statement>,
     pub(crate) upload_id: String,
     permission: Statement,
     // Digest and effective deadline. Store this before the first commit attempt.
@@ -73,7 +83,34 @@ pub struct HoldPlacement {
 impl HoldPlacement {
     fn is_over(&self) -> bool {
         use HoldState::{Denied, Expired, Gone};
-        matches!(self.state, Denied | Expired | Gone)
+        matches!(self.state, Denied | Expired | Gone) || self.result.is_some()
+    }
+
+    /// Takes a result of the recipient, whoever brings it. `me` is the sender.
+    /// False if it is none for this file.
+    fn end(&mut self, me: &str, result: &Statement) -> bool {
+        let Some((sealed_blake3, _)) = &self.commit else {
+            return false;
+        };
+        let held = Held {
+            hold_id: &self.hold_id,
+            recipient: &self.recipient,
+            sender: me,
+            sealed_blake3,
+        };
+        let Ok(outcome) = Outcome::read(result, &held) else {
+            return false;
+        };
+        // `saved` wins over whatever came before, and nothing wins over it.
+        if self.result.is_none() || (outcome == Outcome::Saved && self.state != HoldState::Saved) {
+            self.state = match outcome {
+                Outcome::Saved => HoldState::Saved,
+                Outcome::Declined => HoldState::Declined,
+                Outcome::Withdrawn => HoldState::Withdrawn,
+            };
+            self.result = Some(result.clone());
+        }
+        true
     }
 
     /// Always the same bytes, so that a holder knows a repeat.
@@ -91,6 +128,14 @@ impl HoldPlacement {
     /// Takes the holder's `reply` to `op`. False if it counts as none.
     fn hear(&mut self, op: &str, reply: &HoldMessage, now_ms: u64) -> bool {
         use HoldState::{Denied, Expired, Full, Gone, Reserved, Reserving, Stopping};
+        if reply.state.as_deref() == Some(ENDED) || self.result.is_some() {
+            let said = reply.sender.as_deref().zip(reply.result.as_ref());
+            let ended = said.is_some_and(|(me, result)| self.end(me, result));
+            if ended {
+                self.confirmed_ms = Some(now_ms);
+            }
+            return ended;
+        }
         let state = reply.state.as_deref().unwrap_or_default();
         let next = match (op, state) {
             (RESERVE | STATUS | "commit", "partial" | "held") => {
@@ -327,6 +372,7 @@ impl State {
             expires_at_ms,
             state: HoldState::Reserving,
             confirmed_ms: None,
+            result: None,
             upload_id: crate::token::new_id(),
             commit: None,
             permission,
@@ -711,7 +757,12 @@ impl State {
                     Some(HoldMessage::ask(STATUS, hold_id, me))
                 }
                 HoldState::Stopping => Some(HoldMessage::ask(STOP, hold_id, me)),
-                HoldState::Denied | HoldState::Gone | HoldState::Expired => None,
+                HoldState::Denied
+                | HoldState::Gone
+                | HoldState::Expired
+                | HoldState::Saved
+                | HoldState::Declined
+                | HoldState::Withdrawn => None,
             };
             (placement.holder.clone(), due)
         })

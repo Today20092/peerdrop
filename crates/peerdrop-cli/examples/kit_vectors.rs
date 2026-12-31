@@ -194,7 +194,7 @@ pub(crate) fn answer(kind: &str, v: &Value) -> Option<Value> {
                     _ => None,
                 };
                 replies.push(match reply {
-                    Some(reply) => json!(reply.map(v2::Message::Hold)),
+                    Some(reply) => json!(reply.map(|reply| v2::Message::Hold(Box::new(reply)))),
                     None => json!("malformed"),
                 });
             }
@@ -203,8 +203,67 @@ pub(crate) fn answer(kind: &str, v: &Value) -> Option<Value> {
             json!({"replies": replies, "usable": usable})
         }
         "hold_room" => json!({"replies": hold_room(v)?}),
+        // A browser keeps nothing that a holder could bring.
+        #[cfg(not(target_family = "wasm"))]
+        "hold_pickup" => {
+            let runtime = tokio::runtime::Builder::new_current_thread().build();
+            json!({"replies": runtime.ok()?.block_on(hold_pickup(v))?})
+        }
         _ => return None,
     })
+}
+
+/// The replies of a recipient that has nothing yet.
+#[cfg(not(target_family = "wasm"))]
+async fn hold_pickup(v: &Value) -> Option<Vec<Value>> {
+    use peerdrop::state::{Memory, State};
+    use v2::hold::HoldAnswer;
+    let seed = data_encoding::HEXLOWER.decode(v["seed"].as_str()?.as_bytes());
+    let key = iroh::SecretKey::from_bytes(&seed.ok()?.try_into().ok()?);
+    let me = key.public().to_string();
+    let state = std::sync::Arc::new(State::new(Memory::default()));
+    for (name, blocked) in [("known", false), ("blocked", true)] {
+        for id in v[name].as_array()? {
+            let id = id.as_str()?;
+            let link = peerdrop::link::Link::new(id.to_owned(), Mode::Push);
+            state.import_paired(link, id, 1).ok()?;
+            if blocked {
+                state.unpair(id).ok()?;
+            }
+        }
+    }
+    let steps = v["steps"].as_array()?;
+    for live in v["live"].as_array()? {
+        let live = serde_json::from_value(live.clone()).ok()?;
+        let start = steps.first()?["now_ms"].as_u64()?;
+        // No step opens an envelope, so any private key does.
+        state.give_as_vector(&me, &live, [17; 32], start).ok()?;
+    }
+    let mut replies = Vec::new();
+    for step in steps {
+        let (from, now) = (step["from"].as_str()?, step["now_ms"].as_u64()?);
+        let asked = v2::Message::parse(step["message"].to_string().as_bytes());
+        let reply = match &asked {
+            Ok(v2::Message::Hold(asked)) => {
+                let auto = v["auto"].as_bool()?;
+                let reply = state.answer_pickup_at(&key, auto, asked, from, now);
+                match reply.await.ok() {
+                    // With nothing of its own, it answers as a holder.
+                    Some(None) if asked.op == "status" => {
+                        let app = (HoldAnswer::Denied, None);
+                        state.answer_hold_at(asked, &me, from, app, now).ok()
+                    }
+                    reply => reply,
+                }
+            }
+            _ => None,
+        };
+        replies.push(match reply {
+            Some(reply) => json!(reply.map(|reply| v2::Message::Hold(Box::new(reply)))),
+            None => json!("malformed"),
+        });
+    }
+    Some(replies)
 }
 
 /// The replies of a holder, whose person knows one sender.
@@ -242,7 +301,7 @@ fn hold_room(v: &Value) -> Option<Vec<Value>> {
             _ => None,
         };
         replies.push(match reply {
-            Some(reply) => json!(reply.map(v2::Message::Hold)),
+            Some(reply) => json!(reply.map(|reply| v2::Message::Hold(Box::new(reply)))),
             None => json!("malformed"),
         });
     }

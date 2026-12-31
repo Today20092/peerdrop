@@ -1,9 +1,9 @@
 //! §11.11 holding on a chosen device, `x-peerdrop-hold`: permissions, results
 //! and sender proofs, and how a recipient gives a
 //! sender its permission and takes it back, and how a sender asks a holder for
-//! room and hands over an encrypted file. Pickup is still separate.
+//! room and hands over an encrypted file, which the recipient picks up there.
 //!
-//! **An experiment.** The signing has had no outside review. This module is
+//! **An experiment.** The signing and the sealing have had no outside review. This module is
 //! behind the feature `unstable-hold` and may change in any release.
 //!
 //! A peer takes part only where its app lists
@@ -18,8 +18,16 @@
 //! For an immutable file, use [`State::place_hold_file`](crate::state::State::place_hold_file)
 //! and [`Persistent::upload_hold`](super::Persistent::upload_hold) with the same snapshot.
 //! On resume the sender rereads and seals the prefix to check it. Only [`HoldState::Held`]
-//! confirms custody. H checks [`seal::Evidence::check`]. R uses
-//! [`State::open_hold_file`](crate::state::State::open_hold_file) with a private partial.
+//! confirms custody. H checks [`seal::Evidence::check`].
+//!
+//! When H meets R, it brings each file of [`State::held_for`](crate::state::State::held_for)
+//! with [`Persistent::deliver_hold`](super::Persistent::deliver_hold). R answers
+//! [`Host::held`](crate::Host::held) and gives its key with
+//! [`Host::hold_key`](crate::Host::hold_key). S hears the signed result from H, or from R with
+//! [`Persistent::hold_result`](super::Persistent::hold_result). An app that moves the sealed
+//! bytes itself uses [`State::open_hold_file`](crate::state::State::open_hold_file) with a
+//! private partial.
+//!
 //! Report a detected backup restore with [`State::invalidate_restored_holds`](crate::state::State::invalidate_restored_holds)
 //! before any further use.
 //!
@@ -45,6 +53,8 @@ use super::frame::{Fields, object};
 
 mod give;
 mod open;
+#[cfg(not(target_family = "wasm"))]
+mod pickup;
 mod place;
 pub use open::{Opening, Presented};
 mod room;
@@ -53,6 +63,10 @@ pub mod seal;
 mod seal_tests;
 pub(crate) use give::is_for_a_holder;
 pub use give::{HoldMessage, HolderChoice, MAX_HOLDERS, Taken};
+#[cfg(not(target_family = "wasm"))]
+pub use pickup::HeldOffer;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use pickup::{Pickups, is_present};
 pub use place::{HoldPlacement, HoldState, Snapshot};
 pub use room::{HoldAnswer, HoldRequest, HoldRoom, HoldUsage, RESERVE_MS};
 pub(crate) use room::{Step, Strangers, Uploads};

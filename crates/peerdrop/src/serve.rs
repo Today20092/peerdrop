@@ -278,6 +278,27 @@ pub trait Host: Send + Sync + 'static {
         None
     }
 
+    /// A holder brings a file that a paired sender sealed for this peer (v2
+    /// §11.11), under a permission of [`State::choose_holders`]. Say yes with the
+    /// folder's delivery of that *sender*, as if the file came straight from
+    /// there. [`DeclineReason::UserDeclined`] is a person's no, or that of a rule
+    /// they set: this peer signs it for the sender, and it is final. Anything
+    /// else, as by default, means not now, and the holder tries again.
+    /// [`Accepted::items`] is not looked at, as there is one file.
+    #[cfg(all(feature = "unstable-hold", not(target_family = "wasm")))]
+    fn held(&self, offer: v2::hold::HeldOffer) -> BoxFuture<Result<Accepted, DeclineReason>> {
+        let _ = offer;
+        Box::pin(async { Err(DeclineReason::Busy) })
+    }
+
+    /// The key of this peer's endpoint, to sign for a sender how its held file
+    /// ended (v2 §11.11). Without it, as by default, this peer takes no file
+    /// from a holder.
+    #[cfg(all(feature = "unstable-hold", not(target_family = "wasm")))]
+    fn hold_key(&self) -> Option<iroh::SecretKey> {
+        None
+    }
+
     /// Whether peers may prove with a spoken code that they were invited:
     /// [`State::open_code`] for `x-short-code` makes one. An experiment whose
     /// cryptography has had no outside review, so only a person turns it on.

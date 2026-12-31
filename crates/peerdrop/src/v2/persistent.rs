@@ -330,33 +330,23 @@ impl Hub {
                 let Message::Offer(offer) = message else {
                     return Err(Error::Unexpected);
                 };
-                let reservation = offer
-                    .hold_id
-                    .as_ref()
-                    .and_then(|id| lock(&self.reserved).remove(id));
-                match reservation {
+                // Only once for each reservation, or `ready`.
+                let asked = lock(&self.reserved).remove(offer.delivery());
+                match asked {
+                    Some(asked) if super::hold::is_present(&asked) => {
+                        let serving = self.serving(control, host, side, &id, None);
+                        Box::pin(self.receive_pickup(serving, &offer, &asked)).await?
+                    }
                     Some(asked) => self.receive_upload(control, host, &offer, &asked).await?,
                     None => Handled::Declined(DeclineReason::Unauthorized),
                 }
             }
             Some(host) => {
-                let mut serving = Serving {
-                    conn: &self.conn,
-                    control,
-                    streams: self.streams(&id),
-                    me: &self.me,
-                    host,
-                    slot: &self.slot,
-                    number: self.number.clone().filter(|_| match &message {
-                        Message::Offer(_) => self.invited.swap(false, Ordering::Relaxed),
-                        _ => self.invited.load(Ordering::Relaxed),
-                    }),
-                    nearby: side.nearby.clone(),
-                    route: &self.ours,
-                    fetching: false,
-                    initiator: self.initiator,
-                    wanted: None,
-                };
+                let number = self.number.clone().filter(|_| match &message {
+                    Message::Offer(_) => self.invited.swap(false, Ordering::Relaxed),
+                    _ => self.invited.load(Ordering::Relaxed),
+                });
+                let mut serving = self.serving(control, host, side, &id, number);
                 serving.handle(message, &self.negotiated).await?
             }
             None => Handled::Declined(DeclineReason::Busy),
@@ -369,6 +359,31 @@ impl Hub {
             control.say(&Message::Decline(decline)).await?;
         }
         Ok(handled)
+    }
+
+    /// What takes the operation `id` of the other peer.
+    fn serving<'a>(
+        &'a self,
+        control: &'a mut Control,
+        host: &'a dyn Host,
+        side: &Answers<'_>,
+        id: &str,
+        number: Option<String>,
+    ) -> Serving<'a> {
+        Serving {
+            conn: &self.conn,
+            control,
+            streams: self.streams(id),
+            me: &self.me,
+            host,
+            slot: &self.slot,
+            number,
+            nearby: side.nearby.clone(),
+            route: &self.ours,
+            fetching: false,
+            initiator: self.initiator,
+            wanted: None,
+        }
     }
 
     /// Hands a message of an app's own experiment (§11.7) to the host, and says
@@ -396,8 +411,8 @@ impl Hub {
         Ok(Handled::Over)
     }
 
-    /// Answers a recipient that gives a permission or takes it back, or a sender
-    /// that asks for room (§11.11).
+    /// Answers a recipient that gives a permission or takes it back, a sender
+    /// that asks for room, or a holder that brings a file (§11.11).
     #[cfg(feature = "unstable-hold")]
     async fn hold(
         &self,
@@ -407,8 +422,20 @@ impl Hub {
     ) -> Result<Handled, Error> {
         let peer = self.negotiated.peer().to_string();
         let answer = match side.host.filter(|_| !self.is_ending()) {
+            #[cfg(not(target_family = "wasm"))]
+            Some(host) if super::hold::is_present(asked) => {
+                self.hold_presented(host, asked, &peer).await?
+            }
             Some(host) if super::hold::is_for_a_holder(asked) => {
-                self.hold_room(host, asked, &peer).await?
+                // The same peer may be the recipient of this sender.
+                #[cfg(not(target_family = "wasm"))]
+                let told = host.state().hold_told(asked, &peer)?;
+                #[cfg(target_family = "wasm")]
+                let told = None;
+                match told {
+                    Some(told) => Some((told, false)),
+                    None => self.hold_room(host, asked, &peer).await?,
+                }
             }
             Some(host) => host.state().answer_holding(asked, &self.me, &peer)?,
             None => None,
@@ -422,28 +449,81 @@ impl Hub {
             if let (Some(host), Some(id)) = (side.host, asked.hold_id.as_ref())
                 && host.state().storage().hold_directory().is_some()
             {
-                let mut reserved = lock(&self.reserved);
                 if asked.op == "reserve"
                     && matches!(answer.state.as_deref(), Some("reserved" | "partial"))
+                    && let Some(upload_id) = &asked.upload_id
                 {
-                    // Abandoned reservations must not grow a session without bound.
-                    if reserved.len() >= 64 {
-                        reserved.clear();
-                    }
-                    reserved.insert(id.clone(), asked.clone());
-                    answer.upload_id.clone_from(&asked.upload_id);
+                    self.expect(upload_id, asked);
+                    answer.upload_id = Some(upload_id.clone());
                     answer.max_rate = host.state().hold_rate(&peer, id);
                 } else if asked.op == "stop" {
-                    reserved.remove(id);
+                    let stopped = |a: &super::hold::HoldMessage| {
+                        a.op == "reserve" && a.hold_id == asked.hold_id
+                    };
+                    lock(&self.reserved).retain(|_, a| !stopped(a));
                 }
             }
             answer
         };
-        control.say(&Message::Hold(answer)).await?;
+        control.say(&Message::Hold(Box::new(answer))).await?;
         Ok(match done {
             true => Handled::Over,
             false => Handled::Refused,
         })
+    }
+
+    /// Remembers what the offer with this `delivery_id` has to fit.
+    #[cfg(all(feature = "unstable-hold", not(target_family = "wasm")))]
+    fn expect(&self, delivery_id: &str, asked: &super::hold::HoldMessage) {
+        let mut reserved = lock(&self.reserved);
+        // Abandoned ones must not grow a session without bound.
+        if reserved.len() >= 64 {
+            reserved.clear();
+        }
+        reserved.insert(delivery_id.to_owned(), asked.clone());
+    }
+
+    /// Where the other peer connected from, or `None` for a relay.
+    #[cfg(feature = "unstable-hold")]
+    fn address(&self) -> Option<std::net::IpAddr> {
+        let paths = self.conn.paths();
+        let used = paths.iter().find(|path| path.selected);
+        crate::serve::came_from(used.and_then(|path| match &path.remote {
+            iroh::TransportAddr::Ip(addr) => Some(addr.ip()),
+            _ => None,
+        }))
+    }
+
+    /// The recipient's answer to a holder, and whether it lets it go on or signed
+    /// something. `None`: it says nothing, as an app without a key always does.
+    #[cfg(all(feature = "unstable-hold", not(target_family = "wasm")))]
+    async fn hold_presented(
+        &self,
+        host: &dyn Host,
+        asked: &super::hold::HoldMessage,
+        peer: &str,
+    ) -> Result<Option<(super::hold::HoldMessage, bool)>, Error> {
+        let key = host
+            .hold_key()
+            .filter(|k| k.public().to_string() == self.me);
+        let Some(key) = key else {
+            return Ok(None);
+        };
+        let auto = self.ours.policy == super::RoutePolicy::Auto;
+        let from = (peer, self.address());
+        let answer = host
+            .state()
+            .hold_presented(&key, auto, asked, from, crate::now_ms)
+            .await?;
+        let Some(answer) = answer else {
+            return Ok(None);
+        };
+        let ready = answer.state.as_deref() == Some("ready");
+        if let Some(pickup_id) = asked.pickup_id.as_ref().filter(|_| ready) {
+            self.expect(pickup_id, asked);
+        }
+        let done = answer.state.as_deref() != Some("later");
+        Ok(Some((answer, done)))
     }
 
     /// The holder's answer, and whether it reserved room. `None` if its app gave
@@ -456,12 +536,7 @@ impl Hub {
         peer: &str,
     ) -> Result<Option<(super::hold::HoldMessage, bool)>, Error> {
         use super::hold::Step;
-        let paths = self.conn.paths();
-        let used = paths.iter().find(|path| path.selected);
-        let address = crate::serve::came_from(used.and_then(|path| match &path.remote {
-            iroh::TransportAddr::Ip(addr) => Some(addr.ip()),
-            _ => None,
-        }));
+        let address = self.address();
         let (state, clock) = (host.state(), crate::now_ms);
         let (request, _question) = match state.hold_asked(asked, &self.me, peer, address, clock)? {
             Step::Say(reply) => return Ok(Some((*reply, false))),
@@ -854,9 +929,9 @@ impl Persistent {
         let auto = self.hub.ours.policy == super::RoutePolicy::Auto;
         let (mut tried, mut confirmed) = (Vec::new(), true);
         while let Some(due) = state.holding_due(key, &sender, auto, &tried, crate::now_ms())? {
-            let asked = Message::Hold(due.message.clone());
+            let asked = Message::Hold(Box::new(due.message.clone()));
             let answer = self.ask(&asked, |answer| match answer {
-                Message::Hold(answer) => Some(answer),
+                Message::Hold(answer) => Some(*answer),
                 _ => None,
             });
             let done = answer.await?.is_some_and(|a| a.confirms(&due.message));
@@ -878,10 +953,13 @@ impl Persistent {
         &self,
         asked: &super::hold::HoldMessage,
     ) -> Result<Option<super::hold::HoldMessage>, Error> {
-        self.ask(&Message::Hold(asked.clone()), |answer| match answer {
-            Message::Hold(answer) => Some(answer),
-            _ => None,
-        })
+        self.ask(
+            &Message::Hold(Box::new(asked.clone())),
+            |answer| match answer {
+                Message::Hold(answer) => Some(*answer),
+                _ => None,
+            },
+        )
         .await
     }
 
@@ -1020,6 +1098,95 @@ impl Persistent {
                 Some(placement) if placement.state == super::hold::HoldState::Stopping => {}
                 heard => return Ok(heard),
             }
+        }
+    }
+
+    /// Asks the other peer, a recipient, whether it signed how a held file ended
+    /// (§11.11). The holder tells it too, with [`settle_hold`](Self::settle_hold).
+    ///
+    /// `None`: it has no result, which says nothing about the file or the copy
+    /// at the holder.
+    ///
+    /// [`Error::Unsupported`] if the two did not both turn `x-peerdrop-hold` on,
+    /// or if the file is not for the other peer.
+    #[cfg(feature = "unstable-hold")]
+    pub async fn hold_result(
+        &self,
+        state: &State,
+        hold_id: &str,
+    ) -> Result<Option<super::hold::HoldPlacement>, Error> {
+        let negotiated = &self.hub.negotiated;
+        negotiated.require(capability::X_PEERDROP_HOLD)?;
+        let recipient = negotiated.peer().to_string();
+        let ours = state.hold_placement(hold_id)?;
+        if ours.is_none_or(|placement| placement.recipient != recipient) {
+            return Err(Error::Unsupported("a held file for this peer"));
+        }
+        let asked = super::hold::HoldMessage::look(hold_id, &self.hub.me);
+        let answer = self.ask_hold(&asked).await?;
+        // Nothing else that a recipient says counts.
+        match answer.filter(|answer| answer.state.as_deref() == Some("ended")) {
+            Some(answer) => Ok(state.hold_heard(&asked, &answer, crate::now_ms())?),
+            None => Ok(None),
+        }
+    }
+
+    /// Brings the other peer, a recipient, a file that this peer holds for it
+    /// (§11.11): one of [`State::held_for`]. Call it whenever the two meet, with
+    /// growing waits after `None` until the file is gone.
+    ///
+    /// `Some`: how the recipient ended it. That is signed and on disk, the sender
+    /// hears it from [`State`] when it asks, and the sealed copy is deleted.
+    /// `None`: it does not take the file now, and says no reason. An error of the
+    /// connection leaves it just as open.
+    ///
+    /// [`Error::Unsupported`] if the two did not both turn `x-peerdrop-hold` on,
+    /// or if this peer holds no such file for the other one.
+    #[cfg(all(feature = "unstable-hold", not(target_family = "wasm")))]
+    pub async fn deliver_hold(
+        &self,
+        state: &Arc<State>,
+        sender: &str,
+        hold_id: &str,
+    ) -> Result<Option<super::hold::Outcome>, Error> {
+        let negotiated = &self.hub.negotiated;
+        negotiated.require(capability::X_PEERDROP_HOLD)?;
+        let recipient = negotiated.peer().to_string();
+        let Some(delivery) = state.begin_delivery(sender, hold_id, &recipient)? else {
+            return Ok(None);
+        };
+        // One offer for each call, so that growing waits stay the app's.
+        let (mut offered, mut failed) = (false, None);
+        loop {
+            let Some(reply) = self.ask_hold(&delivery.present).await? else {
+                return failed.map_or(Ok(None), Err);
+            };
+            if let Some(outcome) = delivery.heard(&reply)? {
+                return Ok(Some(outcome));
+            }
+            let ready = reply.state.as_deref() == Some("ready") && !offered;
+            if !ready || !delivery.stands() {
+                return failed.map_or(Ok(None), Err);
+            }
+            offered = true;
+            let options = SendOptions {
+                delivery_id: delivery.present.pickup_id.clone(),
+                cancel: delivery.cancel.token(),
+                ..Default::default()
+            };
+            let items = vec![delivery.outgoing()?];
+            let sending = self.send_items(items, None, options, Some(hold_id.into()));
+            tokio::pin!(sending);
+            let mut look = n0_future::time::interval(Duration::from_secs(1));
+            // However it went, only the recipient says how the file ended.
+            failed = loop {
+                tokio::select! {
+                    sent = &mut sending => break sent.map_or_else(Some, |report| report.error),
+                    _ = look.tick() => if !delivery.stands() {
+                        delivery.cancel.cancel();
+                    }
+                }
+            };
         }
     }
 

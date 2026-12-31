@@ -312,6 +312,8 @@ pub struct State {
     pub(crate) strangers: Mutex<crate::v2::hold::Strangers>,
     #[cfg(feature = "unstable-hold")]
     pub(crate) uploads: Mutex<crate::v2::hold::Uploads>,
+    #[cfg(all(feature = "unstable-hold", not(target_family = "wasm")))]
+    pub(crate) pickups: Mutex<crate::v2::hold::Pickups>,
 }
 
 /// How many paged offers may run at once, and how many of them for strangers.
@@ -356,6 +358,8 @@ impl State {
             strangers: Mutex::default(),
             #[cfg(feature = "unstable-hold")]
             uploads: Mutex::default(),
+            #[cfg(all(feature = "unstable-hold", not(target_family = "wasm")))]
+            pickups: Mutex::default(),
         };
         // They hold names, so they go also if no large offer ever comes again.
         let _ = crate::v2::prune_manifests(&state);
