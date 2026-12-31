@@ -632,14 +632,20 @@ impl Model {
                 to.stop().await;
                 *to = Known::new(NAMES[pair.1]).await;
             }
+            // All three: a device that ran on would also dial the old port of the
+            // others, and another program of this computer may have it by now (#469).
             Op::Restart => {
-                // A code that was not made yet would end here.
-                to.kept_code().await;
-                to.stop().await;
-                let (home, key) = (to.device.person.home.clone(), to.device.key);
-                to.device = Device::start(NAMES[pair.1], home, key, None).await;
-                to.device.person.shares();
-                to.opened = None; // its screen is gone
+                for known in &mut self.known {
+                    // A code that was not made yet would end here.
+                    known.kept_code().await;
+                    known.stop().await;
+                }
+                for (known, name) in self.known.iter_mut().zip(NAMES) {
+                    let (home, key) = (known.device.person.home.clone(), known.device.key);
+                    known.device = Device::start(name, home, key, None).await;
+                    known.device.person.shares();
+                    known.opened = None; // its screen is gone
+                }
             }
         }
         self.check_stores()

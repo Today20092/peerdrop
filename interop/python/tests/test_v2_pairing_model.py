@@ -365,9 +365,13 @@ class PairingMachine(RuleBasedStateMachine):
             await device.stop()
             self.known[self.known.index(to)] = Known(await self._device(device.name))
         elif name == "restart":
-            await device.stop()
-            self._shares(await device.start())
-            to.opened = None  # its screen is gone
+            # All three: a device that ran on would also dial the old port of the others, and another
+            # program of this computer may have it by now (#469).
+            for known in self.known:
+                await known.device.stop()
+            for known in self.known:
+                self._shares(await known.device.start())
+                known.opened = None  # its screen is gone
         self._check_stores()
 
     def step(self, name: str, pair: tuple, people: People, opens: bool, older: int, unpairs: str | None = None):

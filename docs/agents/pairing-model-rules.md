@@ -2,9 +2,9 @@
 
 The Rust and Python model tests of pairing check the same rules (v2 §11.2 and
 §11.3). Assertion names match in both. Three devices pair by code and by QR
-code, offer files, fetch, probe, unpair, restart, and are set up anew with another key.
-Their people say yes or no, give labels, replace a device, or hang up while the
-other one thinks.
+code, offer files, fetch, probe, unpair, restart together, and are set up anew with
+another key. Their people say yes or no, give labels, replace a device, or hang up
+while the other one thinks.
 
 After every step the stored peers of all three devices must be the ones that the
 model expects, with the right labels.
