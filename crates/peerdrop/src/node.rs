@@ -851,9 +851,7 @@ impl Node {
             })) if no_direct_hint => return Err(NO_DIRECT_HINT),
             Ok(Err(error)) if incompatible(&error) => {
                 // Another way may still lead to the peer, so a retry may help.
-                let all =
-                    (!local_only || addr.addrs.len() == 1) && self.dialer.tried_all(&addr).await;
-                return Err(if all {
+                return Err(if self.dialer.tried_all(&addr, local_only).await {
                     Error::Incompatible
                 } else {
                     Error::connection(error)
@@ -1416,6 +1414,43 @@ mod tests {
         drop((busy, old));
         assert!(pending.reachable().is_empty());
         std::net::TcpListener::bind(local).unwrap();
+    }
+
+    /// Under `local_only` no address is tried alone, so another one, also if only
+    /// a lookup found it, may still lead to the peer.
+    #[tokio::test]
+    async fn a_local_stranger_is_the_answer_only_without_another_address() {
+        let local = || NodeOptions {
+            route_policy: RoutePolicy::LocalOnly,
+            ..NodeOptions::default()
+        };
+        let stranger = Node::start(local()).await.unwrap();
+        stranger.endpoint.set_alpns(vec![b"another app".to_vec()]);
+        let answers = crate::dial::tests::accept(&stranger.endpoint);
+        let sockets = stranger.endpoint.bound_sockets();
+        let port = sockets.iter().find(|s| s.is_ipv4()).unwrap().port();
+        let mut link = stranger.link(Mode::Push, None).await;
+        link.addrs = vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))];
+        let silent = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        for found in [None, silent.local_addr().ok()] {
+            let asks = Node::start(local()).await.unwrap();
+            if let Some(found) = found {
+                let lookup = iroh::address_lookup::memory::MemoryLookup::new();
+                lookup.add_endpoint_info(
+                    EndpointAddr::new(stranger.endpoint.id()).with_ip_addr(found),
+                );
+                asks.endpoint.address_lookup().unwrap().add(lookup);
+            }
+            let error = asks
+                .version(&link, Duration::from_secs(20))
+                .await
+                .unwrap_err();
+            let only = matches!(error, Error::Incompatible);
+            assert_eq!(only, found.is_none(), "{error:?}");
+            asks.close().await;
+        }
+        stranger.close().await;
+        answers.await.unwrap();
     }
 
     #[tokio::test]

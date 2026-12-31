@@ -85,10 +85,11 @@ impl Dialer {
     }
 
     /// Whether [`connect`](Self::connect) tried each way to the peer by itself,
-    /// or there is only one, so that no other one can be better.
+    /// or there is only one, so that no other one can be better. `together`: the
+    /// endpoint dialled them all at once instead.
     #[cfg(not(target_family = "wasm"))]
-    pub(crate) async fn tried_all(&self, addr: &EndpointAddr) -> bool {
-        self.alone.tried_all(&self.endpoint, addr).await
+    pub(crate) async fn tried_all(&self, addr: &EndpointAddr, together: bool) -> bool {
+        self.alone.tried_all(&self.endpoint, addr, together).await
     }
 
     /// Lets the last messages out, then ends the connections that were made to
@@ -148,7 +149,7 @@ mod alone {
     const MOST_WAYS: usize = 16;
     /// How long addresses that a lookup finds later are still tried, and how
     /// often to look for them.
-    pub(super) const LEARN: Duration = Duration::from_secs(10);
+    const LEARN: Duration = Duration::from_secs(10);
     const LOOK: Duration = Duration::from_secs(1);
 
     type BoxFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -232,13 +233,18 @@ mod alone {
             // Boxed, as an app that nests this deep in its own futures reaches the
             // recursion limit of the compiler, and it is rarely needed.
             let other: BoxFuture<'_, _> = Box::pin(async {
-                let tries = |learn| self.one_by_one(endpoint, &addr, alpn, &options, learn);
-                if refused.load(Ordering::Relaxed) {
-                    // There was an answer, so this does not wait for ever for a better one.
-                    let made = tokio::time::timeout(LEARN, tries(Duration::ZERO)).await;
-                    return made.ok().flatten().map(Ok);
+                // After a refusal, which can also come during the tries, this does
+                // not wait for ever for a better answer.
+                let limit = async {
+                    while !refused.load(Ordering::Relaxed) {
+                        tokio::time::sleep(LOOK).await;
+                    }
+                    tokio::time::sleep(LEARN).await;
+                };
+                tokio::select! {
+                    made = self.one_by_one(endpoint, &addr, alpn, &options, &refused) => made.map(Ok),
+                    () = limit => None,
                 }
-                tries(LEARN).await.map(Ok)
             });
             let conn = either(usual, other).await.and_then(|answer| answer)?;
             if let Some(relays) = &self.relays {
@@ -249,18 +255,18 @@ mod alone {
 
         /// Tries each address of the peer with nothing beside it, and gives the
         /// first connection. An endpoint keeps what it knows of a peer, so each
-        /// try needs its own.
+        /// try needs its own. Once `refused`, it looks for no more addresses.
         pub(super) async fn one_by_one(
             &self,
             endpoint: &Endpoint,
             addr: &EndpointAddr,
             alpn: &[u8],
             options: &ConnectOptions,
-            learn: Duration,
+            refused: &AtomicBool,
         ) -> Option<Connection> {
             let mut tried = BTreeSet::new();
             let mut tries = FuturesUnordered::new();
-            let learn = Instant::now() + learn;
+            let learn = Instant::now() + LEARN;
             loop {
                 let relays = self.relays.as_deref().filter(|relays| relays.free());
                 let found = endpoint.remote_info(addr.id).await;
@@ -279,6 +285,7 @@ mod alone {
                         }
                     }
                 }
+                let learns = !refused.load(Ordering::Relaxed) && Instant::now() < learn;
                 tokio::select! {
                     Some(made) = tries.next(), if !tries.is_empty() => {
                         if let Some((conn, own)) = made {
@@ -286,20 +293,25 @@ mod alone {
                             return Some(conn);
                         }
                     }
-                    () = tokio::time::sleep(LOOK), if Instant::now() < learn => {}
+                    () = tokio::time::sleep(LOOK), if learns => {}
                     else => return None,
                 }
             }
         }
 
-        pub(super) async fn tried_all(&self, endpoint: &Endpoint, addr: &EndpointAddr) -> bool {
+        pub(super) async fn tried_all(
+            &self,
+            endpoint: &Endpoint,
+            addr: &EndpointAddr,
+            together: bool,
+        ) -> bool {
             let free = self.relays.as_deref().is_some_and(Relays::free);
             let found = endpoint.remote_info(addr.id).await;
             let found = found.into_iter().flat_map(|info| info.into_addrs());
             let mut ways: BTreeSet<TransportAddr> = found.map(Into::into).collect();
             ways.extend(addr.addrs.iter().cloned());
             let alone = |way: &TransportAddr| way.is_ip() || (free && addr.addrs.contains(way));
-            ways.len() <= 1 || (ways.len() <= MOST_WAYS && ways.iter().all(alone))
+            ways.len() <= 1 || (!together && ways.len() <= MOST_WAYS && ways.iter().all(alone))
         }
 
         /// The endpoint of `conn` has to last as long as `conn` does.
@@ -487,7 +499,7 @@ pub(crate) mod tests {
     use iroh::endpoint::presets;
     use iroh::{RelayMode, TransportAddr};
 
-    use super::alone::{ALONE, LEARN};
+    use super::alone::ALONE;
     use super::*;
     use crate::private::Private;
     use crate::v2;
@@ -613,7 +625,7 @@ pub(crate) mod tests {
                 let ways = ways.iter().copied().map(TransportAddr::Ip);
                 let addr = EndpointAddr::from_parts(there.id(), ways);
                 let made = dialer.connect(addr.clone(), v2::ALPN, ConnectOptions::new());
-                (made.await, dialer.tried_all(&addr).await)
+                (made.await, dialer.tried_all(&addr, false).await)
             };
             // Alone, it ends the attempt at once.
             let (refused, all) = tokio::time::timeout(ALONE, dial(&[old])).await.unwrap();
@@ -628,6 +640,26 @@ pub(crate) mod tests {
         }
         there.close().await;
         accepted.await.unwrap();
+    }
+
+    /// The tries began before the refusal, which still limits them.
+    #[tokio::test]
+    async fn a_late_refusal_does_not_wait_for_a_silent_address() {
+        let stranger = endpoint(MemoryLookup::new()).await;
+        stranger.set_alpns(vec![b"another app".to_vec()]);
+        let answers = accept(&stranger);
+        let late = way_to(&stranger, ALONE + Duration::from_secs(1), true).await;
+        let silent = way_to(&stranger, Duration::ZERO, false).await;
+        let here = endpoint(MemoryLookup::new()).await;
+        let dialer = Dialer::new(here.clone());
+        let addr = EndpointAddr::from_parts(stranger.id(), [late, silent].map(TransportAddr::Ip));
+        let refused = dialer.connect(addr, v2::ALPN, ConnectOptions::new());
+        let refused = tokio::time::timeout(Duration::from_secs(20), refused).await;
+        assert!(incompatible(&refused.unwrap().unwrap_err()));
+        dialer.close().await;
+        here.close().await;
+        stranger.close().await;
+        answers.await.unwrap();
     }
 
     #[tokio::test]
@@ -732,10 +764,10 @@ pub(crate) mod tests {
         let addr = EndpointAddr::new(iroh::SecretKey::generate().public())
             .with_ip_addr(target)
             .with_relay_url(format!("https://{target}").parse().unwrap());
-        let options = ConnectOptions::new();
+        let (options, refused) = (ConnectOptions::new(), false.into());
         let tries = dialer
             .alone
-            .one_by_one(here.endpoint(), &addr, v2::ALPN, &options, LEARN);
+            .one_by_one(here.endpoint(), &addr, v2::ALPN, &options, &refused);
         let request = async {
             let (stream, _) = proxy.accept().await.unwrap();
             let mut line = String::new();
@@ -763,9 +795,9 @@ pub(crate) mod tests {
             let here = endpoint(MemoryLookup::new()).await;
             let dialer = Dialer::with_relays(here.clone(), Private::default(), None);
             let addr = EndpointAddr::new(there.id()).with_relay_url(url);
-            let options = ConnectOptions::new();
+            let (options, refused) = (ConnectOptions::new(), false.into());
             let alone = &dialer.alone;
-            let tries = alone.one_by_one(&here, &addr, v2::ALPN, &options, LEARN);
+            let tries = alone.one_by_one(&here, &addr, v2::ALPN, &options, &refused);
             let found = async {
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 if used {

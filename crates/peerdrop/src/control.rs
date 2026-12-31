@@ -38,10 +38,10 @@ pub enum Error {
     Declined(DeclineReason),
     #[error("the other peer does not support {0}")]
     Unsupported(&'static str),
-    /// Nothing that answered speaks a version of PeerDrop that this peer does,
+    /// Nothing that answered speaks a version of PeerDrop that this peer offered,
     /// and no other way led to the peer. What answered did not prove its key, so
     /// it can also be another program at an old address of the peer.
-    #[error("what answered there speaks no version of PeerDrop that this device does")]
+    #[error("what answered there speaks no version of PeerDrop that this device offered")]
     Incompatible,
     /// The route policies (v2 §5) leave no way to go, or none any more.
     #[error("no route that both devices allow: {0}")]
