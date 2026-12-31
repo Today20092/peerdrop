@@ -99,6 +99,24 @@ To add a rule:
 4. Add a plain regression test (or a short fixed sequence in the model) when
    the random short run does not always reach the fault.
 
+## Permission model tests
+
+The model tests of tokens work like the delivery model tests above, with
+`PERMISSION_MODEL_SEED` and `PERMISSION_MODEL_SECONDS`, and the nightly job
+`permission-model-nightly`. Their rules are in
+[permission-model-rules.md](permission-model-rules.md). Add a rule in the same
+four steps.
+
+```sh
+# Short fixed runs (part of normal checks; about 10 s each)
+cargo test --locked -p peerdrop --test v2_permission_model
+uv run --frozen --project interop/python pytest interop/python/tests/test_v2_permission_model.py -q
+
+# Long random runs
+PERMISSION_MODEL_SEED=123456 PERMISSION_MODEL_SECONDS=540 cargo test --locked -p peerdrop --test v2_permission_model permission_model_long -- --ignored --exact --nocapture
+PERMISSION_MODEL_SEED=123456 PERMISSION_MODEL_SECONDS=540 uv run --frozen --project interop/python pytest interop/python/tests/test_v2_permission_model.py::test_permission_model_long -q -s
+```
+
 ## Change kind -> proof -> CI -> minimum `repro-only` PR bar
 
 | Change kind | Exact local proof command(s) | CI coverage | Minimum `repro-only` PR bar |
