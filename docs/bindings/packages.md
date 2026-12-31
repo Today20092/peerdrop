@@ -132,8 +132,8 @@ Use a trusted executable and change versions only **between** calls.
 If the command reports an incompatible version, the client returns `unsupported`.
 If it cannot read a valid reply from `describe`, it returns `unconfirmed`.
 In both cases it stops before the operation, and an earlier transfer stays unsettled.
-A transfer that started and lost its answer also returns `unconfirmed`, and your
-app cannot tell the two apart. After either result, restore a compatible command
+A transfer that started and failed or lost its answer also returns `unconfirmed`,
+and your app cannot tell these apart. After either result, restore a compatible command
 if needed and check the same ID in the same home before sending again.
 See the [upgrade and rollback results](../protocol/compatibility/local-programs.md#nodejs-and-bun-after-a-rollback).
 
