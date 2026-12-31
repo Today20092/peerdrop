@@ -586,7 +586,11 @@ An app moving to the background can run `peerdrop pause ID --backgrounded` for e
 
 ## When it did not arrive
 
-The reply has a `reason` that never changes its name, and the `id` of the transfer. Go on with that id. What arrived is not sent again.
+The reply's `reason` has a stable name. Keep the same transfer `id` when you retry. PeerDrop skips files the receiver confirms it already has and can resume a partial file.
+
+If both programs stop mid-transfer, run `peerdrop check ID` once the receiver is back. If `recovery` is `confirm_copy`, the receiver may have part of a file or a complete copy. Check with the recipient first. Use `peerdrop retry ID --accept-copy` only if the owner agrees to risk a second copy.
+
+Approval covers one run of `retry`. If an approved retry cannot connect, or a retry times out waiting for an active transfer, exit code 6 tells you about that attempt only. A plain retry that cannot check an earlier delivery can return exit code 4 with `last_problem` set to `timeout`. Run `peerdrop check ID` when the receiver is back. If the transfer is still `active`, wait and check again. Each `confirm_copy` requires fresh approval.
 
 - For `connection_lost`, `timeout` or `items_failed`, follow [the recovery advice](#give-it-to-an-ai-agent). If `items.counts.skipped` is positive, stop and review the receiver's selection.
 - `no_route`: the `--route-policy` of one side allows no connection between these two, or your own relay does not answer. Get both on the same network, check your servers, or choose another route. If it was lost in the middle of a transfer, what arrived is kept, and `peerdrop retry ID` goes on from there.
