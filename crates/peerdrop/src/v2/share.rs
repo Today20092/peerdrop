@@ -1,6 +1,9 @@
 //! The peer that a `fetch` asks for files (§6.9), and what it counts (§8.4).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
+use n0_future::time::Instant;
 
 use super::persistent::{digests_pay, round_trip};
 use super::route::{CONTROL_PATH, reached};
@@ -16,6 +19,9 @@ use crate::serve::{ANSWER, TURN};
 use crate::token::{Operation, new_id};
 use crate::wire::{self, DeclineReason};
 
+/// How long a retry may read files that can go on without a digest (§7.2).
+const WHOLE: Duration = Duration::from_secs(60);
+
 impl Serving<'_> {
     /// Offers what `fetch` asks for, and sends what the other peer takes.
     pub(super) async fn fetch(
@@ -23,6 +29,7 @@ impl Serving<'_> {
         fetch: &Fetch,
         negotiated: &Negotiated,
     ) -> Result<Handled, Error> {
+        let asked = Instant::now();
         let declined = |reason| Ok(Handled::Declined(reason));
         let id = &fetch.transfer_id;
         let token = match self.prove(fetch.auth.as_ref(), Operation::Fetch, id, negotiated) {
@@ -74,9 +81,21 @@ impl Serving<'_> {
                 && known.ends().count() == outgoing.len()
                 && known.matches(outgoing.iter().map(|o| &o.item))
         });
-        if known.is_some() {
-            // The receiver may then fetch only what it lacks (§7.4).
-            outgoing = self.host.digest(outgoing).await;
+        if let Some(known) = &known {
+            let ranges = negotiated.has(capability::BAO_RANGES);
+            let digested = self.digest_again(
+                id,
+                outgoing,
+                |id| ranges && known.in_ranges(id),
+                ways,
+                asked,
+            );
+            outgoing = match digested.await? {
+                Asked::Yes(outgoing) => outgoing,
+                Asked::No(reason) => return declined(reason),
+                Asked::Withdrawn => return Ok(Handled::Over),
+                Asked::Lost => return Ok(Handled::Lost),
+            };
         } else if negotiated.has(capability::BAO_RANGES) {
             outgoing = self.host.digest_first_offer(outgoing).await;
             if let Some(within) = digests_pay(round_trip(self.conn), negotiated, &outgoing) {
@@ -176,6 +195,42 @@ impl Serving<'_> {
             self.conn.close(Close::Done.into(), b"");
         }
         Ok(Handled::Over)
+    }
+
+    /// Lets the host read the files of a retry for their digests, so that the
+    /// receiver may fetch only what it lacks (§7.4). First those that came
+    /// `in_ranges`, which count for nothing without one. `asked` is when the
+    /// receiver began to wait.
+    async fn digest_again(
+        &mut self,
+        id: &str,
+        outgoing: Vec<Outgoing>,
+        in_ranges: impl Fn(&str) -> bool,
+        ways: Ways<'_>,
+        asked: Instant,
+    ) -> Result<Asked<Vec<Outgoing>>, Error> {
+        let ids = outgoing.iter().map(|o| o.item.id.clone());
+        let order: HashMap<_, _> = ids.zip(0..).collect();
+        let (ranged, whole): (Vec<_>, Vec<_>) =
+            outgoing.into_iter().partition(|o| in_ranges(&o.item.id));
+        let mut all = Vec::with_capacity(order.len());
+        for (items, most) in [(ranged, ANSWER), (whole, WHOLE)] {
+            if items.is_empty() {
+                continue;
+            }
+            // The offer may still wait for the attempt before it, and has to
+            // arrive.
+            let left = ANSWER.saturating_sub(asked.elapsed());
+            let within = left.saturating_sub(2 * TURN).min(most);
+            let digesting = self.host.digest_again(items, within);
+            let digesting = Box::pin(async { Ok(digesting.await) });
+            match self.wait(id, digesting, ways, left).await? {
+                Asked::Yes(items) => all.extend(items),
+                other => return Ok(other),
+            }
+        }
+        all.sort_by_key(|o| order.get(&o.item.id).copied());
+        Ok(Asked::Yes(all))
     }
 }
 

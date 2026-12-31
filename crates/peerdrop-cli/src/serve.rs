@@ -653,9 +653,8 @@ impl Host for CliHost {
         })
     }
 
-    fn digest(&self, items: Vec<Outgoing>) -> BoxFuture<Vec<Outgoing>> {
-        // The fetch waits for the offer at most 11 minutes (v2 §3.4).
-        self.digests(items, Duration::from_secs(60))
+    fn digest_again(&self, items: Vec<Outgoing>, within: Duration) -> BoxFuture<Vec<Outgoing>> {
+        self.digests(items, within)
     }
 
     fn shared(&self, peer: String, report: SendReport) {
