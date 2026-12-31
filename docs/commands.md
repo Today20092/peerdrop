@@ -609,7 +609,7 @@ Unless you bind to loopback or pass `--no-port-mapping`, the relay asks the rout
 peerdrop relay run --name relay.example.org --save --upload-mbit 10
 ```
 
-For 10 Mbit/s it suggests a total of 1,250,000 bytes per second, 625,000 for one device and 32,000,000,000 bytes a month. The relay counts each byte twice, in and out, so this total uses at most half of your upload. The cap lasts for about 7 hours a month at that rate, and it is never above the default of `100G`. If your provider allows less data, choose a lower cap.
+For 10 Mbit/s it suggests a total of 1,250,000 bytes per second, 625,000 for one device and 32,000,000,000 bytes a month. The relay counts each byte twice, in and out, so files that pass through use about half of your upload. The cap lasts for about 7 hours a month at that rate, and it is never above the default of `100G`. If your provider allows less data, choose a lower cap.
 
 This is a suggestion. The command sets none of these limits, sends no test traffic and does not keep the speed. To use them, stop the relay and run it again with `--total-rate`, `--device-rate`, `--cap`, `--cap-period month` and `--save`.
 
@@ -647,7 +647,7 @@ The program has no seed built in yet. Name one with `--relay-seed FILE`. A seed 
 
 The full link names the current relay first and one other volunteer if available. The other device needs no seed. Following the link can contact both relays, so both operators may see the connection. A QR code takes the first relay that fits. If the current relay's address is too long, the code can name only the backup. Share the full link to keep both.
 
-If a relay stops, a running device can move to another one. In one test on a single Linux machine, a send with three attempts finished 36 seconds after its relay stopped. After `connection_lost` or `no_route`, use `peerdrop retry ID` to continue the same delivery. The original link can reach the other relay if the receiver moved there. An older link or a QR code may name only the lost relay. [Measurements](benchmarks/relay-candidates.md).
+If a relay dies during a transfer, the next attempt goes on over the other relay of the link, from what arrived. In tests on one computer that took about 6 seconds for a relay that stopped and about 8 for one that went silent. After `connection_lost` or `no_route`, use `peerdrop retry ID` to continue the same delivery. The original link can reach the other relay if the receiver moved there. An older link or a QR code may name only the lost relay. [Measurements](benchmarks/relay-candidates.md).
 
 **What a relay sees.** Which device ids connect, from which IP addresses, when and how many bytes. It never sees file names or content: those are encrypted between the two devices. A relay that misbehaves can drop or delay traffic, and nothing more. The relay's own key is in `relay/key` of the home: a secret.
 
@@ -680,6 +680,9 @@ Approval covers one run of `retry`. If an approved retry cannot connect, or a re
 
 - For `connection_lost`, `timeout` or `items_failed`, follow [the recovery advice](#give-it-to-an-ai-agent). If `items.counts.skipped` is positive, stop and review the receiver's selection.
 - `no_route`: the `--route-policy` of one side allows no connection between these two, or your own relay does not answer. Get both on the same network, check your servers, or choose another route. If it was lost in the middle of a transfer, what arrived is kept, and `peerdrop retry ID` goes on from there.
+- `unsupported`, exit code 3: `message` says which of two cases it is.
+  - What answered there speaks no PeerDrop version that yours offered. It did not prove who it is, so it can also be another program at an old address of the device. Start or update PeerDrop there, then run `peerdrop retry ID`. Up to version 0.3.2 this was `connection_lost` with exit code 6, and the command tried again by itself.
+  - The other device answered that it cannot do this, or can take none of the items.
 - `unconfirmed`: run `peerdrop check ID`. It asks the receiver and sends nothing.
 - `token_invalid`, `token_expired` or `token_used_up`: the link is over. Ask for a new one.
 - `user_declined`: a person said no. Stop.
@@ -708,7 +711,7 @@ peerdrop send ./backup.tar --to inbox.secret --trace-out trace.jsonl
 
 `doctor` checks this computer and its network, and says what is wrong. `--trace-out` writes what happens in one transfer to a new file; `fetch`, `retry` and `serve` have it too. Both hold only numbers and words from a fixed list. Peers and transfers are numbered. There is no name, address, id, link, token or file name in them, so you can put them in a [bug report](https://github.com/Today20092/peerdrop/blob/main/docs/report-a-bug.md). Don't post other output: it names your files and devices.
 
-`doctor.connections` counts outgoing `send` and `fetch` attempts, including retries, even without a trace. Each connected session counts once under its last observed path (`loopback`, `private`, `shared`, `public`, `relay` or `volunteer_relay`). This includes a retry that checks a receipt and stops before another offer. If the session connected but the path is unknown, it counts under `other`. A failed dial counts under `no_route`, `timeout` or `connection_lost`. A relay that gives way to a direct path adds one to `relay_to_direct` separately.
+`doctor.connections` counts outgoing `send` and `fetch` attempts, including retries, even without a trace. Each connected session counts once under its last observed path (`loopback`, `private`, `shared`, `public`, `relay` or `volunteer_relay`). This includes a retry that checks a receipt and stops before another offer. If the session connected but the path is unknown, or what answered speaks no common PeerDrop version, it counts under `other`. A failed dial counts under `no_route`, `timeout` or `connection_lost`. A relay that gives way to a direct path adds one to `relay_to_direct` separately.
 
 `direct_percent` is the share of known final paths that were direct, rounded down to a whole percent, or zero if none are known. Failed dials, unknown paths and path changes stay out of the denominator. The owner-only file `$PEERDROP_HOME/connections.json` holds only eleven lifetime counts (at most 232 bytes). Remove it between transfers to start over. If it cannot be read, `connections` is `null`. A failure to save counts leaves the transfer alone. Nothing is sent automatically.
 

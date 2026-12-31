@@ -68,9 +68,10 @@ async def answer(serving, fetch) -> bool:
     except TimeoutError:
         raise Declined("busy") from None
     try:
-        if token:  # it may have gone, or run out, while this waited
-            if not store.read("tokens", token):
-                raise Declined("token_invalid")
+        # They may have ended, or the token run out, while this read the files and waited.
+        if reason := shared.Ways(peer, token, paired).ended():
+            raise Declined(reason)
+        if token:
             peer._admit(record, "fetch")
         with peer._use(token, record, holder, delivery, items) as sending.spend:
             if not known:

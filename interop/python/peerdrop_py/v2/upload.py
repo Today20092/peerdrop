@@ -5,7 +5,7 @@ import os
 import secrets
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from blake3 import blake3
 
 from ..rules import Declined, ItemFailed, read_file_body
@@ -168,11 +168,15 @@ class Upload:
 
         try:
             await read_file_body(read, header.body_len, item, header.offset, hasher, write)
+            await self.checkpoint(digest=hasher.hexdigest())
         except BaseException:
             if self.name in self.room._writing and (self.dirty or self.credit):
-                await self.checkpoint()
+                saving = asyncio.create_task(self.checkpoint())
+                while not saving.done():  # a `pause` often comes right behind the end of the stream
+                    with suppress(asyncio.CancelledError):
+                        await asyncio.wait({saving})
+                saving.result()
             raise
-        await self.checkpoint(digest=hasher.hexdigest())
 
 
 class SealedReader:

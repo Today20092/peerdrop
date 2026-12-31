@@ -1,15 +1,62 @@
 //! Which networks this device is attached to (v2 §9.1).
 
-use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 
+use iroh::endpoint::{Builder, PortmapperConfig};
 use netdev::Interface;
 use netdev::interface::types::InterfaceType;
 use netdev::ipnet::IpNet;
+
+use crate::control::Error;
 
 /// How long an answer of the system stands in for a new one: no longer than
 /// between two looks of a transfer that may not leave its networks (§5.1), or
 /// it would learn late that one is gone.
 const FRESH: std::time::Duration = crate::v2::route::LOOK;
+
+/// Whether nothing of this process may listen where another device can reach it.
+/// A test asks for that with `PEERDROP_TEST_LOOPBACK`, which only debug builds
+/// know. Every new socket has to go by this, [`held`] or [`hold`].
+pub(crate) fn loopback_only() -> bool {
+    #[cfg(debug_assertions)]
+    return std::env::var_os("PEERDROP_TEST_LOOPBACK").is_some();
+    #[cfg(not(debug_assertions))]
+    false
+}
+
+/// Where to bind for `addr`. Under [`loopback_only`], "all addresses" become
+/// loopback, and any other address is refused.
+pub(crate) fn held(addr: SocketAddr) -> std::io::Result<SocketAddr> {
+    let ip = addr.ip().to_canonical();
+    if !loopback_only() || ip.is_loopback() {
+        return Ok(addr);
+    }
+    if ip.is_unspecified() {
+        return Ok((Ipv4Addr::LOCALHOST, addr.port()).into());
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "PEERDROP_TEST_LOOPBACK is set, so nothing may listen on another address than loopback",
+    ))
+}
+
+/// Keeps an endpoint to loopback under [`loopback_only`], also if `builder`
+/// chose other addresses before. With the value `relays` it gets no IP socket
+/// at all: a relay is the only way.
+pub(crate) fn hold(builder: Builder, port: u16) -> Result<Builder, Error> {
+    if !loopback_only() {
+        return Ok(builder);
+    }
+    let builder = builder
+        .portmapper_config(PortmapperConfig::Disabled)
+        .clear_ip_transports();
+    if std::env::var_os("PEERDROP_TEST_LOOPBACK").is_some_and(|how| how == "relays") {
+        return Ok(builder);
+    }
+    builder
+        .bind_addr((Ipv4Addr::LOCALHOST, port))
+        .map_err(Error::connection)
+}
 
 /// The local networks at one moment, each with its interface index (the
 /// scope id for a link-local IPv6 address), or 0 if unknown.

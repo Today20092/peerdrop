@@ -382,6 +382,15 @@ async fn run(cli: Cli) -> Result<Reply> {
 
 async fn dispatch(home: &Home, command: Command) -> Result<Reply> {
     let home = home.clone();
+    // These open sockets of their own, on all addresses.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("PEERDROP_TEST_LOOPBACK").is_some()
+        && let Command::Localsend(_) | Command::Wormhole(_) | Command::Sendme(_) | Command::Relay(_) =
+            command
+    {
+        let message = "PEERDROP_TEST_LOOPBACK is set, and this command can't be kept to loopback";
+        return Err(Reply::fail(Exit::Usage, "usage", message));
+    }
     match command {
         Command::Send(args) => transfer::send(&home, args).await,
         Command::Fetch(args) => transfer::fetch(&home, args).await,

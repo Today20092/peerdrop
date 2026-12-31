@@ -2,7 +2,7 @@
 
 **Direction agreed for [#187](https://github.com/Today20092/peerdrop/issues/187), 2026-12-27.**
 Anyone can contribute infrastructure. No single operator should be indispensable.
-After v2.0 freezes, build and test an **opt-in HTTPS volunteer ring** using **Rendezvous
+Version 2.0 is frozen, so build and test an **opt-in HTTPS volunteer ring** using **Rendezvous
 Hashing (HRW)** over the signed CRDT volunteer directory ([§11.8](../peerdrop-v2.md#118-volunteer-relays-x-relay-list))
 so two strangers on different networks can meet by voice — from native apps or browsers — with
 no account, shared link, or project-operated server. A group may explicitly choose an
@@ -37,8 +37,9 @@ See the full comparison and verified sources in [research-dht-rendezvous-2026-12
 - **Fast convergence (< 300 ms vs. seconds/minutes):** clients already hold the compact
   (≤512 entries) CRDT-merged volunteer list (`relays.rs`), so lookup is a single parallel HTTPS
   round-trip instead of multi-hop DHT routing.
-- **3-guess DoS protection:** an HTTPS rendezvous node can enforce a 2-party **crowded-room**
+- **Less exposure to scrapers:** an HTTPS rendezvous node can enforce a 2-party **crowded-room**
   cap (like Magic Wormhole's mailbox) instead of exposing a listener's address to every DHT node.
+  A scraper who asks before the real caller still gets the hint.
 - **Shared signaling for `#166`:** the same opt-in HTTPS ring can carry bounded WebRTC SDP
   offers for direct browser transfers without introducing a second directory.
 
@@ -49,8 +50,8 @@ See the full comparison and verified sources in [research-dht-rendezvous-2026-12
    `seed.json` + HTTPS mirrors, editable without a software update) and merges signed entries
    via §11.8 CRDT anti-entropy (`merge` / `difference`).
 2. **Deterministic HRW placement (`W = 3`, `R = 5` sloppy quorum):**
-   - The listener picks a random public locator (compare 1–999 vs. a 6-digit `1..=999999`
-     locator in simulation; 6 digits cut 100-concurrent collision risk from 9.44% to 0.0099%).
+   - The listener picks a random public locator of two numbers from 1 to 999, such as `417-829`.
+     These 998,001 values cut the collision risk of 100 meetings at once from 9.44% to 0.0099%.
    - Using **Rendezvous Hashing (HRW)** over `BLAKE3("peerdrop/hrw/v1\0" || namespace || locator || time_bucket || node_key)`,
      the listener selects the top **`W = 3`** opt-in rendezvous nodes from **distinct IPv4 `/24`
      and IPv6 `/48` subnets** and registers an ephemeral contact hint in parallel.
@@ -61,8 +62,13 @@ See the full comparison and verified sources in [research-dht-rendezvous-2026-12
    - Because HRW moves only `1/N` of keys on a membership change, the joiner queries its top
      **`R = 5`** distinct-subnet HRW nodes **in parallel** (checking adjacent 10-minute buckets
      near boundaries for clock skew).
+   - [Measured](../../research-dht-rendezvous-2026-12-27.md#how-often-two-devices-meet),
+     two devices whose lists are 75% alike met in 98.7% of tries with 100 volunteers. After one
+     of the three nodes was lost they met in 93.9%, and after two in 73.6%. With equal lists
+     they always met. These numbers replace the earlier claim of more than 99%.
    - Identical hints collapse to one candidate. Conflicting live hints stop the meeting
-     fail-closed — never try the PAKE words against multiple candidates.
+     fail-closed — never try the PAKE words against multiple candidates. So one bad node can
+     stop a meeting: if 5% of volunteers are bad, 23% of meetings ask one.
    - Each node enforces a **2-party room cap** (refusing a 3rd caller as crowded) and drops
      hints immediately on release or 10-minute expiry.
 4. **Endpoint verification & transfer:**
@@ -270,8 +276,11 @@ nothing. Each exchange tests one code. This depends on the unreviewed cryptograp
 
 **Stopping a meeting is much easier than guessing.** Three connections use up a code. On the
 public volunteer ring, each rendezvous node enforces a **2-party crowded-room cap** (refusing a
-3rd caller) and per-source rate limits so blind internet scanners cannot harvest hints and burn
-all 3 guesses. On a private service, the group access token restricts lookups to group members.
+3rd caller), per-source rate limits and a large locator. These slow a blind scanner down, but the
+limits count per node: at 120 lookups a minute each, [100 nodes give away 12% of the locators](../../research-dht-rendezvous-2026-12-27.md#3-converging-on-spoken-codes-under-churn-187)
+in the ten minutes of a code. The cap does not stop one who asks before the real caller: that one
+can burn all 3 guesses. Settle this before a public trial.
+On a private service, the group access token restricts lookups to group members.
 
 A bad node can also refuse, delay, or return a wrong hint. A wrong hint cannot pass the words
 without a right guess, and the exchange binds both peer IDs, so relaying messages between the
@@ -286,7 +295,7 @@ and [server `b0c1b82`](https://github.com/magic-wormhole/magic-wormhole-mailbox-
 | --- | --- | --- |
 | Operator | Default central mailbox server (replaceable by flag). | Volunteer ring via §11.8 signed CRDT list + HRW (`W=3 / R=5`); optional private group service. |
 | Namespace | An [AppID](https://github.com/magic-wormhole/magic-wormhole-protocols/blob/566ee9e9a20f251256cf8b343ec3bbcb599efecd/server-protocol.md#application-ids) that both sides use. | Explicit namespace / group selected locally before any network contact. |
-| Slot | A [nameplate](https://github.com/magic-wormhole/magic-wormhole-protocols/blob/566ee9e9a20f251256cf8b343ec3bbcb599efecd/server-protocol.md#nameplates) (1–999, then longer). | Public ring: larger locator (e.g. 6 digits) + 10-min bucket. Private group: 1–999 allocated atomically. |
+| Slot | A [nameplate](https://github.com/magic-wormhole/magic-wormhole-protocols/blob/566ee9e9a20f251256cf8b343ec3bbcb599efecd/server-protocol.md#nameplates) (1–999, then longer). | Public ring: two numbers of 1–999, such as `417-829`, + 10-min bucket. Private group: 1–999 allocated atomically. |
 | Third device | The server [records it as crowded](https://github.com/magic-wormhole/magic-wormhole-protocols/blob/566ee9e9a20f251256cf8b343ec3bbcb599efecd/server-protocol.md#mailboxes) and refuses it. | Adopted: each HTTPS rendezvous node enforces a 2-party crowded-room cap, plus endpoint 3-guess durability. |
 | Data | Mailbox carries encrypted PAKE & transit messages. | Bounded contact hint only (or bounded WebRTC signaling hint for `#166`); PAKE runs endpoint-to-endpoint. |
 | Expiry | Unused channels pruned after ~11 minutes. | At most 10 minutes, never extended; memory-only state. |
@@ -306,7 +315,9 @@ and implementation. Use generated files and disposable homes on separate network
    operators after registration and before lookup, and introduce a newly joined volunteer on
    only one side. Require a successful match via parallel `R = 5` lookup, ephemeral `peer_id`
    isolation, endpoint PAKE authentication, receiver approval, and verified delivery. Repeat
-   Rust to Python and Python to Rust with fresh state. Also remove one starting-contact
+   Rust to Python and Python to Rust with fresh state. If the two devices' choices share no live
+   volunteer, which [the measured placement](../../research-dht-rendezvous-2026-12-27.md#how-often-two-devices-meet)
+   allows, record it and try again with a new code. Also remove one starting-contact
    provider before first launch.
 3. Verify a third uninvited caller hitting the same slot gets a **crowded-room** refusal and
    cannot exhaust the listener's 3 endpoint guesses.
@@ -331,20 +342,20 @@ and two clients (Rust and text-only Python). Off by default, behind its own swit
 | `local_only` on either side; public ring with `private_only` | The directory's own count shows zero requests from that side |
 | Two private services, or two groups, that differ | No answer from the other one, and no second try elsewhere |
 | Outage, cancel, expired code, crowded room, conflicting hints, node restart | The attempt ends cleanly with a reason. No fallback, no reuse |
-| 1-of-3 replica drop + 25% membership list churn | Parallel `R = 5` HRW lookup still converges in < 1 s |
+| 1-of-3 replica drop + 25% membership list churn | Parallel `R = 5` HRW lookup ends in < 1 s, and meets as often as [measured](../../research-dht-rendezvous-2026-12-27.md#how-often-two-devices-meet) |
 | Three wrong guesses, then a restart of the listener | No fourth guess |
 | `direct_only` behind two NATs | It fails and says why. No file byte on a relay |
 | A look at the node's memory, logs and both traces | No words, `pdt_` token, long-lived `peer_id` (public `x-short-code`), file name or metadata |
 
 Before promotion: bundle this with [#169](https://github.com/Today20092/peerdrop/issues/169)
-(codes/pairing) and `x-relay-list` into one [security review](../../extensions.md#promote-it) after v2.0 freezes,
+(codes/pairing) and `x-relay-list` into one [security review](../../extensions.md#promote-it)
 and satisfy [the extension rules](../../extensions.md#promote-it).
 
 ## Where #187 stands
 
 | Criterion | State |
 | --- | --- |
-| Opt-in HTTPS volunteer ring (HRW `W=3/R=5`, crowded room, ephemeral ID) + optional private group | **Direction agreed (2026-12-27), superseding the private-only comment.** Ready to specify schema & offline churn simulation after v2.0 freezes. |
+| Opt-in HTTPS volunteer ring (HRW `W=3/R=5`, crowded room, ephemeral ID) + optional private group | **Direction agreed (2026-12-27), superseding the private-only comment.** [Placement measured](../../research-dht-rendezvous-2026-12-27.md#how-often-two-devices-meet) without a network. The internal [design review](https://github.com/Today20092/peerdrop/issues/187) of 2026-12-31 lets the build start. |
 | Global relay proximity/throughput selection & volunteer onboarding (`#106`, `#108`) | Aligned in [research-dht-rendezvous-2026-12-27.md](../../research-dht-rendezvous-2026-12-27.md): QUIC NAT assist, LE IP certs, 50 ms buckets, Peak EWMA, dual-relay failover. |
 | Policy before lookup, refusals, one use, expiry and attempt counts | Covered by the design, the offline table and the endpoint tests. No real directory node or client yet. |
 | Experiment, schema, fixtures, fresh installs without project services, bundled security review | **Open.** No deployment or v2.0 wire change. |
@@ -353,6 +364,7 @@ and satisfy [the extension rules](../../extensions.md#promote-it).
 
 ```sh
 uv run --frozen --project interop/python pytest -q interop/python/tests/test_rendezvous_cases.py
+uv run --frozen --project interop/python pytest -q interop/python/tests/test_rendezvous_placement.py
 uv run --frozen --project interop/python pytest -q interop/python/tests/test_v2_code.py -k 'lockout_and_restarts or kept_session_send_once or works_once_for_one_of_two'
 ```
 
@@ -370,9 +382,11 @@ This tests a possible single-host primitive without sleeping, issuing codes or
 selecting a production database. It does not measure throughput, random
 selection, network failures, clock recovery or a crash during a write.
 
-The second command runs existing endpoint tests with generated inputs. On 2026-12-27
+The second command computes the [placement table](../../research-dht-rendezvous-2026-12-27.md#how-often-two-devices-meet) again. It uses hashes only.
+
+The third command runs existing endpoint tests with generated inputs. On 2026-12-27
 the first gave 39 passes, including a public outage and a collision with a private
-alternative available. The second gave 3 passes. Neither runs a real directory node.
+alternative available. The third gave 3 passes. None of the three runs a real directory node.
 
 [Relay hosting](https://github.com/Today20092/peerdrop/issues/106) and
 [relay policy](https://github.com/Today20092/peerdrop/issues/108) confer no approval for a

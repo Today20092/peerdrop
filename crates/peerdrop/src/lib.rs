@@ -19,6 +19,8 @@ mod dial;
 #[cfg(not(target_family = "wasm"))]
 mod dir;
 #[cfg(not(target_family = "wasm"))]
+mod failover;
+#[cfg(not(target_family = "wasm"))]
 mod folder;
 #[cfg(not(target_family = "wasm"))]
 mod lan;

@@ -126,6 +126,14 @@ required-features = ["unstable-hold"]
 name = "v2_hold_give"
 required-features = ["unstable-hold"]
 
+[[example]]
+name = "hold"
+required-features = ["unstable-hold"]
+
+[[test]]
+name = "hold_example"
+required-features = ["unstable-hold"]
+
 [[test]]
 name = "lan"
 required-features = ["lan-tcp"]

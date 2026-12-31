@@ -83,6 +83,7 @@ For human contributors and coding agents opening fixes or `repro-only` draft PRs
 - [Verification map](agents/VERIFICATION.md): exact local proof command and CI gate per change kind
 - [Hold model rules](agents/hold-model-rules.md): the rules that the Rust and Python model tests of `x-peerdrop-hold` check
 - [Delivery model rules](agents/delivery-model-rules.md): the rules that the Rust and Python resuming-delivery model tests check
+- [Permission model rules](agents/permission-model-rules.md): the rules that the Rust and Python model tests of tokens check
 - [Autopilot and parallel agents](agents/AUTOPILOT.md): isolated homes/ports, who reviews and merges a pull request, and safely finishing external fork PRs
 - [Issue tracker](agents/issue-tracker.md) and [triage labels](agents/triage-labels.md): GitHub conventions and PR triage
 - [Domain docs](agents/domain.md) and [ADRs](adr/README.md): vocabulary rules (`GLOSSARY.md`) and decision index

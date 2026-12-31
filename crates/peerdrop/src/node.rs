@@ -18,7 +18,8 @@ use n0_future::{StreamExt, join_all};
 use crate::ALPN;
 use crate::client::{Probed, Session};
 use crate::control::Error;
-use crate::dial::{Dialer, unanswered};
+use crate::dial::{Dialer, incompatible, unanswered};
+use crate::failover;
 use crate::lan::Lan;
 use crate::link::{Link, Mode};
 use crate::nearby::Nearby;
@@ -169,9 +170,11 @@ pub struct Node {
     internet: bool,
     route: Ours,
     volunteers: Arc<[iroh::RelayUrl]>,
-    dialer: Dialer,
+    pub(crate) dialer: Dialer,
     pub(crate) warm: Arc<v2::warm::Warm>,
     follow: Option<Arc<n0_future::task::AbortOnDropHandle<()>>>,
+    /// Has the relays measured again, though the home relay seems connected.
+    pub(crate) doubt: Arc<tokio::sync::Notify>,
     /// Local networks and the requested port, even while IPv4 is absent.
     lan: Option<(Lan, Option<u16>)>,
     #[cfg(feature = "lan-tcp")]
@@ -356,24 +359,18 @@ impl Node {
                 )
                 .map_err(Error::connection)?;
         }
-        // Interop tests use the real command and examples, with no LAN listeners.
-        #[cfg(debug_assertions)]
-        if std::env::var_os("PEERDROP_TEST_LOOPBACK").is_some() {
-            builder = builder
-                .portmapper_config(PortmapperConfig::Disabled)
-                .clear_ip_transports()
-                .bind_addr((Ipv4Addr::LOCALHOST, options.port.unwrap_or(0)))
-                .map_err(Error::connection)?;
-        }
+        let builder = crate::lan::hold(builder, options.port.unwrap_or(0))?;
         let endpoint = builder.bind().await.map_err(Error::connection)?;
         private.look_up(&endpoint, &relays)?;
+        let doubt = Arc::<tokio::sync::Notify>::default();
         Ok(Self {
             #[cfg(target_os = "linux")]
             pinned: lan.is_some().then(|| keep_pinned(&endpoint)).transpose()?,
             lan: lan.map(|networks| (networks, options.port)),
             #[cfg(feature = "lan-tcp")]
             tcp: None,
-            follow: backup.map(|map| follow_home(&endpoint, map)),
+            follow: backup.map(|map| follow_home(&endpoint, map, doubt.clone())),
+            doubt,
             dialer: Dialer::with_relays(endpoint.clone(), options.private.clone(), relay_proxy),
             warm: Arc::default(),
             endpoint,
@@ -833,14 +830,17 @@ impl Node {
         let no_direct_hint = policy == RoutePolicy::DirectOnly && addr.is_empty();
         let others = alpns[1..].iter().map(|alpn| alpn.to_vec()).collect();
         let options = ConnectOptions::new().with_additional_alpns(others);
+        let several = addr.relay_urls().nth(1).is_some();
+        let dialled = several.then(|| addr.clone());
         let connecting = async {
             // Its sockets on both sides stay on their own network.
             // shortcut: no address is tried alone; add it if a device on two networks needs it.
             if local_only {
-                let connecting = self.endpoint.connect_with_opts(addr, alpns[0], options);
+                let to = addr.clone();
+                let connecting = self.endpoint.connect_with_opts(to, alpns[0], options);
                 return Ok(connecting.await?.await?);
             }
-            self.dialer.connect(addr, alpns[0], options).await
+            self.dialer.connect(addr.clone(), alpns[0], options).await
         };
         let conn = match tokio::time::timeout(within, connecting).await {
             Ok(Ok(conn)) => Connection::from(conn),
@@ -848,6 +848,14 @@ impl Node {
                 source: ConnectWithOptsError::NoAddress { .. },
                 ..
             })) if no_direct_hint => return Err(NO_DIRECT_HINT),
+            Ok(Err(error)) if incompatible(&error) => {
+                // Another way may still lead to the peer, so a retry may help.
+                return Err(if self.dialer.tried_all(&addr, local_only).await {
+                    Error::Incompatible
+                } else {
+                    Error::connection(error)
+                });
+            }
             Ok(Err(error)) if !nowhere && !unanswered(&error) => {
                 return Err(Error::connection(error));
             }
@@ -865,6 +873,9 @@ impl Node {
             }
         };
         self.stay_local(&conn);
+        if let Some(addr) = dialled {
+            failover::watch_dialled(self, &conn, addr);
+        }
         Ok(conn)
     }
 
@@ -921,6 +932,8 @@ impl Node {
 
     async fn answer(&self, host: Arc<dyn Host>, server: Server) {
         let handshakes = Handshakes::default();
+        let several = self.follow.is_some();
+        let _watching = several.then(|| failover::watch_served(self, &server));
         while let Some(incoming) = self.endpoint.accept().await {
             // Not even a refusal leaves the local network.
             if self.route.policy == RoutePolicy::LocalOnly
@@ -969,7 +982,11 @@ impl Node {
 }
 
 /// Ask for fresh measurements while the home relay cannot be reached.
-fn follow_home(endpoint: &Endpoint, map: RelayMap) -> Arc<n0_future::task::AbortOnDropHandle<()>> {
+fn follow_home(
+    endpoint: &Endpoint,
+    map: RelayMap,
+    doubt: Arc<tokio::sync::Notify>,
+) -> Arc<n0_future::task::AbortOnDropHandle<()>> {
     use iroh::Watcher;
 
     let closed = endpoint.closed();
@@ -979,6 +996,8 @@ fn follow_home(endpoint: &Endpoint, map: RelayMap) -> Arc<n0_future::task::Abort
         let mut current = homes.get();
         let mut tried = None;
         let mut last = None;
+        // It says nothing for a while, though iroh has not seen it go.
+        let mut doubted = false;
         loop {
             // Connected or failed: either may pass between two looks (#446). iroh dials a lost
             // relay again at once, which hides the error until the dial fails, up to 10 s later.
@@ -988,15 +1007,17 @@ fn follow_home(endpoint: &Endpoint, map: RelayMap) -> Arc<n0_future::task::Abort
             }
             let lost = current
                 .iter()
-                .find(|s| !s.is_connected() && Some(s.url()) == tried.as_ref())
+                .find(|s| doubted || !s.is_connected() && Some(s.url()) == tried.as_ref())
                 .and_then(|s| Some((s.url().clone(), map.get(s.url())?)));
             tokio::select! {
                 biased;
                 changed = homes.updated() => match changed {
-                    Ok(next) => current = next,
+                    Ok(next) => (current, doubted) = (next, false),
                     Err(_) => return,
                 },
+                () = doubt.notified(), if !doubted => doubted = true,
                 () = probe_due(&mut last), if lost.is_some() => {
+                    doubted = false;
                     if let Some((url, config)) = lost {
                         // shortcut: iroh 1.6 probes again when it replaces a relay. Recheck on upgrade.
                         endpoint.insert_relay(url, config).await;
@@ -1169,6 +1190,54 @@ mod tests {
     use crate::serve::HANDSHAKES;
 
     use super::*;
+
+    /// Asks each socket where it is, with every option that opens one.
+    #[cfg(feature = "lan-tcp")]
+    #[tokio::test]
+    async fn the_loopback_switch_holds_every_socket() {
+        // Set the switch only in a child, never for other tests in this process.
+        if !crate::lan::loopback_only() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("the_loopback_switch_holds_every_socket")
+                .env("PEERDROP_TEST_LOOPBACK", "1")
+                .output()
+                .unwrap();
+            let told = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && told.contains("1 passed"),
+                "{told}"
+            );
+            return;
+        }
+        for route_policy in [RoutePolicy::Auto, RoutePolicy::LocalOnly] {
+            for port in [None, Some(0)] {
+                let options = NodeOptions {
+                    lan_tcp: true,
+                    route_policy,
+                    port,
+                    ..NodeOptions::default()
+                };
+                let node = Node::start(options).await.unwrap();
+                let tcp = node.tcp.as_ref().unwrap();
+                // As it does each second, when a network may have come.
+                tcp.refresh();
+                let (udp, tcp) = (node.endpoint.bound_sockets(), tcp.sockets());
+                assert!(!udp.is_empty() && !tcp.is_empty());
+                let mut all = udp.iter().chain(&tcp);
+                assert!(all.all(|at| at.ip().is_loopback()), "{udp:?} {tcp:?}");
+                node.close().await;
+            }
+        }
+        // An address that somebody names is refused, and says why. Nobody has
+        // this one, so nothing would listen without the switch either.
+        let named = crate::lan::held("192.0.2.1:0".parse().unwrap());
+        assert!(
+            named
+                .unwrap_err()
+                .to_string()
+                .contains("PEERDROP_TEST_LOOPBACK")
+        );
+    }
 
     #[tokio::test]
     async fn auto_proxy_and_private_proxy_stay_out_of_debug() {
@@ -1407,6 +1476,44 @@ mod tests {
         std::net::TcpListener::bind(local).unwrap();
     }
 
+    /// Under `local_only` no address is tried alone, so another one, also if only
+    /// a lookup found it, may still lead to the peer.
+    #[tokio::test]
+    async fn a_local_stranger_is_the_answer_only_without_another_address() {
+        let local = || NodeOptions {
+            route_policy: RoutePolicy::LocalOnly,
+            ..NodeOptions::default()
+        };
+        let stranger = Node::start(local()).await.unwrap();
+        stranger.endpoint.set_alpns(vec![b"another app".to_vec()]);
+        let answers = crate::dial::tests::accept(&stranger.endpoint);
+        let mut link = stranger.link(Mode::Push, None).await;
+        // It has a socket for each network, each with a port of its own.
+        link.addrs = stranger.endpoint.bound_sockets();
+        link.addrs.retain(|own| own.ip() == Ipv4Addr::LOCALHOST);
+        assert_eq!(link.addrs.len(), 1);
+        let silent = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        for found in [None, silent.local_addr().ok()] {
+            let asks = Node::start(local()).await.unwrap();
+            if let Some(found) = found {
+                let lookup = iroh::address_lookup::memory::MemoryLookup::new();
+                lookup.add_endpoint_info(
+                    EndpointAddr::new(stranger.endpoint.id()).with_ip_addr(found),
+                );
+                asks.endpoint.address_lookup().unwrap().add(lookup);
+            }
+            let error = asks
+                .version(&link, Duration::from_secs(20))
+                .await
+                .unwrap_err();
+            let only = matches!(error, Error::Incompatible);
+            assert_eq!(only, found.is_none(), "{error:?}");
+            asks.close().await;
+        }
+        stranger.close().await;
+        answers.await.unwrap();
+    }
+
     #[tokio::test]
     async fn requesting_a_port_keeps_ipv6_when_available() {
         let node = Node::start(NodeOptions {
@@ -1475,15 +1582,20 @@ mod tests {
         let asks = Node::start(NodeOptions::default()).await.unwrap();
         let within = Duration::from_secs(20);
         for (speaks, newest) in [
-            (vec![v2::ALPN.to_vec(), ALPN.to_vec()], 2),
-            (vec![ALPN.to_vec()], 1),
+            (vec![v2::ALPN.to_vec(), ALPN.to_vec()], Some(2)),
+            (vec![ALPN.to_vec()], Some(1)),
+            (vec![b"another app".to_vec()], None),
         ] {
             let host = Node::start(NodeOptions::default()).await.unwrap();
             host.endpoint.set_alpns(speaks);
             let link = host.link(Mode::Push, None).await;
             let accept = async { host.endpoint.accept().await.unwrap().await };
             let (version, _) = tokio::join!(asks.version(&link, within), accept);
-            assert_eq!(version.unwrap(), newest);
+            match newest {
+                Some(newest) => assert_eq!(version.unwrap(), newest),
+                // Not a lost connection, after which a retry might help.
+                None => assert!(matches!(version, Err(Error::Incompatible)), "{version:?}"),
+            }
             host.close().await;
         }
         asks.close().await;

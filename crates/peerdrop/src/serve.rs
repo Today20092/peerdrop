@@ -620,6 +620,14 @@ impl Server {
         served
     }
 
+    /// The connections of peers that the host took something from.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn known(&self) -> Vec<Connection> {
+        let served = lock(&self.served);
+        let known = served.iter().filter(|s| s.known.load(Ordering::Relaxed));
+        known.map(|s| s.conn.clone()).collect()
+    }
+
     /// Whether `peer` was on this network a moment ago, and forgets who was there
     /// before that.
     fn was_nearby(&self, peer: &EndpointId) -> bool {

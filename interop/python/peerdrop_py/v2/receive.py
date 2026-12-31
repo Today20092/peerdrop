@@ -575,14 +575,10 @@ class Serving:
             return None  # dropped, and not answered (§6.7, rule 4)
         if who == "late":
             return "no_answer"
-        if who == "unpaired":
-            return "unauthorized"
-        if who == "stopped" and token and not peer.store.read("tokens", token):
-            return "token_invalid"  # revoked meanwhile
-        if who == "stopped" or not answer:
+        if reason := shared.Ways(peer, token, self.paired).ended():
+            return reason  # also when a yes came in the same moment
+        if stop.is_set() or not answer:
             return "user_declined"
-        if not peer.trust.stands(self.paired):
-            return "unauthorized"
         if answer is not True:
             selected = set(answer)
             take = [i for i in take if i["id"] in selected]
