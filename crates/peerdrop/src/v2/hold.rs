@@ -1,5 +1,5 @@
-//! §11.11 holding on a chosen device, `x-peerdrop-hold`: the two statements
-//! that a recipient signs and a holder passes on, and how a recipient gives a
+//! §11.11 holding on a chosen device, `x-peerdrop-hold`: permissions, results
+//! and sender proofs, and how a recipient gives a
 //! sender its permission and takes it back, and how a sender asks a holder for
 //! room. Nothing here holds a file yet.
 //!
@@ -10,15 +10,22 @@
 //! [`X_PEERDROP_HOLD`](super::capability::X_PEERDROP_HOLD) in
 //! [`Host::experiments`](crate::Host::experiments) and
 //! [`Session::open_with`](super::Session::open_with). As the recipient it calls
-//! [`State::choose_holders`](crate::State::choose_holders) and
+//! [`State::choose_holders`](crate::state::State::choose_holders) and
 //! [`Persistent::settle_holding`](super::Persistent::settle_holding). As the
 //! sender it finds what it was given in
-//! [`State::hold_permissions`](crate::State::hold_permissions).
+//! [`State::hold_permissions`](crate::state::State::hold_permissions).
+//!
+//! For an immutable file, use [`State::place_hold_file`](crate::state::State::place_hold_file)
+//! before reserving room and [`State::seal_hold_file`](crate::state::State::seal_hold_file)
+//! afterwards. H checks [`seal::Evidence::check`]. R uses
+//! [`State::open_hold_file`](crate::state::State::open_hold_file) with a private partial.
+//! Report a detected backup restore with [`State::invalidate_restored_holds`](crate::state::State::invalidate_restored_holds)
+//! before any further use. Use one process per store.
 //!
 //! A holder opens its room with
-//! [`State::open_hold_room`](crate::State::open_hold_room) and answers
+//! [`State::open_hold_room`](crate::state::State::open_hold_room) and answers
 //! [`Host::hold`](crate::Host::hold). A sender asks for it with
-//! [`State::place_hold`](crate::State::place_hold) and
+//! [`State::place_hold`](crate::state::State::place_hold) and
 //! [`Persistent::settle_hold`](super::Persistent::settle_hold).
 //!
 //! An app that carries its own messages through a holder can use it now: ask
@@ -36,11 +43,16 @@ use serde_json::Value;
 use super::frame::{Fields, object};
 
 mod give;
+mod open;
 mod place;
+pub use open::{Opening, Presented};
 mod room;
+pub mod seal;
+#[cfg(test)]
+mod seal_tests;
 pub(crate) use give::is_for_a_holder;
 pub use give::{HoldMessage, HolderChoice, MAX_HOLDERS, Taken};
-pub use place::{HoldPlacement, HoldState};
+pub use place::{HoldPlacement, HoldState, Snapshot};
 pub use room::{HoldAnswer, HoldRequest, HoldRoom, HoldUsage, RESERVE_MS};
 pub(crate) use room::{Step, Strangers};
 
@@ -196,6 +208,9 @@ pub struct Permission {
     pub max_sealed_bytes: u64,
     pub signed_ms: u64,
     pub expires_at_ms: u64,
+    /// The public X25519 key for this permission alone. Missing in older permissions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seal_key: Option<String>,
 }
 
 /// One file that a sender wants to place, for [`Permission::allows`].
@@ -237,6 +252,12 @@ impl Permission {
             max_sealed_bytes: body.number("max_sealed_bytes")?,
             signed_ms: body.number("signed_ms")?,
             expires_at_ms: body.number("expires_at_ms")?,
+            // An explicit null in the signed body is invalid, unlike an omitted key.
+            seal_key: body
+                .0
+                .contains_key("seal_key")
+                .then(|| body.hex("seal_key").map(str::to_owned))
+                .transpose()?,
         };
         let peers = read.recipient == recipient
             && read.recipient != read.sender
@@ -299,7 +320,7 @@ struct Said<'a> {
 impl Outcome {
     /// Signs it with the recipient's key. Sign only for a file whose sender is
     /// proved, and store the result before it is sent: a recipient never gives
-    /// two for one `hold_id`.
+    /// two for one (`sender`, `hold_id`).
     pub fn sign(
         self,
         recipient: &SecretKey,

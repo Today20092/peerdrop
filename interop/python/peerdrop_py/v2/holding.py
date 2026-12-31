@@ -9,8 +9,10 @@ import secrets
 import time
 from typing import NamedTuple
 
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
 from ..rules import _int
-from . import frames, hold
+from . import frames, hold, seal
 from .code import Records
 from .frames import Malformed
 
@@ -97,13 +99,22 @@ class Holding(Records):
     def _given(self, now) -> tuple[dict[str, Choice], list[dict]]:
         record = self._read("given") or {"choices": {}, "permissions": []}
         choices = {s: Choice(**c | {"holders": tuple(c["holders"])}) for s, c in record["choices"].items()}
-        return choices, [p for p in record["permissions"] if p["expires_at_ms"] > now]
+        permissions = [p for p in record["permissions"] if p["expires_at_ms"] > now]
+        if len(permissions) != len(record["permissions"]) or any(
+            not p["ended"] and p.get("seal_key") and not p.get("private") for p in permissions
+        ):
+            self._keep(choices, permissions)
+        return choices, permissions
 
     def _keep(self, choices, permissions):
         """Marks as ended whatever the choices do not allow any more."""
         for p in permissions:
             choice = choices.get(p["sender"])
-            p["ended"] = p["ended"] or not (choice and choice.permits(p))
+            p["ended"] = (
+                p["ended"] or not (choice and choice.permits(p)) or bool(p.get("seal_key") and not p.get("private"))
+            )
+            if p["ended"]:
+                p.pop("private", None)
         self._write("given", {"choices": {s: c._asdict() for s, c in choices.items()}, "permissions": permissions})
 
     def choose(self, me: str, sender: str, choice: Choice | None):
@@ -161,11 +172,21 @@ class Holding(Records):
         for holder in (*choice.holders, *([ANY] if choice.any and findable else [])):
             mine = [p for p in permissions if (p["sender"], p["holder"], p["ended"]) == (sender, holder, False)]
             if (not mine or self._is_stale(mine[-1], choice, ends, now)) and ends > now:
+                key = X25519PrivateKey.generate()
                 made = hold.Permission(
-                    secrets.token_urlsafe(16), recipient, sender, holder, choice.max_sealed_bytes, now, ends
+                    secrets.token_urlsafe(16),
+                    recipient,
+                    sender,
+                    holder,
+                    choice.max_sealed_bytes,
+                    now,
+                    ends,
+                    key.public_key().public_bytes_raw().hex(),
                 )
-                hold.sign_permission(seed, made)  # refuses what a reader would refuse, before it is stored
-                mine.append(made._asdict() | {"ended": False})
+                signed = hold.sign_permission(seed, made)
+                mine.append(
+                    made._asdict() | {"ended": False, "private": key.private_bytes_raw().hex(), "signed": signed}
+                )
                 permissions.append(mine[-1])
                 live = [p for p in permissions if p["sender"] == sender and not p["ended"]]
                 if len(live) > ROOM:  # ends the oldest that a newer one replaced
@@ -175,15 +196,16 @@ class Holding(Records):
             newest += mine[-1:]
         self._keep(choices, permissions)
         for p in newest:
-            made = hold.Permission(**{name: p[name] for name in hold.Permission._fields})
-            requests.append(_said("allow", permission=hold.sign_permission(seed, made)))
+            requests.append(_said("allow", permission=p["signed"]))
         return requests
 
     @staticmethod
     def _is_stale(p, choice, ends, now) -> bool:
         half_over = 2 * (p["expires_at_ms"] - now) < hold.MAX_LIFE_MS
         return (
-            p["max_sealed_bytes"] != choice.max_sealed_bytes
+            not p.get("signed")
+            or not p.get("private")
+            or p["max_sealed_bytes"] != choice.max_sealed_bytes
             or p["signed_ms"] > now + hold.MAX_AHEAD_MS  # the clock was set back, and no sender takes it
             or half_over
             and p["expires_at_ms"] < ends
@@ -198,6 +220,90 @@ class Holding(Records):
             choices, permissions = self._given(now_ms())
             self._keep(choices, [p for p in permissions if p["permission_id"] != request["permission_id"]])
         return True
+
+    def _binding(self, verified):
+        ctx = verified.ctx
+        name = "accepted-" + seal._digest((verified.p.sender + ctx.hold_id).encode()).hex()
+        binding = dict(
+            holder=ctx.holder,
+            permission=ctx.permission,
+            context=verified.c.hex(),
+            sealed=verified.t.hex(),
+            envelope=seal._digest(verified.envelope).hex(),
+        )
+        saved = self._read(name)
+        if saved and saved["binding"] != binding:
+            raise hold.Invalid("conflicting placement")
+        return name, saved or {"binding": binding, "deadline": ctx.expires_at_ms}
+
+    def _opening_key(self, verified, now):
+        ctx, p = verified.ctx, verified.p
+        if not hold._integer(now) or not now:
+            raise hold.Invalid("clock")
+        _, given = self._given(now)
+        if now >= ctx.expires_at_ms or not p.allows(p.sender, ctx.holder, ctx.sealed_bytes, now):
+            raise hold.Invalid("deadline")
+        for entry in given:
+            if entry.get("signed") == ctx.permission and not entry["ended"] and entry.get("private"):
+                return bytes.fromhex(entry["private"])
+        return None
+
+    def stored_result(self, recipient, holder, hold_id, sender, permission, evidence, *, admitted):
+        """Recover a lost answer after admission using only public information."""
+        if not admitted(holder):
+            raise hold.Invalid("admission")
+        v = seal.verify(recipient, holder, hold_id, sender, permission, evidence)
+        return self._binding(v)[1].get("result")
+
+    def open_file(
+        self,
+        seed,
+        holder,
+        hold_id,
+        sender,
+        permission,
+        evidence,
+        source,
+        partial,
+        *,
+        admitted,
+        allowed,
+        clock=now_ms,
+        decline=False,
+    ):
+        """The session checks admission. allowed checks current consent, route, trust and quota.
+        Returns a stored result or verified metadata. Only a later save can earn a saved result."""
+        if not admitted(holder):
+            raise hold.Invalid("admission")
+        v = seal.verify(hold._public(seed), holder, hold_id, sender, permission, evidence)
+        name, record = self._binding(v)
+        if "result" in record:
+            return record["result"]
+        if not allowed(v) or not seal.usable(v.p.seal_key):
+            raise hold.Invalid("policy")
+        now = clock()
+        # A policy callback can itself record a decision. Recheck before writing.
+        name, record = self._binding(v)
+        if "result" in record:
+            return record["result"]
+        key = self._opening_key(v, now)
+        if key is None or decline:
+            outcome = "withdrawn" if key is None else "declined"
+            record["result"] = hold.sign_result(
+                seed, outcome, now, hold_id=hold_id, recipient=v.p.recipient, sender=sender, sealed_blake3=v.t.hex()
+            )
+            self._write(name, record)
+            return record["result"]
+        self._write(name, record)
+        item = seal._open(v, key, source, partial)
+        if (
+            not admitted(holder)
+            or not allowed(v)
+            or self._opening_key(v, clock()) != key
+            or "result" in self._binding(v)[1]
+        ):
+            raise hold.Invalid("authority changed")
+        return item
 
     # --- The sender ---
 

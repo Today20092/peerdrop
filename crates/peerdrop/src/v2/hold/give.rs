@@ -278,7 +278,7 @@ impl HolderChoice {
 }
 
 /// A permission that this recipient gave. One that is not here is taken back.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Given {
     permission_id: String,
     sender: String,
@@ -288,12 +288,21 @@ struct Given {
     expires_at_ms: u64,
     /// Taken back, and the sender has not confirmed it yet.
     ended: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    private: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    signed: Option<Statement>,
 }
 
 impl Given {
     /// The same bytes each time, so a lost reply needs no second permission.
-    fn sign(&self, key: &SecretKey) -> std::result::Result<Statement, Invalid> {
+    fn sign(
+        &self,
+        key: &SecretKey,
+        seal_key: Option<String>,
+    ) -> std::result::Result<Statement, Invalid> {
         Permission {
+            seal_key,
             permission_id: self.permission_id.clone(),
             recipient: key.public().to_string(),
             sender: self.sender.clone(),
@@ -309,7 +318,7 @@ impl Given {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Book {
     /// By sender.
     choices: BTreeMap<String, HolderChoice>,
@@ -322,7 +331,11 @@ impl Book {
     fn enforce(&mut self) {
         for given in &mut self.given {
             let choice = self.choices.get(&given.sender);
-            given.ended |= !choice.is_some_and(|choice| choice.covers(given));
+            given.ended |= !choice.is_some_and(|choice| choice.covers(given))
+                || (given.signed.is_some() && given.private.is_none());
+            if given.ended {
+                given.private = None;
+            }
         }
     }
 
@@ -333,19 +346,29 @@ impl Book {
     }
 
     /// Adds what the choice for `sender` lacks, for each of `holders`.
-    fn renew(&mut self, sender: &str, holders: &[String], choice: &HolderChoice, now_ms: u64) {
+    fn renew(
+        &mut self,
+        key: &SecretKey,
+        sender: &str,
+        holders: &[String],
+        choice: &HolderChoice,
+        now_ms: u64,
+    ) -> Result<()> {
         let end = choice.ends_ms.unwrap_or(MAX_INT);
         let expires_at_ms = end.min(now_ms.saturating_add(MAX_LIFE_MS));
         for holder in holders {
             let lasts = self.newest(sender, holder).is_some_and(|newest| {
                 let left = newest.expires_at_ms.saturating_sub(now_ms);
-                newest.max_sealed_bytes == choice.max_sealed_bytes
+                newest.signed.is_some() && newest.private.is_some() && newest.max_sealed_bytes == choice.max_sealed_bytes
                     // A clock that was set back would make a sender refuse it.
                     && newest.signed_ms <= now_ms.saturating_add(MAX_AHEAD_MS)
                     && (left >= MAX_LIFE_MS / 2 || newest.expires_at_ms >= expires_at_ms)
             });
             if !lasts && expires_at_ms > now_ms {
-                self.given.push(Given {
+                let (private, public) = super::seal::new_key();
+                let mut given = Given {
+                    private: Some(private),
+                    signed: None,
                     permission_id: crate::token::new_id(),
                     sender: sender.to_owned(),
                     holder: holder.clone(),
@@ -353,10 +376,13 @@ impl Book {
                     signed_ms: now_ms,
                     expires_at_ms,
                     ended: false,
-                });
+                };
+                given.signed = Some(given.sign(key, Some(public)).map_err(StateError::new)?);
+                self.given.push(given);
                 self.make_room(sender);
             }
         }
+        Ok(())
     }
 
     /// Beyond what `sender` keeps, ends the oldest that a newer one replaced.
@@ -400,7 +426,7 @@ impl State {
                 Some(choice) => book.choices.insert(sender.to_owned(), choice),
                 None => book.choices.remove(sender),
             };
-            book.enforce();
+            Ok(())
         })?;
         Ok(())
     }
@@ -416,8 +442,9 @@ impl State {
     /// cannot know that a permission was taken back.
     pub fn is_permitted(&self, permission_id: &str, holder: &str) -> Result<bool> {
         let unpaired = |p: PairedPeer| p.trust == Trust::Revoked;
-        let book: Book = self.get(GIVEN)?.unwrap_or_default();
+        let _peers = lock(&self.peers);
         let now = now_ms();
+        let book = self.change_book(now, |_| Ok(()))?;
         let live = |g: &Given| {
             g.permission_id == permission_id
                 && !g.ended
@@ -437,11 +464,17 @@ impl State {
 
     /// Changes the record if `change` does, on disk before it returns. Hold
     /// `peers`.
-    fn change_book(&self, now_ms: u64, change: impl FnOnce(&mut Book)) -> Result<Book> {
+    fn change_book(
+        &self,
+        now_ms: u64,
+        change: impl FnOnce(&mut Book) -> Result<()>,
+    ) -> Result<Book> {
         let old: Book = self.get(GIVEN)?.unwrap_or_default();
         let mut book = old.clone();
         book.given.retain(|given| now_ms < given.expires_at_ms);
-        change(&mut book);
+        book.enforce();
+        change(&mut book)?;
+        book.enforce();
         if book != old {
             self.put(GIVEN, &book)?;
         }
@@ -464,13 +497,13 @@ impl State {
         let mut holders = Vec::new();
         let book = self.change_book(now_ms, |book| {
             let Some(choice) = book.choices.get(sender).cloned() else {
-                return;
+                return Ok(());
             };
             holders.clone_from(&choice.holders);
             if choice.any && auto {
                 holders.push(super::ANY.into());
             }
-            book.renew(sender, &holders, &choice, now_ms);
+            book.renew(key, sender, &holders, &choice, now_ms)
         })?;
         let new = |id: &String| !tried.contains(id);
         let mut ended = book.given.iter().filter(|g| g.ended && g.sender == sender);
@@ -483,18 +516,42 @@ impl State {
         let Some(live) = newest.find(|g| new(&g.permission_id)) else {
             return Ok(None);
         };
-        let statement = live.sign(key).map_err(StateError::new)?;
+        let statement = live
+            .signed
+            .clone()
+            .ok_or_else(|| StateError::new(Invalid))?;
         Ok(Some(Due {
             id: live.permission_id.clone(),
             message: HoldMessage::allow(statement),
         }))
     }
 
+    pub(super) fn invalidate_restored_permissions(&self) -> Result<()> {
+        self.change_book(now_ms(), |book| {
+            book.choices.clear();
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    /// The caller holds peers and has verified the signed statement against this recipient.
+    pub(super) fn opening_key(&self, permission: &Statement, now: u64) -> Result<Option<[u8; 32]>> {
+        let book = self.change_book(now, |_| Ok(()))?;
+        Ok(book
+            .given
+            .iter()
+            .find(|g| !g.ended && g.signed.as_ref() == Some(permission))
+            .and_then(|g| g.private))
+    }
+
     /// The sender confirmed that it stopped using this permission.
     pub(crate) fn holding_ended(&self, permission_id: &str) -> Result<()> {
         let _peers = lock(&self.peers);
         let told = |g: &Given| g.ended && g.permission_id == permission_id;
-        self.change_book(now_ms(), |book| book.given.retain(|g| !told(g)))?;
+        self.change_book(now_ms(), |book| {
+            book.given.retain(|g| !told(g));
+            Ok(())
+        })?;
         Ok(())
     }
 
@@ -508,7 +565,7 @@ impl State {
             for choice in book.choices.values_mut() {
                 choice.holders.retain(|holder| holder != peer);
             }
-            book.enforce();
+            Ok(())
         });
         let taken = self.storage().remove(&taken_from(peer));
         let freed = self.free_holding(peer);
@@ -824,6 +881,8 @@ mod tests {
         let (key, now) = (SecretKey::from_bytes(&[R; 32]), now_ms());
         let allow = |n: usize, days: u64| {
             let given = Given {
+                private: None,
+                signed: None,
                 permission_id: format!("p-{n}"),
                 sender: id(S),
                 holder: id(H),
@@ -832,7 +891,7 @@ mod tests {
                 expires_at_ms: now + days * DAY,
                 ended: false,
             };
-            HoldMessage::allow(given.sign(&key).unwrap())
+            HoldMessage::allow(given.sign(&key, None).unwrap())
         };
         let mut taken = Taken::default();
         let mut ask = |message: &HoldMessage, now| {

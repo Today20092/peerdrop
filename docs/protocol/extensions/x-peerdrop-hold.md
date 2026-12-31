@@ -5,8 +5,8 @@ Settled for building in [#263](https://github.com/Today20092/peerdrop/issues/263
 [the five rules](#the-five-rules), [what others can learn](#what-a-holder-and-a-stranger-can-learn-or-do)
 and [the slices](#build-it-in-slices).
 [ADR 0003](../../adr/0003-offline-delivery.md) accepts the experiment. Nothing here is
-required for v2.0. [Slices 1 to 3](#build-it-in-slices) are built: the permission, the signed result,
-how a recipient gives a permission and takes it back, and how a sender asks a holder for room
+required for v2.0. [Slices 1 to 4](#build-it-in-slices) cover signed permissions and results,
+giving and withdrawing permission, reserving space, and sealing and opening a file locally
 ([§11.11](../peerdrop-v2.md#1111-holding-on-a-chosen-device-x-peerdrop-hold)). No peer holds a file yet.
 The [v2 specification](../peerdrop-v2.md) still governs every ordinary transfer. See [alternatives and precedents](../../research-holding-2026-12-27.md).
 
@@ -66,8 +66,7 @@ gives it. "The app" is the program that uses the PeerDrop library.
 
 R signs two things that H passes on: a permission and a result. S signs one: the
 proof of a placement. [§11.11](../peerdrop-v2.md#1111-holding-on-a-chosen-device-x-peerdrop-hold)
-has the bytes of the first two, how a signature is checked, and every field. The proof gets the same form
-and the label `peerdrop x-peerdrop-hold proof v1` in slice 4.
+has the bytes, signers and fields of all three.
 
 A signature is chosen over a keyed digest because H and S must both check it
 while R is offline, and neither may be able to make one.
@@ -124,22 +123,13 @@ that holds. An app that turned publishing off can't offer `any` either. An H tha
 R refuse strangers from other networks, so this is a new way to reach R, and it stays
 narrow. A live permission that names H lets in H alone. Only a live one for `any`
 lets in peers that R doesn't know. Either may send `present`, and after `ready` the one offer that
-fits it, nothing else. R goes on only if all of these hold:
+fits it, nothing else. Admission is checked even on a retry. As in §11.11, verify R’s permission,
+S’s proof, the envelope digest and the binding first. For this exact placement repeat a stored
+result without checking time or using a private key. Never open the file again for a repeat.
 
-1. R's own signature is on the permission, and R's records still list its ID as live. It names S as
-   `sender`, names the peer at the other end or `any` as `holder`, and allows this size.
-2. S's proof is valid. It names this permission, the peer at the other end as holder, R,
-   the size, the digest of the sealed file and the deadline.
-3. Neither S nor H is blocked or unpaired, R's route policy allows this path, and the
-   deadline isn't over.
-4. S is within its limits below.
-
-Only then does R read the envelope, ask its person if its settings say so, or take a
-byte. The proof keeps a permission for `any` safe: only a holder that S signed for can
-use it. If R's signature and S's proof are valid and only the ID is no longer live, R answers
-with a signed `withdrawn` (rule 2), or repeats the result that it already has for this
-`hold_id`. Over a limit of check 4 it answers `later`. Any other failure ends the session
-without a reason.
+Only for new work require current authority, a known clock, valid times, an allowed route,
+unblocked peers and space within S’s limits. Over a limit answer `later`. If only the permission
+id is no longer live, sign `withdrawn`. Other failures end the session without a reason.
 
 **What R counts against S.** S can make as many holder keys as it likes and sign for each, so
 a limit for each holder stops nobody. Once the proof is valid, R counts for the S that
@@ -211,11 +201,11 @@ A recipient that can't confirm a durable save, such as a browser, can't take par
 a closed window are `later`.
 
 **How it is checked.** R signs only for a placement whose proof it verified, so H can't make
-it sign for something else. R stores the result before it sends it, keeps to one result for each `hold_id`,
+it sign for something else. R stores the result before it sends it, keeps to one result for each (`sender`, `hold_id`),
 and repeats the same bytes when asked. H checks signature, `recipient`, `sender`,
 `hold_id` and digest, stores the result, deletes the sealed file and passes the bytes on. S makes
 the same checks against its own record, whoever brought the result. `signed_ms` is R's
-clock and only for display. If S ever holds two valid results for one `hold_id`, `saved` wins.
+clock and only for display. If S ever holds two valid results for one (`sender`, `hold_id`), `saved` wins.
 
 | When | What happens |
 | --- | --- |
@@ -345,11 +335,17 @@ a second copy is possible. So the app asks S's person before it sends again.
 
 ## What a holder and a stranger can learn or do
 
-This assumes that H changed its software. An honest H shows less.
+This assumes that H changed its software. An honest H shows less. With the proof,
+permission and placement fields, H can show anyone that S prepared a sealed file of
+this exact size for R. They can check the signatures and recompute the placement digest.
+
+H sees the exact length from the framing, the parties, placement, permission, deadline and ciphertext digest. The original delivery and item ids, name, modification time, plaintext digest and file secret stay in the encrypted envelope. H can keep a copy forever. The X25519 profile gives no protection against a future cryptographically relevant quantum computer. A later scheme needs new labels and explicit negotiation. Never reinterpret seal_key. Even the 1,184-byte public key alone for ML-KEM-768 exceeds the 512-byte signed body ([FIPS 203, table 3](https://doi.org/10.6028/NIST.FIPS.203)).
+
+Before enabling `any` for this sender, tell R's person “Devices you have never met may learn your peer id, address and when you are online. They can keep the encrypted copy indefinitely. A future quantum computer could let them read it.” A named holder can also keep a copy. Refusing any leaves the named-holder choice unchanged.
 
 | | Holder H | Stranger |
 | --- | --- | --- |
-| **Learns** | The peer IDs of S and R, and that R allows S to do this. Their addresses on a direct path. The sealed size, so nearly the real size. When it was sent, when R is online, and when and how it ended | A device that takes unknown senders does so, and whether it is full. That a device R has the experiment on, while R has a live permission for `any` |
+| **Learns** | The peer IDs of S and R, and that R allows S to do this. Their addresses on a direct path. The sealed size and hence the exact original size. When it was sent, when R is online, and when and how it ended | A device that takes unknown senders does so, and whether it is full. That a device R has the experiment on, while R has a live permission for `any` |
 | **Can do** | Refuse, slow, drop or delay a file. Lie about its space, about `held` and about having deleted. Keep the sealed bytes for good and open them if R's key ever leaks. Show others R's signed permission and result | Ask a volunteer for space with keys made for it, up to its limits. Open a session to R within the limits of §9.1, while R has a live permission for `any` |
 | **Can't do** | Read or change the file, its name, type or time. Make a `saved` or `declined`. Pass the copy to another holder that R would take it from. Use the permission for another sender, recipient or file. Offer R anything else | Use a permission or proof that it found. Learn whether a `hold_id` exists. Reach R's prompt by this way, or S's file. Stop or query somebody else's placement |
 
@@ -370,7 +366,7 @@ peers, generated files and a temporary `PEERDROP_HOME`.
 | **1**, built | **Permission and signed result.** Sign and check both statements. No message, storage or cryptography beyond Ed25519 | Shared vectors to take and refuse: wrong signer, wrong label, swapped IDs, `holder` missing, too long, too large, expired, signed in the future, a field twice, unknown outcome. The edges of Ed25519, such as an `S` that isn't reduced and a key of small order: both peers take and refuse the same. The largest permission, with an ID of 64 characters and the later key for sealing, fits 512 bytes. Rust checks what Python signed, and the other way round. The functions are marked experimental, outside the promise of a stable API |
 | **2**, built | **Give and take back.** `allow` and `revoke` between R and S, with their records | Two peers in both roles. Restart each before and after every write. Loss of either answer. Two live permissions for one S: each row of [taking it back](#taking-it-back) ends the right ones. No `any` under a policy other than `auto`. A peer without the experiment sees none of it |
 | **3**, built | **Ask a holder.** `reserve`, `status` and `stop`, the app's decision, its limits, and the answers of rule 4. No file bytes | S and H: full, denied, unsupported, not permitted, unreachable, a silent app. Two requests for the last room. Restart, repeated and conflicting requests, and one that comes again after `full`. A permission of another recipient |
-| 4 | **Seal and open.** The key for sealing in the permission, the segments, the proof and the envelope, as functions without network. Several AI models review it, each on its own | Vectors for both peers. Empty, one segment, exact edges. Start again at a segment without reading the ones before it. Changed source, moved, missing and cut segments, wrong recipient |
+| **4**, built | **Seal and open.** The key for sealing in the permission, the segments, the proof and the envelope, as functions without network. Several AI models review it, each on its own | Vectors for both peers. Empty, one segment, exact edges. Start again at a segment without reading the ones before it. Changed source, moved, missing and cut segments, wrong recipient |
 | 5 | **Hand off.** Upload, resume, `commit`, speed limit and cleanup, up to `held` | Cut at 50 %, restart H, lose the answer to `commit`. Set H's clock back and forward during an upload: the placement stays. A changed file is refused. No second full copy at S |
 | 6 | **Pick up.** `present` from a holder that R doesn't know, resume, save, result, deadline and stop during a pickup | S is off after hand-off. All five rules end to end, each table row above. One S with many holder keys gets no more prompts. No unknown holder gets in after the last `any` has ended. A permission for another holder, sender or size is refused, also while `any` is on for another S. A save whose reply was lost stays `saved` after R takes the permission back. One saved file and its digest. Both peers in all three roles |
 | 7 | **Direct delivery first.** Standby, `activate`, and one record for both ways | Accept directly at 50 % and just after `commit`. Direct failure. Never two saved files |
@@ -419,10 +415,51 @@ A precomputed root would cost a full pass before upload. Instead:
    complete plaintext before publishing. Losing S before finalization leaves a
    partial, even if every byte reached H.
 
-This specifies requirements only. [Slice 4](#build-it-in-slices) settles the envelope, the proof's
-fields and key recovery. They need an independently reviewed
-profile and test vectors before use. A streaming cipher alone gives no guarantee
-that reopening a source can reproduce an interrupted ciphertext safely.
+[§11.11](../peerdrop-v2.md#1111-holding-on-a-chosen-device-x-peerdrop-hold) defines the local operations.
+S sends, H holds and R receives. The original delivery has exactly one file, no manifest and no token target. Both paths use the same S, R, delivery_id and item id. The item has kind file, the exact name as its path, size P, the same modified_ms (including absence) and the same plaintext digest where known (§9.4). The two ciphertext legs have their own delivery ids.
+
+### Proof for slice 4
+
+Use generated local files, temporary peer homes and both peers independently.
+Run `cargo test --locked -p peerdrop --features unstable-hold --lib exchange_fresh_files -- --ignored`
+with uv installed to have each peer open fresh output from the other. The ordinary tests
+also check both implementations against the fixed envelope in `hold-v2.json`.
+
+- Cover 0, 1, B−1, B, B+1, 2B and 4B+73 bytes. A reader that forbids earlier reads must reproduce segment N−1 exactly. Verify absent time, epoch zero, maximum time, a 470-byte record before padding, invalid flags and names, and matching the original direct offer.
+- Publish the exact signed input bytes, body and signature for permission, proof and result. Include the C preimage showing the unprefixed signature, C, F, segment bytes or digests, T, M, 32-byte info, E and the test-only keys. Publish test-only ephemeral **ikm**, the serialized ephemeral private key and enc. For this vector ikm is input to [DeriveKeyPair, RFC 9180 §7.1.3](https://www.rfc-editor.org/rfc/rfc9180#section-7.1.3), never the raw private key. Check the fixed envelope by opening it even where the API cannot inject randomness. Each peer opens fresh output from the other. Production uses fresh randomness only.
+- Without allocating, accept N = 2^32 at Z = 4,503,668,346,847,232 and reject larger N, gaps, underflow and overflow. Z = 9,007,199,254,740,991 yields N = 8,589,803,522 and must fail even though the equations agree.
+- Check absent, malformed and unusable keys, discard of the trial, and selection past a newer keyless permission. With requested deadline 100 and accepted 80, valid 70 and 90 end the attempt. A reply of 101 or a wrong sender counts as no reply. Use times relative to a common clock.
+- Reject changed snapshots, swapped permissions or envelopes, a different H under `any`, wrong keys, changed fields, bad framing or padding, missing final tag and reordered, repeated, cut or appended segments. No publication or signed result on verification failure.
+- Test ending several permissions at once, renewal, lost keys, fast clock expiry, detected restore and removal of F on held, standby and termination. S can still seal when H’s reservation timer has passed by S’s clock.
+- Check two senders sharing a hold_id and a conflicting envelope for one pair. A failed result write returns an error and no result. After admission recover the exact stored answer without a clock or private key.
+- **Open tests.** Restart on both sides of every durable write and race concurrent decisions. In slice 5 check that S keeps F across an uncertain commit. In slice 6 cover all three stored outcomes, a lost reply after expiry and withdrawal, an excluded H and S’s separate status lookup.
+- Size the proposed compact `present` JSON with two 64-byte ids, a 64-character sender, two statements with 512-byte decoded bodies and the 748-character envelope. It takes **2,720 bytes** before the frame prefix. Check the 4,096-byte control limit and reject frames over the negotiated bound.
+
+### Resume in slices 5 and 6 (not built)
+
+These checks belong to hand-off and pickup. Slice 4 proves only that S can seek to a segment.
+
+#### Slice 5 · Upload and commit
+
+Today a sealing error, including a full disk or failed output, stops private staging. When streaming to H, a lost connection must leave the placement resumable. Ask H for `status` before continuing.
+
+H refuses `commit` without a matching reservation or upload record and a permission with a usable seal_key. In particular H does not infer usability from a 32-byte public key or an earlier `reserved`. Apply the same disposable encapsulation check as S. The 15-minute reservation rule and its backwards-clock check apply only before upload begins.
+
+Use two private lists of BLAKE3 chaining values, one over the original bytes and one over the sealed bytes. Each list starts blocks at offsets 0, B, 2B and so on in its own stream, B = 1,048,576 bytes. Include tags in the sealed stream. Never align its blocks to segment starts. Segment tags shift the second list's boundaries. At 10 GiB each list takes about 320 KiB plus records for the edges. Write the complete block values and covered offsets durably with the snapshot and placement binding. Never trust a peer's list, a different version, an incomplete checkpoint or a dump of library memory.
+
+Use the [BLAKE3 tree API](https://docs.rs/blake3/1.8.9/blake3/hazmat/) in ordinary hash mode. For each complete block use its absolute byte offset with set_input_offset and save the 32-byte finalize_non_root value. To hash a prefix combine its complete blocks and any trailing subtree in BLAKE3 tree order. Use merge_subtrees_non_root internally and merge_subtrees_root only at the root. A lone chaining value cannot yield the root digest of that same block. Keep the ordinary digest of the first complete block too, or its two child values. Hash shorter prefixes, including zero, normally.
+
+For a cut inside a hash block, recover just its unfinished edge from the same immutable source. The sealed edge is shorter than B, so it intersects at most two segments of stride B+16. Regenerate one or two covering segments, or keep the edge privately. Even a segment boundary can leave a sealed edge. For example, after the first full segment the sealed stream has B+16 bytes and the next hash block already holds the last 16. An exact *hash block* boundary for one stream needs no earlier reads for that stream. Count edge reads separately.
+
+S checks the requested prefix under §7.2. Mismatch restarts at zero. A peer without subtree support may recompute hashes but must disclose that cost. Compare both restored digests with ordinary hashes at B−1, B, B+1, B+16, 2B, 3B+37, inside tags and at EOF on a 4B+73-byte file. Test the first full block alone and a restart at a segment boundary.
+
+#### Slice 6 · Pickup
+
+R still needs cleanup for `hold-accepted-…` records 30 days after the placement deadline. Without it an allowed sender can make the store grow without bound.
+
+R keeps only authenticated complete plaintext segments in its private partial. Store protected digests of those plaintext segments bound to the verified placement and corresponding sealed prefix. R never writes F to disk. On restart check authority and open the envelope again with the still-live private key. Ending the permission removes that key and stops the work.
+
+Before **either** recovery method, R compares the actual bytes in the partial with the stored plaintext digests. Use the same checked bytes under exclusive control. Only then use the protected sealed list or seal those bytes again with F to recover the ciphertext prefix. Never reseal modified input. If integrity, identity or the binding is uncertain, discard the partial and request offset zero. Test corruption before each method, revocation during a pause, and a cut through a tag. Do not publish before the complete stream and current authority pass all checks.
 
 ## Proposed conversation
 

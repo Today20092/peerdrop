@@ -10,7 +10,7 @@ import secrets
 from contextlib import suppress
 from typing import NamedTuple
 
-from . import hold
+from . import hold, seal
 from .code import Records
 from .frames import Malformed
 from .holding import TYPE, Holding, now_ms
@@ -298,18 +298,50 @@ class Placements(Records):
 
     def _load(self, now) -> dict[str, dict]:
         sent = (self._read("sent") or {"placements": {}})["placements"]
-        for p in sent.values():
-            if p["state"] not in OVER and p["request"]["expires_at_ms"] <= now:
+        kept = {id: p for id, p in sent.items() if now < p["request"]["expires_at_ms"] + LONGEST}
+        changed = len(kept) != len(sent)
+        for p in kept.values():
+            deadline = p["expires_at_ms"] if p["state"] == "reserved" else p["request"]["expires_at_ms"]
+            if p["state"] not in OVER and deadline <= now:
                 p["state"] = "expired"
-        return {id: p for id, p in sent.items() if now < p["request"]["expires_at_ms"] + LONGEST}
+                changed = True
+        if changed:
+            self._store(kept)
+        return kept
+
+    def invalidate_restored_holds(self):
+        """Before using a restored store. Retry on failure before doing anything else."""
+        holding = Holding(self.folder.parent)
+        now = now_ms()
+        _, permissions = holding._given(now)
+        holding._keep({}, permissions)
+        sent = self._load(now)
+        for p in sent.values():
+            if p["state"] not in OVER and not p.get("confirmed"):
+                p["state"] = "stopping"
+                p.pop("evidence", None)
+        self._store(sent)
 
     def _store(self, sent):
+        for p in sent.values():
+            if p["state"] != "reserved" or p.get("confirmed"):
+                p.pop("secret", None)
         self._write("sent", {"placements": sent})
 
     def all(self, now=None) -> dict[str, dict]:
-        return self._load(now_ms() if now is None else now)
+        return {
+            id: {k: v for k, v in p.items() if k != "secret"}
+            for id, p in self._load(now_ms() if now is None else now).items()
+        }
 
-    def place(self, me, holder, recipient, sealed_bytes, expires_at_ms, now=None) -> str | None:
+    def place_file(self, me, holder, recipient, snapshot: seal.Snapshot, source, expires_at_ms):
+        """The app guarantees an immutable version, also after a restart."""
+        description = snapshot.describe(source)
+        return self.place(
+            me, holder, recipient, seal.sealed_bytes(description["size"]), expires_at_ms, snapshot=description
+        )
+
+    def place(self, me, holder, recipient, sealed_bytes, expires_at_ms, now=None, *, snapshot=None) -> str | None:
         """The `hold_id` of a new placement, for `Session.settle_hold`. None if no permission of the
         recipient covers it: then nobody is asked."""
         now = now_ms() if now is None else now
@@ -319,7 +351,9 @@ class Placements(Records):
         fits = []
         for statement in given["permissions"]:
             permission = hold.read_permission(statement, recipient)
-            if permission.allows(me, holder, sealed_bytes, now):
+            if permission.allows(me, holder, sealed_bytes, now) and (
+                snapshot is None or seal.usable(permission.seal_key)
+            ):
                 fits.append((permission.expires_at_ms, statement))
         if not fits:
             return None
@@ -336,12 +370,78 @@ class Placements(Records):
             "permission": max(fits, key=lambda fit: fit[0])[1],
         }
         new = {"holder": holder, "state": "reserving", "confirmed_ms": None, "request": request}
+        if snapshot is not None:
+            new["snapshot"] = snapshot
         self._store(self._load(now) | {id: new})
         return id
 
+    def seal_file(self, id, seed, snapshot: seal.Snapshot, source, output, *, at=None):
+        """Write sealed bytes, returning the evidence only after a complete pass and durable write."""
+        now = now_ms()
+        sent = self._load(now)
+        p = sent[id]
+        req = p["request"]
+        if p["state"] != "reserved" or p.get("confirmed") or hold._public(seed) != req["sender"]:
+            raise hold.Invalid("placement")
+        try:
+            if p.get("snapshot") != snapshot.describe(source) or now >= p["expires_at_ms"]:
+                raise hold.Invalid("snapshot or deadline")
+            ctx = seal.Context(
+                p["holder"], id, req["upload_id"], req["sealed_bytes"], p["expires_at_ms"], req["permission"]
+            )
+            permission = hold.read_permission(ctx.permission, req["recipient"])
+            if (
+                not permission.allows(req["sender"], ctx.holder, ctx.sealed_bytes, now)
+                or (self.due(id, now) or {}).get("op") != "status"
+            ):
+                raise hold.Invalid("permission")
+            c = ctx.digest(permission).hex()
+            if not p.keys() & {"context", "secret", "evidence"}:
+                p.update(context=c, secret=secrets.token_hex(32))
+                self._store(sent)
+            if c != p.get("context") or not p.get("secret") or len(p["secret"]) != 64:
+                raise hold.Invalid("state")
+            if "evidence" in p and not p["evidence"]:
+                raise hold.Invalid("evidence")
+            evidence = seal._seal(
+                seed,
+                ctx,
+                permission,
+                bytes.fromhex(p["secret"]),
+                source,
+                output,
+                snapshot.item,
+                at=at,
+                previous=p.get("evidence"),
+            )
+            now = now_ms()
+            if (
+                p["snapshot"] != snapshot.describe(source)
+                or now >= p["expires_at_ms"]
+                or (self.due(id, now) or {}).get("op") != "status"
+                or p != self._load(now).get(id)
+            ):
+                raise hold.Invalid("changed source")
+        except (ValueError, OSError):
+            self.stop(id)
+            raise
+        if evidence:
+            sent = self._load(now)
+            sent[id]["evidence"] = evidence
+            self._store(sent)
+        return evidence
+
+    def finish_sealing(self, id, state):
+        """Only after the holder confirms a complete copy. A lost reply leaves the key intact."""
+        sent = self._load(now_ms())
+        if state not in ("held", "standby") or sent[id]["state"] != "reserved" or not sent[id].get("evidence"):
+            raise hold.Invalid("confirmation")
+        sent[id]["confirmed"] = state
+        self._store(sent)
+
     def stop(self, id: str, now=None):
         """The person or the app wants it stopped. `Session.settle_hold` tells the holder."""
-        sent = self.all(now)
+        sent = self._load(now_ms() if now is None else now)
         if sent[id]["state"] not in OVER:
             sent[id]["state"] = "stopping"
             self._store(sent)
@@ -383,6 +483,8 @@ class Placements(Records):
             if until is None or ends is None or ends > placement["request"]["expires_at_ms"]:
                 return False
             if was in ("stopping", "gone", "denied"):  # it came late: this peer wants no room any more
+                placement["state"] = "stopping"
+            elif was == "reserved" and "context" in placement and ends != placement["expires_at_ms"]:
                 placement["state"] = "stopping"
             elif was != "expired":
                 placement |= {"state": "reserved", "reserve_until_ms": until, "expires_at_ms": ends}

@@ -45,7 +45,7 @@ def test_the_schema_is_one_and_the_labels_differ():
 def test_permissions(case):
     if case["valid"]:
         got = hold.read_permission(case["statement"], case["recipient"])
-        assert got._asdict() == {k: case["reads"][k] for k in got._fields}
+        assert got._asdict() == {k: case["reads"].get(k) for k in got._fields}
         STATEMENT.validate(case["statement"])
         PERMISSION.validate(body_of(case["statement"]))
     else:

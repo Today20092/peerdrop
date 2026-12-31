@@ -1702,7 +1702,7 @@ A text that does not fit is saved as any file, and gets no button. It is no erro
 
 ### 11.11 Holding on a chosen device: `x-peerdrop-hold`
 
-A sender may hand a sealed file to a **holder**, a third device, and go offline before the recipient collects it. [The design](extensions/x-peerdrop-hold.md) has the whole experiment. This section has the part that is settled in bytes: the two statements that a recipient signs and a holder passes on, the two messages that give a permission and take it back, and the three that ask a holder for room. A **permission** lets one sender use a holder. A **result** says how one held file ended.
+A sender may hand a sealed file to a **holder**, a third device, and go offline before the recipient collects it. [The design](extensions/x-peerdrop-hold.md) has the whole experiment. This section has the part that is settled in bytes: three statements (permission and result signed by the recipient, proof signed by the sender), local sealing and opening, the two messages that give a permission and take it back, and the three that ask a holder for room. A **permission** lets one sender use a holder. A **proof** binds a sealed file to a placement. A **result** says how one held file ended. Below, S sends, H holds and R receives.
 
 Off by default: a peer signs a permission only for a sender that its person chose, and takes one only where its person turned holding on. A peer lists `x-peerdrop-hold` in its `hello` only where its person turned holding on, and only with `multi_transfer`. **No peer holds a file yet.** An app may also carry the statements in messages of its own (§11.7).
 
@@ -1712,19 +1712,23 @@ Off by default: a peer signs a permission only for a sender that its person chos
 { "body": "eyJwZXJtaXNz...", "sig": "5f3a..." }
 ```
 
-`body` is the base64url, without padding, of a JSON object in UTF-8 of at most 512 bytes. The bits that the last character leaves over are 0. `sig` is the Ed25519 signature (RFC 8032) by the recipient's peer key, 128 lowercase hex characters, over these bytes:
+`body` is the base64url, without padding, of a JSON object in UTF-8 of at most 512 bytes. The bits that the last character leaves over are 0. `sig` is the Ed25519 signature (RFC 8032) by the signer in the table, 128 lowercase hex characters, over these bytes:
 
 ```text
 label | 0x00 | the bytes that `body` decodes to
 ```
 
-| Statement | `label` |
-| --- | --- |
-| Permission | `peerdrop x-peerdrop-hold permission v1` |
-| Result | `peerdrop x-peerdrop-hold result v1` |
+| Statement | ASCII label text | Signer |
+| --- | --- | --- |
+| Permission | `peerdrop x-peerdrop-hold permission v1` | R |
+| Result | `peerdrop x-peerdrop-hold result v1` | R |
+| Proof | `peerdrop x-peerdrop-hold proof v1` | S |
 
-The object follows §3.2, and three rules are stricter, so that no two readers take it differently:
+Decode `body` from canonical unpadded base64url to the original UTF-8 JSON bytes (at most 512). Decode `sig` from 128 lowercase hex digits to 64 bytes. The signed bytes are the label text, one zero byte and the decoded body, with no length prefix. Forward the exact statement. Never serialize the JSON anew to verify it or take a verification key from the statement it would verify.
 
+The object follows §3.2, and these rules are stricter, so that no two readers take it differently:
+
+- A `seal_key` in a permission cannot be `null`.
 - No field appears twice, also none that the reader doesn't know.
 - Every value is text, an integer by §3.2 rule 5, or `null`. An object, a list, `true`, `false` or another number makes the statement invalid, also in a field that the reader doesn't know.
 - A reader ignores a field that it doesn't know. So a new field can never narrow what a statement allows: that needs a new label.
@@ -1751,7 +1755,7 @@ A statement that breaks a rule of this section is invalid, and counts as none.
 | `signed_ms` | When it was signed, in Unix milliseconds |
 | `expires_at_ms` | When it ends: later than `signed_ms`, by at most 7,776,000,000 (90 days) |
 
-Every field is required, and no two of the three peers are the same. A permission **covers a placement** when all of these hold:
+The seven fields above are required. A permission may also carry `seal_key` as specified below. No two of the three peers are the same. A permission **covers a placement** when all of these hold:
 
 1. `sender` is the peer that asks, as the transport proved it (§2.1).
 2. `holder` is the peer that would hold the file, or `any`. The holder is never the sender or the recipient.
@@ -1771,7 +1775,7 @@ A sender checks this before it connects to a holder, and the holder before it re
 | `outcome` | `saved`: verified and durably saved. `declined`: its person, or a rule that they set, doesn't want this file. `withdrawn`: it takes no more copies under this permission, which says nothing about the file |
 | `signed_ms` | When it was signed. For display only: no reader refuses a result by its time |
 
-Every field is required. An unknown `outcome` is invalid, and has no fallback. **Only `saved` and `declined` end the send.** After `withdrawn` it stays open, for a direct delivery or another holder that the recipient permits. A reader takes a result only if `hold_id`, `recipient`, `sender` and `sealed_blake3` all equal its own record. Then it doesn't matter who brought it. **Without a valid result a send stays open**, whatever a holder says about it. A recipient stores a result before it sends it, and never signs two for one `hold_id`.
+Every field is required. An unknown `outcome` is invalid, and has no fallback. **Only `saved` and `declined` end the send.** After `withdrawn` it stays open, for a direct delivery or another holder that the recipient permits. A reader takes a result only if `hold_id`, `recipient`, `sender` and `sealed_blake3` all equal its own record. Then it doesn't matter who brought it. **Without a valid result a send stays open**, whatever a holder says about it. A recipient stores a result before it sends it, and never signs two for one (`sender`, `hold_id`).
 
 **Giving a permission, and taking it back.** The recipient and the sender do this in a session of their own, whichever of the two connected. Where both `hello`s list `x-peerdrop-hold`, the operation is that of §11.7: one request as the first message of a new control stream, at most one reply, and both finish the stream. Without that, the message is malformed.
 
@@ -1896,9 +1900,117 @@ The first two rows count every placement that the holder still has, not only res
 - It takes a `reserved` only if `expires_at_ms` isn't later than the one it asked for. Any other counts as no reply. Both times are by the holder's clock: it can show them and plan with them, but it asks with `status` before it relies on them.
 - `reserved` is no promise about a file. The sender has to stay reachable.
 
-**What a signature doesn't hide.** A permission shows any reader that this recipient lets this sender use a holder. A result shows how a file ended. Both can be shown to others, who can check them too.
+#### A key for one permission
 
-**Schema and vectors.** [`x-peerdrop-hold.schema.json`](schema/x-peerdrop-hold.schema.json) holds the statement, both bodies and the messages. [`hold-v2.json`](fixtures/hold-v2.json) holds statements to take and to refuse, among them signatures that some libraries take and others refuse, placements that a permission covers or not, statements that a peer signs itself, and what a sender replies to a row of requests.
+All seven existing permission fields remain required. R generates a fresh independent X25519 pair for each new sealing permission. R writes exactly the 32 bytes from [SerializePublicKey](https://www.rfc-editor.org/rfc/rfc9180#section-7.1.1) as 64 lowercase hex digits in `seal_key`. Never convert a peer signing key. Keep the permission label and body cap.
+
+| Signed body | Effect |
+| --- | --- |
+| No `seal_key` member | Otherwise valid permissions still work for the earlier operations. No sealing. |
+| Member present with the wrong type, length or spelling | Invalid statement under §11.11. As a stricter signed-body rule than §3.2, this includes an explicit `null`. |
+| Right form, but unusable key | The statement can still be valid. It cannot authorize sealing. |
+
+Parsing 32 bytes alone does not establish usability. Before `reserve` for a file, S uses the selected HPKE suite to try a fresh encapsulation with that public key. Require success including [X25519 output validation](https://www.rfc-editor.org/rfc/rfc9180#section-7.1.4). Reject an all-zero shared secret. Discard all trial output and secrets. Do not maintain a list of bad points or reuse trial randomness. Never substitute another permission’s key.
+
+R stores the private key and exact signed permission together in owner-only storage before giving it out. Retry with the same bytes. Renewal gets a new id and pair. Revocation or observed expiry stops work. In one durable change mark **all** permissions ended by the act and remove **all** their private keys. Do the same for an unpair or switch change that ends several. While that change is pending, refuse use. On write failure refuse use and report failure. Never report success before it is durable. Keep signed results separately. R never writes the recovered file secret F to disk.
+
+A fast clock can irreversibly end a permission. Correcting the clock cannot restore access. S still has an open send without R’s final result. Retire a permission whose private key is lost. A replacement needs continuing consent, a new id and a fresh placement. There is no escrow. Anyone with the private key can open copies under that permission.
+
+Exclude R’s permissions, keys and results and S’s unfinished placement records from backups where possible. On a detected restore, R invalidates restored permissions, removes the keys and requires fresh consent. S abandons unfinished placements, discards their secrets and requests `stop`. Do not resume or reissue evidence from uncertain state. An undetected rollback can revive a revoked key, lose a result or cause S to reuse abandoned sealing state.
+
+#### Before reserve
+
+The app must supply a source explicitly typed as an immutable snapshot or a source it guarantees cannot change. It must identify and reopen the exact version for retries. A normal mutable path alone is ineligible. The library records length, modification time and file identity where available from the open source. Compare at reopen, before resuming and at completion. Any difference or loss of the guarantee ends the placement. These checks cannot detect every mutation. If the app breaks its promise a file assembled from two versions could pass both digests.
+
+Check the original delivery and item ids under §3.2. The name in the envelope is a single UTF-8 component of 1 to 255 bytes. Follow §6.3 rules 1–4 for its form. Reject slash, backslash, control characters, dot, double dot and drive prefixes. Never truncate, rename or normalize the **envelope name**. S checks before reserve and R on open. The saved file still follows §§6.3 and 9.2, including destination path limits and collision handling.
+
+For a file, S first filters covering permissions to those with a usable `seal_key` and only then selects the latest expiry. With none, make no reservation for that file. All three consents and the earlier placement limits still apply.
+
+#### The placement
+
+Use raw bytes. U(n) is an eight-byte unsigned big-endian integer. L(b) is a two-byte unsigned big-endian byte count followed by b. Text is UTF-8 without normalization. D is the 32-byte BLAKE3 digest. Decode peer ids and digests from hex. label(word) is ASCII “peerdrop x-peerdrop-hold ”, the word, ASCII “ v1” and **one** zero byte. Concatenate without other separators.
+
+Let P be original length, B = 1,048,576, N = max(1, ceil(P/B)) and Z = sealed_bytes = P + 16*N. Use checked integer arithmetic and 64-bit counts, including N. Check §3.2 bounds and 1 ≤ N ≤ 2^32 in **both** directions before allocation or content reads. Empty input has one tag. An exact positive multiple of B has no extra segment.
+
+For a claimed Z > 0, set N = ceil(Z/(B+16)). Require 1 ≤ N ≤ 2^32 before subtracting. Require Z ≥ 16*N, set P = Z−16*N and verify both forward equations. S and R refuse any impossible length. H may refuse it too. Check limits, permission and space with the exact sealed length before reading.
+
+Apply §11.11’s reply checks first. A wrong operation or identity, missing or invalid times, or a deadline later than requested counts as no reply. Follow the unknown-outcome rule. Ask with `status` before relying on H’s times. Use the accepted `expires_at_ms`, bounded by the permission. Never use `reserve_until_ms` as the file deadline.
+
+    C = D(label("placement") | S | H | R | L(hold_id) | L(upload_id)
+          | U(sealed_bytes) | U(expires_at_ms)
+          | L(decoded permission.body) | decoded permission.sig)
+
+S, H and R are each 32 bytes, even when the permission says any. Use the actual H. Take the two ids as text. The permission signature has no length prefix. S binds the source snapshot, original identity, name, modified_ms, P, C and a fresh random 32-byte file secret F in one protected durable record before producing any bytes. A new placement gets fresh ids and F. One writer owns it. An unavailable snapshot, changed input or lost, inconsistent or rolled-back record means abandon the attempt, ask H to stop and start fresh only with consent. Size, path and modification time alone prove nothing. Never encrypt changed bytes with resumed state.
+
+Once C is recorded, **only an otherwise accepted reply** with a different placement deadline ends the attempt for a deadline change. This includes a shorter deadline and a longer one still within the original request. Stop the old placement. A new attempt needs fresh hold_id, upload_id and F. Never edit C in place. A changed reservation timer alone does not change C.
+
+S discards F and all derived secrets on confirmation of `held` or `standby`, or when the placement ends. No more sealing follows either confirmation. A missing acknowledgment confirms neither. Keep the exact envelope and proof for any repeat.
+
+#### The sealed file
+
+Use [HKDF-SHA256 (RFC 5869)](https://www.rfc-editor.org/rfc/rfc5869#section-2) and [AES-256-GCM-SIV (RFC 8452)](https://www.rfc-editor.org/rfc/rfc8452#section-4). Separate keys let S seek directly to any segment. Misuse resistance gives extra protection on retry. Use established implementations.
+
+    PRK = HKDF-Extract(salt=C, IKM=F)
+    A_i = label("segment") | C | U(P) | U(N) | U(i) | last
+    K_i | nonce_i = HKDF-Expand(PRK, A_i, 44)
+
+For i from 0 through N−1, last is one byte, 01 on the last segment and 00 otherwise. Take the first 32 bytes as the key and the next 12 as the nonce. Encrypt exactly the source bytes at offset i*B, length min(B,P−i*B), with A_i as associated data. Append the 16-byte tag to each ciphertext. Concatenate in index order without headers. Segment i starts at i*(B+16). No padding, compression, gap, extra segment or trailing byte. A segment is usable only after its own tag verifies at the expected index and length. A segment alone never proves completion.
+
+#### Evidence at EOF
+
+S verifies EOF and computes T = D(all sealed bytes in order) and M = D(all original bytes in order). The plaintext of the envelope is exactly 512 bytes.
+
+    F | U(P) | M | L(original delivery_id) | L(original item id) | L(name)
+      | present | U(time) | zero padding
+
+For absent modified_ms use one byte 00 and time = 0. For a present value use one byte 01 and time = modified_ms, even at the Unix epoch. Follow §6.1 for an unknown or unrepresentable time. Reject any other flag, nonzero absent time or integer outside §3.2. At most 470 bytes precede the zero padding. Check every padding byte. The fixed size hides the name length.
+
+Use single-shot [HPKE Base, RFC 9180 section 6.1](https://www.rfc-editor.org/rfc/rfc9180#section-6.1) with DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and ChaCha20Poly1305 (0x0020, 0x0001, 0x0003). Use R's signed seal_key, info = D(label("envelope") | C | T) and empty associated data ([RFC 9180 section 8.1](https://www.rfc-editor.org/rfc/rfc9180#section-8.1)). Hash the 101 input bytes to 32 for the [RFC 9180 section 7.2.1](https://www.rfc-editor.org/rfc/rfc9180#section-7.2.1) interoperability recommendation. Use fresh encapsulation randomness. E = enc | ciphertext with lengths 32 and 528. The envelope field is E in canonical standard padded base64 (748 characters). No other length or spelling. S authenticates the envelope separately because anyone who knows the public key can encrypt to R.
+
+S signs the proof under the label in the table above. All six fields are required.
+
+| Field | Value |
+| --- | --- |
+| upload_id | The reserved upload id |
+| sealed_bytes | Exact length |
+| expires_at_ms | Effective placement deadline |
+| context_blake3 | C in lowercase hex |
+| sealed_blake3 | T in lowercase hex |
+| envelope_blake3 | D(E) in lowercase hex |
+
+The placement digest binds all three peers, hold_id and the exact permission without repeating their text in a 512-byte body. The compact body fits in 397 bytes even with a 64-byte upload id and two 16-digit integers. Persist the final envelope and proof together before releasing either. Retry with those bytes verbatim. No proof before EOF. A crash with uncertain publication and missing evidence ends the attempt. No new proof for the same placement.
+
+#### Checking and opening
+
+**At H.** Verify R’s permission and S’s proof against the authenticated sender and the local reservation. Rebuild C only from that reservation and the actual peers. Compare every repeated field and D(E). Check the deadline and authority. Verify actual stored length and T. H can check the commitment but cannot tell whether the plaintext is valid. This check alone never says held or saved.
+
+**At R.** R keys every placement and result by **(sender, hold_id)**. R never signs two results for that pair. Different senders may choose the same hold_id. This is separate from matching a direct delivery by its original identity.
+
+Admission is unchanged. “The door shuts with the last one” still applies, even for a repeat. An H no longer admitted gets nothing. S can still ask R on their own authorized session with `status`. That operation returns only S’s matching result or `unknown` and never starts a pickup.
+
+The proposed `present` has type, op, hold_id, sender, pickup_id, permission, proof and envelope. Do not repeat upload_id, sealed_bytes or expires_at_ms outside the proof. Keep them inside it for verification against H’s reservation. The pickup id belongs to the leg and does not replace the placement key.
+
+##### 1. Verify the placement and recover a result
+
+No clock or private key is needed for this stage after admission.
+
+1. Verify the permission with R’s own public key. Check that it names R, authorizes authenticated H or `any`, and names the claimed sender. Require three distinct peers. Take S from this verified permission.
+2. Verify the proof with S’s public key. Only then take upload_id, sealed_bytes, expires_at_ms and T from it. Rebuild C with those three placement fields, the exact permission, S, authenticated H, R and the presented hold_id. Check C, every repeated field, envelope framing and D(E). Verify the length equation and the permission’s signed bounds independently of the current time. Refuse a mismatch.
+3. Look up (S, hold_id). If already bound, require the same H, exact signed permission, C, T and D(E). Refuse any conflict without changing the record. If a result is stored for that binding, return those exact bytes now, even after expiry, withdrawal or loss of the opening key. Never prompt, open, sign again or extend retention on a repeat.
+
+##### 2. Decide only if there is no result
+
+Require a known clock, §11.11 time bounds and a live placement deadline within the permission. Check the exact permission against R’s records. Enforce the design’s trust, route, size and rate limits. A limit gives `later`. If the sole failed check is that the id is no longer live, sign `withdrawn` under rule 2. A blocked route, invalid evidence or an unknown clock never earns a result.
+
+A missing or unusable seal_key cannot authorize this placement. Only with current consent and the matching private key may R open E. Use the signed T in the hashed HPKE info. Verify ids, name, time encoding, zero padding and the length equation. Require the pickup offer to match pickup_id, verified length and T. A refusal by R’s person or a rule they chose may give `declined`. Silence gives `later`.
+
+**Persist before replying.** At first acceptance, or upon signing any result if earlier, bind the pair to H, the exact permission, C, T and D(E). Serialize decisions for the pair and recheck the binding and result under that serialization. Store the binding durably before accepting, or together with the first result, including `declined` and `withdrawn`. Store signed bytes before sending. On write failure send no result. Follow §9.3 for recovery and rule 2 for retention through 30 days after the placement deadline.
+
+Stream authenticated segments to a private partial, hashing ciphertext and plaintext as they pass. Verify exact end, T, M, P and current authority before any publication under §§9.2–9.4. No second full ciphertext file at R. A wrong key, mismatched field, bad tag, short read or failed final check releases no file and signs no result. Report no decryption detail to H. Discard corrupt partials. Neither seal nor open publishes a file or claims delivery on its own.
+
+**What a signature doesn't hide.** A permission shows any reader that this recipient lets this sender use a holder. A result shows how a file ended. H can show anyone the permission, proof and placement fields. They can verify that S prepared a sealed file of this exact size for R. The result is also publicly verifiable.
+
+**Schema and vectors.** [`x-peerdrop-hold.schema.json`](schema/x-peerdrop-hold.schema.json) holds the statement, all three bodies and the messages. [`hold-v2.json`](fixtures/hold-v2.json) holds statements to take and to refuse, among them signatures that some libraries take and others refuse, placements that a permission covers or not, statements that a peer signs itself, and what a sender replies to a row of requests.
 
 ## 12. Vectors
 
@@ -1925,7 +2037,7 @@ The first two rows count every placement that the holder still has, not only res
 | [`relay-list-v2.json`](fixtures/relay-list-v2.json) | The experiment of §11.8: entries to take and to refuse, and merges in every order. Not part of v2.0 |
 | [`small-batch-v2.json`](fixtures/small-batch-v2.json) | The experiment of §11.9: mode 2 batch headers, multi-file streams, per-item failures, fail-closed rejections and framing errors. Not part of v2.0 |
 | [`text-intent-v2.json`](fixtures/text-intent-v2.json) | The experiment of §11.10: saved texts and the button each may get, and malformed items. Not part of v2.0 |
-| [`hold-v2.json`](fixtures/hold-v2.json) | The experiment of §11.11: permissions and results to take and to refuse, the edges of Ed25519, and what a sender replies to `allow` and `revoke`. Not part of v2.0 |
+| [`hold-v2.json`](fixtures/hold-v2.json) | The experiment of §11.11: permissions, proofs and results to take and to refuse, the edges of Ed25519, and what a sender replies to `allow` and `revoke`. Not part of v2.0 |
 
 [`rules-v2.json`](conformance/rules-v2.json) says which rules bind which kind of peer, and [the verification kit](conformance.md#check-a-version-2-peer) checks a peer with these files.
 

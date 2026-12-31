@@ -23,6 +23,7 @@ from peerdrop_py.v2 import (
     hold,
     holding,
     room,
+    seal,
     identity,
     link,
     messages,
@@ -206,7 +207,16 @@ class Adapter:
                     got = hold.read_permission(input["statement"], input["recipient"])
                 except hold.Invalid:
                     return {"valid": False}
-                return {"valid": True, "permission": got._asdict()}
+                return {"valid": True, "permission": {k: v for k, v in got._asdict().items() if v is not None}}
+            case "hold_proof":
+                try:
+                    ctx = seal.Context(**input["reservation"])
+                    seal.check(
+                        input["recipient"], input["sender"], ctx, input["evidence"], input["size"], input["digest"]
+                    )
+                except hold.Invalid:
+                    return {"valid": False}
+                return {"valid": True}
             case "hold_placement":
                 permission = hold.read_permission(input["statement"], input["recipient"])
                 return {"allows": permission.allows(**input["placement"])}

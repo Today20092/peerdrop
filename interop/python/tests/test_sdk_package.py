@@ -124,6 +124,8 @@ def test_only_the_peer_and_its_metadata_ship_in_the_wheel(tmp_path):
         assert "peerdrop_py/v2/session.py" in names
         assert "peerdrop_py/v2/words.txt" in names
         assert "peerdrop_py/__main__.py" in names
+        [metadata] = [n for n in names if n.endswith(".dist-info/METADATA")]
+        assert b"Requires-Dist: cryptography" in wheel.read(metadata)
         assert all(name.startswith("peerdrop_py/") or ".dist-info/" in name for name in names)
         for license in ("LICENSE-MIT", "LICENSE-APACHE"):
             [name] = [n for n in names if n.endswith("/licenses/" + license)]

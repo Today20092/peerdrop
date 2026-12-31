@@ -252,6 +252,8 @@ pub struct State {
     /// Held while it changes who is paired (v2 §11.3), or what depends on that
     /// (v2 §11.11).
     pub(crate) peers: Mutex<()>,
+    #[cfg(feature = "unstable-hold")]
+    pub(crate) sealing: Mutex<()>,
     /// Senders that this holder's person does not know (v2 §11.11).
     #[cfg(feature = "unstable-hold")]
     pub(crate) strangers: Mutex<crate::v2::hold::Strangers>,
@@ -293,6 +295,8 @@ impl State {
             most_pages_of_strangers: most_pages_of_strangers(),
             codes: Arc::default(),
             peers: Mutex::default(),
+            #[cfg(feature = "unstable-hold")]
+            sealing: Mutex::default(),
             #[cfg(feature = "unstable-hold")]
             strangers: Mutex::default(),
         };
