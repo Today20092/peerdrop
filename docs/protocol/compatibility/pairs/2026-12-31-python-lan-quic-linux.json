@@ -7,12 +7,12 @@
   "storage": "durable",
   "protocol": "/peerdrop/2",
   "scope": "lan-quic",
-  "contract_blake3": "737f4b97255a7ee786a0fb80e6d02a3a26906a630e4816367e6ce45248e4a9a9",
+  "contract_blake3": "1245c538885e5f05609ccff77566e69149ef8592749f50395395cc4ceea0f467",
   "builds": {
     "python": {
       "version": "0.1.0",
-      "revision": null,
-      "blake3": "420107f8a267ad911136e1ca0f332fe0dad7f988210bfe11c32df4db8b6bc68e"
+      "revision": "059f701676fa1d8e0f13d949d099492508bc7055",
+      "blake3": "9eec76b5d69417619d6680a349b7426958c2f18638e4fd74a27e29e471b5d9b2"
     }
   },
   "os": "Linux",

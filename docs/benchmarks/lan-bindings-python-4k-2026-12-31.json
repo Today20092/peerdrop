@@ -4,7 +4,7 @@
   "runs": [
     {
       "app": "peerdrop-py-lan-tcp",
-      "version": "b962402bafc36c20c5854d849b6318bfaaad46a8",
+      "version": "059f701676fa1d8e0f13d949d099492508bc7055",
       "case": {
         "direction": "a-to-b",
         "source": "hardware",
@@ -24,64 +24,64 @@
         {
           "outcome": "ok",
           "discovery_us": 0,
-          "connection_us": 16890,
-          "first_byte_us": 13402,
-          "receipt_us": 1689,
+          "connection_us": 15479,
+          "first_byte_us": 14076,
+          "receipt_us": 1928,
+          "cpu_ms": 16
+        },
+        {
+          "outcome": "ok",
+          "discovery_us": 0,
+          "connection_us": 15601,
+          "first_byte_us": 13471,
+          "receipt_us": 1707,
           "cpu_ms": 47
         },
         {
           "outcome": "ok",
           "discovery_us": 0,
-          "connection_us": 18542,
-          "first_byte_us": 13323,
-          "receipt_us": 1863,
+          "connection_us": 17076,
+          "first_byte_us": 14605,
+          "receipt_us": 1696,
+          "cpu_ms": 31
+        },
+        {
+          "outcome": "ok",
+          "discovery_us": 0,
+          "connection_us": 16827,
+          "first_byte_us": 13701,
+          "receipt_us": 1367,
           "cpu_ms": 47
         },
         {
           "outcome": "ok",
           "discovery_us": 0,
-          "connection_us": 16338,
-          "first_byte_us": 14179,
-          "receipt_us": 1766,
-          "cpu_ms": 31
-        },
-        {
-          "outcome": "ok",
-          "discovery_us": 0,
-          "connection_us": 20875,
-          "first_byte_us": 14461,
-          "receipt_us": 1524,
-          "cpu_ms": 31
-        },
-        {
-          "outcome": "ok",
-          "discovery_us": 0,
-          "connection_us": 14600,
-          "first_byte_us": 13929,
-          "receipt_us": 2047,
-          "cpu_ms": 31
-        },
-        {
-          "outcome": "ok",
-          "discovery_us": 0,
-          "connection_us": 15896,
-          "first_byte_us": 14196,
-          "receipt_us": 1662,
-          "cpu_ms": 31
-        },
-        {
-          "outcome": "ok",
-          "discovery_us": 0,
-          "connection_us": 16042,
-          "first_byte_us": 14709,
-          "receipt_us": 1370,
+          "connection_us": 14429,
+          "first_byte_us": 14545,
+          "receipt_us": 1685,
           "cpu_ms": 47
+        },
+        {
+          "outcome": "ok",
+          "discovery_us": 0,
+          "connection_us": 15938,
+          "first_byte_us": 12826,
+          "receipt_us": 1352,
+          "cpu_ms": 16
+        },
+        {
+          "outcome": "ok",
+          "discovery_us": 0,
+          "connection_us": 15413,
+          "first_byte_us": 14456,
+          "receipt_us": 1350,
+          "cpu_ms": 16
         }
       ]
     },
     {
       "app": "peerdrop-py-lan-quic",
-      "version": "b962402bafc36c20c5854d849b6318bfaaad46a8",
+      "version": "059f701676fa1d8e0f13d949d099492508bc7055",
       "case": {
         "direction": "a-to-b",
         "source": "hardware",
@@ -101,58 +101,58 @@
         {
           "outcome": "ok",
           "discovery_us": 0,
-          "connection_us": 20994,
-          "first_byte_us": 16316,
-          "receipt_us": 1703,
-          "cpu_ms": 47
-        },
-        {
-          "outcome": "ok",
-          "discovery_us": 0,
-          "connection_us": 19102,
-          "first_byte_us": 17582,
-          "receipt_us": 2022,
+          "connection_us": 17175,
+          "first_byte_us": 16789,
+          "receipt_us": 2219,
           "cpu_ms": 16
         },
         {
           "outcome": "ok",
           "discovery_us": 0,
-          "connection_us": 21073,
-          "first_byte_us": 17998,
-          "receipt_us": 1935,
-          "cpu_ms": 47
+          "connection_us": 18204,
+          "first_byte_us": 17912,
+          "receipt_us": 2207,
+          "cpu_ms": 31
         },
         {
           "outcome": "ok",
           "discovery_us": 0,
-          "connection_us": 21334,
-          "first_byte_us": 18418,
-          "receipt_us": 1828,
-          "cpu_ms": 47
+          "connection_us": 21150,
+          "first_byte_us": 15228,
+          "receipt_us": 2271,
+          "cpu_ms": 31
         },
         {
           "outcome": "ok",
           "discovery_us": 0,
-          "connection_us": 23723,
-          "first_byte_us": 17700,
-          "receipt_us": 1949,
+          "connection_us": 22398,
+          "first_byte_us": 17173,
+          "receipt_us": 2570,
           "cpu_ms": 16
         },
         {
           "outcome": "ok",
           "discovery_us": 0,
-          "connection_us": 20837,
-          "first_byte_us": 17533,
-          "receipt_us": 2519,
-          "cpu_ms": 31
+          "connection_us": 22162,
+          "first_byte_us": 17405,
+          "receipt_us": 1486,
+          "cpu_ms": 47
         },
         {
           "outcome": "ok",
           "discovery_us": 0,
-          "connection_us": 22088,
-          "first_byte_us": 17181,
-          "receipt_us": 2208,
-          "cpu_ms": 31
+          "connection_us": 21537,
+          "first_byte_us": 18232,
+          "receipt_us": 2169,
+          "cpu_ms": 47
+        },
+        {
+          "outcome": "ok",
+          "discovery_us": 0,
+          "connection_us": 17075,
+          "first_byte_us": 17404,
+          "receipt_us": 1813,
+          "cpu_ms": 47
         }
       ]
     }

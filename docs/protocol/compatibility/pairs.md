@@ -136,7 +136,7 @@ Each run exercises the same six cases as the Rust and Python matrix (`python-a-t
 empty file and empty directory) and checks bytes, receipts and negotiated capabilities.
 Compare two reports of the same binding offline with `--compare BASE CANDIDATE`.
 
-| Binding | Platform (31 December 2026, commit `b962402b`, contract `737f4b97255a`) | Result | Report |
+| Binding | Platform (31 December 2026, commit `059f7016`, contract `1245c538885e`) | Result | Report |
 | --- | --- | --- | --- |
 | `lan-tcp` | Windows 11 x64 | 6/6 pass, all 7 capabilities | [`2026-12-31-python-lan-tcp-windows.json`](pairs/2026-12-31-python-lan-tcp-windows.json) |
 | `lan-quic` | Windows 11 x64 | 6/6 pass, all 7 capabilities | [`2026-12-31-python-lan-quic-windows.json`](pairs/2026-12-31-python-lan-quic-windows.json) |
