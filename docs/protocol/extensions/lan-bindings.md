@@ -4,7 +4,7 @@
 - **Issue:** [#165](https://github.com/Today20092/peerdrop/issues/165). The [study](direct-lan-study.md) has the reasons and the libraries.
 - **Built in:** the Python peer has both. The Rust library has both too, behind the Cargo features `lan-quic` and `lan-tcp`. Nobody outside the project has reviewed it.
 
-An iroh endpoint stays the [common binding](../conformance/profiles.md) that every full peer needs. This page describes two other ways to connect for devices on one local network where iroh does not fit. `lan-quic` is plain QUIC (RFC 9000), and `lan-tcp` is TLS 1.3 over TCP. Prefer `lan-quic`: it already has the streams that `lan-tcp` needs section 3 for, and a lost packet holds back only its own stream. They replace only what [§2.1](../peerdrop-v2.md#21-what-a-transport-must-give) asks of a transport. Everything above it, from `hello` to receipts, stays byte for byte the same.
+An iroh endpoint stays the [common binding](../conformance/profiles.md) that every full peer needs. This page describes two other ways to connect for devices on one local network where iroh does not fit. `lan-quic` is plain QUIC (RFC 9000), and `lan-tcp` is TLS 1.3 over TCP. Prefer `lan-quic`: it already has the streams that `lan-tcp` needs section 3 for, and a lost packet holds back only its own stream. They replace only what [§2.1](../peerdrop-v2.md#21-what-a-transport-must-give) asks of a transport. The messages are the same over all three transports. The optional address list in section 5 belongs to `x-pake-pair` and needs no separate capability.
 
 MUST, MUST NOT and SHOULD have the meaning of RFC 2119.
 
