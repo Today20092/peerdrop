@@ -25,6 +25,43 @@ Useful flags in [scripts/check.py](../../scripts/check.py):
 - `--no-site` — skip `pnpm --dir site check` (used by `check-cross-os` because the `site` job runs it separately)
 - `--force` — rerun even if the current clean Git tree already passed
 
+## Hold model tests
+
+The §11.11 holder and sender model tests use fixed seeds for normal runs and
+random seeds for the nightly job. Their shared rules are in
+[hold-model-rules.md](hold-model-rules.md).
+
+```sh
+# Short fixed runs (part of normal checks; Python about 10 s)
+cargo test --locked -p peerdrop --features unstable-hold --lib v2::hold::room::upload::model
+uv run --frozen --project interop/python pytest interop/python/tests/test_v2_hold_model.py -q
+
+# Long random runs (nightly job hold-model-nightly in check.yml). Set
+# HOLD_MODEL_SECONDS=540 to repeat rounds with the next seeds for 9 minutes;
+# leave it unset for one round.
+export HOLD_MODEL_SEED=123456
+cargo test --locked -p peerdrop --features unstable-hold --lib v2::hold::room::upload::model::holder_state_machine_long -- --ignored --exact --nocapture
+uv run --frozen --project interop/python pytest interop/python/tests/test_v2_hold_model.py::test_hold_model_long -q -s
+```
+
+The nightly job sets a random `HOLD_MODEL_SEED` and `HOLD_MODEL_SECONDS=540`,
+prints both replay commands, and runs both long tests side by side. Each long
+test ends by itself; the job's outer `timeout` (840 s) is a failure, not a pass,
+and the job also fails unless each log has `1 passed`. A failing round prints its
+seed and the failing action steps/trace; copy that seed and command to repeat
+the same failure in one command. The short fixed runs do not run the long tests.
+
+To add a rule:
+
+1. Write it once in [hold-model-rules.md](hold-model-rules.md), with the same
+   assertion name in Rust and Python.
+2. Add the check to `crates/peerdrop/src/v2/hold/room/upload/model.rs` and
+   `interop/python/tests/test_v2_hold_model.py`.
+3. Plant one fault in each peer, run the short model test, confirm the rule name
+   appears in the failure and note the failing steps, then revert the plant.
+4. Add a plain regression test (or a short fixed sequence in the model) when the
+   random short run does not always reach the fault.
+
 ## Change kind -> proof -> CI -> minimum `repro-only` PR bar
 
 | Change kind | Exact local proof command(s) | CI coverage | Minimum `repro-only` PR bar |

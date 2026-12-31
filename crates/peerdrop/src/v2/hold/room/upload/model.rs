@@ -10,7 +10,7 @@ use crate::v2::hold::Snapshot;
 use crate::v2::hold::seal::{self, Evidence, Item, Sealer};
 use iroh::SecretKey;
 use proptest::prelude::*;
-use proptest::test_runner::RngSeed;
+use proptest::test_runner::{RngSeed, TestRunner};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Cursor, Write};
@@ -317,7 +317,7 @@ impl HolderModel {
             "reserve_c" | "restart" | "time_day" | "clock_back" | "lose_file" | "block_delete"
             | "unblock" | "holding" => 1,
             "upload_partial" => 3,
-            "slow_upload" | "crash" => 2,
+            "slow_upload" | "crash" | "stranger_probe" => 2,
             "upload_complete" => 16,
             "commit" | "unpair" => 20,
             "stop" => 12,
@@ -371,6 +371,11 @@ impl HolderModel {
         }
         if !self.blocked.is_empty() {
             names.push("unblock");
+        }
+        if shelf.placed.iter().any(|p| p.sender != self.c)
+            || shelf.ended.iter().any(|e| e.sender != self.c)
+        {
+            names.push("stranger_probe");
         }
         let mut weighted: Vec<&'static str> = Vec::new();
         for name in names {
@@ -851,8 +856,54 @@ impl HolderModel {
                 self.after(Some(&b), "unpair")?;
                 self.check_a_same(&before)
             }
+            "stranger_probe" => self.stranger_probe(),
             _ => Ok(()),
         }
+    }
+
+    fn stranger_probe(&mut self) -> R {
+        let shelf = self.shelf();
+        let existing = shelf
+            .placed
+            .iter()
+            .find(|p| p.sender != self.c)
+            .map(|p| (p.sender.clone(), p.hold_id.clone()))
+            .or_else(|| {
+                shelf
+                    .ended
+                    .iter()
+                    .find(|e| e.sender != self.c)
+                    .map(|e| (e.sender.clone(), e.hold_id.clone()))
+            });
+        let Some((owner, existing)) = existing else {
+            return Ok(());
+        };
+        let missing = format!("absent{}", self.next_id);
+        let c = self.c.clone();
+        // The stranger names itself, then the owner.
+        for (op, named) in [(STATUS, &c), (STATUS, &owner), (STOP, &c), (STOP, &owner)] {
+            let ask = |hold_id: &str| {
+                self.answer(
+                    &HoldMessage::ask(op, hold_id, named),
+                    &c,
+                    HoldAnswer::Allow {
+                        expires_at_ms: None,
+                    },
+                )
+                .map(Option::unwrap_or_default)
+            };
+            let mut same = ask(&existing)?;
+            let mut none = ask(&missing)?;
+            same.hold_id = None;
+            none.hold_id = None;
+            if same != none {
+                return Err(format!(
+                    "stranger-isolated: {op} on {existing} differed from missing; trace={:?}",
+                    self.trace
+                ));
+            }
+        }
+        self.after(Some(&c), "stranger")
     }
 
     fn can_upload(&self, p: &P) -> bool {
@@ -884,7 +935,9 @@ fn run_holder(picks: &[u8]) -> R {
             break;
         }
         let name = choices[usize::from(*byte) % choices.len()];
-        model.apply(name, byte.wrapping_mul(31).wrapping_add(*byte))?;
+        if let Err(error) = model.apply(name, byte.wrapping_mul(31).wrapping_add(*byte)) {
+            return Err(format!("{error}; trace={:?}", model.trace));
+        }
     }
     Ok(())
 }
@@ -902,6 +955,40 @@ proptest! {
             return Err(TestCaseError::fail(error));
         }
     }
+}
+
+/// Rounds with the seeds from `HOLD_MODEL_SEED` up, for `HOLD_MODEL_SECONDS`
+/// (one round without it). It ends by itself, so that a timeout is a failure.
+#[test]
+#[ignore = "nightly long random search"]
+fn holder_state_machine_long() {
+    let number = |name| std::env::var(name).map_or(0, |v| v.parse::<u64>().expect(name));
+    let end = Instant::now() + Duration::from_secs(number("HOLD_MODEL_SECONDS"));
+    for seed in number("HOLD_MODEL_SEED").. {
+        eprintln!("HOLD_MODEL_SEED={seed}");
+        let config = ProptestConfig {
+            cases: 24,
+            rng_seed: RngSeed::Fixed(seed),
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        };
+        let picks = prop::collection::vec(any::<u8>(), 1..180);
+        TestRunner::new(config)
+            .run(&picks, |picks| {
+                run_holder(&picks).map_err(TestCaseError::fail)
+            })
+            .unwrap_or_else(|error| panic!("HOLD_MODEL_SEED={seed}: {error}"));
+        if Instant::now() >= end {
+            break;
+        }
+    }
+}
+
+#[test]
+fn stranger_does_not_learn_another_senders_hold_id() {
+    let mut model = HolderModel::new();
+    model.apply("reserve_a", 0).unwrap();
+    model.apply("stranger_probe", 0).unwrap();
 }
 
 #[test]

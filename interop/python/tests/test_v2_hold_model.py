@@ -2,13 +2,17 @@
 
 import asyncio
 import base64
+import itertools
+import os
 import tempfile
+import time
 from io import BytesIO
 from pathlib import Path
 
+import pytest
 from blake3 import blake3
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
-from hypothesis import HealthCheck, Phase, settings
+from hypothesis import HealthCheck, Phase, seed, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, rule, run_state_machine_as_test
 
@@ -108,6 +112,7 @@ class HolderMachine(RuleBasedStateMachine):
         "holding": 1,
         "pair": 8,
         "unpair": 20,
+        "stranger_probe": 4,
     }
 
     def __init__(self):
@@ -529,9 +534,34 @@ class HolderMachine(RuleBasedStateMachine):
             if before is not None:
                 self.check_a_same(before)
             return
+        if name == "stranger_probe":
+            rec = self.record()
+            others = [x for x in rec["placed"] + rec.get("ended", []) if x["sender"] != C]
+            if not others:
+                return
+            owner, existing, missing = others[0]["sender"], others[0]["hold_id"], f"absent{self.next_id}"
+
+            def norm(reply):
+                return None if not reply else tuple(sorted((k, v) for k, v in reply.items() if k != "hold_id"))
+
+            # The stranger names itself, then the owner.
+            for op, named in (("status", C), ("status", owner), ("stop", C), ("stop", owner)):
+                req = {"type": holding.TYPE, "op": op, "hold_id": existing, "sender": named}
+                same, _ = self.answer(req, C)
+                missing_req = req | {"hold_id": missing}
+                none, _ = self.answer(missing_req, C)
+                if norm(same) != norm(none):
+                    raise AssertionError(
+                        f"stranger-isolated: {op} on {existing} differed from missing; steps={self.trace}"
+                    )
+            self.after(C)
+            return
 
     def choices(self) -> list[str]:
         names = ["restart", "time_day", "clock_back", "holding"]
+        rec = self.record()
+        if any(x["sender"] != C for x in rec["placed"] + rec.get("ended", [])):
+            names.append("stranger_probe")
         if self.on and len(self.record()["placed"]) < PLACEMENTS:
             for sender, name in ((A, "reserve_a"), (B, "reserve_b"), (C, "reserve_c")):
                 if sender != B or self.trust.paired(B):
@@ -614,6 +644,26 @@ def test_hold_model(tmp_path, monkeypatch):
     run_state_machine_as_test(HolderMachine, settings=TRIALS)
 
 
+@pytest.mark.skipif("HOLD_MODEL_SEED" not in os.environ, reason="nightly long random search")
+def test_hold_model_long(tmp_path, monkeypatch):
+    """Rounds with the seeds from HOLD_MODEL_SEED up, for HOLD_MODEL_SECONDS (one round without it).
+    It ends by itself, so that a timeout is a failure."""
+
+    class Long(HolderMachine):  # so that the seed stays off the short test
+        pass
+
+    proxy = ClockProxy()
+    patch_time(monkeypatch, proxy)
+    HolderMachine.base_dir = tmp_path
+    HolderMachine.shared_proxy = proxy
+    end = time.monotonic() + int(os.environ.get("HOLD_MODEL_SECONDS", "0"))
+    for n in itertools.count(int(os.environ["HOLD_MODEL_SEED"])):
+        print(f"HOLD_MODEL_SEED={n}", flush=True)
+        run_state_machine_as_test(seed(n)(Long), settings=settings(TRIALS, stateful_step_count=180, derandomize=False))
+        if time.monotonic() >= end:
+            break
+
+
 def test_a_restart_keeps_the_idle_time(tmp_path, monkeypatch):
     proxy = ClockProxy()
     patch_time(monkeypatch, proxy)
@@ -628,6 +678,16 @@ def test_a_restart_keeps_the_idle_time(tmp_path, monkeypatch):
     m.action("upload_partial")  # the same bytes again are no progress
     proxy.advance(600_000)
     assert m.holder.taken(proxy.wall())[0] == 0, "budget-kept: a restart gave back idle time"
+
+
+def test_stranger_does_not_learn_another_senders_hold_id(tmp_path, monkeypatch):
+    proxy = ClockProxy()
+    patch_time(monkeypatch, proxy)
+    HolderMachine.base_dir = tmp_path
+    HolderMachine.shared_proxy = proxy
+    m = HolderMachine()
+    m.action("reserve_a")
+    m.action("stranger_probe")
 
 
 def test_hold_sender_model(tmp_path, monkeypatch):

@@ -21,3 +21,7 @@ The same rules are checked by the Rust and Python hold model tests for
 8. `other-isolated`: What one sender or the holder does to sender B never
    changes what sender A is told: A's live and terminal placement replies stay
    the same.
+9. `stranger-isolated`: No answer tells a stranger about somebody else's
+   placement: a stranger who asks about another sender's `hold_id` gets the
+   same answer as for a `hold_id` that never existed, also when the request
+   names the other sender as its `sender`.
