@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-31",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Spot missing paths after a transfer resumes",
+      "detail": "A transfer can finish with some files saved on an earlier attempt. The receiver now tells your program how many saved items are missing from the list of paths.",
+      "href": "/docs/commands#act-when-files-arrive"
+    }
+  ]
+}
