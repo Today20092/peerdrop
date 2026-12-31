@@ -28,7 +28,7 @@ use crate::network::{self, Network};
 use crate::reply::{APPROVAL, Exit, Reply, Result};
 use crate::trace::Trace;
 use crate::transfer::{
-    Odd, Protocol, lock, named, profile, received_reply, saved, sent_reply, told,
+    Odd, Protocol, lock, named, profile, received_reply, saved, sent_reply, told, with_saved_gap,
 };
 
 /// The time a person has to answer: less than the library gives them, so that
@@ -265,7 +265,15 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
 /// Keeps what became of a transfer.
 pub fn note(home: &Home, event: &str, reply: &Reply) -> Result<()> {
     let mut line = json!({ "at_ms": now_ms(), "event": event });
-    for field in ["id", "peer", "fingerprint", "state", "reason", "saved"] {
+    for field in [
+        "id",
+        "peer",
+        "fingerprint",
+        "state",
+        "reason",
+        "saved",
+        "saved_unlisted",
+    ] {
         if let Some(value) = reply.get(field) {
             line[field] = value.clone();
         }
@@ -603,7 +611,7 @@ impl Host for CliHost {
             reply = told(reply, saved(&delivery), count);
             reply = odd.tell(reply, delivery.unmarked());
         }
-        let reply = reply
+        let reply = with_saved_gap(reply)
             .with("id", report.delivery_id)
             .with("peer", report.peer);
         self.tell("received", reply);

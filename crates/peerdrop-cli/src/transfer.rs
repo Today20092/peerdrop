@@ -1487,14 +1487,13 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
     // Nobody is asked where to if everything is there already.
     if !record.saved.is_empty() {
         // All that came in any attempt, where the list holds the first ones.
-        let count = reply.get("items").map(|items| &items["counts"]["saved"]);
-        let count = count.and_then(serde_json::Value::as_u64).unwrap_or(0);
-        reply = told(reply, record.saved.clone(), count as usize);
+        let count = saved_count(&reply);
+        reply = told(reply, record.saved.clone(), count);
     }
     finish(
         home,
         &mut record,
-        reply.with("into", into.display().to_string()),
+        with_saved_gap(reply).with("into", into.display().to_string()),
         &peer.trace,
         false,
     )
@@ -1763,6 +1762,26 @@ pub fn received_reply(report: &ReceiveReport) -> Reply {
         _ => reply,
     };
     with_path(reply, report.path.as_ref())
+}
+
+fn saved_count(reply: &Reply) -> usize {
+    reply
+        .get("items")
+        .and_then(|items| items["counts"]["saved"].as_u64())
+        .unwrap_or(0) as usize
+}
+
+/// Counts cover the delivery. The paths may cover only this attempt, even
+/// when the list was short enough that nothing was dropped from it.
+pub fn with_saved_gap(reply: Reply) -> Reply {
+    let shown = reply
+        .get("saved")
+        .and_then(|paths| paths.as_array())
+        .map_or(0, Vec::len);
+    match saved_count(&reply).saturating_sub(shown) {
+        0 => reply,
+        missing => reply.with("saved_unlisted", missing),
+    }
 }
 
 /// `saved` in a reply, where `count` files are saved.

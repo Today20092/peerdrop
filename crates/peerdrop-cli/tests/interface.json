@@ -125,6 +125,7 @@
         "protocol",
         "resumed_bytes",
         "saved",
+        "saved_unlisted",
         "state",
         "total",
         "unmarked",
@@ -181,6 +182,7 @@
         "protocol",
         "resumed_bytes",
         "saved",
+        "saved_unlisted",
         "state",
         "unconfirmed",
         "unconfirmed_items",
@@ -237,6 +239,7 @@
         "arrivals",
         "more",
         "served",
+        "served[].saved_unlisted",
         "transfers",
         "unreadable"
       ]
@@ -300,6 +303,7 @@
         "paired",
         "path",
         "saved",
+        "saved_unlisted",
         "state",
         "token",
         "tokens",
