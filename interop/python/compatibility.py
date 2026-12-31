@@ -111,7 +111,8 @@ def results(reports) -> str:
         out += ["", f"### What {name} did not show", ""]
         absent, rows = {}, []
         for rule in r["rules"]:
-            if rule["status"] not in ("fail", "unsupported"):
+            # The reports may be older than the rules: a rule can be gone, or be new.
+            if rule["status"] not in ("fail", "unsupported") or rule["id"] not in rules:
                 continue
             # A check added since the report was made is not in it.
             mine = [checks[c.id] for c in matrix.checks_of(rules[rule["id"]], r["role"]) if c.id in checks]
@@ -150,7 +151,9 @@ def results(reports) -> str:
     words = {"by_hand": "by hand", "pass": "rest by hand", "inapplicable": "–"}
     for id, rule in rules.items():
         if "by_hand" in rule:
-            status = [next(x["status"] for x in r["rules"] if x["id"] == id) for r in reports.values()]
+            status = [
+                next((x["status"] for x in r["rules"] if x["id"] == id), "not in this report") for r in reports.values()
+            ]
             out.append(f"| `{id}` | {rule['by_hand']} | {' | '.join(words.get(s, s) for s in status)} |")
     return "\n".join(out) + "\n"
 
@@ -185,7 +188,8 @@ def write_docs():
     data = registry.directory()
     (OUT / "dashboard.md").write_text("\n".join(registry.table(data)) + "\n", "utf-8", newline="\n")
     badges = OUT / "badges"
-    badges.mkdir(parents=True, exist_ok=True)
+    for old in badges.glob("*.svg"):  # a pair's badge is named by its digest
+        old.unlink()
     for name, svg in registry.badges(data):
         (badges / name).write_text(svg, "utf-8", newline="\n")
 

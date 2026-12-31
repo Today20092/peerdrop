@@ -84,17 +84,7 @@ At the `v0.3.0` tag, `contract_blake3` is `4bd5b7981a183a0663c3e8f174b80640c6678
 
 The last reviewed inputs have `contract_blake3` `737f4b97255a7ee786a0fb80e6d02a3a26906a630e4816367e6ce45248e4a9a9`. Since `v0.3.0` they add the signed statements of the experiment `x-peerdrop-hold`, the messages that give and withdraw permission or ask for room, and the rules for sealing and opening a file locally. These changes cover §11.11, its conformance rule, its vectors and its reserved name. They also add one vector of `x-relay-list`, which refuses an entry written as a list. Sections 11.2 and 11.3 now point to the draft TCP binding, and `x-lan-tcp` is reserved for its pairing field. Every rule, field and vector of the baseline is unchanged.
 
-CI compares the current inputs with this second value. If it changes, inspect the changes to the specification, schema, rules and vectors. Keep the tag's original digest. For a permitted extension, document the new digest and its scope, update the test to use the reviewed revision, regenerate the vectors and run the compatibility comparison. That pull request carries the new digest, matching vectors and a regenerated dashboard and badges:
-
-```sh
-uv run --frozen --project interop/python python interop/python/registry.py --table --badges docs/protocol/compatibility/badges > docs/protocol/compatibility/dashboard.md
-```
-
-It carries no compatibility reports; the old ones show as `historical`. Refresh them in one regular pull request: download the six reports that CI's `compatibility` job made for a main commit into `docs/protocol/compatibility/` and run:
-
-```sh
-uv run --frozen --project interop/python python interop/python/compatibility.py --write-docs
-```
+CI compares the current inputs with this second value. If it changes, inspect the changes to the specification, schema, rules and vectors. Keep the tag's original digest. For a permitted extension, document the new digest and its scope, update the test to use the reviewed revision, regenerate the vectors and run the compatibility comparison. That pull request carries no new compatibility reports. [Make the reports again](protocol/compatibility/README.md#make-the-reports-again) says what it carries instead, and how to refresh the reports later from CI.
 
 The [package workflow](https://github.com/Today20092/peerdrop/blob/main/.github/workflows/package.yml) refuses a release when a committed report's `contract_blake3` differs from the current digest. A new digest alone says nothing about whether an old peer still works.
 

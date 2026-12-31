@@ -127,19 +127,24 @@ Checks are single tests. Rules are the [rules of the protocol by role](../confor
 
 ## Make the reports again
 
-A pull request that changes a protocol rule does not make these reports. It carries the new contract digest, matching vectors, and regenerated dashboard and badges. The old reports stay as they are and show as `historical`. Regenerate the dashboard and badges after the digest or a report changes with one command from the checkout root:
-
-```sh
-uv run --frozen --project interop/python python interop/python/registry.py --table --badges docs/protocol/compatibility/badges > docs/protocol/compatibility/dashboard.md
-```
-
-To refresh the published reports from CI's own result, download the six reports that the `compatibility` job made for a main commit (its `head` reports), put them in `docs/protocol/compatibility/`, and run one command:
+A pull request that changes a protocol rule does not make these reports. It carries the new contract digest, matching vectors, and this page, `dashboard.md` and `badges/` made again from the old reports:
 
 ```sh
 uv run --frozen --project interop/python python interop/python/compatibility.py --write-docs
 ```
 
-It rewrites this page, `dashboard.md` and `badges/` from those reports. Open the result as one regular pull request, not the rule pull request.
+An old report that passed then shows as `historical`. One that failed or is partial keeps that label, and the dashboard names the contract of each.
+
+Refresh the reports in one regular pull request of their own. The `compatibility` job, which runs on a pull request that touches the protocol or has the label `full-ci`, also makes them for its base, a commit of main. Take a run whose base has the current rules, copy its `base` reports (the `head` ones name a merge commit that is not on main) and run:
+
+```sh
+gh run download RUN_ID -n compatibility -D ../ci-reports
+cp ../ci-reports/base/*.json docs/protocol/compatibility/
+uv run --frozen --project interop/python python interop/python/compatibility.py --check-reports
+uv run --frozen --project interop/python python interop/python/compatibility.py --write-docs
+```
+
+`--check-reports` names every report made with another contract. A release tag runs it too, and publishes nothing while it fails.
 
 You can also make the reports locally. You need [uv](https://docs.astral.sh/uv/), [Rust](https://rustup.rs) and a C compiler. From a clean checkout, run:
 

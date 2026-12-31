@@ -1,9 +1,11 @@
 """The published reports: valid, the same as what the page says, and nothing private in them."""
 
 import json
+import shutil
 
+import compatibility
 import pytest
-from compatibility import ALL_REPORTS, OUT, PRIVATE, REPORTS, published, readme, stale_reports, stored
+from compatibility import ALL_REPORTS, OUT, PRIVATE, REPORTS, published, readme, results, stale_reports, stored
 from jsonschema import Draft202012Validator
 from kit import REPORT, contract
 
@@ -44,6 +46,27 @@ def test_stale_reports_are_named(tmp_path):
     (tmp_path / "peerdrop-py.json").write_text(json.dumps({"kit": {"contract_blake3": "0" * 64}}), "utf-8")
     (tmp_path / "browser-durable.json").unlink()
     assert stale_reports(tmp_path) == ["peerdrop-py", "browser-durable"]
+
+
+def test_the_page_can_be_made_from_reports_older_than_the_rules():
+    reports = stored()
+    rules = reports["peerdrop-py"]["rules"]
+    rules.remove(next(r for r in rules if r["id"] == "link.policy"))
+    rules.append({"id": "gone.rule", "status": "fail", "reason": "x"})
+    page = results(reports)
+    assert "not in this report" in next(line for line in page.splitlines() if line.startswith("| `link.policy`"))
+    assert "gone.rule" not in page
+
+
+def test_write_docs_makes_every_page_again_and_drops_old_badges(tmp_path, monkeypatch):
+    shutil.copytree(OUT, tmp_path, dirs_exist_ok=True)
+    (tmp_path / "dashboard.md").write_text("old", "utf-8")
+    (tmp_path / "badges/pair-000000000000.svg").write_text("old", "utf-8")
+    monkeypatch.setattr(compatibility, "OUT", tmp_path)
+    compatibility.write_docs()
+    for made in ("README.md", "dashboard.md"):
+        assert (tmp_path / made).read_text("utf-8") == (OUT / made).read_text("utf-8")
+    assert {p.name for p in (tmp_path / "badges").iterdir()} == {p.name for p in (OUT / "badges").iterdir()}
 
 
 def failing(reason="x"):
