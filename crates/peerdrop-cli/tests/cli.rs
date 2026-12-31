@@ -21,7 +21,7 @@ use peerdrop::state::{Files, State};
 use peerdrop::wire::{DeclineReason, FailReason, Item, ItemResult, Profile};
 use peerdrop::{
     Accepted, Canceller, Destination, Folder, FolderDelivery, FolderOptions, Host, Incoming,
-    ItemWriter, Node, NodeOptions, ReceiveReport, SourceReader, owner_only,
+    ItemWriter, Node, NodeOptions, ReceiveReport, SendOptions, SourceReader, owner_only,
 };
 use serde_json::Value;
 use servers::PrivateServers;
@@ -2154,6 +2154,46 @@ fn a_changed_share_with_the_same_stamp_needs_a_new_delivery() {
     let (code, next) = b.run(&fetch);
     assert_eq!(code, 0, "{next}");
     assert!(std::fs::read(b.path("got/report (2)")).unwrap() == edited);
+}
+
+/// As a sender does that has to read a very large file first (#291).
+#[test]
+fn a_session_without_an_offer_uses_nothing_up() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    for by_token in [true, false] {
+        let (a, b) = (Machine::new(), Machine::new());
+        std::fs::write(b.path("paper"), "abc").unwrap();
+        let inbox: &[&str] = if by_token { &[] } else { &["--inbox", "inbox"] };
+        let mut serve = a.serve(&[inbox, &["--once"]].concat());
+        let to = if by_token {
+            link(
+                &a,
+                &b,
+                &["--into", "inbox", "--ask", "--uses", "1", "--first-peer"],
+            );
+            std::fs::read_to_string(b.path("peer.link")).unwrap()
+        } else {
+            serve.ready["link"].as_str().unwrap().to_owned()
+        };
+        let to = peerdrop::v2::link::parse(to.trim()).unwrap();
+        let node = runtime.block_on(Node::start(NodeOptions::default()));
+        let node = node.unwrap();
+        let items = peerdrop::v2::from_paths(&[b.path("paper")]).unwrap().items;
+        let sending = runtime.spawn(async move {
+            let first = node.connect_v2(&to, SOON, None).await.unwrap();
+            first.close();
+            let second = node.connect_v2(&to, SOON, None).await.unwrap();
+            second
+                .send(items, to.token.as_ref(), SendOptions::default())
+                .await
+        });
+        let first = serve.lines.recv_timeout(SOON).unwrap();
+        assert_eq!(first["event"], "asked", "by token {by_token}: {first}");
+        assert_eq!(a.run(&["approve", first["id"].as_str().unwrap()]).0, 0);
+        assert!(runtime.block_on(sending).unwrap().unwrap().arrived());
+        assert_eq!(serve.until("stopped")["ok"], true);
+        assert_eq!(names(&a.path("inbox")), ["paper"]);
+    }
 }
 
 #[test]

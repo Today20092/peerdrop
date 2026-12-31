@@ -46,7 +46,7 @@ Measured on 31 December 2026, for [#291](https://github.com/Today20092/peerdrop/
 
 - Nothing changed on the wire, and the receiver needs no update: here it ran the base revision. The read never keeps its session open longer than 15 s.
 - A send with a spoken code keeps the limit, because the code lets the sender in once. So does `fetch`, where the peer that serves reads the file.
-- The command prints nothing while it reads.
+- The command says once on stderr that it is reading, after 3 s.
 
 A Dell desktop from 2013 was both peers: Core i5-4460, 8 GB of memory, SATA SSD (Patriot P210), Linux in Docker, `tc netem` on loopback with a round trip of 100 ms. The file cache was emptied before each run. Base and new alternated, with [`x-striped`](../protocol/extensions/x-striped.md) as a third in the same rounds. Every file arrived with the right SHA-256. Times are from process start to exit, with the receipt.
 

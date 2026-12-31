@@ -1322,16 +1322,15 @@ async fn send_once(
             first = Some(outboards);
         // A code lets this device in once, so its session has to stay.
         } else if let Some(within) = v2.digests_pay(&items) {
-            outboards.digest_large(&mut items, within, &stopped).await;
+            let reading = outboards.digest_large(&mut items, within, &stopped);
+            aloud(reading, &peer.trace).await;
         }
     }
     let session = match (session, first) {
         (Sending::V2(v2), Some(outboards)) => {
-            let open = outboards.digest_far(v2, &mut items, stopped).await;
-            Sending::V2(match open {
-                Some(v2) => v2,
-                None => peer.dial_v2().await?,
-            })
+            let reading = outboards.digest_far(v2, &mut items, &stopped);
+            let open = aloud(reading, &peer.trace).await;
+            Sending::V2(still_open(open, stopped, async || peer.dial_v2().await).await?)
         }
         (session, _) => session,
     };
@@ -1340,6 +1339,32 @@ async fn send_once(
         .await?;
     doubt.check.extend(unsure(&report));
     Ok(Tried::Sent(report))
+}
+
+/// Waits for `reading`, and says once what it waits for if that takes a while:
+/// silence looks like a hang to a person, and to a program with a time limit.
+async fn aloud<T>(reading: impl Future<Output = T>, trace: &Trace) -> T {
+    let mut reading = std::pin::pin!(reading);
+    if let Ok(read) = tokio::time::timeout(Duration::from_secs(3), &mut reading).await {
+        return read;
+    }
+    trace.note("reading", []);
+    eprintln!("reading the files before the offer; large ones can take minutes");
+    reading.await
+}
+
+/// `open`, or a new session where the first one closed during a long read. One
+/// that was stopped meanwhile does not connect again.
+async fn still_open<S>(
+    open: Option<S>,
+    stopped: impl Fn() -> bool,
+    dial: impl AsyncFnOnce() -> std::result::Result<S, Error>,
+) -> std::result::Result<S, Error> {
+    match open {
+        Some(session) => Ok(session),
+        None if stopped() => Err(Error::Cancelled),
+        None => dial().await,
+    }
 }
 
 /// Whether it is safe to offer the files again.
@@ -2182,6 +2207,17 @@ fn a_failed_outcome_write_preserves_acceptance() {
     let arrived = Reply::ok(json!({ "state": "arrived" }));
     assert!(finish(&home, &mut record, arrived, &Trace::default(), true).is_err());
     assert!(home.has_word("sent", &record.id));
+}
+
+/// A read without the session can end because the person stopped it (#291).
+#[tokio::test]
+async fn a_send_stopped_during_a_long_read_does_not_connect_again() {
+    let stopped = still_open(None::<()>, || true, async || panic!("it connected"));
+    assert!(matches!(stopped.await, Err(Error::Cancelled)));
+    let goes_on = still_open(None, || false, async || Ok("new"));
+    assert_eq!(goes_on.await.unwrap(), "new");
+    let same = still_open(Some("same"), || true, async || panic!("it connected"));
+    assert_eq!(same.await.unwrap(), "same");
 }
 
 #[tokio::test]

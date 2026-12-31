@@ -223,7 +223,7 @@ impl Outboards {
     /// [`digest_large`](Self::digest_large) for a first offer on `session`, as
     /// long as that pays. `None` if it took longer than the other peer waits for
     /// an offer: then this closed the session and read on. Connect again and
-    /// send `items`.
+    /// send `items`, unless `stop` ended the read.
     ///
     /// Not for a session that cannot be opened twice, such as one of a spoken
     /// code: use [`Session::digests_pay`] and `digest_large` there.
