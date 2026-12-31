@@ -4,7 +4,7 @@
     {
       "kind": "new",
       "title": "Get suggested limits for your relay",
-      "detail": "If you run a relay for others, name the upload speed of your line with --upload-mbit. PeerDrop then suggests limits that leave at least half of your upload to you. It sets nothing by itself.",
+      "detail": "If you run a relay for others, name the upload speed of your line with --upload-mbit. PeerDrop then suggests limits that leave about half of your upload to you. It sets nothing by itself.",
       "href": "/docs/commands#run-a-relay-for-others"
     }
   ]

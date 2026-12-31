@@ -159,7 +159,7 @@ After `relay_not_allowed`, show the user the `relay` that the ticket names and a
 
 ## Run a relay for other people
 
-Only when the user asks to host one. A relay carries other people's encrypted traffic on the user's line, so the limits are the user's choice: ask for them, or keep the defaults and say what they are. If the user knows the upload speed of the line, add `--upload-mbit MBIT` to `relay run`. The `ready` line then has `suggested_limits`, which are not set. Show them, and pass them as options only if the user agrees.
+Only when the user asks to host one. A relay carries other people's encrypted traffic on the user's line, so the limits are the user's choice: ask for them, or keep the defaults and say what they are. If the user knows the upload speed of the line, add `--upload-mbit MBIT` to `relay run`. The `ready` line then has `suggested_limits`, which are not set. Show them. If the user agrees, run `peerdrop relay stop`, then `relay run` again with them as options and `--save`.
 
 For a test on this computer alone, with the user's certificate for 127.0.0.1, run `peerdrop relay run --address 127.0.0.1 --bind 127.0.0.1 --cert CERT_FILE --cert-key KEY_FILE --no-port-mapping --save`. Pass the key file by name. Never read it. `--address` alone does not restrict the listener. Check `relay status` locally. Skip outside checks and announcements.
 
