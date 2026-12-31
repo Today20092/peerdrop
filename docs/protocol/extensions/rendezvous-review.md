@@ -276,8 +276,10 @@ nothing. Each exchange tests one code. This depends on the unreviewed cryptograp
 
 **Stopping a meeting is much easier than guessing.** Three connections use up a code. On the
 public volunteer ring, each rendezvous node enforces a **2-party crowded-room cap** (refusing a
-3rd caller), per-source rate limits and a large locator, so a blind scanner rarely finds a live
-hint. The cap does not stop one who asks before the real caller: that one can burn all 3 guesses.
+3rd caller), per-source rate limits and a large locator. These slow a blind scanner down, but the
+limits count per node: at 120 lookups a minute each, [100 nodes give away 12% of the locators](../../research-dht-rendezvous-2026-12-27.md#3-converging-on-spoken-codes-under-churn-187)
+in the ten minutes of a code. The cap does not stop one who asks before the real caller: that one
+can burn all 3 guesses. Settle this before a public trial.
 On a private service, the group access token restricts lookups to group members.
 
 A bad node can also refuse, delay, or return a wrong hint. A wrong hint cannot pass the words
@@ -293,7 +295,7 @@ and [server `b0c1b82`](https://github.com/magic-wormhole/magic-wormhole-mailbox-
 | --- | --- | --- |
 | Operator | Default central mailbox server (replaceable by flag). | Volunteer ring via §11.8 signed CRDT list + HRW (`W=3 / R=5`); optional private group service. |
 | Namespace | An [AppID](https://github.com/magic-wormhole/magic-wormhole-protocols/blob/566ee9e9a20f251256cf8b343ec3bbcb599efecd/server-protocol.md#application-ids) that both sides use. | Explicit namespace / group selected locally before any network contact. |
-| Slot | A [nameplate](https://github.com/magic-wormhole/magic-wormhole-protocols/blob/566ee9e9a20f251256cf8b343ec3bbcb599efecd/server-protocol.md#nameplates) (1–999, then longer). | Public ring: larger locator (e.g. 6 digits) + 10-min bucket. Private group: 1–999 allocated atomically. |
+| Slot | A [nameplate](https://github.com/magic-wormhole/magic-wormhole-protocols/blob/566ee9e9a20f251256cf8b343ec3bbcb599efecd/server-protocol.md#nameplates) (1–999, then longer). | Public ring: two numbers of 1–999, such as `417-829`, + 10-min bucket. Private group: 1–999 allocated atomically. |
 | Third device | The server [records it as crowded](https://github.com/magic-wormhole/magic-wormhole-protocols/blob/566ee9e9a20f251256cf8b343ec3bbcb599efecd/server-protocol.md#mailboxes) and refuses it. | Adopted: each HTTPS rendezvous node enforces a 2-party crowded-room cap, plus endpoint 3-guess durability. |
 | Data | Mailbox carries encrypted PAKE & transit messages. | Bounded contact hint only (or bounded WebRTC signaling hint for `#166`); PAKE runs endpoint-to-endpoint. |
 | Expiry | Unused channels pruned after ~11 minutes. | At most 10 minutes, never extended; memory-only state. |
@@ -313,7 +315,9 @@ and implementation. Use generated files and disposable homes on separate network
    operators after registration and before lookup, and introduce a newly joined volunteer on
    only one side. Require a successful match via parallel `R = 5` lookup, ephemeral `peer_id`
    isolation, endpoint PAKE authentication, receiver approval, and verified delivery. Repeat
-   Rust to Python and Python to Rust with fresh state. Also remove one starting-contact
+   Rust to Python and Python to Rust with fresh state. If the two devices' choices share no live
+   volunteer, which [the measured placement](../../research-dht-rendezvous-2026-12-27.md#how-often-two-devices-meet)
+   allows, record it and try again with a new code. Also remove one starting-contact
    provider before first launch.
 3. Verify a third uninvited caller hitting the same slot gets a **crowded-room** refusal and
    cannot exhaust the listener's 3 endpoint guesses.

@@ -140,7 +140,7 @@ checks listener startup with the relay's file TLS configuration. It does not mea
      each HTTPS rendezvous node tracks slot occupancy and refuses a **third** caller as crowded,
      so later scrapers don't learn the hint. It does **not** stop a scraper who comes first: that
      one gets the hint, can use up the listener's 3 PAKE guesses, and the real caller is refused.
-     The size of the locator and the rate limits make that rare.
+     The odds depend on the size of the ring: see the locator size below.
    - For `x-short-code`, the listener binds a **throwaway per-meeting `peer_id`** so public
      directory nodes never see a long-lived device identifier. Only `x-pake-pair` binds a lasting
      identity, after the PAKE check succeeds.
@@ -150,13 +150,15 @@ checks listener startup with the relay's file TLS configuration. It does not mea
    keeping the 3 PAKE words strictly off the wire. The second number stays the slot of
    [§11.2](protocol/peerdrop-v2.md#112-meeting-by-code-x-short-code-and-x-pake-pair).
    If a node answers 120 lookups a minute, scrapers can ask it 1,200 times in the ten minutes of
-   a code: every one of 999 slots, or 0.12% of 998,001 locators.
+   a code: every one of 999 slots, or 0.12% of 998,001 locators. Nodes share no limit, and anyone can
+   compute which node holds a locator, so the whole ring gives away more: 12% of the locators with
+   100 nodes, 62% with 512. Settle this before a public trial.
 
 #### How often two devices meet
 
 Measured on 2026-12-31 with the hash above, `W = 3` and `R = 5`, over 10,000 meetings for each
 row. "Lists alike" is the share of volunteers that both devices know. "Lost" are volunteers of the
-three that go away after the listener registered.
+three that go away after the listener registered. Shares are rounded to whole volunteers: 90% of 8 is 7.
 
 | Volunteers on each list | Lists alike | None lost | One lost | Two lost |
 | --- | --- | --- | --- | --- |
