@@ -18,6 +18,7 @@ use super::route::{Ours, lost, why_closed};
 use super::send::CROSSING;
 use super::session::{Control, Quiet, Stall};
 use super::streams::{Arrived, Streams};
+#[cfg(feature = "unstable-striped")]
 use super::striped::{self, HaltOutcome, RecvNext, StripedItems};
 use super::{
     Accept, AcceptItem, Complete, Limits, Message, Mode, Negotiated, Offer, Unpack, capability,
@@ -346,9 +347,13 @@ impl<'a> Run<'a> {
         let mut batch_headers = FuturesUnordered::new();
         let mut batch_bodies = FuturesUnordered::new();
         let mut batch_drains = FuturesUnordered::new();
+        #[cfg(feature = "unstable-striped")]
         let mut stripe_jobs = FuturesUnordered::new();
+        #[cfg(feature = "unstable-striped")]
         let mut stripe_commits = FuturesUnordered::new();
+        #[cfg(feature = "unstable-striped")]
         let mut striped = StripedItems::new(&self.offer.transfer_id, self.offer);
+        #[cfg(feature = "unstable-striped")]
         for (id, plan) in &waiting {
             let is_prove = matches!(plan.way, Way::Prove(_));
             striped.note_plan(id, plan.offset, is_prove);
@@ -368,18 +373,28 @@ impl<'a> Run<'a> {
             let open = stopped.is_none();
             // A cancel still comes through behind a pause.
             let hears = open || matches!(stopped, Some(Stop::Paused));
+            #[cfg(feature = "unstable-striped")]
+            let stripes_idle = stripe_jobs.is_empty() && stripe_commits.is_empty();
+            #[cfg(not(feature = "unstable-striped"))]
+            let stripes_idle = true;
             let idle = jobs.is_empty()
                 && pieces.is_empty()
                 && batch_headers.is_empty()
                 && batch_bodies.is_empty()
                 && batch_drains.is_empty()
-                && stripe_jobs.is_empty()
-                && stripe_commits.is_empty();
-            if idle && (!open || waiting.is_empty() && fetches.is_empty() && striped.is_empty()) {
-                drop((stripe_jobs, stripe_commits));
-                striped
-                    .cleanup(matches!(stopped, Some(Stop::Cancelled)))
-                    .await;
+                && stripes_idle;
+            #[cfg(feature = "unstable-striped")]
+            let striped_empty = striped.is_empty();
+            #[cfg(not(feature = "unstable-striped"))]
+            let striped_empty = true;
+            if idle && (!open || waiting.is_empty() && fetches.is_empty() && striped_empty) {
+                #[cfg(feature = "unstable-striped")]
+                {
+                    drop((stripe_jobs, stripe_commits));
+                    striped
+                        .cleanup(matches!(stopped, Some(Stop::Cancelled)))
+                        .await;
+                }
                 return stopped;
             }
             let mut ended = None;
@@ -391,6 +406,7 @@ impl<'a> Run<'a> {
                     }
                 }
             }
+            #[cfg(feature = "unstable-striped")]
             if open && ended.is_none() {
                 for retry in striped.take_retries() {
                     if let Err(error) = self.control.say(&Message::StripeRetry(retry)).await {
@@ -422,9 +438,17 @@ impl<'a> Run<'a> {
                             || (arrived.header.zstd
                             && !self.negotiated.has(capability::X_COMPRESS_ZSTD))
                             || (arrived.header.mode == Mode::SmallBatch
-                                && !self.negotiated.has(capability::X_SMALL_BATCH))
-                            || (arrived.header.mode == Mode::Striped
-                                && !self.negotiated.has(capability::X_STRIPED)) =>
+                                && !self.negotiated.has(capability::X_SMALL_BATCH)) =>
+                    {
+                        if self.negotiated.has(capability::MULTI_TRANSFER) {
+                            super::client::protocol_error(self.conn);
+                        }
+                        Stop::Lost(crate::wire::WireError::BadHeader.into())
+                    }
+                    #[cfg(feature = "unstable-striped")]
+                    Ok(arrived)
+                        if arrived.header.mode == Mode::Striped
+                            && !self.negotiated.has(capability::X_STRIPED) =>
                     {
                         if self.negotiated.has(capability::MULTI_TRANSFER) {
                             super::client::protocol_error(self.conn);
@@ -446,6 +470,7 @@ impl<'a> Run<'a> {
                             }
                             continue;
                         }
+                        #[cfg(feature = "unstable-striped")]
                         if ours && arrived.header.mode == Mode::Striped {
                             let take_waiting = |id: &str| {
                                 let plan = waiting.remove(id)?;
@@ -493,6 +518,7 @@ impl<'a> Run<'a> {
                         told.forget(item);
                         match ours.then(|| waiting.remove(item)).flatten() {
                             Some(plan) => {
+                                #[cfg(feature = "unstable-striped")]
                                 striped.mark_other_mode(&plan.item.id);
                                 let stop = stops.token();
                                 jobs.push(receive_file(arrived, plan, &intents, stop, &meter, board));
@@ -547,6 +573,7 @@ impl<'a> Run<'a> {
                                     }
                                 } else {
                                     told.forget(&item_id);
+                                    #[cfg(feature = "unstable-striped")]
                                     striped.mark_other_mode(&item_id);
                                     let stop = stops.token();
                                     batch_bodies.push(receive_batch_item(
@@ -653,6 +680,7 @@ impl<'a> Run<'a> {
                         Err(error) => Stop::Lost(error),
                     }
                 }
+                #[cfg(feature = "unstable-striped")]
                 Some(done) = stripe_jobs.next() => {
                     turns += 1;
                     let cancel_of = |id: &str| stops.halt_of(id) == Some(Halt::Cancel);
@@ -688,6 +716,7 @@ impl<'a> Run<'a> {
                         }
                     }
                 }
+                #[cfg(feature = "unstable-striped")]
                 Some(commit) = stripe_commits.next() => {
                     turns += 1;
                     striped.on_commit_done(&commit.id);
@@ -707,6 +736,7 @@ impl<'a> Run<'a> {
                         told.hear(&p);
                         continue;
                     }
+                    #[cfg(feature = "unstable-striped")]
                     Ok(Message::StripeDone(done)) => {
                         let take_waiting = |id: &str| {
                             let plan = waiting.remove(id)?;
@@ -726,10 +756,16 @@ impl<'a> Run<'a> {
                         }
                     }
                     Ok(stop) => match control::Stop::heard(stop, &self.offer.transfer_id, &offered) {
-                        Ok(stop) => match self.halt(stop, (&mut waiting, &mut fetches, &mut stopped_batch, &mut striped), &mut settle).await {
-                            Ok(None) => continue,
-                            Ok(Some(stop)) => stop,
-                            Err(error) => Stop::Lost(error),
+                        Ok(stop) => {
+                            #[cfg(feature = "unstable-striped")]
+                            let halted = self.halt(stop, (&mut waiting, &mut fetches, &mut stopped_batch, &mut striped), &mut settle).await;
+                            #[cfg(not(feature = "unstable-striped"))]
+                            let halted = self.halt(stop, (&mut waiting, &mut fetches, &mut stopped_batch), &mut settle).await;
+                            match halted {
+                                Ok(None) => continue,
+                                Ok(Some(stop)) => stop,
+                                Err(error) => Stop::Lost(error),
+                            }
                         },
                         Err(error) => Stop::Lost(error),
                     },
@@ -747,7 +783,11 @@ impl<'a> Run<'a> {
                         let saying = n0_future::time::timeout(LAST_WORD, saying).await;
                         said = saying.map(drop).map_err(|_| Error::Timeout);
                     }
-                    match self.halt(stop, (&mut waiting, &mut fetches, &mut stopped_batch, &mut striped), &mut settle).await {
+                    #[cfg(feature = "unstable-striped")]
+                    let halted = self.halt(stop, (&mut waiting, &mut fetches, &mut stopped_batch, &mut striped), &mut settle).await;
+                    #[cfg(not(feature = "unstable-striped"))]
+                    let halted = self.halt(stop, (&mut waiting, &mut fetches, &mut stopped_batch), &mut settle).await;
+                    match halted {
                         Err(error) => Stop::Lost(error),
                         Ok(Some(Stop::Paused)) if !can_pause => Stop::Left,
                         Ok(Some(stop)) => stop,
@@ -767,7 +807,12 @@ impl<'a> Run<'a> {
                     //
                     // A sender that hashes first tells how far it is. One that
                     // never did has longer (§3.4).
+                    #[cfg(feature = "unstable-striped")]
                     if fetches.busy() || striped.busy() {
+                        turns += 1;
+                    }
+                    #[cfg(not(feature = "unstable-striped"))]
+                    if fetches.busy() {
                         turns += 1;
                     }
                     let hashes = waiting.values().any(|plan| plan.offset > 0);
@@ -803,6 +848,7 @@ impl<'a> Run<'a> {
     }
 
     /// Stops what `stop` names. `Some` if that is all of the transfer.
+    #[cfg(feature = "unstable-striped")]
     async fn halt(
         &mut self,
         stop: control::Stop,
@@ -840,6 +886,45 @@ impl<'a> Run<'a> {
                 || matches!(striped.halt(id, is_cancel).await, HaltOutcome::SettledNow)
                 || paused
             {
+                self.halted(id, settle).await?;
+            }
+        }
+        Ok(None)
+    }
+
+    #[cfg(not(feature = "unstable-striped"))]
+    async fn halt(
+        &mut self,
+        stop: control::Stop,
+        (waiting, fetches, stopped_batch): (
+            &mut HashMap<String, Plan<'a>>,
+            &mut Fetches<'a>,
+            &mut HashMap<String, u64>,
+        ),
+        settle: &mut Settle<'_, 'a>,
+    ) -> Result<Option<Stop>, Error> {
+        let Some(ids) = stop.items.clone() else {
+            return Ok(Some(match stop.halt {
+                Halt::Cancel => Stop::Cancelled,
+                Halt::Pause(_) => Stop::Paused,
+            }));
+        };
+        // A running one ends itself, unless it is being given its name.
+        settle.stops.stop(stop);
+        for id in &ids {
+            let paused = settle
+                .results
+                .get(id)
+                .is_some_and(|r| r.status == Status::Paused);
+            if let Some(plan) = waiting.remove(id) {
+                let is_prove = matches!(plan.way, Way::Prove(_));
+                if batch::eligible_receive(plan.item, plan.offset, is_prove)
+                    && let Some(size) = plan.item.size
+                {
+                    stopped_batch.insert(id.clone(), size);
+                }
+                self.halted(id, settle).await?;
+            } else if fetches.halt(id) || paused {
                 self.halted(id, settle).await?;
             }
         }
@@ -1200,6 +1285,7 @@ pub(crate) async fn tell(
                 Ok(Message::Cancel(c)) if c.transfer_id == offer.transfer_id => {}
                 Ok(Message::Pause(p)) if p.transfer_id == offer.transfer_id => {}
                 Ok(Message::Progress(p)) if p.transfer_id == offer.transfer_id => {}
+                #[cfg(feature = "unstable-striped")]
                 Ok(ref msg) if striped::is_crossing_done(msg, &offer.transfer_id) => {}
                 Ok(_) => return Err(Error::Unexpected),
                 Err(error @ Error::Protocol(_)) => return Err(error),

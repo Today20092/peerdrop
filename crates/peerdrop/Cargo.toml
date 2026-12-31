@@ -26,6 +26,9 @@ lan-tcp = ["lan-quic", "dep:tokio-rustls"]
 # An experiment without an outside review, and outside the promise of a stable API (docs/versioning.md):
 # The statements, reservations and local sealing of x-peerdrop-hold (§11.11).
 unstable-hold = ["dep:aes-gcm-siv", "dep:hpke"]
+# Draft multi-stream striped transfer mode (docs/protocol/extensions/x-striped.md),
+# off by default and outside the stable Rust API promise.
+unstable-striped = []
 
 [dependencies]
 aes-gcm-siv = { version = "0.12.1", optional = true }
@@ -125,6 +128,10 @@ required-features = ["unstable-hold"]
 [[test]]
 name = "v2_hold_give"
 required-features = ["unstable-hold"]
+
+[[test]]
+name = "v2_striped"
+required-features = ["unstable-striped"]
 
 [[test]]
 name = "lan"

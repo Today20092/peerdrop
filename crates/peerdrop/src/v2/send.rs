@@ -27,6 +27,7 @@ use super::progress::{Board, Told};
 use super::ranges::{self, GroupRange, MAX_RANGES, RangeRequest, span};
 use super::route::{Ours, Permissions, lost, why_closed};
 use super::session::{Control, Quiet};
+#[cfg(feature = "unstable-striped")]
 use super::striped::{self, PrepOutcome, StripeRetry, StripeSpan};
 #[cfg(not(target_family = "wasm"))]
 use super::worth_packing;
@@ -235,6 +236,7 @@ enum Word {
     /// It stopped items, or all, and their results follow.
     Stop(Stop),
     Ranges(RangeRequest),
+    #[cfg(feature = "unstable-striped")]
     StripeRetry(StripeRetry),
 }
 
@@ -710,6 +712,7 @@ impl Run<'_> {
                 Message::RangeRequest(more) if more.transfer_id == self.offer.transfer_id => {
                     return Ok(Word::Ranges(more));
                 }
+                #[cfg(feature = "unstable-striped")]
                 Message::StripeRetry(retry) if retry.transfer_id == self.offer.transfer_id => {
                     return Ok(Word::StripeRetry(retry));
                 }
@@ -748,6 +751,7 @@ impl Run<'_> {
         let can_pause = self.control.has(capability::PAUSE);
         let packs = self.offer.hold_id.is_none() && self.control.has(capability::X_COMPRESS_ZSTD);
         let use_batch = self.offer.hold_id.is_none() && self.control.has(capability::X_SMALL_BATCH);
+        #[cfg(feature = "unstable-striped")]
         let use_striped =
             self.offer.hold_id.is_none() && self.control.has(capability::X_STRIPED) && !packs;
         let board = Board::new(&self.offer.transfer_id);
@@ -762,12 +766,15 @@ impl Run<'_> {
         // Files that go in ranges: how many are to be sent yet, and whether
         // all of those before were.
         let mut ranged: HashMap<String, (usize, usize, Coverage)> = HashMap::new();
+        #[cfg(feature = "unstable-striped")]
         let mut striped_states: HashMap<String, striped::SendState> = HashMap::new();
+        #[cfg(feature = "unstable-striped")]
         let mut stripe_preps: HashSet<String> = HashSet::new();
         // Each file, batch, or range of one starts only when its turn comes:
         // there can be very many.
         let mut turns = Turns::default();
         let mut batchable: Vec<(usize, AcceptItem)> = Vec::new();
+        #[cfg(feature = "unstable-striped")]
         let mut stripe_candidates: Vec<(usize, AcceptItem)> = Vec::new();
         for (at, want) in files {
             if let Some(ranges) = want.ranges {
@@ -784,6 +791,7 @@ impl Run<'_> {
                 batchable.push((at, want));
                 continue;
             }
+            #[cfg(feature = "unstable-striped")]
             if use_striped && slots > 1 && striped::can_stripe_send(&items[at], &want) {
                 stripe_candidates.push((at, want));
                 continue;
@@ -791,6 +799,7 @@ impl Run<'_> {
             let size = items[at].size.map(|size| size - want.offset.unwrap_or(0));
             turns.push(Turn::File(at, want), size);
         }
+        #[cfg(feature = "unstable-striped")]
         if stripe_candidates.len() < slots {
             for (at, want) in stripe_candidates {
                 stripe_preps.insert(items[at].id.clone());
@@ -823,7 +832,9 @@ impl Run<'_> {
         let (mut files, mut ranges, mut batches) = (0, 0, 0);
         for (_, turn) in turns.small.iter().chain(&turns.large) {
             match turn {
-                Turn::File(..) | Turn::StripePrep(..) | Turn::Stripe { .. } => files += 1,
+                Turn::File(..) => files += 1,
+                #[cfg(feature = "unstable-striped")]
+                Turn::StripePrep(..) | Turn::Stripe { .. } => files += 1,
                 Turn::Range(..) => ranges += 1,
                 Turn::Batch(..) => batches += 1,
             }
@@ -892,11 +903,13 @@ impl Run<'_> {
                             .collect();
                         Job::Batch(batch_id, entries)
                     }
+                    #[cfg(feature = "unstable-striped")]
                     Turn::StripePrep(at, want) => {
                         let item = self.offer.items[at].clone();
                         let source = self.sources.get(&item.id).cloned();
                         Job::StripePrep(at, item, want, source)
                     }
+                    #[cfg(feature = "unstable-striped")]
                     Turn::Stripe { id, span, is_retry } => {
                         let Some(state) = striped_states.get(&id) else {
                             large -= usize::from(!small);
@@ -942,6 +955,7 @@ impl Run<'_> {
                                 send_batch(conn, transfer_id, &batch_id, entries, &way).await;
                             JobDone::Batch { outcomes, small }
                         }
+                        #[cfg(feature = "unstable-striped")]
                         Job::StripePrep(at, item, want, source) => {
                             let outcome = striped::prep_striped(
                                 item,
@@ -1004,6 +1018,7 @@ impl Run<'_> {
                                 },
                             }
                         }
+                        #[cfg(feature = "unstable-striped")]
                         Job::Stripe {
                             id,
                             source,
@@ -1082,6 +1097,7 @@ impl Run<'_> {
                         }
                         sending = true;
                     }
+                    #[cfg(feature = "unstable-striped")]
                     Ok(Word::StripeRetry(retry)) => {
                         let Some(state) = striped_states.get_mut(&retry.item_id) else {
                             break Some(WireError::Malformed.into());
@@ -1132,6 +1148,7 @@ impl Run<'_> {
                             ledger.whole.insert(id, sent);
                         }
                     }
+                    #[cfg(feature = "unstable-striped")]
                     Some(JobDone::StripePrep {
                         id,
                         prep,
@@ -1164,6 +1181,7 @@ impl Run<'_> {
                             ledger.whole.insert(id, false);
                         }
                     }
+                    #[cfg(feature = "unstable-striped")]
                     Some(JobDone::Stripe {
                         id,
                         is_retry,
@@ -1193,7 +1211,12 @@ impl Run<'_> {
                         }
                     }
                     None => {
+                        #[cfg(feature = "unstable-striped")]
                         if !turns.is_empty() || !stripe_preps.is_empty() {
+                            continue;
+                        }
+                        #[cfg(not(feature = "unstable-striped"))]
+                        if !turns.is_empty() {
                             continue;
                         }
                         sending = false;
@@ -1366,6 +1389,7 @@ impl<T> Turns<T> {
         line.pop_front().map(|(_, turn)| (turn, small_first))
     }
 
+    #[cfg(feature = "unstable-striped")]
     fn push_front_large(&mut self, turn: T) {
         self.large.push_front((self.pushed, turn));
         self.pushed += 1;
@@ -1393,7 +1417,9 @@ enum Turn {
     File(usize, AcceptItem),
     Range(usize, GroupRange),
     Batch(String, Vec<usize>),
+    #[cfg(feature = "unstable-striped")]
     StripePrep(usize, AcceptItem),
+    #[cfg(feature = "unstable-striped")]
     Stripe {
         id: String,
         span: StripeSpan,
@@ -1406,7 +1432,9 @@ enum Job {
     File(Item, AcceptItem, Option<Source>),
     Range(Item, GroupRange, Option<Source>),
     Batch(String, Vec<(Item, Option<Source>)>),
+    #[cfg(feature = "unstable-striped")]
     StripePrep(usize, Item, AcceptItem, Option<Source>),
+    #[cfg(feature = "unstable-striped")]
     Stripe {
         id: String,
         source: StripeSourceAlias,
@@ -1417,6 +1445,7 @@ enum Job {
     },
 }
 
+#[cfg(feature = "unstable-striped")]
 type StripeSourceAlias = striped::StripeSource;
 
 /// Outcome of one scheduled stream job.
@@ -1431,6 +1460,7 @@ enum JobDone {
         outcomes: Vec<(String, bool)>,
         small: bool,
     },
+    #[cfg(feature = "unstable-striped")]
     StripePrep {
         id: String,
         prep: Option<Box<striped::PreparedStripe>>,
@@ -1438,6 +1468,7 @@ enum JobDone {
         failed: Option<()>,
         small: bool,
     },
+    #[cfg(feature = "unstable-striped")]
     Stripe {
         id: String,
         is_retry: bool,

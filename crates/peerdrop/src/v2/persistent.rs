@@ -591,8 +591,12 @@ impl Hub {
                             && !self.negotiated.has(capability::X_COMPRESS_ZSTD))
                             || (arrived.header.mode == super::Mode::SmallBatch
                                 && !self.negotiated.has(capability::X_SMALL_BATCH))
-                            || (arrived.header.mode == super::Mode::Striped
-                                && !self.negotiated.has(capability::X_STRIPED))
+                        {
+                            return Err(crate::wire::WireError::BadHeader.into());
+                        }
+                        #[cfg(feature = "unstable-striped")]
+                        if arrived.header.mode == super::Mode::Striped
+                            && !self.negotiated.has(capability::X_STRIPED)
                         {
                             return Err(crate::wire::WireError::BadHeader.into());
                         }

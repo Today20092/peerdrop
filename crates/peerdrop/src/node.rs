@@ -84,6 +84,7 @@ pub struct NodeOptions {
     /// travel across parallel `mode = 3` stripe streams without pre-hashing
     /// between peers that both list it. An experiment, off unless a person
     /// turns it on.
+    #[cfg(feature = "unstable-striped")]
     pub striped: bool,
     /// Also listens for TCP on the local networks, on the same port number as
     /// `port`, and says so in its links. With no fixed port, the node tries
@@ -105,7 +106,6 @@ impl std::fmt::Debug for NodeOptions {
             .field("port", &self.port)
             .field("compress", &self.compress)
             .field("small_batch", &self.small_batch)
-            .field("striped", &self.striped)
             .finish_non_exhaustive()
     }
 }
@@ -393,7 +393,10 @@ impl Node {
                 small_batch: options.small_batch,
                 #[cfg(feature = "lan-tcp")]
                 lan_tcp: crate::lan_tcp::Listening::default(),
+                #[cfg(feature = "unstable-striped")]
                 striped: options.striped,
+                #[cfg(not(feature = "unstable-striped"))]
+                striped: false,
                 strays: route::Strays::default(),
             },
         })

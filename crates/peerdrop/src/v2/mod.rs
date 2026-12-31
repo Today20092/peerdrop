@@ -121,6 +121,7 @@ mod share;
 mod source;
 mod status;
 mod streams;
+#[cfg(feature = "unstable-striped")]
 pub mod striped;
 mod text_intent;
 mod token;
@@ -168,6 +169,7 @@ pub use route::{Direct, PathKind, Permissions, RoutePolicy, Services};
 pub use source::{from_paths, from_paths_keeping, from_reader};
 pub use source::{from_text, from_text_as};
 pub use status::{DeliveryCheck, DeliveryStatus, StatusItem};
+#[cfg(feature = "unstable-striped")]
 pub use striped::{StripeDone, StripeRetry, StripeSpan};
 pub use text_intent::TextIntent;
 pub use token::{Direction, Proof, token_id};
