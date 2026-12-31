@@ -326,6 +326,7 @@ async fn a_sender_that_hears_the_receiver_leave_goes_on() {
     let log = log.lock().unwrap();
     assert!(sent.unwrap().arrived());
     assert!(attempts == 2 && resumed > 0, "{log:?}");
+    // "closed by peer: 0", or "closed" when this side closed it too meanwhile.
     let left = "Connection(\"connection lost: closed";
     assert!(log.iter().any(|(_, what)| what.contains(left)), "{log:?}");
 }
@@ -371,6 +372,52 @@ async fn a_receiver_asks_once_for_all_silent_peers() {
         .spawn(async { std::thread::sleep(Duration::from_secs(5)) });
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert_eq!(both.first.servers.came() - came, 1);
+    for sent in sending {
+        assert!(sent.await.unwrap().unwrap().arrived());
+    }
+}
+
+/// One peer sleeps, and a second one falls asleep later. The question for the
+/// second has no answer at first, which says nothing against the relay.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_silent_peer_casts_no_doubt_on_the_relay() {
+    let both = Arc::new(both(false, 6 * MIB).await);
+    // So that an answer takes longer than a look, and the other is far faster.
+    both.first.set(Way::Late(Duration::from_millis(100)));
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let computers = [both.computer.clone(), runtime.handle().clone()];
+    // A runtime must not be dropped in a task.
+    std::mem::forget(runtime);
+    let sending = computers.clone().map(|computer| {
+        let both = both.clone();
+        computer.spawn(async move {
+            let node = Node::start(both.options.clone()).await.unwrap();
+            let session = node
+                .connect_v2(&both.link, 2 * SOON, Some(&profile()))
+                .await;
+            let items = v2::from_paths(std::slice::from_ref(&both.file))
+                .unwrap()
+                .items;
+            let options = SendOptions {
+                max_rate: std::num::NonZeroU64::new(MIB as u64),
+                ..SendOptions::default()
+            };
+            let session = session.unwrap();
+            session.send(items, both.link.token.as_ref(), options).await
+        })
+    });
+    let parts = || common::partials(&both.receiver.host.inbox.join("in")).len();
+    until("each file began", || parts() == 2).await;
+    for computer in computers {
+        computer.spawn(async { std::thread::sleep(Duration::from_secs(5)) });
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(both.home(), both.first.url);
     for sent in sending {
         assert!(sent.await.unwrap().unwrap().arrived());
     }

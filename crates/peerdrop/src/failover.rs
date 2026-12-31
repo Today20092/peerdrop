@@ -206,11 +206,16 @@ pub(crate) fn watch_served(node: &Node, server: &Server) -> AbortOnDropHandle<()
                     let to = EndpointAddr::new(me).with_relay_url(suspect.relay.clone());
                     asked.insert(suspect.relay.clone(), Question::ask(&dialer, to));
                 }
-                if suspect.dead && !asked[&suspect.relay].answered.is_finished() {
-                    doubt.notify_one();
+                let question = &asked[&suspect.relay];
+                // Another peer's silence may have asked it only just now.
+                let unanswered = !question.answered.is_finished() && question.age >= SILENT / 2;
+                if suspect.dead && unanswered {
                     let another = |s: &RelayStatus| *s.url() != suspect.relay;
                     if homes.iter().any(|s| s.is_connected() && another(s)) {
                         watched.leave();
+                    } else {
+                        // Not kept for later, when another relay may be the home.
+                        doubt.notify_waiters();
                     }
                 }
                 suspects.push(suspect.relay);
