@@ -39,6 +39,7 @@ jobs:
           # tests, with their steps, the last seed before the failure and the command that repeats it.
           # Not the lines of the workflow itself, which a log shows too.
           cat > telling.awk <<'EOF'
+          message { print; message = 0; next }
           /^[A-Z]+_MODEL_SEED=[0-9]+$/ { seed = $0; next }
           /^ *echo |print\(/ { next }
           /^exit codes: / { print; seed = ""; next }
@@ -46,6 +47,7 @@ jobs:
             if (seed) print seed
             seed = ""
             print
+            message = /panicked at/  # Rust writes it on the next line
           }
           EOF
           gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/jobs" \
