@@ -1146,16 +1146,21 @@ impl Serving<'_> {
         let Some(_turn) = state.attempt(&key, TURN, Some(self.conn)).await else {
             return Ok(Err(DeclineReason::Busy));
         };
-        if self.revoked(token.as_ref())? {
-            return Ok(Err(DeclineReason::TokenInvalid));
+        if let Some(reason) = ways.withdrawn(&state)? {
+            return Ok(Err(reason));
         }
         let reserved = token.as_ref().map(|t| state.reserve(t, &key, &items));
         let mut reserved = match reserved.transpose() {
             Ok(reserved) => reserved,
             Err(reason) => return Ok(Err(reason)),
         };
+        let canceller = Canceller::default();
         let mut journal = None;
         let mut begin = || -> Result<(), Error> {
+            if ways.withdrawn(&state)?.is_some() {
+                canceller.cancel();
+                return Ok(());
+            }
             if journal.is_none() {
                 let token = token_id.clone();
                 journal = Some(state.journal(&key, &self.peer, &delivery, &items, token)?);
@@ -1182,7 +1187,6 @@ impl Serving<'_> {
             // The offer itself gives the text away (§3.4).
             begin()?;
         }
-        let canceller = Canceller::default();
         let never = Cancel::never();
         let resume = self.can(capability::RESUME);
         let events = Events::default();

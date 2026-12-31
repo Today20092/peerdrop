@@ -69,6 +69,8 @@ pub struct TestHost {
     pub reads: Mutex<Option<(v2::Outboards, Duration)>>,
     /// How long each retry may read, and which files.
     pub read_again: Mutex<Vec<(Vec<String>, Duration)>>,
+    /// Whom it unpairs just before it says what it shares.
+    pub unpairs: Mutex<Option<String>>,
     /// Shares without a token too.
     pub shares_openly: AtomicBool,
     /// Shared as well, as they are.
@@ -191,6 +193,7 @@ impl Host for TestHost {
         let text = self.text.lock().unwrap().clone();
         let pipe = self.pipe.lock().unwrap().clone();
         let extra = self.extra.lock().unwrap().clone();
+        let (state, unpairs) = (self.state.clone(), self.unpairs.lock().unwrap().take());
         let allowed = token.is_some() || self.shares_openly.load(Ordering::Relaxed);
         Box::pin(async move {
             allowed.then_some(()).ok_or(DeclineReason::Unauthorized)?;
@@ -202,6 +205,9 @@ impl Host for TestHost {
             let pipe = pipe.map(|bytes| Box::pin(std::io::Cursor::new(bytes)));
             items.extend(pipe.map(|reader| peerdrop::v2::from_reader("pipe", reader)));
             items.extend(extra);
+            if let Some(peer) = unpairs {
+                assert!(state.unpair(&peer).unwrap());
+            }
             Ok(items)
         })
     }
@@ -419,6 +425,7 @@ impl Receiver {
             pipe: Mutex::default(),
             reads: Mutex::default(),
             read_again: Mutex::default(),
+            unpairs: Mutex::default(),
             shares_openly: AtomicBool::default(),
             extra: Mutex::default(),
             previews: AtomicBool::default(),

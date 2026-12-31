@@ -252,6 +252,18 @@ impl Ways<'_> {
             () = state.unpaired(self.paired) => DeclineReason::Unauthorized,
         }
     }
+
+    /// What [`over`](Self::over) would say now. That one looks once a second.
+    pub(crate) fn withdrawn(self, state: &State) -> Result<Option<DeclineReason>, Error> {
+        if let Some(token) = self.token
+            && state.token(&token.id())?.is_none()
+        {
+            return Ok(Some(DeclineReason::TokenInvalid));
+        }
+        let paired = self.paired.map(|paired| state.still_paired(paired));
+        let unpaired = paired.transpose()? == Some(false);
+        Ok(unpaired.then_some(DeclineReason::Unauthorized))
+    }
 }
 
 /// The item fields of experiments that this offer may use (§11.4, §11.10).

@@ -406,6 +406,13 @@ impl Run<'_> {
                     Ok(_) => break (Vec::new(), Some(Error::Unexpected)),
                     Err(error) => break (Vec::new(), Some(error)),
                 },
+                // Before the files: those not started yet then send nothing.
+                () = cancel.cancelled(), if !cancelled => {
+                    cancelled = true;
+                    stop.cancel();
+                    self.say_cancel().await;
+                    deadline.as_mut().reset(n0_future::time::Instant::now() + LAST_WORD);
+                }
                 done = jobs.next(), if sending => match done {
                     Some((id, sent)) => {
                         whole.insert(id, sent);
@@ -415,12 +422,6 @@ impl Run<'_> {
                         self.events.emit(Event::AllSent);
                     }
                 },
-                () = cancel.cancelled(), if !cancelled => {
-                    cancelled = true;
-                    stop.cancel();
-                    self.say_cancel().await;
-                    deadline.as_mut().reset(n0_future::time::Instant::now() + LAST_WORD);
-                }
                 () = &mut deadline, if cancelled => break (Vec::new(), Some(Error::Timeout)),
             }
         };
