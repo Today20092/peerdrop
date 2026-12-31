@@ -243,7 +243,8 @@ now, in all and for this S. It answers one of:
 - **full**: not now, whatever the reason (space, count, data for today);
 - **denied**: not this request.
 
-After "allow", the library checks everything again and reserves space and count in one step: a
+Turning holding on needs a total in bytes and a number of placements for all senders, which the app
+sets and the library checks. The app's answer can only be stricter. After "allow", the library checks everything again and reserves space and count in one step: a
 person may have turned holding off or unpaired S meanwhile. If another request took the room, the
 answer is `full`. Free space is what the disk has now, less what is reserved and not uploaded yet. The app has 10 seconds, because this is a rule
 and not a question to a person. After that nothing is reserved and H gives no answer.
@@ -254,7 +255,7 @@ Its ordinary inbox stays closed to them. A permission doesn't protect H from abu
 anybody can make two keys and sign one. H is protected by its limits in all, by
 address and for each sender, which hold before anything is stored. Limits for each
 sender alone don't stop somebody with many keys. The switch for strangers needs a total in bytes for all
-of them together, which the app sets: a limit in number alone lets one huge request take all
+of them together, which the app sets as a part of the total for everybody: a limit in number alone lets one huge request take all
 the room. One person can still fill the strangers' places, as many IPv6 networks belong to one line. The
 limits protect H's disk and the senders that it knows, not strangers from each other.
 [§11.11](../peerdrop-v2.md#1111-holding-on-a-chosen-device-x-peerdrop-hold) has the numbers.

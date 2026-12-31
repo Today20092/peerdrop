@@ -1852,34 +1852,36 @@ A reply repeats `op`, `hold_id` and `sender`, and has a `state`. With `reserved`
 
 `hold_id` and `upload_id` are ids, and `sender` and `recipient` are `peer_id`s. `sealed_bytes` is an integer of at least 1. `expires_at_ms` is the deadline: the sender's in the request, the holder's in the reply. A request without a field that its row above shows is malformed. A reply with another `hold_id` or `sender`, or `reserved` without both times, counts as none.
 
+**How much a holder takes.** Whoever turns holding on, the person or the app, sets two totals for all senders together: the bytes, and the number of placements. The holder checks them itself, beside what its app answers. There is no default, and without both nothing is taken. Every placement that it still has counts, not only reservations.
+
 **What the holder does with `reserve`.** The order matters, because a stranger may ask:
 
 1. If `sender` isn't the peer at the other end of this session, holding files for others is off, which it is until the person turns it on, or `sender` was unpaired: `denied`. If its person doesn't know the sender, and taking unknown senders is off, a second switch with the same default: `denied`.
-2. If it has a placement of this sender with this `hold_id`: the state it has, with the same times, if all fields are the ones of the first request, `permission` letter by letter. Otherwise `denied`, and nothing changes.
+2. If it has a placement of this sender with this `hold_id`, and that has not ended: the state it has, with the same times, if all fields are the ones of the first request, `permission` letter by letter. Otherwise `denied`, and nothing changes.
 3. If the sender is unknown and over a limit for unknown senders (below): `full`.
 4. If `permission` isn't a valid one of `recipient` that covers this placement (above), or the deadline isn't later than now: `denied`.
 5. It asks its app, which knows how much room is taken, in all and by this sender. The app says yes, `full` or `denied`, within 10 seconds. An app that sets no decision says `denied`. After 10 seconds the holder finishes the stream without a reply, and a later answer counts for nothing.
-6. After a yes, in one step that no other request can enter, it makes checks 1, 2 and 4 again, because a person may have turned something off meanwhile. It removes what has ended, counts placements and bytes, and stores the reservation. Without room for it, or for one more unknown sender, the answer is `full`. **It replies only after the reservation is on its disk.** If it can't store it, it finishes the stream without a reply.
+6. After a yes, in one step that no other request can enter, it makes checks 1, 2 and 4 again, because a person may have turned something off meanwhile. It removes what has ended, counts, and stores the reservation. If the new placement would go over a total, over a limit for unknown senders, or over the free room on the disk, the answer is `full`, whatever the app said: two requests may have waited for it at once, and it saw the same room for both. **It replies only after the reservation is on its disk.** If it can't store it, it finishes the stream without a reply.
 
 It stores nothing for `full`, `denied` or no reply.
 
-- `reserve_until_ms` is 15 minutes after that step, or the deadline if that is earlier. Neither a repeat, a `status` nor a restart moves it. A reservation has ended when that time has come, and also when it is more than 15 minutes away, because then the clock was set back.
+- `reserve_until_ms` is 15 minutes after that step, or the deadline if that is earlier. Neither a repeat, a `status` nor a restart moves it. A reservation has ended when that time has come, and also when it is more than 15 minutes away, because then the clock was set back. One that has ended is no placement, also while it is still on the disk: a repeat of its `reserve` is a new request, and `status` and `stop` get `unknown`.
 - The deadline that it replies is the earliest of the one asked for, the end of the permission, 30 days from now and what its app sets.
 - Free room on the disk is what is free now, less all bytes that are reserved and not uploaded yet. A holder that can't tell how much is free has none.
 - Turning holding off frees every reservation. Turning unknown senders off frees theirs, and ending the trust in a sender frees that sender's.
 
 **`status` and `stop`.** Only the sender of a placement gets another reply than `unknown`. `status` changes nothing. After `stop` the holder keeps no record, so a second `stop` gets `unknown`. A `reserve` that comes after its `stop` can get room again, which ends by itself.
 
-**Unknown senders.** A permission doesn't protect the holder: anybody can make two keys and sign one for the other. So these limits hold beside those for all senders:
+**Unknown senders.** A permission doesn't protect the holder: anybody can make two keys and sign one for the other. So these limits hold too:
 
 | For senders that the holder's person doesn't know | Limit |
 | --- | --- |
-| Bytes of all of them together | Set by the person or the app. There is no default, and without one none is taken |
+| Bytes of all of them together | Set by the person or the app, as a part of the total. There is no default, and without one none is taken |
 | Placements | 1 for one sender, 2 for one address, 8 in all |
-| Questions to the app at one time | 1 in one session, 8 in all |
-| `reserve` that reaches check 3 | 60 in an hour for one address |
+| Questions to the app at one time | 1 for one sender, 8 in all |
+| `reserve` that reaches check 3 | 60 for one address in the hour that starts with the first |
 
-The first two rows count every placement that the holder still has, not only reservations. The address is that of the path in use when the `reserve` comes, an IPv6 one by its first 64 bits. All senders that come over a relay, or whose address isn't known, share one address. The holder keeps addresses in memory only, in a table of fixed size, so a restart forgets them. A reservation gives a stranger's session no longer life (§9.1).
+The first two rows count every placement that the holder still has, not only reservations. The address is that of the path in use when the `reserve` comes, an IPv6 one by its first 64 bits. All senders that come over a relay, or whose address isn't known, share one address. The holder keeps addresses in memory only: that of each placement as long as it has the placement, and those of the last row in a table of fixed size, which forgets the oldest. After a restart, the address of an earlier placement isn't known, and that placement counts for no address. A reservation gives a stranger's session no longer life (§9.1).
 
 **One person can fill the places for unknown senders**, with keys and addresses made for it. The limits protect the holder's disk and the room of the senders that it knows. They don't protect unknown senders from each other.
 
@@ -1887,6 +1889,7 @@ The first two rows count every placement that the holder still has, not only res
 
 - No connection, no reply in 30 seconds, or a stream that ends without a reply: the outcome is unknown. It may send the same request again, with growing waits, or ask another holder. Then it sends the first one `stop` when they meet, or lets the reservation end.
 - It stores a `stop` before it sends it, and repeats it until `stopped` or `unknown` comes or the deadline is over. A `stop` can overtake a `reserve` that still waits for the holder's app. If `reserved` arrives for a placement that the sender stopped, it sends `stop` again.
+- It takes a `reserved` only if `expires_at_ms` isn't later than the one it asked for. Any other counts as no reply. Both times are by the holder's clock: it can show them and plan with them, but it asks with `status` before it relies on them.
 - `reserved` is no promise about a file. The sender has to stay reachable.
 
 **What a signature doesn't hide.** A permission shows any reader that this recipient lets this sender use a holder. A result shows how a file ended. Both can be shown to others, who can check them too.
