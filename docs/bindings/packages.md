@@ -44,7 +44,13 @@ A Swift package has no registry. Apps take it from its Git address.
 
 The `sdk` job of the [package workflow](../../.github/workflows/package.yml) takes the command that it has just built and runs `scripts/sdk_package.py` on Windows x64, Linux x64, Linux arm64 and macOS arm64, with the oldest Rust, Python and Node.js of the table. On each one, new projects outside the checkout install the crate, the wheel and the TypeScript package. Rust, Node.js and Bun each send to the Python peer, are refused, are cancelled and fetch. The job also runs the TypeScript client against the released 0.1.0 command, and expects it to stop. It keeps the packages with their checksums in the `sdk-*` files of the run.
 
-## Windows and Linux package trials
+## Package trials
+
+On 31 December 2026 the [`sdk` job](https://github.com/Today20092/peerdrop/actions/runs/52964212554) passed on Windows x64,
+Linux x64, Linux arm64 and macOS arm64 with Rust 1.92.0, Python 3.12, Node.js 22.24.0 and Bun 1.5.0. Each
+system made the same crate, wheel and TypeScript package, byte for byte. The
+[record](../protocol/compatibility/trials/packages-4f8a531-ci.json) has the four reports with their checksums.
+The two trials below came before it.
 
 On 28 December 2026 a clean consumer on Windows 11 x86-64 built the Rust crate
 from [bf836a2](https://github.com/Today20092/peerdrop/tree/bf836a2532eebaf8eac7abdc783b1fcd9b8e4414).
