@@ -23,7 +23,7 @@ use peerdrop::{
     Accepted, Canceller, Destination, Folder, FolderDelivery, FolderOptions, Host, Incoming,
     ItemWriter, Node, NodeOptions, ReceiveReport, SendOptions, SourceReader, owner_only,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use servers::PrivateServers;
 use tokio::sync::watch;
 
@@ -2811,6 +2811,54 @@ fn a_home_of_an_earlier_version_becomes_private() {
     assert!(!owner_only::is_private(&a.path("home/mine")).unwrap());
 }
 
+/// Where a home keeps its key: `keys move` waits until nothing runs, and the
+/// lock of a process that died is gone with it.
+#[test]
+fn a_move_of_the_key_waits_for_a_running_receiver() {
+    let a = Machine::new();
+    assert_eq!(a.run(&["keys", "status"]).1["store"], "files");
+    let mut serve = a.serve(&[]);
+    // Beside it, as ever.
+    assert_eq!(a.run(&["id"]).1["serving"], true);
+    let (code, asked) = a.run(&["keys", "move", "--to", "system"]);
+    assert_eq!((code, &asked["reason"]), (1, &"backup_first".into()));
+    assert_eq!(asked["next_steps"][0]["needs"], json!(["approval"]));
+    // It looks for others before it asks the system's store for anything.
+    let (code, refused) = a.run(&["keys", "move", "--to", "system", "--accept-no-backup"]);
+    assert_eq!((code, &refused["reason"]), (1, &"home_in_use".into()));
+    serve.child.kill().unwrap();
+    serve.child.wait().unwrap();
+    let (code, moved) = a.run(&["keys", "move", "--to", "files"]);
+    assert_eq!((code, &moved["moved"]), (0, &0.into()), "{moved}");
+}
+
+/// No command goes on without the key, and none makes another one.
+#[test]
+fn a_home_whose_key_is_not_in_the_store_stops_every_command() {
+    let a = Machine::new();
+    let peer = a.run(&["id"]).1["peer"].clone();
+    let entry = peerdrop::token::new_id();
+    let gone = json!({ "store": "system", "entry": entry, "peer": peer, "folder": "x" });
+    std::fs::write(a.path("home/key"), gone.to_string()).unwrap();
+    for args in [
+        &["id"][..],
+        &["token", "list"],
+        &["list"],
+        &["serve", "--local"],
+        &["doctor", "--local"],
+        &["keys", "status"],
+        &["keys", "move", "--to", "files"],
+    ] {
+        let (code, reply) = a.run(args);
+        let reason = reply["reason"].as_str().unwrap();
+        // A computer without a store cannot say that the key is missing.
+        let known = ["key_missing", "key_store_unavailable", "key_store_locked"];
+        assert!(code == 1 && known.contains(&reason), "{args:?}: {reply}");
+    }
+    let key = std::fs::read_to_string(a.path("home/key")).unwrap();
+    assert_eq!(key, gone.to_string());
+}
+
 #[test]
 fn a_spoken_code_sends_once_and_only_when_it_is_turned_on() {
     let (a, b) = (Machine::new(), Machine::new());
@@ -4051,7 +4099,7 @@ fn a_wrong_command_line_says_in_fields_what_is_wrong() {
     let (_, reply) = a.run(&["describe", "send"]);
     assert_eq!(reply["commands"].as_array().unwrap().len(), 1);
     let (_, brief) = a.run(&["describe", "--brief"]);
-    assert!(brief.to_string().len() < 5_000, "{brief}");
+    assert!(brief.to_string().len() < 5_500, "{brief}");
     assert_eq!(brief["commands"][0]["effect"], "write");
     let (code, reply) = a.run(&["describe", "--reason", "token_expired"]);
     assert_eq!(code, 0, "{reply}");
