@@ -160,7 +160,7 @@ async fn send(
 /// The two programs connected, and that is only possible if both speak
 /// `/iroh-bytes/4`, the ALPN of iroh-blobs.
 fn over_iroh_bytes(reply: Reply) -> Reply {
-    external(reply, "iroh-bytes", "4", true)
+    external(reply, "iroh-bytes", "4", "negotiated")
 }
 
 /// `began`: bytes of a file went out.

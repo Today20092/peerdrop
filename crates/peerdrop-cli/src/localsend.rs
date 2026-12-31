@@ -138,10 +138,9 @@ fn exactly(peer: &Peer) -> String {
 }
 
 /// Names the protocol of another program in the result of a transfer with it.
-/// `negotiated`: both sides agreed on `version`. If not, it is only the one that
-/// the adapter speaks.
-pub fn external(reply: Reply, name: &str, version: &str, negotiated: bool) -> Reply {
-    let from = if negotiated { "negotiated" } else { "adapter" };
+/// `from`: `negotiated`, both sides agreed on `version`, or `adapter`, it is only
+/// the one that the adapter speaks.
+pub fn external(reply: Reply, name: &str, version: &str, from: &str) -> Reply {
     let protocol = json!({ "name": name, "version": version, "version_from": from });
     reply.with("external_protocol", protocol)
 }
@@ -151,7 +150,7 @@ pub fn external(reply: Reply, name: &str, version: &str, negotiated: bool) -> Re
 /// shortcut: the version that the other app claims is not told, until the
 /// adapter crate gives it.
 fn over_localsend(reply: Reply) -> Reply {
-    external(reply, "LocalSend", "2.1", false)
+    external(reply, "LocalSend", "2.1", "adapter")
 }
 
 fn claims(info: &Profile) -> Value {

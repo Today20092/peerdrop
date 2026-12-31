@@ -4585,6 +4585,7 @@ fn files_go_to_sendme_by_a_ticket_that_only_its_file_holds() {
     assert_eq!(reply["reason"], "too_large", "{reply}");
     let ended = sending.until("ended");
     assert_eq!(ended["reason"], "unconfirmed", "{ended}");
+    assert_eq!(ended["external_protocol"], spoken);
     assert_eq!(ended["items"]["counts"]["unconfirmed"], 1, "{ended}");
     assert_eq!(sending.child.wait().unwrap().code(), Some(4));
 
