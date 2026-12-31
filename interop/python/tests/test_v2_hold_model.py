@@ -17,6 +17,7 @@ from test_v2_hold_room import YES, peer_id
 from test_v2_hold_upload import Stream
 from test_v2_seal import DAY, H, R, S, SENDER, SEED, VERSION, setup
 
+from peerdrop_py.rules import Declined
 from peerdrop_py.v2 import hold, holding, room, seal, upload
 from peerdrop_py.v2.data import Header
 from peerdrop_py.v2.room import Placements, Totals
@@ -145,6 +146,11 @@ class HolderMachine(RuleBasedStateMachine):
         except Exception as e:
             raise AssertionError(f"stuck-isolated: {request['op']} raised {type(e).__name__}: {e}") from e
 
+    def status(self, hold_id: str):
+        req = {"type": holding.TYPE, "op": "status", "hold_id": hold_id, "sender": A}
+        reply, _ = self.answer(req, A)
+        return None if not reply else tuple(sorted(reply.items()))
+
     def a_statuses(self):
         now = self.clock.wall()
         rec = self.record()
@@ -155,12 +161,7 @@ class HolderMachine(RuleBasedStateMachine):
         for e in rec.get("ended", []):
             if e["sender"] == A and e["expires_at_ms"] > now:
                 seen[e["hold_id"]] = e["expires_at_ms"]
-        out = {}
-        for hold_id, expires in seen.items():
-            req = {"type": holding.TYPE, "op": "status", "hold_id": hold_id, "sender": A}
-            reply, _ = self.answer(req, A)
-            out[hold_id] = (expires, None if not reply else tuple(sorted(reply.items())))
-        return out
+        return {hold_id: (expires, self.status(hold_id)) for hold_id, expires in seen.items()}
 
     def check_a_same(self, before):
         after = self.a_statuses()
@@ -169,9 +170,7 @@ class HolderMachine(RuleBasedStateMachine):
                 continue
             now = after.get(hold_id)
             if now is None:
-                req = {"type": holding.TYPE, "op": "status", "hold_id": hold_id, "sender": A}
-                reply, _ = self.answer(req, A)
-                now = (expires, None if not reply else tuple(sorted(reply.items())))
+                now = (expires, self.status(hold_id))
             if now[1] != was:
                 raise AssertionError(
                     f"other-isolated: action {self.trace[-1]} changed {hold_id} from {was} "
@@ -184,7 +183,8 @@ class HolderMachine(RuleBasedStateMachine):
     def uploadable(self, p):
         stored = self.stored(p.sender, p.hold_id)
         return (
-            stored is not None
+            not p.lost
+            and stored is not None
             and "deleting" not in stored
             and "evidence" not in stored
             and p.expires > self.clock.wall()
@@ -195,7 +195,8 @@ class HolderMachine(RuleBasedStateMachine):
         ready = [
             p
             for p in self.placements
-            if p.uploaded
+            if not p.lost
+            and p.uploaded
             and (stored := self.stored(p.sender, p.hold_id)) is not None
             and "deleting" not in stored
             and "evidence" not in stored
@@ -206,7 +207,8 @@ class HolderMachine(RuleBasedStateMachine):
         for p in self.placements:
             stored = self.stored(p.sender, p.hold_id)
             if (
-                stored is not None
+                not p.lost
+                and stored is not None
                 and "deleting" not in stored
                 and "evidence" not in stored
                 and "file" in stored
@@ -369,7 +371,6 @@ class HolderMachine(RuleBasedStateMachine):
             self.after(None, "unblock")
             return
         if name == "holding":
-            before = None
             self.on = not self.on
             try:
                 self.holder.open(TOTALS if self.on else None)
@@ -395,19 +396,22 @@ class HolderMachine(RuleBasedStateMachine):
             return
         if name == "upload_partial":
             p = self.first(lambda q: self.uploadable(q) and not q.uploaded)
-            if not p:
+            assert p is not None
+            try:
+                self.do_upload(p, partial=True)
+            except Declined:
                 return
-            self.do_upload(p, partial=True)
             self.after(p.sender)
             return
         if name == "slow_upload":
             p = self.first(
                 lambda q: self.uploadable(q) and (self.stored(q.sender, q.hold_id) or {}).get("offset", 0) == 0
             )
-            if not p:
-                return
+            assert p is not None
             try:
                 self.do_upload(p, slow=True)
+            except Declined:
+                return
             except Exception as e:
                 raise AssertionError(f"slow-upload-kept: {e}") from e
             stored = self.stored(p.sender, p.hold_id)
@@ -418,9 +422,11 @@ class HolderMachine(RuleBasedStateMachine):
             return
         if name == "upload_complete":
             p = self.first(lambda q: self.uploadable(q) and not q.uploaded)
-            if not p:
+            assert p is not None
+            try:
+                self.do_upload(p)
+            except Declined:
                 return
-            self.do_upload(p)
             p.uploaded = True
             self.after(p.sender)
             return
@@ -428,8 +434,7 @@ class HolderMachine(RuleBasedStateMachine):
             p = self.first(
                 lambda q: self.uploadable(q) and (self.stored(q.sender, q.hold_id) or {}).get("file") is None
             )
-            if not p:
-                return
+            assert p is not None
             real = upload.Upload.checkpoint
 
             async def boom(self, more=False, digest=None):
@@ -447,13 +452,15 @@ class HolderMachine(RuleBasedStateMachine):
                 finally:
                     upload.Upload.checkpoint = real
 
-            asyncio.run(go())
+            try:
+                asyncio.run(go())
+            except Declined:
+                return
             self.after(p.sender)
             return
         if name == "commit":
             p = self.commit_target()
-            if not p:
-                return
+            assert p is not None
             before = self.a_statuses() if p.sender != A else None
             ev = self.evidence(p)
             req = {
@@ -478,8 +485,7 @@ class HolderMachine(RuleBasedStateMachine):
             return
         if name == "stop":
             p = self.held_first()
-            if not p:
-                return
+            assert p is not None
             before = self.a_statuses() if p.sender != A else None
             req = {"type": holding.TYPE, "op": "stop", "hold_id": p.hold_id, "sender": p.sender}
             self.answer(req, p.sender)
@@ -489,8 +495,7 @@ class HolderMachine(RuleBasedStateMachine):
             return
         if name == "drop":
             p = self.held_first()
-            if not p:
-                return
+            assert p is not None
             before = self.a_statuses() if p.sender != A else None
             try:
                 self.holder.free(p.sender, p.hold_id)
@@ -502,12 +507,10 @@ class HolderMachine(RuleBasedStateMachine):
             return
         if name == "lose_file":
             p = self.first(lambda q: (path := self.path_of(q.sender, q.hold_id)) is not None and path.is_file())
-            if not p:
-                return
+            assert p is not None
             before = self.a_statuses() if p.sender != A else None
             path = self.path_of(p.sender, p.hold_id)
-            if path is None:
-                return
+            assert path is not None
             try:
                 path.unlink()
                 p.lost = True
@@ -519,8 +522,7 @@ class HolderMachine(RuleBasedStateMachine):
             return
         if name == "block_delete":
             p = self.first(lambda q: (path := self.path_of(q.sender, q.hold_id)) is not None and path.is_file())
-            if not p:
-                return
+            assert p is not None
             before = self.a_statuses() if p.sender != A else None
             self.proxy.blocked.add(str(self.path_of(p.sender, p.hold_id)))
             self.after(p.sender)
@@ -537,7 +539,13 @@ class HolderMachine(RuleBasedStateMachine):
         if self.commit_target():
             names += ["commit"]
         if self.first(lambda q: self.uploadable(q) and not q.uploaded):
-            names += ["upload_partial", "slow_upload", "upload_complete"]
+            names += ["upload_partial", "upload_complete"]
+        if self.first(
+            lambda q: (
+                self.uploadable(q) and not q.uploaded and (self.stored(q.sender, q.hold_id) or {}).get("offset", 0) == 0
+            )
+        ):
+            names.append("slow_upload")
         if self.first(lambda q: self.uploadable(q) and (self.stored(q.sender, q.hold_id) or {}).get("file") is None):
             names += ["crash"]
         if self.first(lambda q: self.stored(q.sender, q.hold_id) is not None):

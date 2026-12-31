@@ -1,4 +1,4 @@
-//! Proptest state-machine models for the holder and sender of §11.11.
+//! Proptest state-machine models for the holder and sender of ┬º11.11.
 //! The written rules are in `docs/agents/hold-model-rules.md`; the Python test
 //! in `interop/python/tests/test_v2_hold_model.py` checks the same names.
 
@@ -178,14 +178,23 @@ impl HolderModel {
 
     fn a_statuses(&self) -> std::result::Result<HashMap<String, (u64, HoldMessage)>, String> {
         let shelf = self.shelf();
+        let skip = |id: &str| {
+            self.placements
+                .iter()
+                .any(|p| p.sender == self.a && p.hold_id == id && p.lost)
+                || shelf
+                    .removing
+                    .iter()
+                    .any(|p| p.sender == self.a && p.hold_id == id)
+        };
         let mut keys: HashMap<String, u64> = HashMap::new();
         for p in &shelf.placed {
-            if p.sender == self.a && self.clock_ms < p.expires_at_ms {
+            if p.sender == self.a && self.clock_ms < p.expires_at_ms && !skip(&p.hold_id) {
                 keys.insert(p.hold_id.clone(), p.expires_at_ms);
             }
         }
         for e in &shelf.ended {
-            if e.sender == self.a && self.clock_ms < e.expires_at_ms {
+            if e.sender == self.a && self.clock_ms < e.expires_at_ms && !skip(&e.hold_id) {
                 keys.insert(e.hold_id.clone(), e.expires_at_ms);
             }
         }
@@ -302,62 +311,56 @@ impl HolderModel {
         Ok(())
     }
 
-    fn weights() -> HashMap<&'static str, usize> {
-        HashMap::from([
-            ("reserve_a", 8),
-            ("reserve_b", 8),
-            ("reserve_c", 1),
-            ("upload_partial", 3),
-            ("slow_upload", 2),
-            ("upload_complete", 16),
-            ("commit", 20),
-            ("stop", 12),
-            ("drop", 8),
-            ("crash", 2),
-            ("restart", 1),
-            ("time_day", 1),
-            ("clock_back", 1),
-            ("lose_file", 1),
-            ("block_delete", 1),
-            ("unblock", 1),
-            ("holding", 1),
-            ("pair", 8),
-            ("unpair", 20),
-        ])
+    fn weight(name: &str) -> usize {
+        match name {
+            "reserve_a" | "reserve_b" => 8,
+            "reserve_c" | "restart" | "time_day" | "clock_back" | "lose_file" | "block_delete"
+            | "unblock" | "holding" => 1,
+            "upload_partial" => 3,
+            "slow_upload" | "crash" => 2,
+            "upload_complete" => 16,
+            "commit" | "unpair" => 20,
+            "stop" => 12,
+            "drop" => 8,
+            "pair" => 8,
+            _ => 0,
+        }
     }
 
     fn choices(&self) -> Vec<&'static str> {
-        let weights = Self::weights();
         let shelf = self.shelf();
-        let present = self.hold_ids();
         let mut names: Vec<&'static str> = vec!["restart", "time_day", "clock_back", "holding"];
         if self.holding_on && shelf.placed.len() < room().max_placements {
             names.extend(["reserve_a", "reserve_b", "reserve_c"]);
         }
-        let has_file = self.placements.iter().any(|p| {
-            self.stored(&p.sender, &p.hold_id).is_some_and(|s| {
-                s.upload.is_some() && s.upload.as_ref().is_some_and(|u| u.committed.is_none())
-            })
-        });
-        if has_file {
-            names.push("commit");
-        }
-        let uploadable = self.placements.iter().any(|p| {
-            self.clock_ms < p.expires_at_ms
+        if self.placements.iter().any(|p| {
+            !p.lost
                 && self
                     .stored(&p.sender, &p.hold_id)
-                    .is_some_and(|s| s.upload.is_none_or(|u| u.committed.is_none()))
-        });
-        if uploadable {
+                    .is_some_and(|s| s.upload.as_ref().is_some_and(|u| u.committed.is_none()))
+        }) {
+            names.push("commit");
+        }
+        if self
+            .placements
+            .iter()
+            .any(|p| !p.uploaded && self.can_upload(p))
+        {
             names.extend(["upload_partial", "slow_upload", "upload_complete"]);
         }
         if self.placements.iter().any(|p| {
-            self.stored(&p.sender, &p.hold_id)
-                .is_some_and(|s| s.upload.is_none())
+            !p.lost
+                && self
+                    .stored(&p.sender, &p.hold_id)
+                    .is_some_and(|s| s.upload.is_none())
         }) {
             names.push("crash");
         }
-        if !present.is_empty() {
+        if self
+            .placements
+            .iter()
+            .any(|p| self.stored(&p.sender, &p.hold_id).is_some())
+        {
             names.extend(["stop", "drop"]);
         }
         if self.placements.iter().any(|p| {
@@ -371,13 +374,10 @@ impl HolderModel {
         }
         let mut weighted: Vec<&'static str> = Vec::new();
         for name in names {
-            if name == "pair" || name == "unpair" {
-                continue;
-            }
-            weighted.extend(std::iter::repeat_n(name, weights[name]));
+            weighted.extend(std::iter::repeat_n(name, Self::weight(name)));
         }
         if self.state.paired(&self.b).unwrap_or(None).is_none() {
-            weighted.extend(std::iter::repeat_n("pair", weights["pair"]));
+            weighted.extend(std::iter::repeat_n("pair", Self::weight("pair")));
         } else {
             let b_placed: Vec<Placed> = shelf
                 .placed
@@ -389,7 +389,7 @@ impl HolderModel {
                 .iter()
                 .any(|p| p.upload.as_ref().is_some_and(|u| u.committed.is_some()))
             {
-                weighted.extend(std::iter::repeat_n("unpair", weights["unpair"]));
+                weighted.extend(std::iter::repeat_n("unpair", Self::weight("unpair")));
             } else if !b_placed.is_empty() {
                 weighted.push("unpair");
             }
@@ -471,39 +471,15 @@ impl HolderModel {
         Ok(())
     }
 
-    fn pick(&self, indices: &[usize], pick: &mut dyn FnMut() -> u8) -> Option<usize> {
-        if indices.is_empty() {
-            None
-        } else {
-            Some(indices[usize::from(pick()) % indices.len()])
-        }
-    }
-
-    fn held_first(&self) -> Vec<usize> {
-        let mut all: Vec<usize> = self
+    fn pick_by(&self, byte: u8, keep: impl Fn(&P) -> bool) -> Option<usize> {
+        let indices: Vec<usize> = self
             .placements
             .iter()
             .enumerate()
-            .filter(|(_, p)| self.stored(&p.sender, &p.hold_id).is_some())
+            .filter(|(_, p)| keep(p))
             .map(|(i, _)| i)
             .collect();
-        all.sort_by_key(|i| !self.placements[*i].seen_held);
-        all
-    }
-
-    fn uploadable(&self) -> Vec<usize> {
-        self.placements
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| {
-                !p.lost
-                    && self.clock_ms < p.expires_at_ms
-                    && self
-                        .stored(&p.sender, &p.hold_id)
-                        .is_some_and(|s| s.upload.is_none_or(|u| u.committed.is_none()))
-            })
-            .map(|(i, _)| i)
-            .collect()
+        (!indices.is_empty()).then(|| indices[usize::from(byte) % indices.len()])
     }
 
     fn commit_target(&self) -> Option<usize> {
@@ -765,59 +741,40 @@ impl HolderModel {
 
     fn apply(&mut self, name: &'static str, byte: u8) -> R {
         self.trace.push(name);
+        let b = self.b.clone();
         match name {
             "reserve_a" => self.reserve(&self.a.clone()),
-            "reserve_b" => self.reserve(&self.b.clone()),
+            "reserve_b" => self.reserve(&b),
             "reserve_c" => self.reserve(&self.c.clone()),
-            "upload_partial" => {
-                let indices = self.uploadable();
-                let index = self.pick(&indices, &mut || byte);
-                match index {
-                    Some(i) => self.upload_partial(i, byte),
-                    None => Ok(()),
-                }
-            }
-            "upload_complete" => {
-                let indices: Vec<usize> = self
-                    .uploadable()
-                    .into_iter()
-                    .filter(|i| !self.placements[*i].uploaded)
-                    .collect();
-                match self.pick(&indices, &mut || byte) {
-                    Some(i) => self.upload_complete(i),
-                    None => Ok(()),
-                }
-            }
+            "upload_partial" => match self.pick_by(byte, |p| !p.uploaded && self.can_upload(p)) {
+                Some(i) => self.upload_partial(i, byte),
+                None => Ok(()),
+            },
+            "upload_complete" => match self.pick_by(byte, |p| !p.uploaded && self.can_upload(p)) {
+                Some(i) => self.upload_complete(i),
+                None => Ok(()),
+            },
             "slow_upload" => {
-                let indices: Vec<usize> = self
-                    .uploadable()
-                    .into_iter()
-                    .filter(|i| {
-                        !self.placements[*i].uploaded
-                            && self
-                                .stored(&self.placements[*i].sender, &self.placements[*i].hold_id)
-                                .is_some_and(|s| s.upload.is_none_or(|u| u.prefix == 0))
-                    })
-                    .collect();
-                match self.pick(&indices, &mut || byte) {
+                let i = self.pick_by(byte, |p| {
+                    !p.uploaded
+                        && self.can_upload(p)
+                        && self
+                            .stored(&p.sender, &p.hold_id)
+                            .is_some_and(|s| s.upload.is_none_or(|u| u.prefix == 0))
+                });
+                match i {
                     Some(i) => self.slow_upload(i),
                     None => Ok(()),
                 }
             }
             "crash" => {
-                let indices: Vec<usize> = self
-                    .placements
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, p)| {
-                        !p.lost
-                            && self
-                                .stored(&p.sender, &p.hold_id)
-                                .is_some_and(|s| s.upload.is_none())
-                    })
-                    .map(|(i, _)| i)
-                    .collect();
-                match self.pick(&indices, &mut || byte) {
+                let i = self.pick_by(byte, |p| {
+                    !p.lost
+                        && self
+                            .stored(&p.sender, &p.hold_id)
+                            .is_some_and(|s| s.upload.is_none())
+                });
+                match i {
                     Some(i) => self.crash(i),
                     None => Ok(()),
                 }
@@ -827,24 +784,23 @@ impl HolderModel {
                 None => Ok(()),
             },
             "stop" | "drop" => {
-                let indices = self.held_first();
-                match self.pick(&indices, &mut || byte) {
+                let mut i = self.pick_by(byte, |p| {
+                    p.seen_held && self.stored(&p.sender, &p.hold_id).is_some()
+                });
+                if i.is_none() {
+                    i = self.pick_by(byte, |p| self.stored(&p.sender, &p.hold_id).is_some());
+                }
+                match i {
                     Some(i) => self.stop_or_drop(i, name == "drop"),
                     None => Ok(()),
                 }
             }
             "lose_file" | "block_delete" => {
-                let indices: Vec<usize> = self
-                    .placements
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, p)| {
-                        self.path_of(&p.sender, &p.hold_id)
-                            .is_some_and(|x| x.is_file())
-                    })
-                    .map(|(i, _)| i)
-                    .collect();
-                match self.pick(&indices, &mut || byte) {
+                let i = self.pick_by(byte, |p| {
+                    self.path_of(&p.sender, &p.hold_id)
+                        .is_some_and(|x| x.is_file())
+                });
+                match i {
                     Some(i) => self.lose_or_block(i, name == "block_delete"),
                     None => Ok(()),
                 }
@@ -855,16 +811,12 @@ impl HolderModel {
                         let _ = fs::remove_dir(path);
                     }
                 }
-                self.state
-                    .live_shelf(self.clock_ms)
-                    .map_err(|e| format!("stuck-isolated: cleanup failed: {e:?}"))?;
-                self.after(None, "unblock")
+                self.shelf_fixup("unblock")
             }
             "holding" => {
                 self.holding_on = !self.holding_on;
-                self.state
-                    .open_hold_room(self.holding_on.then(room))
-                    .map_err(|e| format!("stuck-isolated: holding failed: {e:?}"))?;
+                let result = self.state.open_hold_room(self.holding_on.then(room));
+                self.check(result, "stuck-isolated: holding")?;
                 self.after(None, "holding")
             }
             "restart" => {
@@ -873,42 +825,54 @@ impl HolderModel {
             }
             "time_day" => {
                 self.clock_ms = self.clock_ms.saturating_add(DAY);
-                self.state
-                    .live_shelf(self.clock_ms)
-                    .map_err(|e| format!("stuck-isolated: time failed: {e:?}"))?;
-                self.after(None, "time")
+                self.shelf_fixup("time")
             }
             "clock_back" => {
                 self.clock_ms = NOW - 120_000;
-                self.state
-                    .live_shelf(self.clock_ms)
-                    .map_err(|e| format!("stuck-isolated: clock failed: {e:?}"))?;
-                self.after(None, "clock")
+                self.shelf_fixup("clock")
             }
             "pair" => {
                 let before = self.a_statuses()?;
-                if self.state.paired(&self.b).unwrap_or(None).is_none() {
-                    self.state
-                        .import_paired(
-                            Link::new(self.b.clone(), Mode::Push),
-                            "device 3",
-                            self.clock_ms,
-                        )
-                        .map_err(|e| format!("pair failed: {e:?}"))?;
+                if self.state.paired(&b).unwrap_or(None).is_none() {
+                    let result = self.state.import_paired(
+                        Link::new(b.clone(), Mode::Push),
+                        "device 3",
+                        self.clock_ms,
+                    );
+                    self.check(result, "pair")?;
                 }
-                self.after(Some(&self.b.clone()), "pair")?;
+                self.after(Some(&b), "pair")?;
                 self.check_a_same(&before)
             }
             "unpair" => {
                 let before = self.a_statuses()?;
-                self.state
-                    .unpair(&self.b.clone())
-                    .map_err(|e| format!("stuck-isolated: unpair failed: {e:?}"))?;
-                self.after(Some(&self.b.clone()), "unpair")?;
+                let result = self.state.unpair(&b);
+                self.check(result, "stuck-isolated: unpair")?;
+                self.after(Some(&b), "unpair")?;
                 self.check_a_same(&before)
             }
             _ => Ok(()),
         }
+    }
+
+    fn can_upload(&self, p: &P) -> bool {
+        !p.lost
+            && self.clock_ms < p.expires_at_ms
+            && self
+                .stored(&p.sender, &p.hold_id)
+                .is_some_and(|s| s.upload.is_none_or(|u| u.committed.is_none()))
+    }
+
+    fn shelf_fixup(&mut self, action: &'static str) -> R {
+        let result = self.state.live_shelf(self.clock_ms);
+        self.check(result, "stuck-isolated: cleanup")?;
+        self.after(None, action)
+    }
+
+    fn check<T, E: std::fmt::Debug>(&self, result: std::result::Result<T, E>, label: &str) -> R {
+        result
+            .map(|_| ())
+            .map_err(|e| format!("{label} failed: {e:?}"))
     }
 }
 

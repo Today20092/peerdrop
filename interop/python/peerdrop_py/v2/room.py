@@ -183,22 +183,19 @@ class Room(Records):
             self._store(totals, placed)
         return totals, placed
 
-    def _trim(self, totals):
-        counts = Counter()
-        limit = totals.placements if totals else len(self._ended)
-        for e in reversed(self._ended.copy()):
-            group = e["sender"] if self._knows(e["sender"]) else None
-            counts[group] += 1
-            if counts[group] > limit:
-                self._ended.remove(e)
-
     def trim_ended(self):
-        totals, placed = self._load()
-        self._trim(totals)
-        self._store(totals, placed)
+        self._store(*self._load())
 
     def _store(self, totals, placed):
         def save():
+            if totals:
+                counts = Counter()
+                limit = totals.placements
+                for e in reversed(self._ended.copy()):
+                    group = e["sender"] if self._knows(e["sender"]) else None
+                    counts[group] += 1
+                    if counts[group] > limit:
+                        self._ended.remove(e)
             self._write("room", {"totals": totals and totals._asdict(), "placed": placed, "ended": self._ended})
 
         placed[:] = [p for p in placed if "deleting" not in p or "file" in p]
@@ -215,7 +212,6 @@ class Room(Records):
             placed.remove(p)
             if "evidence" in p and p["deleting"] != "unknown":
                 self._ended.append({k: p[k] for k in ("sender", "hold_id", "expires_at_ms", "deleting")})
-                self._trim(totals)
             save()
         here = {_key(p) for p in placed}
         self._from = {key: addr for key, addr in self._from.items() if key in here}
