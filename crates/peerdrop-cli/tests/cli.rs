@@ -762,7 +762,17 @@ fn a_continued_send_counts_paths_missing_from_the_last_attempt() {
     assert_eq!(code, 0, "{reply}");
     let event = serve.until("received");
     assert_eq!(event["items"]["counts"]["saved"], 2, "{event}");
-    let (_, log) = a.run(&["list", "--served"]);
+    // The receiver prints each event before it writes the history row.
+    let start = std::time::Instant::now();
+    let log = loop {
+        let (code, log) = a.run(&["list", "--served"]);
+        assert_eq!(code, 0, "{log}");
+        if log["served"].as_array().unwrap().len() == 2 {
+            break log;
+        }
+        assert!(start.elapsed() < SOON, "{log}");
+        std::thread::sleep(Duration::from_millis(10));
+    };
     let row = &log["served"][0];
     assert_eq!(row["counts"]["saved"], 2, "{row}");
     for report in [&event, row] {

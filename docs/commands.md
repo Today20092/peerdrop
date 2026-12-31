@@ -178,7 +178,13 @@ def for_each_arrival(executable, home, seen_file, act):
         paths = saved.setdefault(tuple(key), [])
         paths += [path for path in row.get("saved", []) if path not in paths]
         if row.get("state") == "arrived" and key not in seen:
-            act(row | {"saved": paths})
+            row["saved"] = paths.copy()
+            missing = row.get("counts", {}).get("saved", 0) - len(paths)
+            if missing > 0:
+                row["saved_unlisted"] = missing
+            else:
+                row.pop("saved_unlisted", None)
+            act(row)
             seen.append(key)
             new = seen_file.with_suffix(".tmp")
             new.write_text(json.dumps(seen), "utf-8")
@@ -188,7 +194,7 @@ def for_each_arrival(executable, home, seen_file, act):
 Call it every few seconds from one program at a time, with the same `seen_file`.
 The first call also gives the deliveries already in the history.
 
-- **What you get:** `counts.saved` covers the whole delivery. Each PeerDrop `received` row lists up to 50 paths from that attempt in `saved`. When paths are missing, `saved_unlisted` counts how many saved items that row leaves out. For example, after a retry you might see `counts.saved` of 2, one path and `saved_unlisted` of 1. Combine paths from earlier rows with the same `peer` and `id`, as above. If you still have fewer distinct paths than `counts.saved`, check the folder.
+- **What you get:** `counts.saved` covers the whole delivery. Each PeerDrop `received` row lists up to 50 paths from that attempt in `saved`. When paths are missing, `saved_unlisted` counts how many saved items that row leaves out. For example, after a retry you might see `counts.saved` of 2, one path and `saved_unlisted` of 1. The example combines distinct paths from rows with the same `peer` and `id`. It gives `act` a `saved_unlisted` count only if paths are still missing. Check the folder for those items.
 - **A partial delivery is not given,** for example when you approved only some of its files. Its row in `list --served` has `"state":"partial"` and names what was saved.
 - **After a crash:** a delivery is marked as seen after `act` returns, so `act` can get the same one again.
 - **The sender chose the file names.** Never put them in a shell command or in the arguments of a batch file. To start a program, give it the paths on standard input: `subprocess.run([program], input=json.dumps(row["saved"]).encode())`.
