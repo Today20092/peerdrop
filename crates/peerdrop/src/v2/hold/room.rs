@@ -101,13 +101,52 @@ struct Placed {
     permission: Statement,
     expires_at_ms: u64,
     reserve_until_ms: u64,
+    #[serde(default)]
+    made_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    upload: Option<Upload>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Upload {
+    received: u64,
+    prefix: u64,
+    highest: u64,
+    idle_ms: u64,
+    digest: Option<String>,
+    committed: Option<super::seal::Evidence>,
+}
+
+impl Upload {
+    fn progress(&mut self, offset: u64) {
+        self.prefix = offset;
+        if offset > self.highest {
+            self.highest = offset;
+            self.idle_ms = 0;
+        }
+    }
 }
 
 impl Placed {
     /// A reservation that would last longer than one can was made before the
     /// clock was set back.
     fn lasts(&self, now_ms: u64) -> bool {
+        if let Some(u) = &self.upload {
+            return now_ms < self.expires_at_ms
+                && (u.committed.is_some()
+                    || (u.idle_ms < RESERVE_MS
+                        && (u.received < 3 * self.sealed_bytes || u.digest.is_some())));
+        }
         now_ms < self.reserve_until_ms && self.reserve_until_ms <= now_ms.saturating_add(RESERVE_MS)
+    }
+
+    fn uncertain(&self, signed_ms: u64, now_ms: u64) -> bool {
+        now_ms == 0 || self.made_ms.max(signed_ms) > now_ms.saturating_add(super::MAX_AHEAD_MS)
+    }
+
+    fn unwritten(&self) -> u64 {
+        self.sealed_bytes
+            .saturating_sub(self.upload.as_ref().map_or(0, |u| u.prefix))
     }
 
     fn is(&self, sender: &str, hold_id: &str) -> bool {
@@ -115,10 +154,21 @@ impl Placed {
     }
 
     fn reply(&self, op: &str) -> HoldMessage {
+        let state = match &self.upload {
+            None => RESERVED,
+            Some(u) if u.committed.is_some() => "held",
+            Some(_) => "partial",
+        };
         HoldMessage {
-            reserve_until_ms: Some(self.reserve_until_ms),
+            reserve_until_ms: self.upload.is_none().then_some(self.reserve_until_ms),
             expires_at_ms: Some(self.expires_at_ms),
-            ..HoldMessage::about(op, &self.hold_id, &self.sender, RESERVED)
+            upload_id: self.upload.as_ref().map(|_| self.upload_id.clone()),
+            sealed_blake3: self
+                .upload
+                .as_ref()
+                .filter(|u| u.committed.is_some())
+                .and_then(|u| u.digest.clone()),
+            ..HoldMessage::about(op, &self.hold_id, &self.sender, state)
         }
     }
 }
@@ -460,11 +510,15 @@ impl State {
         }
         let used = usage(shelf.placed.iter());
         let bytes = used.bytes.saturating_add(asked.sealed_bytes);
-        // Nothing is uploaded yet, so the disk still has to take all of it.
+        let needed = shelf
+            .placed
+            .iter()
+            .map(Placed::unwritten)
+            .fold(asked.sealed_bytes, u64::saturating_add);
         let fits = shelf
             .room
             .is_some_and(|room| used.placements < room.max_placements && bytes <= room.max_bytes)
-            && free.is_some_and(|free| bytes <= free)
+            && free.is_some_and(|free| needed <= free)
             && (known || self.stranger_fits(&asked, address, &shelf)?);
         if !fits {
             return no(FULL);
@@ -479,6 +533,8 @@ impl State {
             permission: asked.permission.clone(),
             expires_at_ms,
             reserve_until_ms: expires_at_ms.min(now_ms.saturating_add(RESERVE_MS)),
+            made_ms: now_ms,
+            upload: None,
         };
         let reply = placed.reply(RESERVE);
         shelf.placed.push(placed);
@@ -716,6 +772,70 @@ mod tests {
                 assert_eq!(ask(&state, &status, None, NOW), UNKNOWN);
             }
         }
+    }
+
+    #[test]
+    fn only_an_unused_reservation_ends_when_the_clock_moves_back() {
+        let home = tempfile::tempdir().unwrap();
+        let reopen = || State::new(crate::state::Files::open(home.path()).unwrap());
+        let state = reopen();
+        state
+            .open_hold_room(open(Some(10_000)).hold_room().unwrap())
+            .unwrap();
+        let made = NOW + 30;
+        assert_eq!(ask(&state, &reserve(10, "a"), None, made), RESERVED);
+        let status = HoldMessage::ask(STATUS, "a", &id(10));
+        for phase in ["partial", "held"] {
+            let mut shelf = state.shelf().unwrap();
+            let p = &mut shelf.placed[0];
+            let boundary = made - super::super::MAX_AHEAD_MS;
+            assert!(!p.uncertain(NOW, boundary));
+            assert!(p.uncertain(NOW, boundary - 1));
+            assert!(p.uncertain(made + 1, boundary));
+            let mut u = Upload::default();
+            u.progress(50);
+            if phase == "held" {
+                u.progress(100);
+                u.digest = Some("00".repeat(32));
+                u.committed = Some(super::super::seal::Evidence {
+                    proof: p.permission.clone(),
+                    envelope: String::new(),
+                });
+            }
+            p.upload = Some(u);
+            state.save_shelf(&shelf).unwrap();
+            for time in [made - 1, made - 100_000_000_000, made + RESERVE_MS] {
+                let h = reopen();
+                assert_eq!(ask(&h, &status, None, time), phase);
+                assert_eq!(h.shelf().unwrap().placed, shelf.placed);
+            }
+        }
+        assert_eq!(ask(&reopen(), &status, None, NOW + 86_400_000), UNKNOWN);
+        assert_eq!(ask(&reopen(), &status, None, NOW), UNKNOWN);
+    }
+
+    #[test]
+    fn restarting_at_zero_cannot_renew_idle_time_or_the_byte_budget() {
+        let state = open(Some(10_000));
+        assert_eq!(ask(&state, &reserve(10, "a"), None, NOW), RESERVED);
+        let mut shelf = state.shelf().unwrap();
+        let p = &mut shelf.placed[0];
+        let mut u = Upload::default();
+        u.progress(50);
+        u.idle_ms = RESERVE_MS - 1;
+        for _ in 0..6 {
+            u.progress(0);
+            u.received += 50;
+            u.progress(50);
+            assert_eq!(u.idle_ms, RESERVE_MS - 1);
+        }
+        p.upload = Some(u.clone());
+        assert!(!p.lasts(NOW));
+        u.progress(100);
+        assert_eq!(u.idle_ms, 0);
+        u.digest = Some("00".repeat(32));
+        p.upload = Some(u);
+        assert!(p.lasts(NOW));
     }
 
     #[test]

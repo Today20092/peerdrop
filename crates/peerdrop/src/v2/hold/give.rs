@@ -74,6 +74,16 @@ pub struct HoldMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sealed_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed_blake3: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<Statement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub envelope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standby: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rate: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserve_until_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at_ms: Option<u64>,
@@ -137,6 +147,13 @@ impl HoldMessage {
                 .iter()
                 .all(|id| id.as_deref().is_none_or(|id| hex::<32>(id).is_ok()))
             && self.sealed_bytes.is_none_or(|bytes| bytes > 0)
+            && self
+                .sealed_blake3
+                .as_deref()
+                .is_none_or(|s| hex::<32>(s).is_ok())
+            && self
+                .max_rate
+                .is_none_or(|n| (16_384..=MAX_INT).contains(&n))
             && [self.sealed_bytes, self.reserve_until_ms, self.expires_at_ms]
                 .iter()
                 .all(|number| number.is_none_or(|number| number <= MAX_INT))
