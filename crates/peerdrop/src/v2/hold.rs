@@ -1,5 +1,5 @@
-//! §11.11 holding on a chosen device, `x-peerdrop-hold`: the two statements
-//! that a recipient signs and a holder passes on, and how a recipient gives a
+//! §11.11 holding on a chosen device, `x-peerdrop-hold`: permissions, results
+//! and sender proofs, and how a recipient gives a
 //! sender its permission and takes it back, and how a sender asks a holder for
 //! room. Nothing here holds a file yet.
 //!
@@ -196,6 +196,9 @@ pub struct Permission {
     pub max_sealed_bytes: u64,
     pub signed_ms: u64,
     pub expires_at_ms: u64,
+    /// The public X25519 key for this permission alone. Missing in older permissions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seal_key: Option<String>,
 }
 
 /// One file that a sender wants to place, for [`Permission::allows`].
@@ -237,6 +240,12 @@ impl Permission {
             max_sealed_bytes: body.number("max_sealed_bytes")?,
             signed_ms: body.number("signed_ms")?,
             expires_at_ms: body.number("expires_at_ms")?,
+            // An explicit null in the signed body is invalid, unlike an omitted key.
+            seal_key: body
+                .0
+                .contains_key("seal_key")
+                .then(|| body.hex("seal_key").map(str::to_owned))
+                .transpose()?,
         };
         let peers = read.recipient == recipient
             && read.recipient != read.sender

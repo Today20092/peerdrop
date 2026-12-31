@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Today20092/peerdrop/blob/main/docs/protocol/schema/x-peerdrop-hold.schema.json",
   "title": "PeerDrop v2 §11.11: the signed statements and the messages of x-peerdrop-hold",
-  "description": "An experiment, apart from peerdrop-v2.schema.json because it is never part of the v2.0 contract. The root is a statement as it travels. `$defs/permission` and `$defs/result` are the objects that its `body` decodes to. `$defs/request` and `$defs/reply` are the messages that give a permission and take it back, and that ask a holder for room. Whether a signature verifies, how two times or two peers compare, and whether a permission covers a placement is beyond a schema: hold-v2.json holds them.",
+  "description": "An experiment, apart from peerdrop-v2.schema.json because it is never part of the v2.0 contract. The root is a statement as it travels. `$defs/permission`, `$defs/proof` and `$defs/result` are the objects that its `body` decodes to. `$defs/request` and `$defs/reply` are the messages that give a permission and take it back, and that ask a holder for room. Whether a signature verifies, how two times or two peers compare, and whether a permission covers a placement is beyond a schema: hold-v2.json holds them.",
   "$ref": "#/$defs/statement",
   "$defs": {
     "integer": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
@@ -30,8 +30,21 @@
         "sender": {"$ref": "#/$defs/hex"},
         "holder": {"anyOf": [{"const": "any"}, {"$ref": "#/$defs/hex"}]},
         "max_sealed_bytes": {"$ref": "#/$defs/integer", "minimum": 1},
+        "seal_key": {"$ref": "#/$defs/hex"},
         "signed_ms": {"$ref": "#/$defs/integer"},
         "expires_at_ms": {"$ref": "#/$defs/integer"}
+      }
+    },
+    "proof": {
+      "$ref": "#/$defs/flat",
+      "required": ["upload_id", "sealed_bytes", "expires_at_ms", "context_blake3", "sealed_blake3", "envelope_blake3"],
+      "properties": {
+        "upload_id": {"$ref": "#/$defs/id"},
+        "sealed_bytes": {"$ref": "#/$defs/integer", "minimum": 16, "maximum": 4503668346847232},
+        "expires_at_ms": {"$ref": "#/$defs/integer"},
+        "context_blake3": {"$ref": "#/$defs/hex"},
+        "sealed_blake3": {"$ref": "#/$defs/hex"},
+        "envelope_blake3": {"$ref": "#/$defs/hex"}
       }
     },
     "result": {

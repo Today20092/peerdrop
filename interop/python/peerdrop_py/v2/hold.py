@@ -1,4 +1,4 @@
-"""Holding on a chosen device (§11.11), `x-peerdrop-hold`: the two statements that a recipient signs.
+"""Holding on a chosen device (§11.11), `x-peerdrop-hold`: permissions, results and sender proofs.
 
 An experiment, off unless a person turns it on. Nothing here opens a connection or holds a file.
 """
@@ -43,6 +43,7 @@ class Permission(NamedTuple):
     max_sealed_bytes: int
     signed_ms: int
     expires_at_ms: int
+    seal_key: str | None = None
 
     def allows(self, sender: str, holder: str, sealed_bytes: int, now_ms: int) -> bool:
         """Whether it covers this placement now. Whether the recipient took it back is in its own records."""
@@ -126,9 +127,11 @@ def _public(secret_seed: bytes) -> str:
 def read_permission(statement, recipient: str) -> Permission:
     """The permission, if `recipient` signed it. Ask `allows` before anything is done under it."""
     body = _open(statement, recipient, PERMISSION)
-    if not body.keys() >= set(Permission._fields):
+    if "seal_key" in body and not _digest(body["seal_key"]):
+        raise Invalid("seal_key")
+    if not body.keys() >= set(Permission._fields) - {"seal_key"}:
         raise Invalid("a field is missing")
-    got = Permission(**{name: body[name] for name in Permission._fields})
+    got = Permission(**{name: body[name] for name in Permission._fields if name in body})
     if not _id(got.permission_id) or got.recipient != recipient or not _peer(got.sender):
         raise Invalid("ids")
     if got.holder != "any" and not _peer(got.holder):
@@ -143,7 +146,7 @@ def read_permission(statement, recipient: str) -> Permission:
 
 
 def sign_permission(secret_seed: bytes, permission: Permission) -> dict:
-    statement = _sign(secret_seed, PERMISSION, permission._asdict())
+    statement = _sign(secret_seed, PERMISSION, {k: v for k, v in permission._asdict().items() if v is not None})
     read_permission(statement, _public(secret_seed))
     return statement
 

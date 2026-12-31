@@ -97,6 +97,7 @@ fn it_signs_what_the_python_peer_signs() {
             id => Holder::Named(id.into()),
         };
         let permission = Permission {
+            seal_key: None,
             permission_id: text(body, "permission_id").into(),
             recipient: text(body, "recipient").into(),
             sender: text(body, "sender").into(),

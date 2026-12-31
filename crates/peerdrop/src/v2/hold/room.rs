@@ -582,6 +582,7 @@ mod tests {
 
     fn reserve(sender: u8, hold_id: &str) -> HoldMessage {
         let permission = Permission {
+            seal_key: None,
             permission_id: "p".into(),
             recipient: id(R),
             sender: id(sender),

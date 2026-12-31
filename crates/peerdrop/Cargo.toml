@@ -24,8 +24,8 @@ lan-quic = ["dep:noq", "dep:rcgen", "dep:rustls", "dep:webpki"]
 # The same over TCP, for a network that blocks UDP.
 lan-tcp = ["lan-quic", "dep:tokio-rustls"]
 # An experiment without an outside review, and outside the promise of a stable API (docs/versioning.md):
-# the signed statements of x-peerdrop-hold, and giving and taking back a permission (§11.11).
-unstable-hold = []
+# The statements, reservations and local sealing of x-peerdrop-hold (§11.11).
+unstable-hold = ["dep:aes-gcm-siv", "dep:hpke"]
 
 [dependencies]
 blake3 = "1"
@@ -45,6 +45,8 @@ tokio = { workspace = true, features = ["sync", "macros", "io-util"] }
 zeroize = "1.9"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+aes-gcm-siv = { version = "0.12.1", optional = true }
+hpke = { version = "0.15.3", default-features = false, features = ["alloc", "x25519", "chacha"], optional = true }
 getrandom = "0.4"
 http = { version = "1", optional = true }
 http-body-util = { version = "0.1", optional = true }

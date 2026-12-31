@@ -294,6 +294,7 @@ impl Given {
     /// The same bytes each time, so a lost reply needs no second permission.
     fn sign(&self, key: &SecretKey) -> std::result::Result<Statement, Invalid> {
         Permission {
+            seal_key: None,
             permission_id: self.permission_id.clone(),
             recipient: key.public().to_string(),
             sender: self.sender.clone(),

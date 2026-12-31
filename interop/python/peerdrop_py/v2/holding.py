@@ -175,7 +175,7 @@ class Holding(Records):
             newest += mine[-1:]
         self._keep(choices, permissions)
         for p in newest:
-            made = hold.Permission(**{name: p[name] for name in hold.Permission._fields})
+            made = hold.Permission(**{name: p.get(name) for name in hold.Permission._fields})
             requests.append(_said("allow", permission=hold.sign_permission(seed, made)))
         return requests
 

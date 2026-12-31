@@ -3023,7 +3023,7 @@ def under_small(name, key):
 
 
 FILES["hold-v2.json"] = {
-    "about": "The signed statements of x-peerdrop-hold (§11.11), an experiment that is off unless a person turns it on. `keys` are test peers with the secret seeds of their Ed25519 keys. `permissions` are statements with whether each is a valid permission of `recipient`, and, if so, the object that its body `reads` as. `placements` are valid permissions with whether each `allows` one placement. `results` are statements with the `outcome` that each gives for the file `held`, or null for no result. In `signs` are bodies that a peer signs itself: with the fields in this order and no spaces it gets exactly this statement. `conversations` are requests that the paired `recipient` sends to the `sender`, who begins each conversation with nothing stored: `reply` is its answer at `now_ms` by its clock, null if it finishes the stream without one, or the text `malformed`. `usable` are the ids of the permissions that it may use after the last step. `rooms` are requests to the `holder`, who begins with nothing reserved and `totals` for what it takes (null: it holds nothing for others; `strangers_bytes` null: no senders that its person does not know). It knows only the `sender`. In each step `from` is the peer at the other end, `app` what its app says if it is asked (`yes`, `full` or `denied`, and for a yes maybe an earlier deadline), `free` the bytes that are free on its disk, or null if it can not tell, and `reply` as above. All come over a relay.",
+    "about": "The three signed statements (permission, result and sender proof) of x-peerdrop-hold (§11.11), an experiment that is off unless a person turns it on. `keys` are test peers with the secret seeds of their Ed25519 keys. `permissions` are statements with whether each is a valid permission of `recipient`, and, if so, the object that its body `reads` as. `placements` are valid permissions with whether each `allows` one placement. `results` are statements with the `outcome` that each gives for the file `held`, or null for no result. In `signs` are bodies that a peer signs itself: with the fields in this order and no spaces it gets exactly this statement. `conversations` are requests that the paired `recipient` sends to the `sender`, who begins each conversation with nothing stored: `reply` is its answer at `now_ms` by its clock, null if it finishes the stream without one, or the text `malformed`. `usable` are the ids of the permissions that it may use after the last step. `rooms` are requests to the `holder`, who begins with nothing reserved and `totals` for what it takes (null: it holds nothing for others; `strangers_bytes` null: no senders that its person does not know). It knows only the `sender`. In each step `from` is the peer at the other end, `app` what its app says if it is asked (`yes`, `full` or `denied`, and for a yes maybe an earlier deadline), `free` the bytes that are free on its disk, or null if it can not tell, and `reply` as above. All come over a relay.",
     "permission_label_hex": PERMISSION_LABEL.hex(),
     "result_label_hex": RESULT_LABEL.hex(),
     "keys": {
@@ -3036,7 +3036,7 @@ FILES["hold-v2.json"] = {
         good_permission("for 90 days", signed_ms=HOLD_NOW, expires_at_ms=HOLD_NOW + 90 * DAY_MS),
         good_permission("for a millisecond and a byte", expires_at_ms=HOLD_NOW - DAY_MS + 1, max_sealed_bytes=1),
         good_permission("the largest values", **largest),
-        good_permission("the largest values and a later key for sealing", **later_key),
+        good_permission("the largest values and a key for sealing", **later_key),
         good_permission("exactly 512 bytes", **later_key, pad="p" * filled),
         good_permission("a field that this version does not know", later="x"),
         good_permission("a later field that is null", later=None),
@@ -3044,6 +3044,9 @@ FILES["hold-v2.json"] = {
         permission_case("more fields in the statement", usual | {"note": [1]}, permission_body()),
         permission_case("a key with a part of order 8, where the part drops out", mixed_yes[2], json.loads(mixed_yes[1]), mixed_yes[0]),
         bad_permission("513 bytes", **later_key, pad="p" * (filled + 1)),
+        bad_permission("explicit null seal_key", seal_key=None),
+        bad_permission("uppercase seal_key", seal_key="F" * 64),
+        bad_permission("short seal_key", seal_key="0" * 62),
         bad_permission("no holder", holder=...),
         bad_permission("a holder that is null", holder=None),
         bad_permission("Any in capitals", holder="Any"),
