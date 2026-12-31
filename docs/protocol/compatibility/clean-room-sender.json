@@ -32,7 +32,7 @@
  "summary": {
   "pass": 260,
   "fail": 2,
-  "unsupported": 296
+  "unsupported": 297
  },
  "peer": {
   "name": "peerdrop-lite",
@@ -48,18 +48,18 @@
    "python",
    "interop/clean-room/app/adapter.py"
   ],
-  "commit": "1a9724f6b00d3d109bae0cdfadf1cdcc0e5950a4"
+  "commit": "8279e7d3f4ed0f823fa0ea02009df096855c2fff"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0",
-  "contract_blake3": "d7d18ad01cd6714da0b8c211bdacc87f56c51dd43f5082d3bc93658681a9a9fe"
+  "contract_blake3": "849c6be2f3ae04ef99136b6b5b55a42badd4c92798a50b5c8b42583cd1ed1ec2"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-31T00:33:10Z"
+  "started": "2026-12-31T00:48:57Z"
  },
  "tools": {
   "python": "3.15.3",
@@ -1639,6 +1639,12 @@
   },
   {
    "test_id": "experiment.relay_list.entry.a_signature_that_is_short",
+   "status": "unsupported",
+   "spec_section": "§11.8",
+   "reason": "the peer does not implement x-relay-list"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.an_entry_as_a_list",
    "status": "unsupported",
    "spec_section": "§11.8",
    "reason": "the peer does not implement x-relay-list"
