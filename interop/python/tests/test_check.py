@@ -190,22 +190,10 @@ def _workflow_only_parts(jobs: dict[str, str]) -> set[str]:
     return parts
 
 
-def _uncovered_parts(parts: tuple[str, ...], workflow_text: str) -> set[str]:
-    jobs = _parse_workflow_jobs(workflow_text)
-    return set(parts) - _workflow_only_parts(jobs)
-
-
 def test_every_check_part_is_run_by_a_ci_job_and_unknown_parts_fail():
     workflow = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
-    jobs = _parse_workflow_jobs(workflow)
-    wired = _workflow_only_parts(jobs)
-
     # Every part in check.PARTS must be run by at least one job in check.yml, and vice versa.
-    assert _uncovered_parts(check.PARTS, workflow) == set()
-    assert wired == set(check.PARTS)
-
-    # Adding a new part that no CI job runs must fail this coverage check.
-    assert _uncovered_parts((*check.PARTS, "unwired"), workflow) == {"unwired"}
+    assert _workflow_only_parts(_parse_workflow_jobs(workflow)) == set(check.PARTS)
 
 
 def test_ci_ok_gates_every_job_and_triggers_on_ready_for_review():
@@ -222,9 +210,23 @@ def test_ci_ok_gates_every_job_and_triggers_on_ready_for_review():
     expected = set(jobs) - {"ci-ok"}
     assert needs == expected
 
-    # Every needed job must also have its result checked in ci-ok's env block.
+    # Every needed job's result must also be read into ci-ok's env block, and looked at in one of the
+    # first two loops, which run for every event.
+    loops = re.findall(r"for (?:req|opt) in ([^;]+);", ci_ok)
+    looked_at = " ".join(loops).split()
     for job in expected:
-        assert f"needs.{job}.result" in ci_ok, f"ci-ok does not read needs.{job}.result"
+        name = job.upper().replace("-", "_")
+        assert f"{name}: ${{{{ needs.{job}.result }}}}" in ci_ok, f"ci-ok does not read needs.{job}.result"
+        assert name in looked_at, f"ci-ok ignores a failed {job}"
+
+
+def test_a_fork_never_reuses_base_reports_from_the_cache():
+    workflow = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+    base = _parse_workflow_jobs(workflow)["compatibility-base"]
+    # A fork's pull request could have planted them with an earlier push: its own cache is read before main's.
+    trusted = "github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository"
+    assert f"- id: base-cache\n        if: {trusted}\n        uses: actions/cache@" in base
+    assert base.count("actions/cache") == 1
 
 
 def test_routes_workflow_cancels_superseded_pr_runs_and_triggers_on_ready():
@@ -235,7 +237,7 @@ def test_routes_workflow_cancels_superseded_pr_runs_and_triggers_on_ready():
 
 
 def test_only_runs_single_part_and_plain_check_covers_every_part(monkeypatch, tmp_path, capsys):
-    peer = tmp_path / "debug" / "peerdrop"
+    peer = tmp_path / "debug" / ("peerdrop.exe" if check.os.name == "nt" else "peerdrop")
     peer.parent.mkdir(parents=True)
     peer.write_text("", encoding="utf-8")
     monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path))

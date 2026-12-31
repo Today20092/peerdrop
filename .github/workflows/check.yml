@@ -37,7 +37,6 @@ jobs:
       code: ${{ steps.summary.outputs.code }}
       protocol: ${{ steps.summary.outputs.protocol }}
       site: ${{ steps.summary.outputs.site }}
-      draft: ${{ steps.summary.outputs.draft }}
       full: ${{ steps.summary.outputs.full }}
     steps:
       - if: github.event_name == 'push'
@@ -91,15 +90,9 @@ jobs:
             echo "protocol=${FILTER_PROTOCOL:-false}" >> "$GITHUB_OUTPUT"
             echo "site=${FILTER_SITE:-false}" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$EVENT_NAME" = "pull_request" ] && [ "$PR_DRAFT" = "true" ]; then
-            echo "draft=true" >> "$GITHUB_OUTPUT"
-            if [ "$HAS_FULL_CI" = "true" ]; then
-              echo "full=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "full=false" >> "$GITHUB_OUTPUT"
-            fi
+          if [ "$PR_DRAFT" = "true" ] && [ "$HAS_FULL_CI" != "true" ]; then
+            echo "full=false" >> "$GITHUB_OUTPUT"
           else
-            echo "draft=false" >> "$GITHUB_OUTPUT"
             echo "full=true" >> "$GITHUB_OUTPUT"
           fi
 
@@ -387,7 +380,9 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
     steps:
+      # A pull request reads its own cache before main's, so an earlier push of a fork could plant false reports.
       - id: base-cache
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/base
@@ -523,7 +518,7 @@ jobs:
             fi
           done
           if [ "$EVENT_NAME" = "pull_request" ] && [ "$PR_DRAFT" = "true" ] && [ "$HAS_FULL_CI" != "true" ]; then
-            echo "FAIL: draft PR deferred full checks; mark ready for review (or add full-ci) so ci-ok can pass"
+            echo "FAIL: draft PR deferred full checks; mark ready for review (or add full-ci and push) so ci-ok can pass"
             exit 1
           fi
           if [ "$FULL" != "true" ]; then

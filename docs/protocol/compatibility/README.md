@@ -154,7 +154,7 @@ Each JSON file has the [format of the kit's report](../schema/conformance-report
 ## Compare a change with its base
 
 Every ready pull request touching protocol code or docs (and any draft carrying `full-ci`) runs `compatibility-head` and `compatibility-base` side by side in [the check workflow](../../../.github/workflows/check.yml), then compares them in `compatibility`.
-The two report jobs build the reports of the change and of the base revision in parallel, both with Chromium (reusing cached base reports for the same base commit when available), and `compatibility` compares them with [compare.py](../../../interop/python/compare.py).
+The two report jobs build the reports of the change and of the base revision in parallel, both with Chromium (reusing cached base reports for the same base commit when available, except for forks), and `compatibility` compares them with [compare.py](../../../interop/python/compare.py).
 The job fails, which is the alert, when any of these happens:
 
 - A rule or a check passed in the base, and in the change it does not pass. Missing, `unsupported`, `incomplete` and by hand are not passes.

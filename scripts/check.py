@@ -417,12 +417,10 @@ def rust_tests(args) -> bool:
     return ok
 
 
-def rust_checks(args) -> bool:
-    if not cargo(
+def clippy() -> bool:
+    return cargo(
         "clippy", "clippy", "--locked", "--workspace", "--all-features", "--all-targets", "--", "-D", "warnings"
-    ):
-        return False
-    return rust_tests(args)
+    )
 
 
 def benches() -> bool:
@@ -496,23 +494,19 @@ def cli_and_live(args, *, wait_for=None) -> bool:
 
 
 def rust(args, *, wait_for=None):
-    if not cargo(
-        "clippy", "clippy", "--locked", "--workspace", "--all-features", "--all-targets", "--", "-D", "warnings"
-    ):
+    if not clippy():
         return False
     ok = rust_tests(args)
     ok &= benches()
-    if args.no_live:
-        return ok
-    live_ok = cli_and_live(args, wait_for=wait_for)
-    return ok and live_ok
+    ok &= cli_and_live(args, wait_for=wait_for)
+    return ok
 
 
 def run_part(part: str, args) -> tuple[bool, list[str]]:
     if part == "lint":
         return lint(), []
     if part == "rust":
-        return rust_checks(args), []
+        return clippy() and rust_tests(args), []
     if part == "benches":
         return benches(), []
     if part == "python":
