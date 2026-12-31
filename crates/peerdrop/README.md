@@ -68,7 +68,7 @@ The node keeps one session for each peer. `warm` gives it back only where a new 
 | The device joins or leaves a local network | Within a second |
 | The peer was paired or unpaired since, in the `State` that you pass | At the next `warm` |
 | No path is left that both route policies allow for files | At the next `warm` |
-| The peer gives no sign of life for a second, or three round trips if that is longer. Asked after 5 idle seconds, and not over TCP | At the next `warm` |
+| The peer gives no sign of life for a second, or three round trips if that is longer. Asked 5 seconds after the last one, and not over TCP | At the next `warm` |
 | `Node::close`, or the end of the connection | At once |
 
 What still runs on it ends first. Another node never gets it, also one with the same key: it may have another route policy. On an endpoint of your own, use `session.keep_outbound()?`, keep the client yourself, and call `end().await` when finished.

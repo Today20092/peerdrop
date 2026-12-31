@@ -21,7 +21,8 @@ use crate::state::{State, lock};
 /// How long a session waits for its next transfer. An open one saves some round
 /// trips, but holds one of the other peer's 64 places.
 const IDLE: Duration = Duration::from_secs(60);
-/// One that was in use this recently is not asked for a sign of life.
+/// One whose peer answered this recently is not asked for a sign of life. Use
+/// proves nothing: a send may hang on a peer that is gone.
 const SURE: Duration = Duration::from_secs(5);
 /// The least time that the other peer has for that sign. QUIC itself takes 30 s
 /// to give up.
@@ -41,6 +42,8 @@ struct Kept {
     on: Lan,
     /// When it last carried something, or was given out for that.
     used: Instant,
+    /// When the peer last gave a sign of life.
+    heard: Instant,
 }
 
 impl Kept {
@@ -78,6 +81,7 @@ impl Warm {
             session: session.clone(),
             on: Lan::now().bindable(),
             used: Instant::now(),
+            heard: Instant::now(),
         };
         lock(&self.0).insert(peer, kept);
         tokio::spawn(watch(
@@ -90,21 +94,24 @@ impl Warm {
 
     /// The session with `peer`, if the next transfer may use it.
     pub(crate) async fn get(&self, state: &State, peer: EndpointId) -> Option<Persistent> {
-        let (session, idle) = {
+        let (session, silent) = {
             let all = lock(&self.0);
             let kept = all.get(&peer)?;
-            (kept.session.clone(), kept.used.elapsed())
+            (kept.session.clone(), kept.heard.elapsed())
         };
         let hub = &session.hub;
         let routes = hub.negotiated.routes();
         let allowed = |path| routes.control_on(path) && routes.payload_on(path);
         let usable = reached(&hub.conn, &hub.ours, Duration::ZERO, allowed).await
             && hub.same_trust(state)
-            && (idle < SURE || answers(&hub.conn).await);
+            && (silent < SURE || answers(&hub.conn).await);
         let mut all = lock(&self.0);
         let kept = all.get_mut(&peer).filter(|kept| kept.is(&session))?;
         if usable && kept.good() {
             kept.used = Instant::now();
+            if silent >= SURE {
+                kept.heard = kept.used;
+            }
             return Some(session);
         }
         all.remove(&peer);
@@ -239,6 +246,7 @@ mod tests {
     fn unused_for(node: &Node, time: Duration) {
         for kept in lock(&node.warm.0).values_mut() {
             kept.used = Instant::now().checked_sub(time).unwrap();
+            kept.heard = kept.used;
         }
     }
 
@@ -333,6 +341,9 @@ mod tests {
         sleep_now.send(()).unwrap();
         sleep(Duration::from_millis(100)).await;
         unused_for(&node, SURE);
+        // Also not while a send that it left hanging still runs.
+        let _stuck = session.hub.slots.acquire().await.unwrap();
+        sleep(LOOK * 2).await;
         let start = Instant::now();
         assert!(node.warm(&state, &link.peer).await.is_none());
         assert!(start.elapsed() < ANSWER * 3, "{:?}", start.elapsed());

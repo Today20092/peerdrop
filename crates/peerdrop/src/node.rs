@@ -742,6 +742,9 @@ impl Node {
     /// and leaves it open for the next [`warm`](Self::warm). A newer one takes
     /// the place of one to the same peer. What runs on that ends first.
     ///
+    /// Ask `warm` before each job, also if you keep the client: a short job that
+    /// did not ask may not count as use.
+    ///
     /// It shows the peer the labels and the experiments of its greeting. After
     /// a change to those, [end](v2::Persistent::end) it.
     ///

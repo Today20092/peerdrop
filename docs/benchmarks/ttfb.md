@@ -151,4 +151,4 @@ PEERDROP_TEST_LOOPBACK=1 CARGO_PROFILE_BENCH_DEBUG_ASSERTIONS=true \
 Here a kept session saves about 10 ms. The time from new to first byte includes
 starting the sender's node. Loopback has almost no round trip, so this says
 nothing about a real network. The trials follow each other at once, so none includes the sign of
-life that a session gives after 5 idle seconds.
+life that a peer is asked for 5 seconds after its last one.
