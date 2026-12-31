@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-31",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "The Python package no longer freezes when a connection closes",
+      "detail": "A program that uses the Python package could, now and then, stop for good at the moment the other device closed the connection. It now goes on. The peerdrop command never had this problem.",
+      "href": "/docs/bindings/packages"
+    }
+  ]
+}
