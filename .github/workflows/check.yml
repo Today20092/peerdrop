@@ -3,7 +3,7 @@ name: check
 # Required status check on main: `ci-ok`.
 # Draft PRs run only the cheap jobs (`changes`, `secrets`, `lint`, `site`) and fail `ci-ok` until
 # marked ready for review (or labelled `full-ci`), so a draft's `ci-ok` never counts for the ready head.
-# Ready PRs run Linux checks side by side (`check-rust`, `check-python`, `check-browser`, `check-api`)
+# Ready PRs run Linux checks side by side (`check-rust`, `check-python`, `check-live`, `check-browser`, `check-api`)
 # plus parallel `compatibility-head`/`compatibility-base` on protocol PRs.
 # Windows/macOS cross-OS checks run on the newest code push to main, nightly, or PRs carrying `full-ci`.
 on:
@@ -158,7 +158,21 @@ jobs:
       needs.changes.outputs.full == 'true' &&
       (needs.changes.outputs.code == 'true' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv run --no-project python scripts/check.py --only python
+
+  check-live:
+    needs: [changes]
+    if: >-
+      needs.changes.outputs.full == 'true' &&
+      (needs.changes.outputs.code == 'true' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
     env:
       CARGO_INCREMENTAL: "0"
     steps:
@@ -172,7 +186,7 @@ jobs:
           shared-key: check-linux
           save-if: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - run: uv run --no-project python scripts/check.py --real-timeouts --only python
+      - run: uv run --no-project python scripts/check.py --only live
 
   check-browser:
     needs: [changes]
@@ -458,6 +472,7 @@ jobs:
       - lint
       - check-rust
       - check-python
+      - check-live
       - check-browser
       - check-api
       - check-cross-os
@@ -483,6 +498,7 @@ jobs:
           LINT: ${{ needs.lint.result }}
           CHECK_RUST: ${{ needs.check-rust.result }}
           CHECK_PYTHON: ${{ needs.check-python.result }}
+          CHECK_LIVE: ${{ needs.check-live.result }}
           CHECK_BROWSER: ${{ needs.check-browser.result }}
           CHECK_API: ${{ needs.check-api.result }}
           CHECK_CROSS_OS: ${{ needs.check-cross-os.result }}
@@ -491,7 +507,7 @@ jobs:
           COMPATIBILITY: ${{ needs.compatibility.result }}
         run: |
           set -eu
-          echo "changes=$CHANGES secrets=$SECRETS site=$SITE lint=$LINT check-rust=$CHECK_RUST check-python=$CHECK_PYTHON check-browser=$CHECK_BROWSER check-api=$CHECK_API check-cross-os=$CHECK_CROSS_OS compatibility-head=$COMPATIBILITY_HEAD compatibility-base=$COMPATIBILITY_BASE compatibility=$COMPATIBILITY"
+          echo "changes=$CHANGES secrets=$SECRETS site=$SITE lint=$LINT check-rust=$CHECK_RUST check-python=$CHECK_PYTHON check-live=$CHECK_LIVE check-browser=$CHECK_BROWSER check-api=$CHECK_API check-cross-os=$CHECK_CROSS_OS compatibility-head=$COMPATIBILITY_HEAD compatibility-base=$COMPATIBILITY_BASE compatibility=$COMPATIBILITY"
           for req in CHANGES SECRETS; do
             val="$(eval printf '%s' "\$$req")"
             if [ "$val" != "success" ]; then
@@ -499,7 +515,7 @@ jobs:
               exit 1
             fi
           done
-          for opt in SITE LINT CHECK_RUST CHECK_PYTHON CHECK_BROWSER CHECK_API CHECK_CROSS_OS COMPATIBILITY_HEAD COMPATIBILITY_BASE COMPATIBILITY; do
+          for opt in SITE LINT CHECK_RUST CHECK_PYTHON CHECK_LIVE CHECK_BROWSER CHECK_API CHECK_CROSS_OS COMPATIBILITY_HEAD COMPATIBILITY_BASE COMPATIBILITY; do
             val="$(eval printf '%s' "\$$opt")"
             if [ "$val" != "success" ] && [ "$val" != "skipped" ]; then
               echo "FAIL: job $opt ended with $val"
@@ -515,7 +531,7 @@ jobs:
             exit 1
           fi
           if [ "$CODE" = "true" ] || [ "$HAS_FULL_CI" = "true" ]; then
-            for job in LINT CHECK_RUST CHECK_PYTHON CHECK_BROWSER CHECK_API; do
+            for job in LINT CHECK_RUST CHECK_PYTHON CHECK_LIVE CHECK_BROWSER CHECK_API; do
               val="$(eval printf '%s' "\$$job")"
               if [ "$val" != "success" ]; then
                 echo "FAIL: expected $job to pass for code change, got $val"

@@ -31,7 +31,7 @@ SITE = ROOT / "site"
 UV_PYTHON = ("uv", "run", "--frozen", "--project", "interop/python")  # ruff.toml and ty.toml are here
 # Parts of the full check that CI splits across parallel Linux jobs. Plain `scripts/check.py` runs all of them;
 # test_check.py fails if a part listed here is not run by any job in `.github/workflows/check.yml`.
-PARTS = ("lint", "rust", "benches", "python", "browser")
+PARTS = ("lint", "rust", "benches", "python", "live", "browser")
 WASM = "wasm32-unknown-unknown"
 # Apple's own clang cannot build for wasm, and Windows does not put LLVM in the PATH.
 LLVM = (None, "C:/Program Files/LLVM/bin", "/opt/homebrew/opt/llvm/bin", "/usr/local/opt/llvm/bin")
@@ -112,7 +112,7 @@ def wasm_tools():
     return None, "no clang and llvm-ar that build for wasm: install LLVM"
 
 
-def web():
+def web(*, build_cli: bool = False):
     """The engine for browsers, and the web page in Chromium. Returns whether it is right, and what was skipped."""
     env, missing = wasm_tools()
     if missing:
@@ -138,6 +138,7 @@ def web():
         )
         and cargo("build page", "build", *page, "--release", "--target", WASM, env=env)
         and cargo("build page tool", "build", *page, "--example", "web")
+        and (not build_cli or cargo("build cli", "build", "--locked", "-p", "peerdrop-cli"))
     ):
         return False, None
     target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
@@ -515,13 +516,12 @@ def run_part(part: str, args) -> tuple[bool, list[str]]:
     if part == "benches":
         return benches(), []
     if part == "python":
-        with ThreadPoolExecutor() as pool:  # Pure Python tests need nothing from the CLI build.
-            py = pool.submit(python_unit_tests)
-            live_ok = cli_and_live(args, wait_for=py.result)
-            py_ok = py.result()
-        return py_ok and live_ok, []
+        return python_unit_tests(), []
+    if part == "live":
+        return cli_and_live(args), []
     if part == "browser":
-        right, web_skip = web()
+        # browser/test_pairs.py needs target/debug/peerdrop, which full runs build in cli_and_live().
+        right, web_skip = web(build_cli=True)
         skipped: list[str] = []
         if web_skip:
             print(f"{'SKIP' if right else 'FAIL'} {web_skip}", flush=True)

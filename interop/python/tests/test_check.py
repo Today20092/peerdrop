@@ -266,6 +266,8 @@ def test_only_runs_single_part_and_plain_check_covers_every_part(monkeypatch, tm
 
     union_of_parts = {name for names in part_steps.values() for name in names}
     assert union_of_parts == set(all_ran)
+    # browser/test_pairs.py skips without target/debug/peerdrop; --only browser must build it.
+    assert "build cli" in part_steps["browser"]
 
 
 def test_only_cannot_combine_with_changed(monkeypatch):
