@@ -150,6 +150,55 @@ The command shows up to 100 entries from the same limited history as
 Polling can repeat an entry or miss one after the history rolls over.
 Use `peerdrop check ID` for the outcome of a particular delivery.
 
+### Act when files arrive
+
+PeerDrop starts no program when files arrive. Your own program asks, and this
+Python example gives it each completed delivery. It works with
+the receiver from `serve install` and with one you started by hand.
+
+```python
+import json
+import subprocess
+from pathlib import Path
+
+
+def for_each_arrival(executable, home, seen_file, act):
+    """Calls act(delivery) for each completed delivery that seen_file does not hold."""
+    seen_file = Path(seen_file)
+    seen = json.loads(seen_file.read_text("utf-8")) if seen_file.exists() else []
+    saved = {}
+    args = [executable, "--home", home, "list", "--served", "--limit", "100000"]
+    result = subprocess.run(args, stdout=subprocess.PIPE, check=True)
+    for row in reversed(json.loads(result.stdout)["served"]):
+        if row["event"] != "received":
+            continue
+        # The LocalSend app has a fingerprint in place of a peer ID.
+        key = [row.get("peer") or row.get("fingerprint"), row.get("id")]
+        # After an interruption, each attempt names only the files that it saved.
+        paths = saved.setdefault(tuple(key), [])
+        paths += [path for path in row.get("saved", []) if path not in paths]
+        if row.get("state") == "arrived" and key not in seen:
+            act(row | {"saved": paths})
+            seen.append(key)
+            new = seen_file.with_suffix(".tmp")
+            new.write_text(json.dumps(seen), "utf-8")
+            new.replace(seen_file)
+```
+
+Call it every few seconds from one program at a time, with the same `seen_file`.
+The first call also gives the deliveries already in the history.
+
+- **What you get:** `counts.saved` is how many items were saved. `saved` holds their paths, at most 50 for each attempt. If it has fewer than `counts.saved`, look in the folder.
+- **A partial delivery is not given,** for example when you approved only some of its files. Its row in `list --served` has `"state":"partial"` and names what was saved.
+- **After a crash:** a delivery is marked as seen after `act` returns, so `act` can get the same one again.
+- **The sender chose the file names.** Never put them in a shell command or in the arguments of a batch file. To start a program, give it the paths on standard input: `subprocess.run([program], input=json.dumps(row["saved"]).encode())`.
+- **The history is limited to 1 MiB.** Then its older half goes. Ask often enough that a busy receiver does not get there between two calls.
+
+If your program starts `peerdrop serve` itself, it needs no polling: read the
+`received` lines from its standard output. They have the same fields, except that
+the counts are in `items.counts`. After an interrupted transfer, add the `saved`
+paths of the earlier lines with the same peer and ID.
+
 The separate [MCP study](bindings/mcp-stdio.md) lets an agent try one
 generated local transfer. Installing the receiver never enables that study.
 
