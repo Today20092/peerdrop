@@ -342,6 +342,14 @@ def test_a_step_that_hangs_ends_at_its_limit_and_shows_where_it_was(capsys):
         assert shown.count("in waits") == 2  # what it started is stopped too
 
 
+def test_a_hang_shows_the_lines_of_a_library_but_not_of_pytest():
+    library, runner = (
+        '  File "/x/site-packages/iroh/iroh_ffi.py", line 3928',
+        '  File "/x/site-packages/_pytest/python.py", line 1',
+    )
+    assert check.told(["....", "HANG in test_x", library, runner]) == ["HANG in test_x", library]
+
+
 def test_a_hang_says_where_each_task_waits():
     async def stuck():
         await asyncio.Event().wait()

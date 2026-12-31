@@ -118,11 +118,10 @@ def run_to(out, command, cwd, env, limit):
 def told(lines):
     """The lines that explain a failure. A panic is printed where it happened, often far above the end."""
     hung = [n for n, line in enumerate(lines) if re.search(r"HANG in |Timeout \(\d+:|Python error: Aborted", line)]
-    if hung:  # The stacks matter up to the first line of the test. Below it is only pytest.
-        rest = [
-            line for line in lines[hung[0] :] if not re.search(r"[/\\]site-packages[/\\]|Binary file .*/python", line)
-        ]
-        return rest if len(rest) < 200 else rest[:140] + ["..."] + rest[-60:]
+    if hung:  # Every line of a stack, also of a library: a thread can hang there. Only pytest's own say nothing.
+        pytests = r"[/\\]site-packages[/\\](_pytest|pluggy|xdist|execnet)[/\\]|Binary file .*/python"
+        rest = [line for line in lines[hung[0] :] if not re.search(pytests, line)]
+        return rest if len(rest) < 400 else rest[:340] + ["..."] + rest[-60:]
     panics = [n for n, line in enumerate(lines) if "panicked at" in line][:5]
     return [line for n in panics for line in lines[n : n + 8]] + lines[-60:]
 
