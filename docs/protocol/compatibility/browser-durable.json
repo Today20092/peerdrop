@@ -26,18 +26,18 @@
    "interop/python/adapters/browser_peer.py",
    "target/web"
   ],
-  "commit": "04e1dc800582ad70066b6f6fdaf0e1fa88708006"
+  "commit": "fad3ace7194e6153b66963ef5045d7527d966969"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0",
-  "contract_blake3": "90895a3e92817dcd38690a4153fe549d555aacd41ec68969c7158ecef77d4fb9"
+  "contract_blake3": "79affababd50417bbc3d3e63c7c97fc3b69b38e0184f803168a2cb6ac9e8f578"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-31T01:41:49Z"
+  "started": "2026-12-31T03:39:18Z"
  },
  "tools": {
   "python": "3.15.3",
