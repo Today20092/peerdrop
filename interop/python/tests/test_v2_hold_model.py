@@ -19,7 +19,7 @@ from test_v2_seal import DAY, H, R, S, SENDER, SEED, VERSION, setup
 
 from peerdrop_py.v2 import hold, holding, room, seal, upload
 from peerdrop_py.v2.data import Header
-from peerdrop_py.v2.room import Placements, Room, Totals
+from peerdrop_py.v2.room import Placements, Totals
 from peerdrop_py.v2.trust import Trust
 
 NOW = 1_800_000_000_000
@@ -118,8 +118,7 @@ class HolderMachine(RuleBasedStateMachine):
         self.trust = Trust(self.home)
         self.trust.pin(A, [], "a")
         self.trust.pin(B, [], "b")
-        self.holder = Room(self.home)
-        self.holder.trust = self.trust
+        self.holder = self.trust.room
         self.holder.open(TOTALS)
         self.next_id = 0
         self.placements: list[Placed] = []
@@ -379,8 +378,8 @@ class HolderMachine(RuleBasedStateMachine):
             self.after(None, "holding")
             return
         if name == "restart":
-            self.holder = Room(self.home)
-            self.holder.trust = self.trust
+            self.trust = Trust(self.home)
+            self.holder = self.trust.room
             self.after(None)
             return
         if name in ("time_day", "clock_back"):

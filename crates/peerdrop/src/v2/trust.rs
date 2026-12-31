@@ -144,6 +144,8 @@ impl State {
             record.trust = Trust::Revoked;
             record.revoked_ms = Some(now_ms());
             self.put(&key(peer), &record)?;
+            #[cfg(feature = "unstable-hold")]
+            self.trim_ended()?;
         }
         held.map(|()| was_paired)
     }

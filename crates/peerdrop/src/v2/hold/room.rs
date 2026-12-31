@@ -427,6 +427,12 @@ impl State {
         Ok(shelf)
     }
 
+    /// Trim ended records after trust changed. Hold `peers`.
+    pub(crate) fn trim_ended(&self) -> Result<()> {
+        let mut shelf = self.shelf()?;
+        self.save_shelf(&mut shelf)
+    }
+
     fn save_shelf(&self, shelf: &mut Shelf) -> Result<()> {
         if let Some(room) = shelf.room
             && shelf.ended.len() > room.max_placements
