@@ -24,7 +24,7 @@ A saved result means the peer committed the file. A handoff cannot confirm a fin
 - Tested 2026-12-31 on Windows with iroh. The kit reported `pass`.
 - Build `dd78e3a7231e`, kit 1.1.0, contract `737f4b97255a`.
 - Today20092/peerdrop · MIT OR Apache-2.0
-- Limits: This report is from Windows. No role report from macOS.
+- Limits: No role report from macOS.
 - Manual checks (12): route.fail_closed, route.before_dialling, route.no_relayed_bytes, progress.rate, result.saved, result.no_names, token.storage, receive.remote_strangers, receive.reserve, receive.contained, receive.quarantine, link.policy.
 
 ### peerdrop-py 0.1.0

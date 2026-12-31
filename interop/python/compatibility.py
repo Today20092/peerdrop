@@ -4,7 +4,9 @@
 
 It builds `peerdrop`, runs the kit against three peers and writes one JSON report for each role, and
 the results in the README beside them. It needs uv, Rust and a checkout without changes. A check that
-fails is written down like any other. `--write-docs` only makes the README from the reports again.
+fails is written down like any other. `--write-docs` makes the README, dashboard and badges from the
+reports again. `--check-reports` fails when a published report does not match the current contract
+digest.
 
     ... compatibility.py --out FOLDER [--browser | --browser-full]
 
@@ -23,7 +25,7 @@ import tempfile
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
-from kit import REPORT
+from kit import REPORT, contract
 from peerdrop_kit import matrix
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -51,6 +53,7 @@ BROWSER = {
     ),
     "browser-handed_off": ([*BROWSER_PEER, "--downloads"], SOME),
 }
+ALL_REPORTS = (*REPORTS, *BROWSER)
 # What must never be published: a path of this computer, an address, a token, a peer id.
 PRIVATE = re.compile(
     r"\b[A-Za-z]:[\\/]|/(?:home|Users|root|tmp|var)/|\bpdt_|\b\d{1,3}(?:\.\d{1,3}){3}\b|\b[0-9a-f]{64}\b|\b[a-z2-7]{52}\b"
@@ -108,7 +111,8 @@ def results(reports) -> str:
         out += ["", f"### What {name} did not show", ""]
         absent, rows = {}, []
         for rule in r["rules"]:
-            if rule["status"] not in ("fail", "unsupported"):
+            # The reports may be older than the rules: a rule can be gone, or be new.
+            if rule["status"] not in ("fail", "unsupported") or rule["id"] not in rules:
                 continue
             # A check added since the report was made is not in it.
             mine = [checks[c.id] for c in matrix.checks_of(rules[rule["id"]], r["role"]) if c.id in checks]
@@ -147,7 +151,9 @@ def results(reports) -> str:
     words = {"by_hand": "by hand", "pass": "rest by hand", "inapplicable": "–"}
     for id, rule in rules.items():
         if "by_hand" in rule:
-            status = [next(x["status"] for x in r["rules"] if x["id"] == id) for r in reports.values()]
+            status = [
+                next((x["status"] for x in r["rules"] if x["id"] == id), "not in this report") for r in reports.values()
+            ]
             out.append(f"| `{id}` | {rule['by_hand']} | {' | '.join(words.get(s, s) for s in status)} |")
     return "\n".join(out) + "\n"
 
@@ -158,6 +164,34 @@ def readme(reports) -> str:
 
 def stored() -> dict:
     return {name: json.loads((OUT / f"{name}.json").read_text("utf-8")) for name in REPORTS}
+
+
+def stale_reports(folder=OUT) -> list:
+    want = contract()
+    stale = []
+    for name in ALL_REPORTS:
+        try:
+            report = json.loads((folder / f"{name}.json").read_text("utf-8"))
+            have = report["kit"]["contract_blake3"]
+        except (OSError, ValueError, KeyError, TypeError):
+            have = None
+        if have != want:
+            stale.append(name)
+    return stale
+
+
+def write_docs():
+    reports = stored()
+    (OUT / "README.md").write_text(readme(reports), "utf-8", newline="\n")
+    import registry
+
+    data = registry.directory()
+    (OUT / "dashboard.md").write_text("\n".join(registry.table(data)) + "\n", "utf-8", newline="\n")
+    badges = OUT / "badges"
+    for old in badges.glob("*.svg"):  # a pair's badge is named by its digest
+        old.unlink()
+    for name, svg in registry.badges(data):
+        (badges / name).write_text(svg, "utf-8", newline="\n")
 
 
 def git(*args) -> str:
@@ -242,8 +276,12 @@ if __name__ == "__main__":
     if len(args) >= 2 and args[0] == "--out" and args[2:] in ([], ["--browser"], ["--browser-full"]):
         make(Path(args[1]).resolve(), browser=bool(args[2:]), full="--browser-full" in args[2:])
         sys.exit()
-    if args not in ([], ["--write-docs"]):
+    if args not in ([], ["--write-docs"], ["--check-reports"]):
         sys.exit(__doc__)
     if not args:
         make()
-    (OUT / "README.md").write_text(readme(stored()), "utf-8", newline="\n")
+    if args == ["--check-reports"]:
+        if stale := stale_reports():
+            sys.exit(f"stale compatibility reports for contract {contract()[:12]}: {', '.join(stale)}")
+        sys.exit()
+    write_docs()
