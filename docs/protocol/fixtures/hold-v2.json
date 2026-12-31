@@ -4627,6 +4627,78 @@
    ]
   },
   {
+   "name": "strangers have at most half of the placements",
+   "totals": {
+    "bytes": 10000,
+    "placements": 1,
+    "strangers_bytes": 5000
+   },
+   "steps": [
+    {
+     "from": "48172809f3513decc143daa13303037981523a8a30508dff330adff2e4d4899e",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "trial-01",
+      "sender": "48172809f3513decc143daa13303037981523a8a30508dff330adff2e4d4899e",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-trial-01",
+      "sealed_bytes": 1000,
+      "expires_at_ms": 1798822800000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI0ODE3MjgwOWYzNTEzZGVjYzE0M2RhYTEzMzAzMDM3OTgxNTIzYThhMzA1MDhkZmYzMzBhZGZmMmU0ZDQ4OTllIiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "8ef3b89028ad81f92a0da0c3086e7235cdb973ce2d6877f097aa71a1f47b4d0c7e2fde3b51ccc107b11ca520d9f44db00cdb4def1a112920b3cd88ea395c6c0d"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "trial-01",
+      "sender": "48172809f3513decc143daa13303037981523a8a30508dff330adff2e4d4899e",
+      "state": "full"
+     }
+    },
+    {
+     "from": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-trial-01",
+      "sealed_bytes": 1000,
+      "expires_at_ms": 1798822800000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiJkNzhjYTAzZTk1Mzc2ZDRhYTE4MDk5N2E5YmQwOWYxM2MwN2M1MDA5YzQzMzZkZTA3OGZjNjM0MWI0MGFjNDU0IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MjE0NzQ4MzY0ODAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "52361efa984cd4043414090b0b9342bf99b915c8cb98d1aff05d73d5ea2188b2e0c04a7b989e2d278cb8aa2773c908433a764d65d0aa60b32e6db73a63809905"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "trial-01",
+      "sender": "d78ca03e95376d4aa180997a9bd09f13c07c5009c4336de078fc6341b40ac454",
+      "state": "reserved",
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798822800000
+     }
+    }
+   ]
+  },
+  {
    "name": "an op that this version does not know",
    "totals": {
     "bytes": 10000,

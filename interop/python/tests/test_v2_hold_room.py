@@ -68,6 +68,15 @@ def test_strangers_have_two_places_for_one_address_and_eight_in_all(tmp_path):
     assert ask(kept, reserve(peer_id(20)), "192.0.2.20", NOW + room.LASTS) == "reserved"
 
 
+@pytest.mark.parametrize(("placements", "theirs"), [(1, 0), (2, 1), (5, 2)])
+def test_strangers_have_at_most_half_of_the_placements(tmp_path, placements, theirs):
+    kept = opened(tmp_path, strangers=10_000)
+    kept.open(Totals(10_000, placements, 10_000))
+    states = [ask(kept, reserve(peer_id(n)), f"192.0.2.{n}") for n in range(10, 20)]
+    assert states.count("reserved") == theirs
+    assert [ask(kept, reserve(S, f"known-{n}")) for n in range(10)].count("reserved") == placements - theirs
+
+
 def test_one_large_file_of_a_stranger_leaves_room_for_known_senders(tmp_path):
     kept = opened(tmp_path, strangers=4000)
     assert ask(kept, reserve(peer_id(10), size=4001)) == "full"
@@ -305,6 +314,39 @@ def test_two_peers_ask_and_stop_also_after_a_restart(tmp_path):
             sender.placements.stop(first)
             assert await ours.settle_hold(first) == "gone" and holder.room.taken() == (0, 0)
             assert await ours.settle_hold(second) == "reserved"
+            await ours.end()
+
+    run(go())
+
+
+def test_a_session_that_is_ending_does_not_ask_the_app(tmp_path):
+    async def go():
+        async with device(tmp_path / "s") as s, device(tmp_path / "h") as h:
+            sender, holder = s[0], h[0]
+            pair(holder, sender)
+            holder.room.open(Totals(10_000, 10))
+            asked, now = [], holding.now_ms()
+
+            async def app(request):
+                asked.append(request)
+                return YES
+
+            holder.hold, holder.hold_free = app, lambda: 2**40
+            permission = hold.Permission("p", R, sender.id, holder.id, 10_000, now, now + 90 * DAY)
+            allow = {"op": "allow", "permission": hold.sign_permission(SEED, permission)}
+            sender.holds.answer(allow, sender.id, R, True)
+            id = sender.placements.place(sender.id, holder.id, R, 100, now + DAY)
+            ours, theirs = await meet(s, h)
+            said = []
+
+            class Stream:
+                async def say(self, message):
+                    said.append(message)
+
+            request = sender.placements.due(id)
+            theirs._ending.set()
+            assert not await theirs._answer_hold(Stream(), request)
+            assert not asked and not said and holder.room.taken() == (0, 0)
             await ours.end()
 
     run(go())

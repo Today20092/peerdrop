@@ -32,9 +32,34 @@ from peerdrop_py.v2 import (
     route,
     text_intent,
     token,
+    trust,
 )
 from peerdrop_py.v2.manifest import Snapshot
 from peerdrop_py.v2.send import push
+
+
+async def hold_room(home, case) -> list:
+    """The replies to the steps of a vector of `rooms` (hold-v2.json)."""
+    replies = []
+    trust.Trust(home).pin(case["known"], [], "a phone")
+    room.Room(home).open(case["totals"] and room.Totals(**case["totals"]))
+    for step in case["steps"]:
+        kept = room.Room(home)  # a new process each time: all it knows is on the disk
+        kept.trust = trust.Trust(home)
+
+        async def decide(_, step=step):
+            return room.Answer(**step["app"])
+
+        try:
+            asked = messages.decode(json.dumps(step["message"]).encode(), frames.GREETING)
+            reply, clock = None, lambda step=step: step["now_ms"]
+            if asked["op"] in room.OPS:
+                args = (asked, case["holder"], step["from"], room.RELAYED, decide, lambda step=step: step["free"])
+                reply, _ = await kept.answer(*args, clock)
+        except rules.Malformed:
+            reply = "malformed"
+        replies.append(reply)
+    return replies
 
 
 class Adapter:
@@ -205,7 +230,7 @@ class Adapter:
                 return {"replies": replies, "usable": usable}
             case "hold_room":
                 with tempfile.TemporaryDirectory() as home:
-                    return {"replies": await room.conversation(Path(home), input)}
+                    return {"replies": await hold_room(Path(home), input)}
             case "route":
                 both = route.POLICIES[input["one"]].both(route.POLICIES[input["other"]])
                 lists: dict = {k: sorted(v, reverse=True) for k, v in both._asdict().items()}

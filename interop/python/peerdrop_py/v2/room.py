@@ -6,7 +6,6 @@ An experiment, off unless a person turns it on. Only room is reserved: no file g
 
 import asyncio
 import ipaddress
-import json
 import secrets
 from contextlib import suppress
 from typing import NamedTuple
@@ -21,7 +20,8 @@ HOUR, DAY = 3_600_000, 86_400_000
 LASTS = 900_000  # a reservation without an upload: 15 minutes
 LONGEST = 30 * DAY  # from a reservation to its deadline
 ANSWER = 10  # seconds that the app has
-# Placements of senders that the person does not know: of one sender, from one address, in all.
+# Placements of senders that the person does not know: of one sender, from one address, in all. In all
+# also at most half of the total.
 OF_SENDER, OF_ADDRESS, OF_STRANGERS = 1, 2, 8
 QUESTIONS = 8  # to the app about strangers at one time
 REQUESTS = 60  # of strangers from one address in an hour
@@ -167,7 +167,7 @@ class Room(Records):
             and totals.strangers_bytes is not None
             and sum(p["sender"] == request["sender"] for p in theirs) < OF_SENDER
             and len(from_there) < OF_ADDRESS
-            and count < OF_STRANGERS
+            and count < min(OF_STRANGERS, totals.placements // 2)
             and used + request["sealed_bytes"] <= totals.strangers_bytes
         )
 
@@ -280,33 +280,6 @@ class Room(Records):
         if answer.word != "yes":
             return _reply(request, "full" if answer.word == "full" else "denied"), False
         return self._reserve(request, me, sender, address, answer, free(), clock())
-
-
-async def conversation(home, case) -> list:
-    """The replies to the steps of a vector of `rooms` (hold-v2.json)."""
-    from . import frames, messages  # they need this module
-    from .trust import Trust
-
-    replies = []
-    Trust(home).pin(case["known"], [], "a phone")
-    Room(home).open(case["totals"] and Totals(**case["totals"]))
-    for step in case["steps"]:
-        kept = Room(home)  # a new process each time: all it knows is on the disk
-        kept.trust = Trust(home)
-
-        async def decide(_, step=step):
-            return Answer(**step["app"])
-
-        try:
-            asked = messages.decode(json.dumps(step["message"]).encode(), frames.GREETING)
-            reply, clock = None, lambda step=step: step["now_ms"]
-            if asked["op"] in OPS:
-                args = (asked, case["holder"], step["from"], RELAYED, decide, lambda step=step: step["free"])
-                reply, _ = await kept.answer(*args, clock)
-        except Malformed:
-            reply = "malformed"
-        replies.append(reply)
-    return replies
 
 
 OVER = ("denied", "gone", "expired")

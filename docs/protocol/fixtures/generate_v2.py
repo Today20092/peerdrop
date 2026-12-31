@@ -3222,6 +3222,7 @@ FILES["hold-v2.json"] = {
         room("a stranger while only known senders are taken", (reserve(sender=HO), answered("reserve", "denied", sender=HO), 0, BY_STRANGER)),
         room("strangers have their part of the bytes", (reserve(sender=HO, sealed_bytes=5001), answered("reserve", "full", sender=HO), 0, BY_STRANGER), (reserve(sender=HO, sealed_bytes=5000), reserved(sender=HO), 0, BY_STRANGER), (reserve(sealed_bytes=5000), reserved()), strangers_bytes=5000),
         room("a stranger has one placement, and its repeat is no second one", (reserve(sender=HO), reserved(sender=HO), 0, BY_STRANGER), (reserve("trial-02", sender=HO), answered("reserve", "full", "trial-02", HO), 0, BY_STRANGER), (reserve(sender=HO), reserved(sender=HO), 1, BY_STRANGER), strangers_bytes=5000),
+        room("strangers have at most half of the placements", (reserve(sender=HO), answered("reserve", "full", sender=HO), 0, BY_STRANGER), (reserve(), reserved()), strangers_bytes=5000, placements=1),
         room("an op that this version does not know", (about("later"), None)),
         room("fields that this version does not know, and null ones", (reserve(later=[1], state=None), reserved())),
         room("malformed messages change nothing", (reserve(), reserved()), *((m, "malformed") for m in (

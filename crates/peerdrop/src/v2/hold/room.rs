@@ -22,7 +22,7 @@ pub const RESERVE_MS: u64 = 900_000;
 const MAX_DEADLINE_MS: u64 = 2_592_000_000;
 
 /// The most placements of senders that the person does not know: for one
-/// sender, for one address, and in all.
+/// sender, for one address, and in all. In all also at most half of the room.
 const OF_SENDER: usize = 1;
 const OF_ADDRESS: usize = 2;
 const OF_STRANGERS: usize = 8;
@@ -44,8 +44,9 @@ pub struct HoldRoom {
     pub max_bytes: u64,
     pub max_placements: usize,
     /// Also takes senders that the person does not know, whose files together
-    /// have at most this many bytes of `max_bytes`. Ask for this with a switch
-    /// of its own, that is off: one person can fill all of it.
+    /// have at most this many bytes of `max_bytes`. They get 8 placements, or
+    /// half of `max_placements` if that is less. Ask for this with a switch of
+    /// its own, that is off: one person can fill all of it.
     pub strangers_max_bytes: Option<u64>,
 }
 
@@ -343,10 +344,11 @@ impl State {
         let of_address = of_address.count();
         let used = usage(theirs.into_iter());
         let most = shelf.room.and_then(|room| room.strangers_max_bytes);
+        let half = shelf.room.map_or(0, |room| room.max_placements / 2);
         let bytes = used.bytes.saturating_add(asked.sealed_bytes);
         Ok(of_sender < OF_SENDER
             && of_address < OF_ADDRESS
-            && used.placements < OF_STRANGERS
+            && used.placements < OF_STRANGERS.min(half)
             && most.is_some_and(|most| bytes <= most))
     }
 
@@ -638,6 +640,32 @@ mod tests {
         assert_eq!(ask(&state, &reserve(20, "a"), from, NOW), RESERVED);
         let later = NOW + RESERVE_MS;
         assert_eq!(ask(&state, &reserve(21, "a"), from, later), RESERVED);
+    }
+
+    #[test]
+    fn strangers_have_at_most_half_of_the_placements() {
+        for (max_placements, theirs) in [(1, 0), (2, 1), (5, 2)] {
+            let state = open(Some(10_000));
+            let room = state.hold_room().unwrap().map(|room| HoldRoom {
+                max_placements,
+                ..room
+            });
+            state.open_hold_room(room).unwrap();
+            pair(&state, 30);
+            let count = |senders: std::ops::Range<u8>, known: bool| {
+                let reserved = senders.filter(|n| {
+                    let from = ip(&format!("192.0.2.{n}"));
+                    let request = match known {
+                        true => reserve(30, &format!("known-{n}")),
+                        false => reserve(*n, "a"),
+                    };
+                    ask(&state, &request, from, NOW) == RESERVED
+                });
+                reserved.count()
+            };
+            assert_eq!(count(10..20, false), theirs);
+            assert_eq!(count(10..20, true), max_placements - theirs);
+        }
     }
 
     #[test]

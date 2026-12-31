@@ -1877,7 +1877,7 @@ It stores nothing for `full`, `denied` or no reply.
 | For senders that the holder's person doesn't know | Limit |
 | --- | --- |
 | Bytes of all of them together | Set by the person or the app, as a part of the total. There is no default, and without one none is taken |
-| Placements | 1 for one sender, 2 for one address, 8 in all |
+| Placements | 1 for one sender, 2 for one address. In all 8, or half of the total number of placements if that is less, rounded down |
 | Questions to the app at one time | 1 for one sender, 8 in all |
 | `reserve` that reaches check 3 | 60 for one address in the hour that starts with the first |
 

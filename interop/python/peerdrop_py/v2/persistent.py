@@ -262,7 +262,9 @@ class Session:
 
     async def _answer_hold(self, control, message) -> bool:
         """As the sender, answers a recipient that gives a permission or takes it back; as the holder, a
-        sender that asks for room (§11.11)."""
+        sender that asks for room (§11.11). A session that is ending gives no answer."""
+        if self._ending.is_set():
+            return False
         peer, recipient = self.peer, self.negotiated.peer_id
         if message["op"] in room.OPS:
             where = room.address_of(self.conn)
