@@ -125,6 +125,7 @@ struct Upload {
     committed: Option<super::seal::Evidence>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Upload {
     fn progress(&mut self, offset: u64) {
         self.prefix = offset;

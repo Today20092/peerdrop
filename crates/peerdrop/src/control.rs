@@ -462,7 +462,7 @@ impl Pace {
         }
     }
 
-    #[cfg(feature = "unstable-hold")]
+    #[cfg(all(feature = "unstable-hold", not(target_family = "wasm")))]
     pub(crate) fn rate(&self) -> u64 {
         self.per_second.get()
     }

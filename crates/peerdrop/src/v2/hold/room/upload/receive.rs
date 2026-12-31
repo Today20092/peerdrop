@@ -7,6 +7,7 @@ use crate::receive::{Destination, ItemWriter};
 use crate::send::SourceReader;
 use crate::serve::Host;
 use crate::state::Memory;
+use crate::v2::route::{CONTROL_PATH, reached};
 use crate::v2::{Offer, persistent::Hub, receive, serve::Handled, session::Control};
 use crate::wire::{DeclineReason, FailReason, Item, ItemResult, Status};
 use bytes::Bytes;
@@ -43,6 +44,15 @@ impl Hub {
             || item.size != reservation.sealed_bytes
         {
             return Ok(Handled::Declined(DeclineReason::Unauthorized));
+        }
+        // As for any offer, and before anything is on disk (§4.5, §5.2).
+        if offer.over_a_cap(self.negotiated.limits()) {
+            return Ok(Handled::Declined(DeclineReason::TooLarge));
+        }
+        let routes = self.negotiated.routes();
+        let payload_on = |path| routes.payload_on(path);
+        if !reached(&self.conn, &self.ours, CONTROL_PATH, payload_on).await {
+            return Ok(Handled::Declined(DeclineReason::RoutePolicy));
         }
         let (state, asked, me, from, free) = (
             host.state().clone(),

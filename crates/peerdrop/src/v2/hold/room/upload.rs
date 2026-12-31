@@ -2,14 +2,21 @@
 //! peer's name or id as a path, even after the person cancels and starts again.
 use super::*;
 use crate::state::StateError;
+#[cfg(not(target_family = "wasm"))]
+use crate::v2::hold::seal::original_bytes;
 use crate::v2::hold::{
     hex,
-    seal::{Context, Evidence, original_bytes},
+    seal::{Context, Evidence},
 };
-use std::fs::{self, OpenOptions};
-use std::io::{self, Seek, SeekFrom, Write};
+use std::fs;
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
+#[cfg(not(target_family = "wasm"))]
+use std::{
+    fs::OpenOptions,
+    io::{Seek, SeekFrom, Write},
+};
 
 type FileId = [u8; 16];
 
@@ -66,6 +73,7 @@ impl State {
             .map(|p| p.upload.as_ref().map_or(0, |u| u.synced_bytes)))
     }
 
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn hold_rate(&self, sender: &str, id: &str) -> Option<u64> {
         let uploads = lock(&self.uploads);
         uploads
@@ -295,6 +303,7 @@ impl State {
 
 /// Only this attempt may extend the private file. A stopped writer can never
 /// address a replacement reservation, even with all the same wire fields.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) struct Stage {
     state: Arc<State>,
     placement: (String, String),
@@ -302,7 +311,9 @@ pub(crate) struct Stage {
     batch: std::sync::Mutex<Option<Batch>>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 const WINDOW: u64 = 8 * 1024 * 1024;
+#[cfg(not(target_family = "wasm"))]
 struct Batch {
     output: fs::File,
     offset: u64,
@@ -310,14 +321,15 @@ struct Batch {
     dirty: bool,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Drop for Stage {
     fn drop(&mut self) {
         lock(&self.state.uploads).writing.remove(&self.file);
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl State {
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn stage_upload(
         self: &Arc<Self>,
         reservation: &HoldMessage,
@@ -406,6 +418,7 @@ impl State {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Stage {
     fn path(&self) -> Result<PathBuf> {
         self.state.upload_path(self.file)

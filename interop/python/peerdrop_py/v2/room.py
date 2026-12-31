@@ -122,7 +122,7 @@ class Room(Records):
 
     def __init__(self, home):
         super().__init__(home)
-        self.trust = None  # a `Trust`: whom the person knows. `Peer` sets it.
+        self.trust = None  # a `Trust`: whom the person knows. It sets it.
         self._from = {}  # (sender, hold_id) -> the address, while this process runs
         self._requests = {}  # address -> [when its hour started, requests since]
         self._asking = set()  # the unknown senders about which the app is asked now

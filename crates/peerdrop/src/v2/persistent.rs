@@ -955,7 +955,7 @@ impl Persistent {
         let sent = self
             .send_items(vec![file], None, options, Some(hold_id.into()))
             .await?;
-        if let Some(error) = sent.error {
+        if let Some(error) = sent.error.or(sent.declined.map(Error::Declined)) {
             return Err(error);
         }
         if !matches!(sent.items.as_slice(), [item] if item.end == crate::SendEnd::Saved) {

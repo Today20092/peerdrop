@@ -67,6 +67,48 @@ def test_slow_steady_upload_outlives_idle_limit(tmp_path, monkeypatch):
     asyncio.run(run())
 
 
+def test_unpairing_ends_an_upload_at_once(tmp_path):
+    from peerdrop_py.v2.trust import Trust
+
+    trust = Trust(tmp_path / "h")
+    trust.pin(S, [], "a phone")
+    holder = trust.room
+    holder.open(room.Totals(2**30, 4))
+    now = holding.now_ms()
+
+    class Unpairs(Stream):
+        async def read(self, n):
+            if self.read_from.tell() == 16:
+                assert trust.unpair(S)
+            return await super().read(min(n, 16))
+
+    async def run():
+        with (tmp_path / "source").open("w+b") as f:
+            f.write(b"x" * 1000)
+            f.flush()
+            _, _, id, ask, _ = setup(tmp_path / "s", f)
+        size = ask["sealed_bytes"]
+        item = {"id": "0", "kind": "file", "path": "0", "size": size}
+        marked = {"delivery_id": ask["upload_id"], "x-peerdrop-hold": id, "items": [item]}
+
+        async def yes(_):
+            return room.Answer("yes")
+
+        def free():
+            return 2**40
+
+        reply, _ = await holder.answer(ask, H, S, "127.0.0.1", yes, free, lambda: now)
+        assert reply and reply["state"] == "reserved"
+        with upload.stage(holder, H, S, ask, marked, free, lambda: now) as writer:
+            with pytest.raises(ItemFailed, match="not_saved"):
+                await writer.receive(Header("t", "0", 0, size), Unpairs(b"s" * size), item, None)
+            assert writer.offset == 16
+        assert holder.taken(now) == (0, 0)
+        assert not writer.path.exists()
+
+    asyncio.run(run())
+
+
 def test_upload_and_commit(tmp_path, monkeypatch):
     async def run():
         with (tmp_path / "source").open("w+b") as f:
@@ -304,6 +346,47 @@ def test_resume_after_disconnect_and_missing_commit_response(tmp_path, monkeypat
 
     with (tmp_path / "source").open("w+b") as source:
         source.write(b"a" * (2 * upload.WINDOW))
+        source.flush()
+        run(transfer(source))
+
+
+@pytest.mark.usefixtures("loopback_only")
+@pytest.mark.parametrize("why", ["route_policy", "too_large"])
+def test_an_upload_keeps_to_the_routes_and_caps_of_any_offer(tmp_path, monkeypatch, why):
+    from test_v2_holding import R, device, meet, run
+    from peerdrop_py.v2 import receive, route
+
+    kinds, events = route._kinds, []
+
+    async def transfer(source):
+        async with device(tmp_path / "s") as s, device(tmp_path / "h") as h:
+            sender, holder = s[0], h[0]
+            sender.route_policy = "direct_only"
+            holder.report = events.append
+            connected_room(tmp_path, sender, holder)
+            id = sender.placements.place_file(sender.id, holder.id, R, VERSION, source, holding.now_ms() + DAY)
+            ours, _ = await meet(s, h)
+
+            def relayed(conn):
+                # Only the holder sees a relay, which may carry control but no file.
+                return ["public_relay"] if conn.remote_id().to_bytes().hex() == sender.id else kinds(conn)
+
+            with monkeypatch.context() as patch:
+                if why == "route_policy":
+                    patch.setattr(route, "_kinds", relayed)
+                    patch.setattr(route, "CONTROL_PATH", 0.3)
+                else:
+                    patch.setattr(receive, "over_a_cap", lambda items, limits: True)
+                assert await ours.upload_hold(id, VERSION, source) is None
+            assert [e["reason"] for e in events if e["event"] == "declined"] == [why]
+            [placed] = holder.room._load()[1]
+            assert "file" not in placed and not list(holder.room.folder.glob("*.sealed"))
+            assert await ours.settle_hold(id) == "reserved"
+            assert await ours.upload_hold(id, VERSION, source) == "held"
+            await ours.end()
+
+    with (tmp_path / "source").open("w+b") as source:
+        source.write(b"a" * 4096)
         source.flush()
         run(transfer(source))
 

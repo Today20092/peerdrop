@@ -393,6 +393,13 @@ class Serving:
         """A private §11.11 upload does not use the inbox or delivery history."""
         from .upload import stage
 
+        if not grant:
+            return False, "unauthorized"
+        # As for any offer, and before anything is on disk (§4.5, §5.2).
+        if over_a_cap(offer["items"], self.limits):
+            return False, "too_large"
+        if not await route.reached(self.conn, route.CONTROL_PATH, self.negotiated.routes.payload_on):
+            return False, "route_policy"
         transfer = offer["transfer_id"]
         try:
             with stage(self.peer.room, self.peer.id, self.from_id, grant, offer, self.peer.hold_free) as upload:
