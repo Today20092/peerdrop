@@ -59,6 +59,20 @@ A Dell desktop from 2013 was both peers: Core i5-4460, 8 GB of memory, SATA SSD 
 
 The 1 GiB file is read in 4 s, so nothing changes for it. The load before a run was 0.4 to 3.0 on four cores, and no run was left out. This is one computer and one SSD. A slow hard disk, a relay and a real long-distance link were not measured.
 
+### When the transfer breaks
+
+A retry reads the file again before its offer. It still ends sooner, because the rest comes over several streams. The same computer and round trip, with 6 GiB and an empty file cache before each half. The sender was killed when half of the file had gone, and `peerdrop retry` ran 40 s later. The receiver ran `main` each time. Every file arrived with the right SHA-256.
+
+| Sender | Runs | Until the cut | Retry | Of that, before the offer | Kept from the first part |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `main` at `c96b8453` | 2 | 204.8 and 196.6 s | 204.6 and 214.0 s | 2.3 s | 3.26 and 3.25 GB |
+| This change | 2 | 71.2 and 68.2 s | 96.1 and 103.4 s | 22.7 and 28.3 s | 3.26 and 3.27 GB |
+| This change, but the retry gets 2 s to read | 1 | 70.2 s | 407.4 s | 2.3 s | Nothing |
+
+- **What a retry costs:** one more read of the whole file, here 23 to 28 s for 6 GiB. Each further attempt costs the same again, also the ones that `send` makes by itself.
+- **The last row** is why every attempt now reads to the end. The file had come in ranges, and without its digest it started again over one stream.
+- Five earlier runs were dropped and repeated, because builds and tests of other work ran beside them, or could not be told apart from the measurement. They gave the same picture: 205 and 211 s for `main`, 85 and 87 s for this change, and 404 s for the last row.
+
 ## Real links
 
 **What the real links say so far.** They all have a direct round trip of 12 ms or less.
