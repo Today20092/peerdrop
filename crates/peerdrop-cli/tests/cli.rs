@@ -3155,6 +3155,136 @@ fn a_route_is_kept_to_also_when_the_transfer_goes_on_later() {
 }
 
 #[test]
+fn auto_proxy_reaches_relays_and_lookup_without_printing_credentials() {
+    use std::io::Read;
+    let machine = Machine::new();
+    for (except, expected_relay, expected_lookup) in [
+        ("localhost,127.0.0.1", true, true),
+        ("relay.n0.iroh.link", false, true),
+        ("dns.iroh.link", false, false),
+    ] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        // Record only the CONNECT targets. Closing the tunnel makes the proxy fail.
+        let (stop, done) = mpsc::channel();
+        let capture = std::thread::spawn(move || {
+            let mut relay = false;
+            let mut lookup = false;
+            while matches!(done.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                let Ok((stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                };
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
+                let mut line = String::new();
+                if BufReader::new(stream.take(1024))
+                    .read_line(&mut line)
+                    .is_ok()
+                    && line.starts_with("CONNECT ")
+                {
+                    relay |= line.contains(".relay.n0.iroh.link");
+                    lookup |= line.contains("dns.iroh.link");
+                }
+            }
+            (relay, lookup)
+        });
+        let password = "generated-proxy-password";
+        let proxy = format!("http://test-user:{password}@{address}");
+        let output = machine
+            .command(&["doctor"])
+            .env("HTTPS_PROXY", &proxy)
+            .env("https_proxy", &proxy)
+            .env("NO_PROXY", except)
+            .env("no_proxy", except)
+            .env_remove("IROH_FORCE_STAGING_RELAYS")
+            .output()
+            .unwrap();
+        stop.send(()).unwrap();
+        let (relay, lookup) = capture.join().unwrap();
+        for bytes in [&output.stdout, &output.stderr] {
+            let text = String::from_utf8_lossy(bytes);
+            assert!(!text.contains(password) && !text.contains("test-user"));
+        }
+        assert_eq!(
+            (relay, lookup),
+            (expected_relay, expected_lookup),
+            "{except}"
+        );
+        let reply = ended(&output).1;
+        assert_eq!(
+            reply["network"]["proxy"].as_str(),
+            (!expected_relay).then_some("mixed")
+        );
+    }
+}
+
+#[test]
+fn auto_proxy_failures_do_not_break_direct_sends_or_expose_the_password() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let _serve = a.serve(&[]);
+    std::fs::write(b.path("sample"), "contents").unwrap();
+    let password = "generated-proxy-password";
+    let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = dead.local_addr().unwrap();
+    drop(dead);
+    for (i, (scheme, host, except, warning)) in [
+        ("http", address.to_string(), "", None),
+        ("ftp", address.to_string(), "", Some("unusable")),
+        ("socks5", address.to_string(), "", Some("unusable")),
+        ("https", ":443".into(), "", Some("unusable")),
+        ("http", "127.0.0.1:broken".into(), "", Some("unusable")),
+        ("http", address.to_string(), "dns.iroh.link", Some("mixed")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let into = format!("inbox-{i}");
+        link(&a, &b, &["--into", &into]);
+        let trace = format!("trace-{i}");
+        let proxy = format!("{scheme}://test-user:{password}@{host}");
+        let output = b
+            .command(&[
+                "send",
+                "sample",
+                "--to",
+                "peer.link",
+                "--trace-out",
+                &trace,
+                "--timeout",
+                "15s",
+            ])
+            .env("HTTPS_PROXY", &proxy)
+            .env("https_proxy", &proxy)
+            .env("NO_PROXY", except)
+            .env("no_proxy", except)
+            .env_remove("IROH_FORCE_STAGING_RELAYS")
+            .output()
+            .unwrap();
+        let facts = std::fs::read_to_string(b.path(&trace)).unwrap();
+        for bytes in [output.stdout.as_slice(), &output.stderr, facts.as_bytes()] {
+            let text = String::from_utf8_lossy(bytes);
+            assert!(!text.contains(password) && !text.contains("test-user"));
+        }
+        let event = facts
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|event| event["event"] == "proxy");
+        assert_eq!(
+            event.as_ref().and_then(|event| event["proxy"].as_str()),
+            warning
+        );
+        assert_eq!(ended(&output).0, 0);
+        assert_eq!(
+            std::fs::read(a.path(&into).join("sample")).unwrap(),
+            b"contents"
+        );
+    }
+}
+
+#[test]
 fn a_private_lookup_refuses_an_unlisted_proxy_but_respects_no_proxy() {
     let machine = Machine::new();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
