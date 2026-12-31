@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,8 +23,10 @@ use crate::wire::Info;
 use crate::{Error, Host, LocalSend, MAX_FILES, Offer, PROGRESS_EVERY, Seen, lock};
 
 const MAX_ID: usize = 128;
-/// The longest a question stays open. Only one is open at a time.
+/// How long a question stays open, unless the app says another time.
 pub(crate) const PROMPT: Duration = Duration::from_secs(3 * 60);
+/// The longest an app can say. A sender built from this crate waits a little longer.
+const LONGEST_PROMPT: Duration = Duration::from_secs(10 * 60);
 /// What a sender must move in each idle period, but for the rest of a file.
 const LEAST: u64 = 16 * 1024;
 /// The most of a refused upload that is still read.
@@ -45,7 +48,9 @@ pub struct Received {
 pub struct ReceiveReport {
     pub sender: Seen,
     pub items: Vec<Received>,
-    /// Someone stopped it, here or there. What was saved by then stays.
+    /// Someone stopped it, here or there. What was saved by then stays, which can
+    /// be every file: a cancel may come just too late. So this does not say how the
+    /// receive ended. `items` do.
     pub cancelled: bool,
     pub error: Option<Error>,
 }
@@ -81,7 +86,11 @@ pub(crate) struct Session {
     pub(crate) ip: IpAddr,
     /// A `/cancel` or a stop.
     pub(crate) stop: Canceller,
-    /// Once the app said yes.
+    /// The app said yes.
+    pub(crate) accepted: AtomicBool,
+    /// Hiding this device ended the question.
+    pub(crate) hidden: AtomicBool,
+    /// Once its destination is ready.
     live: Mutex<Option<Arc<Live>>>,
 }
 
@@ -195,15 +204,13 @@ pub(crate) async fn prepare(
         id: new_id(),
         ip,
         stop: Canceller::default(),
+        accepted: AtomicBool::new(false),
+        hidden: AtomicBool::new(false),
         live: Mutex::new(None),
     });
     let mut busy = None;
     local.shared.session.send_if_modified(|slot| {
-        if local
-            .shared
-            .closing
-            .load(std::sync::atomic::Ordering::SeqCst)
-        {
+        if local.refuses() {
             busy = Some(StatusCode::FORBIDDEN);
         } else if slot.is_some() {
             busy = Some(StatusCode::CONFLICT);
@@ -251,7 +258,7 @@ async fn run(
     let reserved = Reserved(local.clone());
     let stopped = session.stop.token();
     let gone = Canceller::default();
-    let within = host.answer_within().min(PROMPT);
+    let within = host.answer_within().min(LONGEST_PROMPT);
     let answer = tokio::select! {
         biased;
         () = stopped.cancelled() => Err(None),
@@ -269,10 +276,8 @@ async fn run(
             // A no, or nobody waited for the yes: it counts, unless the
             // reason is ours.
             let ours = declined == Some(DeclineReason::Busy)
-                || local
-                    .shared
-                    .closing
-                    .load(std::sync::atomic::Ordering::SeqCst);
+                || local.refuses()
+                || session.hidden.load(Ordering::SeqCst);
             if !ours {
                 lock(&local.shared.noes).add(session.ip, Instant::now());
             }
@@ -284,6 +289,7 @@ async fn run(
             return;
         }
     };
+    session.accepted.store(true, Ordering::SeqCst);
     // A yes: what ended without one before it counts no more.
     lock(&local.shared.noes).forget(session.ip);
     let (report, late) = receive(&local, &session, &offer, theirs, accepted, reply).await;
@@ -621,4 +627,38 @@ async fn take(
         StatusCode::INTERNAL_SERVER_ERROR
     };
     (code, Some(result))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use n0_future::future::poll_once;
+
+    use super::*;
+    use crate::Identity;
+
+    /// As when the app calls `set_open(true)` in `Host::finished`. More than one
+    /// round, since `select!` picks among what is ready at random.
+    #[tokio::test]
+    async fn shown_again_before_the_session_is_free_it_stays() {
+        let local = LocalSend::new(Identity::generate().unwrap());
+        for _ in 0..32 {
+            local.shared.session.send_replace(Some(Arc::new(Session {
+                id: new_id(),
+                ip: IpAddr::from([127, 0, 0, 1]),
+                stop: Canceller::default(),
+                accepted: AtomicBool::new(true),
+                hidden: AtomicBool::new(false),
+                live: Mutex::new(None),
+            })));
+            local.set_open(false);
+            let mut hidden = std::pin::pin!(local.hidden());
+            assert!(poll_once(hidden.as_mut()).await.is_none());
+            local.set_open(true);
+            local.shared.session.send_replace(None);
+            assert!(poll_once(hidden.as_mut()).await.is_none());
+            local.set_open(false);
+            assert!(poll_once(hidden.as_mut()).await.is_some());
+        }
+    }
 }
