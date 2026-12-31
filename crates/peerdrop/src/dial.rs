@@ -115,7 +115,7 @@ impl Dialer {
 #[cfg(not(target_family = "wasm"))]
 mod alone {
     use std::collections::BTreeSet;
-    use std::net::SocketAddr;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -333,8 +333,7 @@ mod alone {
                     .apply(minimal, std::slice::from_ref(relay))
                     .ok()?;
                 // The retry must also keep off LAN interfaces during loopback tests.
-                #[cfg(debug_assertions)]
-                let builder = if std::env::var_os("PEERDROP_TEST_LOOPBACK").is_some() {
+                let builder = if crate::lan::loopback_only() {
                     builder.clear_ip_transports()
                 } else {
                     builder
@@ -364,10 +363,13 @@ mod alone {
     /// none on all networks for that: an app that keeps off a network, such as
     /// one that shows its peers only a relay, does so on purpose.
     fn everywhere(endpoint: &Endpoint, to: &EndpointAddr) -> Option<SocketAddr> {
-        let to = to.ip_addrs().next()?;
+        let all: IpAddr = match to.ip_addrs().next()? {
+            SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
+            SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
+        };
+        let all = crate::lan::held((all, 0).into()).ok()?;
         let mut bound = endpoint.bound_sockets().into_iter();
-        let bound = bound.find(|own| own.ip().is_unspecified() && own.is_ipv4() == to.is_ipv4())?;
-        Some(SocketAddr::new(bound.ip(), 0))
+        bound.any(|own| own.ip() == all.ip()).then_some(all)
     }
 
     /// An endpoint for one connection. Dropped, it closes in order.
@@ -512,6 +514,7 @@ pub(crate) mod tests {
             .relay_mode(RelayMode::Disabled)
             .address_lookup(lookup)
             .alpns(vec![v2::ALPN.to_vec()]);
+        let builder = crate::lan::hold(builder, 0).unwrap();
         builder.bind().await.unwrap()
     }
 
@@ -591,10 +594,16 @@ pub(crate) mod tests {
         let relay_only = Endpoint::builder(presets::Minimal)
             .relay_mode(RelayMode::custom([relay]))
             .clear_ip_transports();
+        // Under the switch, 127.0.0.1 stands for all networks.
+        let one = if crate::lan::loopback_only() {
+            "127.0.0.2:0"
+        } else {
+            "127.0.0.1:0"
+        };
         let one_network = Endpoint::builder(presets::Minimal)
             .relay_mode(RelayMode::Disabled)
             .clear_ip_transports()
-            .bind_addr("127.0.0.1:0")
+            .bind_addr(one)
             .unwrap();
         for builder in [relay_only, one_network] {
             let here = builder.bind().await.unwrap();

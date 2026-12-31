@@ -459,7 +459,7 @@ fn usual(addr: SocketAddr) -> std::io::Result<IpAddr> {
         SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
         SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
     };
-    let socket = std::net::UdpSocket::bind((any, 0))?;
+    let socket = std::net::UdpSocket::bind(crate::lan::held((any, 0).into())?)?;
     socket.connect(addr)?;
     Ok(socket.local_addr()?.ip())
 }
@@ -721,7 +721,7 @@ mod tests {
     async fn the_newest_text_stays_when_the_endpoint_publishes_too() {
         let builder = Endpoint::builder(iroh::endpoint::presets::Minimal);
         let builder = builder.relay_mode(iroh::RelayMode::Disabled);
-        let endpoint = builder.bind().await.unwrap();
+        let endpoint = crate::lan::hold(builder, 0).unwrap().bind().await.unwrap();
         let options = NearbyOptions {
             advertise: true,
             service: Some(format!("t-{}", &endpoint.id().to_string()[..8])),

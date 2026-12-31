@@ -356,15 +356,7 @@ impl Node {
                 )
                 .map_err(Error::connection)?;
         }
-        // Interop tests use the real command and examples, with no LAN listeners.
-        #[cfg(debug_assertions)]
-        if std::env::var_os("PEERDROP_TEST_LOOPBACK").is_some() {
-            builder = builder
-                .portmapper_config(PortmapperConfig::Disabled)
-                .clear_ip_transports()
-                .bind_addr((Ipv4Addr::LOCALHOST, options.port.unwrap_or(0)))
-                .map_err(Error::connection)?;
-        }
+        let builder = crate::lan::hold(builder, options.port.unwrap_or(0))?;
         let endpoint = builder.bind().await.map_err(Error::connection)?;
         private.look_up(&endpoint, &relays)?;
         Ok(Self {
@@ -1169,6 +1161,54 @@ mod tests {
     use crate::serve::HANDSHAKES;
 
     use super::*;
+
+    /// Asks each socket where it is, with every option that opens one.
+    #[cfg(feature = "lan-tcp")]
+    #[tokio::test]
+    async fn the_loopback_switch_holds_every_socket() {
+        // Set the switch only in a child, never for other tests in this process.
+        if !crate::lan::loopback_only() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("the_loopback_switch_holds_every_socket")
+                .env("PEERDROP_TEST_LOOPBACK", "1")
+                .output()
+                .unwrap();
+            let told = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && told.contains("1 passed"),
+                "{told}"
+            );
+            return;
+        }
+        for route_policy in [RoutePolicy::Auto, RoutePolicy::LocalOnly] {
+            for port in [None, Some(0)] {
+                let options = NodeOptions {
+                    lan_tcp: true,
+                    route_policy,
+                    port,
+                    ..NodeOptions::default()
+                };
+                let node = Node::start(options).await.unwrap();
+                let tcp = node.tcp.as_ref().unwrap();
+                // As it does each second, when a network may have come.
+                tcp.refresh();
+                let (udp, tcp) = (node.endpoint.bound_sockets(), tcp.sockets());
+                assert!(!udp.is_empty() && !tcp.is_empty());
+                let mut all = udp.iter().chain(&tcp);
+                assert!(all.all(|at| at.ip().is_loopback()), "{udp:?} {tcp:?}");
+                node.close().await;
+            }
+        }
+        // An address that somebody names is refused, and says why. Nobody has
+        // this one, so nothing would listen without the switch either.
+        let named = crate::lan::held("192.0.2.1:0".parse().unwrap());
+        assert!(
+            named
+                .unwrap_err()
+                .to_string()
+                .contains("PEERDROP_TEST_LOOPBACK")
+        );
+    }
 
     #[tokio::test]
     async fn auto_proxy_and_private_proxy_stay_out_of_debug() {

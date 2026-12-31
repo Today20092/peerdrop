@@ -69,6 +69,7 @@ impl LanTcp {
 
     /// [`bind`](Self::bind), also on all networks of this device.
     pub(crate) fn listen(key: &[u8; 32], addr: SocketAddr) -> Result<Self, Error> {
+        let addr = crate::lan::held(addr).map_err(Error::connection)?;
         // A per-card bind can succeed over a wildcard server. Check without listening.
         #[cfg(any(windows, target_os = "macos"))]
         if addr.ip().is_unspecified() && addr.port() != 0 {
@@ -115,6 +116,14 @@ impl LanTcp {
     /// shortcut: IPv4 only, until somebody has a local network without it.
     pub(crate) fn reachable(&self) -> Vec<SocketAddr> {
         lock(&self.listeners).reachable()
+    }
+
+    /// The address of each socket, as the system has it.
+    #[cfg(test)]
+    pub(crate) fn sockets(&self) -> Vec<SocketAddr> {
+        let listeners = lock(&self.listeners);
+        let sockets = listeners.sockets.iter();
+        sockets.map(|l| l.socket.local_addr().unwrap()).collect()
     }
 
     pub(crate) fn listening(&self) -> Listening {
