@@ -695,33 +695,16 @@ impl Model {
             self.stranger_started = true;
             let was = self.stranger_saved;
             let files = self.files();
-            let contents = self.contents();
-            if reply["state"] == "arrived"
-                || reply["items"]["counts"]["saved"].as_u64().unwrap_or(0) > 0
-            {
-                if !contents.contains(&expected) {
-                    return Err(self.fail(
-                        "no-inheritance",
-                        "the other peer's saved result has no file",
-                    ));
-                }
-                self.stranger_saved = true;
-                let want = before.len() + usize::from(!was);
-                if files.len() != want {
-                    return Err(self.fail(
-                        "no-inheritance",
-                        "the other peer inherited or overwrote a file",
-                    ));
-                }
+            // Nothing interferes with this one, so whatever the main sender did, it arrives.
+            if reply["state"] != "arrived" || !self.contents().contains(&expected) {
+                return Err(self.fail("no-inheritance", "the other peer's own file did not arrive"));
             }
-            if reply["declined"] == "user_declined" || reply["reason"] == "user_declined" {
-                let after: Vec<_> = files.iter().map(|(name, _)| name.clone()).collect();
-                let old: Vec<_> = before.iter().map(|(name, _)| name.clone()).collect();
-                if after != old || self.partial_bytes() != before_partial {
-                    return Err(
-                        self.fail("stop-stays-stopped", "a refused offer left files or bytes")
-                    );
-                }
+            self.stranger_saved = true;
+            if files.len() != before.len() + usize::from(!was) {
+                return Err(self.fail(
+                    "no-inheritance",
+                    "the other peer inherited or overwrote a file",
+                ));
             }
             return Ok(());
         }

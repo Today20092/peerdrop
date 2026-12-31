@@ -320,23 +320,18 @@ class ResumeMachine(RuleBasedStateMachine):
 
     async def _stranger_send(self):
         before_files = self._files()
-        before_partial = self._partial_bytes()
         was_saved = self.stranger_saved
         report = await send.push(self.stranger, self.link, [self.stranger_src], delivery=DELIVERY)
         files = self._files()
-        for item in report.get("items", ()):
-            if item.get("status") in ("saved", "received"):
-                self.stranger_saved = True
-                if self.stranger_content not in files.values():
-                    self._fail("no-inheritance", "the other peer's file is not saved")
-                expected_count = len(before_files) + (0 if was_saved else 1)
-                if len(files) != expected_count:
-                    self._fail("no-inheritance", "the other peer inherited or overwrote a file")
+        # Nothing interferes with this one, so whatever the main sender did, it arrives.
+        statuses = [item.get("status") for item in report.get("items", ())]
+        if statuses != ["saved"] or self.stranger_content not in files.values():
+            self._fail("no-inheritance", f"the other peer's own file did not arrive: {statuses}")
+        self.stranger_saved = True
+        if len(files) != len(before_files) + (0 if was_saved else 1):
+            self._fail("no-inheritance", "the other peer inherited or overwrote a file")
         if not was_saved and report.get("resumed", {}).get(ITEM, 0):
             self._fail("no-inheritance", "the other peer resumed somebody else's partial")
-        if report.get("declined") == "user_declined":
-            if files != before_files or self._partial_bytes() != before_partial:
-                self._fail("stop-stays-stopped", "a refused offer from another peer left files")
 
     async def _stranger_check(self):
         status = await send.check(self.stranger, self.link, DELIVERY)
