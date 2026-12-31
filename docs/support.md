@@ -13,7 +13,7 @@ On Windows and Linux, both the Rust command and the Python peer passed all 927 c
 | Linux, arm64 | Archive only | [The package workflow](../.github/workflows/package.yml) builds the archive and tries it |
 | macOS, Apple silicon | Supported | [Hosted checks and trials on a MacBook Pro](benchmarks/release-verification.md) |
 | macOS, Intel | Archive only | The package workflow builds the archive and tries it |
-| Android | Library tested inside an app on one phone. No standalone app | Galaxy S25 Ultra on [18 December](benchmarks/android.md) and [27 December on mobile data](benchmarks/real-network.md#a-phone-on-mobile-data). Both runs used older builds |
+| Android | Library tested inside an app, and the command by itself, on one phone. No standalone app and no archive | Galaxy S25 Ultra on [18 December](benchmarks/android.md), [27 December on mobile data](benchmarks/real-network.md#a-phone-on-mobile-data) and 30 December with the command: [over a VPN](https://github.com/Today20092/peerdrop/issues/277#issuecomment-8233566676), then [on Wi-Fi and on mobile data](https://github.com/Today20092/peerdrop/issues/277#issuecomment-8234477111). All runs used builds from before 0.3.2 |
 | iPhone and iPad | **Not supported** | Nobody has tried it |
 
 ## Browsers
@@ -39,7 +39,7 @@ The [web page](../interop/web/README.md) always needs a relay.
 | App | State |
 | --- | --- |
 | LocalSend | `peerdrop localsend`, from 0.3.2 on, and the [`peerdrop-localsend`](https://crates.io/crates/peerdrop-localsend) crate 0.1.0. Tested with the LocalSend 1.19.1 command line program on one Windows PC. The phone and desktop apps, and a PIN there, are not tested yet. [What was checked](protocol/compatibility/bridges.md#the-localsend-crate-and-the-command) |
-| sendme | `peerdrop sendme`, from 0.3.2 on, receives only. Rust apps can send and receive with [`peerdrop-sendme` 0.1.1](https://crates.io/crates/peerdrop-sendme/0.1.1). Version 0.1.0 receives only. Tested with sendme 0.37.3 between two Windows PCs that connected directly. [What was checked](protocol/compatibility/bridges.md#the-sendme-crate-and-the-command) |
+| sendme | `peerdrop sendme`, from 0.3.2 on, receives. The version after 0.3.2 also sends. Rust apps can send and receive with [`peerdrop-sendme` 0.1.1](https://crates.io/crates/peerdrop-sendme/0.1.1). Version 0.1.0 receives only. Tested with sendme 0.37.3 between two Windows PCs that connected directly. [What was checked](protocol/compatibility/bridges.md#the-sendme-crate-and-the-command) |
 | Magic Wormhole | `peerdrop wormhole`, from 0.3.2 on. The [`peerdrop-wormhole`](https://crates.io/crates/peerdrop-wormhole) crate 0.1.1 sends to it and receives from it. Tested with two of its programs on one Windows PC. [What was checked](protocol/compatibility/wormhole.md#the-rust-crate) |
 
 ## Not part of 2.0
@@ -53,9 +53,8 @@ These need more devices. Version 2.0 does not wait for them, and [#277](https://
 
 - Two Android phones with each other: pairing, discovery, offline transfer and recovery.
 - A phone hotspot with no router.
-- A `fetch` on a phone that is stopped in the middle and then goes on. On a computer it works.
-- The exact release version on a phone. Both phone runs used older builds, the last one `4eb09e16` from the branch of [#246](https://github.com/Today20092/peerdrop/pull/246).
-- Direct Wi-Fi compared with a VPN, and a desktop and a phone that send at the same time.
+- The exact release version on a phone. The last run used [`40051f67`](https://github.com/Today20092/peerdrop/commit/40051f67), two changes before 0.3.2.
+- A fair speed comparison of direct Wi-Fi and a VPN. Both work, but the only times come from a busy computer.
 - The speed and memory of Waft before and after its move to version 2.
 
 ## Known limits

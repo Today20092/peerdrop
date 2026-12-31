@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-31",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Send files to people who use sendme",
+      "detail": "The peerdrop command makes a ticket for the files you chose, and the other person enters it in sendme. The ticket goes into a new file that only you can read. Whoever has it can fetch the files while the command runs. sendme never says that it saved them, so ask before you delete the originals. Tested between two Windows computers that connected directly. Over a public relay it is slow.",
+      "href": "/docs/commands#exchange-files-with-sendme"
+    }
+  ]
+}

@@ -199,3 +199,18 @@ fn a_sender_replies_to_each_request() {
     let twice = br#"{"type":"x-peerdrop-hold","op":"allow","permission":{"body":"a","body":"a","sig":"b"}}"#;
     assert!(Message::parse(twice).is_err());
 }
+
+#[test]
+fn upload_frames() {
+    let all = all();
+    for (kind, cases) in all["upload_frames"].as_object().unwrap() {
+        for case in cases.as_array().unwrap() {
+            let parsed = Message::parse(case.to_string().as_bytes());
+            if kind == "malformed" {
+                assert!(parsed.is_err());
+            } else {
+                assert_eq!(json!(parsed.unwrap()), *case);
+            }
+        }
+    }
+}

@@ -33,8 +33,7 @@ def opened(home, strangers=None, known=(S,), size=10_000):
     trust = Trust(home)
     for id in known:
         trust.pin(id, [], id)
-    kept = Room(home)
-    kept.trust = trust
+    kept = trust.room
     kept.open(Totals(size, 100, strangers))
     return kept
 
@@ -221,6 +220,20 @@ def test_what_the_person_ends_is_freed(tmp_path):
     assert [p["sender"] for p in kept._load()[1]] == [H2]
     kept.open(None)
     assert kept.taken(NOW) == (0, 0) and ask(kept, reserve(H2)) == "denied"
+
+
+def test_unpairing_one_sender_keeps_the_records_of_another(tmp_path):
+    kept = opened(tmp_path, known=(S, H2))
+    kept.open(Totals(10_000, 1))  # one record for each known sender
+    for sender, ends in ((S, lambda: kept.free(S)), (H2, lambda: kept.trust.unpair(H2))):
+        assert ask(kept, reserve(sender)) == "reserved"
+        totals, [held] = kept._load()
+        held |= {"file": "0" * 32, "offset": 100, "evidence": {}, "digest": "00"}
+        kept.path(held).write_bytes(bytes(100))
+        kept._store(totals, [held])
+        ends()
+    assert kept.taken(NOW) == (0, 0)
+    assert ask(kept, {"op": "status", "hold_id": "a", "sender": S}) == "dropped"
 
 
 def test_a_record_that_cannot_be_read_does_not_stop_the_person(tmp_path):

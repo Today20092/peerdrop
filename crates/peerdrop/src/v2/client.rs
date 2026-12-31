@@ -298,7 +298,7 @@ impl Session {
         let (hub, control) = (&self.hub, &mut self.control);
         let sending = async {
             hub.ready(token).await?;
-            hub.send(control, items, token, options).await
+            hub.send(control, items, token, options, None).await
         };
         let sent = alone(&hub.conn, sending).await;
         let report = sent.map_err(|error| close(&hub.conn, error))?;
@@ -323,10 +323,12 @@ impl Hub {
         items: Vec<Outgoing>,
         token: Option<&Secret>,
         options: SendOptions,
+        hold_id: Option<String>,
     ) -> Result<SendReport, Error> {
         let stream = control.number();
         let paired = self.paired()?;
-        let (offer, pages) = self.offer(&items, token, options.delivery_id.clone(), stream)?;
+        let (offer, pages) =
+            self.offer(&items, token, options.delivery_id.clone(), stream, hold_id)?;
         self.claim(&offer.transfer_id);
         let canceller = Canceller::default();
         let events = options.events.clone();
@@ -381,11 +383,13 @@ impl Hub {
         token: Option<&Secret>,
         delivery_id: Option<String>,
         stream: u64,
+        hold_id: Option<String>,
     ) -> Result<(Offer, send::Pages), Error> {
         let invalid = || Error::Invalid("these items can't be offered as they are".into());
         let items = items.iter().map(|outgoing| Item::try_from(&outgoing.item));
         let items = items.collect::<Result<Vec<_>, ()>>();
         let mut offer = Offer::new(new_id(), delivery_id, items.map_err(|()| invalid())?);
+        offer.hold_id = hold_id;
         offer.keep_hints(&self.negotiated);
         if let Some(token) = token {
             offer.auth = Some(self.proof(token, Operation::Offer, stream, &offer.transfer_id)?);

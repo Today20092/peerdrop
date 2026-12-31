@@ -78,6 +78,11 @@
         "recipient": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/hex"}]},
         "upload_id": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/id"}]},
         "sealed_bytes": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/integer", "minimum": 1}]},
+        "sealed_blake3": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/hex"}]},
+        "max_rate": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/integer", "minimum": 16384}]},
+        "proof": {"$ref": "#/$defs/message/properties/permission"},
+        "envelope": {"type": ["string", "null"]},
+        "standby": {"type": ["boolean", "null"]},
         "reserve_until_ms": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/integer"}]},
         "expires_at_ms": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/integer"}]},
         "state": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/code"}]}
@@ -89,6 +94,7 @@
       "properties": {"hold_id": {"type": "string"}, "sender": {"type": "string"}}
     },
     "reserved": {
+      "description": "An upload-capable H echoes upload_id. After a possible commit this answer to status means the upload was lost.",
       "$ref": "#/$defs/placement",
       "required": ["state", "reserve_until_ms", "expires_at_ms"],
       "properties": {
@@ -96,6 +102,31 @@
         "state": {"const": "reserved"},
         "reserve_until_ms": {"type": "integer"},
         "expires_at_ms": {"type": "integer"}
+      }
+    },
+    "upload": {
+      "description": "Additional constraints on a negotiated §6.1 upload offer.",
+      "type": "object",
+      "required": ["type", "transfer_id", "delivery_id", "x-peerdrop-hold", "items"],
+      "properties": {
+        "type": {"const": "offer"},
+        "transfer_id": {"$ref": "#/$defs/id"},
+        "delivery_id": {"$ref": "#/$defs/id"},
+        "x-peerdrop-hold": {"$ref": "#/$defs/id"},
+        "auth": {"type": "null"},
+        "manifest": {"type": "null"},
+        "items": {
+          "type": "array", "minItems": 1, "maxItems": 1,
+          "items": {
+            "type": "object", "required": ["id", "kind", "path", "size"],
+            "properties": {
+              "id": {"const": "0"}, "path": {"const": "0"}, "kind": {"const": "file"},
+              "size": {"$ref": "#/$defs/integer", "minimum": 16, "maximum": 4503668346847232},
+              "seekable": {"const": true}
+            },
+            "additionalProperties": false
+          }
+        }
       }
     },
     "request": {
@@ -124,6 +155,17 @@
           }
         },
         {
+          "if": {"properties": {"op": {"const": "commit"}}},
+          "then": {
+            "$ref": "#/$defs/placement",
+            "required": ["upload_id", "sealed_blake3", "proof", "envelope", "standby"],
+            "properties": {
+              "upload_id": {"type": "string"}, "sealed_blake3": {"type": "string"},
+              "proof": {"type": "object"}, "envelope": {"type": "string"}, "standby": {"type": "boolean"}
+            }
+          }
+        },
+        {
           "if": {"properties": {"op": {"enum": ["status", "stop"]}}},
           "then": {"$ref": "#/$defs/placement"}
         }
@@ -135,9 +177,26 @@
         {"required": ["state"], "properties": {"op": {"const": "allow"}, "state": {"enum": ["stored", "denied"]}}},
         {"required": ["state"], "properties": {"op": {"const": "revoke"}, "state": {"const": "revoked"}}},
         {"$ref": "#/$defs/reserved"},
+        {
+          "$ref": "#/$defs/placement",
+          "required": ["state", "upload_id", "expires_at_ms"],
+          "properties": {
+            "op": {"enum": ["reserve", "status", "commit"]}, "state": {"enum": ["partial", "held"]},
+            "upload_id": {"type": "string"}, "expires_at_ms": {"type": "integer"}
+          },
+          "if": {"properties": {"state": {"const": "held"}}},
+          "then": {"required": ["sealed_blake3"], "properties": {"sealed_blake3": {"type": "string"}}}
+        },
+        {
+          "$ref": "#/$defs/placement",
+          "description": "Expired or absent gives unknown. A refusal does not prove deletion. Incomplete or clock-paused work gives partial.",
+          "required": ["state"],
+          "properties": {"op": {"const": "commit"}, "state": {"enum": ["denied", "unknown"]}}
+        },
+        {"$ref": "#/$defs/placement", "required": ["state"], "properties": {"op": {"enum": ["reserve", "status", "stop", "commit"]}, "state": {"enum": ["dropped", "stopped"]}}},
         {"$ref": "#/$defs/placement", "required": ["state"], "properties": {"op": {"const": "reserve"}, "state": {"enum": ["full", "denied"]}}},
         {"$ref": "#/$defs/placement", "required": ["state"], "properties": {"op": {"const": "status"}, "state": {"const": "unknown"}}},
-        {"$ref": "#/$defs/placement", "required": ["state"], "properties": {"op": {"const": "stop"}, "state": {"enum": ["stopped", "unknown"]}}}
+        {"$ref": "#/$defs/placement", "required": ["state"], "properties": {"op": {"const": "stop"}, "state": {"enum": ["pending", "unknown"]}}}
       ]
     }
   }

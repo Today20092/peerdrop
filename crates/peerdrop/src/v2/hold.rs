@@ -1,7 +1,7 @@
 //! §11.11 holding on a chosen device, `x-peerdrop-hold`: permissions, results
 //! and sender proofs, and how a recipient gives a
 //! sender its permission and takes it back, and how a sender asks a holder for
-//! room. Nothing here holds a file yet.
+//! room and hands over an encrypted file. Pickup is still separate.
 //!
 //! **An experiment.** The signing has had no outside review. This module is
 //! behind the feature `unstable-hold` and may change in any release.
@@ -16,8 +16,9 @@
 //! [`State::hold_permissions`](crate::state::State::hold_permissions).
 //!
 //! For an immutable file, use [`State::place_hold_file`](crate::state::State::place_hold_file)
-//! before reserving room and [`State::seal_hold_file`](crate::state::State::seal_hold_file)
-//! afterwards. H checks [`seal::Evidence::check`]. R uses
+//! and [`Persistent::upload_hold`](super::Persistent::upload_hold) with the same snapshot.
+//! On resume the sender rereads and seals the prefix to check it. Only [`HoldState::Held`]
+//! confirms custody. H checks [`seal::Evidence::check`]. R uses
 //! [`State::open_hold_file`](crate::state::State::open_hold_file) with a private partial.
 //! Report a detected backup restore with [`State::invalidate_restored_holds`](crate::state::State::invalidate_restored_holds)
 //! before any further use. Use one process per store.
@@ -54,7 +55,7 @@ pub(crate) use give::is_for_a_holder;
 pub use give::{HoldMessage, HolderChoice, MAX_HOLDERS, Taken};
 pub use place::{HoldPlacement, HoldState, Snapshot};
 pub use room::{HoldAnswer, HoldRequest, HoldRoom, HoldUsage, RESERVE_MS};
-pub(crate) use room::{Step, Strangers};
+pub(crate) use room::{Step, Strangers, Uploads};
 
 /// What a recipient signs before the bytes of a permission.
 pub const PERMISSION_PREFIX: &[u8] = b"peerdrop x-peerdrop-hold permission v1\0";

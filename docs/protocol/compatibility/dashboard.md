@@ -1,6 +1,6 @@
 # PeerDrop interoperability dashboard
 
-Current contract `737f4b97255a7ee786a0fb80e6d02a3a26906a630e4816367e6ce45248e4a9a9`. Each label covers one build and role or pair.
+Current contract `1245c538885e5f05609ccff77566e69149ef8592749f50395395cc4ceea0f467`. Each label covers one build and role or pair.
 Read the [assessment rules](directory.md) or [try an example](../minimal-v2.md).
 A saved result means the peer committed the file. A handoff cannot confirm a final save.
 
@@ -19,17 +19,17 @@ A saved result means the peer committed the file. A handoff cannot confirm a fin
 
 ### peerdrop-cli 0.3.2
 
-[`manual-pending`](peerdrop-cli.json) · agent-cli · initiator and acceptor · durable
+[`historical`](peerdrop-cli.json) · agent-cli · initiator and acceptor · durable
 
 - Tested 2026-12-31 on Windows with iroh. The kit reported `pass`.
 - Build `dd78e3a7231e`, kit 1.1.0, contract `737f4b97255a`.
 - Today20092/peerdrop · MIT OR Apache-2.0
-- Limits: This report is from Windows. No role report from macOS.
+- Limits: No role report from macOS.
 - Manual checks (12): route.fail_closed, route.before_dialling, route.no_relayed_bytes, progress.rate, result.saved, result.no_names, token.storage, receive.remote_strangers, receive.reserve, receive.contained, receive.quarantine, link.policy.
 
 ### peerdrop-py 0.1.0
 
-[`manual-pending`](peerdrop-py.json) · full-peer · initiator and acceptor · durable
+[`historical`](peerdrop-py.json) · full-peer · initiator and acceptor · durable
 
 - Tested 2026-12-31 on Windows with iroh. The kit reported `pass`.
 - Build `dd78e3a7231e`, kit 1.1.0, contract `737f4b97255a`.
@@ -178,7 +178,7 @@ Read the [draft support rules and trial notes](local-programs.md). Unsupported, 
 
 ### peerdrop-app/1 (draft) · linux-x86_64 · 708585dc6c41
 
-Report [708585dc6c41](trials/local-programs-2026-12-31.json) · `draft-self-reported`
+Report [708585dc6c41](trials/local-programs-2026-12-31.json) · `historical`
 
 Tested 2026-12-31 over loopback with wire `/peerdrop/2`, contract `737f4b97255a`, app `interop/local/app.py` (`654ea948afb7`). Pass: 15, unsupported: 5, skipped: 2, fail: 0.
 
@@ -237,7 +237,7 @@ That list also covers message types and fields.
 | [x-preview](../../extensions.md#where-the-experiments-are-now) | experimental | pictures up to 40 KiB, needs fetch |
 | [x-compress-zstd](../../extensions.md#where-the-experiments-are-now) | experimental | requires zstd |
 | [x-relay-list](../../extensions.md#where-the-experiments-are-now) | experimental | security review pending |
-| [x-peerdrop-hold](../../extensions.md#where-the-experiments-are-now) | experimental | the signed statements only, security review pending |
+| [x-peerdrop-hold](../../extensions.md#where-the-experiments-are-now) | experimental | through encrypted hand-off, pickup pending, security review pending |
 | [x-small-batch](../../extensions.md#where-the-experiments-are-now) | experimental | field measurements pending |
 | [x-text-intent](../../extensions.md#where-the-experiments-are-now) | experimental | a hint for apps, no switch in the command |
 | [x-content-reuse](../../extensions.md#where-the-experiments-are-now) | experimental | draft, needs bao_ranges |

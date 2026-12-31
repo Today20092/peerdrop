@@ -607,6 +607,8 @@ class Sending:
         for want in accept["items"]:
             item = items[want["id"]]
             if "ranges" in want:
+                if "x-peerdrop-hold" in self.offer:
+                    raise Malformed("ranges on a sealed upload")
                 self._send_ranges(item, want["ranges"])
             elif not self.whole[want["id"]]:
                 if use_batch and batch.eligible(item, want):
@@ -894,7 +896,12 @@ class Sending:
                     source.seek(0)
                 left = item["size"] - offset if "size" in item else None
                 # Its start tells whether it shrinks, and is sent first (§11.6).
-                if left and self.negotiated.has(capability.X_COMPRESS_ZSTD) and packed.sample_name(item["path"]):
+                if (
+                    left
+                    and "x-peerdrop-hold" not in self.offer
+                    and self.negotiated.has(capability.X_COMPRESS_ZSTD)
+                    and packed.sample_name(item["path"])
+                ):
                     first = await run(source.read, min(left, packed.SAMPLE))
                     pack = packed.Pack(left) if packed.worth_packing(item["path"], first) else None
             except OSError as e:

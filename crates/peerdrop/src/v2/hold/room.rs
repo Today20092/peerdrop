@@ -5,8 +5,11 @@
 //! library asks [`Host::hold`](crate::Host::hold) about each new request, and
 //! keeps the totals and the limits for strangers itself.
 
+use n0_future::time::Instant;
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
+mod upload;
+pub(crate) use upload::Uploads;
 
 use serde::{Deserialize, Serialize};
 
@@ -54,6 +57,8 @@ pub struct HoldRoom {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HoldUsage {
     pub placements: usize,
+    /// Complete copies included in the total, also while deletion is pending.
+    pub held: usize,
     pub bytes: u64,
 }
 
@@ -101,13 +106,56 @@ struct Placed {
     permission: Statement,
     expires_at_ms: u64,
     reserve_until_ms: u64,
+    #[serde(default)]
+    made_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    upload: Option<Upload>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Upload {
+    file: [u8; 16],
+    received: u64,
+    #[serde(default)]
+    synced_bytes: u64,
+    prefix: u64,
+    highest: u64,
+    idle_ms: u64,
+    digest: Option<String>,
+    committed: Option<super::seal::Evidence>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Upload {
+    fn progress(&mut self, offset: u64) {
+        self.prefix = offset;
+        if offset > self.highest {
+            self.highest = offset;
+            self.idle_ms = 0;
+        }
+    }
 }
 
 impl Placed {
     /// A reservation that would last longer than one can was made before the
     /// clock was set back.
     fn lasts(&self, now_ms: u64) -> bool {
+        if let Some(u) = &self.upload {
+            return now_ms < self.expires_at_ms
+                && (u.committed.is_some()
+                    || (u.idle_ms < RESERVE_MS
+                        && (u.received < 3 * self.sealed_bytes || u.digest.is_some())));
+        }
         now_ms < self.reserve_until_ms && self.reserve_until_ms <= now_ms.saturating_add(RESERVE_MS)
+    }
+
+    fn uncertain(&self, signed_ms: u64, now_ms: u64) -> bool {
+        now_ms == 0 || self.made_ms.max(signed_ms) > now_ms.saturating_add(super::MAX_AHEAD_MS)
+    }
+
+    fn unwritten(&self) -> u64 {
+        self.sealed_bytes
+            .saturating_sub(self.upload.as_ref().map_or(0, |u| u.prefix))
     }
 
     fn is(&self, sender: &str, hold_id: &str) -> bool {
@@ -115,10 +163,21 @@ impl Placed {
     }
 
     fn reply(&self, op: &str) -> HoldMessage {
+        let state = match &self.upload {
+            None => RESERVED,
+            Some(u) if u.committed.is_some() => "held",
+            Some(_) => "partial",
+        };
         HoldMessage {
-            reserve_until_ms: Some(self.reserve_until_ms),
+            reserve_until_ms: self.upload.is_none().then_some(self.reserve_until_ms),
             expires_at_ms: Some(self.expires_at_ms),
-            ..HoldMessage::about(op, &self.hold_id, &self.sender, RESERVED)
+            upload_id: self.upload.as_ref().map(|_| self.upload_id.clone()),
+            sealed_blake3: self
+                .upload
+                .as_ref()
+                .filter(|u| u.committed.is_some())
+                .and_then(|u| u.digest.clone()),
+            ..HoldMessage::about(op, &self.hold_id, &self.sender, state)
         }
     }
 }
@@ -127,11 +186,64 @@ impl Placed {
 struct Shelf {
     room: Option<HoldRoom>,
     placed: Vec<Placed>,
+    #[serde(default)]
+    ended: Vec<Ended>,
+    #[serde(default)]
+    removing: Vec<Placed>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Ended {
+    sender: String,
+    hold_id: String,
+    expires_at_ms: u64,
+    stopped: bool,
+}
+
+impl Shelf {
+    fn charged(&self) -> impl Iterator<Item = &Placed> {
+        self.placed.iter().chain(&self.removing)
+    }
+
+    fn pending(&self, sender: &str, id: &str) -> bool {
+        self.removing.iter().any(|p| p.is(sender, id))
+    }
+
+    fn terminal(&self, from: &str, id: &str) -> Option<&'static str> {
+        self.ended
+            .iter()
+            .find(|e| e.sender == from && e.hold_id == id)
+            .map(|e| if e.stopped { STOPPED } else { "dropped" })
+    }
+
+    fn remove(&mut self, at: usize, stopped: bool) {
+        let p = self.placed.remove(at);
+        if let Some(u) = &p.upload {
+            if u.committed.is_some() {
+                self.ended.push(Ended {
+                    sender: p.sender.clone(),
+                    hold_id: p.hold_id.clone(),
+                    expires_at_ms: p.expires_at_ms,
+                    stopped,
+                });
+            }
+            self.removing.push(p);
+        }
+    }
+
+    fn retain(&mut self, keep: impl Fn(&Placed) -> bool) {
+        for at in (0..self.placed.len()).rev() {
+            if !keep(&self.placed[at]) {
+                self.remove(at, false);
+            }
+        }
+    }
 }
 
 fn usage<'a>(placed: impl Iterator<Item = &'a Placed>) -> HoldUsage {
     placed.fold(HoldUsage::default(), |all, one| HoldUsage {
         placements: all.placements + 1,
+        held: all.held + usize::from(one.upload.as_ref().is_some_and(|u| u.committed.is_some())),
         bytes: all.bytes.saturating_add(one.sealed_bytes),
     })
 }
@@ -223,7 +335,7 @@ const UNKNOWN: &str = "unknown";
 
 /// What a holder does with a request.
 pub(crate) enum Step<'a> {
-    Say(HoldMessage),
+    Say(Box<HoldMessage>),
     /// Ask the app, and then [`State::hold_decided`]. A stranger has its place
     /// among the questions as long as the second part lives.
     Ask(HoldRequest, Option<Question<'a>>),
@@ -239,35 +351,55 @@ impl Drop for Question<'_> {
 
 /// For the holder.
 impl State {
-    /// Lets this peer hold files for others, up to `room`. `None` turns it off
-    /// and frees every reservation; a room without strangers frees theirs. That
-    /// is on disk when this returns. A smaller room keeps what is there.
+    /// Lets this peer hold up to `room`. Turning it off drops reservations,
+    /// uploads and held copies. Turning off strangers drops theirs. Failed
+    /// deletions remain charged until cleanup. A smaller room keeps existing files.
     pub fn open_hold_room(&self, room: Option<HoldRoom>) -> Result<()> {
         let _peers = lock(&self.peers);
+        let mut shelf = match self.shelf() {
+            Ok(shelf) => shelf,
+            Err(_) if room.is_none() => {
+                self.storage().remove(ROOM)?;
+                self.remove_orphans(&Shelf::default())?;
+                lock(&self.strangers).placed.clear();
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
         if room.is_none() {
-            // Also a record that cannot be read.
-            self.storage().remove(ROOM)?;
-            lock(&self.strangers).placed.clear();
-            return Ok(());
+            shelf.retain(|_| false);
         }
-        let mut shelf = self.shelf()?;
         shelf.room = room;
         if room.is_some_and(|room| room.strangers_max_bytes.is_none()) {
             let known = self.known_senders(&shelf)?;
-            shelf.placed.retain(|placed| known.contains(&placed.sender));
+            shelf.retain(|placed| known.contains(&placed.sender));
         }
-        self.save_shelf(&shelf)
+        self.save_shelf(&mut shelf)
+    }
+
+    /// Drop a reservation, upload or held copy. Returns false if absent.
+    /// A file still awaiting deletion stays charged and cannot be served.
+    pub fn drop_hold(&self, sender: &str, id: &str) -> Result<bool> {
+        let _peers = lock(&self.peers);
+        let mut shelf = self.shelf()?;
+        let Some(at) = shelf.placed.iter().position(|p| p.is(sender, id)) else {
+            return Ok(false);
+        };
+        shelf.remove(at, false);
+        self.save_shelf(&mut shelf)?;
+        Ok(true)
     }
 
     /// The room that is open.
     pub fn hold_room(&self) -> Result<Option<HoldRoom>> {
+        let _peers = lock(&self.peers);
         Ok(self.shelf()?.room)
     }
 
     /// What this peer holds or reserves now, for everybody.
     pub fn hold_usage(&self) -> Result<HoldUsage> {
         let _peers = lock(&self.peers);
-        Ok(usage(self.live_shelf(crate::now_ms())?.placed.iter()))
+        Ok(usage(self.live_shelf(crate::now_ms())?.charged()))
     }
 
     fn shelf(&self) -> Result<Shelf> {
@@ -277,25 +409,56 @@ impl State {
     /// Hold `peers`. An ended reservation must stay gone if the clock moves again.
     fn live_shelf(&self, now_ms: u64) -> Result<Shelf> {
         let mut shelf = self.shelf()?;
-        let before = shelf.placed.len();
-        shelf.placed.retain(|p| p.lasts(now_ms));
-        if shelf.placed.len() != before {
-            self.save_shelf(&shelf)?;
+        let before = (shelf.placed.len(), shelf.ended.len());
+        self.check_files(&mut shelf)?;
+        let ticked = self.count_idle(&mut shelf, Instant::now());
+        shelf.retain(|p| {
+            p.lasts(now_ms)
+                || (now_ms < p.expires_at_ms
+                    && p.upload.as_ref().is_some_and(|u| {
+                        u.idle_ms < RESERVE_MS && lock(&self.uploads).writing.contains(&u.file)
+                    }))
+        });
+        shelf.ended.retain(|e| now_ms < e.expires_at_ms);
+        if ticked || !shelf.removing.is_empty() || (shelf.placed.len(), shelf.ended.len()) != before
+        {
+            self.save_shelf(&mut shelf)?;
         }
         Ok(shelf)
     }
 
-    fn save_shelf(&self, shelf: &Shelf) -> Result<()> {
+    fn save_shelf(&self, shelf: &mut Shelf) -> Result<()> {
+        if let Some(room) = shelf.room
+            && shelf.ended.len() > room.max_placements
+        {
+            let mut counts = HashMap::new();
+            let mut known = HashMap::new();
+            for e in &shelf.ended {
+                if !known.contains_key(&e.sender) {
+                    known.insert(e.sender.clone(), self.paired(&e.sender)?.is_some());
+                }
+            }
+            shelf.ended.reverse();
+            shelf.ended.retain(|e| {
+                let key = known[&e.sender].then(|| e.sender.clone());
+                let count = counts.entry(key).or_insert(0);
+                *count += 1;
+                *count <= room.max_placements
+            });
+            shelf.ended.reverse();
+        }
         self.put(ROOM, shelf)?;
+        self.finish_removal(shelf)?;
+        self.retire_rates(shelf);
         lock(&self.strangers)
             .placed
-            .retain(|(sender, id), _| shelf.placed.iter().any(|p| p.is(sender, id)));
+            .retain(|(sender, id), _| shelf.charged().any(|p| p.is(sender, id)));
         Ok(())
     }
 
     fn known_senders(&self, shelf: &Shelf) -> Result<HashSet<String>> {
         let mut known = HashSet::new();
-        for placed in &shelf.placed {
+        for placed in shelf.charged() {
             if self.paired(&placed.sender)?.is_some() {
                 known.insert(placed.sender.clone());
             }
@@ -307,10 +470,10 @@ impl State {
     pub(super) fn free_holding(&self, sender: &str) -> Result<()> {
         let mut shelf = self.shelf()?;
         let before = shelf.placed.len();
-        shelf.placed.retain(|placed| placed.sender != sender);
+        shelf.retain(|placed| placed.sender != sender);
         match shelf.placed.len() == before {
             true => Ok(()),
-            false => self.save_shelf(&shelf),
+            false => self.save_shelf(&mut shelf),
         }
     }
 
@@ -323,6 +486,14 @@ impl State {
         shelf: &Shelf,
     ) -> Result<std::result::Result<bool, HoldMessage>> {
         let denied = Err(asked.say(DENIED));
+        if asked.sender == from && shelf.pending(from, asked.hold_id) {
+            return Ok(Err(asked.say(FULL)));
+        }
+        if asked.sender == from
+            && let Some(state) = shelf.terminal(from, asked.hold_id)
+        {
+            return Ok(Err(asked.say(state)));
+        }
         let Some(room) = shelf.room.filter(|_| asked.sender == from) else {
             return Ok(denied);
         };
@@ -351,7 +522,7 @@ impl State {
     ) -> Result<bool> {
         let known = self.known_senders(shelf)?;
         let theirs = |p: &&Placed| !known.contains(&p.sender);
-        let theirs: Vec<_> = shelf.placed.iter().filter(theirs).collect();
+        let theirs: Vec<_> = shelf.charged().filter(theirs).collect();
         let of_sender = theirs.iter().filter(|p| p.sender == asked.sender).count();
         let seen = lock(&self.strangers);
         // One from before this process started counts for no address.
@@ -381,18 +552,26 @@ impl State {
         me: &str,
         from: &str,
         address: Option<IpAddr>,
-        clock: impl FnOnce() -> u64,
+        clock: impl Fn() -> u64,
     ) -> std::result::Result<Step<'_>, Error> {
+        if message.op == "commit" {
+            return self
+                .commit_upload(message, me, from, clock)
+                .map(Box::new)
+                .map(Step::Say);
+        }
         let _peers = lock(&self.peers);
         let now_ms = clock();
         if message.op != RESERVE {
-            return Ok(Step::Say(self.hold_looked(message, from, now_ms)?));
+            return Ok(Step::Say(Box::new(
+                self.hold_looked(message, from, now_ms)?,
+            )));
         }
         let asked = Asked::of(message).ok_or(Error::Unexpected)?;
         let shelf = self.live_shelf(now_ms)?;
         let known = match self.hold_admits(&asked, from, &shelf)? {
             Ok(known) => known,
-            Err(reply) => return Ok(Step::Say(reply)),
+            Err(reply) => return Ok(Step::Say(Box::new(reply))),
         };
         let mut question = None;
         if !known {
@@ -401,12 +580,12 @@ impl State {
             let may = counted && self.stranger_fits(&asked, address, &shelf)?;
             let mut seen = lock(&self.strangers);
             if !may || seen.asking.len() >= QUESTIONS || !seen.asking.insert(from.into()) {
-                return Ok(Step::Say(asked.say(FULL)));
+                return Ok(Step::Say(Box::new(asked.say(FULL))));
             }
             question = Some(Question(self, from.into()));
         }
         let Some(permission) = asked.permitted(me, now_ms) else {
-            return Ok(Step::Say(asked.say(DENIED)));
+            return Ok(Step::Say(Box::new(asked.say(DENIED))));
         };
         let request = HoldRequest {
             sender: from.into(),
@@ -415,8 +594,8 @@ impl State {
             any_holder: permission.holder == Holder::Any,
             sealed_bytes: asked.sealed_bytes,
             expires_at_ms: asked.expires_at_ms,
-            all: usage(shelf.placed.iter()),
-            of_sender: usage(shelf.placed.iter().filter(|p| p.sender == from)),
+            all: usage(shelf.charged()),
+            of_sender: usage(shelf.charged().filter(|p| p.sender == from)),
         };
         Ok(Step::Ask(request, question))
     }
@@ -458,13 +637,17 @@ impl State {
         if expires_at_ms <= now_ms {
             return no(DENIED);
         }
-        let used = usage(shelf.placed.iter());
+        let used = usage(shelf.charged());
         let bytes = used.bytes.saturating_add(asked.sealed_bytes);
-        // Nothing is uploaded yet, so the disk still has to take all of it.
+        let needed = shelf
+            .placed
+            .iter()
+            .map(Placed::unwritten)
+            .fold(asked.sealed_bytes, u64::saturating_add);
         let fits = shelf
             .room
             .is_some_and(|room| used.placements < room.max_placements && bytes <= room.max_bytes)
-            && free.is_some_and(|free| bytes <= free)
+            && free.is_some_and(|free| needed <= free)
             && (known || self.stranger_fits(&asked, address, &shelf)?);
         if !fits {
             return no(FULL);
@@ -479,10 +662,12 @@ impl State {
             permission: asked.permission.clone(),
             expires_at_ms,
             reserve_until_ms: expires_at_ms.min(now_ms.saturating_add(RESERVE_MS)),
+            made_ms: now_ms,
+            upload: None,
         };
         let reply = placed.reply(RESERVE);
         shelf.placed.push(placed);
-        self.save_shelf(&shelf)?;
+        self.save_shelf(&mut shelf)?;
         if !known {
             lock(&self.strangers)
                 .placed
@@ -504,16 +689,30 @@ impl State {
         let say = |state| HoldMessage::about(&message.op, hold_id, sender, state);
         let mut shelf = self.live_shelf(now_ms)?;
         let mine = |p: &Placed| sender == from && p.is(from, hold_id);
+        if sender == from && shelf.pending(from, hold_id) {
+            return if message.op == STOP {
+                Ok(say("pending"))
+            } else {
+                Err(crate::state::StateError::new("deletion pending").into())
+            };
+        }
         let Some(at) = shelf.placed.iter().position(mine) else {
-            return Ok(say(UNKNOWN));
+            let terminal = (sender == from)
+                .then(|| shelf.terminal(from, hold_id))
+                .flatten();
+            return Ok(say(terminal.unwrap_or(UNKNOWN)));
         };
         if message.op == STATUS {
             return Ok(shelf.placed[at].reply(STATUS));
         }
         debug_assert_eq!(message.op, STOP);
-        shelf.placed.remove(at);
-        self.save_shelf(&shelf)?;
-        Ok(say(STOPPED))
+        shelf.remove(at, true);
+        self.save_shelf(&mut shelf)?;
+        Ok(say(if shelf.pending(from, hold_id) {
+            "pending"
+        } else {
+            STOPPED
+        }))
     }
 
     /// One whole answer at `now_ms` with the app's `answer` and the `free` bytes
@@ -531,7 +730,7 @@ impl State {
             return Ok(None);
         }
         match self.hold_asked(message, me, from, None, || now_ms)? {
-            Step::Say(reply) => Ok(Some(reply)),
+            Step::Say(reply) => Ok(Some(*reply)),
             Step::Ask(..) => self
                 .hold_decided(message, me, (from, None), answer, free, || now_ms)
                 .map(|(reply, _)| Some(reply)),
@@ -613,7 +812,7 @@ mod tests {
             .hold_asked(message, &id(H), &sender, from, clock)
             .unwrap()
         {
-            Step::Say(reply) => reply,
+            Step::Say(reply) => *reply,
             Step::Ask(..) => {
                 let who = (sender.as_str(), from);
                 let free = Some(u64::MAX);
@@ -716,6 +915,65 @@ mod tests {
                 assert_eq!(ask(&state, &status, None, NOW), UNKNOWN);
             }
         }
+    }
+
+    #[test]
+    fn record_and_signature_each_have_ten_minutes_of_slack() {
+        let state = open(Some(10_000));
+        let made = NOW + 30;
+        assert_eq!(ask(&state, &reserve(10, "a"), None, made), RESERVED);
+        let shelf = state.shelf().unwrap();
+        let p = &shelf.placed[0];
+        let boundary = made - super::super::MAX_AHEAD_MS;
+        assert!(!p.uncertain(NOW, boundary));
+        assert!(p.uncertain(NOW, boundary - 1));
+        assert!(p.uncertain(made + 1, boundary));
+    }
+
+    #[test]
+    fn restarting_at_zero_cannot_renew_idle_time_or_the_byte_budget() {
+        let state = open(Some(10_000));
+        assert_eq!(ask(&state, &reserve(10, "a"), None, NOW), RESERVED);
+        let mut shelf = state.shelf().unwrap();
+        let p = &mut shelf.placed[0];
+        let mut u = Upload::default();
+        u.progress(50);
+        u.idle_ms = RESERVE_MS - 1;
+        for _ in 0..6 {
+            u.progress(0);
+            u.received += 50;
+            u.progress(50);
+            assert_eq!(u.idle_ms, RESERVE_MS - 1);
+        }
+        p.upload = Some(u.clone());
+        assert!(!p.lasts(NOW));
+        u.progress(100);
+        assert_eq!(u.idle_ms, 0);
+        u.digest = Some("00".repeat(32));
+        p.upload = Some(u);
+        assert!(p.lasts(NOW));
+    }
+
+    #[test]
+    fn terminal_history_has_one_bound_for_all_strangers() {
+        let state = open(Some(100));
+        pair(&state, 10);
+        let mut shelf = state.shelf().unwrap();
+        shelf.room.as_mut().unwrap().max_placements = 2;
+        for i in 1..=4 {
+            for sender in [10, 10 + i] {
+                shelf.ended.push(Ended {
+                    sender: id(sender),
+                    hold_id: i.to_string(),
+                    expires_at_ms: NOW + RESERVE_MS,
+                    stopped: true,
+                });
+            }
+        }
+        state.save_shelf(&mut shelf).unwrap();
+        let kept = state.shelf().unwrap().ended;
+        assert_eq!(kept.len(), 4);
+        assert!(kept.iter().all(|e| matches!(e.hold_id.as_str(), "3" | "4")));
     }
 
     #[test]

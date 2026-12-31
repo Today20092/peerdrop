@@ -7,7 +7,7 @@ use peerdrop::link::{Link, Mode};
 use peerdrop::token::{Grant, Policy, Token};
 use serde_json::{Value, json};
 
-use crate::home::{Home, now_ms, write_new};
+use crate::home::{Home, now_ms, write_secret};
 use crate::links::write_link;
 use crate::reply::{Exit, Reply, Result, unreadable};
 
@@ -184,14 +184,7 @@ fn create(home: &Home, args: CreateArgs) -> Result<Reply> {
     }
     // First the file: a token whose link nobody has is of no use.
     let written = write_link(&link, args.protocol);
-    write_new(&args.link_file, written.as_bytes()).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::AlreadyExists {
-            let message = format!("{} is there already", args.link_file.display());
-            let reply = Reply::fail(Exit::Failed, "link_file_exists", message);
-            return reply.with("file", args.link_file.display().to_string());
-        }
-        e.into()
-    })?;
+    write_secret(&args.link_file, written.as_bytes())?;
     let shared = args
         .text
         .map(|text| home.say_this("text", &token.id(), &text));

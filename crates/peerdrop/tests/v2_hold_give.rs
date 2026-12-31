@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{Fault, Receiver, SOON, profile, state_in, until};
+use common::{Fault, Receiver, SOON, profile, routed, state_in, until};
 use iroh::endpoint::{Connection, PortmapperConfig, RelayMode, presets};
 use iroh::{Endpoint, EndpointAddr, SecretKey};
 use n0_future::boxed::BoxFuture;
@@ -21,7 +21,7 @@ use peerdrop::v2::capability::X_PEERDROP_HOLD;
 use peerdrop::v2::hold::{
     HoldAnswer, HoldPlacement, HoldRequest, HoldRoom, HoldState, Holder, HolderChoice,
 };
-use peerdrop::v2::{self, Persistent, RoutePolicy, Session};
+use peerdrop::v2::{self, PathKind, Persistent, RoutePolicy, Session};
 use peerdrop::wire::{DeclineReason, Profile};
 use peerdrop::{
     Accepted, Error, FolderOptions, Host, Incoming, NodeOptions, ReceiveReport, Server,
@@ -466,6 +466,131 @@ fn is_reserved(placement: &HoldPlacement) -> bool {
     matches!(placement.state, HoldState::Reserved { .. })
 }
 
+fn upload_item() -> v2::hold::seal::Item {
+    v2::hold::seal::Item {
+        delivery_id: "delivery".into(),
+        item_id: "item".into(),
+        name: "private.txt".into(),
+        modified_ms: None,
+    }
+}
+
+#[tokio::test]
+async fn a_held_file_survives_restart_until_the_sender_stops_it() {
+    let (s, h) = sender_and_holder().await;
+    h.state().open_hold_room(Some(room(10 << 20))).unwrap();
+    h.state().set_hold_rate(None, Some(2 << 20)).unwrap();
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(&vec![77; 8 << 20]).unwrap();
+    let snapshot = v2::hold::Snapshot {
+        file: &mut file,
+        version: "v1",
+        item: &upload_item(),
+    };
+    let placed = s
+        .state()
+        .place_hold_file(
+            &id(S),
+            &id(HOLDER),
+            &id(R),
+            &snapshot,
+            now_ms() + 86_400_000,
+        )
+        .unwrap()
+        .unwrap();
+    let name = &placed.hold_id;
+    let (first, _) = s.meet(&h).await;
+    let cut = async {
+        until("a synced prefix near halfway", || {
+            h.state().hold_received(&id(S), name).unwrap().unwrap_or(0) >= 3 << 20
+        })
+        .await;
+        h.endpoint.close().await;
+    };
+    let sender_key = key(S);
+    let sending = first.upload_hold(s.state(), &sender_key, name, &snapshot);
+    let (interrupted, ()) = tokio::join!(sending, cut);
+    assert!(!matches!(interrupted, Ok(Some(p)) if p.state == HoldState::Held));
+    drop(first);
+    // Unlike in a dead process, both ends work on until they see the end: H writes
+    // what it paced, and S seals the rest of its segment.
+    until("the last work of the first upload", || {
+        [&s, &h].map(|d| Arc::strong_count(d.state())) == [1, 1]
+    })
+    .await;
+    let h = h.restart(None).await;
+    let kept = h.state().hold_received(&id(S), name).unwrap().unwrap();
+    assert!((1..placed.sealed_bytes).contains(&kept));
+    let (session, _) = s.meet(&h).await;
+    let result = session
+        .upload_hold(s.state(), &key(S), name, &snapshot)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.state, HoldState::Held);
+    assert_eq!(h.state().hold_usage().unwrap().held, 1);
+    assert_eq!(
+        h.state().hold_received(&id(S), name).unwrap(),
+        Some(placed.sealed_bytes)
+    );
+    let (s, h) = (s.restart(None).await, h.restart(None).await);
+    let (session, _) = s.meet(&h).await;
+    let result = session.settle_hold(s.state(), name).await.unwrap().unwrap();
+    assert_eq!(result.state, HoldState::Held);
+    assert!(s.state().stop_hold(name).unwrap());
+    let result = session.settle_hold(s.state(), name).await.unwrap().unwrap();
+    assert_eq!(result.state, HoldState::Gone);
+    assert_eq!(h.state().hold_usage().unwrap().bytes, 0);
+}
+
+/// §5.2, step 2: the holder has only a relay to S, which may carry control but
+/// no file. It declines before anything is on disk, and the room stays reserved.
+#[tokio::test]
+async fn an_upload_without_an_allowed_path_leaves_the_reservation_as_it_was() {
+    let (s, h) = sender_and_holder().await;
+    let node = routed(Some([S; 32]), RoutePolicy::DirectOnly).await;
+    let mut link = Link::new(id(HOLDER), Mode::Push);
+    link.addrs = h.endpoint.bound_sockets();
+    let session = node
+        .connect_v2_with(&link, SOON, Some(&profile()), &[X_PEERDROP_HOLD])
+        .await
+        .unwrap()
+        .keep(s.app.clone())
+        .unwrap();
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(&[77; 2048]).unwrap();
+    let snapshot = v2::hold::Snapshot {
+        file: &mut file,
+        version: "v1",
+        item: &upload_item(),
+    };
+    let ends = now_ms() + 3_600_000;
+    let placed = s
+        .state()
+        .place_hold_file(&id(S), &id(HOLDER), &id(R), &snapshot, ends)
+        .unwrap()
+        .unwrap();
+    let sender_key = key(S);
+    let upload = || session.upload_hold(s.state(), &sender_key, &placed.hold_id, &snapshot);
+
+    let sender = s.endpoint.id();
+    v2::see_paths_as(sender, Some(PathKind::PublicRelay));
+    let refused = upload().await;
+    v2::see_paths_as(sender, None);
+    assert!(
+        matches!(refused, Err(Error::Declined(DeclineReason::RoutePolicy))),
+        "{refused:?}"
+    );
+    let usage = h.state().hold_usage().unwrap();
+    assert_eq!((usage.placements, usage.held), (1, 0));
+    assert_eq!(usage.bytes, placed.sealed_bytes);
+    let private = h.home.path().join("state/uploads");
+    assert!(!private.exists());
+    assert!(is_reserved(&s.placement(&placed.hold_id)));
+    assert_eq!(upload().await.unwrap().unwrap().state, HoldState::Held);
+    assert!(private.exists());
+}
+
 #[tokio::test]
 async fn a_sender_asks_for_room_looks_and_stops_also_after_restarts() {
     let (mut s, mut h) = sender_and_holder().await;
@@ -671,7 +796,7 @@ sys.path.insert(0, str(Path.cwd()))
 from iroh import iroh_ffi as iroh
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer
-from peerdrop_py.v2 import persistent
+from peerdrop_py.v2 import persistent, seal
 from peerdrop_py.v2.holding import Choice
 from peerdrop_py.v2.room import Answer, Totals
 
@@ -726,6 +851,16 @@ async def main():
             peer.hold, peer.hold_free = yes, lambda: 2**40
         elif order == "taken":
             said = peer.room.taken()
+        elif order == "held":
+            said = peer.room.held()
+        elif order == "upload":
+            holder, recipient, ends = args
+            snapshot = seal.Snapshot("v1", seal.Item("delivery", "item", "private.txt", None))
+            with (Path(sys.argv[1]) / "generated").open("w+b") as source:
+                source.write(b"x" * 2048)
+                source.flush()
+                name = peer.placements.place_file(peer.id, holder, recipient, snapshot, source, ends)
+                said = await session.upload_hold(name, snapshot, source)
         elif order == "place":
             said = peer.placements.place(peer.id, *args)
         elif order == "stop":
@@ -940,6 +1075,11 @@ async fn rust_and_python_ask_each_other_for_room() {
                 assert_eq!(python.order(&json!(["settle_hold", about])), json!(wanted));
             }
             assert_eq!(rust.state().hold_usage().unwrap().placements, 1);
+            assert_eq!(
+                python.order(&json!(["upload", id(HOLDER), id(R), ends])),
+                json!("held")
+            );
+            assert_eq!(rust.state().hold_usage().unwrap().held, 1);
         } else {
             rust.pair(R);
             let (at_r, _at_s) = r.meet(&rust).await;
@@ -972,6 +1112,25 @@ async fn rust_and_python_ask_each_other_for_room() {
             assert_eq!(settle(&first).await.state, HoldState::Gone);
             assert!(is_reserved(&settle(&second).await));
             assert_eq!(python.order(&json!(["taken"])), json!([1, 6000]));
+            let mut file = tempfile::tempfile().unwrap();
+            file.write_all(&[77; 2048]).unwrap();
+            let snapshot = v2::hold::Snapshot {
+                file: &mut file,
+                version: "v1",
+                item: &upload_item(),
+            };
+            let placed = rust
+                .state()
+                .place_hold_file(&id(S), &there, &id(R), &snapshot, ends)
+                .unwrap()
+                .unwrap();
+            let outcome = session
+                .upload_hold(rust.state(), &key(S), &placed.hold_id, &snapshot)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(outcome.state, HoldState::Held);
+            assert_eq!(python.order(&json!(["held"])), json!(1));
         }
     }
 }

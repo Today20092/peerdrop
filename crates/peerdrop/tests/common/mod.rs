@@ -269,6 +269,11 @@ impl Dying {
 }
 
 impl Storage for Dying {
+    #[cfg(feature = "unstable-hold")]
+    fn hold_directory(&self) -> Option<std::path::PathBuf> {
+        self.files.hold_directory()
+    }
+
     fn load(&self, key: &str) -> state::Result<Option<String>> {
         self.files.load(key)
     }

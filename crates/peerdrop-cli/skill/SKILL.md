@@ -147,11 +147,14 @@ Done when `state` is `acknowledged` (sent: the other program says that it has th
 
 ## sendme
 
-To receive from a person who has the sendme program and no PeerDrop. Use it when the user names it or has such a ticket. It cannot send.
+For a person who has the sendme program and no PeerDrop. Use it when the user names it or has such a ticket, never as a fallback from a PeerDrop transfer. The ticket is a secret: leave its file unread.
 
-Let the user put the ticket in a file, then `peerdrop sendme receive --ticket ticket.txt --into ./inbox`. The ticket is a secret: leave the file unread. sendme has to run on the other device meanwhile.
+- Send: `peerdrop sendme send ./report.pdf --ticket-out ticket.txt --timeout 1h`. After `ready`, tell the user where the file is: they give the ticket to the other person while the command waits.
+- Receive: let the user put the ticket in a file, then `peerdrop sendme receive --ticket ticket.txt --into ./inbox`. sendme has to run on the other device meanwhile.
 
-Done when `state` is `arrived`. After `relay_not_allowed`, show the user the `relay` that the ticket names and ask before you allow it with `--relay`. It would see this device's address, but no file. `--direct` uses no relay.
+Done when `state` is `sent` or `arrived` (received). `sent` is no proof that anything was saved: never delete the originals because of it. After `unconfirmed`, first ask the user whether the files are there.
+
+After `relay_not_allowed`, show the user the `relay` that the ticket names and ask before you allow it with `--relay`. It would see this device's address, but no file. `--direct` uses no relay.
 
 ## Run a relay for other people
 

@@ -698,6 +698,19 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
+/// The same for a link or a ticket, in the file that the user named.
+pub fn write_secret(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_new(path, bytes).map_err(|error| match error.kind() {
+        io::ErrorKind::AlreadyExists => is_there(path),
+        _ => error.into(),
+    })
+}
+
+pub fn is_there(path: &Path) -> Reply {
+    let message = format!("{} is there already", path.display());
+    Reply::fail(Exit::Failed, "link_file_exists", message).with("file", path.display().to_string())
+}
+
 /// A record that stays as it is: what became of that transfer is not known.
 /// Not the parser's own words, which can repeat a link's secret.
 pub fn unreadable(id: &str, error: &dyn std::fmt::Display) -> Reply {

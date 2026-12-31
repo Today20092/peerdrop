@@ -125,9 +125,28 @@ Record the OS build, interfaces, policy, transfer result and capture summary for
 
 Checks are single tests. Rules are the [rules of the protocol by role](../conformance/rules-v2.md), and one rule may need many checks.
 
-## Make them again
+## Make the reports again
 
-You need [uv](https://docs.astral.sh/uv/), [Rust](https://rustup.rs) and a C compiler. From a clean checkout, run:
+A pull request that changes a protocol rule does not make these reports. It carries the new contract digest, matching vectors, and this page, `dashboard.md` and `badges/` made again from the old reports:
+
+```sh
+uv run --frozen --project interop/python python interop/python/compatibility.py --write-docs
+```
+
+An old report that passed then shows as `historical`. One that failed or is partial keeps that label, and the dashboard names the contract of each.
+
+Refresh the reports in one regular pull request of their own. The `compatibility` job, which runs on a pull request that touches the protocol or has the label `full-ci`, also makes them for its base, a commit of main. Take a run whose base has the current rules, copy its `base` reports (the `head` ones name a merge commit that is not on main) and run:
+
+```sh
+gh run download RUN_ID -n compatibility -D ../ci-reports
+cp ../ci-reports/base/*.json docs/protocol/compatibility/
+uv run --frozen --project interop/python python interop/python/compatibility.py --check-reports
+uv run --frozen --project interop/python python interop/python/compatibility.py --write-docs
+```
+
+`--check-reports` names every report made with another contract. A release tag runs it too, and publishes nothing while it fails.
+
+You can also make the reports locally. You need [uv](https://docs.astral.sh/uv/), [Rust](https://rustup.rs) and a C compiler. From a clean checkout, run:
 
 ```sh
 uv run --frozen --project interop/python python interop/python/compatibility.py
@@ -153,8 +172,8 @@ Each JSON file has the [format of the kit's report](../schema/conformance-report
 
 ## Compare a change with its base
 
-Every pull request runs the `compatibility` job of [the check workflow](../../../.github/workflows/check.yml).
-It makes the reports of the change and of the base revision, both with Chromium, and compares them with [compare.py](../../../interop/python/compare.py).
+Every ready pull request touching protocol code or docs (and any draft carrying `full-ci`) runs `compatibility-head` and `compatibility-base` side by side in [the check workflow](../../../.github/workflows/check.yml), then compares them in `compatibility`.
+The two report jobs build the reports of the change and of the base revision in parallel, both with Chromium (reusing cached base reports for the same base commit when available, except for forks), and `compatibility` compares them with [compare.py](../../../interop/python/compare.py).
 The job fails, which is the alert, when any of these happens:
 
 - A rule or a check passed in the base, and in the change it does not pass. Missing, `unsupported`, `incomplete` and by hand are not passes.

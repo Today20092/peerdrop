@@ -58,7 +58,7 @@ names were the same each time:
 
 Those 54 runs came after a fix. Before it about one in five whole deliveries was not seen as whole, because sendme
 leaves as soon as it has the last byte. With the fixed code 600 MB was `sent`, and a killed and resumed one was
-`Unproven`. The run between two PCs and the one with 1.5 GB are older than the fix.
+`Unproven`. The run between two PCs in this table and the one with 1.5 GB are older than the fix.
 
 Later that day the sender was fixed again: it could refuse a receiver that came back, and could miss the
 acknowledgement of a whole file ([#389](https://github.com/Today20092/peerdrop/issues/389)). The fixed code sent to the
@@ -71,7 +71,20 @@ a relay, and every file was the same afterwards:
 | A folder with a 500 MiB and an empty file, stopped with Ctrl-C after 60 MiB and started again 0.2 seconds later | `Unproven` |
 | The same, but killed, and started again 32 seconds later | `Unproven` |
 
-Not checked: files that go over a relay, and macOS.
+On one PC, `peerdrop sendme send`, built from the source, sent a folder with a 60 MB file, an empty one and a name
+with `ö` and `&` to the same `sendme receive`: once by a ticket with a public relay, and once with `--direct`. Both
+ended as `sent`, over a direct connection, and the bytes were the same. Between two Windows PCs the same command sent a
+folder with a 200 MB file by a ticket with a public relay and addresses. It took 8 seconds, over a direct connection, it
+ended as `sent`, and every SHA-256 matched.
+
+Files also arrive over a relay. For this check the crate's sender had no direct network at all, on the same PC as
+`sendme receive`, so every byte crossed one of iroh's public relays. Folders of 100 KB, 1 MB and 3 MB arrived the same
+at the same time, each `sent`, in 6, 23 and 65 seconds. The relay limits the rate: that is about 45 KB per second.
+10 MB did not arrive within the 80 seconds that sendme got (three times).
+
+These runs of the command and over a relay are older than the second fix.
+
+Not checked: macOS.
 
 ## The LocalSend crate and the command
 

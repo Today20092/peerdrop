@@ -1,0 +1,193 @@
+"""One negotiated §11.11 upload. Only the room owns the record and the file name."""
+
+import asyncio
+import os
+import secrets
+import threading
+import time
+from contextlib import contextmanager
+from blake3 import blake3
+
+from ..rules import Declined, ItemFailed, read_file_body
+from . import hold, seal
+from .holding import now_ms
+from .room import _key, _uncertain
+
+WINDOW = 8 * 1024 * 1024
+
+
+@contextmanager
+def stage(room, me, sender, request, offer, free, clock=now_ms):
+    now = clock()
+    totals, placed = room._load(now)
+    key = (sender, offer["x-peerdrop-hold"])
+    p = next((q for q in placed if _key(q) == key), None)
+    if not p or not request or _key(request) != key or "deleting" in p or "evidence" in p:
+        raise Declined("unauthorized")
+    r = p["request"]
+    if (
+        any(request.get(k) != v for k, v in r.items())
+        or offer["delivery_id"] != r["upload_id"]
+        or offer["items"][0]["size"] != r["sealed_bytes"]
+    ):
+        raise Declined("unauthorized")
+    try:
+        permission = hold.read_permission(r["permission"], r["recipient"])
+        seal.original(p["sealed_bytes"])
+    except hold.Invalid:
+        raise Declined("unauthorized") from None
+    if _uncertain(p, permission, now) or p.get("file") in room._writing:
+        raise Declined("busy")
+    if not room._permission(request, me, now) or not seal.usable(permission.seal_key):
+        raise Declined("unauthorized")
+    space = free()
+    if space is None or space < sum(q["sealed_bytes"] - q.get("offset", 0) for q in placed if "deleting" not in q):
+        raise Declined("storage_full")
+    if "file" not in p:
+        p.update(file=secrets.token_hex(16), offset=0, highest=0, idle=0, received=0)
+        fd = os.open(room.path(p), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.close(fd)
+        room._store(totals, placed)
+    path = room.path(p)
+    room._writing.add(p["file"])
+    room._idle.setdefault(p["file"], time.monotonic())
+    try:
+        with path.open("r+b", buffering=0) as file:
+            file.truncate(p["offset"])
+            yield Upload(room, p, file, clock)
+    finally:
+        room._writing.discard(p["file"])
+
+
+class Upload:
+    def __init__(self, room, p, file, clock):
+        self.room, self.key, self.clock = room, _key(p), clock
+        self.name, self.file, self.offset = p["file"], file, p["offset"]
+        self.path = room.path(p)
+        self.size = p["sealed_bytes"]
+        self.credit = 0
+        self.dirty = False
+
+    def _update(self, more=False, digest=None):
+        totals, placed = self.room._load(self.clock())
+        p = next((p for p in placed if p.get("file") == self.name), None)
+        if not p or self.name not in self.room._writing:
+            raise ItemFailed("not_saved")
+        p["received"] -= self.credit
+        if digest is not None and self.offset != self.size:
+            raise ItemFailed("not_received")
+        credit = min(WINDOW, self.size - self.offset, 3 * self.size - p["received"]) if more else 0
+        p["received"] += credit
+        p["synced_bytes"] = p.get("synced_bytes", 0) + max(0, self.offset - p["offset"])
+        p["offset"] = self.offset
+        if self.offset > p["highest"]:
+            p["highest"] = self.offset
+            p["idle"] = 0
+        if self.dirty:
+            self.room._idle[self.name] = time.monotonic()
+        p.pop("digest", None)
+        if digest is not None:
+            p["digest"] = digest
+        self.room._store(totals, placed)
+        self.credit = credit
+        self.dirty = False
+        self.checkpoint_at = time.monotonic()
+
+    async def checkpoint(self, more=False, digest=None):
+        if self.dirty or digest is not None:
+            await asyncio.to_thread(os.fsync, self.file.fileno())
+        self._update(more, digest)
+
+    async def _pace(self, n):
+        room = self.room
+        now = time.monotonic()
+        when = now
+        for key in (None, self.key):
+            if rate := room.rates.get(key):
+                start = max(now - 0.1, room._turns.get(key, now))
+                room._turns[key] = start + n / rate
+                when = max(when, start)
+        if when > now:
+            await asyncio.sleep(when - now)
+
+    async def receive(self, header, stream, item, prefix):
+        if (
+            header.mode
+            or header.zstd
+            or header.item != "0"
+            or header.offset not in (0, self.offset)
+            or header.body_len != self.size - header.offset
+        ):
+            raise ItemFailed("not_received")
+        if not header.offset:
+            self.offset = 0
+            self._update()
+            self.file.truncate()
+        self.file.seek(self.offset)
+        hasher = prefix if self.offset else blake3()
+        self._update(more=True)
+
+        async def read(n):
+            payload = self.offset < self.size
+            remaining = self.checkpoint_at + 1 - time.monotonic()
+            if (self.dirty and remaining <= 0) or (payload and not self.credit):
+                await self.checkpoint(more=payload)
+            if payload:
+                if not self.credit:
+                    raise ItemFailed("not_received")
+                rate = min(self.room.rates.get(k, 4 * n) for k in (None, self.key))
+                n = min(n, self.credit, rate // 4)
+            receiving = asyncio.create_task(stream.read(n))
+            try:
+                if self.dirty and not (await asyncio.wait({receiving}, timeout=remaining))[0]:
+                    await self.checkpoint(more=payload)
+                data = await receiving
+            finally:
+                receiving.cancel()
+            if payload:
+                await self._pace(len(data))
+            return data
+
+        def write(data):
+            if self.name not in self.room._writing or self.file.write(data) != len(data):
+                raise ItemFailed("not_saved")
+            self.offset += len(data)
+            self.credit -= len(data)
+            self.dirty = True
+
+        try:
+            await read_file_body(read, header.body_len, item, header.offset, hasher, write)
+        except BaseException:
+            if self.name in self.room._writing and (self.dirty or self.credit):
+                await self.checkpoint()
+            raise
+        await self.checkpoint(digest=hasher.hexdigest())
+
+
+class SealedReader:
+    """The standard §7.2 reader rehashes a prefix. Python recomputes its segments on demand."""
+
+    def __init__(self, segments):
+        self.segments = segments
+        self._reading = threading.Lock()  # a cancelled read goes on in its thread, and `close` waits for it
+        self.seek(0)
+
+    def seek(self, offset):
+        if offset:
+            raise OSError("only restart at zero")
+        self.iterator = self.segments()
+        self.remaining = b""
+
+    def read(self, n):
+        with self._reading:
+            if not self.remaining:
+                try:
+                    self.remaining = next(self.iterator, b"")
+                except (ValueError, OSError) as e:
+                    raise OSError("sealed source changed") from e
+            data, self.remaining = self.remaining[:n], self.remaining[n:]
+            return data
+
+    def close(self):
+        with self._reading:
+            self.iterator.close()

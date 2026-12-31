@@ -1,0 +1,495 @@
+"""Upload §11.11 with generated files and a controllable clock."""
+
+import asyncio
+import json
+import os
+import threading
+from time import perf_counter
+from io import BytesIO
+
+import pytest
+from blake3 import blake3
+from test_v2_seal import DAY, H, S, SENDER, VERSION, setup
+
+from peerdrop_py.rules import Declined, ItemFailed, Malformed
+from peerdrop_py.v2 import frames, holding, messages, offer, room, upload
+from peerdrop_py.v2.data import Header
+
+
+class Stream:
+    def __init__(self, data):
+        self.read_from = BytesIO(data)
+
+    async def read(self, n):
+        return self.read_from.read(n)
+
+
+def test_slow_steady_upload_outlives_idle_limit(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    clock = SimpleNamespace(seconds=0)
+    clock.monotonic = lambda: clock.seconds
+    monkeypatch.setattr(room, "time", clock)
+    monkeypatch.setattr(upload, "time", clock)
+    holder = room.Room(tmp_path / "h")
+    holder.open(room.Totals(2**30, 4, 2**20))
+    now = holding.now_ms()
+
+    class Steady(Stream):
+        async def read(self, n):
+            clock.seconds += 0.5
+            if clock.seconds % 30 == 0:
+                assert holder.taken(now)[0] == 1
+            return await super().read(min(n, 16))
+
+    async def run():
+        with (tmp_path / "source").open("w+b") as f:
+            f.write(b"x" * 30_000)
+            f.flush()
+            _, _, id, ask, _ = setup(tmp_path / "s", f)
+        raw = b"s" * ask["sealed_bytes"]
+        item = {"id": "0", "kind": "file", "path": "0", "size": len(raw)}
+        marked = {"delivery_id": ask["upload_id"], "x-peerdrop-hold": id, "items": [item]}
+
+        async def yes(_):
+            return room.Answer("yes")
+
+        def free():
+            return 2**40
+
+        reply, _ = await holder.answer(ask, H, S, "127.0.0.1", yes, free, lambda: now)
+        assert reply and reply["state"] == "reserved"
+        with upload.stage(holder, H, S, ask, marked, free, lambda: now) as writer:
+            stream = Steady(raw + blake3(raw).digest())
+            await writer.receive(Header("t", "0", 0, len(raw)), stream, item, None)
+        assert clock.seconds * 1000 > room.LASTS
+        assert holder.received(S, id) == len(raw)
+
+    asyncio.run(run())
+
+
+def test_unpairing_ends_an_upload_at_once(tmp_path):
+    from peerdrop_py.v2.trust import Trust
+
+    trust = Trust(tmp_path / "h")
+    trust.pin(S, [], "a phone")
+    holder = trust.room
+    holder.open(room.Totals(2**30, 4))
+    now = holding.now_ms()
+
+    class Unpairs(Stream):
+        async def read(self, n):
+            if self.read_from.tell() == 16:
+                assert trust.unpair(S)
+            return await super().read(min(n, 16))
+
+    async def run():
+        with (tmp_path / "source").open("w+b") as f:
+            f.write(b"x" * 1000)
+            f.flush()
+            _, _, id, ask, _ = setup(tmp_path / "s", f)
+        size = ask["sealed_bytes"]
+        item = {"id": "0", "kind": "file", "path": "0", "size": size}
+        marked = {"delivery_id": ask["upload_id"], "x-peerdrop-hold": id, "items": [item]}
+
+        async def yes(_):
+            return room.Answer("yes")
+
+        def free():
+            return 2**40
+
+        reply, _ = await holder.answer(ask, H, S, "127.0.0.1", yes, free, lambda: now)
+        assert reply and reply["state"] == "reserved"
+        with upload.stage(holder, H, S, ask, marked, free, lambda: now) as writer:
+            with pytest.raises(ItemFailed, match="not_saved"):
+                await writer.receive(Header("t", "0", 0, size), Unpairs(b"s" * size), item, None)
+            assert writer.offset == 16
+        assert holder.taken(now) == (0, 0)
+        assert not writer.path.exists()
+
+    asyncio.run(run())
+
+
+def test_upload_and_commit(tmp_path, monkeypatch):
+    async def run():
+        with (tmp_path / "source").open("w+b") as f:
+            f.write(b"generated" * 4096)
+            f.flush()
+            s, _, id, ask, reply = setup(tmp_path / "sender", f)
+            out = BytesIO()
+            evidence = s.seal_file(id, SENDER, VERSION, f, out)
+        raw = out.getvalue()
+        digest = blake3(raw)
+        now = holding.now_ms()
+        older = now - 2 * 365 * DAY
+        msg = {"sender": S, "hold_id": id}
+        commit = {
+            **msg,
+            "op": "commit",
+            "upload_id": ask["upload_id"],
+            "standby": False,
+            "sealed_blake3": digest.hexdigest(),
+            **evidence,
+        }
+        item = {"id": "0", "kind": "file", "path": "0", "size": len(raw)}
+
+        def checked(raw):
+            return offer.offer(frames.parse(json.dumps(raw).encode()))
+
+        marked = checked(
+            {
+                "type": "offer",
+                "transfer_id": "t",
+                "delivery_id": ask["upload_id"],
+                "x-peerdrop-hold": id,
+                "items": [item],
+            }
+        )
+        assert "x-peerdrop-hold" in messages.needs(marked)
+        with pytest.raises(Malformed):
+            checked(marked | {"items": [item | {"mime": "text/plain"}]})
+
+        def restart():
+            return room.Room(tmp_path / "holder")
+
+        def free():
+            return 2**40
+
+        async def yes(_):
+            return room.Answer("yes", reply["expires_at_ms"])
+
+        async def answer(request, at=now):
+            said, _ = await restart().answer(request, H, S, "127.0.0.1", yes, free, lambda: at)
+            assert said
+            return said["state"]
+
+        def stage(at=now, request=ask):
+            return upload.stage(restart(), H, S, request, marked, free, lambda: at)
+
+        def header(offset=0):
+            return Header("t", "0", offset, len(raw) - offset)
+
+        restart().open(room.Totals(2**30, 4, 2**20))
+        status = msg | {"op": "status"}
+        stop = msg | {"op": "stop"}
+        assert await answer(commit) == "unknown"
+        assert await answer(ask) == "reserved"
+        with pytest.raises(Declined), stage(request=None):
+            pass
+        half = len(raw) // 2
+        for attempt in range(6):
+            with stage() as writer, pytest.raises(ItemFailed):
+                await writer.receive(header(), Stream(raw[:half]), item, None)
+            if attempt < 5:
+                assert restart().received(S, id) == (attempt + 1) * half
+        assert await answer(status) == "unknown"
+        assert await answer(ask) == "reserved"
+        with stage() as writer, pytest.raises(ItemFailed):
+            await writer.receive(header(), Stream(raw[:half]), item, None)
+        assert await answer(status, now - 1) == "partial"
+        assert await answer(status, older) == "partial"
+        with pytest.raises(Declined, match="busy"), stage(older):
+            pass
+        with stage(now - 1) as writer:
+            assert writer.offset == half
+            prefix = blake3(writer.path.read_bytes())
+            await writer.receive(header(half), Stream(raw[half:] + digest.digest()), item, prefix)
+            path = writer.path
+        assert await answer(commit, older) == "partial"
+        assert await answer(commit) == "held"
+        for at in (now - 1, older, now + room.LASTS):
+            assert await answer(status, at) == "held"
+            assert await answer(commit, at) == "held"
+            assert path.read_bytes() == raw
+        assert await answer(commit | {"envelope": "wrong"}) == "denied"
+        assert restart().held() == 1
+        assert restart().received(S, id) == len(raw)
+        with monkeypatch.context() as patch:
+
+            def blocked(*args, **kwargs):
+                raise PermissionError
+
+            patch.setattr(type(path), "unlink", blocked)
+            assert await answer(stop) == "pending"
+            assert restart().taken(now) == (1, len(raw))
+        assert await answer(stop) == "stopped"
+        assert not path.exists()
+        assert await answer(stop) == "stopped"
+        assert await answer(commit, reply["expires_at_ms"]) == "unknown"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("stop", ["revoke", "cancel", "denied", "lost"])
+def test_restart_after_commit(tmp_path, stop):
+    from peerdrop_py.v2 import hold
+
+    with (tmp_path / "source").open("w+b") as f:
+        f.write(b"abc" * 1024)
+        f.flush()
+        s, r, id, ask, reply = setup(tmp_path, f)
+
+        def reader():
+            return upload.SealedReader(lambda: s.segments(id, SENDER, VERSION, f))
+
+        interrupted = reader()
+        first = interrupted.read(111)
+        interrupted.close()
+        resumed = reader()
+        assert resumed.read(111) == first
+        sealed = first + resumed.read(8192)
+        assert resumed.read(1) == b""
+        commit = s.commit(id)
+        assert commit and commit["sealed_blake3"] == blake3(sealed).hexdigest()
+    now = holding.now_ms()
+    behind = now - 2 * 365 * DAY
+    reopened = room.Placements(tmp_path)
+    status = reopened.due(id, behind)
+    assert status and status["op"] == "status"
+    assert reopened.commit(id, behind) == commit
+    if stop == "lost":
+        assert reopened.heard(status, reply | {"op": "status"})
+        assert reopened.all()[id]["state"] == "unconfirmed"
+        assert (reopened.due(id) or {})["op"] == "status"
+        return
+    if stop == "denied":
+        assert reopened.heard(commit, reply | {"op": "commit", "state": "denied"})
+    else:
+        said = reply | {
+            "op": "status",
+            "state": "held",
+            "upload_id": ask["upload_id"],
+            "sealed_blake3": commit["sealed_blake3"],
+        }
+        assert not reopened.heard(status, said | {"sealed_blake3": "00" * 32})
+        assert reopened.heard(status, said)
+        other = s.place(S, H, ask["recipient"], 16, now + 60 * DAY)
+        assert other
+        s.stop(other, now + 40 * DAY)
+        assert s.all(now + 40 * DAY)[id]["state"] == "unconfirmed"
+        again = room.Placements(tmp_path)
+        assert again.all()[id]["state"] == "held"
+        assert again.due(id, behind) == status
+        if stop == "revoke":
+            permission = hold.read_permission(ask["permission"], ask["recipient"])
+            r.answer({"op": "revoke", "permission_id": permission.permission_id}, S, ask["recipient"], True, behind)
+        else:
+            again.stop(id, behind)
+    assert (room.Placements(tmp_path).due(id, behind) or {})["op"] == "stop"
+
+
+def test_a_stop_while_the_worker_saves_its_proof_is_kept(tmp_path, monkeypatch):
+    with (tmp_path / "source").open("w+b") as f:
+        f.write(b"abc")
+        f.flush()
+        s, _, id, _, _ = setup(tmp_path, f)
+        store, stopping = room.Placements._store, threading.Thread(target=s.stop, args=(id,))
+
+        def slow(self, sent):
+            if "evidence" in sent[id] and threading.current_thread() is not stopping:
+                stopping.start()
+                stopping.join(0.3)  # it waits for this step, or writes in the middle of it
+            store(self, sent)
+
+        monkeypatch.setattr(room.Placements, "_store", slow)
+        reader = upload.SealedReader(lambda: s.segments(id, SENDER, VERSION, f))
+        while reader.read(8192):
+            pass
+        stopping.join()
+    assert s.all()[id]["state"] == "stopping"
+
+
+def test_closing_a_sealed_reader_waits_for_a_read(tmp_path):
+    with (tmp_path / "source").open("w+b") as f:
+        f.write(b"abc")
+        f.flush()
+        s, _, id, _, _ = setup(tmp_path, f)
+        reading, go_on = threading.Event(), threading.Event()
+
+        class Slow:
+            def __getattr__(self, name):
+                return getattr(f, name)
+
+            def read(self, n):
+                reading.set()
+                go_on.wait(5)
+                return f.read(n)
+
+        reader = upload.SealedReader(lambda: s.segments(id, SENDER, VERSION, Slow()))
+        worker = threading.Thread(target=reader.read, args=(8192,))
+        worker.start()
+        assert reading.wait(5)
+        threading.Timer(0.2, go_on.set).start()
+        try:
+            reader.close()
+        finally:
+            go_on.set()
+            worker.join()
+    assert s.all()[id]["state"] == "reserved"
+
+
+def connected_room(home, sender, holder):
+    from test_v2_holding import R, SEED, pair
+    from test_v2_hold_room import yes
+
+    pair(holder, sender)
+    holder.room.open(room.Totals(3 << 30, 10))
+    holder.hold = yes
+    holder.hold_free = lambda: 4 << 30
+    recipient = holding.Holding(home / "r")
+    recipient.choose(R, sender.id, holding.Choice((holder.id,), False, 2 << 30))
+    allow = recipient.due(SEED, R, sender.id, False)[0]
+    assert sender.holds.answer(allow, sender.id, R, True)["state"] == "stored"
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_resume_after_disconnect_and_missing_commit_response(tmp_path, monkeypatch):
+    from test_v2_holding import R, device, meet, run
+    from test_v2_hold_room import yes
+    from peerdrop_py.v2 import persistent, seal
+
+    async def transfer(source):
+        async with device(tmp_path / "s") as s:
+            sender = s[0]
+            async with device(tmp_path / "h") as h:
+                holder = h[0]
+                connected_room(tmp_path, sender, holder)
+                id = sender.placements.place_file(sender.id, holder.id, R, VERSION, source, holding.now_ms() + DAY)
+                ours, theirs = await meet(s, h)
+                checkpoint = upload.Upload.checkpoint
+
+                async def interrupt(stage, more=False, digest=None):
+                    if more and stage.offset == upload.WINDOW:
+                        await checkpoint(stage)
+                        theirs.conn.close(frames.DONE, b"")
+                        raise ItemFailed("not_received")
+                    await checkpoint(stage, more, digest)
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(upload.Upload, "checkpoint", interrupt)
+                    assert await ours.upload_hold(id, VERSION, source) is None
+                await ours.end()
+                assert holder.room.received(sender.id, id) == upload.WINDOW
+                assert holder.room.held() == 0
+
+            async with device(tmp_path / "h") as h:
+                holder = h[0]
+                holder.hold = yes
+                holder.hold_free = lambda: 4 << 30
+                ours, _ = await meet(s, h)
+                say = persistent.Control.say
+                lost = []
+
+                async def drop_held(stream, message):
+                    if message.get("op") == "commit" and message.get("state") == "held":
+                        lost.append(True)
+                        return
+                    await say(stream, message)
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(persistent.Control, "say", drop_held)
+                    assert await ours.upload_hold(id, VERSION, source) is None
+                assert lost == [True] and holder.room.held() == 1
+                assert holder.room.received(sender.id, id) == seal.sealed_bytes(2 * upload.WINDOW)
+                assert sender.placements.due(id)["op"] == "status"
+                assert await ours.settle_hold(id) == "held"
+                await ours.end()
+
+    with (tmp_path / "source").open("w+b") as source:
+        source.write(b"a" * (2 * upload.WINDOW))
+        source.flush()
+        run(transfer(source))
+
+
+@pytest.mark.usefixtures("loopback_only")
+@pytest.mark.parametrize("why", ["route_policy", "too_large"])
+def test_an_upload_keeps_to_the_routes_and_caps_of_any_offer(tmp_path, monkeypatch, why):
+    from test_v2_holding import R, device, meet, run
+    from peerdrop_py.v2 import receive, route
+
+    kinds, events = route._kinds, []
+
+    async def transfer(source):
+        async with device(tmp_path / "s") as s, device(tmp_path / "h") as h:
+            sender, holder = s[0], h[0]
+            sender.route_policy = "direct_only"
+            holder.report = events.append
+            connected_room(tmp_path, sender, holder)
+            id = sender.placements.place_file(sender.id, holder.id, R, VERSION, source, holding.now_ms() + DAY)
+            ours, _ = await meet(s, h)
+
+            def relayed(conn):
+                # Only the holder sees a relay, which may carry control but no file.
+                return ["public_relay"] if conn.remote_id().to_bytes().hex() == sender.id else kinds(conn)
+
+            with monkeypatch.context() as patch:
+                if why == "route_policy":
+                    patch.setattr(route, "_kinds", relayed)
+                    patch.setattr(route, "CONTROL_PATH", 0.3)
+                else:
+                    patch.setattr(receive, "over_a_cap", lambda items, limits: True)
+                assert await ours.upload_hold(id, VERSION, source) is None
+            assert [e["reason"] for e in events if e["event"] == "declined"] == [why]
+            [placed] = holder.room._load()[1]
+            assert "file" not in placed and not list(holder.room.folder.glob("*.sealed"))
+            assert await ours.settle_hold(id) == "reserved"
+            assert await ours.upload_hold(id, VERSION, source) == "held"
+            await ours.end()
+
+    with (tmp_path / "source").open("w+b") as source:
+        source.write(b"a" * 4096)
+        source.flush()
+        run(transfer(source))
+
+
+@pytest.mark.usefixtures("loopback_only")
+def test_a_packed_stream_that_was_not_agreed_ends_the_session(tmp_path, monkeypatch):
+    from test_v2_holding import R, device, meet, run
+    from peerdrop_py.v2 import send
+
+    async def transfer(source):
+        async with device(tmp_path / "s") as s, device(tmp_path / "h") as h:
+            sender, holder = s[0], h[0]
+            connected_room(tmp_path, sender, holder)
+            id = sender.placements.place_file(sender.id, holder.id, R, VERSION, source, holding.now_ms() + DAY)
+            ours, _ = await meet(s, h)
+            monkeypatch.setattr(send, "Header", lambda *args, **kwargs: Header(*args, **kwargs | {"zstd": True}))
+            assert await ours.upload_hold(id, VERSION, source) is None
+            await asyncio.wait_for(ours.conn.closed(), 10)  # §7.1: not only this upload
+
+    with (tmp_path / "source").open("w+b") as source:
+        source.write(b"a" * 4096)
+        source.flush()
+        run(transfer(source))
+
+
+@pytest.mark.usefixtures("loopback_only")
+@pytest.mark.skipif(os.environ.get("PEERDROP_HOLD_GIB") != "1", reason="opt in to the 1 GiB comparison")
+def test_compare_ordinary_and_held_gib(tmp_path):
+    from test_v2_holding import R, device, meet
+
+    path = tmp_path / "generated"
+    with path.open("wb") as f:
+        for _ in range(1024):
+            f.write(os.urandom(1 << 20))
+
+    async def compare():
+        async with device(tmp_path / "s") as s, device(tmp_path / "h") as h:
+            sender, holder = s[0], h[0]
+            connected_room(tmp_path, sender, holder)
+            holder.inbox, holder.ask = tmp_path / "inbox", lambda offer: asyncio.sleep(0, True)
+            ours, _ = await meet(s, h)
+            start = perf_counter()
+            sent = await ours.push([path])
+            direct = perf_counter() - start
+            assert [i["status"] for i in sent["items"]] == ["saved"]
+            with path.open("rb") as source:
+                start = perf_counter()
+                id = sender.placements.place_file(sender.id, holder.id, R, VERSION, source, holding.now_ms() + DAY)
+                assert await ours.upload_hold(id, VERSION, source) == "held"
+                held = perf_counter() - start
+            assert holder.room.held() == 1
+            print(f"1 GiB ordinary {direct:.3f}s, held {held:.3f}s")
+            await ours.end()
+
+    asyncio.run(compare())

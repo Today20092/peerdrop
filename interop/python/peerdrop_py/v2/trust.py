@@ -30,6 +30,11 @@ class Trust(Records):
 
     kind = "peers"
 
+    def __init__(self, home):
+        super().__init__(home)
+        self.room = Room(home)  # the only one of this home: it knows what is being written now
+        self.room.trust = self
+
     def peers(self) -> list[dict]:
         """Every peer that was paired once, also those unpaired since."""
         # A record removed since the glob is left out.
@@ -66,7 +71,7 @@ class Trust(Records):
             try:
                 Holding(self.folder.parent).end_trust(id)
             finally:
-                Room(self.folder.parent).free(id)
+                self.room.free(id)
         finally:
             if record := self.paired(id):
                 self._write(id, record | {"trust": "revoked", "revoked": time.time()})

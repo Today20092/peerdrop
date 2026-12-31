@@ -4,6 +4,7 @@ address before the rest of it is read, and asks nobody else for anything."""
 import base64
 import hashlib
 import json
+import os
 import re
 import threading
 from http.server import BaseHTTPRequestHandler
@@ -148,7 +149,7 @@ def test_a_page_opens_the_link_in_its_fragment():
             try:
                 browser = playwright.chromium.launch()  # the headless shell can be installed on its own
             except PlaywrightError as error:
-                if "Executable doesn't exist" not in str(error):
+                if "Executable doesn't exist" not in str(error) or os.environ.get("CI"):
                     raise
                 pytest.skip("no headless shell: uv run playwright install --only-shell chromium, in interop/python")
             browser.new_page().goto(home + "/", wait_until="commit")

@@ -55,7 +55,7 @@ APP_INTERFACE = json.loads((ROOT / "docs/bindings/application-v1.json").read_tex
 # What the tests of each program did not show. The reports say what they did.
 LIMITS = {
     "peerdrop-py": "Reference peer. Asks for ranges only up to 4 MiB",
-    "peerdrop-cli": "This report is from Windows. No role report from macOS",
+    "peerdrop-cli": "No role report from macOS",
     "clean-room-sender": "Failed checks. A trial, not for use",
     "clean-room-receiver": "Failed checks. A trial, not for use",
     "browser-durable": "Needs a relay. Private browser storage, which the browser may delete",
@@ -109,7 +109,7 @@ EXPERIMENTS = {
     "x-preview": ("pictures up to 40 KiB", "fetch"),
     "x-compress-zstd": ("requires zstd", None),
     "x-relay-list": ("security review pending", None),
-    "x-peerdrop-hold": ("the signed statements only, security review pending", None),
+    "x-peerdrop-hold": ("through encrypted hand-off, pickup pending, security review pending", None),
     "x-small-batch": ("field measurements pending", None),
     "x-text-intent": ("a hint for apps, no switch in the command", None),
     "x-content-reuse": ("draft", "bao_ranges"),

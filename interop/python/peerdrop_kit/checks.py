@@ -413,6 +413,10 @@ def vectors():
         ("different digest", dict(digest="00" * 32)),
     ):
         yield hold("hold_proof", {"name": name, **proof, **change}, *proof, expected={"valid": not change})
+    for kind, cases in holds["upload_frames"].items():
+        for index, message in enumerate(cases):
+            case = {"name": f"{kind} {index}", "message": message}
+            yield hold("hold_frame", case, "message", expected={"valid": kind != "malformed"})
     for case in holds["conversations"]:
         steps = [{k: step[k] for k in ("message", "now_ms")} for step in case["steps"]]
         input = {"name": case["name"], "recipient": recipient, "sender": sender, "steps": steps}

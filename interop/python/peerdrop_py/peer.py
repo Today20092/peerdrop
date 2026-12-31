@@ -27,7 +27,7 @@ from .v2 import frames as v2
 from .v2 import route
 from .v2.code import Codes
 from .v2.holding import Holding
-from .v2.room import Answer, Placements, Room
+from .v2.room import Answer, Placements
 from .v2.session import race
 from .v2.trust import Trust
 from .v2 import receive as receive_v2
@@ -489,8 +489,7 @@ class Peer:
         self.holds = Holding(store.home)
         # As a holder: `room.open` turns it on. async (room.Request) -> room.Answer, asked after every
         # check, and `hold_free`, the bytes free where it would hold files, or None if unknown: no room.
-        self.room = Room(store.home)
-        self.room.trust = self.trust
+        self.room = self.trust.room
         self.hold = _denied
         self.hold_free = lambda: None
         self.placements = Placements(store.home)  # as a sender, what it asked of holders
@@ -678,10 +677,12 @@ class Peer:
     async def serve(self):
         # Soon after the start: a person may move or change a file later.
         recovering = asyncio.create_task(self._recover())
+        holding = asyncio.create_task(self.room.maintain())
         try:
             await self._accept()
         finally:
             recovering.cancel()
+            holding.cancel()
 
     async def _accept(self):
         while incoming := await self.endpoint.accept_next():

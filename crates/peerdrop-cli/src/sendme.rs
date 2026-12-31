@@ -1,23 +1,57 @@
-//! `sendme`: receives from the sendme program, over the adapter
-//! `peerdrop-sendme`. None of it is PeerDrop: a ticket is no PeerDrop link, and
-//! there is no `retry`.
+//! `sendme`: exchanges files with the sendme program, over the adapter
+//! `peerdrop-sendme`. None of it is PeerDrop: a ticket is no PeerDrop link,
+//! there is no `retry`, and sendme never says that it saved anything.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use iroh::endpoint::{RelayMode, presets};
 use iroh::{Endpoint, RelayMap, RelayUrl};
 use peerdrop::wire::DeclineReason;
-use peerdrop::{Accepted, Cancel, Folder, FolderOptions};
-use peerdrop_sendme::{Error, Ticket};
+use peerdrop::{Accepted, Cancel, Event, Events, Folder, FolderOptions, SendEnd};
+use peerdrop_sendme::{Error, SendReport, Sent, Ticket};
+use serde_json::json;
 
+use crate::home::write_secret;
 use crate::links::read_ticket;
-use crate::localsend::arrived;
+use crate::localsend::{acknowledged, arrived, files_alone};
 use crate::reply::{APPROVAL, Exit, Reply, Result, declined};
-use crate::transfer::with_path;
+use crate::serve::say;
+use crate::transfer::{with_left_out, with_path};
 use crate::wormhole::Bounds;
 
 #[derive(Debug, clap::Subcommand)]
 pub enum SendmeCommand {
+    /// Make a sendme ticket and send files to whoever has it
+    ///
+    /// The first line says that the ticket is in its file, and the last one how
+    /// it ended. Whoever has the ticket can fetch the files while this runs, and
+    /// sees the addresses of this device. Send it only to the person who should
+    /// get them. sendme takes it on its command line, where other programs on
+    /// that device can read it.
+    ///
+    /// sendme never says that it saved anything: do not delete the originals
+    /// because of `sent`.
+    ///
+    /// Example: peerdrop sendme send ./report.pdf --ticket-out ticket.txt --timeout 1h
+    Send {
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+        /// A new file for the ticket, which only you can read. One that is there
+        /// is not replaced
+        #[arg(long, value_name = "TICKET_FILE")]
+        ticket_out: PathBuf,
+        /// Use this relay, and not one of the public ones that `serve` uses. A
+        /// relay sees the addresses, but no file
+        #[arg(long, value_name = "URL")]
+        relay: Option<RelayUrl>,
+        /// Use no relay
+        #[arg(long, conflicts_with = "relay")]
+        direct: bool,
+        #[command(flatten)]
+        bounds: Bounds,
+    },
     /// Receive by a sendme ticket, into a folder
     ///
     /// The ticket is the yes: nobody is asked again. sendme has to run on the
@@ -49,23 +83,109 @@ pub enum SendmeCommand {
 }
 
 pub async fn run(command: SendmeCommand) -> Result<Reply> {
-    let SendmeCommand::Receive {
-        ticket,
-        into,
-        max_bytes,
-        relays,
-        direct,
-        bounds,
-    } = command;
-    let ticket = read_ticket(&ticket)?;
-    let relays = allowed(ticket.relays(), relays, direct)?;
-    let options = FolderOptions {
-        max_bytes,
-        ..FolderOptions::default()
+    match command {
+        SendmeCommand::Send {
+            paths,
+            ticket_out,
+            relay,
+            direct,
+            bounds,
+        } => {
+            let relays = match relay {
+                _ if direct => Vec::new(),
+                Some(relay) => vec![relay],
+                None => iroh::defaults::prod::default_relay_map().urls(),
+            };
+            let work = async |stop| send(&paths, &ticket_out, &relays, &bounds, stop).await;
+            let ended = bounds.run(work).await;
+            Ok(ended.unwrap_or_else(|reply| reply).with("event", "ended"))
+        }
+        SendmeCommand::Receive {
+            ticket,
+            into,
+            max_bytes,
+            relays,
+            direct,
+            bounds,
+        } => {
+            let ticket = read_ticket(&ticket)?;
+            let relays = allowed(ticket.relays(), relays, direct)?;
+            let options = FolderOptions {
+                max_bytes,
+                ..FolderOptions::default()
+            };
+            let folder = Folder::open(std::path::absolute(into)?, options)?;
+            let work = async |stop| receive(&ticket, &relays, &folder, &bounds, stop).await;
+            bounds.run(work).await
+        }
+    }
+}
+
+async fn send(
+    paths: &[PathBuf],
+    ticket_out: &Path,
+    relays: &[RelayUrl],
+    bounds: &Bounds,
+    stop: Cancel,
+) -> Result<Reply> {
+    // Before every file is read for its hash, which can take minutes.
+    if ticket_out.symlink_metadata().is_ok() {
+        return Err(crate::home::is_there(ticket_out));
+    }
+    let file = std::path::absolute(ticket_out)?;
+    file.parent().map(Path::metadata).transpose()?;
+    let (files, left_out) = files_alone(paths)?;
+    let endpoint = Endpoint::builder(presets::Minimal);
+    let offer = peerdrop_sendme::offer(files, endpoint, relays, stop).await?;
+    write_secret(ticket_out, offer.ticket().expose().as_bytes())?;
+    let file = file.display().to_string();
+    say("ready", &Reply::ok(json!({ "ticket_file": file })));
+    // Its text says that a confirmation comes, and sendme has none.
+    let shown = bounds.events();
+    let began = Arc::new(AtomicBool::new(false));
+    let moved = began.clone();
+    let events = Events::new(move |event| {
+        if matches!(event, Event::Progress { done: 1.., .. }) {
+            moved.store(true, Ordering::Relaxed);
+        }
+        if !matches!(event, Event::AllSent) {
+            shown.emit(event);
+        }
+    });
+    let report = offer.send(events).await;
+    let reply = sent_reply(report, began.load(Ordering::Relaxed));
+    Ok(with_left_out(reply, left_out))
+}
+
+/// `began`: bytes of a file went out.
+fn sent_reply(report: SendReport, began: bool) -> Reply {
+    let went = |end: &SendEnd| matches!(end, SendEnd::Unconfirmed);
+    let any = report.items.iter().any(|sent| went(&sent.end));
+    let items = report.items.into_iter();
+    let unconfirmed = |sent: Sent| (sent.path.unwrap_or_default(), "unconfirmed", None);
+    let reply = match report.error {
+        None => {
+            let all: Vec<_> = items.map(unconfirmed).collect();
+            let message = "the other device has every byte, but sendme never says that it saved \
+                           them. Ask the person there before you delete the originals";
+            Reply::ok(json!({ "state": "sent", "message": message })).with_items(&all)
+        }
+        // Bytes that may be there matter more than what ended it.
+        Some(error) if any => {
+            let items = items.map(|sent| (sent.path, sent.end));
+            acknowledged(items, error == Error::Cancelled, "sendme")
+        }
+        // sendme keeps what an earlier ticket brought and asks only for the rest,
+        // so it can have a file that did not go out whole here.
+        Some(error) if began && error != Error::Source => {
+            let all: Vec<_> = items.map(unconfirmed).collect();
+            let message = "it ended after some of the bytes went out, and sendme never says what \
+                           it has. Ask the person there before you send them again";
+            Reply::fail(Exit::Unconfirmed, "unconfirmed", message).with_items(&all)
+        }
+        Some(error) => error.into(),
     };
-    let folder = Folder::open(std::path::absolute(into)?, options)?;
-    let work = async |stop| receive(&ticket, &relays, &folder, &bounds, stop).await;
-    bounds.run(work).await
+    with_path(reply, report.path.as_ref())
 }
 
 /// The relays to use of those that the ticket names. One that nobody allowed
@@ -162,6 +282,15 @@ impl From<Error> for Reply {
                 declined(DeclineReason::TooLarge).with("message", message)
             }
             Error::Declined(reason) => declined(reason).with("message", "it cannot be saved here"),
+            Error::Invalid(_) => Self::fail(Exit::Usage, "usage", message),
+            Error::NoNetwork => Self::fail(Exit::Unreachable, "connection_lost", message),
+            Error::RelayUnreachable => {
+                let message = "the relay could not be reached. Try again, name another with \
+                               --relay, or use none with --direct";
+                Self::fail(Exit::Unreachable, "connection_lost", message)
+            }
+            Error::NobodyCame => Self::fail(Exit::Unreachable, "timeout", message),
+            Error::Source => Self::fail(Exit::Failed, "source_changed", message),
             Error::NotSaved(_) => Self::fail(Exit::Failed, "io", message),
             _ => Self::fail(Exit::Failed, "failed", message),
         }
