@@ -992,6 +992,7 @@ impl Model {
             .unwrap();
         let (_, reply) = Self::parse(&output);
         self.started = true;
+        self.sent_snapshots.push(self.content.clone());
         let text = reply.to_string();
         if text.contains("\"cancelled\"") || reply["reason"] == "cancelled" {
             self.cancelled_item = true;

@@ -36,6 +36,8 @@ def pattern(tag: int) -> bytes:
 class ResumeMachine(RuleBasedStateMachine):
     base_dir: Path
     all_sent = False
+    # The list never changes. How far a real transfer got differs from run to run, and Hypothesis
+    # needs the same choices when it repeats a run, so `step` fits the choice to the state.
     WEIGHTS = {
         "send": 8,
         "retry_digests": 2,
@@ -45,7 +47,7 @@ class ResumeMachine(RuleBasedStateMachine):
         "restart_receiver": 3,
         "restart_sender": 3,
         "lose_receipt": 4,
-        "timeout": 4,
+        "timeout": 8,
         "change_file": 4,
         "change_same_meta": 4,
         "stranger_send": 5,
@@ -54,6 +56,7 @@ class ResumeMachine(RuleBasedStateMachine):
         "cancel_item": 5,
         "check": 3,
     }
+    CHOICES = tuple(name for name, weight in WEIGHTS.items() for _ in range(weight))
 
     def __init__(self):
         super().__init__()
@@ -84,7 +87,6 @@ class ResumeMachine(RuleBasedStateMachine):
         self.saved_delivery = False
         self.saved_meta = None
         self.saved_snapshot = None
-        self.sent_snapshots: list[bytes] = []
         self.cancelled_delivery = False
         self.forgotten = False
         self.stranger_saved = False
@@ -350,7 +352,7 @@ class ResumeMachine(RuleBasedStateMachine):
         if status["state"] == "ended":
             for item in status["items"].values():
                 if item["status"] in ("saved", "received"):
-                    if self.sent_snapshots and not any(v in files.values() for v in self.sent_snapshots):
+                    if not any(pattern(v) in files.values() for v in range(self.version + 1)):
                         self._fail("complete-is-intact", "a saved result has no file with its digest")
                     if self.cancelled_delivery:
                         self._fail("stop-stays-stopped", "a cancelled delivery is reported saved")
@@ -394,19 +396,14 @@ class ResumeMachine(RuleBasedStateMachine):
 
     async def _act(self, name: str):
         if name == "send":
-            self.sent_snapshots.append(self.content)
             await self._push(self.sender, self.src, DELIVERY, self.content)
         elif name == "retry_digests":
-            self.sent_snapshots.append(self.content)
             await self._push(self.sender, self.src, DELIVERY, self.content, digests=True)
         elif name == "cut_at":
-            self.sent_snapshots.append(self.content)
             await self._interrupt("cut", self.threshold)
         elif name == "stop_sender_at":
-            self.sent_snapshots.append(self.content)
             await self._interrupt("stop_sender", self.threshold)
         elif name == "stop_receiver_at":
-            self.sent_snapshots.append(self.content)
             await self._interrupt("stop_receiver", self.threshold)
         elif name == "restart_receiver":
             await self._drop_receiver(True)
@@ -435,25 +432,18 @@ class ResumeMachine(RuleBasedStateMachine):
         elif name == "check":
             await self._check()
 
-    def choices(self) -> list[str]:
-        if self.receiver is None:
-            return ["restart_receiver"]
-        names = ["send", "retry_digests", "cut_at", "stop_sender_at", "stop_receiver_at", "timeout"]
-        names += ["restart_receiver", "restart_sender", "timeout", "check"]
-        names += ["lose_receipt"]
-        names += ["change_file", "change_same_meta", "stranger_send", "stranger_check", "refuse", "cancel_item"]
-        if self.cancelled_delivery:
-            # The receiver's record is all that keeps the cancel.
-            names = [n for n in names if n not in ("cancel_item", "lose_receipt")]
-        weighted = [name for name in names for _ in range(self.WEIGHTS[name])]
-        return weighted
-
-    @rule(data=st.data())
-    def act(self, data):
-        name = data.draw(st.sampled_from(self.choices()))
-        self.threshold = data.draw(st.integers(1, CUT_LIMIT))
-        self.trace.append(f"{name}({self.threshold})")
+    def step(self, name: str, threshold: int):
+        if self.receiver is None and name != "restart_receiver":
+            self.step("restart_receiver", threshold)
+        if self.cancelled_delivery and name in ("cancel_item", "lose_receipt"):
+            name = "send"  # the receiver's record is all that keeps the cancel
+        self.threshold = threshold
+        self.trace.append(f"{name}({threshold})")
         self.loop.run_until_complete(self._act(name))
+
+    @rule(name=st.sampled_from(CHOICES), threshold=st.integers(1, CUT_LIMIT))
+    def act(self, name, threshold):
+        self.step(name, threshold)
 
 
 TRIALS = settings(
@@ -493,18 +483,16 @@ def test_delivery_model(tmp_path):
         "send lose_receipt send stranger_send",
         "lose_receipt stop_sender_at send",
         "stop_receiver_at restart_receiver send",
+        "cancel_item send",
     ],
 )
 def test_delivery_steps(tmp_path, steps):
     """Orders that the short random run does not always reach."""
     ResumeMachine.base_dir = tmp_path
     machine = ResumeMachine()
-    machine.threshold = CUT_LIMIT // 2
     try:
         for name in steps.split():
-            assert name in machine.choices()
-            machine.trace.append(name)
-            machine.loop.run_until_complete(machine._act(name))
+            machine.step(name, CUT_LIMIT // 2)
     finally:
         machine.teardown()
 

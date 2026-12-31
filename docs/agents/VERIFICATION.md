@@ -68,7 +68,7 @@ seeds for the nightly job. Their shared rules are in
 [delivery-model-rules.md](delivery-model-rules.md).
 
 ```sh
-# Short fixed runs (part of normal checks; Rust about 14 s, Python about 15 s)
+# Short fixed runs (part of normal checks; Rust about 14 s, Python about 7 s)
 cargo test --locked -p peerdrop-cli --test v2_delivery_model delivery_model
 uv run --frozen --project interop/python pytest interop/python/tests/test_v2_delivery_model.py -q
 
