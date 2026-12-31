@@ -45,8 +45,9 @@ pub struct NodeOptions {
     /// environment, and from the settings of Windows or macOS in an app that
     /// turns on `system-proxy` of `reqwest`.
     ///
-    /// Under `auto`, HTTPS_PROXY (or ALL_PROXY) applies to the initial relays
-    /// and HTTPS lookup together. NO_PROXY exceptions cannot be applied to
+    /// Under `auto`, relays use HTTPS_PROXY (or ALL_PROXY) when no startup
+    /// host matches NO_PROXY. Web lookup keeps its own proxy settings if
+    /// relays go direct. NO_PROXY exceptions cannot be applied to
     /// relays learned later. Applications collecting iroh debug logs can
     /// see the proxy username.
     pub internet: bool,
@@ -147,7 +148,7 @@ impl NodeOptions {
 #[derive(Clone)]
 pub struct Node {
     endpoint: Endpoint,
-    mixed_proxy: bool,
+    proxy_warning: Option<&'static str>,
     internet: bool,
     route: Ours,
     volunteers: Arc<[iroh::RelayUrl]>,
@@ -254,7 +255,6 @@ impl Node {
         } else {
             Proxy::Direct
         };
-        let mixed_proxy = matches!(proxy, Proxy::Mixed { .. });
         let mut backup = None;
         // Built up from nothing, so that what a policy forbids was never there.
         let mut builder = if relayless || private_only {
@@ -298,27 +298,15 @@ impl Node {
             }
             builder = builder.address_lookup(DnsAddressLookup::n0_dns());
         }
-        let relay_proxy = match proxy {
+        // With no explicit endpoint proxy, pkarr keeps reqwest's per-host choice.
+        let (relay_proxy, proxy_warning) = match proxy {
             Proxy::Use(url) => {
                 builder = builder.proxy_url(url.clone().into());
-                Some(url)
+                (Some(url), None)
             }
-            Proxy::Mixed { .. } | Proxy::Invalid => {
-                // Both pkarr and fallback DNS can inherit an ambient proxy.
-                if !matches!(proxy, Proxy::Mixed { skip_pkarr: false }) {
-                    builder = builder
-                        .clear_address_lookup()
-                        .address_lookup(DnsAddressLookup::n0_dns());
-                }
-                builder = builder.dns_resolver(
-                    iroh::dns::DnsResolver::builder()
-                        .with_system_defaults()
-                        .disable_fallback()
-                        .build(),
-                );
-                None
-            }
-            Proxy::Direct => None,
+            Proxy::Mixed => (None, Some("mixed")),
+            Proxy::Invalid => (None, Some("unusable")),
+            Proxy::Direct => (None, None),
         };
         builder = builder
             .secret_key(key.unwrap_or_else(SecretKey::generate))
@@ -359,7 +347,7 @@ impl Node {
             follow: backup.map(|map| follow_home(&endpoint, map)),
             dialer: Dialer::with_relays(endpoint.clone(), options.private.clone(), relay_proxy),
             endpoint,
-            mixed_proxy,
+            proxy_warning,
             internet: options.internet,
             volunteers: volunteers.into(),
             route: Ours {
@@ -381,11 +369,12 @@ impl Node {
         self.endpoint.id().to_string()
     }
 
-    /// Whether NO_PROXY exempted only some of the startup destinations,
-    /// leaving the endpoint without a proxy.
+    /// Why automatic relays went direct despite a proxy setting: `mixed`
+    /// for partial NO_PROXY coverage, `unusable` for an invalid or unsupported
+    /// proxy address. Never includes the address or credentials.
     #[must_use]
-    pub fn mixed_proxy(&self) -> bool {
-        self.mixed_proxy
+    pub fn proxy_warning(&self) -> Option<&'static str> {
+        self.proxy_warning
     }
 
     /// The underlying iroh endpoint. Do not format it with `Debug`:

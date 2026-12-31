@@ -9,7 +9,7 @@ use iroh::endpoint::{default_relay_mode, force_staging_infra};
 pub(crate) enum Proxy {
     Direct,
     Use(RelayUrl),
-    Mixed { skip_pkarr: bool },
+    Mixed,
     Invalid,
 }
 
@@ -47,10 +47,8 @@ pub(crate) fn auto(volunteers: &[RelayUrl]) -> Proxy {
 
 fn choose(text: &str, matcher: &Matcher, lookup: &str, relays: &[RelayUrl]) -> Proxy {
     // Reject paths before RelayUrl parsing: normalising a path can log the full URL.
-    let Some((scheme, authority)) = text.split_once("://") else {
-        return Proxy::Invalid;
-    };
-    if !matches!(scheme, "http" | "https")
+    let (scheme, authority) = text.split_once("://").unwrap_or(("http", text));
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
         || authority
             .strip_suffix('/')
             .unwrap_or(authority)
@@ -60,7 +58,7 @@ fn choose(text: &str, matcher: &Matcher, lookup: &str, relays: &[RelayUrl]) -> P
     {
         return Proxy::Invalid;
     }
-    let Ok(proxy) = text.parse::<RelayUrl>() else {
+    let Ok(proxy) = format!("{scheme}://{authority}").parse::<RelayUrl>() else {
         return Proxy::Invalid;
     };
     if proxy.host().is_none()
@@ -75,8 +73,7 @@ fn choose(text: &str, matcher: &Matcher, lookup: &str, relays: &[RelayUrl]) -> P
     };
     let pkarr = uses(lookup);
     if relays.iter().any(|url| uses(url.as_str()) != pkarr) {
-        // Without an explicit proxy, pkarr still inherits reqwest's proxy.
-        Proxy::Mixed { skip_pkarr: pkarr }
+        Proxy::Mixed
     } else if pkarr {
         Proxy::Use(proxy)
     } else {
@@ -105,14 +102,26 @@ mod tests {
         assert!(matches!(route("127.0.0.1,localhost"), Proxy::Use(_)));
         assert!(matches!(route(".example"), Proxy::Direct));
         assert!(matches!(route("*"), Proxy::Direct));
-        assert!(matches!(
-            route("lookup.example"),
-            Proxy::Mixed { skip_pkarr: false }
-        ));
-        assert!(matches!(
-            route("second.example"),
-            Proxy::Mixed { skip_pkarr: true }
-        ));
+        assert!(matches!(route("lookup.example"), Proxy::Mixed));
+        assert!(matches!(route("second.example"), Proxy::Mixed));
+    }
+
+    #[test]
+    fn auto_proxy_accepts_bare_hosts_and_mixed_case_schemes() {
+        for (prefix, expected) in [("", "http"), ("HtTp://", "http"), ("HTTPS://", "https")] {
+            for login in ["", "user:generated%40value@"] {
+                let text = format!("{prefix}{login}proxy.example:3128");
+                let matcher = Matcher::builder().https(&text).build_strict().unwrap();
+                let Proxy::Use(proxy) = choose(&text, &matcher, "https://lookup.example", &[])
+                else {
+                    panic!("expected a proxy");
+                };
+                assert_eq!(proxy.scheme(), expected);
+                assert_eq!(proxy.host_str(), Some("proxy.example"));
+                assert_eq!(proxy.port(), Some(3128));
+                assert!(proxy.password() == (!login.is_empty()).then_some("generated%40value"));
+            }
+        }
     }
 
     #[test]

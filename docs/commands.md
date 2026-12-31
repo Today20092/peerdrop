@@ -488,7 +488,8 @@ What it cannot promise everywhere ([evidence](protocol/local-only-platforms.md))
 ## Use an HTTP or HTTPS proxy
 
 With the default `auto` policy, set `HTTPS_PROXY` to the HTTP or HTTPS proxy
-your network uses for HTTPS destinations. PeerDrop also accepts lowercase
+your network uses for HTTPS destinations. A bare `proxy.example:3128`
+means `http://proxy.example:3128`. PeerDrop also accepts lowercase variable
 names and falls back to `ALL_PROXY`. `HTTP_PROXY` is for plain HTTP. The
 default relays and web lookup all use HTTPS. A direct transfer can still
 work if the proxy is unavailable. `--local`, `local_only` and `direct_only`
@@ -497,8 +498,10 @@ never use a proxy.
 iroh uses one proxy for the whole endpoint. At startup PeerDrop checks
 `NO_PROXY` against the chosen relays and the web lookup. If none match,
 all use the proxy. If all match, all go direct. If only some match,
-the relays go direct and PeerDrop skips a web lookup that would use the
-proxy. `doctor` and `--trace-out` report `"proxy":"mixed"` in that case.
+the relays go direct and `doctor` and `--trace-out` report `"proxy":"mixed"`.
+If the proxy address is invalid or uses an unsupported scheme such as
+SOCKS, relays go direct and the same field says `"unusable"`. In both
+cases the web lookup keeps its own proxy settings, including `NO_PROXY`.
 A relay named later by a peer follows the startup decision, even if its
 host is in `NO_PROXY`.
 

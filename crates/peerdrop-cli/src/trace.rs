@@ -354,8 +354,8 @@ impl Trace {
     }
 
     pub fn proxy(&self, node: &peerdrop::Node) {
-        if node.mixed_proxy() {
-            self.note("proxy", [("proxy", "mixed".into())]);
+        if let Some(word) = node.proxy_warning() {
+            self.note("proxy", [("proxy", word.into())]);
         }
     }
 
