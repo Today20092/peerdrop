@@ -70,6 +70,7 @@
 
 mod front;
 mod limits;
+mod rendezvous;
 mod server;
 
 use std::collections::HashMap;
@@ -241,6 +242,9 @@ pub struct Config {
     usage: Arc<Usage>,
     /// Off by default. These routes are reachable before authentication.
     pub directory: Option<Arc<dyn Directory>>,
+    /// Whether it holds hints for spoken codes of strangers (§11.12), in memory
+    /// only. An experiment without an outside review. Off by default.
+    pub rendezvous: bool,
 }
 
 impl Config {
@@ -257,6 +261,7 @@ impl Config {
                 limits::system_clock(),
             )),
             directory: None,
+            rendezvous: false,
         }
     }
 
@@ -301,10 +306,14 @@ impl Config {
             connections: limits.connections,
             places: Arc::default(),
         });
+        let rendezvous = self
+            .rendezvous
+            .then(|| Arc::new(rendezvous::Rendezvous::new()));
         let server = Arc::new(server::Server {
             relay: service.clone(),
             admissions: admissions.clone(),
             book: self.directory,
+            rendezvous: rendezvous.clone(),
             tls: self.tls,
         });
         let (stop, mut stopped) = watch::channel(());
@@ -312,13 +321,14 @@ impl Config {
             service: service.clone(),
             front: front.clone(),
             metrics,
+            rendezvous,
             stop,
         };
         tokio::spawn(async move {
             let mut tasks = JoinSet::new();
             tokio::select! {
                 _ = stopped.changed() => {}
-                _ = front.run(listener, &mut tasks, move |stream, incoming| server.clone().handle(stream, incoming)) => {}
+                _ = front.run(listener, &mut tasks, move |stream, from, incoming| server.clone().handle(stream, from, incoming)) => {}
                 _ = admissions.recheck(&service) => {}
             }
             let _ = tokio::time::timeout(Duration::from_secs(5), service.shutdown()).await;
@@ -334,6 +344,7 @@ pub struct Relay {
     service: RelayService,
     front: Arc<Front>,
     metrics: Arc<Metrics>,
+    rendezvous: Option<Arc<rendezvous::Rendezvous>>,
     stop: watch::Sender<()>,
 }
 
@@ -358,6 +369,12 @@ impl Relay {
     /// Traffic counters for status and saving the count across restarts.
     pub fn usage(&self) -> &Usage {
         &self.front.usage
+    }
+
+    /// How many hints for spoken codes it holds now. `None` without
+    /// [`Config::rendezvous`].
+    pub fn hints(&self) -> Option<usize> {
+        self.rendezvous.as_ref().map(|held| held.count())
     }
 
     /// Open connections including handshakes.

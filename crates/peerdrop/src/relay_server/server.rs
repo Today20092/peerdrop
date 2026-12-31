@@ -1,7 +1,8 @@
 //! The relay server: iroh's relay inside an HTTP server of our own, which
-//! also answers the routes of §11.8.
+//! also answers the routes of §11.8 and §11.12.
 
 use std::convert::Infallible;
+use std::net::IpAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,7 +24,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
-use super::{Admissions, Directory, limits};
+use super::{Admissions, Directory, limits, rendezvous};
 
 /// A connection that is no relay client yet ends after this long.
 const ESTABLISH: Duration = Duration::from_secs(30);
@@ -93,6 +94,7 @@ pub struct Server {
     pub relay: RelayService,
     pub(super) admissions: Arc<Admissions>,
     pub book: Option<Arc<dyn Directory>>,
+    pub(super) rendezvous: Option<Arc<rendezvous::Rendezvous>>,
     pub tls: Tls,
 }
 
@@ -115,13 +117,29 @@ fn empty(status: StatusCode) -> Response<BytesBody> {
     full(status, "", Bytes::new())
 }
 
+/// What a web page may send to a route.
+fn allowed(methods: &'static str) -> Response<BytesBody> {
+    let mut response = empty(StatusCode::NO_CONTENT);
+    let headers = response.headers_mut();
+    let allow = http::HeaderValue::from_static(methods);
+    headers.insert(http::header::ACCESS_CONTROL_ALLOW_METHODS, allow);
+    let allow = http::HeaderValue::from_static("content-type");
+    headers.insert(http::header::ACCESS_CONTROL_ALLOW_HEADERS, allow);
+    response
+}
+
 const JSON: &str = "application/json";
 
 impl Server {
-    pub async fn handle(self: Arc<Self>, stream: TcpStream, incoming: Arc<limits::Incoming>) {
+    pub async fn handle(
+        self: Arc<Self>,
+        stream: TcpStream,
+        from: IpAddr,
+        incoming: Arc<limits::Incoming>,
+    ) {
         let _ = stream.set_nodelay(true);
         let established = Arc::new(Notify::new());
-        let serve = self.serve(stream, established.clone(), incoming);
+        let serve = self.serve(stream, from, established.clone(), incoming);
         tokio::pin!(serve);
         tokio::select! {
             _ = &mut serve => return,
@@ -134,6 +152,7 @@ impl Server {
     async fn serve(
         self: Arc<Self>,
         stream: TcpStream,
+        from: IpAddr,
         established: Arc<Notify>,
         incoming: Arc<limits::Incoming>,
     ) {
@@ -150,7 +169,7 @@ impl Server {
                 request.headers_mut().insert(limits::SOCKET, key.clone());
             }
             let (server, established) = (self.clone(), established.clone());
-            async move { Ok::<_, Infallible>(server.answer(request, established).await) }
+            async move { Ok::<_, Infallible>(server.answer(request, from, established).await) }
         });
         let connection = http1::Builder::new().serve_connection(TokioIo::new(stream), service);
         let _ = connection.with_upgrades().await;
@@ -159,10 +178,26 @@ impl Server {
     async fn answer(
         &self,
         request: Request<Incoming>,
+        from: IpAddr,
         established: Arc<Notify>,
     ) -> Response<BytesBody> {
         let path = request.uri().path().to_owned();
         let book = self.book.as_deref();
+        if let (Some(held), &Method::POST, rendezvous::PATH) =
+            (&self.rendezvous, request.method(), path.as_str())
+        {
+            let body = Limited::new(request.into_body(), rendezvous::MAX_BYTES);
+            let Ok(body) = body.collect().await else {
+                return empty(StatusCode::PAYLOAD_TOO_LARGE);
+            };
+            return match held.answer(from, &body.to_bytes()) {
+                Some(answer) => {
+                    let text = serde_json::to_vec(&answer).unwrap_or_default();
+                    full(StatusCode::OK, JSON, text)
+                }
+                None => empty(StatusCode::BAD_REQUEST),
+            };
+        }
         match (request.method().clone(), path.as_str(), book) {
             (Method::GET, "/relay", _) => {
                 let relay = RelayServiceWithNotify::with_timeout(
@@ -196,15 +231,8 @@ impl Server {
                     None => empty(StatusCode::BAD_REQUEST),
                 }
             }
-            (Method::OPTIONS, relays::LIST_PATH, Some(_)) => {
-                let mut response = empty(StatusCode::NO_CONTENT);
-                let headers = response.headers_mut();
-                let allow = http::HeaderValue::from_static("GET, POST");
-                headers.insert(http::header::ACCESS_CONTROL_ALLOW_METHODS, allow);
-                let allow = http::HeaderValue::from_static("content-type");
-                headers.insert(http::header::ACCESS_CONTROL_ALLOW_HEADERS, allow);
-                response
-            }
+            (Method::OPTIONS, relays::LIST_PATH, Some(_)) => allowed("GET, POST"),
+            (Method::OPTIONS, rendezvous::PATH, _) if self.rendezvous.is_some() => allowed("POST"),
             (Method::GET, "/", _) => {
                 let page = if book.is_some() {
                     "A PeerDrop volunteer relay. https://github.com/Today20092/peerdrop\n"

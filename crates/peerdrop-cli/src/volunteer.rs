@@ -370,6 +370,7 @@ impl Store {
         let list = self.list(now, &mut notes).await;
         let bodies = list
             .iter()
+            .filter(|entry| entry.has_role(relays::ROLE_RELAY))
             .filter_map(|entry| entry.read(now).ok())
             .collect();
         let mut random = chance();

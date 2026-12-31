@@ -1,6 +1,6 @@
 # PeerDrop interoperability dashboard
 
-Current contract `1642fcb394c6321ab2eb1f51b62424397c3b41af728e4a23c1ef455a7c34adb2`. Each label covers one build and role or pair.
+Current contract `33b637bacb77d28f8afe5a851d9ad374fcfa0f8157bad35c5c808a5fe5b77a18`. Each label covers one build and role or pair.
 Read the [assessment rules](directory.md) or [try an example](../minimal-v2.md).
 A saved result means the peer committed the file. A handoff cannot confirm a final save.
 
@@ -237,6 +237,7 @@ That list also covers message types and fields.
 | [x-preview](../../extensions.md#where-the-experiments-are-now) | experimental | pictures up to 40 KiB, needs fetch |
 | [x-compress-zstd](../../extensions.md#where-the-experiments-are-now) | experimental | requires zstd |
 | [x-relay-list](../../extensions.md#where-the-experiments-are-now) | experimental | security review pending |
+| [x-rendezvous](../../extensions.md#where-the-experiments-are-now) | experimental | no client in the command, security review pending |
 | [x-peerdrop-hold](../../extensions.md#where-the-experiments-are-now) | experimental | through encrypted hand-off, pickup pending, security review pending |
 | [x-small-batch](../../extensions.md#where-the-experiments-are-now) | experimental | field measurements pending |
 | [x-text-intent](../../extensions.md#where-the-experiments-are-now) | experimental | a hint for apps, no switch in the command |

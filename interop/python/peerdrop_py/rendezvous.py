@@ -1,0 +1,252 @@
+"""Finding the peer behind a code on another network, by volunteers (v2 §11.12).
+
+An experiment without an outside review: only a person turns it on. `entries` is always the merged list
+of §11.8 that this peer holds.
+"""
+
+import asyncio
+import json
+import re
+import socket
+import ssl
+import time
+from contextlib import asynccontextmanager, suppress
+
+from blake3 import blake3
+
+from .rules import Lost, Malformed
+from .v2 import capability, relays, route
+from .v2 import rendezvous as rules
+from .v2.code import Code
+
+WITHIN = 10  # seconds for a whole lookup, and for a round of registrations
+ONE = 4  # seconds for one request
+AFTER_A_HINT = 2  # seconds that other volunteers have to say something else
+HOLDERS = 3  # volunteers that shall hold a hint
+CODES = 3  # that a listener makes before it gives up
+
+
+class World:
+    """What this reaches. A test puts another one in its place."""
+
+    trust: ssl.SSLContext | None = None  # else what this system trusts for the web
+
+    def now(self) -> float:
+        return time.time()
+
+    async def sleep(self, seconds: float):
+        await asyncio.sleep(seconds)
+
+    def public(self, address: str) -> bool:
+        return rules.public(address)
+
+    async def resolve(self, name: str, port: int) -> list[str]:
+        try:
+            async with asyncio.timeout(ONE):
+                found = await asyncio.get_running_loop().getaddrinfo(name, port, type=socket.SOCK_STREAM)
+        except OSError:  # also a timeout
+            return []
+        return list(dict.fromkeys(str(address[0]) for *_, address in found))
+
+    async def connect(self, address: str, port: int, name: str):
+        """To the address that was checked, so that no second lookup leads elsewhere."""
+        trust = self.trust or ssl.create_default_context()
+        return await asyncio.open_connection(address, port, ssl=trust, server_hostname=name, limit=4096)
+
+
+class _Volunteers:
+    def __init__(self, peer, entries, world):
+        policy = route.POLICIES[peer.route_policy]
+        if "public" not in policy.public_lookup:
+            raise ValueError("this route policy allows no volunteers")
+        if not peer.throwaway:
+            raise ValueError("a meeting by volunteers needs a peer with a throwaway key")
+        self.world = world
+        self._key = blake3(b"peerdrop-py rendezvous" + peer.throwaway).digest()
+        read = [relays.read(entry, int(world.now())) for entry in relays.merge([entries], int(world.now()))]
+        self.urls = {entry.key: entry.url for entry in read if "rendezvous" in entry.roles}
+
+    def secret(self, key: str, locator: str) -> str:
+        """Another one at each volunteer, and the same again at the same one."""
+        return blake3(f"{key} {locator}".encode(), key=self._key).hexdigest()
+
+    async def places(self, locator: str, bucket: int) -> dict[str, list[str]]:
+        """The volunteers for this bucket, the first first, with their addresses."""
+        order = rules.ranking(self.urls, locator, bucket)[: rules.NAMES]
+        places, networks = {}, set()
+        for at in range(0, len(order), rules.PLACES):
+            some = order[at : at + rules.PLACES]
+            found = await asyncio.gather(*(self.world.resolve(*_place(self.urls[key])) for key in some))
+            for key, addresses in zip(some, found):
+                if len(places) < rules.PLACES and rules.takes_place(addresses, networks, self.world.public):
+                    places[key] = addresses
+            if len(places) == rules.PLACES:
+                break
+        return places
+
+    async def ask(self, key: str, addresses, message: dict) -> dict:
+        """Its answer. None at all counts as `busy`."""
+        name, port = _place(self.urls[key])
+        body = json.dumps(message, separators=(",", ":")).encode()
+        head = f"POST /{rules.PATH} HTTP/1.0\r\nHost: {name}:{port}\r\nContent-Type: application/json\r\n"
+        try:
+            async with asyncio.timeout(ONE):
+                reader, writer = await self._connect(addresses, port, name)
+                try:
+                    writer.write(f"{head}Content-Length: {len(body)}\r\n\r\n".encode() + body)
+                    status = await reader.readuntil(b"\r\n\r\n")
+                    if not re.match(rb"HTTP/1\.[01] 200 ", status):
+                        raise ValueError("no answer")
+                    raw = b""
+                    while part := await reader.read(rules.MAX_BYTES + 1 - len(raw)):
+                        raw += part
+                    if len(raw) > rules.MAX_BYTES:
+                        raise ValueError("too long")
+                    return rules.answer(raw)
+                finally:
+                    writer.close()
+        except (OSError, EOFError, ValueError, Malformed, asyncio.LimitOverrunError):  # a timeout is an OSError
+            return {"type": "x-rendezvous_refused", "reason": "busy"}
+
+    async def _connect(self, addresses, port, name):
+        for address in addresses[:-1]:
+            with suppress(OSError):
+                return await self.world.connect(address, port, name)
+        return await self.world.connect(addresses[-1], port, name)
+
+
+def _place(url: str) -> tuple[str, int]:
+    name, _, port = url.removeprefix("https://").removesuffix("/").partition(":")
+    return name, int(port or 443)
+
+
+class _Shown:
+    """One code of the listener, and who may hold its hint."""
+
+    def __init__(self, volunteers, code, hint, ends):
+        self.volunteers, self.code, self.hint, self.ends = volunteers, code, hint, ends
+        self.asked, self.taken = {}, False
+
+    async def _hold(self, key, addresses) -> bool:
+        self.asked[key] = addresses  # also without an answer it may hold the hint
+        locator = self.code.locator
+        answer = await self.volunteers.ask(key, addresses, {
+            "type": "x-rendezvous_register", "locator": locator, "hint": self.hint,
+            "owner": self.volunteers.secret(key, locator), "seconds": self._left(),
+        })  # fmt: skip
+        self.taken |= answer.get("reason") == "taken"
+        return answer["type"] == "x-rendezvous_held"
+
+    def _left(self) -> int:
+        return min(rules.BUCKET, int(self.ends - self.volunteers.world.now()))
+
+    async def register(self) -> bool:
+        """Whether enough volunteers of the bucket of now hold the hint."""
+        places, held = [], []
+
+        async def hold(some):
+            held.extend(await asyncio.gather(*(self._hold(*place) for place in some)))
+
+        with suppress(TimeoutError):
+            async with asyncio.timeout(WITHIN):
+                bucket = int(self.volunteers.world.now()) // rules.BUCKET
+                places = list((await self.volunteers.places(self.code.locator, bucket)).items())
+                await hold(places[:HOLDERS])
+                await hold(places[HOLDERS:][: held.count(False)])
+        return not self.taken and held.count(True) >= (2 if len(places) >= HOLDERS else 1)
+
+    async def renew(self):
+        """Registers at the volunteers of each new bucket, while the code works."""
+        world = self.volunteers.world
+        while True:
+            await world.sleep(rules.BUCKET - world.now() % rules.BUCKET)
+            if self._left() < 1:
+                return
+            await self.register()
+
+    async def release(self):
+        locator = self.code.locator
+        await asyncio.gather(*(
+            self.volunteers.ask(key, addresses, {
+                "type": "x-rendezvous_release", "locator": locator,
+                "owner": self.volunteers.secret(key, locator),
+            })
+            for key, addresses in self.asked.items()
+        ))  # fmt: skip
+
+
+@asynccontextmanager
+async def showing(peer, entries, lifetime: float = 600, world=None):
+    """Makes a code for `peer`, which listens with `short_code` on, and has volunteers hold where it is
+    until this ends. Gives the code. Raises `Lost` if too few volunteers take it."""
+    world = world or World()
+    volunteers = _Volunteers(peer, entries, world)
+    # This peer has no relay, so its hint holds addresses only.
+    hint = rules.write_hint(peer.id, [], peer.endpoint.addr().direct_addresses(), world.public)
+    for _ in range(CODES):
+        ends = world.now() + lifetime
+        code = await asyncio.to_thread(peer.codes.open, capability.X_SHORT_CODE, lifetime, ring=True)
+        shown = _Shown(volunteers, code, hint, ends)
+        try:
+            if await shown.register():
+                renewing = asyncio.create_task(shown.renew())
+                try:
+                    yield code
+                finally:
+                    renewing.cancel()
+                return
+        finally:
+            await shown.release()
+        if not shown.taken:
+            break
+    raise Lost("too few volunteers answered; meet on one network, or send a link")
+
+
+async def find(peer, code: Code, entries, world=None):
+    """The link of the one peer that shows `code` at the volunteers. If they name two, one of them may
+    be after the code, so it is neither. Raises `ValueError` then, and `Lost` if nobody is found."""
+    locator = code.locator
+    if not locator:
+        raise ValueError("a code with one number works on one network only")
+    world = world or World()
+    volunteers = _Volunteers(peer, entries, world)
+    hints, reasons = set(), set()
+    asking = []
+
+    async def ask(key, addresses):
+        secret = volunteers.secret(key, locator)
+        message = {"type": "x-rendezvous_lookup", "locator": locator, "caller": secret}
+        return await volunteers.ask(key, addresses, message)
+
+    try:
+        async with asyncio.timeout(WITHIN) as limit:
+            every = rules.buckets(world.now())
+            found = await asyncio.gather(*(volunteers.places(locator, bucket) for bucket in every))
+            once = {key: addresses for places in found for key, addresses in places.items()}
+            asking = [asyncio.create_task(ask(*place)) for place in once.items()]
+            for answered in asyncio.as_completed(asking):
+                answer = await answered
+                reasons.add(answer.get("reason"))
+                if answer["type"] != "x-rendezvous_hint":
+                    continue
+                if not hints:
+                    soon = asyncio.get_running_loop().time() + AFTER_A_HINT
+                    limit.reschedule(min(soon, limit.when() or soon))
+                hints.add(answer["hint"])
+                if len(hints) > 1:
+                    raise ValueError("volunteers name two devices for this code; make a new code")
+    except TimeoutError:
+        pass
+    finally:
+        for task in asking:
+            task.cancel()
+    if not hints:
+        if "crowded" in reasons:
+            raise Lost("another device asked for this code first; make a new code")
+        raise Lost("no volunteer knows this code")
+    link = rules.read_hint(hints.pop(), world.public)
+    for relay in link.relays:
+        addresses = await world.resolve(*rules.relay_name(relay))
+        if not addresses or not all(map(world.public, addresses)):
+            raise ValueError("the hint names a relay at an address that is not public")
+    return link
