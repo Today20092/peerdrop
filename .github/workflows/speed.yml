@@ -4,6 +4,7 @@ name: speed
 # docs/benchmarks/perf.md. The same comparison runs locally: python scripts/perf.py
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     # Website and brand-only PRs do not affect Rust transfer speed.
     paths-ignore: ["site/**", "brand/**"]
 
@@ -16,6 +17,7 @@ concurrency:
 
 jobs:
   compare:
+    if: ${{ !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
     runs-on: ubuntu-latest
     # Two optimised builds and three runs of about 10 s; each run stops itself after 300 s.
     timeout-minutes: 40
