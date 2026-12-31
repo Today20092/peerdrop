@@ -84,6 +84,18 @@ at the same time, each `sent`, in 6, 23 and 65 seconds. The relay limits the rat
 
 These runs of the command and over a relay are older than the second fix.
 
+On 2026-12-31 `peerdrop sendme send` and `peerdrop sendme receive` ran against each other between two computers, a
+Windows 11 PC and an Ubuntu 26.04 PC on one home network. Both were release builds of `a06abf1e`, so newer than both
+fixes. A folder with 22 generated files, one of 200 MiB, 20 of about 1 KB and an empty one, went once in each direction:
+
+| Direction | Sender | Receiver | Receiver took | Path |
+| --- | --- | --- | ---: | --- |
+| Windows to Ubuntu | `sent`, exit code 0 | `arrived`, exit code 0 | 4.7 s | Direct, local network |
+| Ubuntu to Windows | `sent`, exit code 0 | `arrived`, exit code 0 | 2.6 s | Direct, local network |
+
+Every name and SHA-256 was the same. The ticket went from one computer to the other as a file. No firewall rule was
+added. This does not show a transfer between two networks or over a relay.
+
 Not checked: macOS.
 
 ## The LocalSend crate and the command
