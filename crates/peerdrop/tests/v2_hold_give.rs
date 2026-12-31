@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use common::{Fault, Receiver, SOON, profile, routed, state_in, until};
+use common::{Fault, Receiver, SOON, mortal_state_in, profile, routed, until};
 use iroh::endpoint::{Connection, PortmapperConfig, RelayMode, presets};
 use iroh::{Endpoint, EndpointAddr, SecretKey};
 use n0_future::boxed::BoxFuture;
@@ -225,6 +225,7 @@ struct Device {
     home: tempfile::TempDir,
     endpoint: Endpoint,
     app: Arc<App>,
+    dead: Arc<AtomicBool>,
     serving: tokio::task::JoinHandle<()>,
 }
 
@@ -245,8 +246,9 @@ impl Device {
             .bind()
             .await
             .unwrap();
+        let (state, dead, _) = mortal_state_in(&home.path().join("state"), fault);
         let app = Arc::new(App {
-            state: Arc::new(state_in(&home.path().join("state"), fault)),
+            state: Arc::new(state),
             experiments: holding
                 .then(|| X_PEERDROP_HOLD.into())
                 .into_iter()
@@ -280,6 +282,7 @@ impl Device {
             home,
             endpoint,
             app,
+            dead,
             serving,
         }
     }
@@ -1216,6 +1219,10 @@ async fn either_peer_may_die_at_every_write_of_a_pick_up() {
     for (seed, key, writes) in writes {
         for nth in 1..=writes {
             for after in [false, true] {
+                // More of them starve each other where there are few cores.
+                if cases.len() == 8 {
+                    cases.join_next().await.unwrap().unwrap();
+                }
                 cases.spawn(die_in_a_pick_up(seed, Fault { key, nth, after }));
             }
         }
@@ -1237,12 +1244,14 @@ async fn die_in_a_pick_up(seed: u8, fault: Fault) {
     let (state, id_there) = (h.state().clone(), hold_id.clone());
     // A task of its own, because a write that kills it panics.
     let act = tokio::spawn(async move { at_h.deliver_hold(&state, &id(S), &id_there).await });
-    let _ = tokio::time::timeout(Duration::from_secs(3), act).await;
     let dies = if seed == R { &r } else { &h };
-    let link = Link::new(id(77), Mode::Push);
-    let write = dies.state().import_paired(link, "device 77", 1);
-    let dead = write.is_err_and(|error| error.to_string().contains("dead"));
-    assert!(dead, "nobody died: {what}");
+    // Several cases run at once, so a slow machine needs a while to get there.
+    until(&format!("the death at {what}"), || {
+        dies.dead.load(Ordering::SeqCst)
+    })
+    .await;
+    // The other one may not hear of it.
+    let _ = tokio::time::timeout(Duration::from_secs(3), act).await;
     let (r, h) = (r.restart(None).await, h.restart(None).await);
     let mut held = h.state().held_for(&id(R)).unwrap().len();
     if held == 1 {

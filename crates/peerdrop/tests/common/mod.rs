@@ -237,7 +237,7 @@ struct Dying {
     files: Files,
     fault: Option<Fault>,
     seen: Mutex<usize>,
-    /// Set when the process is killed from outside.
+    /// Set when the process is killed from outside, or died at `fault`.
     dead: Arc<AtomicBool>,
     pages_peak: Arc<AtomicUsize>,
 }
@@ -261,6 +261,7 @@ impl Dying {
                 if fault.after {
                     write()?;
                 }
+                self.dead.store(true, Ordering::SeqCst);
                 panic!("the process dies here, as the test wants");
             }
             std::cmp::Ordering::Greater => Err(StateError::new("the process is dead")),
@@ -316,7 +317,10 @@ pub fn state_in(dir: &Path, fault: Option<Fault>) -> State {
 }
 
 /// [`state_in`], and the switch that kills it.
-fn mortal_state_in(dir: &Path, fault: Option<Fault>) -> (State, Arc<AtomicBool>, Arc<AtomicUsize>) {
+pub fn mortal_state_in(
+    dir: &Path,
+    fault: Option<Fault>,
+) -> (State, Arc<AtomicBool>, Arc<AtomicUsize>) {
     let (dead, pages_peak) = (Arc::default(), Arc::default());
     let state = State::new(Dying {
         files: Files::open(dir).unwrap(),
