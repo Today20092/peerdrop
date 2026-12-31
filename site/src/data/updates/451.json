@@ -4,7 +4,7 @@
     {
       "kind": "fixed",
       "title": "An app that cannot answer is no longer called a lost connection",
-      "detail": "If what answers speaks no common PeerDrop version, or the other device cannot do what you ask, the command now says unsupported and stops. Scripts get exit code 3. Before, it was 6 (connection_lost) or 1 (protocol).",
+      "detail": "If what answers speaks no common PeerDrop version, the command now says unsupported and stops. Scripts get exit code 3. Before, it was 6 (connection_lost).",
       "href": "/docs/commands#when-it-did-not-arrive"
     }
   ]

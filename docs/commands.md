@@ -664,9 +664,9 @@ Approval covers one run of `retry`. If an approved retry cannot connect, or a re
 
 - For `connection_lost`, `timeout` or `items_failed`, follow [the recovery advice](#give-it-to-an-ai-agent). If `items.counts.skipped` is positive, stop and review the receiver's selection.
 - `no_route`: the `--route-policy` of one side allows no connection between these two, or your own relay does not answer. Get both on the same network, check your servers, or choose another route. If it was lost in the middle of a transfer, what arrived is kept, and `peerdrop retry ID` goes on from there.
-- `unsupported`, exit code 3: `message` says which of two cases it is. After either, start or update PeerDrop on the other device, then run `peerdrop retry ID`.
-  - What answered there speaks no PeerDrop version that yours does. It did not prove who it is, so it can also be another program at an old address of the device. Up to version 0.3.2 this was `connection_lost` with exit code 6, and the command tried again by itself.
-  - The other device does not support what you ask, such as fetching. Up to version 0.3.2 this was `protocol` with exit code 1.
+- `unsupported`, exit code 3: `message` says which of two cases it is.
+  - What answered there speaks no PeerDrop version that yours does. It did not prove who it is, so it can also be another program at an old address of the device. Start or update PeerDrop there, then run `peerdrop retry ID`. Up to version 0.3.2 this was `connection_lost` with exit code 6, and the command tried again by itself.
+  - The other device answered that it cannot do this, or can take none of the items.
 - `unconfirmed`: run `peerdrop check ID`. It asks the receiver and sends nothing.
 - `token_invalid`, `token_expired` or `token_used_up`: the link is over. Ask for a new one.
 - `user_declined`: a person said no. Stop.
