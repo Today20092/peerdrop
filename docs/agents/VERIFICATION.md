@@ -84,7 +84,8 @@ The nightly job sets a random `DELIVERY_MODEL_SEED` and
 tests side by side. Each long test ends by itself; the job's outer `timeout`
 (840 s) is a failure, not a pass, and the job also fails unless each log has
 `1 passed`. A failing round prints its seed and the failing action steps/trace;
-copy that seed and command to repeat the same failure in one command. The short
+copy that seed and command to repeat the same failure in one command. In
+Rust, a race can change the later steps; the printed trace is what ran. The short
 fixed runs do not run the long tests.
 
 To add a rule:
