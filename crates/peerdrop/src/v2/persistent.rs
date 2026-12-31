@@ -861,6 +861,18 @@ impl Persistent {
         Ok(confirmed)
     }
 
+    #[cfg(feature = "unstable-hold")]
+    async fn ask_hold(
+        &self,
+        asked: &super::hold::HoldMessage,
+    ) -> Result<Option<super::hold::HoldMessage>, Error> {
+        self.ask(&Message::Hold(asked.clone()), |answer| match answer {
+            Message::Hold(answer) => Some(answer),
+            _ => None,
+        })
+        .await
+    }
+
     /// Tells the other peer, a holder, what is due for a placement of
     /// [`State::place_hold`] (§11.11): asks for room, asks how it is, or stops
     /// it. Call it whenever the two meet, with growing waits after no reply.
@@ -889,15 +901,20 @@ impl Persistent {
             let Some(asked) = asked else {
                 return Ok(state.hold_placement(hold_id)?);
             };
-            let message = Message::Hold(asked.clone());
-            let answer = self.ask(&message, |answer| match answer {
-                Message::Hold(answer) => Some(answer),
-                _ => None,
-            });
-            let Some(answer) = answer.await? else {
+            let Some(answer) = self.ask_hold(&asked).await? else {
                 return Ok(None);
             };
-            match state.hold_heard(&asked, &answer, crate::now_ms())? {
+            let mut heard = state.hold_heard(&asked, &answer, crate::now_ms())?;
+            if answer.state.as_deref() == Some("partial")
+                && heard.as_ref().is_some_and(|p| p.commit.is_some())
+                && let Some(commit) = state.hold_commit(&self.hub.me, hold_id, crate::now_ms())?
+            {
+                let Some(reply) = self.ask_hold(&commit).await? else {
+                    return Ok(None);
+                };
+                heard = state.hold_heard(&commit, &reply, crate::now_ms())?;
+            }
+            match heard {
                 // Room for something that was stopped meanwhile.
                 Some(placement) if placement.state == super::hold::HoldState::Stopping => {}
                 heard => return Ok(heard),

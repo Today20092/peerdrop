@@ -599,6 +599,15 @@ impl State {
         Ok(taken.unwrap_or_default().usable(recipient, now_ms()))
     }
 
+    /// Only unpairing or an explicit withdrawal can stop a possible commit.
+    pub(super) fn withdrawn(&self, recipient: &str, statement: &Statement) -> Result<bool> {
+        let id = Permission::read(statement, recipient)
+            .map_err(StateError::new)?
+            .permission_id;
+        let taken: Option<Taken> = self.get(&taken_from(recipient))?;
+        Ok(taken.is_none_or(|t| t.revoked.iter().any(|(old, _)| old == &id)))
+    }
+
     /// The reply of `me` to the request of `from`, stored before it returns, and
     /// whether it did what was asked. For a stranger it did nothing, whatever it
     /// replies.
