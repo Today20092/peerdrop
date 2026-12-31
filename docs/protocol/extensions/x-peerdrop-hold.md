@@ -259,7 +259,7 @@ reports bytes in and out for each placement, which is what a data limit counts.
 
 | When | What happens |
 | --- | --- |
-| No upload starts, or it stands still | The reservation ends after 15 minutes without verified progress |
+| No upload starts, or it stands still | An unused reservation ends at its timer. During upload measure 15 minutes without verified progress by elapsed time |
 | The app changes its mind | It drops the placement: H deletes the file, stores `dropped` and tells S at the next `status` |
 | H restarts | It counts records and files again, and removes what expired, before it answers anybody |
 | H's person turns holding off, or strangers off, or unpairs S | The reservations that this covered are freed |
@@ -441,6 +441,12 @@ These checks belong to hand-off and pickup. Slice 4 proves only that S can seek 
 
 #### Slice 5 · Upload and commit
 
+Use generated files and a controllable clock in both peers for [the three clock cases](https://github.com/Today20092/peerdrop/issues/263#issuecomment-8242975385).
+
+1. On H, move the clock back by 1 ms and then by years, once during upload and once after commit. Restart each time. Check the prefix can resume and the held copy survives. Restore a trustworthy time before allowing new work. Move forward within the deadline too.
+2. On S, restart years behind after H confirms storage. Ask for status without sending a stop. In separate runs revoke permission and cancel explicitly. Both still send a stop. A new reservation still requires current permission.
+3. On S, jump beyond the 30-day retention cutoff and update a different placement. Restore the time, restart and confirm the first copy with H. No unrelated write can forget a possibly committed placement.
+
 Today a sealing error, including a full disk or failed output, stops private staging. When streaming to H, a lost connection must leave the placement resumable. Ask H for `status` before continuing.
 
 H refuses `commit` without a matching reservation or upload record and a permission with a usable seal_key. In particular H does not infer usability from a 32-byte public key or an earlier `reserved`. Apply the same disposable encapsulation check as S. The 15-minute reservation rule and its backwards-clock check apply only before upload begins.
@@ -481,7 +487,7 @@ names are proposed extension fields and states only. They add no v2 result codes
 | `allow` | R to S with `permission` | S checks that it is the sender and R the signer, stores it and replies `stored`, else `denied`. Settled in [§11.11](../peerdrop-v2.md#1111-holding-on-a-chosen-device-x-peerdrop-hold). |
 | `revoke` | R to S with `permission_id` | S stops using it and replies `revoked`, also for one that it doesn't have. It remembers the ID, because an `allow` can arrive after its `revoke`. |
 | `reserve` | S to H with `recipient`, `upload_id`, `sealed_bytes`, `expires_at_ms` and `permission` | [Check, ask the app, then](#3-the-holders-app-decides-first) atomically charge quota and reserve space. Return `reserved` with `reserve_until_ms`, `expires_at_ms` and optional `max_rate`, `full`, `denied` or the current state on replay. |
-| Ordinary upload | S to H on a separate v2 operation | Bind the authorized peer and `upload_id` to the offer's `delivery_id`. Accept exactly one opaque file named `0` of the reserved size. H rechecks space and authority, verifies and durably stages it. |
+| Ordinary upload | S to H on a separate v2 operation after H echoes `upload_id` | Set `x-peerdrop-hold` to `hold_id` and `delivery_id` to `upload_id`. Accept exactly one opaque file named `0` of the reserved size from that sender. H rechecks space and authority, verifies and durably stages it. |
 | `commit` | S to H with `upload_id`, `sealed_blake3`, `envelope`, `proof` and `standby` | Check stored file, sender evidence and deadline. Persist the file and recovery record before answering `held` or `standby`. Incomplete data stays `partial`. |
 | `activate` | S to H | Move a complete standby to `held`. Only an active holder can offer pickup. |
 | `present` | H to R with `pickup_id`, `permission`, `proof` and `envelope` | R makes [its checks](#1-the-recipients-permission), then reads its delivery record. H sends it again to ask for a lost result. Return `ready`, `later`, or `ended` with a signed `result`. Silence never means refusal. |
@@ -499,7 +505,7 @@ the same stream. No bytes move and no one has claimed that R saved the video.
 ```
 
 ```json
-{"type":"x-peerdrop-hold","op":"status","hold_id":"trial-01","sender":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","state":"held","expires_at_ms":1800000000000}
+{"type":"x-peerdrop-hold","op":"status","hold_id":"trial-01","sender":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","state":"held","upload_id":"upload","expires_at_ms":1800000000000,"sealed_blake3":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
 ```
 
 An extension reply never replaces a v2 `accept`. Require the matching offer on
