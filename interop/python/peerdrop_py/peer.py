@@ -104,7 +104,8 @@ def _called_by_iroh(frame):
 def _hold_iroh():
     """Python before 3.13.8 ends a thread that calls it at its end. For a thread of iroh that aborts
     the whole program (#447). iroh 2.0.0 runs its tasks on one thread, so a call from there that
-    does not come back stops them all. It only sleeps: what Python frees at its end cannot wake it."""
+    does not come back stops them all. It only sleeps: what Python frees at its end cannot wake it.
+    An atexit handler from before the import of this module runs after this: it must not wait for iroh."""
     if iroh._UniffiContinuationHandleMap._counter == iroh._UNIFFI_HANDLEMAP_INITIAL:
         return  # iroh never ran
     here, called = threading.get_ident(), queue.SimpleQueue()
@@ -156,7 +157,7 @@ def _hold_iroh():
                 break
 
 
-if sys.version_info < (3, 14) and sys.platform != "win32":
+if sys.version_info < (3, 13, 8) and sys.platform != "win32":
     atexit.register(_hold_iroh)
 
 

@@ -13,7 +13,7 @@ The Rust library and command have [release and rollback instructions](../version
 Every package is `MIT OR Apache-2.0`. What they bring with them:
 
 - **`peerdrop-local`** has no JavaScript dependencies. It needs the command.
-- **`peerdrop-py`** needs `blake3`, `cryptography`, `iroh`, `pynacl` and `zeroconf`. `zeroconf` is `LGPL-2.1-or-later`, so read that license before you ship an app with it. `iroh` 2.0.0 calls itself alpha and has no wheel for an Intel Mac or for Windows on arm64, so the package does not install there.
+- **`peerdrop-py`** needs `blake3`, `cryptography`, `iroh`, `pynacl` and `zeroconf`. `zeroconf` is `LGPL-2.1-or-later`, so read that license before you ship an app with it. `iroh` 2.0.0 calls itself alpha and has no wheel for an Intel Mac or for Windows on arm64, so the package does not install there. On Linux and macOS with Python before 3.13.8, an `atexit` handler that you register before you import `peerdrop_py` must not wait for a peer or an endpoint. iroh is stopped by then, so the wait never ends.
 
 ## Not supported
 
