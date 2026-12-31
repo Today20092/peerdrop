@@ -1,0 +1,103 @@
+"""Local §11.11 sealing. No connections, shared homes or user files."""
+
+from io import BytesIO
+
+import pytest
+from test_v2_holding import DAY, GIB, H, H2, R, S, SEED
+
+from peerdrop_py.v2 import hold, holding, room, seal
+
+SENDER = bytes([2]) * 32
+ITEM = seal.Item("delivery", "item", "résumé.txt", 0)
+VERSION = seal.Snapshot("v1", ITEM)
+
+
+def setup(home, source):
+    r = holding.Holding(home)
+    r.choose(R, S, holding.Choice((H, H2), False, GIB))
+    now = holding.now_ms()
+    req = r.due(SEED, R, S, False, now)[0]
+    answer = r.answer(req, S, R, True, now)
+    assert answer and answer["state"] == "stored"
+    s = room.Placements(home)
+    id = s.place_file(S, H, R, VERSION, source, now + DAY)
+    assert id
+    ask = s.due(id)
+    assert ask
+    reply = {k: ask[k] for k in ("op", "sender", "hold_id")}
+    reply.update(state="reserved", expires_at_ms=now + DAY - 100, reserve_until_ms=now + 600_000)
+    assert s.heard(ask, reply)
+    return s, r, id, ask, reply
+
+
+def open_file(r, id, ask, evidence, raw, partial, **kwargs):
+    return r.open_file(
+        SEED,
+        H,
+        id,
+        S,
+        ask["permission"],
+        evidence,
+        BytesIO(raw),
+        partial,
+        admitted=lambda _: True,
+        allowed=lambda _: True,
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize("size", [0, 1, seal.B - 1, seal.B, seal.B + 1, 2 * seal.B, 4 * seal.B + 73])
+def test_local_roundtrip(tmp_path, size):
+    data = bytes(i % 251 for i in range(251)) * (size // 251) + bytes(range(size % 251))
+    with (tmp_path / "source").open("w+b") as f:
+        f.write(data)
+        f.flush()
+        s, r, id, ask, _ = setup(tmp_path, f)
+        out = BytesIO()
+        evidence = s.seal_file(id, SENDER, VERSION, f, out)
+        raw = out.getvalue()
+        assert len(raw) == seal.sealed_bytes(size)
+        retry = BytesIO()
+        assert room.Placements(tmp_path).seal_file(id, SENDER, VERSION, f, retry) == evidence
+        assert retry.getvalue() == raw
+        i = seal.count(size) - 1
+        last = BytesIO()
+        assert s.seal_file(id, SENDER, VERSION, f, last, at=i) is None
+        assert last.getvalue() == raw[i * (seal.B + 16) :]
+        for bad in (raw[:-1], raw + b"x", bytes([raw[0] ^ 1]) + raw[1:]):
+            with pytest.raises(hold.Invalid):
+                open_file(r, id, ask, evidence, bad, BytesIO())
+        partial = BytesIO()
+        assert open_file(r, id, ask, evidence, raw, partial) == ITEM
+        assert partial.getvalue() == data
+        s.finish_sealing(id, "standby")
+        assert "secret" not in s._read("sent")["placements"][id]
+        r.choose(R, S, None)
+        assert all("private" not in p for p in r._read("given")["permissions"])
+        result = open_file(r, id, ask, evidence, b"", BytesIO())
+        assert (
+            hold.read_result(result, hold_id=id, recipient=R, sender=S, sealed_blake3=seal._digest(raw).hex())
+            == "withdrawn"
+        )
+        assert open_file(holding.Holding(tmp_path), id, ask, evidence, b"", BytesIO(), clock=lambda: None) == result
+
+
+@pytest.mark.parametrize("change", [-1, 1])
+def test_new_deadline_ends_sealing_only_after_reply_checks(tmp_path, change):
+    with (tmp_path / "source").open("w+b") as f:
+        s, _, id, ask, reply = setup(tmp_path, f)
+        s.seal_file(id, SENDER, VERSION, f, BytesIO())
+        assert not s.heard(ask, reply | {"expires_at_ms": ask["expires_at_ms"] + 1})
+        assert s.all()[id]["state"] == "reserved"
+        assert s.heard(ask, reply | {"expires_at_ms": reply["expires_at_ms"] + change})
+        assert s.all()[id]["state"] == "stopping"
+        assert "secret" not in s._read("sent")["placements"][id]
+
+
+def test_impossible_lengths_and_keys():
+    assert seal.original((seal.B + 16) * 2**32) == seal.B * 2**32
+    for z in (0, 15, seal.B + 17, 2**53 - 1, (seal.B + 16) * 2**32 + 17):
+        with pytest.raises(hold.Invalid):
+            seal.original(z)
+    assert not seal.usable("00" * 32)
+    assert not seal.usable(None)
