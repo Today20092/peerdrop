@@ -27,6 +27,7 @@ from .v2 import frames as v2
 from .v2 import route
 from .v2.code import Codes
 from .v2.holding import Holding
+from .v2.room import Answer, Placements, Room
 from .v2.session import race
 from .v2.trust import Trust
 from .v2 import receive as receive_v2
@@ -105,6 +106,10 @@ def hash_start(file: Path, length: int, hashed=lambda n: None):
 def modified_ms(stat) -> int | None:
     ms = stat.st_mtime_ns // 1_000_000
     return ms if 0 <= ms <= rules.MAX_INT else None
+
+
+async def _denied(request) -> Answer:
+    return Answer("denied")
 
 
 def free_space(folder) -> int:
@@ -482,6 +487,13 @@ class Peer:
         # only a person turns it on.
         self.holding = False
         self.holds = Holding(store.home)
+        # As a holder: `room.open` turns it on. async (room.Request) -> room.Answer, asked after every
+        # check, and `hold_free`, the bytes free where it would hold files, or None if unknown: no room.
+        self.room = Room(store.home)
+        self.room.trust = self.trust
+        self.hold = _denied
+        self.hold_free = lambda: None
+        self.placements = Placements(store.home)  # as a sender, what it asked of holders
         # The experiments of §11.4 and §11.10 that a person turned on: "x-exec-mode", "x-symlink",
         # "x-text-intent". Both
         # sending and receiving; an offer with a token applies only those its token names.

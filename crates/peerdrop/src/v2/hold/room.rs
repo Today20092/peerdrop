@@ -1,0 +1,757 @@
+//! The holder's side of asking for room (§11.11): its switches and totals, what
+//! it reserved, and how it answers `reserve`, `status` and `stop`.
+//!
+//! The person or the app opens the room with [`State::open_hold_room`]. The
+//! library asks [`Host::hold`](crate::Host::hold) about each new request, and
+//! keeps the totals and the limits for strangers itself.
+
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
+
+use serde::{Deserialize, Serialize};
+
+use super::give::{DENIED, HoldMessage, RESERVE, RESERVED, STATUS, STOP};
+use super::{Holder, Permission, Placement, Statement};
+use crate::control::Error;
+use crate::state::{Result, State, lock};
+use crate::v2::Trust;
+
+/// How long a reservation lasts without an upload: 15 minutes.
+pub const RESERVE_MS: u64 = 900_000;
+/// The latest deadline of a placement from its reservation: 30 days.
+const MAX_DEADLINE_MS: u64 = 2_592_000_000;
+
+/// The most placements of senders that the person does not know: for one
+/// sender, for one address, and in all.
+const OF_SENDER: usize = 1;
+const OF_ADDRESS: usize = 2;
+const OF_STRANGERS: usize = 8;
+/// The most open questions to the app about strangers.
+const QUESTIONS: usize = 8;
+/// The most requests of strangers from one address in an hour.
+const REQUESTS: u32 = 60;
+const HOUR_MS: u64 = 3_600_000;
+/// The most addresses whose requests are counted.
+const ADDRESSES: usize = 1024;
+
+/// The room and every placement. One record, so that counting and reserving
+/// are one stored step.
+const ROOM: &str = "hold-room";
+
+/// How much this peer holds for others, over all senders together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HoldRoom {
+    pub max_bytes: u64,
+    pub max_placements: usize,
+    /// Also takes senders that the person does not know, whose files together
+    /// have at most this many bytes of `max_bytes`. Ask for this with a switch
+    /// of its own, that is off: one person can fill all of it.
+    pub strangers_max_bytes: Option<u64>,
+}
+
+/// What some placements take.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HoldUsage {
+    pub placements: usize,
+    pub bytes: u64,
+}
+
+/// A sender asks whether this peer will hold a sealed file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HoldRequest {
+    /// The sender, as the connection proved it.
+    pub sender: String,
+    /// Whether the person knows the sender.
+    pub known: bool,
+    /// Who the file is for. It signed a permission for this sender.
+    pub recipient: String,
+    /// The recipient lets the sender pick any holder, and did not name this one.
+    pub any_holder: bool,
+    pub sealed_bytes: u64,
+    /// Until when the sender wants the file held, in Unix milliseconds.
+    pub expires_at_ms: u64,
+    /// What this peer holds for everybody, and for this sender. Another request
+    /// may take room meanwhile, so the library counts again after the answer.
+    pub all: HoldUsage,
+    pub of_sender: HoldUsage,
+}
+
+/// The app's answer to a [`HoldRequest`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HoldAnswer {
+    /// Until the deadline that the sender asked for, or an earlier one.
+    Allow { expires_at_ms: Option<u64> },
+    /// Not now, whatever the reason.
+    Full,
+    /// Not this request. Asking again does not help.
+    Denied,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Placed {
+    hold_id: String,
+    sender: String,
+    recipient: String,
+    upload_id: String,
+    sealed_bytes: u64,
+    asked_expires_at_ms: u64,
+    permission: Statement,
+    expires_at_ms: u64,
+    reserve_until_ms: u64,
+}
+
+impl Placed {
+    /// A reservation that would last longer than one can was made before the
+    /// clock was set back.
+    fn lasts(&self, now_ms: u64) -> bool {
+        now_ms < self.reserve_until_ms && self.reserve_until_ms <= now_ms.saturating_add(RESERVE_MS)
+    }
+
+    fn is(&self, sender: &str, hold_id: &str) -> bool {
+        self.sender == sender && self.hold_id == hold_id
+    }
+
+    fn reply(&self, op: &str) -> HoldMessage {
+        HoldMessage {
+            reserve_until_ms: Some(self.reserve_until_ms),
+            expires_at_ms: Some(self.expires_at_ms),
+            ..HoldMessage::about(op, &self.hold_id, &self.sender, RESERVED)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Shelf {
+    room: Option<HoldRoom>,
+    placed: Vec<Placed>,
+}
+
+fn usage<'a>(placed: impl Iterator<Item = &'a Placed>) -> HoldUsage {
+    placed.fold(HoldUsage::default(), |all, one| HoldUsage {
+        placements: all.placements + 1,
+        bytes: all.bytes.saturating_add(one.sealed_bytes),
+    })
+}
+
+/// What is known of strangers until this process ends. `None` stands for every
+/// relayed or unknown address.
+#[derive(Default)]
+pub(crate) struct Strangers {
+    /// Where each placement came from, by sender and `hold_id`.
+    placed: HashMap<(String, String), Option<IpAddr>>,
+    /// When the hour of each address started, and its requests since.
+    asked: HashMap<Option<IpAddr>, (u64, u32)>,
+    /// The senders about which the app is asked now.
+    asking: HashSet<String>,
+}
+
+impl Strangers {
+    /// Counts a request from `address`. Whether it may go on.
+    fn count(&mut self, address: Option<IpAddr>, now_ms: u64) -> bool {
+        let over = |start: u64| start > now_ms || now_ms - start >= HOUR_MS;
+        if !self.asked.contains_key(&address) && self.asked.len() >= ADDRESSES {
+            let oldest = self.asked.iter().min_by_key(|(_, (start, _))| *start);
+            if let Some(oldest) = oldest.map(|(address, _)| *address) {
+                self.asked.remove(&oldest);
+            }
+        }
+        let (start, requests) = self.asked.entry(address).or_insert((now_ms, 0));
+        if over(*start) {
+            (*start, *requests) = (now_ms, 0);
+        }
+        *requests = requests.saturating_add(1);
+        *requests <= REQUESTS
+    }
+}
+
+/// The request of a `reserve`, with every field that it needs.
+#[derive(Clone, Copy)]
+struct Asked<'a> {
+    hold_id: &'a str,
+    sender: &'a str,
+    recipient: &'a str,
+    upload_id: &'a str,
+    sealed_bytes: u64,
+    expires_at_ms: u64,
+    permission: &'a Statement,
+}
+
+impl<'a> Asked<'a> {
+    fn of(message: &'a HoldMessage) -> Option<Self> {
+        Some(Self {
+            hold_id: message.hold_id.as_deref()?,
+            sender: message.sender.as_deref()?,
+            recipient: message.recipient.as_deref()?,
+            upload_id: message.upload_id.as_deref()?,
+            sealed_bytes: message.sealed_bytes?,
+            expires_at_ms: message.expires_at_ms?,
+            permission: message.permission.as_ref()?,
+        })
+    }
+
+    fn say(&self, state: &str) -> HoldMessage {
+        HoldMessage::about(RESERVE, self.hold_id, self.sender, state)
+    }
+
+    fn is_that_of(&self, placed: &Placed) -> bool {
+        placed.recipient == self.recipient
+            && placed.upload_id == self.upload_id
+            && placed.sealed_bytes == self.sealed_bytes
+            && placed.asked_expires_at_ms == self.expires_at_ms
+            && placed.permission == *self.permission
+    }
+
+    /// The permission, if it covers this placement at `holder` now.
+    fn permitted(&self, holder: &str, now_ms: u64) -> Option<Permission> {
+        let permission = Permission::read(self.permission, self.recipient).ok()?;
+        let placement = Placement {
+            sender: self.sender,
+            holder,
+            sealed_bytes: self.sealed_bytes,
+            now_ms,
+        };
+        (self.expires_at_ms > now_ms && permission.allows(&placement)).then_some(permission)
+    }
+}
+
+const FULL: &str = "full";
+const STOPPED: &str = "stopped";
+const UNKNOWN: &str = "unknown";
+
+/// What a holder does with a request.
+pub(crate) enum Step<'a> {
+    Say(HoldMessage),
+    /// Ask the app, and then [`State::hold_decided`]. A stranger has its place
+    /// among the questions as long as the second part lives.
+    Ask(HoldRequest, Option<Question<'a>>),
+}
+
+pub(crate) struct Question<'a>(&'a State, String);
+
+impl Drop for Question<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.strangers).asking.remove(&self.1);
+    }
+}
+
+/// For the holder.
+impl State {
+    /// Lets this peer hold files for others, up to `room`. `None` turns it off
+    /// and frees every reservation; a room without strangers frees theirs. That
+    /// is on disk when this returns. A smaller room keeps what is there.
+    pub fn open_hold_room(&self, room: Option<HoldRoom>) -> Result<()> {
+        let _peers = lock(&self.peers);
+        if room.is_none() {
+            lock(&self.strangers).placed.clear();
+            // Also a record that cannot be read.
+            return self.storage().remove(ROOM);
+        }
+        let mut shelf = self.shelf()?;
+        shelf.room = room;
+        if room.is_some_and(|room| room.strangers_max_bytes.is_none()) {
+            let known = self.known_senders(&shelf)?;
+            shelf.placed.retain(|placed| known.contains(&placed.sender));
+        }
+        self.put(ROOM, &shelf)
+    }
+
+    /// The room that is open.
+    pub fn hold_room(&self) -> Result<Option<HoldRoom>> {
+        Ok(self.shelf()?.room)
+    }
+
+    /// What this peer holds or reserves now, for everybody.
+    pub fn hold_usage(&self) -> Result<HoldUsage> {
+        let now = crate::now_ms();
+        Ok(usage(self.shelf()?.placed.iter().filter(|p| p.lasts(now))))
+    }
+
+    fn shelf(&self) -> Result<Shelf> {
+        Ok(self.get(ROOM)?.unwrap_or_default())
+    }
+
+    fn known_senders(&self, shelf: &Shelf) -> Result<HashSet<String>> {
+        let mut known = HashSet::new();
+        for placed in &shelf.placed {
+            if self.paired(&placed.sender)?.is_some() {
+                known.insert(placed.sender.clone());
+            }
+        }
+        Ok(known)
+    }
+
+    /// Frees what `sender` has here. Hold `peers`.
+    pub(super) fn free_holding(&self, sender: &str) -> Result<()> {
+        let mut shelf = self.shelf()?;
+        let before = shelf.placed.len();
+        shelf.placed.retain(|placed| placed.sender != sender);
+        match shelf.placed.len() == before {
+            true => Ok(()),
+            false => self.put(ROOM, &shelf),
+        }
+    }
+
+    /// Checks 1 and 2 of §11.11: the state to say at once, or whether the
+    /// person knows the sender.
+    fn hold_admits(
+        &self,
+        asked: &Asked<'_>,
+        from: &str,
+        shelf: &Shelf,
+        now_ms: u64,
+    ) -> Result<std::result::Result<bool, HoldMessage>> {
+        let denied = Err(asked.say(DENIED));
+        let Some(room) = shelf.room.filter(|_| asked.sender == from) else {
+            return Ok(denied);
+        };
+        let known = match self.peer(from)?.map(|peer| peer.trust) {
+            Some(Trust::Paired) => true,
+            Some(Trust::Revoked) => return Ok(denied),
+            None => false,
+        };
+        if !known && room.strangers_max_bytes.is_none() {
+            return Ok(denied);
+        }
+        let mut here = shelf.placed.iter().filter(|p| p.lasts(now_ms));
+        Ok(match here.find(|p| p.is(from, asked.hold_id)) {
+            Some(placed) if asked.is_that_of(placed) => Err(placed.reply(RESERVE)),
+            Some(_) => denied,
+            None => Ok(known),
+        })
+    }
+
+    /// Whether one more placement of the stranger `asked.sender` fits.
+    fn stranger_fits(
+        &self,
+        asked: &Asked<'_>,
+        address: Option<IpAddr>,
+        shelf: &Shelf,
+        now_ms: u64,
+    ) -> Result<bool> {
+        let known = self.known_senders(shelf)?;
+        let theirs = |p: &&Placed| p.lasts(now_ms) && !known.contains(&p.sender);
+        let theirs: Vec<_> = shelf.placed.iter().filter(theirs).collect();
+        let of_sender = theirs.iter().filter(|p| p.sender == asked.sender).count();
+        let seen = lock(&self.strangers);
+        // One from before this process started counts for no address.
+        let of_address = theirs.iter().filter(|p| {
+            let place = (p.sender.clone(), p.hold_id.clone());
+            seen.placed.get(&place) == Some(&address)
+        });
+        let of_address = of_address.count();
+        let used = usage(theirs.into_iter());
+        let most = shelf.room.and_then(|room| room.strangers_max_bytes);
+        let bytes = used.bytes.saturating_add(asked.sealed_bytes);
+        Ok(of_sender < OF_SENDER
+            && of_address < OF_ADDRESS
+            && used.placements < OF_STRANGERS
+            && most.is_some_and(|most| bytes <= most))
+    }
+
+    /// The first part of the answer of `me` to `from`, which connected from
+    /// `address`: all of it, or a question to the app. An error of
+    /// [`Error::Unexpected`]: malformed. `clock` is read under the lock: with an
+    /// earlier time, a reservation that was made meanwhile would look as if the
+    /// clock had been set back.
+    pub(crate) fn hold_asked(
+        &self,
+        message: &HoldMessage,
+        me: &str,
+        from: &str,
+        address: Option<IpAddr>,
+        clock: impl FnOnce() -> u64,
+    ) -> std::result::Result<Step<'_>, Error> {
+        let _peers = lock(&self.peers);
+        let now_ms = clock();
+        if message.op != RESERVE {
+            return Ok(Step::Say(self.hold_looked(message, from, now_ms)?));
+        }
+        let asked = Asked::of(message).ok_or(Error::Unexpected)?;
+        let shelf = self.shelf()?;
+        let known = match self.hold_admits(&asked, from, &shelf, now_ms)? {
+            Ok(known) => known,
+            Err(reply) => return Ok(Step::Say(reply)),
+        };
+        let mut question = None;
+        if !known {
+            // Before the signature, so that a refused one costs next to nothing.
+            let counted = lock(&self.strangers).count(address, now_ms);
+            let may = counted && self.stranger_fits(&asked, address, &shelf, now_ms)?;
+            let mut seen = lock(&self.strangers);
+            if !may || seen.asking.len() >= QUESTIONS || !seen.asking.insert(from.into()) {
+                return Ok(Step::Say(asked.say(FULL)));
+            }
+            question = Some(Question(self, from.into()));
+        }
+        let Some(permission) = asked.permitted(me, now_ms) else {
+            return Ok(Step::Say(asked.say(DENIED)));
+        };
+        let here = || shelf.placed.iter().filter(|p| p.lasts(now_ms));
+        let request = HoldRequest {
+            sender: from.into(),
+            known,
+            recipient: asked.recipient.into(),
+            any_holder: permission.holder == Holder::Any,
+            sealed_bytes: asked.sealed_bytes,
+            expires_at_ms: asked.expires_at_ms,
+            all: usage(here()),
+            of_sender: usage(here().filter(|p| p.sender == from)),
+        };
+        Ok(Step::Ask(request, question))
+    }
+
+    /// The answer after the app's, and whether it reserved room, which is on
+    /// disk then. `free` is what the disk has now. Everything is checked again:
+    /// other requests and the person went on meanwhile. `clock` as above.
+    pub(crate) fn hold_decided(
+        &self,
+        message: &HoldMessage,
+        me: &str,
+        (from, address): (&str, Option<IpAddr>),
+        answer: HoldAnswer,
+        free: Option<u64>,
+        clock: impl FnOnce() -> u64,
+    ) -> std::result::Result<(HoldMessage, bool), Error> {
+        let asked = Asked::of(message).ok_or(Error::Unexpected)?;
+        let no = |state| Ok((asked.say(state), false));
+        let sooner = match answer {
+            HoldAnswer::Allow { expires_at_ms } => expires_at_ms,
+            HoldAnswer::Full => return no(FULL),
+            HoldAnswer::Denied => return no(DENIED),
+        };
+        let _peers = lock(&self.peers);
+        let now_ms = clock();
+        let mut shelf = self.shelf()?;
+        let known = match self.hold_admits(&asked, from, &shelf, now_ms)? {
+            Ok(known) => known,
+            Err(reply) => return Ok((reply, false)),
+        };
+        let Some(permission) = asked.permitted(me, now_ms) else {
+            return no(DENIED);
+        };
+        let expires_at_ms = asked
+            .expires_at_ms
+            .min(permission.expires_at_ms)
+            .min(now_ms.saturating_add(MAX_DEADLINE_MS))
+            .min(sooner.unwrap_or(u64::MAX));
+        if expires_at_ms <= now_ms {
+            return no(DENIED);
+        }
+        shelf.placed.retain(|placed| placed.lasts(now_ms));
+        let used = usage(shelf.placed.iter());
+        let bytes = used.bytes.saturating_add(asked.sealed_bytes);
+        // Nothing is uploaded yet, so the disk still has to take all of it.
+        let fits = shelf
+            .room
+            .is_some_and(|room| used.placements < room.max_placements && bytes <= room.max_bytes)
+            && free.is_some_and(|free| bytes <= free)
+            && (known || self.stranger_fits(&asked, address, &shelf, now_ms)?);
+        if !fits {
+            return no(FULL);
+        }
+        let placed = Placed {
+            hold_id: asked.hold_id.into(),
+            sender: from.into(),
+            recipient: asked.recipient.into(),
+            upload_id: asked.upload_id.into(),
+            sealed_bytes: asked.sealed_bytes,
+            asked_expires_at_ms: asked.expires_at_ms,
+            permission: asked.permission.clone(),
+            expires_at_ms,
+            reserve_until_ms: expires_at_ms.min(now_ms.saturating_add(RESERVE_MS)),
+        };
+        let reply = placed.reply(RESERVE);
+        shelf.placed.push(placed);
+        self.put(ROOM, &shelf)?;
+        let mut seen = lock(&self.strangers);
+        seen.placed
+            .retain(|(sender, id), _| shelf.placed.iter().any(|p| p.is(sender, id)));
+        if !known {
+            seen.placed
+                .insert((from.into(), asked.hold_id.into()), address);
+        }
+        Ok((reply, true))
+    }
+
+    /// `status` and `stop`. Hold `peers`.
+    fn hold_looked(
+        &self,
+        message: &HoldMessage,
+        from: &str,
+        now_ms: u64,
+    ) -> std::result::Result<HoldMessage, Error> {
+        let (Some(hold_id), Some(sender)) = (&message.hold_id, &message.sender) else {
+            return Err(Error::Unexpected);
+        };
+        let say = |state| HoldMessage::about(&message.op, hold_id, sender, state);
+        let mut shelf = self.shelf()?;
+        let mine = |p: &Placed| sender == from && p.lasts(now_ms) && p.is(from, hold_id);
+        let Some(at) = shelf.placed.iter().position(mine) else {
+            return Ok(say(UNKNOWN));
+        };
+        if message.op == STATUS {
+            return Ok(shelf.placed[at].reply(STATUS));
+        }
+        debug_assert_eq!(message.op, STOP);
+        shelf.placed.remove(at);
+        self.put(ROOM, &shelf)?;
+        Ok(say(STOPPED))
+    }
+
+    /// One whole answer at `now_ms` with the app's `answer` and the `free` bytes
+    /// of the disk given: for test vectors.
+    #[doc(hidden)]
+    pub fn answer_hold_at(
+        &self,
+        message: &HoldMessage,
+        me: &str,
+        from: &str,
+        (answer, free): (HoldAnswer, Option<u64>),
+        now_ms: u64,
+    ) -> std::result::Result<Option<HoldMessage>, Error> {
+        if !super::is_for_a_holder(message) {
+            return Ok(None);
+        }
+        match self.hold_asked(message, me, from, None, || now_ms)? {
+            Step::Say(reply) => Ok(Some(reply)),
+            Step::Ask(..) => self
+                .hold_decided(message, me, (from, None), answer, free, || now_ms)
+                .map(|(reply, _)| Some(reply)),
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use iroh::SecretKey;
+
+    use super::*;
+    use crate::link::{Link, Mode};
+    use crate::state::Memory;
+
+    const H: u8 = 1;
+    const R: u8 = 2;
+    const NOW: u64 = 1_800_000_000_000;
+    const YES: HoldAnswer = HoldAnswer::Allow {
+        expires_at_ms: None,
+    };
+
+    fn id(seed: u8) -> String {
+        SecretKey::from_bytes(&[seed; 32]).public().to_string()
+    }
+
+    fn ip(text: &str) -> Option<IpAddr> {
+        crate::serve::came_from(Some(text.parse().unwrap()))
+    }
+
+    fn open(strangers_max_bytes: Option<u64>) -> State {
+        let state = State::new(Memory::default());
+        let room = HoldRoom {
+            max_bytes: 10_000,
+            max_placements: 100,
+            strangers_max_bytes,
+        };
+        state.open_hold_room(Some(room)).unwrap();
+        state
+    }
+
+    fn pair(state: &State, seed: u8) {
+        let name = format!("device {seed}");
+        let link = Link::new(id(seed), Mode::Push);
+        state.import_paired(link, &name, 1).unwrap();
+    }
+
+    fn reserve(sender: u8, hold_id: &str) -> HoldMessage {
+        let permission = Permission {
+            permission_id: "p".into(),
+            recipient: id(R),
+            sender: id(sender),
+            holder: Holder::Any,
+            max_sealed_bytes: 1000,
+            signed_ms: NOW,
+            expires_at_ms: NOW + 90 * 86_400_000,
+        };
+        HoldMessage {
+            recipient: Some(id(R)),
+            upload_id: Some("up".into()),
+            sealed_bytes: Some(100),
+            expires_at_ms: Some(NOW + 86_400_000),
+            permission: Some(permission.sign(&SecretKey::from_bytes(&[R; 32])).unwrap()),
+            ..HoldMessage::ask(RESERVE, hold_id, &id(sender))
+        }
+    }
+
+    /// The state in the reply to `message`, where the app says yes.
+    fn ask(state: &State, message: &HoldMessage, from: Option<IpAddr>, now: u64) -> String {
+        let sender = message.sender.clone().unwrap();
+        // The time is read while nothing else can reserve.
+        let clock = || {
+            assert!(state.peers.try_lock().is_err());
+            now
+        };
+        let reply = match state
+            .hold_asked(message, &id(H), &sender, from, clock)
+            .unwrap()
+        {
+            Step::Say(reply) => reply,
+            Step::Ask(..) => {
+                let who = (sender.as_str(), from);
+                let free = Some(u64::MAX);
+                let decided = state.hold_decided(message, &id(H), who, YES, free, clock);
+                decided.unwrap().0
+            }
+        };
+        reply.state.unwrap()
+    }
+
+    #[test]
+    fn strangers_have_two_places_for_one_address_and_eight_in_all() {
+        let state = open(Some(10_000));
+        let one = ip("2001:db8::1");
+        assert_eq!(ask(&state, &reserve(10, "a"), one, NOW), RESERVED);
+        assert_eq!(ask(&state, &reserve(10, "b"), one, NOW), FULL);
+        // The same network.
+        let same = ip("2001:db8::ffff:2");
+        assert_eq!(ask(&state, &reserve(11, "a"), same, NOW), RESERVED);
+        assert_eq!(ask(&state, &reserve(12, "a"), one, NOW), FULL);
+        // Everybody who is relayed has one address.
+        for (sender, wanted) in [(13, RESERVED), (14, RESERVED), (15, FULL)] {
+            assert_eq!(ask(&state, &reserve(sender, "a"), None, NOW), wanted);
+        }
+        for sender in 16..20 {
+            let from = ip(&format!("192.0.2.{sender}"));
+            assert_eq!(ask(&state, &reserve(sender, "a"), from, NOW), RESERVED);
+        }
+        let from = ip("192.0.2.99");
+        assert_eq!(ask(&state, &reserve(20, "a"), from, NOW), FULL);
+        // The person's own devices still have the rest of the room.
+        pair(&state, 30);
+        for n in 0..5 {
+            let known = reserve(30, &format!("known-{n}"));
+            assert_eq!(ask(&state, &known, from, NOW), RESERVED);
+        }
+        // They count no more once they ended, or once the person knows them.
+        pair(&state, 10);
+        assert_eq!(ask(&state, &reserve(20, "a"), from, NOW), RESERVED);
+        let later = NOW + RESERVE_MS;
+        assert_eq!(ask(&state, &reserve(21, "a"), from, later), RESERVED);
+    }
+
+    #[test]
+    fn an_address_is_kept_with_its_placement_but_not_over_a_restart() {
+        let mut state = open(Some(10_000));
+        let one = ip("192.0.2.1");
+        assert_eq!(ask(&state, &reserve(10, "a"), one, NOW), RESERVED);
+        assert_eq!(ask(&state, &reserve(11, "a"), one, NOW), RESERVED);
+        // Others push it out of the table of requests.
+        for n in 0..ADDRESSES as u32 + 5 {
+            let other = IpAddr::from((0x0a00_0000 + n).to_be_bytes());
+            assert!(lock(&state.strangers).count(Some(other), NOW + 1));
+        }
+        assert!(lock(&state.strangers).asked.len() <= ADDRESSES);
+        assert!(!lock(&state.strangers).asked.contains_key(&one));
+        assert_eq!(ask(&state, &reserve(12, "a"), one, NOW + 1), FULL);
+        // As after a restart: these two count for no address, but in all.
+        state.strangers = std::sync::Mutex::default();
+        assert_eq!(ask(&state, &reserve(12, "a"), one, NOW + 1), RESERVED);
+        assert_eq!(ask(&state, &reserve(10, "b"), None, NOW + 1), FULL);
+        assert_eq!(state.shelf().unwrap().placed.len(), 3);
+    }
+
+    #[test]
+    fn a_stranger_that_reserves_and_stops_in_turn_leaves_nothing() {
+        let state = open(Some(10_000));
+        let from = ip("192.0.2.1");
+        let round = |n: u32, now| {
+            let hold_id = format!("trial-{n}");
+            let said = ask(&state, &reserve(10, &hold_id), from, now);
+            let stop = HoldMessage::ask(STOP, &hold_id, &id(10));
+            (said, ask(&state, &stop, from, now))
+        };
+        for n in 0..REQUESTS {
+            let said = round(n, NOW);
+            assert_eq!(said, (RESERVED.into(), STOPPED.into()));
+            assert!(state.shelf().unwrap().placed.is_empty());
+        }
+        for (now, wanted) in [(NOW, FULL), (NOW + HOUR_MS - 1, FULL)] {
+            assert_eq!(round(100, now), (wanted.into(), UNKNOWN.into()));
+        }
+        // Another key from there is no way around it, and another address is.
+        assert_eq!(ask(&state, &reserve(11, "a"), from, NOW), FULL);
+        assert_eq!(ask(&state, &reserve(12, "a"), None, NOW), RESERVED);
+        assert_eq!(round(100, NOW + HOUR_MS).0, RESERVED);
+    }
+
+    #[test]
+    fn a_stranger_is_refused_before_its_signature_is_read() {
+        let state = open(None);
+        let mut bad = reserve(10, "a");
+        bad.permission.as_mut().unwrap().sig = "no signature".into();
+        assert_eq!(ask(&state, &bad, None, NOW), DENIED);
+        let state = open(Some(10_000));
+        assert_eq!(ask(&state, &bad, None, NOW), DENIED);
+        for _ in 0..REQUESTS {
+            ask(&state, &bad, None, NOW);
+        }
+        assert_eq!(ask(&state, &bad, None, NOW), FULL);
+    }
+
+    #[test]
+    fn the_app_hears_of_one_question_for_a_stranger_and_eight_in_all() {
+        let state = open(Some(10_000));
+        let asked = |sender| {
+            let from = ip(&format!("192.0.2.{sender}"));
+            state.hold_asked(&reserve(sender, "a"), &id(H), &id(sender), from, || NOW)
+        };
+        let mut open: Vec<_> = (10..18).map(|sender| asked(sender).unwrap()).collect();
+        assert!(open.iter().all(|step| matches!(step, Step::Ask(..))));
+        assert!(matches!(asked(10).unwrap(), Step::Say(_)));
+        assert!(matches!(asked(18).unwrap(), Step::Say(_)));
+        open.pop();
+        assert!(matches!(asked(18).unwrap(), Step::Ask(..)));
+    }
+
+    #[test]
+    fn what_the_person_ends_is_freed() {
+        let state = open(Some(10_000));
+        pair(&state, 10);
+        pair(&state, 11);
+        let fill = || {
+            for sender in [10, 11, 12] {
+                ask(&state, &reserve(sender, "a"), None, NOW);
+            }
+            state.shelf().unwrap().placed.len()
+        };
+        assert_eq!(fill(), 3);
+        state.unpair(&id(10)).unwrap();
+        let left = |state: &State| {
+            let placed = state.shelf().unwrap().placed.into_iter();
+            placed.map(|p| p.sender).collect::<Vec<_>>()
+        };
+        assert_eq!(left(&state), [id(11), id(12)]);
+        assert_eq!(ask(&state, &reserve(10, "a"), None, NOW), DENIED);
+        let mut room = state.hold_room().unwrap().unwrap();
+        room.strangers_max_bytes = None;
+        // A smaller room keeps what is there.
+        room.max_bytes = 1;
+        state.open_hold_room(Some(room)).unwrap();
+        assert_eq!(left(&state), [id(11)]);
+        state.open_hold_room(None).unwrap();
+        assert!(left(&state).is_empty());
+        assert_eq!(ask(&state, &reserve(11, "a"), None, NOW), DENIED);
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_read_does_not_stop_the_person() {
+        let state = open(None);
+        pair(&state, 10);
+        state.storage().save(ROOM, "{").unwrap();
+        assert!(state.unpair(&id(10)).is_err());
+        assert!(state.paired(&id(10)).unwrap().is_none());
+        state.open_hold_room(None).unwrap();
+        assert_eq!(state.hold_room().unwrap(), None);
+    }
+}

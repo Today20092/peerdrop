@@ -40,8 +40,17 @@ fn taken_from(recipient: &str) -> String {
 const ALLOW: &str = "allow";
 const REVOKE: &str = "revoke";
 const STORED: &str = "stored";
-const DENIED: &str = "denied";
+pub(super) const DENIED: &str = "denied";
 const REVOKED: &str = "revoked";
+pub(super) const RESERVE: &str = "reserve";
+pub(super) const STATUS: &str = "status";
+pub(super) const STOP: &str = "stop";
+pub(super) const RESERVED: &str = "reserved";
+
+/// Whether a holder answers this one, and not a sender.
+pub(crate) fn is_for_a_holder(message: &HoldMessage) -> bool {
+    [RESERVE, STATUS, STOP].contains(&message.op.as_str())
+}
 
 /// A message of `x-peerdrop-hold`: a request, or the reply to one.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +63,20 @@ pub struct HoldMessage {
     pub permission_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserve_until_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<u64>,
 }
 
 impl HoldMessage {
@@ -81,6 +104,24 @@ impl HoldMessage {
         }
     }
 
+    /// A question about the placement `hold_id` of `sender`.
+    pub(super) fn ask(op: &str, hold_id: &str, sender: &str) -> Self {
+        Self {
+            op: op.into(),
+            hold_id: Some(hold_id.into()),
+            sender: Some(sender.into()),
+            ..Self::default()
+        }
+    }
+
+    /// The reply about it.
+    pub(super) fn about(op: &str, hold_id: &str, sender: &str, state: &str) -> Self {
+        Self {
+            state: Some(state.into()),
+            ..Self::ask(op, hold_id, sender)
+        }
+    }
+
     pub(crate) fn valid(&self) -> bool {
         let code = |text: &str| {
             let part =
@@ -89,7 +130,16 @@ impl HoldMessage {
         };
         code(&self.op)
             && self.state.as_deref().is_none_or(code)
-            && self.permission_id.as_deref().is_none_or(valid_id)
+            && [&self.permission_id, &self.hold_id, &self.upload_id]
+                .iter()
+                .all(|id| id.as_deref().is_none_or(valid_id))
+            && [&self.sender, &self.recipient]
+                .iter()
+                .all(|id| id.as_deref().is_none_or(|id| hex::<32>(id).is_ok()))
+            && self.sealed_bytes.is_none_or(|bytes| bytes > 0)
+            && [self.sealed_bytes, self.reserve_until_ms, self.expires_at_ms]
+                .iter()
+                .all(|number| number.is_none_or(|number| number <= MAX_INT))
     }
 
     /// Whether the other peer said that it did what was asked.
@@ -448,9 +498,10 @@ impl State {
         Ok(())
     }
 
-    /// Ends what depends on the trust in `peer`, on either side: as a sender, as
-    /// a holder for every sender, and as a recipient that gave permissions.
-    /// Hold `peers`. If one record fails, the other is changed all the same.
+    /// Ends what depends on the trust in `peer`, on every side: as a sender, as
+    /// a holder for every sender, as a recipient that gave permissions, and as a
+    /// sender that this peer holds for. Hold `peers`. If one record fails, the
+    /// others are changed all the same.
     pub(crate) fn end_holding(&self, peer: &str) -> Result<()> {
         let given = self.change_book(now_ms(), |book| {
             book.choices.remove(peer);
@@ -460,7 +511,8 @@ impl State {
             book.enforce();
         });
         let taken = self.storage().remove(&taken_from(peer));
-        given.and(taken)
+        let freed = self.free_holding(peer);
+        given.and(taken).and(freed)
     }
 }
 

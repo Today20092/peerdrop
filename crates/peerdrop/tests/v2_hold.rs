@@ -3,8 +3,12 @@
 #![allow(clippy::unwrap_used)]
 
 use iroh::SecretKey;
+use peerdrop::link::{Link, Mode};
+use peerdrop::state::{Memory, State};
 use peerdrop::v2::Message;
-use peerdrop::v2::hold::{Held, Holder, Invalid, Outcome, Permission, Placement, Statement, Taken};
+use peerdrop::v2::hold::{
+    Held, HoldAnswer, HoldRoom, Holder, Invalid, Outcome, Permission, Placement, Statement, Taken,
+};
 use serde_json::{Value, json};
 
 fn all() -> Value {
@@ -127,6 +131,44 @@ fn it_signs_what_the_python_peer_signs() {
         assert_eq!(json!(signed), case["statement"]);
         let other = outcome.sign(&SecretKey::generate(), &held(body), now);
         assert_eq!(other, Err(Invalid));
+    }
+}
+
+#[test]
+fn a_holder_replies_to_each_request() {
+    let all = all();
+    let [known, me] = ["sender", "holder"].map(|name| text(&all["keys"][name], "peer_id"));
+    for case in all["rooms"].as_array().unwrap() {
+        let state = State::new(Memory::default());
+        let link = Link::new(known.to_owned(), Mode::Push);
+        state.import_paired(link, "a phone", 1).unwrap();
+        let totals = &case["totals"];
+        let room = totals["bytes"].as_u64().map(|max_bytes| HoldRoom {
+            max_bytes,
+            max_placements: totals["placements"].as_u64().unwrap() as usize,
+            strangers_max_bytes: totals["strangers_bytes"].as_u64(),
+        });
+        state.open_hold_room(room).unwrap();
+        for step in case["steps"].as_array().unwrap() {
+            let app = match text(&step["app"], "word") {
+                "yes" => HoldAnswer::Allow {
+                    expires_at_ms: step["app"]["expires_at_ms"].as_u64(),
+                },
+                "full" => HoldAnswer::Full,
+                _ => HoldAnswer::Denied,
+            };
+            let (from, now) = (text(step, "from"), number(step, "now_ms"));
+            let app = (app, step["free"].as_u64());
+            let reply = match Message::parse(step["message"].to_string().as_bytes()) {
+                Ok(Message::Hold(asked)) => state.answer_hold_at(&asked, me, from, app, now).ok(),
+                _ => None,
+            };
+            let reply = match reply {
+                Some(reply) => json!(reply.map(Message::Hold)),
+                None => json!("malformed"),
+            };
+            assert_eq!(reply, step["reply"], "{}: {step}", case["name"]);
+        }
     }
 }
 

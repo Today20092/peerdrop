@@ -392,6 +392,12 @@ def vectors():
         input = {"name": case["name"], "recipient": recipient, "sender": sender, "steps": steps}
         expected = {"replies": [step["reply"] for step in case["steps"]], "usable": case["usable"]}
         yield hold("hold_conversation", input, "recipient", "sender", "steps", expected=expected)
+    for case in holds["rooms"]:
+        steps = [{k: v for k, v in step.items() if k != "reply"} for step in case["steps"]]
+        input = {"name": case["name"], "holder": holds["keys"]["holder"]["peer_id"], "known": sender}
+        input |= {"totals": case["totals"], "steps": steps}
+        expected = {"replies": [step["reply"] for step in case["steps"]]}
+        yield hold("hold_room", input, "holder", "known", "totals", "steps", expected=expected)
 
 
 def scenarios():

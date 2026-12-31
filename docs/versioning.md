@@ -82,7 +82,7 @@ If a release is broken, withdraw the affected archives and follow the registry c
 
 At the `v0.3.0` tag, `contract_blake3` is `4bd5b7981a183a0663c3e8f174b80640c66789b5633cd430b8a9a821d5231f83`.
 
-The last reviewed inputs have `contract_blake3` `90895a3e92817dcd38690a4153fe549d555aacd41ec68969c7158ecef77d4fb9`. Since `v0.3.0` they add the signed statements of the experiment `x-peerdrop-hold` and the messages that give a permission and take it back: §11.11, its rule, its vectors and its reserved name. They also add one vector of `x-relay-list`, which refuses an entry written as a list. Every rule, field and vector of the baseline is unchanged.
+The last reviewed inputs have `contract_blake3` `68d6b7caeb666bfd054cb41da31926ae0c326829e6ba8cd55189b25d8b30edd9`. Since `v0.3.0` they add the signed statements of the experiment `x-peerdrop-hold` the messages that give a permission and take it back, and those that ask a holder for room: §11.11, its rule, its vectors and its reserved name. They also add one vector of `x-relay-list`, which refuses an entry written as a list. Every rule, field and vector of the baseline is unchanged.
 
 CI compares the current inputs with this second value. If it changes, inspect the changes to the specification, schema, rules and vectors. Keep the tag's original digest. For a permitted extension, document the new digest and its scope, update the test to use the reviewed revision and repeat the compatibility checks. A new digest alone says nothing about whether an old peer still works.
 

@@ -1,5 +1,6 @@
 """What a recipient signs for a holder (§11.11): the vectors of hold-v2.json, and the schema beside them."""
 
+import asyncio
 import base64
 import json
 from pathlib import Path
@@ -8,7 +9,7 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from peerdrop_py.rules import Malformed
-from peerdrop_py.v2 import frames, hold, holding, messages
+from peerdrop_py.v2 import frames, hold, holding, messages, room
 
 FOLDER = Path(__file__).parents[3] / "docs/protocol/fixtures"
 ALL = json.loads((FOLDER / "hold-v2.json").read_text("utf-8"))
@@ -113,6 +114,17 @@ def test_a_sender_replies_to_each_request(case, tmp_path):
         if isinstance(wanted, dict):
             REPLY.validate(wanted)
     assert [p.permission_id for p in holding.Holding(tmp_path).usable(recipient, now)] == case["usable"]
+
+
+@pytest.mark.parametrize("case", named(ALL["rooms"]))
+def test_a_holder_replies_to_each_request(case, tmp_path):
+    given = {k: ALL["keys"][name]["peer_id"] for k, name in (("holder", "holder"), ("known", "sender"))}
+    replies = asyncio.run(room.conversation(tmp_path, case | given))
+    assert replies == [step["reply"] for step in case["steps"]]
+    for step in case["steps"]:
+        assert REQUEST.is_valid(step["message"]) == (step["reply"] != "malformed")
+        if isinstance(step["reply"], dict):
+            REPLY.validate(step["reply"])
 
 
 def test_a_field_twice_in_the_permission_is_malformed():

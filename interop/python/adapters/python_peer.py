@@ -22,6 +22,7 @@ from peerdrop_py.v2 import (
     frames,
     hold,
     holding,
+    room,
     identity,
     link,
     messages,
@@ -202,6 +203,9 @@ class Adapter:
                             replies.append("malformed")
                     usable = [p.permission_id for p in kept.usable(recipient, now)]
                 return {"replies": replies, "usable": usable}
+            case "hold_room":
+                with tempfile.TemporaryDirectory() as home:
+                    return {"replies": await room.conversation(Path(home), input)}
             case "route":
                 both = route.POLICIES[input["one"]].both(route.POLICIES[input["other"]])
                 lists: dict = {k: sorted(v, reverse=True) for k, v in both._asdict().items()}

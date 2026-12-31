@@ -1,0 +1,349 @@
+"""A sender asks a holder for room (§11.11): the limits and records of one holder, and sessions between
+two peers that only this device can reach."""
+
+import asyncio
+
+import pytest
+from test_v2_holding import DAY, H2, SEED, H, R, S, device, loopback, meet, pair, run
+
+from peerdrop_py.v2 import hold, holding, room
+from peerdrop_py.v2.room import Answer, Placements, Room, Totals
+from peerdrop_py.v2.trust import Trust
+
+assert loopback  # a fixture that each test here uses
+NOW = 1_800_000_000_000
+YES = Answer("yes")
+
+
+def peer_id(n):
+    return hold._public(bytes([n]) * 32)
+
+
+def permit(sender=S, holder="any", now=NOW, size=10_000):
+    return hold.sign_permission(SEED, hold.Permission("p", R, sender, holder, size, now, now + 90 * DAY))
+
+
+def reserve(sender=S, id="a", size=100, now=NOW, **other):
+    fields = {"op": "reserve", "hold_id": id, "sender": sender, "recipient": R, "upload_id": "up"}
+    more = {"sealed_bytes": size, "expires_at_ms": now + DAY, "permission": permit(sender, now=now)}
+    return fields | more | other
+
+
+def opened(home, strangers=None, known=(S,), size=10_000):
+    trust = Trust(home)
+    for id in known:
+        trust.pin(id, [], id)
+    kept = Room(home)
+    kept.trust = trust
+    kept.open(Totals(size, 100, strangers))
+    return kept
+
+
+async def yes(request):
+    return YES
+
+
+async def answer(kept, request, address="192.0.2.1", now=NOW, decide=yes):
+    reply, reserved = await kept.answer(request, H, request["sender"], address, decide, lambda: 2**60, lambda: now)
+    assert reserved == bool(reply and (request["op"], reply["state"]) == ("reserve", "reserved")) or not reserved
+    return reply and reply["state"]
+
+
+def ask(kept, request, address="192.0.2.1", now=NOW, decide=yes):
+    return asyncio.run(answer(kept, request, address, now, decide))
+
+
+def test_strangers_have_two_places_for_one_address_and_eight_in_all(tmp_path):
+    kept = opened(tmp_path, strangers=10_000)
+    assert ask(kept, reserve(peer_id(10))) == "reserved"
+    assert ask(kept, reserve(peer_id(10), "b"), "192.0.2.9") == "full"
+    assert ask(kept, reserve(peer_id(11))) == "reserved"
+    assert ask(kept, reserve(peer_id(12))) == "full"
+    states = [ask(kept, reserve(peer_id(n)), room.RELAYED) for n in (13, 14, 15)]
+    assert states == ["reserved", "reserved", "full"]
+    assert [ask(kept, reserve(peer_id(n)), f"192.0.2.{n}") for n in range(16, 20)] == ["reserved"] * 4
+    assert ask(kept, reserve(peer_id(20)), "192.0.2.20") == "full"
+    # The person's own devices still have the rest of the room.
+    assert {ask(kept, reserve(S, f"known-{n}")) for n in range(5)} == {"reserved"}
+    assert ask(kept, reserve(peer_id(20)), "192.0.2.20", NOW + room.LASTS) == "reserved"
+
+
+def test_one_large_file_of_a_stranger_leaves_room_for_known_senders(tmp_path):
+    kept = opened(tmp_path, strangers=4000)
+    assert ask(kept, reserve(peer_id(10), size=4001)) == "full"
+    assert ask(kept, reserve(peer_id(10), size=4000)) == "reserved"
+    assert ask(kept, reserve(peer_id(11), size=1)) == "full"
+    assert ask(kept, reserve(S, size=6000)) == "reserved"
+    assert kept.taken(NOW) == (2, 10_000)
+
+
+def test_an_address_is_kept_with_its_placement_but_not_over_a_restart(tmp_path):
+    kept = opened(tmp_path, strangers=10_000)
+    assert [ask(kept, reserve(peer_id(n))) for n in (10, 11)] == ["reserved"] * 2
+    for n in range(room.ADDRESSES + 5):
+        assert kept._may_ask(f"other {n}", NOW + 1)
+    assert "192.0.2.1" not in kept._requests and len(kept._requests) == room.ADDRESSES
+    assert ask(kept, reserve(peer_id(12)), now=NOW + 1) == "full"
+    again = Room(tmp_path)
+    again.trust = kept.trust
+    assert ask(again, reserve(peer_id(12)), now=NOW + 1) == "reserved"
+
+
+def test_a_stranger_that_reserves_and_stops_in_turn_leaves_nothing(tmp_path):
+    kept, one = opened(tmp_path, strangers=10_000), peer_id(10)
+
+    def turn(n, now):
+        stop = {"op": "stop", "hold_id": f"t-{n}", "sender": one}
+        return ask(kept, reserve(one, f"t-{n}"), now=now), ask(kept, stop, now=now)
+
+    for n in range(room.REQUESTS):
+        assert turn(n, NOW) == ("reserved", "stopped")
+        assert kept._load()[1] == []
+    assert turn(99, NOW + room.HOUR - 1) == ("full", "unknown")
+    assert ask(kept, reserve(peer_id(11))) == "full"
+    assert ask(kept, reserve(peer_id(12)), room.RELAYED) == "reserved"
+    assert turn(99, NOW + room.HOUR) == ("reserved", "stopped")
+
+
+def test_the_app_hears_of_one_question_for_a_stranger_and_eight_in_all(tmp_path):
+    async def go():
+        kept, open = opened(tmp_path, strangers=10_000), asyncio.Event()
+
+        async def later(request):
+            await open.wait()
+            return Answer("full")
+
+        def start(n):
+            return asyncio.create_task(answer(kept, reserve(peer_id(n)), f"192.0.2.{n}", decide=later))
+
+        waiting = [start(n) for n in range(10, 18)]
+        await asyncio.sleep(0.01)
+        assert await start(10) == "full" and await start(18) == "full"
+        assert not any(task.done() for task in waiting) and len(kept._asking) == room.QUESTIONS
+        open.set()
+        assert await asyncio.gather(*waiting) == ["full"] * 8 and not kept._asking
+
+    run(go())
+
+
+def test_of_two_requests_at_once_the_last_room_goes_to_one(tmp_path):
+    """The app sees room for either, and says yes to both."""
+
+    async def go():
+        kept, both, seen = opened(tmp_path), asyncio.Event(), []
+
+        async def later(request):
+            seen.append(request.all)
+            if len(seen) == 2:
+                both.set()
+            await both.wait()
+            return YES
+
+        requests = (reserve(id=id, size=6000) for id in ("a", "b"))
+        states = await asyncio.gather(*(answer(kept, request, decide=later) for request in requests))
+        assert sorted(states) == ["full", "reserved"] and seen == [(0, 0), (0, 0)]
+        assert kept.taken(NOW) == (1, 6000)
+
+    run(go())
+
+
+@pytest.mark.parametrize(
+    ("sender", "act", "wanted"),
+    [
+        (S, lambda kept: kept.open(None), "denied"),
+        (S, lambda kept: kept.trust.unpair(S), "denied"),
+        (S, lambda kept: kept.open(Totals(99, 100)), "full"),
+        (H2, lambda kept: kept.open(Totals(10_000, 100)), "denied"),
+    ],
+    ids=["holding off", "unpaired", "a smaller room", "strangers off"],
+)
+def test_a_yes_counts_for_nothing_once_the_person_turned_it_off(tmp_path, sender, act, wanted):
+    kept = opened(tmp_path, strangers=10_000)
+
+    async def slow(request):
+        act(kept)
+        return YES
+
+    assert ask(kept, reserve(sender), decide=slow) == wanted
+    assert kept.taken(NOW) == (0, 0)
+
+
+def test_a_permission_that_ends_while_the_app_decides_is_denied(tmp_path):
+    kept, times = opened(tmp_path), iter([NOW, NOW + 90 * DAY])
+
+    async def go():
+        request = reserve(expires_at_ms=NOW + 100 * DAY)
+        return await kept.answer(request, H, S, room.RELAYED, yes, lambda: 2**60, lambda: next(times))
+
+    reply, reserved = asyncio.run(go())
+    assert reply and reply["state"] == "denied" and not reserved
+
+
+def test_an_app_that_says_nothing_reserves_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(room, "ANSWER", 0.05)
+    kept = opened(tmp_path)
+
+    async def silent(request):
+        await asyncio.sleep(60)
+
+    assert ask(kept, reserve(), decide=silent) is None
+    assert kept.taken(NOW) == (0, 0)
+
+
+def test_what_the_person_ends_is_freed(tmp_path):
+    kept = opened(tmp_path, strangers=10_000, known=(S, H2))
+    for sender in (S, H2, peer_id(12)):
+        assert ask(kept, reserve(sender)) == "reserved"
+    kept.trust.unpair(S)
+    assert [p["sender"] for p in kept._load()[1]] == [H2, peer_id(12)]
+    assert ask(kept, reserve(S)) == "denied"
+    kept.open(Totals(1, 1))  # a smaller room keeps what is there, but not strangers
+    assert [p["sender"] for p in kept._load()[1]] == [H2]
+    kept.open(None)
+    assert kept.taken(NOW) == (0, 0) and ask(kept, reserve(H2)) == "denied"
+
+
+def test_a_record_that_cannot_be_read_does_not_stop_the_person(tmp_path):
+    kept = opened(tmp_path)
+    (kept.folder / "room.json").write_text("{")
+    with pytest.raises(ValueError):
+        kept.trust.unpair(S)
+    assert kept.trust.revoked(S)
+    kept.open(None)
+    assert kept.taken() == (0, 0)
+
+
+# --- The sender ---
+
+
+def placed(home, holder=H):
+    """A placement of S, which has a permission of R for any holder."""
+    now = holding.now_ms()
+    holding.Holding(home).answer({"op": "allow", "permission": permit(now=now)}, S, R, True)
+    kept = Placements(home)
+    return kept, kept.place(S, holder, R, 100, now + DAY)
+
+
+def said(request, state, **times):
+    return {k: request[k] for k in ("op", "hold_id", "sender")} | {"state": state} | times
+
+
+def test_a_sender_takes_no_later_deadline_than_it_asked_for(tmp_path):
+    kept, id = placed(tmp_path)
+    request = kept.due(id)
+    ends = request["expires_at_ms"]
+    for bad in (
+        said(request, "reserved", reserve_until_ms=1, expires_at_ms=ends + 1),
+        said(request, "reserved", expires_at_ms=ends),
+        said(request, "reserved", reserve_until_ms=1),
+        said(request, "later"),
+        said(request, "full") | {"hold_id": "other"},
+        said(request, "full") | {"sender": R},
+        None,
+    ):
+        assert not kept.heard(request, bad)
+        assert kept.all()[id]["state"] == "reserving" and kept.due(id) == request
+    assert kept.heard(request, said(request, "reserved", reserve_until_ms=1, expires_at_ms=ends))
+    assert kept.all()[id]["state"] == "reserved"
+
+
+def test_a_reservation_that_comes_after_a_stop_is_stopped_again(tmp_path):
+    kept, id = placed(tmp_path)
+    request = kept.due(id)
+    kept.stop(id)
+    stop = kept.due(id)
+    assert stop["op"] == "stop" and kept.heard(stop, said(stop, "unknown"))
+    assert kept.due(id) is None
+    late = said(request, "reserved", reserve_until_ms=1, expires_at_ms=request["expires_at_ms"])
+    assert kept.heard(request, late)
+    assert kept.due(id) == stop
+
+
+def test_a_sender_asks_only_with_a_permission_and_stops_without_it(tmp_path):
+    kept, id = placed(tmp_path)
+    assert kept.place(S, H, H2, 100, holding.now_ms() + DAY) is None  # H2 gave none
+    assert kept.place(S, H, R, 10_001, holding.now_ms() + DAY) is None
+    with pytest.raises(hold.Invalid):
+        kept.place(S, H, R, 100, 1)
+    holding.Holding(tmp_path).end_trust(R)
+    assert kept.due(id)["op"] == "stop"
+    assert kept.all(holding.now_ms() + 2 * DAY)[id]["state"] == "expired"
+
+
+# --- A session ---
+
+
+def test_two_peers_ask_and_stop_also_after_a_restart(tmp_path):
+    async def go():
+        async with device(tmp_path / "s") as s, device(tmp_path / "h") as h:
+            sender, holder = s[0], h[0]
+            now = holding.now_ms()
+            permission = hold.Permission("p", R, sender.id, holder.id, 10_000, now, now + 90 * DAY)
+            allow = {"op": "allow", "permission": hold.sign_permission(SEED, permission)}
+            sender.holds.answer(allow, sender.id, R, True)
+
+            def place():
+                return sender.placements.place(sender.id, holder.id, R, 6000, now + DAY)
+
+            ours, _ = await meet(s, h)
+            closed, first, second = place(), place(), place()
+            assert await ours.settle_hold(closed) == "denied"
+            pair(holder, sender)
+            holder.room.open(Totals(10_000, 10))
+            # An app that decides nothing, and then one that does not know its disk.
+            assert await ours.settle_hold(place()) == "denied"
+            holder.hold = yes
+            assert await ours.settle_hold(first) == "full"
+            holder.hold_free = lambda: 2**40
+            assert [await ours.settle_hold(id) for id in (first, first, second)] == ["reserved", "reserved", "full"]
+            until = sender.placements.all()[first]["reserve_until_ms"]
+            # Nothing of it is in memory.
+            holder.room, sender.placements = Room(tmp_path / "h"), Placements(tmp_path / "s")
+            holder.room.trust = holder.trust
+            assert await ours.settle_hold(first) == "reserved"
+            assert sender.placements.all()[first]["reserve_until_ms"] == until
+            sender.placements.stop(first)
+            assert await ours.settle_hold(first) == "gone" and holder.room.taken() == (0, 0)
+            assert await ours.settle_hold(second) == "reserved"
+            await ours.end()
+
+    run(go())
+
+
+def test_the_address_is_that_of_the_path_in_use():
+    class Conn:
+        def __init__(self, *paths):
+            self.all = paths
+
+        def paths(self):
+            return self.all
+
+    def path(address, used=True, is_ip=True):
+        return type("Path", (), {"remote_addr": address, "is_selected": used, "is_ip": is_ip})
+
+    assert room.address_of(Conn(path("192.0.2.7:1", False), path("192.0.2.8:1"))) == "192.0.2.8"
+    assert room.address_of(Conn(path("[2001:db8::1:2]:5"))) == "2001:db8::/64"
+    assert room.address_of(Conn(path("[::ffff:192.0.2.8]:5"))) == "192.0.2.8"
+    relayed = [(), (path("https://relay.example", is_ip=False),), (path("192.0.2.8:1", False),)]
+    assert {room.address_of(Conn(*paths)) for paths in relayed} == {room.RELAYED}
+
+
+@pytest.mark.parametrize("after", [False, True])
+def test_a_holder_may_die_at_either_write(tmp_path, monkeypatch, after):
+    stop = {"op": "stop", "hold_id": "a", "sender": S}
+    write = Room._write
+    kept = opened(tmp_path)
+
+    def dies(self, name, record):
+        if after:
+            write(self, name, record)
+        raise KeyboardInterrupt
+
+    for request, wanted in ((reserve(), "reserved"), (stop, "unknown" if after else "stopped")):
+        with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+            patch.setattr(Room, "_write", dies)
+            ask(kept, request)
+        kept = Room(tmp_path)
+        kept.trust = Trust(tmp_path)
+        assert ask(kept, request) == wanted
+        assert kept.taken(NOW)[0] == (request is not stop)

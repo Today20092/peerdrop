@@ -2944,6 +2944,7 @@ LONG_IDENTITY = (2**255 - 18).to_bytes(32, "little")
 
 
 # A length that leaves base64url with bits to spare.
+second_any = hold_statement(permission_body(permission_id="second"))
 spaced = hold_statement(usual_raw + b" " * (1 if len(usual_raw) % 3 == 0 else 0))
 
 
@@ -2970,6 +2971,45 @@ def conversation(name, usable, *steps):
     return {"name": name, "steps": steps, "usable": usable}
 
 
+QUARTER = 900_000
+
+
+def about(op, id="trial-01", sender=HS, **fields):
+    return hold_message(op, hold_id=id, sender=key_of(sender), **fields)
+
+
+def reserve(id="trial-01", sender=HS, **fields):
+    asked = {"recipient": key_of(HR), "upload_id": f"up-{id}", "sealed_bytes": 1000, "expires_at_ms": HOLD_NOW + DAY_MS}
+    asked |= {"permission": usual if sender is HS else strangers} | fields
+    return about("reserve", id, sender, **{k: v for k, v in asked.items() if v is not ...})
+
+
+def reserved(id="trial-01", at=0, ends=DAY_MS, sender=HS, op="reserve"):
+    """The reply to a request that came `at` after HOLD_NOW, for a deadline `ends` after it."""
+    times = {"reserve_until_ms": HOLD_NOW + min(at + QUARTER, ends), "expires_at_ms": HOLD_NOW + ends}
+    return about(op, id, sender, state="reserved", **times)
+
+
+def answered(op, state, id="trial-01", sender=HS):
+    return about(op, id, sender, state=state)
+
+
+YES = {"word": "yes", "expires_at_ms": None}
+strangers = hold_statement(permission_body(sender=key_of(HO)))
+TOTALS = {"bytes": 10_000, "placements": 4, "strangers_bytes": None}
+
+
+def room(name, *steps, totals=TOTALS, **more):
+    """Each step is a message, the reply, how long after HOLD_NOW it comes, and what differs from the usual."""
+    all_steps = []
+    for message, reply, *rest in steps:
+        after, other = (rest + [0, {}])[:2] if len(rest) != 1 else (rest[0], {})
+        usual_step = {"from": key_of(HS), "now_ms": HOLD_NOW + after, "message": message, "app": YES, "free": 1_000_000}
+        all_steps.append(usual_step | {"reply": reply} | other)
+    return {"name": name, "totals": totals and totals | more, "steps": all_steps}
+
+
+BY_STRANGER = {"from": key_of(HO)}
 LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 spare_bit = LETTERS[LETTERS.index(spaced["body"][-1]) + 1]
 slashed = hold_statement(permission_body(later="\u07ff" * 3))
@@ -2982,7 +3022,7 @@ def under_small(name, key):
 
 
 FILES["hold-v2.json"] = {
-    "about": "The signed statements of x-peerdrop-hold (§11.11), an experiment that is off unless a person turns it on. `keys` are test peers with the secret seeds of their Ed25519 keys. `permissions` are statements with whether each is a valid permission of `recipient`, and, if so, the object that its body `reads` as. `placements` are valid permissions with whether each `allows` one placement. `results` are statements with the `outcome` that each gives for the file `held`, or null for no result. In `signs` are bodies that a peer signs itself: with the fields in this order and no spaces it gets exactly this statement. `conversations` are requests that the paired `recipient` sends to the `sender`, who begins each conversation with nothing stored: `reply` is its answer at `now_ms` by its clock, null if it finishes the stream without one, or the text `malformed`. `usable` are the ids of the permissions that it may use after the last step.",
+    "about": "The signed statements of x-peerdrop-hold (§11.11), an experiment that is off unless a person turns it on. `keys` are test peers with the secret seeds of their Ed25519 keys. `permissions` are statements with whether each is a valid permission of `recipient`, and, if so, the object that its body `reads` as. `placements` are valid permissions with whether each `allows` one placement. `results` are statements with the `outcome` that each gives for the file `held`, or null for no result. In `signs` are bodies that a peer signs itself: with the fields in this order and no spaces it gets exactly this statement. `conversations` are requests that the paired `recipient` sends to the `sender`, who begins each conversation with nothing stored: `reply` is its answer at `now_ms` by its clock, null if it finishes the stream without one, or the text `malformed`. `usable` are the ids of the permissions that it may use after the last step. `rooms` are requests to the `holder`, who begins with nothing reserved and `totals` for what it takes (null: it holds nothing for others; `strangers_bytes` null: no senders that its person does not know). It knows only the `sender`. In each step `from` is the peer at the other end, `app` what its app says if it is asked (`yes`, `full` or `denied`, and for a yes maybe an earlier deadline), `free` the bytes that are free on its disk, or null if it can not tell, and `reply` as above. All come over a relay.",
     "permission_label_hex": PERMISSION_LABEL.hex(),
     "result_label_hex": RESULT_LABEL.hex(),
     "keys": {
@@ -3147,6 +3187,50 @@ FILES["hold-v2.json"] = {
             hold_message("later", permission_id=1),
             hold_message("later", state="No"),
         ))),
+    ],
+    "rooms": [
+        room("room, how it is, and an end", (reserve(), reserved()), (about("status"), reserved(op="status"), 1000), (about("stop"), answered("stop", "stopped"), 2000), (about("status"), answered("status", "unknown"), 3000), (about("stop"), answered("stop", "unknown"), 4000)),
+        room("the same request again, as after a lost reply", (reserve(), reserved()), (reserve(), reserved(), 600_000, {"app": {"word": "denied", "expires_at_ms": None}})),
+        room("the last millisecond of a reservation, and then its end", (reserve(), reserved()), (about("status"), reserved(op="status"), QUARTER - 1), (about("status"), answered("status", "unknown"), QUARTER), (about("stop"), answered("stop", "unknown"), QUARTER)),
+        room("the same request again after the reservation ended", (reserve(), reserved()), (reserve(), reserved(at=QUARTER), QUARTER), (reserve(), answered("reserve", "full"), 2 * QUARTER, {"app": {"word": "full", "expires_at_ms": None}})),
+        room("other values under the same hold_id change nothing", (reserve(), reserved()), *((reserve(**other), answered("reserve", "denied"), 1000) for other in (
+            {"sealed_bytes": 999}, {"upload_id": "another"}, {"expires_at_ms": HOLD_NOW + DAY_MS + 1}, {"permission": second_any}, {"recipient": key_of(HO)},
+        )), (about("status"), reserved(op="status"), 1000)),
+        room("a room that is not open", (reserve(), answered("reserve", "denied")), (about("status"), answered("status", "unknown")), (about("stop"), answered("stop", "unknown")), totals=None),
+        room("the app says full, denied, and then yes", (reserve(), answered("reserve", "full"), 0, {"app": {"word": "full", "expires_at_ms": None}}), (reserve(), answered("reserve", "denied"), 1, {"app": {"word": "denied", "expires_at_ms": None}}), (reserve(), reserved(at=2), 2)),
+        room("the app says yes twice, and the total in bytes fits one", (reserve(sealed_bytes=6000), reserved()), (reserve("trial-02", sealed_bytes=6000), answered("reserve", "full", "trial-02")), (about("stop"), answered("stop", "stopped")), (reserve("trial-02", sealed_bytes=6000), reserved("trial-02"))),
+        room("exactly the total in bytes, and one more", (reserve(sealed_bytes=10_000), reserved()), (reserve("trial-02", sealed_bytes=1), answered("reserve", "full", "trial-02"))),
+        room("the total of placements", (reserve(), reserved()), (reserve("trial-02"), reserved("trial-02")), (reserve("trial-03"), answered("reserve", "full", "trial-03")), (reserve("trial-03"), reserved("trial-03", at=QUARTER), QUARTER), placements=2),
+        room("a disk with room for one", (reserve(), reserved(), 0, {"free": 1999}), (reserve("trial-02"), answered("reserve", "full", "trial-02"), 0, {"free": 1999}), (reserve("trial-02"), reserved("trial-02"), 0, {"free": 2000})),
+        room("a disk whose free room is not known", (reserve(), answered("reserve", "full"), 0, {"free": None})),
+        room("a size near the largest number", (reserve(), reserved()), (reserve("trial-02", sealed_bytes=MAX_INT, permission=hold_statement(permission_body(max_sealed_bytes=MAX_INT))), answered("reserve", "full", "trial-02"))),
+        room("an earlier deadline of the app", (reserve(), reserved(ends=60_000), 0, {"app": {"word": "yes", "expires_at_ms": HOLD_NOW + 60_000}}), (reserve(), reserved(ends=60_000), 1), (reserve("trial-02"), reserved("trial-02"), 0, {"app": {"word": "yes", "expires_at_ms": HOLD_NOW + 2 * DAY_MS}})),
+        room("a deadline after the end of the permission", (reserve(expires_at_ms=HOLD_NOW + 40 * DAY_MS), reserved(ends=29 * DAY_MS))),
+        room("a deadline in more than 30 days", (reserve(expires_at_ms=HOLD_NOW + 40 * DAY_MS, permission=hold_statement(permission_body(expires_at_ms=HOLD_NOW + 80 * DAY_MS))), reserved(ends=30 * DAY_MS))),
+        room("a deadline that is over", (reserve(expires_at_ms=HOLD_NOW), answered("reserve", "denied"))),
+        room("a clock that was set back", (reserve(), reserved()), (about("status"), answered("status", "unknown"), -1), (reserve("trial-02", sealed_bytes=10_000), reserved("trial-02", at=-1), -1)),
+        *(room(name, (reserve(**other), answered("reserve", "denied"))) for name, other in (
+            ("a permission for another sender", {"permission": strangers}),
+            ("a permission for another holder", {"permission": hold_statement(permission_body(holder=key_of(HO)))}),
+            ("a permission for a smaller file", {"permission": hold_statement(permission_body(max_sealed_bytes=999))}),
+            ("a permission of another recipient", {"recipient": key_of(HO)}),
+            ("a permission that has ended", {"permission": hold_statement(permission_body(expires_at_ms=HOLD_NOW))}),
+            ("a permission whose signature does not fit", {"permission": flip}),
+        )),
+        room("the name of another sender", (reserve(sender=HO), answered("reserve", "denied", sender=HO)), (reserve(), reserved()), (about("status"), answered("status", "unknown"), 0, BY_STRANGER), (about("stop"), answered("stop", "unknown"), 0, BY_STRANGER), (about("status"), reserved(op="status"))),
+        room("two senders with the same hold_id", (reserve(), reserved()), (reserve(sender=HO), reserved(sender=HO), 0, BY_STRANGER), (about("stop", sender=HO), answered("stop", "stopped", sender=HO), 0, BY_STRANGER), (about("status"), reserved(op="status")), strangers_bytes=5000),
+        room("a stranger while only known senders are taken", (reserve(sender=HO), answered("reserve", "denied", sender=HO), 0, BY_STRANGER)),
+        room("strangers have their part of the bytes", (reserve(sender=HO, sealed_bytes=5001), answered("reserve", "full", sender=HO), 0, BY_STRANGER), (reserve(sender=HO, sealed_bytes=5000), reserved(sender=HO), 0, BY_STRANGER), (reserve(sealed_bytes=5000), reserved()), strangers_bytes=5000),
+        room("a stranger has one placement, and its repeat is no second one", (reserve(sender=HO), reserved(sender=HO), 0, BY_STRANGER), (reserve("trial-02", sender=HO), answered("reserve", "full", "trial-02", HO), 0, BY_STRANGER), (reserve(sender=HO), reserved(sender=HO), 1, BY_STRANGER), strangers_bytes=5000),
+        room("an op that this version does not know", (about("later"), None)),
+        room("fields that this version does not know, and null ones", (reserve(later=[1], state=None), reserved())),
+        room("malformed messages change nothing", (reserve(), reserved()), *((m, "malformed") for m in (
+            *(reserve(**{field: ...}) for field in ("recipient", "upload_id", "sealed_bytes", "expires_at_ms", "permission")),
+            *({k: v for k, v in about(op).items() if k != field} for op in ("reserve", "status", "stop") for field in ("hold_id", "sender")),
+            reserve(sealed_bytes=0), reserve(sealed_bytes=-1), reserve(sealed_bytes="1000"), reserve(sealed_bytes=MAX_INT + 1),
+            reserve(expires_at_ms=None), reserve(recipient=key_of(HR).upper()), reserve(upload_id="a b"),
+            about("status") | {"hold_id": ""}, about("status") | {"sender": "any"}, about("stop") | {"hold_id": 1},
+        )), (about("status"), reserved(op="status"))),
     ],
 }  # fmt: skip
 

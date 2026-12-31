@@ -1,0 +1,416 @@
+"""Asking a holder for room (§11.11): `reserve`, `status` and `stop` of `x-peerdrop-hold`, and what the
+holder and the sender keep.
+
+An experiment, off unless a person turns it on. Only room is reserved: no file goes yet.
+"""
+
+import asyncio
+import ipaddress
+import json
+import secrets
+from contextlib import suppress
+from typing import NamedTuple
+
+from . import hold
+from .code import Records
+from .frames import Malformed
+from .holding import TYPE, Holding, now_ms
+
+OPS = ("reserve", "status", "stop")
+HOUR, DAY = 3_600_000, 86_400_000
+LASTS = 900_000  # a reservation without an upload: 15 minutes
+LONGEST = 30 * DAY  # from a reservation to its deadline
+ANSWER = 10  # seconds that the app has
+# Placements of senders that the person does not know: of one sender, from one address, in all.
+OF_SENDER, OF_ADDRESS, OF_STRANGERS = 1, 2, 8
+QUESTIONS = 8  # to the app about strangers at one time
+REQUESTS = 60  # of strangers from one address in an hour
+ADDRESSES = 1024  # whose requests are counted
+RELAYED = "relayed"  # the one address of everyone who comes over a relay or from an unknown one
+
+
+class Totals(NamedTuple):
+    """What a holder takes from all senders together. `strangers_bytes`: the part of it for senders that
+    the person does not know, all of them together. None takes no such sender: a switch of its own."""
+
+    bytes: int
+    placements: int
+    strangers_bytes: int | None = None
+
+
+class Answer(NamedTuple):
+    """What the app says to a request: `yes`, `full` or `denied`, and for a yes an earlier deadline."""
+
+    word: str
+    expires_at_ms: int | None = None
+
+
+class Request(NamedTuple):
+    """What the app is asked. The two pairs are placements and bytes that are taken now."""
+
+    sender: str
+    known: bool
+    recipient: str
+    any_holder: bool
+    sealed_bytes: int
+    expires_at_ms: int
+    all: tuple[int, int]
+    of_sender: tuple[int, int]
+
+
+def address_of(conn) -> str:
+    """Where the path in use comes from: an IPv6 one by its first 64 bits."""
+    # Only iroh has several paths, and says which one is in use.
+    path = next((p for p in conn.paths() if getattr(p, "is_selected", True)), None)
+    if path is None or not path.is_ip:
+        return RELAYED
+    with suppress(ValueError):
+        ip = ipaddress.ip_address(path.remote_addr.rpartition(":")[0].strip("[]").partition("%")[0])
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        return str(ip) if ip.version == 4 else str(ipaddress.ip_network((ip, 64), strict=False))
+    return RELAYED
+
+
+def _taken(placed) -> tuple[int, int]:
+    return len(placed), sum(p["sealed_bytes"] for p in placed)
+
+
+def _lasts(placed: dict, now) -> bool:
+    """Not one that would last longer than any can: then the clock was set back."""
+    return now < placed["reserve_until_ms"] <= now + LASTS
+
+
+def _reply(request, state, placed=None) -> dict:
+    times = {k: placed[k] for k in ("reserve_until_ms", "expires_at_ms")} if placed else {}
+    return {"type": TYPE, **{k: request[k] for k in ("op", "hold_id", "sender")}, "state": state, **times}
+
+
+def check(request: dict):
+    """Malformed if a field is missing that this `op` needs."""
+    needed = ["hold_id", "sender"]
+    if request["op"] == "reserve":
+        needed += ["recipient", "upload_id", "sealed_bytes", "expires_at_ms", "permission"]
+    if missing := [name for name in needed if name not in request]:
+        raise Malformed(f"no {missing[0]}")
+
+
+class Room(Records):
+    """What this peer holds for others. `room`: the totals and every placement, in one file, so that
+    counting and reserving are one stored step."""
+
+    kind = "holding"
+
+    def __init__(self, home):
+        super().__init__(home)
+        self.trust = None  # a `Trust`: whom the person knows. `Peer` sets it.
+        self._from = {}  # (sender, hold_id) -> the address, while this process runs
+        self._requests = {}  # address -> [when its hour started, requests since]
+        self._asking = set()  # the unknown senders about which the app is asked now
+
+    def _load(self) -> tuple[Totals | None, list[dict]]:
+        record = self._read("room") or {"totals": None, "placed": []}
+        return Totals(**record["totals"]) if record["totals"] else None, record["placed"]
+
+    def _store(self, totals, placed):
+        self._write("room", {"totals": totals and totals._asdict(), "placed": placed})
+
+    def open(self, totals: Totals | None):
+        """Holds up to `totals` for others; None turns it off. What that no longer covers is freed on
+        disk when this returns: everything, or the placements of strangers."""
+        if totals is None:  # also if the record can't be read
+            (self.folder / "room.json").unlink(missing_ok=True)
+            self._from.clear()
+            return
+        placed = self._load()[1]
+        if totals.strangers_bytes is None:
+            placed = [p for p in placed if self._knows(p["sender"])]
+        self._store(totals, placed)
+
+    def taken(self, now=None) -> tuple[int, int]:
+        """How many placements there are, and their bytes."""
+        now = now_ms() if now is None else now
+        return _taken([p for p in self._load()[1] if _lasts(p, now)])
+
+    def free(self, sender: str):
+        """The person ended the trust in `sender`."""
+        totals, placed = self._load()
+        left = [p for p in placed if p["sender"] != sender]
+        if left != placed:
+            self._store(totals, left)
+
+    def _knows(self, sender) -> bool:
+        return bool(self.trust and self.trust.paired(sender))
+
+    def _first_checks(self, request, sender, now) -> tuple[dict | None, bool]:
+        """Checks 1 and 2: a reply if there is one already, and whether the person knows the sender."""
+        denied = _reply(request, "denied")
+        totals, placed = self._load()
+        known = self._knows(sender)
+        if request["sender"] != sender or not totals or self.trust and self.trust.revoked(sender):
+            return denied, known
+        if not known and totals.strangers_bytes is None:
+            return denied, known
+        for p in placed:
+            if (p["sender"], p["hold_id"]) == (sender, request["hold_id"]) and _lasts(p, now):
+                same = all(p["request"][k] == request[k] for k in p["request"])
+                return (_reply(request, "reserved", p) if same else denied), known
+        return None, known
+
+    def _stranger_fits(self, request, address, now) -> bool:
+        totals, placed = self._load()
+        theirs = [p for p in placed if _lasts(p, now) and not self._knows(p["sender"])]
+        # One from before this process started has no address, and counts for none.
+        from_there = [p for p in theirs if self._from.get((p["sender"], p["hold_id"])) == address]
+        count, used = _taken(theirs)
+        return bool(
+            totals
+            and totals.strangers_bytes is not None
+            and sum(p["sender"] == request["sender"] for p in theirs) < OF_SENDER
+            and len(from_there) < OF_ADDRESS
+            and count < OF_STRANGERS
+            and used + request["sealed_bytes"] <= totals.strangers_bytes
+        )
+
+    def _may_ask(self, address, now) -> bool:
+        """Counts one request of a stranger from `address`."""
+        hour = self._requests.get(address)
+        if not hour or not hour[0] <= now < hour[0] + HOUR:
+            self._requests.pop(address, None)
+            if len(self._requests) >= ADDRESSES:
+                del self._requests[min(self._requests, key=lambda a: self._requests[a][0])]
+            hour = self._requests[address] = [now, 0]
+        hour[1] += 1
+        return hour[1] <= REQUESTS
+
+    @staticmethod
+    def _permission(request, me, now) -> hold.Permission | None:
+        """The permission of this request, if it covers the placement."""
+        with suppress(hold.Invalid):
+            permission = hold.read_permission(request["permission"], request["recipient"])
+            covers = permission.allows(request["sender"], me, request["sealed_bytes"], now)
+            if covers and request["expires_at_ms"] > now:
+                return permission
+        return None
+
+    def _look(self, request, sender, now) -> dict:
+        """`status` and `stop`."""
+        totals, placed = self._load()
+        for p in placed:
+            mine = request["sender"] == sender == p["sender"] and p["hold_id"] == request["hold_id"]
+            if mine and _lasts(p, now):
+                if request["op"] == "status":
+                    return _reply(request, "reserved", p)
+                self._store(totals, [other for other in placed if other is not p])
+                return _reply(request, "stopped")
+        return _reply(request, "unknown")
+
+    def _reserve(self, request, me, sender, address, answer: Answer, free, now) -> tuple[dict, bool]:
+        """Check 6, after the app's yes. Nothing in here waits, so no other request comes between."""
+        reply, known = self._first_checks(request, sender, now)
+        if reply:
+            return reply, False
+        permission = self._permission(request, me, now)
+        if not permission:
+            return _reply(request, "denied"), False
+        ends = [request["expires_at_ms"], permission.expires_at_ms, now + LONGEST]
+        ends = min(ends if answer.expires_at_ms is None else [*ends, answer.expires_at_ms])
+        if ends <= now:
+            return _reply(request, "denied"), False
+        totals, placed = self._load()
+        placed = [p for p in placed if _lasts(p, now)]
+        count, used = _taken(placed)
+        needs = used + request["sealed_bytes"]  # nothing of it is uploaded yet, so the disk needs it all
+        room = totals and count < totals.placements and needs <= totals.bytes
+        if not room or free is None or needs > free or not known and not self._stranger_fits(request, address, now):
+            return _reply(request, "full"), False
+        fields = ("recipient", "upload_id", "sealed_bytes", "expires_at_ms", "permission")
+        new = {
+            "sender": sender,
+            "hold_id": request["hold_id"],
+            "sealed_bytes": request["sealed_bytes"],
+            "request": {k: request[k] for k in fields},
+            "reserve_until_ms": min(ends, now + LASTS),
+            "expires_at_ms": ends,
+        }
+        self._store(totals, [*placed, new])
+        here = {(p["sender"], p["hold_id"]) for p in placed}
+        self._from = {place: at for place, at in self._from.items() if place in here}
+        if not known:
+            self._from[sender, request["hold_id"]] = address
+        return _reply(request, "reserved", new), True
+
+    async def answer(self, request, me, sender, address, decide, free, clock=now_ms) -> tuple[dict | None, bool]:
+        """The reply to `request` and whether it reserved room, which is on disk then. No reply if the
+        app gave no answer. `decide`: async (Request) -> Answer; `free`: () -> bytes or None."""
+        check(request)
+        now = clock()
+        if request["op"] != "reserve":
+            return self._look(request, sender, now), False
+        reply, known = self._first_checks(request, sender, now)
+        if reply:
+            return reply, False
+        if not known:  # before the signature, so that a refused one costs next to nothing
+            may = self._may_ask(address, now) and self._stranger_fits(request, address, now)
+            if not may or sender in self._asking or len(self._asking) >= QUESTIONS:
+                return _reply(request, "full"), False
+        permission = self._permission(request, me, now)
+        if not permission:
+            return _reply(request, "denied"), False
+        here = [p for p in self._load()[1] if _lasts(p, now)]
+        asked = Request(
+            sender,
+            known,
+            request["recipient"],
+            permission.holder == "any",
+            request["sealed_bytes"],
+            request["expires_at_ms"],
+            _taken(here),
+            _taken([p for p in here if p["sender"] == sender]),
+        )
+        if not known:
+            self._asking.add(sender)
+        try:
+            async with asyncio.timeout(ANSWER):
+                answer = await decide(asked)
+        except TimeoutError:
+            return None, False
+        finally:
+            if not known:
+                self._asking.discard(sender)
+        if answer.word != "yes":
+            return _reply(request, "full" if answer.word == "full" else "denied"), False
+        return self._reserve(request, me, sender, address, answer, free(), clock())
+
+
+async def conversation(home, case) -> list:
+    """The replies to the steps of a vector of `rooms` (hold-v2.json)."""
+    from . import frames, messages  # they need this module
+    from .trust import Trust
+
+    replies = []
+    Trust(home).pin(case["known"], [], "a phone")
+    Room(home).open(case["totals"] and Totals(**case["totals"]))
+    for step in case["steps"]:
+        kept = Room(home)  # a new process each time: all it knows is on the disk
+        kept.trust = Trust(home)
+
+        async def decide(_, step=step):
+            return Answer(**step["app"])
+
+        try:
+            asked = messages.decode(json.dumps(step["message"]).encode(), frames.GREETING)
+            reply, clock = None, lambda step=step: step["now_ms"]
+            if asked["op"] in OPS:
+                args = (asked, case["holder"], step["from"], RELAYED, decide, lambda step=step: step["free"])
+                reply, _ = await kept.answer(*args, clock)
+        except Malformed:
+            reply = "malformed"
+        replies.append(reply)
+    return replies
+
+
+OVER = ("denied", "gone", "expired")
+
+
+class Placements(Records):
+    """What this sender asked of holders, on disk before it is sent. Each has a `state`: `reserving`,
+    `reserved`, `full`, `denied`, `stopping`, `gone` (the holder has nothing of it) or `expired`."""
+
+    kind = "holding"
+
+    def _load(self, now) -> dict[str, dict]:
+        sent = (self._read("sent") or {"placements": {}})["placements"]
+        for p in sent.values():
+            if p["state"] not in OVER and p["request"]["expires_at_ms"] <= now:
+                p["state"] = "expired"
+        return {id: p for id, p in sent.items() if now < p["request"]["expires_at_ms"] + LONGEST}
+
+    def _store(self, sent):
+        self._write("sent", {"placements": sent})
+
+    def all(self, now=None) -> dict[str, dict]:
+        return self._load(now_ms() if now is None else now)
+
+    def place(self, me, holder, recipient, sealed_bytes, expires_at_ms, now=None) -> str | None:
+        """The `hold_id` of a new placement, for `Session.settle_hold`. None if no permission of the
+        recipient covers it: then nobody is asked."""
+        now = now_ms() if now is None else now
+        if not (hold._integer(sealed_bytes) and sealed_bytes and hold._integer(expires_at_ms) and expires_at_ms > now):
+            raise hold.Invalid("placement")
+        given = Holding(self.folder.parent)._read(f"from-{recipient}") or {"permissions": []}
+        fits = []
+        for statement in given["permissions"]:
+            permission = hold.read_permission(statement, recipient)
+            if permission.allows(me, holder, sealed_bytes, now):
+                fits.append((permission.expires_at_ms, statement))
+        if not fits:
+            return None
+        id = secrets.token_urlsafe(16)
+        request = {
+            "type": TYPE,
+            "op": "reserve",
+            "hold_id": id,
+            "sender": me,
+            "recipient": recipient,
+            "upload_id": secrets.token_urlsafe(16),
+            "sealed_bytes": sealed_bytes,
+            "expires_at_ms": expires_at_ms,
+            "permission": max(fits, key=lambda fit: fit[0])[1],
+        }
+        new = {"holder": holder, "state": "reserving", "confirmed_ms": None, "request": request}
+        self._store(self._load(now) | {id: new})
+        return id
+
+    def stop(self, id: str, now=None):
+        """The person or the app wants it stopped. `Session.settle_hold` tells the holder."""
+        sent = self.all(now)
+        if sent[id]["state"] not in OVER:
+            sent[id]["state"] = "stopping"
+            self._store(sent)
+
+    def due(self, id: str, now=None) -> dict | None:
+        """What to say to its holder now."""
+        sent = self.all(now)
+        placement = sent[id]
+        request = placement["request"]
+        given = Holding(self.folder.parent)._read(f"from-{request['recipient']}") or {"permissions": []}
+        if placement["state"] not in OVER and request["permission"] not in given["permissions"]:
+            placement["state"] = "stopping"  # the recipient took it back
+            self._store(sent)
+        if placement["state"] in ("reserving", "full"):
+            return request
+        op = {"reserved": "status", "stopping": "stop"}.get(placement["state"])
+        return {"type": TYPE, "op": op, "hold_id": id, "sender": request["sender"]} if op else None
+
+    def heard(self, request: dict, reply: dict | None, now=None) -> bool:
+        """Takes the holder's reply to `request`. False if it counts as none."""
+        now = now_ms() if now is None else now
+        names = ("op", "hold_id", "sender")
+        if not reply or [reply.get(k) for k in names] != [request[k] for k in names]:
+            return False
+        sent = self._load(now)
+        placement = sent.get(request["hold_id"])
+        if not placement:
+            return False
+        was, said = placement["state"], (request["op"], reply.get("state"))
+        if said in (("reserve", "reserved"), ("status", "reserved")):
+            until, ends = reply.get("reserve_until_ms"), reply.get("expires_at_ms")
+            if until is None or ends is None or ends > placement["request"]["expires_at_ms"]:
+                return False
+            if was in ("stopping", "gone", "denied"):  # it came late: this peer wants no room any more
+                placement["state"] = "stopping"
+            elif was != "expired":
+                placement |= {"state": "reserved", "reserve_until_ms": until, "expires_at_ms": ends}
+        elif said in (("reserve", "full"), ("reserve", "denied")):
+            if was in ("reserving", "full"):
+                placement["state"] = said[1]
+        elif said == ("status", "unknown"):
+            if was == "reserved":
+                placement["state"] = "gone"
+        elif said in (("stop", "stopped"), ("stop", "unknown")):
+            placement["state"] = "gone"
+        else:
+            return False
+        placement["confirmed_ms"] = now
+        self._store(sent)
+        return True
