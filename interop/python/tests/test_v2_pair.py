@@ -13,7 +13,7 @@ from peerdrop_py import peer as peer_module
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer
 from peerdrop_py.rules import Declined, Lost, Malformed
-from peerdrop_py.v2 import capability, frames, hello, meet, messages, route
+from peerdrop_py.v2 import capability, frames, hello, meet, messages, route, send
 from peerdrop_py.v2 import link as links
 from peerdrop_py.v2.identity import fingerprint
 from peerdrop_py.v2.negotiated import Unsupported
@@ -336,6 +336,142 @@ def test_a_yes_right_after_the_unpairing_brings_nothing(tmp_path, monkeypatch, w
             assert out["cancelled"] and "error" not in out, out
             assert [i["status"] for i in out["items"]] == ["cancelled"], out
         assert not host.files() and not list(tmp_path.glob("got/*.txt"))
+        await guest.stop()
+        await host.stop()
+
+    run(play())
+
+
+def test_a_share_is_not_offered_right_after_the_unpairing(tmp_path, monkeypatch):
+    async def play():
+        guest, host = [await Device(name, tmp_path / name).start() for name in ("guest", "host")]
+        host.peer.trust.pin(guest.peer.id, [], "guest")
+        host.peer.shared, host.peer.contacts_only = tmp_path / "share.txt", False
+        host.peer.shared.write_text("hello")
+        real = send.gather
+
+        def gather(*of):
+            assert host.peer.trust.unpair(guest.peer.id)
+            return real(*of)
+
+        monkeypatch.setattr(send, "gather", gather)
+        out = await fetch(guest.peer, host.link, tmp_path / "got", choose=guest._ask)
+        assert out["declined"] == "unauthorized" and not guest.asked, out
+        await guest.stop()
+        await host.stop()
+
+    run(play())
+
+
+@pytest.mark.parametrize("by_token", [True, False])
+def test_unpairing_ends_a_waiting_question_over_v1(tmp_path, by_token):
+    async def play():
+        guest, host = [await Device(name, tmp_path / name).start() for name in ("guest", "host")]
+        host.peer.contacts_only = False
+        host.peer.trust.pin(guest.peer.id, [], "guest")
+        link = host.peer.issue("push", host.home / "in") if by_token else host.link
+
+        async def ask(_):
+            assert host.peer.trust.unpair(guest.peer.id)
+            await asyncio.Event().wait()
+
+        host.peer.ask = ask
+        async with asyncio.timeout(10):
+            out = await guest.peer.push(link, [], text="in the offer itself")
+        assert out["declined"] == "unauthorized" and not host.files(), out
+        await guest.stop()
+        await host.stop()
+
+    run(play())
+
+
+@pytest.mark.parametrize("how", ["unpair", "revoke", "cancel"])
+@pytest.mark.parametrize("side", ["receiver", "sender"])
+@pytest.mark.parametrize("version", [1, 2])
+def test_what_ends_at_the_yes_brings_nothing(tmp_path, monkeypatch, version, side, how):
+    """The host ends it in the moment of the yes: its own, or the one that just came in. A text is
+    whole in the offer, and a file is not."""
+    started = []
+
+    async def play():
+        guest, host = [await Device(name, tmp_path / name).start() for name in ("guest", "host")]
+        host.peer.trust.pin(guest.peer.id, [], "guest")
+        file, got = tmp_path / "a.txt", tmp_path / "got"
+        file.write_text("hello")
+        link = (
+            host.peer.issue("push", host.home / "in")
+            if side == "receiver"
+            else host.peer.issue("pull", file, max_uses=1)
+        )
+        token = rules.token_id(rules.token_secret(link.token))
+
+        def end():
+            {
+                "unpair": lambda: host.peer.trust.unpair(guest.peer.id),
+                "revoke": lambda: host.peer.revoke(token),
+                "cancel": host.peer.cancel,
+            }[how]()
+
+        async def ask(_):
+            await asyncio.sleep(0.1)  # the watch on the pairing has looked, and sleeps
+            end()
+            return True
+
+        async def never(_, *rest):
+            started.append(rest)
+
+        of = Peer if version == 1 else Sending
+        monkeypatch.setattr(of, "_send_file", never)
+        if side == "receiver":
+            host.peer.ask = ask
+            sends = guest.peer.push(link, [], text="hi") if version == 1 else push(guest.peer, link, text="hi")
+        else:
+            control = peer_module.Control if version == 1 else Control
+            name = "receive" if version == 1 else "hear"
+            real = getattr(control, name)
+
+            async def reads(self, *rest):
+                message = await real(self, *rest)
+                if message["type"] == "accept":
+                    end()
+                return message
+
+            monkeypatch.setattr(control, name, reads)
+            sends = guest.peer.fetch(link, got) if version == 1 else fetch(guest.peer, link, got)
+        async with asyncio.timeout(20):
+            out = await sends
+        assert not started and not host.files() and not list(got.glob("*.txt")), out
+        if side == "sender" and how != "revoke":
+            assert not any("use" in line for line in host.peer.store.read("tokens", token))
+        await guest.stop()
+        await host.stop()
+
+    run(play())
+
+
+@pytest.mark.parametrize("grant", ["push", "pull"])
+def test_unpairing_stops_what_runs_over_v1(tmp_path, monkeypatch, grant):
+    """Also what a token let in (§11.3)."""
+
+    async def play():
+        guest, host = [await Device(name, tmp_path / name).start() for name in ("guest", "host")]
+        host.peer.trust.pin(guest.peer.id, [], "guest")
+        file, runs = tmp_path / "a.txt", asyncio.Event()
+        file.write_text("hello")
+
+        async def never_ends(*_):
+            runs.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(Peer, "_send_file", never_ends)
+        link = host.peer.issue(grant, host.home / "in" if grant == "push" else file)
+        moves = guest.peer.push(link, [file]) if grant == "push" else guest.peer.fetch(link, tmp_path / "got")
+        moving = asyncio.create_task(moves)
+        async with asyncio.timeout(10):
+            await runs.wait()
+            assert host.peer.trust.unpair(guest.peer.id)
+            out = await moving
+        assert [i["status"] for i in out["items"]] == ["cancelled"], out
         await guest.stop()
         await host.stop()
 
