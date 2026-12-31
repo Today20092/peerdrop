@@ -12,7 +12,7 @@ import pytest
 from peerdrop_py import peer as peer_module
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer
-from peerdrop_py.rules import Declined, Malformed
+from peerdrop_py.rules import Declined, Lost, Malformed
 from peerdrop_py.v2 import capability, frames, hello, meet, messages, route
 from peerdrop_py.v2 import link as links
 from peerdrop_py.v2.identity import fingerprint
@@ -394,6 +394,46 @@ def test_strangers_from_elsewhere_stay_out(tmp_path, monkeypatch):
             await device.stop()
 
     run(go())
+
+
+def test_half_a_pairing_lets_nobody_in(tmp_path, monkeypatch):
+    """§11.3: the last `x-pair` is lost, so only the acceptor stored the other peer. It is not undone:
+    each side answers only for what it trusts itself, and pairing again completes it."""
+
+    async def play():
+        guest, host = [await Device(name, tmp_path / name).start() for name in ("guest", "host")]
+        host.peer.pairing, host.answers[guest.peer.id] = "qr", {"label": None, "replace": False}
+
+        async def yes(*_):
+            return {"label": None, "replace": None}
+
+        real = Control.say
+
+        async def lost(self, message):
+            if message["type"] == "x-pair" and message.get("device_name") == "host":
+                raise Lost
+            await real(self, message)
+
+        monkeypatch.setattr(Control, "say", lost)
+        with pytest.raises(Lost):
+            await pair(guest.peer, host.link, yes)
+        monkeypatch.setattr(Control, "say", real)
+        assert (guest.trusts(), host.trusts()) == (set(), {guest.peer.id})
+
+        # The acceptor trusts the initiator, and that opens nothing at the initiator.
+        out = await push(host.peer, guest.link, text="hi")
+        assert out["declined"] == "unauthorized" and not guest.asked and not guest.files(), out
+        # The initiator may ask, as the acceptor's person agreed. Without a yes it brings nothing.
+        host.to_offers = "no"
+        out = await push(guest.peer, host.link, text="hi")
+        assert out["declined"] == "user_declined" and len(host.asked) == 1 and not host.files(), out
+
+        await pair(guest.peer, host.link, yes)
+        assert (guest.trusts(), host.trusts()) == ({host.peer.id}, {guest.peer.id})
+        await guest.stop()
+        await host.stop()
+
+    run(play())
 
 
 def test_a_pairing_opens_no_share(tmp_path):
