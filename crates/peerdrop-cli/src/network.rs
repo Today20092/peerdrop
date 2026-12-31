@@ -80,7 +80,8 @@ pub struct Network {
     #[arg(long, value_name = "FILE", value_parser = file)]
     #[serde(default)]
     pub ca: Option<PathBuf>,
-    /// Read one HTTP(S) proxy URL for all private relays and web lookups.
+    /// Read one HTTP(S) proxy URL for private relay transfers and web lookups.
+    /// UDP address checks can still reach listed relays directly.
     /// Only with `--route-policy private_only`. Retry reads the file again
     #[arg(long, value_name = "FILE", value_parser = file)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -108,6 +109,15 @@ pub struct Network {
 }
 
 impl Network {
+    /// Older commands must stop before retrying without the owner's proxy.
+    pub fn requirements(&self) -> Vec<String> {
+        if self.private_proxy_file.is_some() {
+            vec!["private_proxy_file".into()]
+        } else {
+            Vec::new()
+        }
+    }
+
     /// With no route arguments, a repeat of --id keeps the saved route.
     /// Never silently ignore a new restriction or use another private server.
     pub fn accepts_saved_route(&self, saved: &Self) -> bool {

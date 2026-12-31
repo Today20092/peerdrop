@@ -2500,6 +2500,7 @@ fn a_record_of_a_newer_version_is_kept_and_never_sent_again() {
     assert_eq!(b.run(&named("job")).0, 0);
     let record = b.path("home/transfers/t-job.json");
     let mut newer: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+    assert!(newer.get("needs").is_none());
 
     // A field this version does not know outlives a save.
     newer["later"] = serde_json::json!({ "kept": [1, 2] });
@@ -3484,12 +3485,21 @@ fn private_proxy_retry_rereads_the_saved_file_and_rejects_a_different_path() {
         assert!(!String::from_utf8_lossy(bytes).contains("generated-private-password"));
     }
     assert_eq!(ended(&output).0, 0);
+    let path = b.path("home/transfers/t-job.json");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["needs"], serde_json::json!(["private_proxy_file"]));
+    assert!(!saved.to_string().contains("generated-private-password"));
     assert_eq!(ended(&fetch("other")).1["reason"], "id_in_use");
     std::fs::remove_file(b.path("original")).unwrap();
     let (code, reply) = b.run(&["retry", "job"]);
     assert_eq!(code, 2);
     assert_eq!(reply["reason"], "io");
     assert!(reply["file"].as_str().unwrap().ends_with("original"));
+
+    saved["private_proxy_file"] = Value::Null;
+    std::fs::write(path, saved.to_string()).unwrap();
+    assert_eq!(b.run(&["list"]).1["unreadable"][0], "job");
+    assert_eq!(b.run(&["retry", "job"]).0, 1);
 }
 
 #[test]

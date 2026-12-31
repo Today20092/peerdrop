@@ -533,10 +533,13 @@ by its owner. If the URL includes credentials, use HTTPS to protect them on
 the way to the proxy. A retry reads the same file again, so you can change
 the password without changing the transfer.
 
-Every listed relay and HTTP or HTTPS lookup uses that proxy. If the file is
-unreadable, the address is invalid, or `NO_PROXY` excludes even one of those
-servers, startup stops before connecting. DNS, DHT and direct connections
-to the other device stay outside the proxy.
+PeerDrop uses the proxy for relay traffic over HTTPS and for every HTTP or
+HTTPS lookup. If the file is unreadable, the address is invalid, or
+`NO_PROXY` excludes even one of those servers, startup stops before connecting.
+
+To learn your public IP address, PeerDrop can still contact listed relays
+directly on UDP port 7842. Those relays can see your IP address. DNS, DHT
+and direct connections to the other device also stay outside the proxy.
 
 Without the file, a proxy in the environment does not configure a private
 relay. If a private web lookup would use that proxy, PeerDrop stops before

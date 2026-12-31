@@ -128,7 +128,7 @@ Before `1.0.0`, a change that removes or renames one of these raises the middle 
 
 **A delivery outlives the program's version.** Each transfer has a record in `~/.peerdrop`. From 0.2.0 on, the command keeps unknown fields when it saves a record. When it cannot read a record, it leaves the file as it is. Then `check`, `retry` and a send with that id stop with `io`, and `list` shows the id in `unreadable`. Go back to the newer version and run `peerdrop check ID`. Do not send the files again before that.
 
-**A new field that limits what a program may do with a transfer goes into `needs` too.** `"needs": ["allowed_until"]` in a record says that only a program that knows `allowed_until` may act on it. From 0.2.0 on, an unknown requirement makes the whole record unreadable. No version writes `needs` yet. Do not use 0.1.0 on a newer home. It ignores unknown fields, including `needs`, and drops them when it saves the record.
+**A new field that limits what a program may do with a transfer goes into `needs` too.** Transfers that use `--private-proxy-file` record `"needs": ["private_proxy_file"]` so an older command cannot retry without the proxy. From 0.2.0 on, an unknown requirement makes the whole record unreadable. Do not use 0.1.0 on a newer home. It ignores unknown fields, including `needs`, and drops them when it saves the record.
 
 These are for people, and may change at any time: the text in `message`, what goes to stderr, and `--help`. The options of an experiment, such as `--experimental-code`, may also change at any time.
 

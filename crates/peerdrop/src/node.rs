@@ -202,8 +202,9 @@ impl Node {
         Self::start_with_private_proxy(options, None).await
     }
 
-    /// In `private_only`, send every relay and HTTP(S) lookup through the owner's
-    /// proxy URL. A conflict with `NO_PROXY` stops startup. With `None`, behaves
+    /// In `private_only`, send relay transfers and HTTP(S) lookups through the
+    /// owner's proxy. UDP address discovery can still contact listed relays
+    /// directly. A conflict with `NO_PROXY` stops startup. With `None`, behaves
     /// like [`Self::start`]. Never log the URL or the raw [`Self::endpoint`].
     pub async fn start_with_private_proxy(
         options: NodeOptions,

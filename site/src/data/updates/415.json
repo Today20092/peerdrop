@@ -4,7 +4,7 @@
     {
       "kind": "new",
       "title": "Use a proxy to reach your private servers",
-      "detail": "With private_only, give --private-proxy-file the path to a file containing your proxy URL. PeerDrop uses it for every listed relay and web lookup. If NO_PROXY excludes one of them, PeerDrop stops before connecting. Retries read the file again.",
+      "detail": "With private_only, use --private-proxy-file to give PeerDrop a proxy URL in a file. Relay transfers and web lookups use the proxy. Relays can still see your IP address during direct UDP checks. If NO_PROXY excludes a listed relay or web lookup, startup stops. Retries read the file again.",
       "href": "/docs/commands#use-only-your-own-servers"
     }
   ]

@@ -24,6 +24,7 @@
         "--lookup SERVICE": {},
         "--max-rate RATE": {},
         "--no-labels": {},
+        "--private-proxy-file FILE": {},
         "--progress": {},
         "--protocol PROTOCOL": {
           "choices": [
@@ -98,6 +99,7 @@
         "--local": {},
         "--lookup SERVICE": {},
         "--no-labels": {},
+        "--private-proxy-file FILE": {},
         "--progress": {},
         "--relay URL": {},
         "--relay-seed FILE": {},
@@ -274,6 +276,7 @@
         },
         "--once": {},
         "--port PORT": {},
+        "--private-proxy-file FILE": {},
         "--relay URL": {},
         "--relay-seed FILE": {},
         "--route-policy POLICY": {
@@ -485,6 +488,7 @@
         "--name NAME": {
           "default": "peerdrop"
         },
+        "--private-proxy-file FILE": {},
         "--relay URL": {},
         "--relay-seed FILE": {},
         "--replace DEVICE": {},
@@ -540,6 +544,7 @@
         "--name NAME": {
           "default": "peerdrop"
         },
+        "--private-proxy-file FILE": {},
         "--relay URL": {},
         "--relay-seed FILE": {},
         "--replace DEVICE": {},
@@ -793,6 +798,7 @@
         "--experimental-volunteer-relays": {},
         "--local": {},
         "--lookup SERVICE": {},
+        "--private-proxy-file FILE": {},
         "--relay URL": {},
         "--relay-seed FILE": {},
         "--route-policy POLICY": {
