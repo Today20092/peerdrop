@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-31",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "A withdrawn share stops at once",
+      "detail": "If you withdraw a share while the other person still decides, nothing is sent any more. Before, a yes within the next second still got the files.",
+      "href": "/docs/commands"
+    }
+  ]
+}
