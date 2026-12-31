@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-31",
+  "notes": [
+    {
+      "kind": "improved",
+      "title": "See which protocol a LocalSend or sendme transfer used",
+      "detail": "The result of peerdrop localsend and peerdrop sendme now names the protocol of the other program and its version. It also says whether both programs agreed on that version, as with sendme, or whether it is only the one PeerDrop spoke, as with LocalSend.",
+      "href": "/docs/commands#exchange-files-with-sendme"
+    }
+  ]
+}

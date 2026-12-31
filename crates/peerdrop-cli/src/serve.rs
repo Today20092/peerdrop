@@ -399,10 +399,7 @@ pub fn already_serving(home: &Home) -> Reply {
 /// One line for one event.
 #[allow(clippy::print_stdout)]
 pub fn say(event: &str, reply: &Reply) {
-    let line = reply.line();
-    // Right after the version, where a reader looks first.
-    let line = line.replacen(',', &format!(",\"event\":\"{event}\","), 1);
-    println!("{line}");
+    println!("{}", reply.clone().with("event", event).line());
 }
 
 struct CliHost {

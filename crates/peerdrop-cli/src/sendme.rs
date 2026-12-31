@@ -15,7 +15,7 @@ use serde_json::json;
 
 use crate::home::write_secret;
 use crate::links::read_ticket;
-use crate::localsend::{acknowledged, arrived, files_alone};
+use crate::localsend::{acknowledged, arrived, external, files_alone};
 use crate::reply::{APPROVAL, Exit, Reply, Result, declined};
 use crate::serve::say;
 use crate::transfer::{with_left_out, with_path};
@@ -157,10 +157,17 @@ async fn send(
     Ok(with_left_out(reply, left_out))
 }
 
+/// The two programs connected, and that is only possible if both speak
+/// `/iroh-bytes/4`, the ALPN of iroh-blobs.
+fn over_iroh_bytes(reply: Reply) -> Reply {
+    external(reply, "iroh-bytes", "4", "negotiated")
+}
+
 /// `began`: bytes of a file went out.
 fn sent_reply(report: SendReport, began: bool) -> Reply {
     let went = |end: &SendEnd| matches!(end, SendEnd::Unconfirmed);
     let any = report.items.iter().any(|sent| went(&sent.end));
+    let connected = began || report.error.is_none() || report.path.is_some();
     let items = report.items.into_iter();
     let unconfirmed = |sent: Sent| (sent.path.unwrap_or_default(), "unconfirmed", None);
     let reply = match report.error {
@@ -184,6 +191,11 @@ fn sent_reply(report: SendReport, began: bool) -> Reply {
             Reply::fail(Exit::Unconfirmed, "unconfirmed", message).with_items(&all)
         }
         Some(error) => error.into(),
+    };
+    let reply = if connected {
+        over_iroh_bytes(reply)
+    } else {
+        reply
     };
     with_path(reply, report.path.as_ref())
 }
@@ -257,7 +269,7 @@ async fn fetch(
             arrived(&items, error == Some(Error::Cancelled), Some(&delivery))
         }
     };
-    Ok(with_path(reply, report.path.as_ref()))
+    Ok(with_path(over_iroh_bytes(reply), report.path.as_ref()))
 }
 
 impl From<Error> for Reply {

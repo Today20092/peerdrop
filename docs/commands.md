@@ -408,6 +408,8 @@ If the app asks for a PIN, the command ends with `pin_needed`. Put the PIN in a 
 
 `"state":"acknowledged"` means that the app said it has every file. It is no PeerDrop receipt: LocalSend does not say that it checked the bytes or stored them for good. There is no `check` or `retry` either, as LocalSend cannot go on with a transfer that broke.
 
+`external_protocol` in the result of a send or a receive names the protocol of the other program. For LocalSend it is `{"name":"LocalSend","version":"2.1","version_from":"adapter"}`. `adapter` means that PeerDrop spoke this version. LocalSend does not agree on one, so the app there may have another.
+
 To receive, choose a folder. The app shows this computer under the name in `--name`:
 
 ```sh
@@ -457,6 +459,8 @@ One device at a time can fetch these files and nothing else. A device that goes 
 The last line, `ended`, tells how it went. `"state":"sent"` means that the other device has every byte. sendme never says that it saved them, so each item stays `unconfirmed`: ask the person there before you delete the originals. When a connection broke on the way, or the time was up or you stopped it after some of the bytes went out, the command ends with the reason `unconfirmed` and exit code 4, even if sendme went on and got the rest.
 
 It uses one of the public relays that `serve` uses, or the one in `--relay`, for when the devices cannot connect directly. A relay sees addresses, time and volume, but no file. The public ones are slow, about 45 KB per second when we tried, so big files need a direct connection or a relay of your own. `--direct` uses none. Empty folders and the times of files do not go over.
+
+`external_protocol` in the result of a send or a receive is `{"name":"iroh-bytes","version":"4","version_from":"negotiated"}`: both programs agreed on this version when they connected. It is the version of the protocol, not of the sendme program. It is missing when no transfer began.
 
 To receive, put the ticket that `sendme send` printed in a file, or type it after `--ticket -`:
 

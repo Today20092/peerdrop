@@ -379,7 +379,7 @@ impl Recovery {
 }
 
 /// A command's result.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Reply {
     pub exit: Exit,
     body: Map<String, Value>,
