@@ -36,11 +36,16 @@ const OTHERS: Duration = Duration::from_secs(2);
 /// on the endpoint: after a network change, call [`refresh`](Self::refresh)
 /// instead of attaching again. Peers are not told: they see this one leave as
 /// after [`set_advertise(false)`](Self::set_advertise).
-#[derive(Debug)]
 #[must_use = "dropping it stops finding peers and showing this one"]
 pub struct Nearby {
     shared: Arc<Shared>,
     endpoint: Endpoint,
+}
+
+impl std::fmt::Debug for Nearby {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Nearby").finish_non_exhaustive()
+    }
 }
 
 /// What [`Nearby`] owns, and the endpoint's lookup only borrows.

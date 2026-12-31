@@ -1134,6 +1134,7 @@ async fn run_send(
     let digests = sent_before || record.ranges;
     let trace = Trace::open(trying.trace_out.as_deref(), &record.network)?;
     let mut peer = Peer::start(&record).await?;
+    trace.proxy(&peer.node());
     peer.trace = trace;
     peer.seen = seen;
     if let Some(code) = code {
@@ -1403,6 +1404,7 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
     let offered: Arc<Mutex<Option<(String, FolderDelivery)>>> = Arc::default();
     let trace = Trace::open(trying.trace_out.as_deref(), &record.network)?;
     let mut peer = Peer::start(&record).await?;
+    trace.proxy(&peer.node());
     peer.trace = trace;
     let peer = peer;
     let mut odd = Odd::default();

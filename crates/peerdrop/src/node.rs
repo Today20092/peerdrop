@@ -23,6 +23,7 @@ use crate::lan::Lan;
 use crate::link::{Link, Mode};
 use crate::nearby::Nearby;
 use crate::private::Private;
+use crate::proxy::{self, Proxy};
 use crate::serve::{Handshakes, Host, Server, origin};
 use crate::state::State;
 use crate::token::Secret;
@@ -43,6 +44,11 @@ pub struct NodeOptions {
     /// for lookup, without HTTP or fallback servers. The proxy can come from the
     /// environment, and from the settings of Windows or macOS in an app that
     /// turns on `system-proxy` of `reqwest`.
+    ///
+    /// Under `auto`, HTTPS_PROXY (or ALL_PROXY) applies to the initial relays
+    /// and HTTPS lookup together. NO_PROXY exceptions cannot be applied to
+    /// relays learned later. Applications collecting iroh debug logs can
+    /// see the proxy username.
     pub internet: bool,
     /// Which paths this peer allows, over v1 too. It holds before the endpoint
     /// exists, so another policy takes another node (v2 §5.1).
@@ -138,9 +144,10 @@ impl NodeOptions {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Node {
     endpoint: Endpoint,
+    mixed_proxy: bool,
     internet: bool,
     route: Ours,
     volunteers: Arc<[iroh::RelayUrl]>,
@@ -153,6 +160,15 @@ pub struct Node {
     /// Ends with the last clone of this node.
     #[cfg(target_os = "linux")]
     pinned: Option<Arc<n0_future::task::AbortOnDropHandle<()>>>,
+}
+
+// iroh's Endpoint debug output includes the proxy password.
+impl std::fmt::Debug for Node {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Node")
+            .field("id", &self.id())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Whether HTTPS requests to public servers would go through a proxy.
@@ -233,6 +249,12 @@ impl Node {
                 RoutePolicy::DirectOnly | RoutePolicy::LocalOnly => true,
             };
         let volunteers = options.volunteers()?;
+        let proxy = if !relayless && policy == RoutePolicy::Auto {
+            proxy::auto(&volunteers)
+        } else {
+            Proxy::Direct
+        };
+        let mixed_proxy = matches!(proxy, Proxy::Mixed { .. });
         let mut backup = None;
         // Built up from nothing, so that what a policy forbids was never there.
         let mut builder = if relayless || private_only {
@@ -276,6 +298,28 @@ impl Node {
             }
             builder = builder.address_lookup(DnsAddressLookup::n0_dns());
         }
+        let relay_proxy = match proxy {
+            Proxy::Use(url) => {
+                builder = builder.proxy_url(url.clone().into());
+                Some(url)
+            }
+            Proxy::Mixed { .. } | Proxy::Invalid => {
+                // Both pkarr and fallback DNS can inherit an ambient proxy.
+                if !matches!(proxy, Proxy::Mixed { skip_pkarr: false }) {
+                    builder = builder
+                        .clear_address_lookup()
+                        .address_lookup(DnsAddressLookup::n0_dns());
+                }
+                builder = builder.dns_resolver(
+                    iroh::dns::DnsResolver::builder()
+                        .with_system_defaults()
+                        .disable_fallback()
+                        .build(),
+                );
+                None
+            }
+            Proxy::Direct => None,
+        };
         builder = builder
             .secret_key(key.unwrap_or_else(SecretKey::generate))
             .transport_config(v2::transport())
@@ -299,6 +343,7 @@ impl Node {
         #[cfg(debug_assertions)]
         if std::env::var_os("PEERDROP_TEST_LOOPBACK").is_some() {
             builder = builder
+                .portmapper_config(PortmapperConfig::Disabled)
                 .clear_ip_transports()
                 .bind_addr((Ipv4Addr::LOCALHOST, options.port.unwrap_or(0)))
                 .map_err(Error::connection)?;
@@ -312,8 +357,9 @@ impl Node {
             #[cfg(feature = "lan-tcp")]
             tcp: None,
             follow: backup.map(|map| follow_home(&endpoint, map)),
-            dialer: Dialer::with_relays(endpoint.clone(), options.private.clone()),
+            dialer: Dialer::with_relays(endpoint.clone(), options.private.clone(), relay_proxy),
             endpoint,
+            mixed_proxy,
             internet: options.internet,
             volunteers: volunteers.into(),
             route: Ours {
@@ -335,6 +381,15 @@ impl Node {
         self.endpoint.id().to_string()
     }
 
+    /// Whether NO_PROXY exempted only some of the startup destinations,
+    /// leaving the endpoint without a proxy.
+    #[must_use]
+    pub fn mixed_proxy(&self) -> bool {
+        self.mixed_proxy
+    }
+
+    /// The underlying iroh endpoint. Do not format it with `Debug`:
+    /// iroh 1.7 includes proxy credentials in that output.
     #[must_use]
     pub fn endpoint(&self) -> &Endpoint {
         &self.endpoint
@@ -1033,6 +1088,47 @@ mod tests {
     use crate::serve::HANDSHAKES;
 
     use super::*;
+
+    #[tokio::test]
+    async fn auto_proxy_stays_out_of_debug() {
+        // Change the proxy only in a child, never for other tests in this process.
+        let password = "generated-proxy-password";
+        if std::env::var_os("PEERDROP_PROXY_DEBUG_TEST").is_none() {
+            for address in [
+                "http://127.0.0.1:9",
+                "ftp://127.0.0.1",
+                "http://:9",
+                "http://127.0.0.1:bad",
+            ] {
+                let proxy = address.replace("://", &format!("://test-user:{password}@"));
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .arg("auto_proxy_stays_out_of_debug")
+                    .env("PEERDROP_PROXY_DEBUG_TEST", "1")
+                    .env("PEERDROP_TEST_LOOPBACK", "1")
+                    .env("HTTPS_PROXY", &proxy)
+                    .env("https_proxy", &proxy)
+                    .env("NO_PROXY", "")
+                    .env("no_proxy", "")
+                    .output()
+                    .unwrap();
+                assert!(output.status.success());
+                for bytes in [&output.stdout, &output.stderr] {
+                    assert!(!String::from_utf8_lossy(bytes).contains(password));
+                }
+            }
+            return;
+        }
+        let options = NodeOptions {
+            internet: true,
+            ..NodeOptions::default()
+        };
+        let mut debug = format!("{options:?}");
+        let node = Node::start(options).await.unwrap();
+        let nearby = node.nearby(false).unwrap();
+        debug.push_str(&format!("{node:?} {:?} {nearby:?}", node.dialer));
+        assert!(!debug.contains(password) && !debug.contains("test-user"));
+        node.close().await;
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_second_loss_keeps_the_original_probe_deadline() {

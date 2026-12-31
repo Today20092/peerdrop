@@ -353,6 +353,12 @@ impl Trace {
         }
     }
 
+    pub fn proxy(&self, node: &peerdrop::Node) {
+        if node.mixed_proxy() {
+            self.note("proxy", [("proxy", "mixed".into())]);
+        }
+    }
+
     /// What the dialler was given, before any lookup or route filtering.
     pub fn hints(&self, link: &peerdrop::link::Link) {
         if self.0.is_none() {

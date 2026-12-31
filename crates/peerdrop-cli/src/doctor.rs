@@ -108,6 +108,9 @@ pub async fn doctor(home: &Home, network: &Network) -> Result<Reply> {
     net.insert("started", node.is_ok().into());
     match node {
         Ok(node) => {
+            if node.mixed_proxy() {
+                net.insert("proxy", "mixed".into());
+            }
             let link = node.link(Mode::Push, None).await;
             for kind in ["loopback", "private", "shared", "public"] {
                 let count = link.addrs.iter().filter(|a| trace::kind(a) == kind).count();

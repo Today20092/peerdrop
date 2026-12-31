@@ -485,6 +485,29 @@ What it cannot promise everywhere ([evidence](protocol/local-only-platforms.md))
 - **A VPN that looks like a network card** (TAP, ZeroTier) counts as this network.
 - **Finding devices nearby** goes out on the network that the system chooses for it, which may be a VPN that takes all traffic. Use a link if that matters.
 
+## Use an HTTP or HTTPS proxy
+
+With the default `auto` policy, set `HTTPS_PROXY` to the HTTP or HTTPS proxy
+your network uses for HTTPS destinations. PeerDrop also accepts lowercase
+names and falls back to `ALL_PROXY`. `HTTP_PROXY` is for plain HTTP. The
+default relays and web lookup all use HTTPS. A direct transfer can still
+work if the proxy is unavailable. `--local`, `local_only` and `direct_only`
+never use a proxy.
+
+iroh uses one proxy for the whole endpoint. At startup PeerDrop checks
+`NO_PROXY` against the chosen relays and the web lookup. If none match,
+all use the proxy. If all match, all go direct. If only some match,
+the relays go direct and PeerDrop skips a web lookup that would use the
+proxy. `doctor` and `--trace-out` report `"proxy":"mixed"` in that case.
+A relay named later by a peer follows the startup decision, even if its
+host is in `NO_PROXY`.
+
+The proxy sees where and when you connect, how much traffic passes through
+it and any credentials you give it. Use an HTTPS proxy to protect those
+credentials on the way to the proxy. Direct peer connections and DNS stay
+outside the tunnel. Volunteer relay list downloads and reach checks stay
+direct so they connect to the public IP address PeerDrop checked.
+
 ## Use only your own servers
 
 By default PeerDrop finds devices and gets past routers with the public servers of [n0](https://n0.computer). With `--route-policy private_only` it never contacts those. Name your own instead, on both machines:
@@ -503,7 +526,7 @@ All three are optional, and the first two can be given more than once. Without a
 If a private HTTP or HTTPS lookup would use an environment proxy, PeerDrop
 stops before it contacts the service. Add the lookup host to `NO_PROXY` if
 you can reach it directly, or omit that lookup. A proxy in the environment
-does not configure a relay. Use a direct HTTPS endpoint for private lookups.
+does not configure a private relay. Use a direct HTTPS endpoint for private lookups.
 
 In the reply, `path` says which way a transfer went: `{"direct": "192.168.1.5:4000"}` or `{"relay": "https://relay.example/"}`.
 

@@ -130,6 +130,7 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
     home.forget_pending()?;
     let trace = Trace::open(args.trace_out.as_deref(), &args.network)?;
     let mut node = home.start_as_me(&args.network, args.port).await?;
+    trace.proxy(&node);
     let (mut nearby, mut link) = announce(home, &args, &node).await?;
     let (tell, mut heard) = mpsc::unbounded_channel();
     let host = Arc::new(CliHost {
