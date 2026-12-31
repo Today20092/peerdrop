@@ -99,10 +99,10 @@ class PermissionMachine(RuleBasedStateMachine):
         self.asked = 0
         self.says: bool | asyncio.Future = True
         self.settling = False
-        self.holders = [await Peer.open(self.root / name) for name in ("a", "b")]
         await self._open()
 
     async def _open(self):
+        self.holders = [await Peer.open(self.root / name) for name in ("a", "b")]
         self.issuer = await Peer.open(self.root / "issuer", True)
         # A person who takes files from strangers: a bad token must not fall back to that.
         self.issuer.inbox, self.issuer.ask = self.root / "inbox", self._person
@@ -114,16 +114,16 @@ class PermissionMachine(RuleBasedStateMachine):
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         await self.issuer.endpoint.close()
+        await asyncio.gather(*(w.task for w in self.waiting), return_exceptions=True)
+        self.waiting.clear()
+        # The holders too: they would also dial the old port of the issuer, and another program of
+        # this computer may have it by now.
+        for peer in self.holders:
+            await peer.endpoint.close()
 
     def teardown(self):
-        async def close():
-            await self._stop()
-            await asyncio.gather(*(w.task for w in self.waiting), return_exceptions=True)
-            for peer in self.holders:
-                await peer.endpoint.close()
-
         try:
-            self.loop.run_until_complete(close())
+            self.loop.run_until_complete(self._stop())
         finally:
             self.loop.close()
             shutil.rmtree(self.root, ignore_errors=True)
@@ -308,8 +308,6 @@ class PermissionMachine(RuleBasedStateMachine):
             shutil.rmtree(self.issuer.store.home / "deliveries", ignore_errors=True)
         elif name == "restart":
             await self._stop()
-            await asyncio.gather(*(w.task for w in self.waiting), return_exceptions=True)
-            self.waiting.clear()
             await self._open()
         self._check_files()
 

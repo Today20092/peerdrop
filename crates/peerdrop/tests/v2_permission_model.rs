@@ -244,6 +244,13 @@ async fn open(root: &std::path::Path, person: &Arc<Person>) -> (Node, Arc<Issuer
     (node, host, serving)
 }
 
+async fn open_holders() -> [Node; 2] {
+    [
+        common::node(Some([8; 32])).await,
+        common::node(Some([9; 32])).await,
+    ]
+}
+
 impl Model {
     async fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
@@ -254,7 +261,7 @@ impl Model {
             node,
             host,
             serving,
-            holders: [common::node(None).await, common::node(None).await],
+            holders: open_holders().await,
             fetched: Arc::new(State::new(Memory::default())),
             person,
             given: Vec::new(),
@@ -561,10 +568,11 @@ impl Model {
         Ok(())
     }
 
-    /// The same device after its process died.
+    /// The same devices after their processes died.
     async fn restart(&mut self) {
         self.stop().await;
         (self.node, self.host, self.serving) = open(self.root.path(), &self.person).await;
+        self.holders = open_holders().await;
     }
 
     async fn stop(&mut self) {
@@ -579,6 +587,11 @@ impl Model {
             Arc::strong_count(host) == 1 && Arc::strong_count(&host.state) == 1
         })
         .await;
+        // The holders too: they would also dial the old port of the issuer,
+        // and another program of this computer may have it by now.
+        for holder in &self.holders {
+            holder.close().await;
+        }
     }
 
     async fn apply(&mut self, op: Op, on: usize, slot: Slot) -> R {
@@ -678,9 +691,6 @@ async fn run_case(picks: Vec<Pick>) -> R {
         }
     }
     model.stop().await;
-    for holder in &model.holders {
-        holder.close().await;
-    }
     result
 }
 
