@@ -69,7 +69,9 @@ For example, a 256 KiB/s relay with the quickest check can lose its slot to a 51
 
 A peer with two volunteers is at home on one. In an earlier run, it took 50.3 seconds to change home after that relay stopped. The full link now gives the home relay first and the first different candidate from the checked list second. Both may receive connection attempts. A QR code keeps at most one. The transport still has one home at a time.
 
-The library test `a_file_goes_on_over_another_relay_when_its_own_stops` stops the first relay while a file is arriving. It waits for the receiver to change home and tries the same delivery again, using the relay hints from the original link. It requires a positive resume offset, the other relay and an exact copy. With more candidates the new home may be outside the link. We have yet to demonstrate a switch within eight seconds or repeat the test on public relays.
+The library test `a_file_goes_on_over_another_relay_when_its_own_stops` stops the first relay while a file is arriving. It waits for the receiver to change home and tries the same delivery again, using the relay hints from the original link. It requires a positive resume offset, the other relay and an exact copy. With more candidates the new home may be outside the link. No test has used public relays.
+
+The next three sections are in order of time. [The last one](#leaving-a-dead-relay-31-december-2026) has the numbers of today: about six seconds for a relay that stopped and about eight for a silent one.
 
 ### The command with two volunteers, 28 December 2026
 
@@ -118,6 +120,82 @@ without a retry. A 1.75-second interruption at the busy relay, a sender
 limited to 80 KiB/s and a 140 ms delay on each relay interface also
 finished without a retry. Each run left one file with the expected bytes.
 
+### Leaving a dead relay, 31 December 2026
+
+QUIC waits 30 seconds for a silent relay. iroh 1.7 fixes that time for
+paths through a relay and offers no setting. It also keeps a connection on the relay it
+began on, and sends new connections to the same peer there while an old one
+is open. So the peers now end a connection whose relay is dead, and the
+next attempt goes on over the other relay of the link:
+
+- During a transfer that only a relay carries, both sides ask every 250 ms
+  for a sign of life. After 2 seconds without one, or four round trips if
+  that is longer, the relay is suspect.
+- The side that dialled ends the connection only if the peer answers over
+  another relay of the link. It asks with a key made for this one question.
+- The other side checks whether it can reach itself over its home relay. If
+  not, it asks iroh for a new measurement. It ends the connection once it is
+  at home on another relay and the old one still does not answer.
+
+The test `relay_failover` runs two peers and two TLS relays on one Windows
+computer. The peers have no other way to each other. The relay in use answers after 40 ms and the
+other at once. Files are generated, and the sender is limited to 1 MiB/s.
+It makes up to three attempts with the waits of the command. Each cell gives the
+time from the cut to the next byte on the receiver's disk, in three runs of a debug build.
+
+| Relay | Home of the sender | Before | Now |
+| --- | --- | ---: | ---: |
+| Process stopped | the same relay | 32.08, 32.09, 32.09 s | 5.80, 6.02, 6.06 s |
+| Process stopped | the other relay | 32.08, 32.08, 32.09 s | 5.76, 5.77, 5.80 s |
+| All packets lost | the same relay | 32.10, 32.12, 32.13 s | 8.39, 8.40, 8.42 s |
+| All packets lost | the other relay | 32.07, 32.08, 32.08 s | 8.37, 8.39, 8.43 s |
+
+Where the time goes, in seconds after the cut:
+
+| Step | Stopped, before | Stopped, now | Silent, before | Silent, now |
+| --- | ---: | ---: | ---: | ---: |
+| The receiver is at home on the other relay | 2.5 | 2.5 | 18.6 | 5.2 |
+| The old connection ends | 29.9 | 3.6 to 3.9 | 29.9 | 6.2 |
+| The next attempt starts, after the 2 seconds of the command | 32.0 | 5.7 | 32.0 | 8.3 |
+| Connected, accepted and the next byte | 32.1 | 5.8 to 6.1 | 32.1 | 8.4 |
+
+The faster check for another home (#449) gives the 2.5 seconds for a relay
+that stopped. Alone it does not shorten the transfer, because the old
+connection waited for its timeout.
+
+What is left for a silent relay is mostly fixed. iroh gives a measurement
+3 seconds before it calls a relay gone, and the command waits 2 seconds
+before its second attempt. A receiver that knows neither the sender nor a
+token waits up to 6 seconds more in each attempt for a local path before it
+asks its owner
+([specification, §9.1](../protocol/peerdrop-v2.md)).
+
+The same test holds these cases to one attempt over the first relay:
+
+- 500 ms of delay each way, and 600 ms more for one piece in twenty.
+- Six seconds without any relay.
+- Six seconds in which the sender's program stands still, while another
+  relay is faster.
+- A change of the receiver's home during the transfer.
+
+With `private_only`, a silent relay leads to no connection to another relay
+that a link names but the owner did not list.
+
+### When iroh changes a home relay that works
+
+The plan was to change the home only on failure or for a relay that is
+clearly faster. iroh has such a rule: a new relay has to take at most two
+thirds of the time of the old one. But it forgets the old home at each full
+measurement: every 5 minutes, after a change of network, and when the list of relays
+changes. For relays that offer only HTTPS, such as `peerdrop relay` today,
+every second measurement comes back empty and has the same effect.
+
+On 31 December 2026 a peer was at home on a relay that took 434 ms per
+probe. We opened one that took 372 ms, only 14 % less. The peer moved there
+within 50 seconds. iroh has no setting for this, and PeerDrop does not work
+around it. A running transfer stays on its relay, so the cost is a new
+connection to a relay now and then.
+
 ## A list that is mostly dead or hostile
 
 The test `a_list_that_is_mostly_dead_or_hostile_costs_a_bounded_time` uses one past success and three names for a closed port on IPv4 loopback. Seven names in a different range point to a silent listener on IPv6 loopback. Exactly two connections reach that listener per round. The probes share a 3 second budget. The test allows 3.5 seconds to choose the working relay, then the same time to return an empty list without changing scores after it stops.
@@ -139,8 +217,16 @@ CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo test --locked --offline --rel
   --include-ignored --nocapture --test-threads 1 a_peer_moves measure_the_time
 ```
 
+The times for a dead relay come from a test that needs no network. It uses
+loopback only:
+
+```sh
+cargo test --locked -p peerdrop --test relay_failover leaves -- --nocapture
+```
+
 ## Not measured
 
-- A real network: relays at different distances, a slow relay, packet loss.
+- A real network: relays at different distances, a slow relay, packet loss. The delay and loss above were made on loopback.
+- A dead relay with the command itself since 31 December 2026. The test uses the library with the waits of the command.
 - How often a nearby relay with a slow uplink gets chosen on a real network, or how much the local scores improve transfers.
 - Recovery between independent public volunteers on different networks (#109).
