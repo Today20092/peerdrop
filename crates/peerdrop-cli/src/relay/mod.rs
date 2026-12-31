@@ -4,7 +4,7 @@
 
 pub(crate) mod list;
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,6 +27,9 @@ use crate::service::Service;
 /// The port a relay listens on unless another is given: no system keeps it
 /// for administrators, as it does 443.
 const PORT: u16 = 7443;
+/// The UDP port on which devices ask a relay for their address. iroh asks on
+/// no other, and the entry of a relay cannot name one.
+const DISCOVERY: u16 = iroh_relay::defaults::DEFAULT_RELAY_QUIC_PORT;
 /// How long the router has to answer.
 const MAPPING: Duration = Duration::from_secs(8);
 /// How often the running relay writes down what it carried, in seconds.
@@ -134,6 +137,11 @@ pub struct Settings {
     /// machine has a public address
     #[arg(long)]
     pub no_port_mapping: bool,
+    /// Do not tell devices the address they are seen from. That uses UDP port
+    /// 7842 and helps two devices behind routers to connect directly, which
+    /// saves this relay their traffic
+    #[arg(long)]
+    pub no_address_discovery: bool,
     /// The most one device may send through the relay, in bytes per second,
     /// at least 10, such as 500K, 2M or 2000000, or `none` [default: 2M]
     #[arg(long, value_name = "RATE", value_parser = limit)]
@@ -208,6 +216,7 @@ impl Settings {
             public_port: self.public_port.or(saved.public_port),
             bind: self.bind.or(saved.bind),
             no_port_mapping: self.no_port_mapping || saved.no_port_mapping,
+            no_address_discovery: self.no_address_discovery || saved.no_address_discovery,
             device_rate: self.device_rate.or(saved.device_rate),
             total_rate: self.total_rate.or(saved.total_rate),
             cap: self.cap.or(saved.cap),
@@ -452,6 +461,7 @@ struct Start {
     reach: Reach,
     tls: Tls,
     listener: TcpListener,
+    discovery: Option<UdpSocket>,
     public_port: u16,
     limits: Chosen,
     key: SecretKey,
@@ -488,6 +498,7 @@ impl Running {
         );
         let book = Arc::new(book);
         config.directory = Some(book.clone());
+        config.address_discovery = start.discovery;
         let relay = config.start(start.listener)?;
         Ok(Self { url, relay, book })
     }
@@ -532,9 +543,12 @@ fn limits_shown(limits: Chosen) -> Value {
 
 /// Asks the router to send `port` here. Gives the address and port that the
 /// outside then sees, and the client that keeps the mapping alive.
-async fn map_port(port: u16) -> Option<(portmapper::Client, std::net::SocketAddrV4)> {
+async fn map_port(
+    port: u16,
+    protocol: portmapper::Protocol,
+) -> Option<(portmapper::Client, std::net::SocketAddrV4)> {
     let config = portmapper::Config {
-        protocol: portmapper::Protocol::Tcp,
+        protocol,
         ..Default::default()
     };
     let client = portmapper::Client::new(config);
@@ -551,6 +565,44 @@ async fn map_port(port: u16) -> Option<(portmapper::Client, std::net::SocketAddr
     };
     let external = tokio::time::timeout(MAPPING, found).await.ok()??;
     Some((client, external))
+}
+
+/// The socket for address discovery, or a word for why there is none.
+fn discovery_socket(
+    settings: &Settings,
+    reach: &Reach,
+    bind: IpAddr,
+) -> std::result::Result<UdpSocket, &'static str> {
+    if settings.no_address_discovery {
+        return Err("off");
+    }
+    if matches!(reach, Reach::Plain(_)) {
+        return Err("no_tls");
+    }
+    // Who takes any free port for the relay wants no fixed one here either.
+    let port = settings.port.filter(|port| *port == 0).unwrap_or(DISCOVERY);
+    UdpSocket::bind((bind, port)).map_err(|_| "port_in_use")
+}
+
+/// What an owner who never asked for address discovery should know of it.
+fn about_discovery(state: &str) -> Option<&'static str> {
+    Some(match state {
+        "listening" => {
+            "over UDP, devices learn here the address they are seen from, which helps them \
+             connect directly. If you forward ports by hand, forward this UDP port too. \
+             --no-address-discovery turns it off"
+        }
+        "port_in_use" => {
+            "another program uses the UDP port, so devices cannot learn their address here. \
+             The relay works without it. --no-address-discovery turns it off"
+        }
+        "not_mapped" => {
+            "the router did not open the UDP port, so devices cannot learn their address here. \
+             The relay works without it. To have it, forward the relay's TCP port and this UDP \
+             port by hand, then run again with --no-port-mapping"
+        }
+        _ => return None,
+    })
 }
 
 async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
@@ -582,19 +634,30 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
         reply.next("peerdrop relay run --port 7444")
     })?;
     let port = listener.local_addr()?.port();
+    let mut discovery = discovery_socket(&settings, &reach, bind);
+    let discovery_port = match &discovery {
+        Ok(socket) => socket.local_addr()?.port(),
+        Err(_) => DISCOVERY,
+    };
     let fixed = settings
         .public_port
         .or(matches!(reach, Reach::Acme(_)).then_some(443));
     let mut public_port = fixed.unwrap_or(port);
     let mut mapped = "by_hand";
     // The mapping lasts while this client lives.
-    let mut _mapping = None;
+    let mut _mappings = None;
     if !settings.no_port_mapping && !bind.is_loopback() {
         let by_hand = format!(
             "forward TCP port {public_port} of the router to port {port} of this machine, then \
              run again with --no-port-mapping"
         );
-        let Some((client, external)) = map_port(port).await else {
+        let (tcp, udp) = tokio::join!(map_port(port, portmapper::Protocol::Tcp), async {
+            match &discovery {
+                Ok(_) => map_port(discovery_port, portmapper::Protocol::Udp).await,
+                Err(_) => None,
+            }
+        });
+        let Some((client, external)) = tcp else {
             let message = format!("the router did not open a port (UPnP, NAT-PMP, PCP): {by_hand}");
             return Err(Reply::fail(Exit::Failed, "no_port_mapping", message)
                 .with("port", port)
@@ -617,13 +680,19 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
         }
         public_port = external.port();
         mapped = "router";
-        _mapping = Some(client);
+        let udp = udp.filter(|(_, external)| external.port() == DISCOVERY);
+        if udp.is_none() && discovery.is_ok() {
+            discovery = Err("not_mapped");
+        }
+        _mappings = Some((client, udp));
     }
+    let discovers = discovery.as_ref().map_or_else(|why| *why, |_| "listening");
     let limits = settings.limits();
     let start = Start {
         reach: reach.clone(),
         tls,
         listener,
+        discovery: discovery.ok(),
         public_port,
         limits,
         key: files.key()?,
@@ -638,9 +707,13 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
         "reached_by": reach.kind(),
         "port": port,
         "port_mapping": mapped,
+        "address_discovery": { "state": discovers, "port": discovery_port },
         "limits": limits_shown(limits),
         "announces": settings.announce,
     });
+    if let Some(message) = about_discovery(discovers) {
+        ready["address_discovery"]["message"] = message.into();
+    }
     if let Some(mbit) = args.upload_mbit {
         ready["suggested_limits"] = limits_shown(suggested(mbit));
     }
@@ -666,10 +739,19 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
         next_note = now + NOTE_EVERY;
         let _ = running.relay.usage().save(&files.0.join("usage.json"));
         let (bytes, ends, left) = running.relay.usage().state();
+        let mut discovery = json!({ "state": discovers, "port": discovery_port });
+        if let Some(now) = running.relay.address_discovery() {
+            if now.paused {
+                discovery["state"] = "paused".into();
+            }
+            discovery["connections"] = now.connections.into();
+            discovery["dropped"] = now.dropped.into();
+        }
         files.write_note(&json!({
             "at": now,
             "reached_by": reach.kind(),
             "port_mapping": mapped,
+            "address_discovery": discovery,
             "limits": limits_shown(limits),
             "bytes": bytes,
             "period_ends_in_s": ends.saturating_sub(now),
@@ -744,7 +826,11 @@ async fn check(home: &Home, url: Option<String>, via: Option<String>) -> Result<
     };
     if let Some(url) = url {
         let url = form(url)?;
-        return match world.reach(&url, None, now).await {
+        let (reached, discovers) = tokio::join!(
+            world.reach(&url, None, now),
+            world.tells_address(&url, DISCOVERY)
+        );
+        return match reached {
             Ok(entry) => {
                 let body = entry.read(now).map_err(|_| unreached("wrong_key"))?;
                 Ok(Reply::ok(json!({
@@ -752,6 +838,7 @@ async fn check(home: &Home, url: Option<String>, via: Option<String>) -> Result<
                     "from": "here",
                     "key": body.key,
                     "limits": body.limits,
+                    "address_discovery": if discovers { "answered" } else { "silent" },
                 })))
             }
             Err(reason) => Err(unreached(reason)),
@@ -825,9 +912,12 @@ async fn check(home: &Home, url: Option<String>, via: Option<String>) -> Result<
         match world.post(url, &sent).await {
             Ok(Message::Taken { taken, refused }) => {
                 if taken.unwrap_or_default().contains(&body.key) {
-                    return Ok(Reply::ok(
-                        json!({ "reached": true, "from": "another_relay" }),
-                    ));
+                    return Ok(Reply::ok(json!({
+                        "reached": true,
+                        "from": "another_relay",
+                        // Relays ask each other over HTTPS only.
+                        "address_discovery": "not_checked",
+                    })));
                 }
                 let refused = refused.unwrap_or_default();
                 let reason = refused.get(&body.key).map(String::as_str).unwrap_or("busy");
@@ -941,27 +1031,6 @@ mod tests {
         }
     }
 
-    // Keep discovery on loopback in tests until UDP shares Front's limits.
-    #[tokio::test]
-    async fn quic_discovery_binds_with_relay_tls_on_loopback() {
-        use iroh_relay::server::{QuicConfig, Server, ServerConfig};
-
-        let Tls::Files(tls) = place("localhost").await.tls else {
-            panic!("expected the relay's file certificate");
-        };
-        let mut quic = QuicConfig::new((Ipv4Addr::LOCALHOST, 0));
-        quic.server_config = Some(tls.config().as_ref().clone());
-        let mut config = ServerConfig::default();
-        config.quic = Some(quic);
-        let server = Server::spawn(config).await.unwrap();
-        let addr = server.quic_addr().unwrap();
-        assert_eq!(addr.ip(), Ipv4Addr::LOCALHOST);
-        assert_ne!(addr.port(), 0);
-        assert_eq!(server.http_addr(), None);
-        assert_eq!(server.https_addr(), None);
-        server.shutdown().await.unwrap();
-    }
-
     /// A world in which these places are where they are, and trusted.
     fn around(places: &[&Place]) -> World {
         let host = |place: &&Place| (place.name.clone(), place.listener.local_addr().unwrap());
@@ -973,11 +1042,16 @@ mod tests {
     }
 
     async fn open(place: Place, world: World) -> Named {
+        open_with(place, world, None).await
+    }
+
+    async fn open_with(place: Place, world: World, discovery: Option<UdpSocket>) -> Named {
         let at = place.listener.local_addr().unwrap();
         let start = Start {
             reach: Reach::Named(place.name),
             tls: place.tls,
             listener: place.listener,
+            discovery,
             public_port: at.port(),
             limits: place.limits,
             key: SecretKey::from_bytes(&crate::home::parse_key(&crate::home::new_key()).unwrap()),
@@ -1040,6 +1114,49 @@ mod tests {
         let reached = world.reach(&a.running.url, Some(&other), now()).await;
         assert_eq!(reached.unwrap_err(), "wrong_key");
         a.running.relay.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_check_says_whether_a_relay_tells_a_device_its_address() {
+        let place = place("a.test").await;
+        let world = around(&[&place]);
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let a = open_with(place, World::default(), Some(socket)).await;
+        assert!(world.tells_address(&a.running.url, port).await);
+        let mut strange = world.clone();
+        strange.roots.clear();
+        assert!(!strange.tells_address(&a.running.url, port).await);
+        a.running.relay.stop().await;
+        let b = named("a.test", World::default()).await;
+        assert!(!world.tells_address(&b.running.url, port).await);
+        b.running.relay.stop().await;
+    }
+
+    #[test]
+    fn address_discovery_says_why_it_is_not_there() {
+        let here = Ipv4Addr::LOCALHOST.into();
+        let named = Reach::Named("a.test".into());
+        let mut settings = Settings {
+            port: Some(0),
+            ..Settings::default()
+        };
+        assert!(discovery_socket(&settings, &named, here).is_ok());
+        let plain = Reach::Plain("a.test".into());
+        let none = |settings: &Settings, reach| discovery_socket(settings, reach, here).err();
+        assert_eq!(none(&settings, &plain), Some("no_tls"));
+        settings.no_address_discovery = true;
+        assert_eq!(none(&settings, &named), Some("off"));
+        // Saved once, it stays off.
+        assert!(Settings::default().over(settings).no_address_discovery);
+        // Taken by this test, or by a relay that runs on this machine.
+        let _taken = UdpSocket::bind((here, DISCOVERY));
+        let taken = none(&Settings::default(), &named);
+        assert_eq!(taken, Some("port_in_use"));
+        for state in ["listening", "port_in_use", "not_mapped"] {
+            assert!(about_discovery(state).is_some(), "{state}");
+        }
+        assert!(about_discovery("off").is_none());
     }
 
     #[tokio::test(flavor = "multi_thread")]

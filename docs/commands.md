@@ -593,7 +593,20 @@ peerdrop relay install
 
 The relay listens on all IPv4 interfaces on port 7443 by default. `--bind` chooses the interface address and `--port` chooses the port. For a test confined to this machine, use `--address 127.0.0.1 --bind 127.0.0.1` with a certificate for that address. `--address` alone sets the address that clients use and leaves the listener open on all IPv4 interfaces by default.
 
-Unless you bind to loopback or pass `--no-port-mapping`, the relay asks the router to open its port (UPnP, NAT-PMP, PCP). If the router does not answer, the command ends with `no_port_mapping` and says which port to forward by hand. Then run it with `--no-port-mapping`. `--public-port` names the outside port when it differs. `carrier_nat` means that the provider shares one address among customers. Such a line cannot hold a public relay. An IPv6 address without a name is refused with `ipv6_literal`.
+Unless you bind to loopback or pass `--no-port-mapping`, the relay asks the router to open its port (UPnP, NAT-PMP, PCP). If the router does not answer, the command ends with `no_port_mapping` and says which port to forward by hand. Then run it with `--no-port-mapping`. With a certificate from Let's Encrypt, expect to forward port 443 by hand: the command cannot ask a router for a chosen outside port yet, so it usually gets another one and stops ([#475](https://github.com/Today20092/peerdrop/issues/475)). `--public-port` names the outside port when it differs. `carrier_nat` means that the provider shares one address among customers. Such a line cannot hold a public relay. An IPv6 address without a name is refused with `ipv6_literal`.
+
+**Fewer transfers through your relay.** The relay also tells each device the address it is seen from (QUIC address discovery), on UDP port 7842. Two devices behind routers can then often connect directly, and their files do not use your line. This is on by default and needs TLS. The relay asks the router for this port too, but many routers give another outside port, which is of no use here. If you forward ports by hand, forward UDP port 7842 as well. `address_discovery` in the `ready` line and in `relay status` has a `state`:
+
+| State | Meaning |
+| --- | --- |
+| `listening` | It waits for questions. That does not show that the outside can reach it |
+| `paused` | The part for this day is used up, or the data cap is reached. It goes on at midnight UTC or with the next period |
+| `port_in_use` | Another program uses UDP port 7842 |
+| `not_mapped` | The router did not open UDP port 7842. Forward it and the TCP port by hand, then add `--no-port-mapping` |
+| `no_tls` | The relay runs with `--insecure-http` |
+| `off` | You turned it off with `--no-address-discovery` |
+
+In every state the relay carries traffic as before. Devices ask on port 7842 only, so another outside port does not work. The datagrams count toward the total rate and the data cap. They get at most 16 KiB per second, after a first burst of 256 KiB, and a twentieth of the cap, divided by the days of its period. With the default cap that is about 165 MiB a day. A flood can pause address discovery for the rest of the day, but it cannot use up the cap this way. A sender has to prove its address before the relay sends it more than it sent. `dropped` counts the datagrams that the relay did not read.
 
 **Limits.** All of them count bytes per second or bytes. `K`, `M` and `G` are steps of 1024, a plain number is bytes, and `none` takes the limit away:
 
@@ -613,13 +626,13 @@ For 10 Mbit/s it suggests a total of 1,250,000 bytes per second, 625,000 for one
 
 This is a suggestion. The command sets none of these limits, sends no test traffic and does not keep the speed. To use them, stop the relay and run it again with `--total-rate`, `--device-rate`, `--cap`, `--cap-period month` and `--save`.
 
-The relay also holds at most 1,024 connections at once, and 64 from one address or one IPv6 `/64` network. Connections from the relay's own computer have only the first limit, because a tunnel or proxy there brings everybody. A connection that has not become a relay client after 30 seconds ends.
+The relay also holds at most 1,024 connections at once, and 64 from one address or one IPv6 `/64` network. Address discovery has the same limits for itself. Connections from the relay's own computer have only the first limit, because a tunnel or proxy there brings everybody. A connection that has not become a relay client after 30 seconds ends.
 
 Probes and failed connections count toward the total rate and data cap. Anyone who can reach the relay can use up that cap. If the relay is for a private network, limit who can reach its listening port.
 
 `relay status` shows the limits, the bytes of this period, the connected devices and whether the relay carries traffic now. It prints numbers and fixed words only, so it is safe to pass on. Stopping with `relay stop` and restarting in the same home keeps the counter for the current period. A local HTTPS check also counts towards that total.
 
-**Whether it works.** `relay check URL` reaches any relay from the machine it runs on. The URL starts with `https://`. `relay check` without a URL asks another relay to reach yours from outside and gives the reason if it cannot: `closed`, `certificate`, `not_relay`, `wrong_key` or `private`. Many routers do not lead a home's own public address back inside, so a check from the same network proves nothing. With no other relay to ask, the reason is `no_checker`: run `relay check URL` on a machine elsewhere.
+**Whether it works.** `relay check URL` reaches any relay from the machine it runs on. The URL starts with `https://`. `address_discovery` in the answer is `answered` or `silent`, and `silent` does not stop the relay. `relay check` without a URL asks another relay to reach yours from outside and gives the reason if it cannot: `closed`, `certificate`, `not_relay`, `wrong_key` or `private`. Many routers do not lead a home's own public address back inside, so a check from the same network proves nothing. With no other relay to ask, the reason is `no_checker`: run `relay check URL` on a machine elsewhere.
 
 **Being found (experiment).** With `--announce`, the relay signs an entry with its key, address and limits, lists it, sends it to the relays it knows, and passes on theirs ([specification, §11.8](protocol/peerdrop-v2.md)). A relay that receives an entry first reaches that relay itself. It is off by default: nobody outside the project has reviewed the signing yet, and a device uses the list only when you ask it to (see below). `--seed FILE` names the first relays to ask.
 

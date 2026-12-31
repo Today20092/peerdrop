@@ -877,6 +877,7 @@
         "--device-rate RATE": {},
         "--insecure-http": {},
         "--name NAME": {},
+        "--no-address-discovery": {},
         "--no-port-mapping": {},
         "--port PORT": {},
         "--public-port PORT": {},
@@ -886,6 +887,7 @@
         "--upload-mbit MBIT": {}
       },
       "returns": [
+        "address_discovery",
         "announces",
         "key",
         "limits",
@@ -907,6 +909,7 @@
         "URL": {}
       },
       "returns": [
+        "address_discovery",
         "from",
         "key",
         "limits",
@@ -920,6 +923,7 @@
       "events": null,
       "options": {},
       "returns": [
+        "address_discovery",
         "announce_problem",
         "announced",
         "announces",
