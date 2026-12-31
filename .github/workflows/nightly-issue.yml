@@ -1,21 +1,20 @@
-# Opens an issue when a nightly run fails, or adds a comment while that issue is open. Nobody looks
-# at a red nightly run otherwise. It stays open when the next night passes: the model tests search
+# Opens an issue when a scheduled run fails, or adds a comment while that issue is open. Nobody looks
+# at a red one otherwise. It stays open when the next night passes: the model tests search
 # with other seeds each night, so a pass does not show that the mistake is gone.
 name: nightly issue
 
 on:
   workflow_run:
-    workflows: [check, package]
+    workflows: [check, package, soak, weekly]
     types: [completed]
 
 permissions: {}
 
 jobs:
   report:
-    # Runs that a person started, and those of pull requests, have somebody who looks.
-    if: >-
-      github.event.workflow_run.event == 'schedule' &&
-      contains(fromJSON('["failure", "timed_out", "startup_failure"]'), github.event.workflow_run.conclusion)
+    # Runs that a person started, and those of pull requests, have somebody who looks. A job that
+    # hangs ends as cancelled, and its run too.
+    if: github.event.workflow_run.event == 'schedule' && github.event.workflow_run.conclusion != 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -32,9 +31,10 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
           SHA: ${{ github.event.workflow_run.head_sha }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
         run: |
           set -euo pipefail
-          title="Nightly run of $WORKFLOW failed"
+          title="Scheduled run of $WORKFLOW failed"
           # The lines that name a failure: of ci-ok, of the Rust and Python tests, and of the model
           # tests, with their steps, the last seed before the failure and the command that repeats it.
           # Not the lines of the workflow itself, which a log shows too.
@@ -49,23 +49,26 @@ jobs:
           }
           EOF
           gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/jobs" \
-            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | "\(.id) \(.name)"' > jobs.txt
+            --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.id) \(.conclusion) \(.name)"' > jobs.txt
           {
-            echo "[This nightly run]($RUN_URL) of \`$WORKFLOW\` failed at $SHA."
-            head -n 5 jobs.txt | while read -r id name; do
-              printf '\n**%s**\n\n~~~~text\n' "$name"
+            echo "[This scheduled run]($RUN_URL) of \`$WORKFLOW\` ended with $CONCLUSION at $SHA."
+            head -n 5 jobs.txt | while read -r id conclusion name; do
+              printf '\n**%s** (%s)\n\n~~~~text\n' "$name" "$conclusion"
               # Not with gh, which refuses a log that has colours.
               curl -sSfL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GH_REPO/actions/jobs/$id/logs" |
                 sed -E 's/^[^ ]+Z //; s/\x1b\[[0-9;]*m//g' > log.txt || echo "no log" > log.txt
               awk -f telling.awk log.txt > told.txt
-              [ -s told.txt ] || cp log.txt told.txt
-              tail -n 20 told.txt | cut -c1-2500 | head -c 12000
+              # What follows the first error is only the cleanup.
+              [ -s told.txt ] || sed '/^##\[error\]/q' log.txt > told.txt
+              # Not one pipe: `head` would close it early, and pipefail then ends all of this.
+              tail -n 20 told.txt | cut -c1-2500 > cut.txt
+              head -c 12000 cut.txt
               printf '\n~~~~\n'
             done
             echo
             echo 'How to repeat a model test: `docs/agents/VERIFICATION.md`.'
           } > body.md
-          open="$(gh issue list --state open --author app/github-actions --limit 100 --json number,title \
+          open="$(gh issue list --state open --author 'github-actions[bot]' --limit 100 --json number,title \
             --jq "map(select(.title == \"$title\"))[0].number // empty")"
           if [ -n "$open" ]; then
             gh issue comment "$open" --body-file body.md
