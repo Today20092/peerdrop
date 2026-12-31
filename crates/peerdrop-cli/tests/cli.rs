@@ -989,7 +989,8 @@ fn awaiting_receipt(b: &Machine) -> Child {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut told = BufReader::new(sending.stderr.take().unwrap()).lines();
+    // Keep the pipe open for progress while the sender waits for the receipt.
+    let mut told = BufReader::new(sending.stderr.as_mut().unwrap()).lines();
     assert!(told.any(|line| line.unwrap().starts_with("all bytes sent")));
     sending
 }
