@@ -77,6 +77,7 @@ class Volunteer:
         head = await reader.readuntil(b"\r\n\r\n")
         said = json.loads(await reader.readexactly(int(head.lower().split(b"content-length: ")[1].split(b"\r")[0])))
         assert head.startswith(b"POST /.well-known/peerdrop/rendezvous ")
+        assert b"\r\nContent-Type: application/json\r\n" in head and b"\r\norigin:" not in head.lower()
         REQUEST.validate(said)
         self.heard.append(said)
         status, body = b"200 OK", json.dumps(self.answer(said)).encode()

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crate::v2::relays;
 use bytes::Bytes;
-use http::header::{ACCESS_CONTROL_ALLOW_ORIGIN, CONTENT_TYPE};
+use http::header::{ACCESS_CONTROL_ALLOW_ORIGIN, CONTENT_TYPE, ORIGIN};
 use http::{HeaderMap, Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
@@ -117,17 +117,6 @@ fn empty(status: StatusCode) -> Response<BytesBody> {
     full(status, "", Bytes::new())
 }
 
-/// What a web page may send to a route.
-fn allowed(methods: &'static str) -> Response<BytesBody> {
-    let mut response = empty(StatusCode::NO_CONTENT);
-    let headers = response.headers_mut();
-    let allow = http::HeaderValue::from_static(methods);
-    headers.insert(http::header::ACCESS_CONTROL_ALLOW_METHODS, allow);
-    let allow = http::HeaderValue::from_static("content-type");
-    headers.insert(http::header::ACCESS_CONTROL_ALLOW_HEADERS, allow);
-    response
-}
-
 const JSON: &str = "application/json";
 
 impl Server {
@@ -183,20 +172,13 @@ impl Server {
     ) -> Response<BytesBody> {
         let path = request.uri().path().to_owned();
         let book = self.book.as_deref();
-        if let (Some(held), &Method::POST, rendezvous::PATH) =
-            (&self.rendezvous, request.method(), path.as_str())
-        {
-            let body = Limited::new(request.into_body(), rendezvous::MAX_BYTES);
-            let Ok(body) = body.collect().await else {
-                return empty(StatusCode::PAYLOAD_TOO_LARGE);
+        if path == rendezvous::PATH {
+            let mut response = match &self.rendezvous {
+                Some(held) => hint(held, from, request).await,
+                None => empty(StatusCode::NOT_FOUND),
             };
-            return match held.answer(from, &body.to_bytes()) {
-                Some(answer) => {
-                    let text = serde_json::to_vec(&answer).unwrap_or_default();
-                    full(StatusCode::OK, JSON, text)
-                }
-                None => empty(StatusCode::BAD_REQUEST),
-            };
+            response.headers_mut().remove(ACCESS_CONTROL_ALLOW_ORIGIN);
+            return response;
         }
         match (request.method().clone(), path.as_str(), book) {
             (Method::GET, "/relay", _) => {
@@ -231,8 +213,15 @@ impl Server {
                     None => empty(StatusCode::BAD_REQUEST),
                 }
             }
-            (Method::OPTIONS, relays::LIST_PATH, Some(_)) => allowed("GET, POST"),
-            (Method::OPTIONS, rendezvous::PATH, _) if self.rendezvous.is_some() => allowed("POST"),
+            (Method::OPTIONS, relays::LIST_PATH, Some(_)) => {
+                let mut response = empty(StatusCode::NO_CONTENT);
+                let headers = response.headers_mut();
+                let allow = http::HeaderValue::from_static("GET, POST");
+                headers.insert(http::header::ACCESS_CONTROL_ALLOW_METHODS, allow);
+                let allow = http::HeaderValue::from_static("content-type");
+                headers.insert(http::header::ACCESS_CONTROL_ALLOW_HEADERS, allow);
+                response
+            }
             (Method::GET, "/", _) => {
                 let page = if book.is_some() {
                     "A PeerDrop volunteer relay. https://github.com/Today20092/peerdrop\n"
@@ -246,6 +235,36 @@ impl Server {
             }
             _ => empty(StatusCode::NOT_FOUND),
         }
+    }
+}
+
+/// The answer of §11.12. A web page gets none: it could ask with the addresses
+/// of its visitors, and so get around the limit for each network.
+async fn hint(
+    held: &rendezvous::Rendezvous,
+    from: IpAddr,
+    request: Request<Incoming>,
+) -> Response<BytesBody> {
+    if request.method() != Method::POST {
+        return empty(StatusCode::NOT_FOUND);
+    }
+    if request.headers().contains_key(ORIGIN) {
+        return empty(StatusCode::FORBIDDEN);
+    }
+    let kinds = request.headers().get_all(CONTENT_TYPE);
+    if !kinds.iter().eq([JSON]) {
+        return empty(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    let body = Limited::new(request.into_body(), rendezvous::MAX_BYTES);
+    let Ok(body) = body.collect().await else {
+        return empty(StatusCode::PAYLOAD_TOO_LARGE);
+    };
+    match held.answer(from, &body.to_bytes()) {
+        Some(answer) => {
+            let text = serde_json::to_vec(&answer).unwrap_or_default();
+            full(StatusCode::OK, JSON, text)
+        }
+        None => empty(StatusCode::BAD_REQUEST),
     }
 }
 

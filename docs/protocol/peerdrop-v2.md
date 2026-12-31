@@ -2204,7 +2204,7 @@ The **ranking** of a bucket is the volunteers by score, the greatest first, comp
 2. Pass over it if one of its addresses is in the same IPv4 `/24` or IPv6 `/48` as an address of an earlier place.
 3. Stop with five places, or after 15 volunteers.
 
-**Requests.** Each is a `POST` by `https` to `https://<volunteer>/.well-known/peerdrop/rendezvous`, to an address that was just checked, with a certificate for the name that the device trusts for the web. Body and answer are one JSON object by §3.2, at most 1,024 bytes each. A device follows no redirect, and stops reading an answer after 1,024 bytes. Anything but status 200 with a well-formed answer counts as no answer. A device does not repeat such a request in a loop: the listener asks that volunteer again in the next bucket at the earliest, and the caller when its person enters the code again.
+**Requests.** Each is a `POST` by `https` to `https://<volunteer>/.well-known/peerdrop/rendezvous`, to an address that was just checked, with a certificate for the name that the device trusts for the web. It has the header `Content-Type: application/json`, exactly so, and no `Origin`. Body and answer are one JSON object by §3.2, at most 1,024 bytes each. A device follows no redirect, and stops reading an answer after 1,024 bytes. Anything but status 200 with a well-formed answer counts as no answer. A device does not repeat such a request in a loop: the listener asks that volunteer again in the next bucket at the earliest, and the caller when its person enters the code again.
 
 ```json
 { "type": "x-rendezvous_register", "locator": "417-829-361", "hint": "peerdrop://v2/0303030303030303030303030303030303030303030303030303030303030303?m=push&a=1.2.3.4:4000", "owner": "0101010101010101010101010101010101010101010101010101010101010101", "seconds": 600 }
@@ -2240,7 +2240,7 @@ The **ranking** of a bucket is the volunteers by score, the greatest first, comp
 6. A body that is not one of the three requests gets status 400, and one that is too long 413. A relay without this role gives 404. The volunteer refuses a hint that is longer than 512 bytes, does not start with `peerdrop://v2/`, or holds a `#` or anything but printable ASCII. The caller checks the rest.
 7. It writes no locator, hint, `owner`, `caller` or address of a device to a log, a file or a status. Counts only.
 
-A web page may ask: every answer has `Access-Control-Allow-Origin: *`, and the volunteer answers `OPTIONS` as for the list. A page cannot see the addresses behind a name, so it cannot follow the rules above, and this version has no client for browsers.
+**Not for web pages.** A website could ask with the addresses of its visitors, and so get around the limit for each network. So a request with an `Origin` header gets status 403, and one without exactly one `Content-Type: application/json` gets 415, before the volunteer counts it or reads its body. No answer here has `Access-Control-Allow-Origin`, and `OPTIONS` is not answered (404). A later version may let a browser client in, if it has its own answer to websites that use the addresses of their visitors.
 
 **The listener** first makes its code, by all rules of §11.2, and then registers:
 
