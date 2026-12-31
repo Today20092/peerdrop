@@ -516,6 +516,7 @@ jobs:
       - check-browser
       - check-api
       - check-cross-os
+      - hold-model-nightly
       - compatibility-head
       - compatibility-base
       - compatibility
@@ -542,12 +543,13 @@ jobs:
           CHECK_BROWSER: ${{ needs.check-browser.result }}
           CHECK_API: ${{ needs.check-api.result }}
           CHECK_CROSS_OS: ${{ needs.check-cross-os.result }}
+          HOLD_MODEL_NIGHTLY: ${{ needs.hold-model-nightly.result }}
           COMPATIBILITY_HEAD: ${{ needs.compatibility-head.result }}
           COMPATIBILITY_BASE: ${{ needs.compatibility-base.result }}
           COMPATIBILITY: ${{ needs.compatibility.result }}
         run: |
           set -eu
-          echo "changes=$CHANGES secrets=$SECRETS site=$SITE lint=$LINT check-rust=$CHECK_RUST check-python=$CHECK_PYTHON check-live=$CHECK_LIVE check-browser=$CHECK_BROWSER check-api=$CHECK_API check-cross-os=$CHECK_CROSS_OS compatibility-head=$COMPATIBILITY_HEAD compatibility-base=$COMPATIBILITY_BASE compatibility=$COMPATIBILITY"
+          echo "changes=$CHANGES secrets=$SECRETS site=$SITE lint=$LINT check-rust=$CHECK_RUST check-python=$CHECK_PYTHON check-live=$CHECK_LIVE check-browser=$CHECK_BROWSER check-api=$CHECK_API check-cross-os=$CHECK_CROSS_OS hold-model-nightly=$HOLD_MODEL_NIGHTLY compatibility-head=$COMPATIBILITY_HEAD compatibility-base=$COMPATIBILITY_BASE compatibility=$COMPATIBILITY"
           for req in CHANGES SECRETS; do
             val="$(eval printf '%s' "\$$req")"
             if [ "$val" != "success" ]; then
@@ -555,7 +557,7 @@ jobs:
               exit 1
             fi
           done
-          for opt in SITE LINT CHECK_RUST CHECK_PYTHON CHECK_LIVE CHECK_BROWSER CHECK_API CHECK_CROSS_OS COMPATIBILITY_HEAD COMPATIBILITY_BASE COMPATIBILITY; do
+          for opt in SITE LINT CHECK_RUST CHECK_PYTHON CHECK_LIVE CHECK_BROWSER CHECK_API CHECK_CROSS_OS HOLD_MODEL_NIGHTLY COMPATIBILITY_HEAD COMPATIBILITY_BASE COMPATIBILITY; do
             val="$(eval printf '%s' "\$$opt")"
             if [ "$val" != "success" ] && [ "$val" != "skipped" ]; then
               echo "FAIL: job $opt ended with $val"
