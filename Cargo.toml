@@ -32,3 +32,12 @@ debug = false
 [profile.dev.package.curve25519-dalek]
 debug = false
 opt-level = 3
+
+# The same for the password of a spoken code: 32 MiB of work for each guess.
+[profile.dev.package.scrypt]
+debug = false
+opt-level = 3
+
+[profile.dev.package.salsa20]
+debug = false
+opt-level = 3

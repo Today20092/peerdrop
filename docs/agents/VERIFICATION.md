@@ -72,7 +72,7 @@ seeds for the nightly job. Their shared rules are in
 cargo test --locked -p peerdrop-cli --test v2_delivery_model delivery_model
 uv run --frozen --project interop/python pytest interop/python/tests/test_v2_delivery_model.py -q
 
-# Long random runs (nightly job delivery-model-nightly in check.yml). Set
+# Long random runs (nightly job model-nightly in check.yml). Set
 # DELIVERY_MODEL_SECONDS=540 to repeat rounds with the next seeds for 9
 # minutes; leave it unset for one round.
 DELIVERY_MODEL_SEED=123456 DELIVERY_MODEL_SECONDS=540 cargo test --locked -p peerdrop-cli --test v2_delivery_model delivery_model_long -- --ignored --exact --nocapture
@@ -108,7 +108,7 @@ To add a rule:
 
 The model tests of tokens work like the delivery model tests above, with
 `PERMISSION_MODEL_SEED` and `PERMISSION_MODEL_SECONDS`, and the nightly job
-`permission-model-nightly`. Their rules are in
+`model-nightly`. Their rules are in
 [permission-model-rules.md](permission-model-rules.md). Add a rule in the same
 four steps.
 
@@ -120,6 +120,25 @@ uv run --frozen --project interop/python pytest interop/python/tests/test_v2_per
 # Long random runs
 PERMISSION_MODEL_SEED=123456 PERMISSION_MODEL_SECONDS=540 cargo test --locked -p peerdrop --test v2_permission_model permission_model_long -- --ignored --exact --nocapture
 PERMISSION_MODEL_SEED=123456 PERMISSION_MODEL_SECONDS=540 uv run --frozen --project interop/python pytest interop/python/tests/test_v2_permission_model.py::test_permission_model_long -q -s
+```
+
+## Pairing model tests
+
+These work the same way, with `PAIRING_MODEL_SEED`, `PAIRING_MODEL_SECONDS` and
+the nightly job `model-nightly`. Their rules are in
+[pairing-model-rules.md](pairing-model-rules.md). The Rust model is a module of
+`v2_pair.rs`, because it uses the devices of those tests. Three devices spread a
+random search thin, so both models also play a few fixed lists of steps
+(`fixed_steps`): add one there when a planted fault is not always found.
+
+```sh
+# Short fixed runs (part of normal checks; Rust about 10 s, Python about 20 s)
+cargo test --locked -p peerdrop --test v2_pair model::
+uv run --frozen --project interop/python pytest interop/python/tests/test_v2_pairing_model.py -q
+
+# Long random runs
+PAIRING_MODEL_SEED=123456 PAIRING_MODEL_SECONDS=540 cargo test --locked -p peerdrop --test v2_pair model::pairing_model_long -- --ignored --exact --nocapture
+PAIRING_MODEL_SEED=123456 PAIRING_MODEL_SECONDS=540 uv run --frozen --project interop/python pytest interop/python/tests/test_v2_pairing_model.py::test_pairing_model_long -q -s
 ```
 
 ## Change kind -> proof -> CI -> minimum `repro-only` PR bar

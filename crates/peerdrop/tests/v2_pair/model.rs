@@ -1,0 +1,697 @@
+//! Model tests for pairing (v2 §11.2-§11.3).
+//! The rules are in docs/agents/pairing-model-rules.md.
+
+use proptest::prelude::*;
+use proptest::test_runner::{RngSeed, TestRunner};
+
+use super::*;
+
+const NAMES: [&str; 3] = ["Desk", "Laptop", "Phone"];
+const GUESSES: usize = 3;
+/// Who starts and with whom: mostly the two others with the first, so that
+/// things meet.
+const PAIRS: [(usize, usize); 7] = [(1, 0), (1, 0), (1, 0), (2, 0), (2, 0), (0, 1), (2, 1)];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Op {
+    PairQr,
+    PairCode,
+    WrongCode,
+    OpenCode,
+    CloseCodes,
+    Expire,
+    Close,
+    Offer,
+    Probe,
+    Token,
+    Unpair,
+    NewKey,
+    Restart,
+}
+
+const WEIGHTS: [(u32, Op); 13] = [
+    (8, Op::PairQr),
+    (8, Op::PairCode),
+    (5, Op::WrongCode),
+    (2, Op::OpenCode),
+    (1, Op::CloseCodes),
+    (2, Op::Expire),
+    (1, Op::Close),
+    (5, Op::Offer),
+    (4, Op::Probe),
+    (2, Op::Token),
+    (4, Op::Unpair),
+    (3, Op::NewKey),
+    (2, Op::Restart),
+];
+
+/// What the two people do in one pairing: `ours` started it.
+#[derive(Clone, Copy, Debug)]
+struct People {
+    ours: &'static str,
+    theirs: &'static str,
+    our_label: Option<&'static str>,
+    their_label: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Pick {
+    op: Op,
+    pair: (usize, usize),
+    people: People,
+    /// Whether the other device is ready for it, as its person would make it.
+    opens: bool,
+    older: bool,
+}
+
+/// A code that a device made, and what is left of it.
+struct Shown {
+    code: Code,
+    guesses: usize,
+    over: bool,
+}
+
+/// What one device must know, and what it must have stored.
+struct Known {
+    device: Device,
+    opened: Option<PairBy>,
+    shown: Vec<Shown>,
+    /// By code, as this device typed it.
+    tried: HashMap<String, usize>,
+    /// The label of each peer.
+    trusts: BTreeMap<String, String>,
+    /// Unpaired, or replaced.
+    out: BTreeSet<String>,
+}
+
+type R = Result<(), String>;
+
+impl Known {
+    async fn new(name: &str) -> Self {
+        Self {
+            device: Device::new(name).await,
+            opened: None,
+            shown: Vec::new(),
+            tried: HashMap::new(),
+            trusts: BTreeMap::new(),
+            out: BTreeSet::new(),
+        }
+    }
+
+    fn id(&self) -> String {
+        self.device.node.id()
+    }
+
+    fn name(&self) -> &str {
+        &self.device.person.name
+    }
+
+    fn open(&mut self, by: Option<PairBy>) {
+        self.opened = by;
+        *self.device.person.pairing.lock().unwrap() = by;
+    }
+
+    fn open_code(&mut self) {
+        let code = self.device.open_code();
+        self.shown.push(Shown {
+            code,
+            guesses: 0,
+            over: false,
+        });
+        self.open(Some(PairBy::Code));
+    }
+
+    /// The other paired peer that has this label.
+    fn named(&self, label: &str, id: &str) -> Option<String> {
+        let same = |has: &str| has.to_lowercase() == label.to_lowercase();
+        let mut all = self.trusts.iter();
+        all.find(|(peer, has)| same(has) && *peer != id)
+            .map(|(peer, _)| peer.clone())
+    }
+
+    fn label(&self, id: &str, name: &str, given: Option<&str>) -> String {
+        let known = self.trusts.get(id).cloned();
+        given.map(str::to_owned).or(known).unwrap_or(name.into())
+    }
+
+    /// Whether it may store `id` now that its person said yes, and stores it.
+    fn pinned(
+        &mut self,
+        id: &str,
+        name: &str,
+        given: Option<&str>,
+        replaces: Option<&str>,
+    ) -> bool {
+        let label = self.label(id, name, given);
+        if let Some(other) = self.named(&label, id) {
+            if replaces != Some(&other) {
+                return false;
+            }
+            self.trusts.remove(&other);
+            self.out.insert(other);
+        }
+        self.trusts.insert(id.to_owned(), label);
+        self.out.remove(id);
+        true
+    }
+
+    /// What it keeps of its newest code, once that is made.
+    async fn kept_code(&self) -> Option<(std::path::PathBuf, Value)> {
+        let slot = self.shown.last()?.code.slot();
+        let file = self.device.person.home.path().join("state");
+        let file = std::fs::read_dir(file).unwrap().flatten().find(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.split('.').next() == Some(&format!("code-{slot}"))
+        })?;
+        for _ in 0..500 {
+            let record = std::fs::read(file.path()).unwrap_or_default();
+            if let Ok(record) = serde_json::from_slice::<Value>(&record)
+                && (record["password"].is_string()
+                    || record["redeemed"] == true
+                    || record["guesses"].as_u64() >= Some(3))
+            {
+                return Some((file.path(), record));
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the code was never made");
+    }
+
+    async fn stop(&mut self) {
+        self.device.task.abort();
+        let _ = (&mut self.device.task).await;
+        self.device.person.sessions.lock().unwrap().clear();
+        self.device.node.close().await;
+    }
+}
+
+/// Counts a try of `code` on both sides. Why it must fail, if it must.
+fn met(one: &mut Known, to: &mut Known, code: &Code) -> Option<&'static str> {
+    let tried = one.tried.entry(code.expose().to_owned()).or_default();
+    if *tried >= GUESSES {
+        return Some("tried enough");
+    }
+    *tried += 1;
+    let mut newest = to.shown.iter_mut().rev();
+    let shown = newest.find(|shown| shown.code.slot() == code.slot());
+    let Some(shown) = shown.filter(|shown| !shown.over && shown.guesses < GUESSES) else {
+        return Some("Unauthorized");
+    };
+    shown.guesses += 1;
+    if shown.code.expose() != code.expose() {
+        return Some("Unauthorized");
+    }
+    shown.over = true;
+    *tried = GUESSES;
+    None
+}
+
+/// The same slot with another first word: the `n`th of two.
+fn wrong(code: &Code, n: usize) -> Code {
+    let mut parts: Vec<_> = code.expose().split('-').collect();
+    let others = ["abandon", "ability", "able"];
+    let mut others = others.into_iter().filter(|word| *word != parts[1]);
+    let other = others.nth(n).unwrap();
+    parts[1] = other;
+    Code::parse(&parts.join("-")).unwrap()
+}
+
+/// A person who says yes under `label`, and to replace the device `other`.
+fn yes(label: Option<&str>, replace: Option<String>) -> PairAs {
+    PairAs {
+        label: label.map(str::to_owned),
+        replace,
+    }
+}
+
+/// How a pairing or an offer ended, in the words of the model.
+fn ending<T>(result: Result<T, Error>, good: &str) -> String {
+    match result {
+        Ok(_) => good.into(),
+        Err(Error::Declined(reason)) => format!("{reason:?}"),
+        Err(Error::KeyChanged(_)) => "key changed".into(),
+        Err(Error::Invalid(_)) => "tried enough".into(),
+        Err(Error::Unsupported(_)) => "unsupported".into(),
+        Err(error) => format!("{error:?}"),
+    }
+}
+
+struct Model {
+    known: Vec<Known>,
+    trace: Vec<String>,
+}
+
+impl Model {
+    async fn new() -> Self {
+        let mut known = Vec::new();
+        for name in NAMES {
+            known.push(Known::new(name).await);
+        }
+        Self {
+            known,
+            trace: Vec::new(),
+        }
+    }
+
+    fn fail(&self, rule: &str, message: &str) -> String {
+        format!("{rule}: {message}; steps={:?}", self.trace)
+    }
+
+    fn both(&mut self, (one, to): (usize, usize)) -> (&mut Known, &mut Known) {
+        let [one, to] = self.known.get_disjoint_mut([one, to]).unwrap();
+        (one, to)
+    }
+
+    fn check_stores(&self) -> R {
+        for known in &self.known {
+            let stored = known.device.state().peers().unwrap();
+            let (paired, out): (Vec<_>, Vec<_>) =
+                stored.into_iter().partition(|p| p.trust == Trust::Paired);
+            let trusts: BTreeMap<_, _> = paired.into_iter().map(|p| (p.peer, p.label)).collect();
+            if trusts != known.trusts {
+                let (got, want) = (trusts.values(), known.trusts.values());
+                let what = format!("{} trusts {got:?}, not {want:?}", known.name());
+                return Err(self.fail("both-say-yes", &what));
+            }
+            if out.into_iter().map(|p| p.peer).collect::<BTreeSet<_>>() != known.out {
+                let what = format!("{} forgot whom it unpaired", known.name());
+                return Err(self.fail("unpaired-stays-out", &what));
+            }
+        }
+        Ok(())
+    }
+
+    /// One pairing. It must end as the model says, and ask whom it says.
+    async fn pair(&mut self, pair: (usize, usize), code: Option<Code>, people: People) -> R {
+        let (one, to) = self.both(pair);
+        let (me, them) = (one.id(), to.id());
+        let (my_name, their_name) = (one.name().to_owned(), to.name().to_owned());
+        let label = one.label(&them, &their_name, people.our_label);
+        let ours = one
+            .named(&label, &them)
+            .filter(|_| people.ours == "replace");
+        let warned = to.named(&my_name, &me);
+        // Only the one that the question named.
+        let theirs = warned.clone().filter(|_| people.theirs == "replace");
+
+        // What must happen, in this order.
+        let (mut rule, mut reaches) = ("both-say-yes", false);
+        let failed = |one, to| code.as_ref().and_then(|code| met(one, to, code));
+        let end = if to.opened.is_none() {
+            rule = "code-opens-once";
+            "unsupported"
+        } else if let Some(failed) = failed(one, to) {
+            rule = "code-opens-once";
+            failed
+        } else if people.ours == "no" {
+            "UserDeclined"
+        } else if code.is_none() && to.opened == Some(PairBy::Code) {
+            rule = "code-opens-once";
+            "Unauthorized"
+        } else {
+            reaches = true;
+            if people.theirs == "no" {
+                "UserDeclined"
+            } else if people.theirs == "waits" {
+                "hung up"
+            } else if !to.pinned(&me, &my_name, people.their_label, theirs.as_deref()) {
+                rule = "one-name-one-key";
+                "Unauthorized"
+            } else if !one.pinned(&them, &their_name, people.our_label, ours.as_deref()) {
+                rule = "one-name-one-key";
+                "key changed"
+            } else {
+                "paired"
+            }
+        };
+
+        let answer = Answer {
+            says: people.theirs.into(),
+            label: people.their_label.map(str::to_owned),
+            replace: None,
+        };
+        let host = to.device.person.clone();
+        host.answers.lock().unwrap().insert(me, answer);
+        let asked = || host.requests.lock().unwrap().len();
+        let before = asked();
+        let link = to.device.link().await;
+        let (node, state) = (one.device.node.clone(), one.device.state().clone());
+        let (profile, how) = (one.device.person.profile(), yes(people.our_label, ours));
+        let (by_code, says_no) = (code.is_some(), people.ours == "no");
+        let mut pairing = tokio::spawn(async move {
+            let pairing = match node.pair(&link, SOON, &state, code.as_ref()).await {
+                Ok(pairing) => pairing,
+                Err(error) => return (None, ending(Err::<(), _>(error), "")),
+            };
+            let number = pairing.number().map(str::to_owned);
+            if says_no {
+                pairing.decline().await;
+                return (number, "UserDeclined".into());
+            }
+            let ended = pairing.confirm(&state, &profile, how).await;
+            (number, ending(ended, "paired"))
+        });
+        let mut number = None;
+        let got = if end == "hung up" {
+            let waits = async {
+                while asked() == before {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            };
+            tokio::select! {
+                done = &mut pairing => done.unwrap().1,
+                () = waits => {
+                    pairing.abort();
+                    let _ = pairing.await;
+                    end.into()
+                }
+            }
+        } else {
+            let done = pairing.await.unwrap();
+            number = done.0;
+            done.1
+        };
+        if got != end {
+            let what = format!("a pairing ended with {got}, not {end}");
+            return Err(self.fail(rule, &what));
+        }
+        let requests = host.requests.lock().unwrap();
+        if requests.len() - before != usize::from(reaches) {
+            let what = format!("{} questions", requests.len() - before);
+            return Err(self.fail("both-say-yes", &what));
+        }
+        if let Some(request) = requests.last().filter(|_| reaches) {
+            if request.key_changed.as_ref().map(|p| &p.peer) != warned.as_ref() {
+                let what = "the question does not name the device that has this name";
+                return Err(self.fail("one-name-one-key", what));
+            }
+            let same = end == "hung up" || request.number == number;
+            if !same || request.number.is_some() != by_code {
+                let what = "the two people see different numbers";
+                return Err(self.fail("both-say-yes", what));
+            }
+        }
+        Ok(())
+    }
+
+    async fn offer(&mut self, pair: (usize, usize), says: &str, by_token: bool) -> R {
+        let (one, to) = self.both(pair);
+        let host = to.device.person.clone();
+        *host.to_offers.lock().unwrap() = says.into();
+        let secret = by_token.then(|| {
+            let token = Token::new(Grant::Push("by-token".into()), Policy::AutoAccept);
+            host.state.issue(&token).unwrap();
+            token.secret
+        });
+        let link = to.device.node.link(Mode::Push, secret.clone()).await;
+        let before = host.asked.lock().unwrap().len();
+        let paired = to.trusts.contains_key(&one.id());
+        let profile = one.device.person.profile();
+        let session = one.device.node.connect_v2(&link, SOON, Some(&profile));
+        let items = vec![v2::from_text("hello")];
+        let sent = session.await.unwrap();
+        let sent = sent
+            .send(items, secret.as_ref(), SendOptions::default())
+            .await;
+        let got = match sent {
+            Ok(report) if report.arrived() => "saved".to_owned(),
+            Ok(report) => format!("{:?}", report.declined),
+            Err(error) => format!("{error:?}"),
+        };
+        let asked = host.asked.lock().unwrap().len() - before;
+        if by_token {
+            if got != "saved" {
+                let what = format!("a token no longer lets its holder in: {got}");
+                return Err(self.fail("pairing-is-only-that", &what));
+            }
+        } else if !paired {
+            if got != "Some(Unauthorized)" || asked != 0 {
+                let what = format!("an offer of a peer that is not paired ended with {got}");
+                return Err(self.fail("unpaired-stays-out", &what));
+            }
+        } else {
+            let want = match says {
+                "yes" => "saved",
+                _ => "Some(UserDeclined)",
+            };
+            if got != want || asked != 1 {
+                let what = format!("an offer of a paired peer ended with {got}, person: {says}");
+                return Err(self.fail("pairing-is-only-that", &what));
+            }
+        }
+        Ok(())
+    }
+
+    async fn apply(&mut self, pick: Pick) -> R {
+        let Pick {
+            op, pair, people, ..
+        } = pick;
+        let (one, to) = self.both(pair);
+        match op {
+            Op::PairQr => {
+                if pick.opens {
+                    to.open(Some(PairBy::Qr));
+                }
+                self.pair(pair, None, people).await?;
+            }
+            Op::PairCode | Op::WrongCode => {
+                let used = to.shown.last().is_none_or(|shown| shown.over);
+                if to.shown.is_empty() || (used && pick.opens && pick.older) {
+                    to.open_code();
+                } else if pick.opens && to.opened.is_none() {
+                    to.open(Some(PairBy::Code));
+                }
+                let all = to.shown.len();
+                let code = &to.shown[all - 1 - usize::from(pick.older) % all].code;
+                let codes = match op {
+                    Op::PairCode => vec![code.clone()],
+                    _ if pick.opens => [0, 1, 0].map(|n| wrong(code, n)).into(),
+                    _ => vec![wrong(code, 0)],
+                };
+                for code in codes {
+                    self.pair(pair, Some(code), people).await?;
+                }
+            }
+            Op::OpenCode => to.open_code(),
+            Op::CloseCodes => {
+                to.device.state().close_codes(X_PAKE_PAIR).unwrap();
+                to.shown.iter_mut().for_each(|shown| shown.over = true);
+            }
+            // As if the clock had moved.
+            Op::Expire => {
+                if let Some((file, mut record)) = to.kept_code().await {
+                    record["expires_ms"] = 1.into();
+                    std::fs::write(file, record.to_string()).unwrap();
+                    to.shown.last_mut().unwrap().over = true;
+                }
+            }
+            Op::Close => to.open(None),
+            Op::Offer | Op::Token => {
+                let no = people.theirs == "no" && op == Op::Offer;
+                let says = if no { "no" } else { "yes" };
+                self.offer(pair, says, op == Op::Token).await?;
+            }
+            Op::Probe => {
+                let link = to.device.link().await;
+                let found = one.device.node.probe_v2(&link, SOON).await.unwrap();
+                let name = found.map(|found| found.profile.device_name);
+                let wanted = to.trusts.contains_key(&one.id());
+                if name != wanted.then(|| to.name().to_owned()) {
+                    let what = format!("a probe found {name:?}");
+                    return Err(self.fail("unpaired-stays-out", &what));
+                }
+            }
+            Op::Unpair => {
+                let id = one.id();
+                let was = to.trusts.remove(&id).is_some();
+                if was {
+                    to.out.insert(id.clone());
+                }
+                if to.device.state().unpair(&id).unwrap() != was {
+                    let what = "unpairing says the wrong thing";
+                    return Err(self.fail("unpaired-stays-out", what));
+                }
+            }
+            // Set up anew: the same name, and nothing else of it.
+            Op::NewKey => {
+                to.stop().await;
+                *to = Known::new(NAMES[pair.1]).await;
+            }
+            Op::Restart => {
+                // A code that was not made yet would end here.
+                to.kept_code().await;
+                to.stop().await;
+                let (home, key) = (to.device.person.home.clone(), to.device.key);
+                to.device = Device::start(NAMES[pair.1], home, key, None).await;
+                to.opened = None; // its screen is gone
+            }
+        }
+        self.check_stores()
+    }
+
+    async fn step(&mut self, pick: Pick) -> R {
+        self.trace.push(format!("{pick:?}"));
+        match tokio::time::timeout(Duration::from_secs(20), self.apply(pick)).await {
+            Ok(done) => done,
+            Err(_) => Err(self.fail("both-say-yes", "this step never ended")),
+        }
+    }
+}
+
+fn picks(steps: usize) -> impl Strategy<Value = Vec<Pick>> {
+    let op = proptest::strategy::Union::new_weighted(
+        WEIGHTS
+            .map(|(weight, op)| (weight, Just(op)))
+            .into_iter()
+            .collect(),
+    );
+    let ours = prop::sample::select(vec!["yes", "yes", "yes", "replace", "no"]);
+    let theirs = prop::sample::select(vec!["yes", "yes", "yes", "replace", "no", "waits"]);
+    let label = || prop::sample::select(vec![None, None, Some("phone")]);
+    let people =
+        (ours, theirs, label(), label()).prop_map(|(ours, theirs, our_label, their_label)| {
+            People {
+                ours,
+                theirs,
+                our_label,
+                their_label,
+            }
+        });
+    let (opens, older) = (
+        prop::bool::weighted(2.0 / 3.0),
+        prop::bool::weighted(1.0 / 3.0),
+    );
+    let pair = prop::sample::select(PAIRS.to_vec());
+    let pick = (op, pair, people, opens, older).prop_map(|(op, pair, people, opens, older)| Pick {
+        op,
+        pair,
+        people,
+        opens,
+        older,
+    });
+    prop::collection::vec(pick, 1..steps)
+}
+
+async fn run_case(picks: Vec<Pick>) -> R {
+    let mut model = Model::new().await;
+    let mut result = Ok(());
+    for pick in picks {
+        result = model.step(pick).await;
+        if result.is_err() {
+            break;
+        }
+    }
+    for known in &mut model.known {
+        known.stop().await;
+    }
+    result
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    let mut runtime = tokio::runtime::Builder::new_multi_thread();
+    runtime.worker_threads(2).enable_all().build().unwrap()
+}
+
+fn search(seed: u64, steps: usize) {
+    let config = ProptestConfig {
+        cases: 12,
+        rng_seed: RngSeed::Fixed(seed),
+        failure_persistence: None,
+        // A step that never ends is slow to repeat.
+        max_shrink_time: 60_000,
+        ..ProptestConfig::default()
+    };
+    let runtime = runtime();
+    TestRunner::new(config)
+        .run(&picks(steps), |picks| {
+            runtime
+                .block_on(run_case(picks))
+                .map_err(TestCaseError::fail)
+        })
+        .unwrap_or_else(|error| panic!("PAIRING_MODEL_SEED={seed}: {error}"));
+}
+
+#[test]
+fn pairing_model() {
+    search(4183, 40);
+}
+
+/// The random run does not always come here.
+#[test]
+fn fixed_steps() {
+    use Op::*;
+    let says = |theirs, their_label| People {
+        ours: "yes",
+        theirs,
+        our_label: None,
+        their_label,
+    };
+    let yes = says("yes", None);
+    let cases = [
+        // The question names the old laptop, and the label is the phone's.
+        vec![
+            (PairQr, (1, 0), yes),
+            (PairQr, (2, 0), yes),
+            (NewKey, (0, 1), yes),
+            (PairQr, (1, 0), says("replace", Some("phone"))),
+            (PairQr, (1, 0), says("replace", None)),
+        ],
+        // Three guesses, also after a restart.
+        vec![
+            (OpenCode, (1, 0), yes),
+            (WrongCode, (1, 0), yes),
+            (Restart, (1, 0), yes),
+            (PairCode, (2, 0), yes),
+        ],
+        vec![
+            (OpenCode, (1, 0), yes),
+            (Expire, (1, 0), yes),
+            (PairCode, (1, 0), yes),
+        ],
+        vec![
+            (OpenCode, (1, 0), yes),
+            (CloseCodes, (1, 0), yes),
+            (PairCode, (1, 0), yes),
+        ],
+        // An unpaired peer stays out.
+        vec![
+            (PairQr, (1, 0), yes),
+            (Unpair, (1, 0), yes),
+            (Unpair, (1, 0), yes),
+            (Probe, (1, 0), yes),
+            (Restart, (1, 0), yes),
+            (Offer, (1, 0), yes),
+            (Token, (1, 0), yes),
+            (PairQr, (1, 0), yes),
+            (Offer, (1, 0), yes),
+        ],
+    ];
+    let runtime = runtime();
+    for case in cases {
+        let picks = case.into_iter().map(|(op, pair, people)| Pick {
+            op,
+            pair,
+            people,
+            opens: true,
+            older: false,
+        });
+        runtime.block_on(run_case(picks.collect())).unwrap();
+    }
+}
+
+/// Rounds with the seeds from `PAIRING_MODEL_SEED` up, for
+/// `PAIRING_MODEL_SECONDS` (one round without it). It ends by itself, so that a
+/// timeout is a failure.
+#[test]
+#[ignore = "nightly long random search"]
+fn pairing_model_long() {
+    let number = |name| std::env::var(name).map_or(0, |v| v.parse::<u64>().expect(name));
+    let end = std::time::Instant::now() + Duration::from_secs(number("PAIRING_MODEL_SECONDS"));
+    for seed in number("PAIRING_MODEL_SEED").. {
+        eprintln!("PAIRING_MODEL_SEED={seed}");
+        search(seed, 60);
+        if std::time::Instant::now() >= end {
+            break;
+        }
+    }
+}
