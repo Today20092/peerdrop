@@ -1,9 +1,15 @@
 # Who may leave a file without another prompt?
 
 **Design for [#181](https://github.com/Today20092/peerdrop/issues/181) · direction accepted by the maintainer on
-2026-12-27. Nothing is built.** This approves no protocol or command change, and no new way in
-before [what must be ready](#what-must-be-ready-first). Line numbers below are from
+2026-12-27, [rules](#the-rules) on 2026-12-31. Nothing is built yet.** A grant is an experiment and
+off by default. Nobody has reviewed it. Line numbers below are from
 revision [64df092](https://github.com/Today20092/peerdrop/tree/64df092c).
+
+| You want | Read |
+| --- | --- |
+| To build it, in any language | [The rules](#the-rules), and the [cases](receive-grants.json) to test against |
+| To know what a device can do with one | [Who can do what](#who-can-do-what), [Threats](#threats) |
+| To know what is next | [The slices](#the-slices), [what must be ready first](#what-must-be-ready-first) |
 
 ## The goal
 
@@ -16,10 +22,10 @@ receiver picks each one, can say "until I turn it off", and can stop it at any t
 | --- | --- |
 | A standing grant for chosen people | Yes |
 | How long | An end date, or until the receiver turns it off |
-| When to build it | After version 2.0, and after [what must be ready](#what-must-be-ready-first) |
+| When to build it | Now, off by default. [Two reviews](#what-must-be-ready-first) come before it is on by default |
 | `token create` | Stays as it is |
 | A LAN PIN | No |
-| Where from | Both. The local network is the default. **From anywhere** is a choice for each allowed device ([routes](#routes-local-network-or-from-anywhere)) |
+| Where from | Both. The local network is the default. **From anywhere** is a choice for each allowed device ([routes](#g8-the-route)) |
 
 The grant is a record on the receiver, for one paired `peer_id` and one folder. It has
 no secret and is not on the wire, because the transport already proves who sends.
@@ -60,162 +66,253 @@ ask. Only a person's answer, or a permission that a person created, can permit a
 row also needs a permitted [route](../peerdrop-v2.md#5-route-policy) and the ordinary storage
 checks. Read the table from the receiver's side.
 
-| Sender | Today | With the proposed grant |
+| Sender | Today | With a grant |
 | --- | --- | --- |
 | Stranger on the local network, receiver visible | Ask once per offer | Same |
 | Stranger from elsewhere, or receiver hidden | Refuse | Same |
 | Recognized only: familiar name, subnet, sighting, remembered address, or knowledge of a PIN | Stranger rules | Same. None of these is authority |
 | Another key with a paired peer's name | Stranger rules, and the prompt warns ([§11.3](../peerdrop-v2.md#113-pairing-x-pake-pair)) | Same. No grant follows a name |
 | Paired peer, verified, no grant | May offer from anywhere, still asks | Same |
-| Paired peer with a grant that covers the offer | No such record | Accept without asking, inside the grant only. Local network, unless the grant says from anywhere |
+| Paired peer with a grant that [covers](#g3-covered-or-asked) the offer | No such record | Accept without asking |
 | Paired peer whose grant does not cover the offer | — | Ask, as without a grant |
-| Unpaired (revoked) peer, no token | Refuse, also on the local network ([v2/serve.rs:575](../../../crates/peerdrop/src/v2/serve.rs#L575)) | Same. Its grant is deleted |
+| Unpaired (revoked) peer, no token | Refuse, also on the local network ([v2/serve.rs:575](../../../crates/peerdrop/src/v2/serve.rs#L575)) | Same. Its grant is revoked |
 | Unpaired peer that holds a valid token | The token still admits it, and without a prompt if the token says so | Same. Show those tokens at unpairing |
 | Token-free QR or link invitation | It only says where to connect. The rows above apply | Same |
 | Holder of a one-time invitation (`--uses 1`) | One delivery into the token's folder. Asks only with `--ask` | Same. It never becomes a standing grant |
 | Holder of a longer token | As the token says, until it ends | Same |
 | One-use spoken code session (experiment, off) | The session's consent rules | Same. It never creates a grant |
 | Token proof that fails | `token_invalid`, `token_expired` or `token_used_up`. No prompt, no fallback to pairing | Same |
-| Retry of a delivery that was accepted before | Proof only: nobody is asked. More files: asked, or taken by the token | Same. A grant covers a retry only while the grant is still valid |
+| Retry of a delivery that was accepted before | Proof only: nobody is asked. More files: asked, or taken by the token | Same. A grant covers the rest only if a grant accepted the delivery, and only while it still stands |
 
 Pairing alone never writes a file: the
 [live prompt tests](../../../interop/python/tests/test_v2_pair_consent.py) show this.
 
-## The proposed grant
+## The rules
 
-### Create
+These rules are for both peers. MUST, MUST NOT and MAY mean what they mean in
+[the specification](../peerdrop-v2.md). [`receive-grants.json`](receive-grants.json) holds the
+same decisions as cases, and each peer runs all of them. If the text and the cases differ, that is
+a bug. The Python peer is written from this page and not from the Rust code.
 
-The person opens a separate **Always accept from this device** action for a device that is
-already paired. The screen shows the label and fingerprint, the folder, the end, the routes and
-every limit. Cancel leaves nothing. No offer, prompt, pairing, message from a peer or default
-creates a grant. An "always accept" box on an offer prompt is out of scope for the first
-version. Each person gets a grant of their own, never a group or "all paired devices".
+**Nothing is on the wire.** There is no message, field, capability or reason for a grant, so it
+needs no `x-` name. Version 1 has no pairing, so it has no grants. While the experiment is off,
+stored grants are not read and every offer is handled as without them.
 
-| Field | Rule |
-| --- | --- |
-| Peer | The full `peer_id` of a paired peer, and the time that pairing began |
-| Destination | One folder that exists, chosen by the receiver. The host notes its identity, not only its path |
-| Routes | **Local network** (default), or **from anywhere** by an explicit choice |
-| End | An end date, or **until I turn it off**. The person picks one of the two; neither is preselected |
-| Content | Regular files of known size. No text action, execute bit, symlink, replacement, opening or running |
+### G1. What a grant is
 
-A host that cannot enforce one of these must not offer the action.
-
-### Limits
-
-A lifetime total runs out, and then "always" is over. So the required limits are per delivery
-and per day, and they refill.
-
-| Limit | Required? | Proposed start |
+| Field | Rule | Start value |
 | --- | --- | --- |
-| Files per delivery | Yes | 500 |
-| Bytes per file | Yes | 10 GB |
-| Deliveries in 24 hours | Yes | 20 |
-| Bytes in 24 hours | Yes | 20 GB |
-| Free space that must stay on the drive | Yes, one setting for all grants | 10 GB |
-| Deliveries or bytes in all | No | None |
+| Peer | The full `peer_id` of a peer that is paired now, and when that pairing began | – |
+| Folder | One folder that exists, chosen by the receiver's person ([G7](#g7-the-folder)) | – |
+| Routes | **Local network**, or **from anywhere** by an explicit choice | Local network |
+| End | A date, or **until I turn it off**. The person picks one, and neither is preselected | – |
+| Files per delivery | Most items in one offer | 500 |
+| Bytes per file | Largest `size` | 10 GB |
+| Deliveries in 24 hours | See [G4](#g4-counting) | 20 |
+| Bytes in 24 hours | See [G4](#g4-counting) | 20 GB |
+| Deliveries at once | That run at the same time under a grant of this peer | 4 |
 
-The numbers are a starting point for review, not a measurement. The person can change them when
-they create the grant. The 24 hours roll, so there is no midnight at which a double day fits.
+One setting covers all grants: the **free space that must stay** on the drive, 10 GB at the start.
+A GB is 1,000,000,000 bytes. The person can change each number when they make the grant.
 
-The grant counts as a token does (§8.4): reserve before `accept`, spend durably just before it,
-charge a retry once. The daily window is new work, because token limits count for the token's
-whole life. The host stores the daily counts apart from delivery records, which it may forget.
-An offer that is over a limit is not cut to fit. It goes to the normal prompt.
+- Only the receiver's person makes a grant, in an action of its own. No offer, prompt, pairing,
+  peer or default makes one. There is no grant for a group or for all paired devices.
+- A peer has **one grant at most**. A grant never changes. A new one takes its place in one
+  durable write, and what runs under the old one stops ([G6](#g6-while-it-runs)).
+- A record with a field, a value or a version that this program does not know covers nothing.
+  So an older program cannot miss a limit that a newer one wrote.
+- A revoked grant stays stored as revoked.
+- **Pairing again gives no grant back.** A grant counts only while the pairing that it names still
+  stands. Unpairing also marks it revoked, before it ends the pairing. Both are needed: an app can
+  bring a contact back with the same pairing time (`import_paired`).
 
-### What makes up for no end date
+### G2. When it is looked at
 
-- **The list.** Each grant shows its last use, how much it has received, and since when.
+Only for a version 2 `offer` from a peer that is paired now, at the point where the receiver would
+ask its person. Every other check comes first, as without a grant: the limits and paths of §6, the
+route policy, the turn of the delivery and `"delivery_conflict"` (§9.4).
+
+It is **not looked at** for an offer that proves a token, that comes after a spoken code, that a
+holder brings, or that this side asked for with `fetch`. Those keep their own rules. A proof that
+fails never falls back to a grant.
+
+### G3. Covered, or asked
+
+The grant **covers** an offer if no row below fits. Then the receiver accepts all of it and asks
+nobody. Otherwise it MUST ask its person as without the grant. Because of a grant it MUST NOT
+decline an offer, take a part of it, or tell the sender anything. The word is for the receiver's
+own person, and is that of the first row that fits.
+
+| Word | The grant does not cover the offer, because |
+| --- | --- |
+| `unreadable` | The grant, its uses or the lock of the store cannot be read or taken ([G5](#g5-the-store)) |
+| `paused` | The person paused all grants |
+| `revoked` | The person revoked it |
+| `pairing_ended` | The pairing that it names does not stand any more. The peer is paired anew |
+| `ended` | Its end is now or before, or was seen to pass once |
+| `clock` | Now is before the grant was made, or before its last use |
+| `asked_before` | The receiver has a record of this delivery (§9.3) without the note that a grant accepted it |
+| `content` | An item is not a plain `file` with a `size`: a `dir`, a text, a link, a file with an execute bit or a text hint that the receiver would apply, or a file of unknown length |
+| `files` | It has more items than a delivery may have |
+| `file_size` | A file is larger than one may be |
+| `daily_deliveries` | It costs a delivery, and none is left |
+| `daily_bytes` | It costs more bytes than are left |
+| `at_once` | The most deliveries under a grant of this peer run already, or this same delivery runs in another process |
+| `folder` | The folder is not the one of the grant, or is one that [G7](#g7-the-folder) refuses |
+| `free_space` | Too little room would stay on the drive, or the system does not say how much there is |
+| `not_local` | A grant for the local network, and no local path now ([G8](#g8-the-route)) |
+
+- **A person's yes stays with the person.** Otherwise a grant could bring the files that they left
+  out. When a grant accepts a delivery, the record of that delivery notes it. When a person accepts
+  the same delivery later, the note goes for good. A record without it counts as the person's.
+- A person's no holds for that offer only. The grant still stands, and the way to stop a device is
+  to revoke it.
+- A folder of files comes as files with paths, so it is covered. An empty folder is a `dir` and is
+  asked about.
+- `free_space` counts what is free now, less what every delivery that runs may still write, less
+  what this offer may write. A receiver counts all deliveries of its own process on that drive, and
+  those under a grant in other processes. If it does not know how much one has written, it counts
+  its whole size.
+
+### G4. Counting
+
+- **What an offer costs:** one delivery, and the `size` of every item in it. It costs that when it
+  is accepted. A delivery that breaks off, is cancelled or fails keeps its cost.
+- **The 24 hours roll.** A use counts until 24 hours after it was made, so there is no midnight at
+  which two days fit.
+- **Uses belong to the peer, not to the grant.** A new grant, or unpairing and pairing again, does
+  not empty the last 24 hours. The time of the last use is kept for good, also when no use counts
+  any more.
+- **One step.** Checking the limits and storing the use is one step under the lock of
+  [G5](#g5-the-store), and is on disk before `accept` leaves. If two offers want what is left, one
+  gets it and the other is asked about. No reservation waits, so nobody hears `"busy"`.
+- **Given back** only if no `accept` was sent. A crash in between leaves the use counted: one too
+  many, never one too few.
+
+**A retry is free only if it is the same delivery.** All of these MUST be true:
+
+1. The same peer has a use with this `delivery_id` that still counts.
+2. The receiver still has its record of that delivery (§9.3), and that record lists the items that
+   were counted.
+3. Every item of the offer matches that record as §9.4 says: `id`, `kind`, `path`, `size` and
+   `modified_ms`, and `blake3` where both are known. §9.4 lets a retry name only some of the items.
+
+Anything else costs again. The same `delivery_id` with other items is `"delivery_conflict"` while
+the record is there, and a new delivery once it is forgotten. Without this rule a device could use
+one id again and again to pass the daily limits.
+
+### G5. The store
+
+- **The check and the count hold between processes**, such as two programs on one state folder, and
+  not only between the tasks of one.
+- **A store that cannot lock out other processes has no grants:** none can be made there, and none
+  covers anything. The same goes for a drive without file locks.
+- The grant and its uses are two records. Receiving writes only the uses, so counting can never
+  bring a revoked grant back.
+- A delivery that runs is held in a way that the system frees after a crash, such as a lock on one
+  file for each delivery at once. A list on disk would keep dead ones.
+- Once an end was seen to pass, that is stored. Setting the clock back does not undo it.
+- If the clock was wrong once, a last use can lie in the future, and `clock` would hold for as long.
+  When the person makes a new grant, uses with a later time are moved to now. They still count.
+
+| Peer | The lock |
+| --- | --- |
+| Rust | `State::alone` is a mutex. It takes the file lock of `Storage::exclusive` as well (`flock` or `LockFileEx` on `lock` in the state folder), **but today only in a build with `unstable-hold`**. A storage without that method, and a drive without locks, say "locked" although nothing is. Slice 2 turns the lock on for grants and closes both gaps |
+| Python | `Records` holds `records.lock` for each step, between threads and processes. It gives up after 10 seconds, and then the person is asked |
+
+### G6. While it runs
+
+- **Just before `accept`** the receiver reads the grant again. If it was revoked, paused, replaced
+  or has ended, the use is given back and **the person is asked about this same offer**. `"busy"`
+  would not do: the Python peer tries again after it, but the `peerdrop` command does not.
+- **During the transfer** it looks at least once a second. If the grant was revoked, paused,
+  replaced, has ended or cannot be read, or the pairing has ended, the receiver cancels (§6.7).
+  What was saved stays, and unfinished files go.
+- **If the last local path goes** under a grant for the local network, the receiver pauses where
+  both peers have `pause`, and closes the connection otherwise. There is no fallback to another
+  path. A retry is decided anew.
+
+| When it changes | What happens |
+| --- | --- |
+| The receiver is not running | The change is a local write. The next start reads it |
+| The sender is offline | It is not told. When it comes back, the rest of its delivery is asked about |
+| Another device asks for it | There is no message for this. That device must show "pending", never "stopped" |
+| The inbox or the route setting changes | A grant keeps its own folder, and never widens a route: with `serve --local` one "from anywhere" still takes the local network only |
+| An old state folder is restored | A revoked grant can come back. The list shows it |
+
+### G7. The folder
+
+- The grant keeps the resolved path and the identity of the opened folder: its file number and
+  creation time. A device number is no part of it, as that can change at a restart. Where a system
+  does not give both, no grant can be made.
+- For each offer the receiver opens the folder, **makes nothing**, follows no link at its end,
+  compares the identity, and only then touches anything in it. It saves through that same open
+  folder. A folder that is missing, replaced or now a link is `folder`.
+
+A grant MUST refuse the folders below, when it is made and again at each offer. New files there
+could change how the computer behaves, although nothing is replaced. Compare opened folders, not
+the text of paths: a link or another spelling may lead to one of them.
+
+| Refused | How to tell |
+| --- | --- |
+| The root of a drive or file system | Its parent is itself, or is on another file system. This also refuses a Btrfs subvolume |
+| The home folder of the user, or one that contains it | The same folder as home or one of its parents. If the receiver does not know the home folder, no grant can be made |
+| PeerDrop's state folder, one that contains it, or one inside it | The same folder as the state folder or one of its parents, or the state folder is a parent of it. An app names its own state folder too |
+| A place for settings below the home folder | In its resolved path below home, a name starts with a dot, or the first one is `Library` (macOS) or `AppData` (Windows). Programs that start by themselves and SSH keys live there |
+
+The last row is a list and not a proof. The person still has to choose a folder that nothing runs
+files from.
+
+### G8. The route
+
+A path is local as §9.1 says. For a grant it has to be open **now**. A path that was there some
+seconds ago does not count, although it does for the question of who may ask. The receiver waits up
+to 6 seconds for one, and then asks.
+
+This proves that the device is on the same network. It does not prove that every byte stays off a
+relay, because the sender picks the path. The local network is any network that both are on, also
+in a café.
+
+**From anywhere** needs no local path. The screen MUST say in plain words, before the person says
+yes:
+
+- a lost, stolen or taken-over phone can put files on this computer from any place
+- the receiver can be found and reached from outside
+- a relay may carry the bytes. It cannot read them, but it sees sizes, times and addresses
+- large files can arrive on a metered connection
+
+### G9. A saved file is worth no more
+
+A file that a grant let in gets the same mark of a download (§9.2.1), the same modes and the same
+new name if one is taken as a file that a person accepted. A grant never replaces a file, sets an
+execute bit, makes a link, or opens or runs anything. It also reads nothing for a sender: reuse of
+earlier files (§9.6) is off.
+
+### G10. What the person sees
+
+- **A list of grants.** Each has its device, folder, routes, end and state: `active`, `paused`,
+  `revoked`, `pairing_ended`, `ended`, `folder` or `unreadable`. It shows the last use, the
+  deliveries and bytes used of the last 24 hours beside their limits, and what runs now.
 - **A notice** for each delivery that a grant accepted, with the device and the folder.
-- **A reminder** every 90 days that names the active grants. A grant unused for that long is
-  marked. The reminder ends nothing by itself, because that would break "until I turn it off".
-- **Daily limits and the free-space floor**, which bound what one bad day can do.
-- **One stop control** that suspends all grants at once, until a person turns them on again.
+- **A question** that a grant did not cover says why, with the word of G3.
+- **A reminder** every 90 days that names the active grants and marks those without a use since. It
+  ends nothing. A bare command line shows it in the list and when `serve` starts.
+- **Stop:** revoke one, or pause all. Paused grants stay paused after a restart, until the person
+  turns them on.
 
-A host with no way to remind, such as a bare command line, shows the same in its list and says
-so when `serve` starts.
+**For apps.** `offered` means that a person must answer, so a grant sends none. The
+[draft application contract](../../bindings/application.md) gets one more event,
+`accepted_by_grant`, with the grant and the items. It comes in place of `offered` and `accepted`,
+and nothing that exists changes. Slice 4 adds it, with a trace. What of it becomes stable is the
+owner's decision.
 
-### Routes: local network or from anywhere
+## Who can do what
 
-| Choice | Where the sender may be |
+| Who | New with grants |
 | --- | --- |
-| Local network (default) | The same network, as [§9.1](../peerdrop-v2.md#91-who-may-offer) defines it, checked when bytes move |
-| From anywhere | Any path that both route policies allow ([§5](../peerdrop-v2.md#5-route-policy)), a relay too |
-
-With the default, a friend in another home can still send, as any paired peer can, but
-someone must answer the prompt. "From anywhere" removes that answer. Its risks, which the
-screen must say in plain words:
-
-- A lost, stolen or taken-over phone can put files on this computer from any place, also while
-  nobody is near it.
-- The receiver can be found and reached from outside. That needs a route policy with lookup,
-  and `serve` running.
-- A relay may carry the bytes. It cannot read them, but it sees sizes, times and addresses.
-- Large files can arrive on a metered connection.
-
-A grant never widens a route. With `serve --local`, a from-anywhere grant still takes only the
-local network. Changing a grant from local to anywhere is a new grant.
-
-### Change
-
-A grant never changes. To change a limit, folder, peer, end or route, the person creates a new
-grant and the old one ends. Re-pairing and reinstall never revive it (a restored state folder
-is a [limit](#threats)). This matters because the library's `issue` call overwrites a token
-record ([token.rs:251](../../../crates/peerdrop/src/token.rs#L251)), so an application can
-widen a token in place today. The command has no such edit.
-
-### Expire, revoke, unpair and stop
-
-| Event | Token today | Proposed grant |
-| --- | --- | --- |
-| End date | Checked when the proof arrives. An accepted transfer may finish (§8.4) | Also checked at the decision. Stops new writes when it passes. A grant without one ends only by a person |
-| Revoke | `token revoke` deletes the record ([token.rs:271](../../../crates/peerdrop/src/token.rs#L271)). Waiting and running work stops within about one second | Kept as revoked, not deleted. Stops the same work |
-| Unpair | The token stays. The command lists it and offers `--revoke-tokens` | The grant is revoked |
-| Stop one transfer | `cancel ID`. The permission stays | Same |
-| Stop everything | Stop `serve`. Tokens work again at the next start | **Stop and revoke** on each grant, and one control that suspends all grants |
-
-Unpairing ends a grant; revoking a grant leaves the pairing. Grants, tokens and pairing
-records are three separate lists. The grant list shows the device, folder, routes, end, what is
-left today, the last use and any transfer that runs now.
-
-On revoke, unpair or expiry during a transfer, stop new writes, keep what was already saved,
-and quarantine or delete unfinished items under the storage rules.
-
-### Restart and revocation while offline
-
-- **Restart.** Grants, revocations and spent counts are on disk before `accept` leaves. Reservations
-  that were only waiting are released, as token reservations are now
-  ([state.rs:240](../../../crates/peerdrop/src/state.rs#L240)). An unanswered prompt ends.
-- **Revoke while `serve` is not running.** The change is local, so it takes effect at once and
-  holds at the next start. The sender is not told. It finds out when it is asked or refused.
-- **Revoke from another device.** There is no wire message for this. A device that asks for
-  revocation of a grant on an unreachable receiver must show **pending**, never **stopped**.
-  Remote and shared grants are out of scope.
-- **Lost or restored state.** If the grant store or the clock cannot be trusted, accept
-  nothing without a person. Never reset an end date or a counter. A clock that went back does not
-  open a new 24 hours.
-
-### Offers at the same time
-
-Reserve a delivery, file count and bytes of the day in one step for all deliveries, before
-acceptance. One offer wins the last allowance. The other gets `busy` while the first is reserved and, after it
-is spent, goes to the normal prompt. For a token it gets `token_used_up`
-([delivery.rs:825](../../../crates/peerdrop/src/delivery.rs#L825)). Two attempts at one
-delivery never run at once (§9.4). Reservations are held in memory, so two processes on one
-store could both take the last use. The command refuses a second `serve`
-([serve.rs:269](../../../crates/peerdrop-cli/src/serve.rs#L269)); a grant host must have the
-same rule or reserve on disk.
-
-### Policy changes
-
-| Change | Effect |
-| --- | --- |
-| Grant revoked, suspended or replaced | Applies to the next decision and stops running work |
-| Route policy narrowed | Today it needs a restart of `serve`, which ends running sessions. A grant never widens a route |
-| Network changes | Recheck the path before data and before the final commit. No public fallback |
-| Inbox or `--inbox` setting changed | The grant keeps its own folder. It never moves to another one |
-| Folder removed, replaced or turned into a link | Suspend the grant. The offer is handled as without it |
-| New version of PeerDrop adds a feature or item kind | Existing grants do not cover it |
+| A stranger, or another key with a paired peer's name | Nothing |
+| A paired device without a grant | Nothing |
+| **A device with a grant** | **It skips the question.** It can write new files into one folder, within the limits. It reads, replaces and opens nothing. It can tell that it has a grant, because the answer comes at once |
 
 ## Where an unattended agent stops
 
@@ -234,8 +331,9 @@ refusal ends once with `declined` and the real reason, such as `user_declined`, 
 can also run `approve` or `token create`. A real lock needs the host to keep the agent away
 from that home, or an approval surface that the agent cannot drive.
 
-A future accept-by-grant needs its own event, so that an application can show that no person
-was asked. Keep identities, folder names and authority out of telemetry.
+Making a grant, turning paused grants on again and choosing "from anywhere" need the user's
+approval too, and the command marks them so. Keep identities, folder names and authority out of
+telemetry.
 
 ## A LAN PIN, compared with a grant only
 
@@ -258,21 +356,25 @@ record.
 | --- | --- | --- |
 | A copied link with an unattended token | Short expiry, `--first-peer`, use and byte limits, `token revoke` | The defaults set no use or byte limit |
 | A stolen paired device or copied key | Local routes by default, daily limits, unpair | It cannot be told from the real one |
-| A grant with no end date that was forgotten | List, last use, reminders, a notice per delivery, one stop for all | A person who ignores them keeps it open for good |
+| A grant with no end date that was forgotten | List, last use, reminders, a notice per delivery, one pause for all | A person who ignores them keeps it open for good |
 | A granted device fills the disk, day after day | Daily limits, and the free-space floor, below which a grant writes nothing | Up to the floor, over many days |
 | A grant "from anywhere", and the phone is lost or taken over | Explicit choice, daily limits, notices, unpair | It writes from anywhere until the receiver learns of it |
 | Someone picks "from anywhere" without knowing what it means | Local is the default, and the screen says the risks | The choice is the person's |
 | A granted peer sends harmful or too many files | Narrow folder, limits, mark of a download (§9.2.1), no opening | The content is not checked |
-| Two offers race for the last use | Atomic reservation | Two processes on one store (above) |
-| Revoke at the same moment as an approval | A grant rechecks in the same step that spends | A token is watched once a second ([serve.rs:1171](../../../crates/peerdrop/src/serve.rs#L1171)), so `accept` can leave in that second |
+| Two offers race for the last use | One locked step checks and counts, also between processes | – |
+| One delivery id is used again and again | [Only the same delivery is free](#g4-counting) | An offer that breaks off can be sent again for free, but brings only what was counted |
+| The limits are emptied by a new grant or a new pairing | Uses belong to the device | – |
+| The clock is changed | Set back: the person is asked. An end that was seen stays | Set forward, a new 24 hours open early |
+| The chosen folder changes how the computer behaves | [Refused folders](#g7-the-folder) | A folder that a program runs files from, such as a code project, is the person's choice |
+| Revoke at the same moment as an approval | A grant is read again just before `accept` | A token is watched once a second ([serve.rs:1171](../../../crates/peerdrop/src/serve.rs#L1171)), so `accept` can leave in that second |
 | The store cannot be read during a transfer | A grant stops | A running token transfer goes on until a read succeeds (same code) |
 | An old state folder is restored | The list shows what is active. Only an end date bounds it | A restore can bring back a revoked grant or token, for good if it has no end |
-| The folder is swapped for a link | Check the folder's identity at each decision | The command opens a token's folder by its path each time ([serve.rs:425](../../../crates/peerdrop-cli/src/serve.rs#L425)) |
+| The folder is swapped for a link | The identity of the opened folder is checked for each offer | The command opens a token's folder by its path each time ([serve.rs:425](../../../crates/peerdrop-cli/src/serve.rs#L425)) |
 | An agent approves or grants by itself | The rule above | Not enforced |
 
 ## Open questions
 
-1. Are the starting limits and the 90 days right? Review them before building.
+1. Are the starting limits and the 90 days right? They start as in [G1](#g1-what-a-grant-is). The review looks at them again.
 2. Should an unattended token stop new writes at expiry, as a grant would, or keep §8.4?
 3. Should a new token without `--uses` or `--max-total-bytes` warn?
 4. Should the command record the token in `list --served`? Today it records no token
@@ -291,8 +393,10 @@ or partial before approval, decline, timeout, an accepted offer, unpairing, a se
 token and its revocation across restarts. The
 [pairing scenarios](../../../interop/python/tests/test_v2_pair.py) include a change during an
 offer or a blocked read. The application checks exercise refusal and cancellation. They
-establish the **current** boundary only. No test covers a standing grant, because none exists,
+establish the **current** boundary only. No test covers a grant in a peer, because none exists,
 and none here covers a token across a change of network.
+[`test_receive_grant_cases.py`](../../../interop/python/tests/test_receive_grant_cases.py) checks
+only that the cases agree with the rules.
 
 ### What an existing push token can do
 
@@ -310,25 +414,62 @@ the same cases with one use remaining, then separately with a budget of five byt
 | Reuse the delivery with a different digest at the same length or a valid grant for another folder | `delivery_conflict`. The single saved file remains in the original inbox. |
 | Choose only the two-byte item from a five-byte offer, then restart | Three bytes remain. A four-byte offer is too large. The skipped three-byte item fits in a fresh delivery with a fresh prompt. A further byte is refused. |
 
+### The slices
+
+Each is a pull request that can be merged alone.
+
+| | What | Where |
+| --- | --- | --- |
+| 1 | These rules and the cases | This page |
+| 2 | The Rust library, local network only, behind the feature `unstable-receive-grants` | `state.rs`, `folder.rs`, `v2/trust.rs`, `v2/serve.rs`, one new module |
+| 3 | The Python peer, from this page. Then Rust and Python together, both ways | `v2/trust.py`, `v2/receive.py` |
+| 4 | The command, only with an experimental option, and the event for apps | `peerdrop-cli` |
+| 5 | "From anywhere", in both peers and the command. Until then that value is one the program does not know, so such a grant covers nothing | The same |
+| 6 | The specification: a new §11.12, and a pointer to it in §11.3 | `peerdrop-v2.md` |
+
+**Slice 6 comes before a release with slice 4.** §11.3 says today that a paired peer's offers still
+ask the person, and that no unpairing takes a grant back. §9.1 is frozen and stays as it is. So
+§11.12 and the pointer have to be on `main` before any release contains slice 4, and slice 4 adds a
+test that fails without them. If no other change of the contract is waiting, slice 6 goes before
+slice 4.
+
+**Existing code that a grant cannot use as it is:** `Folder::open` makes a missing folder, follows a
+link and clears old partial files before anybody could look which folder it is.
+`Incoming::is_nearby` also counts a path of some seconds ago. Without a token, links and execute
+bits are applied once the person turned them on.
+
+### What the random tests check
+
+The models of [the permission rules](../../agents/permission-model-rules.md) get these steps: grant,
+replace, revoke, pause all, unpair, pair again, offer, two offers at once, retry, leave the local
+network, swap the folder, move the clock, restart, and a crash between the count and `accept`. Both
+peers check the same rules, and each rule is tried with a mistake planted in each peer.
+
+| Rule | What it says | Planted mistake |
+| --- | --- | --- |
+| `only-its-device` | A file without a question comes only from that key, under that pairing, into that folder | The pairing time is not compared |
+| `limits-hold` | No order of steps passes a limit in any 24 hours, unless the clock was set forward | A known `delivery_id` is free whatever it brings. Uses are kept with the grant |
+| `else-ask` | What is not covered is asked about. It is never refused or cut because of the grant | An offer over a limit is declined |
+| `ended-stays-ended` | Nothing brings back a grant that was revoked, ended or replaced | Counting writes the grant record |
+| `asked-stays-asked` | A grant never finishes a delivery that a person accepted | The note stays when a person accepts the delivery |
+
+Plain tests cover every case of the table, two processes on one store, a link that is swapped in at
+the folder and inside it, a store that cannot be read, a path that goes during a file, the marks and
+modes of a saved file, and that nothing changes while the experiment is off.
+
 ### What must be ready first
 
-1. **Version 2.0 is released.**
-2. **Pairing has passed its [security review](../../extensions.md#promote-it)** ([#169](https://github.com/Today20092/peerdrop/issues/169)).
-   A grant stands on pairing, which stays off by default until then
-   ([§11](../peerdrop-v2.md#11-extensions-outside-v20)).
-3. **The grant has its own security review**, and the result is recorded under
-   [the extension rules](../../extensions.md). It is a new way to get access, and the pairing
-   review does not cover it.
-4. **The gaps above are closed for grants:** one check when revoking and accepting meet, stop
-   on a store that cannot be read, the folder's identity, and one host per store.
-5. **A sender that can do it:** an app on the phone that can pair and keeps one identity. The
-   command does that for a send to a paired peer ID, and not for a send with a link.
+**Before it is on by default, or anybody calls it safe**, both of these are needed. Building it and
+trying it, off by default, needs neither.
 
-Then it is off until a person turns it on, and belongs in the library's public API
-([ADR 0001](../../adr/0001-public-transfer-api.md)). With it off, behavior does not change.
-Tests cover: wrong peer and folder, revoked, ended, over each daily limit and the free-space
-floor, unpaired and paired again, restart, a clock set back, a changed network, a local grant
-met from outside, and conflicting offers. A grant needs a receiver that is running; it is not
-offline delivery.
+1. **The review of pairing** ([#169](https://github.com/Today20092/peerdrop/issues/169)), as
+   [the extension rules](../../extensions.md#promote-it) say. A grant stands on pairing.
+2. **A separate review of grants**, with its result recorded there. A grant is a new way to get
+   access, and the review of pairing does not cover it.
 
-The [pairing review](../pairing-review-index.md) is separate.
+Until then, every text about grants says that they are an experiment that nobody has reviewed.
+A person who uses it also needs **a sender that keeps one identity**: an app that can pair, or the
+command with `--to` and a paired peer ID. A send with a link has a new identity each time.
+
+It belongs in the library's public API ([ADR 0001](../../adr/0001-public-transfer-api.md)). A grant
+needs a receiver that is running; it is not offline delivery.

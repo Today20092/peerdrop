@@ -30,6 +30,10 @@ _Avoid_: device name, node name
 A `peerdrop://v2/...` (or v1) invitation carrying a **Peer ID**, optional routing hints (`a=`, `r=`, `h=`), and an optional capability token secret (`pdt_...`) granting scoped `push` or `pull` access with optional limits (`uses`, `expires`, `max_total_bytes`, `first_peer`). Link files (`.secret`) are passwords: pass by path, never print or commit. See [peerdrop-v2.md §8.2](docs/protocol/peerdrop-v2.md#82-tokens) and [§10.1](docs/protocol/peerdrop-v2.md#101-links).
 _Avoid_: share URL (when it carries a secret token), API key
 
+**Receive grant**:
+A record on the receiver that lets one paired **Peer** leave files in one folder without a question, within limits. An experiment, not built yet and not reviewed. It has no secret and is not on the wire. See [receive-grants.md](docs/protocol/extensions/receive-grants.md).
+_Avoid_: trusted device, auto-accept (a token policy)
+
 **Offer**:
 The `offer` control message listing the items (`file`, `dir`, `text`) in a transfer, identified by `transfer_id` and `delivery_id`, sent before any data stream opens. See [peerdrop-v2.md §6.1](docs/protocol/peerdrop-v2.md#61-offer).
 _Avoid_: upload request, push manifest (use `offer` for the message and manifest/paged manifest for its item list)

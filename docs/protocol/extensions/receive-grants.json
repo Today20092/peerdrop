@@ -1,0 +1,138 @@
+{
+  "about": "Cases for the rules in receive-grants.md. An experiment that is off by default. 'change' is laid over 'base' as a JSON merge patch (RFC 7396): null removes a field, a list is replaced whole. 'result' is accept, ask (as without a grant, and 'why' is the word of G3) or without (the grant is not looked at). 'costs' is what an accepted offer adds to the uses. 'folders' lists what G7 refuses, in a tree that the test makes.",
+  "version": 1,
+  "base": {
+    "now_ms": 1798700000000,
+    "on": true,
+    "paused": false,
+    "store": "ok",
+    "paired_ms": 1798000000000,
+    "grant": {
+      "v": 1,
+      "paired_ms": 1798000000000,
+      "made_ms": 1798100000000,
+      "ends": "never",
+      "ended": false,
+      "revoked": false,
+      "routes": "local",
+      "files": 3,
+      "file_size": 1000,
+      "daily_deliveries": 3,
+      "daily_bytes": 2000,
+      "at_once": 2
+    },
+    "uses": [],
+    "last_use_ms": 0,
+    "record": { "by": "nobody", "items": [] },
+    "running": [],
+    "folder": "same",
+    "free_bytes": 100000,
+    "still_to_write": 0,
+    "must_stay_free": 10000,
+    "local_path": "now",
+    "offer": {
+      "by": "pairing",
+      "delivery": "d1",
+      "items": [{ "id": "1", "kind": "file", "path": "a.jpg", "size": 400, "modified_ms": 5 }]
+    }
+  },
+  "cases": [
+    { "name": "a small file on the local network", "rule": "G3", "change": {}, "result": "accept", "costs": { "deliveries": 1, "bytes": 400 } },
+    { "name": "a folder of files, up to every limit of a delivery", "rule": "G3", "change": { "offer": { "items": [{ "id": "1", "kind": "file", "path": "trip/a.jpg", "size": 1000 }, { "id": "2", "kind": "file", "path": "trip/b.jpg", "size": 1000 }, { "id": "3", "kind": "file", "path": "trip/empty.txt", "size": 0 }] } }, "result": "accept", "costs": { "deliveries": 1, "bytes": 2000 } },
+
+    { "name": "the experiment is off", "rule": "G1", "change": { "on": false }, "result": "without" },
+    { "name": "no grant", "rule": "G2", "change": { "grant": null }, "result": "without" },
+    { "name": "not paired", "rule": "G2", "change": { "paired_ms": null }, "result": "without" },
+    { "name": "a token was proved", "rule": "G2", "change": { "offer": { "by": "token" } }, "result": "without" },
+    { "name": "after a spoken code", "rule": "G2", "change": { "offer": { "by": "code" } }, "result": "without" },
+    { "name": "brought by a holder", "rule": "G2", "change": { "offer": { "by": "holder" } }, "result": "without" },
+    { "name": "this side asked for it", "rule": "G2", "change": { "offer": { "by": "fetch" } }, "result": "without" },
+    { "name": "over version 1", "rule": "G2", "change": { "offer": { "by": "v1" } }, "result": "without" },
+
+    { "name": "the store cannot be read", "rule": "G5", "change": { "store": "failed" }, "result": "ask", "why": "unreadable" },
+    { "name": "the store has no lock between processes", "rule": "G5", "change": { "store": "no_lock" }, "result": "ask", "why": "unreadable" },
+    { "name": "a field of a newer program", "rule": "G1", "change": { "grant": { "weekdays_only": true } }, "result": "ask", "why": "unreadable" },
+    { "name": "a value of a newer program", "rule": "G1", "change": { "grant": { "routes": "home_network" } }, "result": "ask", "why": "unreadable" },
+    { "name": "a newer version of the record", "rule": "G1", "change": { "grant": { "v": 2 } }, "result": "ask", "why": "unreadable" },
+    { "name": "a limit is missing", "rule": "G1", "change": { "grant": { "daily_bytes": null } }, "result": "ask", "why": "unreadable" },
+
+    { "name": "all grants are paused", "rule": "G10", "change": { "paused": true }, "result": "ask", "why": "paused" },
+    { "name": "revoked", "rule": "G1", "change": { "grant": { "revoked": true } }, "result": "ask", "why": "revoked" },
+    { "name": "paired anew", "rule": "G1", "change": { "paired_ms": 1798200000000 }, "result": "ask", "why": "pairing_ended" },
+    { "name": "a contact brought back with its old pairing time stays revoked", "rule": "G1", "change": { "grant": { "revoked": true }, "paired_ms": 1798000000000 }, "result": "ask", "why": "revoked" },
+
+    { "name": "one millisecond before the end", "rule": "G3", "change": { "grant": { "ends": 1798700000001 } }, "result": "accept", "costs": { "deliveries": 1, "bytes": 400 } },
+    { "name": "at the end", "rule": "G3", "change": { "grant": { "ends": 1798700000000 } }, "result": "ask", "why": "ended" },
+    { "name": "the end was seen, and the clock was set back", "rule": "G5", "change": { "grant": { "ends": 1798800000000, "ended": true } }, "result": "ask", "why": "ended" },
+    { "name": "now is before the grant was made", "rule": "G3", "change": { "now_ms": 1798099999999 }, "result": "ask", "why": "clock" },
+    { "name": "now is before the last use", "rule": "G3", "change": { "last_use_ms": 1798700000001 }, "result": "ask", "why": "clock" },
+
+    { "name": "an empty folder", "rule": "G3", "change": { "offer": { "items": [{ "id": "1", "kind": "dir", "path": "empty" }] } }, "result": "ask", "why": "content" },
+    { "name": "a text", "rule": "G3", "change": { "offer": { "items": [{ "id": "1", "kind": "text", "text": "hello" }] } }, "result": "ask", "why": "content" },
+    { "name": "a link beside a file is asked about whole", "rule": "G3", "change": { "offer": { "items": [{ "id": "1", "kind": "file", "path": "a.jpg", "size": 400 }, { "id": "2", "kind": "x-symlink", "path": "b" }] } }, "result": "ask", "why": "content" },
+    { "name": "an execute bit that would be applied", "rule": "G3", "change": { "offer": { "items": [{ "id": "1", "kind": "file", "path": "run.sh", "size": 400, "x-exec": true }] } }, "result": "ask", "why": "content" },
+    { "name": "unknown length", "rule": "G3", "change": { "offer": { "items": [{ "id": "1", "kind": "file", "path": "live.log" }] } }, "result": "ask", "why": "content" },
+
+    { "name": "one file too many", "rule": "G3", "change": { "offer": { "items": [{ "id": "1", "kind": "file", "path": "a", "size": 1 }, { "id": "2", "kind": "file", "path": "b", "size": 1 }, { "id": "3", "kind": "file", "path": "c", "size": 1 }, { "id": "4", "kind": "file", "path": "d", "size": 1 }] } }, "result": "ask", "why": "files" },
+    { "name": "one byte too large", "rule": "G3", "change": { "offer": { "items": [{ "id": "1", "kind": "file", "path": "a.jpg", "size": 1001 }] } }, "result": "ask", "why": "file_size" },
+
+    { "name": "the last delivery of the day", "rule": "G4", "change": { "last_use_ms": 1798690000000, "uses": [{ "delivery": "x1", "at_ms": 1798690000000, "bytes": 1 }, { "delivery": "x2", "at_ms": 1798690000000, "bytes": 1 }] }, "result": "accept", "costs": { "deliveries": 1, "bytes": 400 } },
+    { "name": "no delivery left", "rule": "G4", "change": { "last_use_ms": 1798690000000, "uses": [{ "delivery": "x1", "at_ms": 1798690000000, "bytes": 1 }, { "delivery": "x2", "at_ms": 1798690000000, "bytes": 1 }, { "delivery": "x3", "at_ms": 1798690000000, "bytes": 1 }] }, "result": "ask", "why": "daily_deliveries" },
+    { "name": "exactly the bytes that are left", "rule": "G4", "change": { "last_use_ms": 1798690000000, "uses": [{ "delivery": "x1", "at_ms": 1798690000000, "bytes": 1600 }] }, "result": "accept", "costs": { "deliveries": 1, "bytes": 400 } },
+    { "name": "one byte more than is left", "rule": "G4", "change": { "last_use_ms": 1798690000000, "uses": [{ "delivery": "x1", "at_ms": 1798690000000, "bytes": 1601 }] }, "result": "ask", "why": "daily_bytes" },
+    { "name": "a use counts until 24 hours are over", "rule": "G4", "change": { "last_use_ms": 1798613600001, "uses": [{ "delivery": "x1", "at_ms": 1798613600001, "bytes": 2000 }] }, "result": "ask", "why": "daily_bytes" },
+    { "name": "a use of 24 hours ago is over", "rule": "G4", "change": { "last_use_ms": 1798613600000, "uses": [{ "delivery": "x1", "at_ms": 1798613600000, "bytes": 2000 }] }, "result": "accept", "costs": { "deliveries": 1, "bytes": 400 } },
+    { "name": "uses under an earlier grant and pairing still count", "rule": "G4", "change": { "paired_ms": 1798699000000, "last_use_ms": 1798690000000, "uses": [{ "delivery": "x1", "at_ms": 1798690000000, "bytes": 2000 }], "grant": { "paired_ms": 1798699000000, "made_ms": 1798699500000 } }, "result": "ask", "why": "daily_bytes" },
+
+    { "name": "the same delivery again is free, also when nothing is left", "rule": "G4", "change": { "last_use_ms": 1798690000000, "uses": [{ "delivery": "d1", "at_ms": 1798690000000, "bytes": 400 }, { "delivery": "x2", "at_ms": 1798690000000, "bytes": 1600 }, { "delivery": "x3", "at_ms": 1798690000000, "bytes": 0 }], "record": { "by": "grant", "items": [{ "id": "1", "kind": "file", "path": "a.jpg", "size": 400, "modified_ms": 5 }] } }, "result": "accept", "costs": { "deliveries": 0, "bytes": 0 } },
+    { "name": "a retry that names a part of the items is free", "rule": "G4", "change": { "last_use_ms": 1798690000000, "uses": [{ "delivery": "d1", "at_ms": 1798690000000, "bytes": 2000 }], "record": { "by": "grant", "items": [{ "id": "1", "kind": "file", "path": "a.jpg", "size": 400, "modified_ms": 5 }, { "id": "2", "kind": "file", "path": "b.jpg", "size": 1600, "modified_ms": 5 }] } }, "result": "accept", "costs": { "deliveries": 0, "bytes": 0 } },
+    { "name": "a retry may give a hash that nobody knew", "rule": "G4", "change": { "last_use_ms": 1798690000000, "uses": [{ "delivery": "d1", "at_ms": 1798690000000, "bytes": 2000 }], "record": { "by": "grant", "items": [{ "id": "1", "kind": "file", "path": "a.jpg", "size": 400, "modified_ms": 5 }] }, "offer": { "items": [{ "id": "1", "kind": "file", "path": "a.jpg", "size": 400, "modified_ms": 5, "blake3": "aa" }] } }, "result": "accept", "costs": { "deliveries": 0, "bytes": 0 } },
+    { "name": "a known id costs again once its record is forgotten", "rule": "G4", "change": { "last_use_ms": 1798690000000, "uses": [{ "delivery": "d1", "at_ms": 1798690000000, "bytes": 400 }] }, "result": "accept", "costs": { "deliveries": 1, "bytes": 400 } },
+    { "name": "a known id does not pass the limit once its record is forgotten", "rule": "G4", "change": { "last_use_ms": 1798690000000, "uses": [{ "delivery": "d1", "at_ms": 1798690000000, "bytes": 2000 }] }, "result": "ask", "why": "daily_bytes" },
+    { "name": "a retry after 24 hours costs again", "rule": "G4", "change": { "last_use_ms": 1798600000000, "uses": [{ "delivery": "d1", "at_ms": 1798600000000, "bytes": 400 }], "record": { "by": "grant", "items": [{ "id": "1", "kind": "file", "path": "a.jpg", "size": 400, "modified_ms": 5 }] } }, "result": "accept", "costs": { "deliveries": 1, "bytes": 400 } },
+    { "name": "a delivery that a person accepted stays with the person", "rule": "G3", "change": { "record": { "by": "person", "items": [{ "id": "1", "kind": "file", "path": "a.jpg", "size": 400, "modified_ms": 5 }] } }, "result": "ask", "why": "asked_before" },
+    { "name": "also when a grant had accepted it first", "rule": "G3", "change": { "last_use_ms": 1798690000000, "uses": [{ "delivery": "d1", "at_ms": 1798690000000, "bytes": 400 }], "record": { "by": "person", "items": [{ "id": "1", "kind": "file", "path": "a.jpg", "size": 400, "modified_ms": 5 }] } }, "result": "ask", "why": "asked_before" },
+
+    { "name": "one more at once", "rule": "G3", "change": { "running": ["x1"] }, "result": "accept", "costs": { "deliveries": 1, "bytes": 400 } },
+    { "name": "too many at once", "rule": "G3", "change": { "running": ["x1", "x2"] }, "result": "ask", "why": "at_once" },
+    { "name": "the same delivery runs in another process", "rule": "G3", "change": { "running": ["d1"] }, "result": "ask", "why": "at_once" },
+
+    { "name": "the folder is gone", "rule": "G7", "change": { "folder": "missing" }, "result": "ask", "why": "folder" },
+    { "name": "another folder has its path", "rule": "G7", "change": { "folder": "replaced" }, "result": "ask", "why": "folder" },
+    { "name": "a link has its path", "rule": "G7", "change": { "folder": "link" }, "result": "ask", "why": "folder" },
+    { "name": "it became a folder that a grant refuses", "rule": "G7", "change": { "folder": "refused" }, "result": "ask", "why": "folder" },
+    { "name": "just enough room stays", "rule": "G3", "change": { "free_bytes": 10900, "still_to_write": 500 }, "result": "accept", "costs": { "deliveries": 1, "bytes": 400 } },
+    { "name": "what still has to be written leaves too little room", "rule": "G3", "change": { "free_bytes": 10900, "still_to_write": 501 }, "result": "ask", "why": "free_space" },
+    { "name": "the system does not say how much is free", "rule": "G3", "change": { "free_bytes": null }, "result": "ask", "why": "free_space" },
+
+    { "name": "from another network", "rule": "G8", "change": { "local_path": "none" }, "result": "ask", "why": "not_local" },
+    { "name": "a local path of some seconds ago", "rule": "G8", "change": { "local_path": "before" }, "result": "ask", "why": "not_local" },
+    { "name": "from anywhere, by choice", "rule": "G8", "change": { "local_path": "none", "grant": { "routes": "anywhere" } }, "result": "accept", "costs": { "deliveries": 1, "bytes": 400 } },
+
+    { "name": "of several reasons the first row is shown", "rule": "G3", "change": { "paused": true, "grant": { "revoked": true }, "folder": "missing", "local_path": "none" }, "result": "ask", "why": "paused" }
+  ],
+  "folders": {
+    "home": "people/me",
+    "state": "people/me/apps/state",
+    "links": { "people/me/to-home": "people/me", "people/me/to-inbox": "people/me/inbox" },
+    "cases": [
+      { "folder": "people/me/inbox", "refused": false },
+      { "folder": "people/me/inbox/phone", "refused": false },
+      { "folder": "people/me/to-inbox", "refused": false },
+      { "folder": "people/me/apps/other", "refused": false },
+      { "folder": "people/me/state", "refused": false },
+      { "folder": "people/you", "refused": false },
+      { "folder": "people/me", "refused": true },
+      { "folder": "people/me/inbox/..", "refused": true },
+      { "folder": "people/me/to-home", "refused": true },
+      { "folder": "people", "refused": true },
+      { "folder": "people/me/apps", "refused": true },
+      { "folder": "people/me/apps/state", "refused": true },
+      { "folder": "people/me/apps/state/inside", "refused": true },
+      { "folder": "people/me/.config", "refused": true },
+      { "folder": "people/me/.ssh/new", "refused": true },
+      { "folder": "people/me/work/.git/hooks", "refused": true },
+      { "folder": "/", "refused": true }
+    ]
+  }
+}
