@@ -471,7 +471,8 @@ def cli_and_live(args, *, wait_for=None) -> bool:
     peer = target / "debug" / ("peerdrop.exe" if os.name == "nt" else "peerdrop")
     # They start this build, so they cannot run beside the other Python tests, which run while it is made.
     tests = [
-        f"tests/test_{name}.py" for name in ("app_contract", "pair_matrix", "sidecar", "text_intent", "v2_invitations")
+        f"tests/test_{name}.py"
+        for name in ("app_contract", "command_guide", "pair_matrix", "sidecar", "text_intent", "v2_invitations")
     ]
     ok = step(
         "app and pair tests",

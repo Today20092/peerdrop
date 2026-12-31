@@ -36,7 +36,7 @@ export const docSources: DocSource[] = [
     group: "Start",
     label: "First verified transfer",
     description:
-      "Try the command, embed a peer or test a new implementation. Each path has a prompt and a terminal check.",
+      "Move a file, put a peer into an app or write your own peer. Each job has a prompt for an agent, commands for a terminal and a check.",
   },
   {
     slug: "rust",

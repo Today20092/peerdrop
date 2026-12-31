@@ -65,6 +65,7 @@ The reply says `"state": "arrived"` once the receiver has checked and saved ever
 
 | You want to | Start here |
 | --- | --- |
+| Try it on one computer first, by hand or with an agent | [First verified transfer](docs/protocol/minimal-v2.md): move a file, put a peer into an app, or write your own peer |
 | Add transfers to a Rust program | [Rust library](crates/peerdrop) |
 | Choose a desktop, mobile or browser integration | [Platform guide and transport limits](docs/bindings.md) |
 | Use it from a script or an agent | [`peerdrop` command](crates/peerdrop-cli) |

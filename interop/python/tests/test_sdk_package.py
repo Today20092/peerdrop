@@ -6,6 +6,7 @@
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -29,6 +30,13 @@ spec.loader.exec_module(sdk)
 def test_the_library_and_command_ship_together():
     for path, expected in release_docs.pages().items():
         assert path.read_text("utf-8") == expected, f"refresh {path.name} with interop/python/release_docs.py"
+
+
+def test_the_release_bot_commits_every_page_that_it_refreshes():
+    workflow = (ROOT / ".github/workflows/release-pr.yml").read_text("utf-8")
+    (added,) = re.findall(r"git add -u -- ((?:.*\\\n)*.*)", workflow)
+    pages = {path.relative_to(ROOT).as_posix() for path in release_docs.pages()}
+    assert pages == set(added.replace("\\\n", " ").split())
 
 
 def test_release_pages_require_matching_pre_1_0_versions(tmp_path, monkeypatch):
@@ -55,6 +63,8 @@ def test_release_pages_require_matching_pre_1_0_versions(tmp_path, monkeypatch):
     pages = propose("0.99.1", "0.99.1")
     assert all("0.99.1" in page for page in pages.values())
     assert "tag `v0.99.1`" in pages[tmp_path / "docs/versioning.md"]
+    guide = pages[tmp_path / "docs/protocol/minimal-v2.md"]
+    assert set(re.findall(r"0\.[0-9]+\.[0-9]+", guide)) == {"0.99.1"}
     with pytest.raises(ValueError, match="owner"):
         propose("1.0.0", "1.0.0")
 
