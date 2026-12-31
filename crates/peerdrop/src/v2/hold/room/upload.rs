@@ -363,6 +363,8 @@ struct Batch {
     offset: u64,
     credit: u64,
     dirty: bool,
+    /// The disk refused a sync. A second one may say yes, with those bytes gone.
+    refused: bool,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -506,6 +508,7 @@ impl Stage {
             offset,
             credit: 0,
             dirty: false,
+            refused: false,
         });
         Ok(())
     }
@@ -519,8 +522,14 @@ impl Stage {
         more: bool,
         digest: Option<blake3::Hash>,
     ) -> Result<()> {
+        if b.refused {
+            return Err(StateError::new("upload not saved"));
+        }
         if b.dirty || digest.is_some() {
-            b.output.sync_all().map_err(StateError::new)?;
+            b.output.sync_all().map_err(|e| {
+                b.refused = true;
+                StateError::new(e)
+            })?;
         }
         let mut credit = 0;
         self.update(now, |u, size| {
@@ -748,8 +757,35 @@ mod tests {
             assert_eq!(fs::read(&path).unwrap(), bytes[..50]);
             assert_eq!(start(&state, time).is_ok(), time == now - 1);
         }
+        // The disk may say yes the second time, and the bytes are gone all the same.
         let state = reopen();
         let stage = start(&state, now).unwrap();
+        stage.start(50, now).unwrap();
+        stage.append(&bytes[50..60], now).unwrap();
+        let swap = |output| {
+            let mut batch = lock(&stage.batch);
+            std::mem::replace(&mut batch.as_mut().unwrap().output, output)
+        };
+        // Neither of these can be synced: a file open only for reading on Windows, and a device.
+        let refuses = if cfg!(windows) {
+            path.as_path()
+        } else {
+            "/dev/null".as_ref()
+        };
+        let output = swap(fs::File::open(refuses).unwrap());
+        assert!(stage.sync(now, false, None).is_err());
+        swap(output);
+        assert!(stage.sync(now, true, None).is_err());
+        drop(stage);
+        let shelf = state.shelf().unwrap();
+        assert_eq!(shelf.placed[0].upload.as_ref().unwrap().prefix, 50);
+        drop(shelf);
+        drop(state);
+        assert_eq!(fs::metadata(&path).unwrap().len(), 60);
+        let state = reopen();
+        let stage = start(&state, now).unwrap();
+        // So what was refused is written again, not read back.
+        assert_eq!(fs::metadata(&path).unwrap().len(), 50);
         stage.start(50, now).unwrap();
         stage.append(&bytes[50..], now).unwrap();
         stage.sync(now, true, Some(t)).unwrap();

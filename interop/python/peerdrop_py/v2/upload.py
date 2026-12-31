@@ -72,7 +72,8 @@ class Upload:
         self.path = room.path(p)
         self.size = p["sealed_bytes"]
         self.credit = 0
-        self.dirty = False
+        self.dirty = self.refused = False
+        self._syncing = threading.Lock()  # a cancelled sync goes on in its thread
 
     def _update(self, more=False, digest=None):
         now = self.clock()
@@ -104,9 +105,19 @@ class Upload:
         self.dirty = False
         self.checkpoint_at = time.monotonic()
 
+    def _sync(self):
+        with self._syncing:
+            if self.refused:  # a second try may say yes, with those bytes gone
+                raise OSError("not saved")
+            try:
+                os.fsync(self.file.fileno())
+            except OSError:
+                self.refused = True
+                raise
+
     async def checkpoint(self, more=False, digest=None):
         if self.dirty or digest is not None:
-            await asyncio.to_thread(os.fsync, self.file.fileno())
+            await asyncio.to_thread(self._sync)
         self._update(more, digest)
 
     async def _pace(self, n):
@@ -170,7 +181,7 @@ class Upload:
             await read_file_body(read, header.body_len, item, header.offset, hasher, write)
             await self.checkpoint(digest=hasher.hexdigest())
         except BaseException:
-            if self.name in self.room._writing and (self.dirty or self.credit):
+            if self.name in self.room._writing and not self.refused and (self.dirty or self.credit):
                 saving = asyncio.create_task(self.checkpoint())
                 while not saving.done():  # a `pause` often comes right behind the end of the stream
                     with suppress(asyncio.CancelledError):
