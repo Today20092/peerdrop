@@ -45,7 +45,8 @@ def pytest_runtest_protocol(item):
 
 def waiting(test):
     lines = [f"\nHANG in {test}"]
-    for task in [each for each in gc.get_objects() if isinstance(each, asyncio.Task) and not each.done()]:
+    # Not isinstance: it raises for a weakref.proxy whose object is gone.
+    for task in [each for each in gc.get_objects() if issubclass(type(each), asyncio.Task) and not each.done()]:
         lines.append(f"  {task.get_name()} waits in")
         at = task.get_coro()
         while frame := getattr(at, "cr_frame", None):

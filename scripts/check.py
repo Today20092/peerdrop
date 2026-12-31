@@ -109,7 +109,9 @@ def run_to(out, command, cwd, env, limit):
         return None
     finally:
         if child.returncode is None:
-            os.killpg(child.pid, signal.SIGKILL) if group else child.kill()
+            # macOS answers PermissionError when all of the group has ended and only waits to be collected.
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(child.pid, signal.SIGKILL) if group else child.kill()
             child.wait()
 
 

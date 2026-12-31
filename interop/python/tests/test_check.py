@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import types
+import weakref
 from pathlib import Path
 
 import pytest
@@ -353,6 +354,8 @@ def test_a_hang_says_where_each_task_waits():
             task.cancel()
         return told
 
+    gone = weakref.proxy(lambda: None)  # a dead one must not end the search
     told = asyncio.run(main())
+    del gone
     assert "HANG in test_x" in told
     assert re.search(r"reader waits in\n.*test_check\.py.* in stuck\n.*locks\.py.* in wait\n", told)
