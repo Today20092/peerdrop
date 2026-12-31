@@ -3154,9 +3154,48 @@ fn a_route_is_kept_to_also_when_the_transfer_goes_on_later() {
     );
 }
 
+// Record only the CONNECT targets. Closing the tunnel makes the proxy fail.
+fn proxy_requests(
+    listener: std::net::TcpListener,
+    mut command: Command,
+    relay_host: &str,
+    lookup_host: &str,
+) -> (std::process::Output, bool, bool) {
+    use std::io::Read;
+    let (relay_host, lookup_host) = (relay_host.to_owned(), lookup_host.to_owned());
+    listener.set_nonblocking(true).unwrap();
+    let (stop, done) = mpsc::channel();
+    let capture = std::thread::spawn(move || {
+        let mut relay = false;
+        let mut lookup = false;
+        while matches!(done.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+            let Ok((stream, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
+            let mut line = String::new();
+            if BufReader::new(stream.take(1024))
+                .read_line(&mut line)
+                .is_ok()
+                && line.starts_with("CONNECT ")
+            {
+                relay |= line.contains(&relay_host);
+                lookup |= line.contains(&lookup_host);
+            }
+        }
+        (relay, lookup)
+    });
+    let output = command.output().unwrap();
+    stop.send(()).unwrap();
+    let (relay, lookup) = capture.join().unwrap();
+    (output, relay, lookup)
+}
+
 #[test]
 fn auto_proxy_reaches_relays_and_lookup_without_printing_credentials() {
-    use std::io::Read;
     let machine = Machine::new();
     for (except, expected_relay, expected_lookup) in [
         ("localhost,127.0.0.1", true, true),
@@ -3165,45 +3204,17 @@ fn auto_proxy_reaches_relays_and_lookup_without_printing_credentials() {
     ] {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        listener.set_nonblocking(true).unwrap();
-        // Record only the CONNECT targets. Closing the tunnel makes the proxy fail.
-        let (stop, done) = mpsc::channel();
-        let capture = std::thread::spawn(move || {
-            let mut relay = false;
-            let mut lookup = false;
-            while matches!(done.try_recv(), Err(mpsc::TryRecvError::Empty)) {
-                let Ok((stream, _)) = listener.accept() else {
-                    std::thread::sleep(Duration::from_millis(10));
-                    continue;
-                };
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(1)))
-                    .unwrap();
-                let mut line = String::new();
-                if BufReader::new(stream.take(1024))
-                    .read_line(&mut line)
-                    .is_ok()
-                    && line.starts_with("CONNECT ")
-                {
-                    relay |= line.contains(".relay.n0.iroh.link");
-                    lookup |= line.contains("dns.iroh.link");
-                }
-            }
-            (relay, lookup)
-        });
         let password = "generated-proxy-password";
         let proxy = format!("http://test-user:{password}@{address}");
-        let output = machine
-            .command(&["doctor"])
+        let mut command = machine.command(&["doctor"]);
+        command
             .env("HTTPS_PROXY", &proxy)
             .env("https_proxy", &proxy)
             .env("NO_PROXY", except)
             .env("no_proxy", except)
-            .env_remove("IROH_FORCE_STAGING_RELAYS")
-            .output()
-            .unwrap();
-        stop.send(()).unwrap();
-        let (relay, lookup) = capture.join().unwrap();
+            .env_remove("IROH_FORCE_STAGING_RELAYS");
+        let (output, relay, lookup) =
+            proxy_requests(listener, command, ".relay.n0.iroh.link", "dns.iroh.link");
         for bytes in [&output.stdout, &output.stderr] {
             let text = String::from_utf8_lossy(bytes);
             assert!(!text.contains(password) && !text.contains("test-user"));
@@ -3280,6 +3291,55 @@ fn auto_proxy_failures_do_not_break_direct_sends_or_expose_the_password() {
         assert_eq!(
             std::fs::read(a.path(&into).join("sample")).unwrap(),
             b"contents"
+        );
+    }
+}
+
+#[test]
+fn private_proxy_file_covers_both_services_and_never_uses_the_environment_proxy() {
+    let machine = Machine::new();
+    let listen = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let (owner, ambient, relay, lookup) = (listen(), listen(), listen(), listen());
+    let password = "generated-private-password";
+    let proxy = format!(
+        "http://test-user:{password}@{}",
+        owner.local_addr().unwrap()
+    );
+    let other = format!("http://{}", ambient.local_addr().unwrap());
+    std::fs::write(machine.path("proxy.txt"), format!("{proxy}\r\n")).unwrap();
+    let mut command = machine.command(&[
+        "doctor",
+        "--route-policy",
+        "private_only",
+        "--private-proxy-file",
+        "proxy.txt",
+        "--relay",
+        &format!("https://{}", relay.local_addr().unwrap()),
+        "--lookup",
+        &format!("https://{}/pkarr", lookup.local_addr().unwrap()),
+    ]);
+    command
+        .env("HTTPS_PROXY", &other)
+        .env("https_proxy", &other)
+        .env("NO_PROXY", "")
+        .env("no_proxy", "");
+    let (output, via_relay, via_lookup) = proxy_requests(
+        owner,
+        command,
+        &relay.local_addr().unwrap().to_string(),
+        &lookup.local_addr().unwrap().to_string(),
+    );
+    for bytes in [&output.stdout, &output.stderr] {
+        let text = String::from_utf8_lossy(bytes);
+        assert!(!text.contains(password) && !text.contains("test-user"));
+    }
+    assert!(via_relay && via_lookup);
+    assert_eq!(ended(&output).1["network"]["started"], true);
+    for listener in [ambient, relay, lookup] {
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
         );
     }
 }

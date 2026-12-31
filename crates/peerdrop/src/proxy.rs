@@ -5,6 +5,8 @@ use iroh::RelayUrl;
 use iroh::address_lookup::{N0_DNS_PKARR_RELAY_PROD, N0_DNS_PKARR_RELAY_STAGING};
 use iroh::endpoint::{default_relay_mode, force_staging_infra};
 
+use crate::{Error, Lookup};
+
 // No Debug: the URL can contain credentials.
 pub(crate) enum Proxy {
     Direct,
@@ -47,31 +49,9 @@ pub(crate) fn auto(volunteers: &[RelayUrl]) -> Proxy {
 }
 
 fn choose(text: &str, except: &str, lookup: &str, relays: &[RelayUrl]) -> Proxy {
-    // A lossy matcher can intercept via ALL_PROXY even when it rejected HTTPS_PROXY.
-    let Ok(matcher) = Matcher::builder().https(text).no(except).build_strict() else {
+    let Some((proxy, matcher)) = parse(text, except) else {
         return Proxy::Invalid;
     };
-    // Reject paths before RelayUrl parsing: normalising a path can log the full URL.
-    let (scheme, authority) = text.split_once("://").unwrap_or(("http", text));
-    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
-        || authority
-            .strip_suffix('/')
-            .unwrap_or(authority)
-            .contains(['/', '\\', '?', '#'])
-        || authority.matches('@').count() > 1
-        || text.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
-        return Proxy::Invalid;
-    }
-    let Ok(proxy) = format!("{scheme}://{authority}").parse::<RelayUrl>() else {
-        return Proxy::Invalid;
-    };
-    if proxy.host().is_none()
-        || proxy.port() == Some(0)
-        || (proxy.username().is_empty() && proxy.password().is_some())
-    {
-        return Proxy::Invalid;
-    }
     let uses = |url: &str| {
         url.parse()
             .is_ok_and(|uri| matcher.intercept(&uri).is_some())
@@ -84,6 +64,82 @@ fn choose(text: &str, except: &str, lookup: &str, relays: &[RelayUrl]) -> Proxy 
     } else {
         Proxy::Direct
     }
+}
+
+/// The owner names the proxy, never the environment. One proxy must cover
+/// all web destinations, including when the only one is a lookup.
+pub(crate) fn private(
+    text: &str,
+    relays: &[RelayUrl],
+    lookups: &[Lookup],
+) -> Result<RelayUrl, Error> {
+    let except = variable("NO_PROXY", "no_proxy").unwrap_or_default();
+    let (proxy, matcher) = text
+        .contains("://")
+        .then(|| parse(text, &except))
+        .flatten()
+        .ok_or_else(|| {
+            Error::Invalid("give one HTTP or HTTPS proxy address for the private network".into())
+        })?;
+    let web = lookups.iter().filter_map(|lookup| match lookup {
+        Lookup::Pkarr(url) => Some(url.as_str()),
+        _ => None,
+    });
+    let mut hosts = relays
+        .iter()
+        .map(|relay| relay.as_str())
+        .chain(web)
+        .peekable();
+    if hosts.peek().is_none() {
+        return Err(Error::Invalid(
+            "a private proxy needs a relay or web lookup".into(),
+        ));
+    }
+    for host in hosts {
+        let url: RelayUrl = host
+            .parse()
+            .map_err(|_| Error::Invalid("invalid private server address".into()))?;
+        let uri = url
+            .as_str()
+            .parse()
+            .map_err(|_| Error::Invalid("invalid private server address".into()))?;
+        if matcher.intercept(&uri).is_none() {
+            return Err(Error::Invalid(
+                "the private proxy must cover every relay and web lookup. Check NO_PROXY".into(),
+            ));
+        }
+    }
+    Ok(proxy)
+}
+
+fn parse(text: &str, except: &str) -> Option<(RelayUrl, Matcher)> {
+    // A lossy matcher can intercept via ALL_PROXY even when it rejected HTTPS_PROXY.
+    let matcher = Matcher::builder()
+        .http(text)
+        .https(text)
+        .no(except)
+        .build_strict()
+        .ok()?;
+    // Reject paths before RelayUrl parsing: normalising a path can log the full URL.
+    let (scheme, authority) = text.split_once("://").unwrap_or(("http", text));
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        || authority
+            .strip_suffix('/')
+            .unwrap_or(authority)
+            .contains(['/', '\\', '?', '#'])
+        || authority.matches('@').count() > 1
+        || text.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    let proxy = format!("{scheme}://{authority}").parse::<RelayUrl>().ok()?;
+    if proxy.host().is_none()
+        || proxy.port() == Some(0)
+        || (proxy.username().is_empty() && proxy.password().is_some())
+    {
+        return None;
+    }
+    Some((proxy, matcher))
 }
 
 #[cfg(test)]

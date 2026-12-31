@@ -108,7 +108,21 @@ impl NodeOptions {
     /// Whether a node can start with these and keep to them. [`Node::start`]
     /// checks it too.
     pub fn check(&self) -> Result<(), Error> {
+        self.check_with_private_proxy(None)
+    }
+
+    /// Check the route and optional owner-supplied HTTP(S) proxy before starting.
+    pub fn check_with_private_proxy(&self, proxy: Option<&str>) -> Result<(), Error> {
+        self.validate(proxy).map(drop)
+    }
+
+    fn validate(&self, proxy: Option<&str>) -> Result<Proxy, Error> {
         let keeps = self.internet && self.route_policy == RoutePolicy::PrivateOnly;
+        if proxy.is_some() && !keeps {
+            return Err(Error::Invalid(
+                "a private proxy requires private_only without --local".into(),
+            ));
+        }
         let auto = self.internet && self.route_policy == RoutePolicy::Auto;
         if !self.volunteers.is_empty() && !auto {
             return Err(Error::Invalid(
@@ -129,10 +143,13 @@ impl NodeOptions {
                     .into(),
             ));
         }
-        self.private.relays()?;
-        self.private.check_lookup_proxies()?;
+        let relays = self.private.relays()?;
         self.private.certificates()?;
-        Ok(())
+        if let Some(text) = proxy {
+            return proxy::private(text, &relays, &self.private.lookup).map(Proxy::Use);
+        }
+        self.private.check_lookup_proxies()?;
+        Ok(Proxy::Direct)
     }
 
     fn volunteers(&self) -> Result<Vec<iroh::RelayUrl>, Error> {
@@ -182,7 +199,17 @@ fn https_proxy_is_set() -> bool {
 
 impl Node {
     pub async fn start(options: NodeOptions) -> Result<Self, Error> {
-        let node = Self::start_udp(&options).await?;
+        Self::start_with_private_proxy(options, None).await
+    }
+
+    /// In `private_only`, send every relay and HTTP(S) lookup through the owner's
+    /// proxy URL. A conflict with `NO_PROXY` stops startup. With `None`, behaves
+    /// like [`Self::start`]. Never log the URL or the raw [`Self::endpoint`].
+    pub async fn start_with_private_proxy(
+        options: NodeOptions,
+        proxy: Option<&str>,
+    ) -> Result<Self, Error> {
+        let node = Self::start_udp(&options, proxy).await?;
         #[cfg(feature = "lan-tcp")]
         if options.lan_tcp {
             let fixed = options.port.filter(|port| *port != 0);
@@ -208,7 +235,7 @@ impl Node {
                     let mut pair = async |port| {
                         let tcp = listen(port)?;
                         options.port = Some(tcp.addr()?.port());
-                        let node = Self::start_udp(&options).await?;
+                        let node = Self::start_udp(&options, proxy).await?;
                         Ok::<_, Error>((node, tcp))
                     };
                     let mut bound = pair(0).await;
@@ -236,10 +263,10 @@ impl Node {
         Ok(node)
     }
 
-    async fn start_udp(options: &NodeOptions) -> Result<Self, Error> {
+    async fn start_udp(options: &NodeOptions, private_proxy: Option<&str>) -> Result<Self, Error> {
         let key = options.key.map(|key| SecretKey::from_bytes(&key));
         let policy = options.route_policy;
-        options.check()?;
+        let proxy = options.validate(private_proxy)?;
         let private = &options.private;
         let private_only = policy == RoutePolicy::PrivateOnly;
         let relays = private.relays()?;
@@ -253,7 +280,7 @@ impl Node {
         let proxy = if !relayless && policy == RoutePolicy::Auto {
             proxy::auto(&volunteers)
         } else {
-            Proxy::Direct
+            proxy
         };
         let mut backup = None;
         // Built up from nothing, so that what a policy forbids was never there.
@@ -456,7 +483,7 @@ impl Node {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }
-        let next = Self::start_udp(&options).await;
+        let next = Self::start_udp(&options, None).await;
         if let Some(tcp) = &tcp {
             if next.is_err() {
                 // A handshake may still hold a clone when the caller retries.
