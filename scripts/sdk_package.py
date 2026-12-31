@@ -180,6 +180,7 @@ def node_package(room, version):
         "private": True,
         "exports": "./index.js",
         "types": "./index.d.ts",
+        "engines": {"node": ">=22"},
         "license": "MIT OR Apache-2.0",
     }
     (package / "package.json").write_text(json.dumps(manifest), "utf-8")
@@ -242,7 +243,12 @@ def main():
             built = wheel(room)
             packages.append(built)
             peer = paired(room, built)
-            report["python"] = {**exchange(room, peer, binary.resolve()), "wheel": built.name, **archive(built)}
+            report["python"] = {
+                **exchange(room, peer, binary.resolve()),
+                "runtime": platform.python_version(),
+                "wheel": built.name,
+                **archive(built),
+            }
         if args.node:
             cli = args.node.resolve(strict=True)
             packed = node_package(room, about["version"])

@@ -204,6 +204,16 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv run --frozen playwright install --with-deps chromium
         working-directory: interop/python
+      # tests/test_sdk_package.py compiles, packs and installs the TypeScript client with these.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: site/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: site/pnpm-lock.yaml
+      - run: pnpm --dir site install --frozen-lockfile
       - run: uv run --no-project python scripts/check.py --only python
 
   check-live:
@@ -334,6 +344,16 @@ jobs:
         run: brew list llvm >/dev/null 2>&1 || brew install llvm
       - run: uv run --frozen playwright install --with-deps chromium
         working-directory: interop/python
+      # tests/test_sdk_package.py compiles, packs and installs the TypeScript client with these.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: site/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: site/pnpm-lock.yaml
+      - run: pnpm --dir site install --frozen-lockfile
       - run: uv run --no-project python scripts/check.py --real-timeouts --no-site
       - name: Check the registry packages outside the workspace
         shell: bash
@@ -380,6 +400,9 @@ jobs:
         env:
           SITE_URL: ${{ vars.SITE_URL }}
           PUBLIC_CF_BEACON_TOKEN: ${{ vars.CF_BEACON_TOKEN }}
+      # A change to site/ alone skips check-python, but the TypeScript package is built with the tools of site/.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv run --frozen --project ../interop/python pytest -q ../interop/python/tests/test_sdk_package.py -k node_consumer_installs
 
   # What the change does to each peer's results, rule by rule, against the base revision (#56).
   # docs/protocol/compatibility/README.md says how to read it and how to run it yourself.

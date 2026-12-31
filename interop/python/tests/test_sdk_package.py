@@ -19,6 +19,7 @@ import registry
 import release_docs
 
 ROOT = Path(__file__).resolve().parents[3]
+CI = bool(os.getenv("CI"))  # It has the JavaScript tools, so a test that misses them fails there.
 spec = importlib.util.spec_from_file_location("sdk_package", ROOT / "scripts" / "sdk_package.py")
 assert spec and spec.loader
 sdk = importlib.util.module_from_spec(spec)
@@ -134,7 +135,7 @@ def test_only_the_peer_and_its_metadata_ship_in_the_wheel(tmp_path):
 
 @pytest.fixture(scope="module")
 def node_package(tmp_path_factory):
-    if not shutil.which("pnpm") or not (ROOT / "site/node_modules/tsrs").is_dir():
+    if not CI and (not shutil.which("pnpm") or not (ROOT / "site/node_modules/tsrs").is_dir()):
         pytest.skip("install the locked site tools with pnpm")
     return sdk.node_package(tmp_path_factory.mktemp("consumer"), "0.0.0")
 
@@ -178,6 +179,7 @@ def test_node_client_checks_the_version_of_the_command(tmp_path, reply, outcome)
     node = shutil.which("node")
     # Node 22.18 and later run TypeScript without a build.
     if not node or subprocess.check_output([node, "-p", "process.features.typescript"]).strip() != b"strip":
+        assert not CI, "Node.js 22.18 or later is missing"
         pytest.skip("install Node.js 22.18 or later")
     # `node describe` runs the file of that name.
     (tmp_path / "describe").write_text(f"console.log({json.dumps(json.dumps(reply))})", "utf-8")
