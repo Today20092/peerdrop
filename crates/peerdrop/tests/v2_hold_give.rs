@@ -419,7 +419,7 @@ async def main():
             peer.trust.pin(args[0], [], "a phone")
         elif order == "choose":
             sender, holders = args
-            peer.holds.choose(sender, Choice(tuple(holders), False, 1000) if holders else None)
+            peer.holds.choose(peer.id, sender, Choice(tuple(holders), False, 1000) if holders else None)
         elif order == "settle":
             said = await session.settle_holding()
         elif order == "usable":

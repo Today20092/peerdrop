@@ -15,8 +15,8 @@ from .frames import Malformed
 
 TYPE = "x-peerdrop-hold"
 ANY = "any"
-ROOM = 32  # live permissions of one recipient that a sender keeps
-LIVE = 2  # permissions for one sender and holder that this recipient keeps live
+ROOM = 32  # live permissions of one recipient that a sender keeps, so also the most that it gets
+NAMED = ROOM // 2 - 1  # holders for one sender: with `any`, the newest and the one before it fit the room
 REMEMBERED = 64  # ids of one recipient that were taken back
 
 
@@ -59,6 +59,18 @@ class Choice(NamedTuple):
     max_sealed_bytes: int = 1
     ends_ms: int | None = None
 
+    def valid(self, me: str, sender: str) -> bool:
+        """Whether this peer, `me`, can sign all of it for `sender`, and `sender` has room for it."""
+        return (
+            all(hold._peer(id) for id in (me, sender, *self.holders))
+            and me not in (sender, *self.holders)
+            and sender not in self.holders
+            and len(self.holders) <= NAMED
+            and hold._integer(self.max_sealed_bytes)
+            and self.max_sealed_bytes > 0
+            and (self.ends_ms is None or hold._integer(self.ends_ms))
+        )
+
     def permits(self, given: dict) -> bool:
         named = self.any if given["holder"] == ANY else given["holder"] in self.holders
         in_time = self.ends_ms is None or given["expires_at_ms"] <= self.ends_ms
@@ -85,9 +97,12 @@ class Holding(Records):
             p["ended"] = p["ended"] or not (choice and choice.permits(p))
         self._write("given", {"choices": {s: c._asdict() for s, c in choices.items()}, "permissions": permissions})
 
-    def choose(self, sender: str, choice: Choice | None):
-        """What the person lets `sender` do; None turns it off. Every permission that allows more has
-        ended when this returns. Then `Session.settle_holding` tells the sender."""
+    def choose(self, me: str, sender: str, choice: Choice | None):
+        """What the person of this peer, `me`, lets `sender` do; None turns it off. Every permission that
+        allows more has ended when this returns. Then `Session.settle_holding` tells the sender. Invalid,
+        with nothing changed, for a choice that no permission could say."""
+        if choice and not choice.valid(me, sender):
+            raise hold.Invalid("choice")
         choices, permissions = self._given(now_ms())
         choices.pop(sender, None)
         if choice:
@@ -120,8 +135,8 @@ class Holding(Records):
 
     def due(self, seed: bytes, recipient: str, sender: str, findable: bool, now=None) -> list[dict]:
         """The requests for `sender`: each permission that was taken back, then the newest one for each
-        holder, signed and stored here if it is missing or half of its life is over. `findable`: whether
-        the route policy lets a holder that this peer does not know find it."""
+        holder, signed and stored here if it is missing or has less than half of the longest life left.
+        `findable`: whether the route policy lets a holder that this peer does not know find it."""
         now = now_ms() if now is None else now
         choices, permissions = self._given(now)
         requests = [
@@ -143,7 +158,9 @@ class Holding(Records):
                 hold.sign_permission(seed, made)  # refuses what a reader would refuse, before it is stored
                 mine.append(made._asdict() | {"ended": False})
                 permissions.append(mine[-1])
-                for old in mine[:-LIVE]:  # so that all of them fit the room of a sender
+                live = [p for p in permissions if p["sender"] == sender and not p["ended"]]
+                if len(live) > ROOM:  # ends the oldest that a newer one replaced
+                    old = next(p for i, p in enumerate(live) if any(q["holder"] == p["holder"] for q in live[i + 1 :]))
                     old["ended"] = True
                     requests.append(_said("revoke", permission_id=old["permission_id"]))
             newest += mine[-1:]
@@ -155,7 +172,7 @@ class Holding(Records):
 
     @staticmethod
     def _is_stale(p, choice, ends, now) -> bool:
-        half_over = 2 * (p["expires_at_ms"] - now) < p["expires_at_ms"] - p["signed_ms"]
+        half_over = 2 * (p["expires_at_ms"] - now) < hold.MAX_LIFE_MS
         return (
             p["max_sealed_bytes"] != choice.max_sealed_bytes
             or p["signed_ms"] > now + hold.MAX_AHEAD_MS  # the clock was set back, and no sender takes it

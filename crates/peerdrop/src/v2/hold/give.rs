@@ -19,13 +19,12 @@ use crate::state::{Result, State, StateError, lock};
 use crate::v2::{PairedPeer, Trust};
 use crate::wire::valid_id;
 
-/// The most holders that a person can name for one sender. With `any`, and
-/// [`MAX_LIVE`] permissions for each, they fit the 32 that a sender keeps.
+/// The most holders that a person can name for one sender. With `any`, the
+/// newest permission for each and the one before it, under which a file may be
+/// on its way, fit the 32 that a sender keeps.
 pub const MAX_HOLDERS: usize = 15;
-/// The most live permissions for one sender and holder: the newest, and the one
-/// before it, under which a file may be on its way.
-const MAX_LIVE: usize = 2;
-/// The most live permissions of one recipient that a sender keeps.
+/// The most live permissions of one recipient that a sender keeps, so also the
+/// most that a recipient keeps live for one sender.
 const MAX_TAKEN: usize = 32;
 /// The most ids of one recipient that a sender remembers as taken back.
 const MAX_REVOKED: usize = 64;
@@ -290,11 +289,10 @@ impl Book {
         for holder in holders {
             let lasts = self.newest(sender, holder).is_some_and(|newest| {
                 let left = newest.expires_at_ms.saturating_sub(now_ms);
-                let life = newest.expires_at_ms - newest.signed_ms;
                 newest.max_sealed_bytes == choice.max_sealed_bytes
                     // A clock that was set back would make a sender refuse it.
                     && newest.signed_ms <= now_ms.saturating_add(MAX_AHEAD_MS)
-                    && (left >= life / 2 || newest.expires_at_ms >= expires_at_ms)
+                    && (left >= MAX_LIFE_MS / 2 || newest.expires_at_ms >= expires_at_ms)
             });
             if !lasts && expires_at_ms > now_ms {
                 self.given.push(Given {
@@ -306,10 +304,19 @@ impl Book {
                     expires_at_ms,
                     ended: false,
                 });
-                let live = self.given.iter_mut().rev().filter(|given| {
-                    !given.ended && given.sender == sender && given.holder == *holder
-                });
-                live.skip(MAX_LIVE).for_each(|given| given.ended = true);
+                self.make_room(sender);
+            }
+        }
+    }
+
+    /// Beyond what `sender` keeps, ends the oldest that a newer one replaced.
+    fn make_room(&mut self, sender: &str) {
+        let live = |g: &&mut Given| !g.ended && g.sender == sender;
+        let mut live: Vec<_> = self.given.iter_mut().filter(live).collect();
+        if live.len() > MAX_TAKEN {
+            let replaced = |i: &usize| live[i + 1..].iter().any(|g| g.holder == live[*i].holder);
+            if let Some(oldest) = (0..live.len()).find(replaced) {
+                live[oldest].ended = true;
             }
         }
     }
@@ -684,6 +691,33 @@ mod tests {
         // A clock that was set back: a sender would refuse the newest.
         let set_back = hears(&state, S, true, start + DAY);
         assert_eq!(set_back[0].signed_ms, start + DAY);
+    }
+
+    #[test]
+    fn a_later_end_is_signed_at_once() {
+        let state = State::new(Memory::default());
+        let (mut on, start) = (choice(&[H], false), now_ms());
+        on.ends_ms = Some(start + 2 * DAY);
+        let short = Some(on.clone());
+        state.choose_holders(&id(R), &id(S), short).unwrap();
+        let ends = |heard: Vec<Permission>| heard[0].expires_at_ms;
+        assert_eq!(ends(hears(&state, S, true, start)), start + 2 * DAY);
+        on.ends_ms = None;
+        state.choose_holders(&id(R), &id(S), Some(on)).unwrap();
+        assert_eq!(ends(hears(&state, S, true, start)), start + 90 * DAY);
+    }
+
+    #[test]
+    fn a_renewal_leaves_the_older_ones_valid() {
+        let state = State::new(Memory::default());
+        let (mut on, start) = (choice(&[H], false), now_ms());
+        for (size, day) in [(1, 0), (2, 1), (2, 47)] {
+            on.max_sealed_bytes = size;
+            let chosen = Some(on.clone());
+            state.choose_holders(&id(R), &id(S), chosen).unwrap();
+            hears(&state, S, true, start + day * DAY);
+        }
+        assert_eq!(live(&state).len(), 3);
     }
 
     #[test]

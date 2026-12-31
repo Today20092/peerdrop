@@ -82,7 +82,7 @@ def test_a_permission_is_given_and_taken_back(tmp_path, recipient_connects):
                 at_s, at_r = await meet(s, r)
             assert await at_r.settle_holding()
             assert holders(sender, recipient) == []
-            recipient.holds.choose(sender.id, Choice((H,), True, GIB))
+            recipient.holds.choose(recipient.id, sender.id, Choice((H,), True, GIB))
             assert not await at_r.settle_holding()  # nobody that this sender knows
             assert not (tmp_path / "s/holding").exists()
             pair(sender, recipient)
@@ -91,11 +91,11 @@ def test_a_permission_is_given_and_taken_back(tmp_path, recipient_connects):
             given = sender.holds.usable(recipient.id)
             assert await at_r.settle_holding()
             assert sender.holds.usable(recipient.id) == given
-            recipient.holds.choose(sender.id, Choice((H,), False, GIB))
+            recipient.holds.choose(recipient.id, sender.id, Choice((H,), False, GIB))
             assert [recipient.holds.is_permitted(p.permission_id, H) for p in given] == [True, False]
             assert await at_r.settle_holding()
             assert holders(sender, recipient) == [H]
-            recipient.holds.choose(sender.id, None)
+            recipient.holds.choose(recipient.id, sender.id, None)
             assert await at_r.settle_holding()
             assert holders(sender, recipient) == []
             await (at_r if recipient_connects else at_s).end()
@@ -107,7 +107,7 @@ def test_a_peer_without_the_experiment_sees_none_of_it(tmp_path):
     async def go():
         async with device(tmp_path / "r") as r, device(tmp_path / "s", False) as s:
             pair(s[0], r[0])
-            r[0].holds.choose(s[0].id, Choice((H,), False, GIB))
+            r[0].holds.choose(r[0].id, s[0].id, Choice((H,), False, GIB))
             ours, _ = await meet(r, s)
             with pytest.raises(Unsupported):
                 await ours.settle_holding()
@@ -124,7 +124,7 @@ def test_a_peer_without_the_experiment_sees_none_of_it(tmp_path):
 
 def test_any_is_left_out_under_another_policy_than_auto(tmp_path):
     kept = Holding(tmp_path)
-    kept.choose(S, Choice((H,), True, GIB))
+    kept.choose(R, S, Choice((H,), True, GIB))
     assert [p.holder for p in heard(kept, findable=False)] == [H]
     assert [p.holder for p in heard(kept)] == [H, "any"]
     assert [p.holder for p in heard(kept, findable=False)] == [H]
@@ -156,13 +156,13 @@ class Counting(Holding):
 
 ALL = Choice((H, H2), True, GIB)
 ACTS = {
-    "S off": (lambda k, now: k.choose(S, None), 6, 0),
-    "any off": (lambda k, now: k.choose(S, ALL._replace(any=False)), 2, 0),
-    "one holder off": (lambda k, now: k.choose(S, ALL._replace(holders=(H2,))), 2, 0),
+    "S off": (lambda k, now: k.choose(R, S, None), 6, 0),
+    "any off": (lambda k, now: k.choose(R, S, ALL._replace(any=False)), 2, 0),
+    "one holder off": (lambda k, now: k.choose(R, S, ALL._replace(holders=(H2,))), 2, 0),
     "S unpaired": (lambda k, now: k.end_trust(S), 6, 0),
     "H unpaired": (lambda k, now: k.end_trust(H), 2, 2),
-    "smaller": (lambda k, now: k.choose(S, ALL._replace(max_sealed_bytes=GIB - 1)), 6, 0),
-    "an earlier end": (lambda k, now: k.choose(S, ALL._replace(ends_ms=now + 60 * DAY)), 3, 0),
+    "smaller": (lambda k, now: k.choose(R, S, ALL._replace(max_sealed_bytes=GIB - 1)), 6, 0),
+    "an earlier end": (lambda k, now: k.choose(R, S, ALL._replace(ends_ms=now + 60 * DAY)), 3, 0),
 }
 
 
@@ -172,7 +172,7 @@ def test_each_act_ends_every_live_permission_in_its_row(tmp_path, name):
     now = holding.now_ms()
     kept = Holding(tmp_path)
     for sender in (S, OTHER):  # each with two live permissions for each of three holders
-        kept.choose(sender, ALL)
+        kept.choose(R, sender, ALL)
         assert len(heard(kept, sender, now - 50 * DAY)) == len(heard(kept, sender, now)) == 3
     kept = Counting(tmp_path)
     act(kept, now)
@@ -183,7 +183,7 @@ def test_each_act_ends_every_live_permission_in_its_row(tmp_path, name):
 
 def test_it_signs_again_only_after_half_of_the_time(tmp_path):
     kept, start = Holding(tmp_path), holding.now_ms()
-    kept.choose(S, Choice((H,), False, GIB))
+    kept.choose(R, S, Choice((H,), False, GIB))
     first = heard(kept, now=start)
     assert first[0].expires_at_ms == start + 90 * DAY
     assert heard(kept, now=start + 45 * DAY) == first
@@ -191,11 +191,49 @@ def test_it_signs_again_only_after_half_of_the_time(tmp_path):
     assert second != first and second[0].holder == H
     # Never past the end that the person set.
     ends = start + DAY
-    kept.choose(S, Choice((H,), False, GIB, ends))
+    kept.choose(R, S, Choice((H,), False, GIB, ends))
     last = heard(kept, now=start + 1)
     assert last[0].expires_at_ms == ends
     assert heard(kept, now=ends - 1) == last
     assert heard(kept, now=ends) == []
+
+
+def test_a_later_end_is_signed_at_once(tmp_path):
+    kept, now = Holding(tmp_path), holding.now_ms()
+    kept.choose(R, S, Choice((H,), False, GIB, now + 2 * DAY))
+    assert heard(kept, now=now)[0].expires_at_ms == now + 2 * DAY
+    kept.choose(R, S, Choice((H,), False, GIB))
+    assert heard(kept, now=now)[0].expires_at_ms == now + 90 * DAY
+
+
+def test_a_renewal_leaves_the_older_ones_valid(tmp_path):
+    kept, start = Holding(tmp_path), holding.now_ms()
+    ids = []
+    for size, day in ((1, 0), (2, 1), (2, 47)):
+        kept.choose(R, S, Choice((H,), False, size))
+        ids += [p.permission_id for p in heard(kept, now=start + day * DAY)]
+    assert len(set(ids)) == 3 and all(kept.is_permitted(id, H) for id in ids)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        Choice((H,), False, 0),
+        Choice((H,), False, 2**53),
+        Choice((H,), False, GIB, -1),
+        Choice((R,), False, GIB),
+        Choice((S,), False, GIB),
+        Choice(("any",), False, GIB),
+        Choice(tuple(hold._public(bytes([n]) * 32) for n in range(10, 26)), False, GIB),
+    ],
+)
+def test_a_choice_that_no_permission_could_say_changes_nothing(tmp_path, bad):
+    kept = Holding(tmp_path)
+    kept.choose(R, S, Choice((H,), False, GIB))
+    given = heard(kept)
+    with pytest.raises(hold.Invalid):
+        kept.choose(R, S, bad)
+    assert heard(kept) == given and kept.is_permitted(given[0].permission_id, H)
 
 
 @pytest.mark.parametrize("after", [False, True])
@@ -215,13 +253,13 @@ def test_a_process_may_die_at_every_write(tmp_path, name, after):
             for one in (kept, sender_kept):
                 one.dies_at, one.at, one.after = nth, name, after
             try:
-                kept.choose(S, choice)
+                kept.choose(R, S, choice)
                 settle(kept, sender_kept)
             except KeyboardInterrupt:
                 deaths += 1
                 if choice:  # whatever the sender has, the recipient knows
                     assert all(Holding(r).is_permitted(p.permission_id, H) for p in Holding(s).usable(R))
-                Holding(r).choose(S, choice)
+                Holding(r).choose(R, S, choice)
                 settle(Holding(r), Holding(s))
             assert len(Holding(s).usable(R)) == bool(choice)
     assert deaths >= 2
@@ -239,12 +277,12 @@ def test_a_record_that_cannot_be_read_does_not_stop_unpairing(tmp_path):
 
 def test_an_unpaired_peer_is_refused(tmp_path):
     kept = Holding(tmp_path)
-    kept.choose(S, Choice((), True, GIB))
+    kept.choose(R, S, Choice((), True, GIB))
     id = heard(kept)[0].permission_id
     assert kept.is_permitted(id, H, lambda peer: peer == H2)
     assert not kept.is_permitted(id, H, lambda peer: peer == H)
     assert not kept.is_permitted(id, H, lambda peer: peer == S)
-    kept.choose(S, Choice((H,), False, GIB))
+    kept.choose(R, S, Choice((H,), False, GIB))
     assert not kept.is_permitted(heard(kept)[0].permission_id, H2)
 
 
@@ -252,7 +290,7 @@ def test_a_size_raised_again_and_again_always_fits_the_sender(tmp_path):
     recipient, sender = Holding(tmp_path / "r"), Holding(tmp_path / "s")
     many = tuple(hold._public(bytes([n]) * 32) for n in range(10, 25))
     for size in range(1, 6):
-        recipient.choose(S, Choice(many, True, size))
+        recipient.choose(R, S, Choice(many, True, size))
         for request in recipient.due(SEED, R, S, True):
             assert recipient.settled(request, sender.answer(request, S, R, True))
         usable = sender.usable(R)

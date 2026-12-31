@@ -167,7 +167,8 @@ count for the session and its address under the limits of §9.1 for strangers, w
 #### Taking it back
 
 A renewal leaves the older permission valid until it expires, so R can have several live ones for
-one S. R stores for each ID its S, its holder or `any`, its size and its end. Each act ends **every** live
+one S. Only beyond the 32 that S has room for, R ends the oldest that a newer one for the same holder
+replaced. R stores for each ID its S, its holder or `any`, its size and its end. Each act ends **every** live
 ID in its row, not only the newest:
 
 | R's person | Ends these live permissions |
