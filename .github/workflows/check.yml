@@ -1,14 +1,18 @@
 name: check
 
 # Required status check on main: `ci-ok`.
-# PRs run fast path-filtered checks (secrets + Linux check + site + protocol compatibility when touched).
-# Windows/macOS cross-OS checks run on the newest code push to main, nightly, or when a PR carries the `full-ci` label.
+# Draft PRs run only the cheap jobs (`changes`, `secrets`, `lint`, `site`) and fail `ci-ok` until
+# marked ready for review (or labelled `full-ci`), so a draft's `ci-ok` never counts for the ready head.
+# Ready PRs run Linux checks side by side (`check-rust`, `check-python`, `check-browser`, `check-api`)
+# plus parallel `compatibility-head`/`compatibility-base` on protocol PRs.
+# Windows/macOS cross-OS checks run on the newest code push to main, nightly, or PRs carrying `full-ci`.
 on:
   push:
     branches: [main]
     # site.yml builds these. A run for them would replace a waiting run for code, then skip its checks.
     paths-ignore: ["site/**", "brand/**"]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   schedule:
     - cron: "17 7 * * *"
   workflow_dispatch:
@@ -33,6 +37,8 @@ jobs:
       code: ${{ steps.summary.outputs.code }}
       protocol: ${{ steps.summary.outputs.protocol }}
       site: ${{ steps.summary.outputs.site }}
+      draft: ${{ steps.summary.outputs.draft }}
+      full: ${{ steps.summary.outputs.full }}
     steps:
       - if: github.event_name == 'push'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -73,6 +79,8 @@ jobs:
           FILTER_CODE: ${{ steps.filter.outputs.code }}
           FILTER_PROTOCOL: ${{ steps.filter.outputs.protocol }}
           FILTER_SITE: ${{ steps.filter.outputs.site }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
+          HAS_FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
         run: |
           if [ "$EVENT_NAME" = "schedule" ] || [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
@@ -82,6 +90,17 @@ jobs:
             echo "code=${FILTER_CODE:-false}" >> "$GITHUB_OUTPUT"
             echo "protocol=${FILTER_PROTOCOL:-false}" >> "$GITHUB_OUTPUT"
             echo "site=${FILTER_SITE:-false}" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$PR_DRAFT" = "true" ]; then
+            echo "draft=true" >> "$GITHUB_OUTPUT"
+            if [ "$HAS_FULL_CI" = "true" ]; then
+              echo "full=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "full=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "draft=false" >> "$GITHUB_OUTPUT"
+            echo "full=true" >> "$GITHUB_OUTPUT"
           fi
 
   secrets:
@@ -93,29 +112,117 @@ jobs:
           persist-credentials: false
       - run: python3 scripts/check_secrets.py
 
-  check-linux:
+  lint:
     needs: [changes]
     if: needs.changes.outputs.code == 'true' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-latest
-    # Without a cache, the check alone took 41 minutes on Linux once the command had a relay in it.
-    timeout-minutes: 75
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt && rustup default stable
+        shell: bash
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv run --no-project python scripts/check.py --only lint
+
+  check-rust:
+    needs: [changes]
+    if: >-
+      needs.changes.outputs.full == 'true' &&
+      (needs.changes.outputs.code == 'true' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown && rustup default stable
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
         shell: bash
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Only main's cache serves every branch. One of 2.3 GB per pull request pushed it out of the 10 GB.
+          # Only main's cache serves every branch. One of 2+ GB per pull request pushed it out of the 10 GB.
+          shared-key: check-linux
           save-if: ${{ github.event_name != 'pull_request' }}
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
-          tool: nextest,cargo-semver-checks@0.52.0
+          tool: nextest
+      - run: uv run --no-project python scripts/check.py --real-timeouts --only rust
+
+  check-python:
+    needs: [changes]
+    if: >-
+      needs.changes.outputs.full == 'true' &&
+      (needs.changes.outputs.code == 'true' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+        shell: bash
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: check-linux
+          save-if: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv run --no-project python scripts/check.py --real-timeouts --only python
+
+  check-browser:
+    needs: [changes]
+    if: >-
+      needs.changes.outputs.full == 'true' &&
+      (needs.changes.outputs.code == 'true' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy --target wasm32-unknown-unknown && rustup default stable
+        shell: bash
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Separate wasm32 cache: check-rust no longer builds wasm, so sharing check-linux would miss wasm deps.
+          shared-key: check-browser
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang llvm
+      - run: uv run --frozen playwright install --with-deps chromium
+        working-directory: interop/python
+      - run: uv run --no-project python scripts/check.py --only browser
+
+  check-api:
+    needs: [changes]
+    if: >-
+      needs.changes.outputs.full == 'true' &&
+      (needs.changes.outputs.code == 'true' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+        shell: bash
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: check-linux
+          save-if: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        with:
+          tool: cargo-semver-checks@0.52.0
       - name: Check the public Rust API against the latest published library
         # Update this toolchain with cargo-semver-checks. It reads rustdoc's unstable JSON.
         env:
@@ -123,9 +230,7 @@ jobs:
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           cargo semver-checks --package peerdrop
-      - run: uv run --frozen playwright install --with-deps chromium
-        working-directory: interop/python
-      - run: uv run --no-project python scripts/check.py --real-timeouts --no-site
+      - run: uv run --no-project python scripts/check.py --only benches
       - name: Check the registry packages outside the workspace
         shell: bash
         run: |
@@ -146,6 +251,7 @@ jobs:
   check-cross-os:
     needs: [changes]
     if: >-
+      needs.changes.outputs.full == 'true' &&
       (needs.changes.outputs.code == 'true' || contains(github.event.pull_request.labels.*.name, 'full-ci')) &&
       (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     strategy:
@@ -163,6 +269,8 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown && rustup default stable
         shell: bash
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
@@ -221,39 +329,111 @@ jobs:
 
   # What the change does to each peer's results, rule by rule, against the base revision (#56).
   # docs/protocol/compatibility/README.md says how to read it and how to run it yourself.
-  compatibility:
+  compatibility-head:
     needs: [changes]
     if: >-
       github.event_name == 'pull_request' &&
+      needs.changes.outputs.full == 'true' &&
       (needs.changes.outputs.protocol == 'true' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: "0"
-      BASE: ${{ github.event.pull_request.base.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
       - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: check-linux
+          save-if: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang llvm
       - run: uv run --frozen playwright install --with-deps chromium
         working-directory: interop/python
       - name: Reports of the change
         run: uv run --frozen --project interop/python python interop/python/compatibility.py --out "$RUNNER_TEMP/head" --browser
-      - name: Reports of the base revision
+      # Reports only: published() refuses paths, addresses, tokens and peer ids.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compatibility-head
+          path: ${{ runner.temp }}/head/*.json
+          retention-days: 1
+
+  compatibility-base:
+    needs: [changes]
+    if: >-
+      (github.event_name == 'pull_request' &&
+       needs.changes.outputs.full == 'true' &&
+       (needs.changes.outputs.protocol == 'true' || contains(github.event.pull_request.labels.*.name, 'full-ci'))) ||
+      (github.event_name == 'push' && needs.changes.outputs.code == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - id: base-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/base
+          key: compat-base-v1-${{ runner.os }}-${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.sha }}
+      - if: steps.base-cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+      - if: steps.base-cache.outputs.cache-hit != 'true'
+        run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
+      - if: steps.base-cache.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: check-linux
+          save-if: false
+      - if: steps.base-cache.outputs.cache-hit != 'true'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - if: steps.base-cache.outputs.cache-hit != 'true'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang llvm
+      - if: steps.base-cache.outputs.cache-hit != 'true'
+        run: uv run --frozen playwright install --with-deps chromium
+        working-directory: interop/python
+      - if: steps.base-cache.outputs.cache-hit != 'true'
+        name: Reports of the base revision
         run: |
-          git worktree add "$RUNNER_TEMP/base-src" "$BASE"
-          cd "$RUNNER_TEMP/base-src"
           if grep -q -- '--browser' interop/python/compatibility.py; then
-            CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" uv run --frozen --project interop/python python interop/python/compatibility.py --out "$RUNNER_TEMP/base" --browser
+            uv run --frozen --project interop/python python interop/python/compatibility.py --out "$RUNNER_TEMP/base" --browser
           else
             echo "::warning::The base revision cannot make reports, so its published ones are compared. Each names its own commit."
-            mkdir "$RUNNER_TEMP/base" && cp docs/protocol/compatibility/*.json "$RUNNER_TEMP/base/"
+            mkdir -p "$RUNNER_TEMP/base" && cp docs/protocol/compatibility/*.json "$RUNNER_TEMP/base/"
           fi
+      - if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compatibility-base
+          path: ${{ runner.temp }}/base/*.json
+          retention-days: 1
+
+  compatibility:
+    needs: [changes, compatibility-head, compatibility-base]
+    if: >-
+      github.event_name == 'pull_request' &&
+      needs.changes.outputs.full == 'true' &&
+      (needs.changes.outputs.protocol == 'true' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: compatibility-head
+          path: ${{ runner.temp }}/head
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: compatibility-base
+          path: ${{ runner.temp }}/base
       - name: Compare
         run: uv run --frozen --project interop/python python interop/python/compare.py "$RUNNER_TEMP/base" "$RUNNER_TEMP/head" --evidence "$RUNNER_TEMP/evidence/compatibility.json" --summary "$RUNNER_TEMP/evidence/summary.md"
       - if: always()
@@ -271,22 +451,47 @@ jobs:
 
   ci-ok:
     name: ci-ok
-    needs: [changes, secrets, check-linux, check-cross-os, site, compatibility]
+    needs:
+      - changes
+      - secrets
+      - site
+      - lint
+      - check-rust
+      - check-python
+      - check-browser
+      - check-api
+      - check-cross-os
+      - compatibility-head
+      - compatibility-base
+      - compatibility
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Verify required checks
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
+          HAS_FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          CODE: ${{ needs.changes.outputs.code }}
+          PROTOCOL: ${{ needs.changes.outputs.protocol }}
+          SITE_CHANGED: ${{ needs.changes.outputs.site }}
+          FULL: ${{ needs.changes.outputs.full }}
           CHANGES: ${{ needs.changes.result }}
           SECRETS: ${{ needs.secrets.result }}
-          CHECK_LINUX: ${{ needs.check-linux.result }}
-          CHECK_CROSS_OS: ${{ needs.check-cross-os.result }}
           SITE: ${{ needs.site.result }}
+          LINT: ${{ needs.lint.result }}
+          CHECK_RUST: ${{ needs.check-rust.result }}
+          CHECK_PYTHON: ${{ needs.check-python.result }}
+          CHECK_BROWSER: ${{ needs.check-browser.result }}
+          CHECK_API: ${{ needs.check-api.result }}
+          CHECK_CROSS_OS: ${{ needs.check-cross-os.result }}
+          COMPATIBILITY_HEAD: ${{ needs.compatibility-head.result }}
+          COMPATIBILITY_BASE: ${{ needs.compatibility-base.result }}
           COMPATIBILITY: ${{ needs.compatibility.result }}
         run: |
           set -eu
-          echo "changes=$CHANGES secrets=$SECRETS check-linux=$CHECK_LINUX check-cross-os=$CHECK_CROSS_OS site=$SITE compatibility=$COMPATIBILITY"
+          echo "changes=$CHANGES secrets=$SECRETS site=$SITE lint=$LINT check-rust=$CHECK_RUST check-python=$CHECK_PYTHON check-browser=$CHECK_BROWSER check-api=$CHECK_API check-cross-os=$CHECK_CROSS_OS compatibility-head=$COMPATIBILITY_HEAD compatibility-base=$COMPATIBILITY_BASE compatibility=$COMPATIBILITY"
           for req in CHANGES SECRETS; do
             val="$(eval printf '%s' "\$$req")"
             if [ "$val" != "success" ]; then
@@ -294,11 +499,51 @@ jobs:
               exit 1
             fi
           done
-          for opt in CHECK_LINUX CHECK_CROSS_OS SITE COMPATIBILITY; do
+          for opt in SITE LINT CHECK_RUST CHECK_PYTHON CHECK_BROWSER CHECK_API CHECK_CROSS_OS COMPATIBILITY_HEAD COMPATIBILITY_BASE COMPATIBILITY; do
             val="$(eval printf '%s' "\$$opt")"
             if [ "$val" != "success" ] && [ "$val" != "skipped" ]; then
               echo "FAIL: job $opt ended with $val"
               exit 1
             fi
           done
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$PR_DRAFT" = "true" ] && [ "$HAS_FULL_CI" != "true" ]; then
+            echo "FAIL: draft PR deferred full checks; mark ready for review (or add full-ci) so ci-ok can pass"
+            exit 1
+          fi
+          if [ "$FULL" != "true" ]; then
+            echo "FAIL: full checks did not run (full=$FULL)"
+            exit 1
+          fi
+          if [ "$CODE" = "true" ] || [ "$HAS_FULL_CI" = "true" ]; then
+            for job in LINT CHECK_RUST CHECK_PYTHON CHECK_BROWSER CHECK_API; do
+              val="$(eval printf '%s' "\$$job")"
+              if [ "$val" != "success" ]; then
+                echo "FAIL: expected $job to pass for code change, got $val"
+                exit 1
+              fi
+            done
+          fi
+          if [ "$EVENT_NAME" = "pull_request" ] && { [ "$PROTOCOL" = "true" ] || [ "$HAS_FULL_CI" = "true" ]; }; then
+            for job in COMPATIBILITY_HEAD COMPATIBILITY_BASE COMPATIBILITY; do
+              val="$(eval printf '%s' "\$$job")"
+              if [ "$val" != "success" ]; then
+                echo "FAIL: expected $job to pass for protocol change, got $val"
+                exit 1
+              fi
+            done
+          fi
+          if [ "$EVENT_NAME" = "push" ] && [ "$CODE" = "true" ] && [ "$COMPATIBILITY_BASE" != "success" ]; then
+            echo "FAIL: expected COMPATIBILITY_BASE to pass on main push, got $COMPATIBILITY_BASE"
+            exit 1
+          fi
+          if [ "$SITE_CHANGED" = "true" ] && [ "$SITE" != "success" ]; then
+            echo "FAIL: expected SITE to pass for site change, got $SITE"
+            exit 1
+          fi
+          if { [ "$CODE" = "true" ] || [ "$HAS_FULL_CI" = "true" ]; } && { [ "$EVENT_NAME" != "pull_request" ] || [ "$HAS_FULL_CI" = "true" ]; }; then
+            if [ "$CHECK_CROSS_OS" != "success" ]; then
+              echo "FAIL: expected CHECK_CROSS_OS to pass, got $CHECK_CROSS_OS"
+              exit 1
+            fi
+          fi
           echo "ok: all triggered CI jobs passed"

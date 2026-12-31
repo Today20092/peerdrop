@@ -1,6 +1,7 @@
 """scripts/check.py when a build fails: ticket 7 of docs/audits/2026-12-15-peerdrop.md."""
 
 import importlib.util
+import re
 import types
 from pathlib import Path
 
@@ -165,3 +166,110 @@ def test_a_changed_crate_brings_the_crates_that_use_it(tmp_path):
     assert check.changed_crates(["crates/a-b/src/lib.rs"], tmp_path) == ["a-b", "c"]
     assert check.changed_crates(["crates/a/src/lib.rs"], tmp_path) == ["a"]
     assert check.changed_crates(["docs/x.md"], tmp_path) == []
+
+
+def _parse_workflow_jobs(workflow_text: str) -> dict[str, str]:
+    """Splits a GitHub Actions workflow's `jobs:` section into `{job_id: body}` without PyYAML."""
+    match = re.search(r"^jobs:\n", workflow_text, re.M)
+    assert match, "workflow has no jobs: section"
+    tail = workflow_text[match.end() :]
+    headers = list(re.finditer(r"^  ([a-z0-9][a-z0-9_-]*):\n", tail, re.M))
+    jobs: dict[str, str] = {}
+    for index, header in enumerate(headers):
+        end = headers[index + 1].start() if index + 1 < len(headers) else len(tail)
+        jobs[header.group(1)] = tail[header.end() : end]
+    return jobs
+
+
+def _workflow_only_parts(jobs: dict[str, str]) -> set[str]:
+    """Every `--only <part>` invoked on `scripts/check.py` by a Linux job in check.yml."""
+    parts: set[str] = set()
+    for body in jobs.values():
+        for match in re.finditer(r"scripts/check\.py[^\n]*--only\s+([a-z0-9_-]+)", body):
+            parts.add(match.group(1))
+    return parts
+
+
+def _uncovered_parts(parts: tuple[str, ...], workflow_text: str) -> set[str]:
+    jobs = _parse_workflow_jobs(workflow_text)
+    return set(parts) - _workflow_only_parts(jobs)
+
+
+def test_every_check_part_is_run_by_a_ci_job_and_unknown_parts_fail():
+    workflow = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+    jobs = _parse_workflow_jobs(workflow)
+    wired = _workflow_only_parts(jobs)
+
+    # Every part in check.PARTS must be run by at least one job in check.yml, and vice versa.
+    assert _uncovered_parts(check.PARTS, workflow) == set()
+    assert wired == set(check.PARTS)
+
+    # Adding a new part that no CI job runs must fail this coverage check.
+    assert _uncovered_parts((*check.PARTS, "unwired"), workflow) == {"unwired"}
+
+
+def test_ci_ok_gates_every_job_and_triggers_on_ready_for_review():
+    workflow = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+    assert re.search(r"pull_request:\n\s+types:[^\n]*ready_for_review", workflow)
+
+    jobs = _parse_workflow_jobs(workflow)
+    assert "ci-ok" in jobs
+    ci_ok = jobs["ci-ok"]
+
+    needs_match = re.search(r"^    needs:\n((?:      - [a-z0-9_-]+\n)+)", ci_ok, re.M)
+    assert needs_match, "ci-ok must list its needs"
+    needs = set(re.findall(r"- ([a-z0-9_-]+)", needs_match.group(1)))
+    expected = set(jobs) - {"ci-ok"}
+    assert needs == expected
+
+    # Every needed job must also have its result checked in ci-ok's env block.
+    for job in expected:
+        assert f"needs.{job}.result" in ci_ok, f"ci-ok does not read needs.{job}.result"
+
+
+def test_routes_workflow_cancels_superseded_pr_runs_and_triggers_on_ready():
+    routes = (ROOT / ".github" / "workflows" / "routes.yml").read_text(encoding="utf-8")
+    assert re.search(r"^concurrency:\n", routes, re.M)
+    assert "cancel-in-progress:" in routes
+    assert "ready_for_review" in routes
+
+
+def test_only_runs_single_part_and_plain_check_covers_every_part(monkeypatch, tmp_path, capsys):
+    peer = tmp_path / "debug" / "peerdrop"
+    peer.parent.mkdir(parents=True)
+    peer.write_text("", encoding="utf-8")
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path))
+
+    part_steps: dict[str, list[str]] = {}
+    for part in check.PARTS:
+        ran = steps(monkeypatch, None)
+        monkeypatch.setattr(check, "check_conflict_markers", lambda ran=ran: ran.append("conflicts") or True)
+        monkeypatch.setattr(check, "wasm_tools", lambda: ({}, None))
+        probe = types.SimpleNamespace(returncode=0, stdout="", stderr=b"")
+        monkeypatch.setattr(check.subprocess, "run", lambda *a, **kw: probe)
+        monkeypatch.setattr("sys.argv", ["check.py", "--only", part, "--real-timeouts"])
+        assert check.main() == 0
+        out = capsys.readouterr().out.splitlines()[-1]
+        assert f"(part {part})" in out
+        assert ran, f"--only {part} ran no steps"
+        part_steps[part] = ran
+
+    # Plain `scripts/check.py --no-site --force --real-timeouts` runs every step from every part.
+    all_ran = steps(monkeypatch, None)
+    monkeypatch.setattr(check, "check_conflict_markers", lambda: all_ran.append("conflicts") or True)
+    monkeypatch.setattr(check, "wasm_tools", lambda: ({}, None))
+    probe = types.SimpleNamespace(returncode=0, stdout="", stderr=b"")
+    monkeypatch.setattr(check.subprocess, "run", lambda *a, **kw: probe)
+    monkeypatch.setattr(check, "git", lambda *args: "dirty" if args[0] == "status" else "tree")
+    monkeypatch.setattr("sys.argv", ["check.py", "--no-site", "--force", "--real-timeouts"])
+    assert check.main() == 0
+
+    union_of_parts = {name for names in part_steps.values() for name in names}
+    assert union_of_parts == set(all_ran)
+
+
+def test_only_cannot_combine_with_changed(monkeypatch):
+    monkeypatch.setattr("sys.argv", ["check.py", "--only", "lint", "--changed"])
+    with pytest.raises(SystemExit) as exc:
+        check.main()
+    assert exc.value.code == 2

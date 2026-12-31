@@ -2,6 +2,7 @@
 
     uv run --frozen --project interop/python scripts/check.py
     uv run --frozen --project interop/python scripts/check.py --changed
+    uv run --frozen --project interop/python scripts/check.py --only rust --real-timeouts
     uv run --frozen --project interop/python scripts/check.py --real-timeouts --no-live
 
 The web page also needs Rust's wasm32-unknown-unknown target, a clang that can build for it, and
@@ -28,6 +29,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 PYTHON = ROOT / "interop" / "python"
 SITE = ROOT / "site"
 UV_PYTHON = ("uv", "run", "--frozen", "--project", "interop/python")  # ruff.toml and ty.toml are here
+# Parts of the full check that CI splits across parallel Linux jobs. Plain `scripts/check.py` runs all of them;
+# test_check.py fails if a part listed here is not run by any job in `.github/workflows/check.yml`.
+PARTS = ("lint", "rust", "benches", "python", "browser")
 WASM = "wasm32-unknown-unknown"
 # Apple's own clang cannot build for wasm, and Windows does not put LLVM in the PATH.
 LLVM = (None, "C:/Program Files/LLVM/bin", "/opt/homebrew/opt/llvm/bin", "/usr/local/opt/llvm/bin")
@@ -381,11 +385,19 @@ def run_changed(args) -> int:
     return 0 if ok else 1
 
 
-def rust(args):
-    if not cargo(
-        "clippy", "clippy", "--locked", "--workspace", "--all-features", "--all-targets", "--", "-D", "warnings"
-    ):
-        return False
+def lint() -> bool:
+    """Fast hygiene checks that need no Cargo build (also run on draft PRs)."""
+    ok = check_secrets()
+    ok &= step("format", "cargo", "fmt", "--check")
+    ok &= check_conflict_markers()
+    ok &= step("python format", *UV_PYTHON, "ruff", "format", "--check", ".")
+    ok &= step("python lint", *UV_PYTHON, "ruff", "check", ".")
+    ok &= step("python types", *UV_PYTHON, "ty", "check")
+    ok &= step("script tests", *UV_PYTHON, "pytest", "-q", "scripts/test_check_secrets.py", shown=2)
+    return ok
+
+
+def rust_tests(args) -> bool:
     # The receiver gives up on a silent sender after 60 s; 8 s proves the same in less time (debug builds only).
     quick = {} if args.real_timeouts else {"PEERDROP_TEST_SILENCE": "8"}
     nextest = ["nextest", "run", "--locked", "--workspace", "--all-features", "--no-fail-fast"]
@@ -395,14 +407,26 @@ def rust(args):
     if quick:
         excluded.append("binary(=v2_busy)")
     filters = ["-E", f"not ({' | '.join(excluded)})"] if excluded else []
-    ok = cargo("rust tests", *nextest, *filters, env=quick)
+    ok = cargo("rust tests", *nextest, *filters, env=quick, shown=2)
     if quick:
-        ok &= cargo("busy receivers", *nextest, "-E", "binary(=v2_busy)", env={"PEERDROP_TEST_SILENCE": "60"})
+        ok &= cargo("busy receivers", *nextest, "-E", "binary(=v2_busy)", env={"PEERDROP_TEST_SILENCE": "60"}, shown=2)
     if NEEDS_ROOT:
         runner = f"CARGO_TARGET_{platform.machine().replace('arm64', 'aarch64').upper()}_APPLE_DARWIN_RUNNER"
-        ok &= cargo("rust multicast test", *nextest, "-E", MULTICAST, env=quick | {runner: "sudo -n -E"})
+        ok &= cargo("rust multicast test", *nextest, "-E", MULTICAST, env=quick | {runner: "sudo -n -E"}, shown=2)
+    return ok
+
+
+def rust_checks(args) -> bool:
+    if not cargo(
+        "clippy", "clippy", "--locked", "--workspace", "--all-features", "--all-targets", "--", "-D", "warnings"
+    ):
+        return False
+    return rust_tests(args)
+
+
+def benches() -> bool:
     # nextest cannot run the benchmarks, which have no test harness.
-    ok &= cargo(
+    return cargo(
         "benchmarks",
         "test",
         "--locked",
@@ -424,22 +448,33 @@ def rust(args):
         "compress",
         "--bench",
         "pair",
+        shown=2,
     )
+
+
+def python_unit_tests() -> bool:
+    tests = ("uv", "run", "--frozen", "pytest", "-q", "-n", "8")
+    return step("python tests", *tests, cwd=PYTHON, env={"PEERDROP_CLI": ""}, shown=2)
+
+
+def cli_and_live(args, *, wait_for=None) -> bool:
     if args.no_live:
-        return ok
+        return True
     # A failed build is already printed as FAIL; the live exchange needs both.
     if not (
         cargo("build cli", "build", "--locked", "-p", "peerdrop-cli")
         and cargo("build examples", "build", "--locked", "-p", "peerdrop", "--example", "pair", "--example", "share")
     ):
         return False
+    if wait_for is not None:
+        wait_for()
     target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
     peer = target / "debug" / ("peerdrop.exe" if os.name == "nt" else "peerdrop")
     # They start this build, so they cannot run beside the other Python tests, which run while it is made.
     tests = [
         f"tests/test_{name}.py" for name in ("app_contract", "pair_matrix", "sidecar", "text_intent", "v2_invitations")
     ]
-    ok &= step(
+    ok = step(
         "app and pair tests",
         "uv",
         "run",
@@ -455,8 +490,44 @@ def rust(args):
     python = ["python"]
     if NEEDS_ROOT:
         python = ["sudo", "-n", str(PYTHON / ".venv" / "bin" / "python")]
-    ok &= step("live", "uv", "run", "--frozen", *python, "live_v2.py", "--peer", str(peer), cwd=PYTHON)
+    ok &= step("live", "uv", "run", "--frozen", *python, "live_v2.py", "--peer", str(peer), cwd=PYTHON, shown=2)
     return ok and peer.exists()
+
+
+def rust(args, *, wait_for=None):
+    if not cargo(
+        "clippy", "clippy", "--locked", "--workspace", "--all-features", "--all-targets", "--", "-D", "warnings"
+    ):
+        return False
+    ok = rust_tests(args)
+    ok &= benches()
+    if args.no_live:
+        return ok
+    live_ok = cli_and_live(args, wait_for=wait_for)
+    return ok and live_ok
+
+
+def run_part(part: str, args) -> tuple[bool, list[str]]:
+    if part == "lint":
+        return lint(), []
+    if part == "rust":
+        return rust_checks(args), []
+    if part == "benches":
+        return benches(), []
+    if part == "python":
+        with ThreadPoolExecutor() as pool:  # Pure Python tests need nothing from the CLI build.
+            py = pool.submit(python_unit_tests)
+            live_ok = cli_and_live(args, wait_for=py.result)
+            py_ok = py.result()
+        return py_ok and live_ok, []
+    if part == "browser":
+        right, web_skip = web()
+        skipped: list[str] = []
+        if web_skip:
+            print(f"{'SKIP' if right else 'FAIL'} {web_skip}", flush=True)
+            skipped.append(web_skip)
+        return right, skipped
+    raise ValueError(f"unknown check part: {part!r}")
 
 
 def main():
@@ -468,6 +539,12 @@ def main():
         default=None,
         metavar="BASE",
         help="fast mode: check only areas touched since BASE (default: origin/main, falling back to HEAD)",
+    )
+    parser.add_argument(
+        "--only",
+        choices=PARTS,
+        default=None,
+        help="run only one part of the full check (used to run Linux CI jobs side by side)",
     )
     parser.add_argument(
         "--lint-only",
@@ -483,11 +560,19 @@ def main():
     args = parser.parse_args()
     if args.lint_only and args.changed is None:
         parser.error("--lint-only requires --changed")
+    if args.only and args.changed is not None:
+        parser.error("--only cannot be combined with --changed")
 
     # Windows gives a redirected stdout the ANSI code page, which cannot print most failure logs.
     sys.stdout.reconfigure(encoding="utf-8")  # ty: ignore[missing-union-attribute]
     if args.changed is not None:
         return run_changed(args)
+    if args.only is not None:
+        start = time.monotonic()
+        ok, skipped = run_part(args.only, args)
+        not_checked = f", but NOT CHECKED: {'; '.join(skipped)}" if skipped else ""
+        print(f"{'PASSED' if ok else 'FAILED'} in {time.monotonic() - start:.0f}s (part {args.only}{not_checked})")
+        return 0 if ok else 1
 
     tree, clean = git("rev-parse", "HEAD^{tree}"), not git("status", "--porcelain")
     passed = pathlib.Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")) / "peerdrop-checked"
@@ -496,17 +581,10 @@ def main():
         return 0
 
     start = time.monotonic()
-    ok = check_secrets()
-    ok &= step("format", "cargo", "fmt", "--check")
-    ok &= check_conflict_markers()
+    ok = lint()
     with ThreadPoolExecutor() as pool:  # Python needs nothing from the Rust build.
-        tests = ("uv", "run", "--frozen", "pytest", "-q", "-n", "8")
-        python = pool.submit(step, "python tests", *tests, cwd=PYTHON, env={"PEERDROP_CLI": ""})
-        ok &= step("python format", *UV_PYTHON, "ruff", "format", "--check", ".")
-        ok &= step("python lint", *UV_PYTHON, "ruff", "check", ".")
-        ok &= step("python types", *UV_PYTHON, "ty", "check")
-        ok &= step("script tests", *UV_PYTHON, "pytest", "-q", "scripts/test_check_secrets.py")
-        ok &= rust(args)
+        python = pool.submit(python_unit_tests)
+        ok &= rust(args, wait_for=python.result)
         ok &= python.result()
     skipped: list[str] = []
     if not args.no_site:
