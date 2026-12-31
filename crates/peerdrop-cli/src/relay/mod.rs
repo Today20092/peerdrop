@@ -1233,6 +1233,26 @@ mod tests {
         c.running.relay.stop().await;
     }
 
+    /// Many routers drop what comes to a closed port. The other relay has to
+    /// give up on it before this one gives up on the answer.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_port_that_never_answers_is_closed() {
+        let a = place("a.test").await;
+        let mut world = around(&[&a]);
+        // It takes the connection and says nothing.
+        let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = silent.local_addr().unwrap();
+        world.hosts.insert("b.test".into(), at);
+        let a = open(a, world.clone()).await;
+        let url = format!("https://b.test:{}/", at.port());
+        let file = a._dir.path().join("silent.json");
+        let (key, claims) = (SecretKey::from_bytes(&[7; 32]), Box::new(Limits::default));
+        let b = Book::new(key, Some(url), claims, system_clock(), world, file, true);
+        assert_eq!(b.announce(&seed(&[&a.running.url])).await, 0);
+        assert_eq!(b.problem(), Some("closed"));
+        a.running.relay.stop().await;
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn two_relays_learn_of_each_other_over_the_wire() {
         let (a, b) = (place("a.test").await, place("b.test").await);

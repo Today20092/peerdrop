@@ -248,6 +248,9 @@ impl World {
             .use_preconfigured_tls(tls)
             .redirect(reqwest::redirect::Policy::none())
             .resolve(name, at)
+            // Sooner than the whole, so that a relay that asked for a check still
+            // waits when it hears that its port never answered.
+            .connect_timeout(DEADLINE / 2)
             .timeout(DEADLINE)
             .no_proxy();
         client.build().map_err(|_| "busy")
