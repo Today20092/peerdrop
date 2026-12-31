@@ -918,6 +918,7 @@
       "events": null,
       "options": {},
       "returns": [
+        "announce_problem",
         "announced",
         "announces",
         "bytes",

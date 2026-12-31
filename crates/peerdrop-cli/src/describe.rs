@@ -469,7 +469,12 @@ const FACTS: &[Facts] = &[
             ("port_mapping", RELAY),
             ("limits", RELAY),
             ("announces", RELAY),
-            ("announced", "whether another relay took its entry"),
+            ("announced", "whether another relay has its entry now"),
+            (
+                "announce_problem",
+                "why no relay took its entry in the last round: no_checker if none answered, \
+                 else a reason of relay check. null if one took it or the relay does not announce",
+            ),
             ("bytes", "carried in this period"),
             ("period_ends_in_s", "seconds until the count starts again"),
             ("cap_left", "bytes left in this period"),
