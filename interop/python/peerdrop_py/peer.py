@@ -12,6 +12,7 @@ import stat
 import sys
 import threading
 import time
+import traceback
 import warnings
 import weakref
 from collections import Counter
@@ -66,26 +67,29 @@ _to_free = queue.SimpleQueue()
 def _free_here():
     while True:
         free, held = _to_free.get()
-        free(held)
+        try:
+            free(held)
+        except Exception:  # as in any __del__: say so, and go on with the next one
+            traceback.print_exc()
+        del free, held  # or the last one stays until the next comes
 
 
-def _off_iroh_threads(free):
+def _freed_later(free):
     """iroh 2.0.0 calls Python from its own threads, at times with its lock on the connection held.
     Python may collect garbage there, and to free a stream takes the same lock: that thread then
-    waits for itself, and the program stops with it (#441). Another thread frees it instead."""
+    waits for itself, and the program stops with it (#441). A thread of Python can stop too: it may
+    collect while it holds the lock of iroh's handle map, which that call from iroh waits for.
+    So a thread that holds neither lock frees them all."""
 
     def __del__(self):
-        if isinstance(threading.current_thread(), threading._DummyThread):  # one that Python did not start
-            _to_free.put((free, self))
-        else:
-            free(self)
+        _to_free.put((free, self))
 
     return __del__
 
 
 for _kind in list(vars(iroh).values()):
     if isinstance(_kind, type) and "__del__" in vars(_kind):
-        _kind.__del__ = _off_iroh_threads(_kind.__del__)
+        _kind.__del__ = _freed_later(_kind.__del__)
 threading.Thread(target=_free_here, name="iroh-free", daemon=True).start()
 
 

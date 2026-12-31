@@ -52,7 +52,7 @@ for the difference.
 - UniFFI itself makes Kotlin, Swift, Python and Ruby. Others, such as C#, Go, Dart and Java, are [separate projects](https://github.com/mozilla/uniffi-rs#third-party-foreign-language-bindings), each with its own pace.
 - Build the wrapper as `cdylib`, and also as `staticlib` for iOS ([UniFFI](https://mozilla.github.io/uniffi-rs/latest/tutorial/Prerequisites.html)).
 - Generated `async` calls run on the runtime of the app, but PeerDrop needs [Tokio](https://tokio.rs). Keep one Tokio runtime in the wrapper, `spawn` the work there, and await its handle ([UniFFI on runtimes](https://mozilla.github.io/uniffi-rs/latest/internals/async-overview.html)).
-- In Python, an iroh object is freed on the thread that drops it. If that is a thread of iroh 2.0.0, which the garbage collector can cause, the program can stop for good. `_off_iroh_threads` in [`peer.py`](../interop/python/peerdrop_py/peer.py) prevents it.
+- In Python, an iroh 2.0.0 object is freed on the thread that drops it. The garbage collector can do that while the thread holds a lock that iroh needs, and the program then stops for good. `_freed_later` in [`peer.py`](../interop/python/peerdrop_py/peer.py) prevents it.
 - If you write a peer instead: iroh's Swift package has iOS and macOS built in. Its Kotlin package does not cover Android, so you [build that from source](https://docs.iroh.computer/languages/kotlin).
 
 ## A C ABI

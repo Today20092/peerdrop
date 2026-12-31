@@ -1,10 +1,17 @@
-"""What Python does on the threads of iroh (#441)."""
+"""Python frees the objects of iroh where no lock is held (#441)."""
 
 import subprocess
 import sys
+import threading
+from pathlib import Path
 
-PROGRAM = """
-import asyncio, gc, threading
+import pytest
+from iroh import iroh_ffi as iroh
+
+from peerdrop_py import peer
+
+SHARED = """
+import asyncio, gc, threading, time
 from iroh import iroh_ffi as iroh
 from peerdrop_py import peer
 
@@ -19,6 +26,19 @@ async def quiet(work):
         pass
 
 
+def options():
+    return iroh.EndpointOptions(
+        preset=iroh.preset_minimal(), relay_mode=iroh.RelayMode.disabled(), bind_addr="127.0.0.1:0", alpns=[b"x"]
+    )
+
+
+async def connected(a, b):
+    dialled = asyncio.create_task(a.connect(b.addr(), b"x"))
+    theirs = await (await (await b.accept_next()).accept()).connect()
+    return await dialled, theirs
+"""
+
+ON_A_THREAD_OF_IROH = """
 async def main():
     loop = asyncio.get_running_loop()
     real = loop.call_soon_threadsafe
@@ -31,16 +51,9 @@ async def main():
 
     loop.call_soon_threadsafe = on_a_thread_of_iroh
 
-    def options():
-        return iroh.EndpointOptions(
-            preset=iroh.preset_minimal(), relay_mode=iroh.RelayMode.disabled(), bind_addr="127.0.0.1:0", alpns=[b"x"]
-        )
-
     a, b = await iroh.Endpoint.bind(options()), await iroh.Endpoint.bind(options())
     for _ in range(5):
-        dialled = asyncio.create_task(a.connect(b.addr(), b"x"))
-        theirs = await (await (await b.accept_next()).accept()).connect()
-        ours = await dialled
+        ours, theirs = await connected(a, b)
         waiting = [asyncio.create_task(quiet((await ours.open_bi()).recv().read(1))) for _ in range(4)]
         for _ in range(4):
             cycle = [(await ours.open_bi()).send()]
@@ -63,7 +76,60 @@ asyncio.run(main())
 """
 
 
-def test_a_stream_collected_on_a_thread_of_iroh_does_not_stop_the_program():
+WITH_THE_MAP_LOCKED = """
+class CollectsInside:
+    def __init__(self):
+        self.lock = threading.Lock()
+
+    def __enter__(self):
+        self.lock.acquire()
+        if garbage and threading.current_thread() is threading.main_thread():
+            time.sleep(0.1)  # a thread of iroh now waits for this lock, with the connection locked
+            garbage.clear()
+            collected.append(gc.collect())
+
+    def __exit__(self, *_):
+        self.lock.release()
+
+
+async def main():
+    a, b = await iroh.Endpoint.bind(options()), await iroh.Endpoint.bind(options())
+    ours, theirs = await connected(a, b)
+    waiting = [asyncio.create_task(quiet((await ours.open_bi()).recv().read(1))) for _ in range(4)]
+    last = (await ours.open_bi()).recv()
+    cycle = [(await ours.open_bi()).send()]
+    cycle.append(cycle)
+    await asyncio.sleep(0.02)
+    iroh._UniffiContinuationHandleMap._lock = CollectsInside()
+    garbage.append(cycle)
+    del cycle
+    theirs.close(0, b"")
+    await quiet(last.read(1))
+    await asyncio.gather(*waiting)
+    assert collected, "nothing was collected with the map locked"
+    await asyncio.gather(a.close(), b.close())
+    print("done")
+
+
+asyncio.run(main())
+"""
+
+
+@pytest.mark.parametrize("program", [ON_A_THREAD_OF_IROH, WITH_THE_MAP_LOCKED], ids=["iroh_thread", "map_locked"])
+def test_a_collected_stream_does_not_stop_the_program(program):
     # A program of its own: with the fault it stops for good, whatever limit it has inside.
-    ran = subprocess.run([sys.executable, "-c", PROGRAM], capture_output=True, text=True, timeout=30)
+    command, here = [sys.executable, "-c", SHARED + program], Path(__file__).parents[1]
+    ran = subprocess.run(command, cwd=here, capture_output=True, text=True, timeout=30)
     assert (ran.returncode, ran.stdout) == (0, "done\n"), ran.stderr
+
+
+def test_a_free_that_fails_does_not_end_the_others(capsys):
+    freed = threading.Event()
+
+    def fails(_):
+        raise iroh.InternalError("a panic of iroh")
+
+    peer._to_free.put((fails, None))
+    peer._to_free.put((lambda _: freed.set(), None))
+    assert freed.wait(10)
+    assert "a panic of iroh" in capsys.readouterr().err
