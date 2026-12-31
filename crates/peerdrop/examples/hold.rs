@@ -21,10 +21,11 @@
 //! First pair every two of the three devices with `examples/pair.rs` and the same
 //! HOME. `keep`, `choose` and `receive` print the id and the link of their device,
 //! and a device can be named by either. The link holds no token, and says where
-//! the device is now. An id leads to where it was when the two paired, or to where
-//! the network or a lookup finds it. Every verb takes `--local`: no relay and no
-//! lookup. If a `send` breaks off, run the same command again: it
-//! goes on where it was, once the holder saw that the old connection is gone.
+//! the device is now. An id leads to where a lookup on the internet finds it.
+//! Every verb takes `--local`: no relay and no lookup. Then use the link that the
+//! running program printed, as an id leads only to where the device was when the
+//! two paired. If a `send` breaks off, run the same command again: it goes on where
+//! it was, once the holder saw that the old connection is gone.
 //!
 //! Two answers, which an app should show apart:
 //!
@@ -504,8 +505,8 @@ async fn send(node: &Node, app: &Arc<App>, jobs: &Jobs, args: [&str; 3], direct:
         Some(p) if p.state == HoldState::Unconfirmed => {
             report(jobs, &p);
             let what = "the file may have arrived, so nothing was sent again. Run `status` with the \
-                        link of the recipient or the holder. To send it again all the same, \
-                        `stop` it first, with the link of the holder";
+                        recipient or the holder. To send it again all the same, `stop` it \
+                        first, with the holder";
             return Err(what.into());
         }
         // The holder has nothing of these any more, or never had all of it.

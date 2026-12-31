@@ -404,7 +404,8 @@ hold HOME status H                               # S: asks how it ended
 ```
 
 S, H and R stand for the link or the id of that device. A link says where the device is now. An id leads to
-where it was when the two paired, or to where the network or a lookup finds it.
+where a lookup on the internet finds it. With `--local` there is no lookup, so use the link that the running
+program printed.
 `send FILE H R --direct` also tries R itself while H has the copy on standby.
 The top of the file explains `placement` and `outcome`.
 
