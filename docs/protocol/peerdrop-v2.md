@@ -1704,7 +1704,7 @@ A text that does not fit is saved as any file, and gets no button. It is no erro
 
 A sender may hand a sealed file to a **holder**, a third device, and go offline before the recipient collects it. [The design](extensions/x-peerdrop-hold.md) has the whole experiment. This section has the part that is settled in bytes: three statements (permission and result signed by the recipient, proof signed by the sender), local sealing and opening, the two messages that give a permission and take it back, the three that ask a holder for room, the upload and commit, and the pick-up with its result. A **permission** lets one sender use a holder. A **proof** binds a sealed file to a placement. A **result** says how one held file ended. Below, S sends, H holds and R receives.
 
-Off by default: a peer signs a permission only for a sender that its person chose, and takes one only where its person turned holding on. A peer lists `x-peerdrop-hold` in its `hello` only where its person turned holding on, and only with `multi_transfer`. A direct delivery beside a held one is still under design. An app may also carry the statements in messages of its own (§11.7).
+Off by default: a peer signs a permission only for a sender that its person chose, and takes one only where its person turned holding on. A peer lists `x-peerdrop-hold` in its `hello` only where its person turned holding on, and only with `multi_transfer`. The sender may [try directly](#direct-first) while a holder keeps its copy on standby. An app may also carry the statements in messages of its own (§11.7).
 
 **A statement.**
 
@@ -2020,21 +2020,22 @@ Before `accept`, H matches the authenticated S, placement, upload id, exact offe
 
 Before writing a window of at most 8 MiB, charge it against the retry budget on disk. Never charge more than the remaining file length or budget. Sync the new prefix and record the offset and actual count at the end of the window, at least once a second while writing, and at a clean interruption or finish. After a crash truncate to the recorded prefix. Keep the charge for any unfinished window so a restart cannot restore its budget.
 
-**Commit.** Before sending `commit`, S durably records that commit may have been sent. From then on it sends only `status`, the identical `commit` or `stop` for this placement. Never send `reserve` again. It could mask the loss of H’s record. Alongside `type`, `op`, `sender` and `hold_id`, send `upload_id`, `sealed_blake3` (T), the exact `envelope` and `proof` from sealing, and `standby` set to false. Standby and activation are future work. Each request and reply fits one negotiated control frame.
+**Commit.** Before sending `commit`, S durably records that commit may have been sent. From then on it sends only `status`, `stop` or the same `commit` for this placement. In a repeat only `standby` may differ, and only as [below](#direct-first). Never send `reserve` again. It could mask the loss of H’s record. Alongside `type`, `op`, `sender` and `hold_id`, send `upload_id`, `sealed_blake3` (T), the exact `envelope` and `proof` from sealing, and `standby`, which is false unless S tries [directly](#direct-first) meanwhile. Each request and reply fits one negotiated control frame.
 
-H checks S and the reservation again, then checks the evidence against the local file as above. H serializes this step with stop, expiry and the writer. Only after persisting the verified file and its binding, proof, envelope, digest and effective deadline together can H reply `held`. If persistence is uncertain, give no answer. Never commit absent, incomplete, expired or stopped data. An identical repeat returns the stored answer. Conflicting evidence or unsupported standby gives `denied` and changes nothing.
+H checks S and the reservation again, then checks the evidence against the local file as above. H serializes this step with stop, expiry and the writer. Only after persisting the verified file and its binding, proof, envelope, digest and effective deadline together can H reply `held`. If persistence is uncertain, give no answer. Never commit absent, incomplete, expired or stopped data. `standby` is no part of the evidence. A repeat with the same evidence gets the state that the placement has. Conflicting evidence gives `denied` and changes nothing, and so does `standby: true` at an H that doesn't support it.
 
 | State | Reply to | Additional fields and meaning |
 | --- | --- | --- |
 | `partial` | `reserve`, `status`, `commit` | `upload_id`, `expires_at_ms`. No complete commitment yet. Use §7.2 to learn the actual offset. |
 | `held` | `reserve`, `status`, `commit` | `upload_id`, `expires_at_ms`, `sealed_blake3`. H has the complete sealed file and evidence. |
+| `standby` | `reserve`, `status`, `commit` | The same fields as `held`, and the same promise. H doesn't present the file yet. |
 | `unknown` | `commit` | No placement of this sender, including one that expired. Never create one. |
 | `denied` | `commit` | H refuses the commitment. A previous copy may still exist. S sends `stop` and waits for `stopped` or `unknown`. |
 | `pending` | `stop` | Access blocked, cleanup unfinished. Repeat the stop. |
 | `stopped` | `reserve`, `status`, `stop`, `commit` | H freed the reservation, partial or copy at S’s request. Only after commit can H repeat this answer. A repeated stop before commit gets `unknown`. |
 | `dropped` | `reserve`, `status`, `stop`, `commit` | H deleted a committed copy by its own choice. |
 
-S checks the usual reply identity and every additional field against its record. A mismatch counts as no answer. Only a matching `held` lets S discard F and go offline. This says nothing about a recipient save. A lost commit answer calls for `status`, then the same commit if still partial. After the durable commit note, `unknown`, `reserved` in answer to `status`, or expiry without an answer means `unconfirmed`. H may have lost the upload. An incomplete upload answers `commit` with `partial`. Do not silently place another copy.
+S checks the usual reply identity and every additional field against its record. A mismatch counts as no answer. Only a matching `held` or `standby` lets S discard F and go offline. This says nothing about a recipient save. A lost commit answer calls for `status`, then the same commit if still partial. After the durable commit note, `unknown`, `reserved` in answer to `status`, or expiry without an answer means `unconfirmed`. H may have lost the upload. An incomplete upload answers `commit` with `partial`. Do not silently place another copy.
 
 **Cleanup and clocks.** Stop blocks new work before cancelling the writer. Remove private bytes and release the charge before acknowledging deletion. Before commit keep no stop record. Keep failed deletions inaccessible and charged. Reply `pending` to `stop` until cleanup succeeds, retry at least every 30 seconds while running and keep serving other placements. After commit keep only a terminal record through the deadline. Limit these records to the placement count configured for the room per known sender and the same count for all strangers combined. Evict the oldest first. A forgotten record gives `unknown`. Restart reconciles files and records before accepting work. Do not count an orphan as a complete file or release space that it still occupies.
 
@@ -2045,6 +2046,30 @@ For each upload or held file, compare the permission’s `signed_ms` and H’s t
 End a partial after 15 minutes of elapsed idle time. Reset it only at a new highest verified offset, never for a query, restart or replay. Persist that offset and idle time used at least once a minute while stalled and continue from them on restart. Time with H off does not count. Sleep may count depending on the system. During a restart at zero allow time to catch up while data flows, without resetting the saved idle time. Across attempts and restarts accept at most three times `sealed_bytes` in payload, including discarded retries. End an incomplete partial when that budget runs out. A complete upload at the limit can still commit.
 
 Once commit may have reached H, S retains the placement until H gives a final answer or the app explicitly forgets it. Compute `expired` or `unconfirmed` for display when read. Never persist a clock-derived outcome for such a placement. Clock changes alone cannot revoke permission, request a stop or erase this record while writing another. A real revocation or cancellation still requests a stop. On recovery ask H for its state.
+
+#### Direct first
+
+S may offer the file to R itself while H gets or has its copy. A direct save needs no holder, and R's person should hear one question and not two. So H can keep a complete copy on **standby**: it has the file, and doesn't present it yet.
+
+**Support.** An H that supports this adds `standby: true` to every `reserved` and `partial`. S sends `standby: true` only if the last of these replies for this placement had it. Without it, S keeps its `commit` back until the direct attempt is over, and then sends it with `standby: false`.
+
+**Commit on standby.** H checks and stores a `commit` with `standby: true` like any other, stores that the file is on standby, and answers `standby`. For the deadline, the quota, `status`, `stop`, a drop and the cleanup, the placement is a held one.
+
+**Renewal.** While its direct attempt runs, S repeats the `commit` with `standby: true` about every 20 seconds. H counts 60 seconds of elapsed time from the last one, or from its own start after a restart. A renewal changes nothing else: not the deadline, not the retry budget, nothing on disk.
+
+**The end of standby.** The copy becomes held when S sends the same `commit` with `standby: false`, or when the 60 seconds are over. H stores that before it says `held` or presents the file. **A held copy never goes back to standby**: a later `standby: true` gets `held`.
+
+What S does after its direct attempt:
+
+| The direct attempt | S |
+| --- | --- |
+| R saved the file | Sends `stop`, also while the upload is unfinished |
+| R's person declined it (`user_declined`) | Sends `stop`, so that they aren't asked again |
+| Anything else, also no answer | Sends the `commit` with `standby: false`, or goes on with the upload |
+
+**An unfinished upload.** When R accepts directly, S may stop feeding H. It pauses the upload (§6.6), or where `pause` isn't negotiated ends the session. Either is an interruption as above, so H keeps its partial for 15 idle minutes. A `cancel` would delete it.
+
+**None of this is needed for safety.** H may present the file too early, or after a `stop` that got lost. R still runs one attempt at a time for this item, and gives a file that it has the result `saved` without a question and without bytes ([below](#pick-up-by-the-recipient)). The direct offer needs the `delivery_id`, the item `id`, the name, the size and the time that the envelope names. Otherwise R can't tell that both are one file, and S MUST NOT run both ways at once.
 
 #### Pick-up by the recipient
 
