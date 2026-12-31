@@ -270,7 +270,12 @@ Use `reverse` to start with the second command. The trial expects the second
 executable to report 0.2.0. For a 0.3.0, 0.3.1 or 0.3.2 command, add its version after the direction.
 
 A successful install run prints the native verification and one helper record.
-The upgrade command prints eight outcomes and the build identifiers. Keep only
+The upgrade command with two builds prints eight outcomes and the build identifiers.
+With three builds it prints 19 outcomes, then a report on its last line. Save that line
+as `window.json` and read it with
+`uv run --frozen --project interop/python python interop/python/registry.py --local-program window.json --table`.
+The published record adds the archive details and the three cases that the driver cannot
+run: one unsupported binding and two skipped cases. Keep only
 complete successful runs. Mark a failed assertion or process exit as failed,
 a missing artifact as skipped and an unavailable binding as unsupported. A partial
 run earns no badge. Compare the recorded `contract_blake3` with the checkout before

@@ -6,6 +6,7 @@ import re
 import tomllib
 from collections import Counter
 from datetime import UTC, date, datetime
+from itertools import permutations
 from pathlib import Path
 
 import kit
@@ -36,22 +37,21 @@ PAIR_REPORTS = (
 )
 LOCAL_PROGRAM_REPORTS = ("trials/local-programs-2026-12-31.json",)
 LOCAL_PROGRAM_STATUSES = ("pass", "unsupported", "skipped", "fail")
-LOCAL_PROGRAM_OUTCOMES = frozenset(
-    {
-        "saved",
-        "received",
-        "arrived",
-        "declined",
-        "cancelled",
-        "unconfirmed",
-        "failed",
-        "refused_before_offer",
-        "unsupported_platform",
-        "awaiting_owner_stability_decision",
-        "external_binaries_not_run_here",
-    }
+LOCAL_PROGRAM_OUTCOMES = (
+    "saved",
+    "received",
+    "arrived",
+    "declined",
+    "cancelled",
+    "unconfirmed",
+    "failed",
+    "refused_before_offer",
+    "unsupported_platform",
+    "awaiting_owner_stability_decision",
+    "external_binaries_not_run_here",
 )
 ROOT = Path(__file__).resolve().parents[2]
+APP_INTERFACE = json.loads((ROOT / "docs/bindings/application-v1.json").read_text("utf-8"))
 # What the tests of each program did not show. The reports say what they did.
 LIMITS = {
     "peerdrop-py": "Reference peer. Asks for ranges only up to 4 MiB",
@@ -269,7 +269,96 @@ def pair_entry(report, current, review, today, source=None):
     }
 
 
-def local_program_entry(report, current, today, source=None):
+def window_cases(versions):
+    """The only cases a window report can hold, as they read when they go right. True marks a required one."""
+
+    def case(name, kind, direction, first, second, status, outcome, **other):
+        return {
+            "id": name,
+            "case": kind,
+            "direction": direction,
+            "from_program": versions[first],
+            "to_program": versions[second],
+            "app_interface": "peerdrop-app/1",
+            "adapter_version": None,
+            "wire": "/peerdrop/2",
+            "status": status,
+            "outcome": outcome,
+            "prompts": int(status == "pass"),
+            "checked": kind == "lose",
+        } | other
+
+    refused = ("unsupported", "refused_before_offer")
+    for slot in versions:
+        for kind, outcome in (("accept", "saved"), ("decline", "declined"), ("cancel", "cancelled")):
+            yield True, case(f"{slot}-{kind}", kind, f"{slot}-to-{slot}", slot, slot, "pass", outcome)
+    for first, second in permutations(versions, 2):
+        way = f"{first}-to-{second}"
+        yield True, case(way + "-lose", "lose", way, first, second, "pass", "saved")
+    for slot in ("oldest", "previous"):
+        name, kind = f"newer-app-on-{slot}", "newer-app-unsupported-op"
+        yield True, case(name, kind, f"newer-app-to-{slot}", slot, slot, *refused)
+    for name, kind, interface in (
+        ("incompatible-app-major", "incompatible-major", "peerdrop-app/2"),
+        ("incompatible-cli-v", "incompatible-cli-v", "peerdrop-app/1"),
+    ):
+        yield True, case(name, kind, f"{kind}-to-current", "current", "current", *refused, app_interface=interface)
+    yield (
+        False,
+        case(
+            "posix-fd-passing-windows-and-browsers",
+            "platform-binding",
+            "host-to-helper",
+            "current",
+            "current",
+            "unsupported",
+            "unsupported_platform",
+            adapter_version="trial-1",
+            wire=None,
+        ),
+    )
+    skipped = ("oldest", "current", "skipped")
+    yield (
+        False,
+        case(
+            "stable-app-major",
+            "stable-major-window",
+            "host-to-program",
+            *skipped,
+            "awaiting_owner_stability_decision",
+        ),
+    )
+    yield (
+        False,
+        case(
+            "installed-helpers-0-3-window",
+            "installed-helpers-upgrade",
+            "oldest-to-current",
+            *skipped,
+            "external_binaries_not_run_here",
+            adapter_version="trial-1->trial-2",
+        ),
+    )
+
+
+def window_case(item, expected):
+    """The case as planned, or its own failed or skipped result. None if it is neither."""
+    if item == expected:
+        return expected
+    result = {key: item.get(key) for key in ("status", "outcome", "prompts", "checked")}
+    if (
+        item != expected | result
+        or result["status"] not in ("skipped", "fail")
+        or result["outcome"] not in LOCAL_PROGRAM_OUTCOMES
+        or type(result["prompts"]) is not int
+        or not 0 <= result["prompts"] < 100
+        or type(result["checked"]) is not bool
+    ):
+        return None
+    return expected | result
+
+
+def local_program_entry(report, current, review, today, source=None):
     row = {"name": "peerdrop-app local window", "report": source, "assessment": "unknown"}
     if not isinstance(report, dict) or report.get("format") != "peerdrop-local-window/1":
         return row
@@ -277,37 +366,24 @@ def local_program_entry(report, current, today, source=None):
         tested = date.fromisoformat(report["observed"])
     except (KeyError, TypeError, ValueError):
         return row
-    if tested > today:
-        return row
-    interface = report.get("interface")
-    interface_status = report.get("interface_status")
-    contract = report.get("contract_blake3")
-    wire = report.get("wire")
-    platform = report.get("platform")
-    scope = report.get("scope")
+    contract, app_build, programs = (report.get(key) for key in ("contract_blake3", "app_build", "programs"))
     if (
-        not isinstance(interface, str)
-        or not re.fullmatch(r"peerdrop-app/[1-9][0-9]*", interface)
-        or interface_status not in ("draft", "stable")
+        tested > today
+        or report.get("interface") != APP_INTERFACE["contract"]
+        or report.get("interface_status") not in ("draft", APP_INTERFACE["status"])
+        or report.get("wire") != "/peerdrop/2"
+        or report.get("platform")
+        not in ("linux-x86_64", "linux-aarch64", "windows-x86_64", "darwin-arm64", "darwin-x86_64")
+        or report.get("scope") != "loopback"
         or not isinstance(contract, str)
         or not re.fullmatch(r"[0-9a-f]{64}", contract)
-        or wire not in ("/peerdrop/1", "/peerdrop/2")
-        or platform not in ("linux-x86_64", "linux-aarch64", "windows-x86_64", "darwin-arm64", "darwin-x86_64")
-        or scope != "loopback"
-    ):
-        return row
-    app_build = report.get("app_build")
-    if (
-        not isinstance(app_build, dict)
-        or not isinstance(app_build.get("file"), str)
-        or not re.fullmatch(r"interop/[a-zA-Z0-9._/-]+", app_build["file"])
-        or ".." in app_build["file"]
+        or not isinstance(app_build, dict)
+        or app_build.get("file") != "interop/local/app.py"
         or not isinstance(app_build.get("sha256"), str)
         or not re.fullmatch(r"[0-9a-f]{64}", app_build["sha256"])
+        or not isinstance(programs, dict)
+        or set(programs) != {"oldest", "previous", "current"}
     ):
-        return row
-    programs = report.get("programs")
-    if not isinstance(programs, dict) or set(programs) != {"oldest", "previous", "current"}:
         return row
     clean_programs = {}
     for slot in ("oldest", "previous", "current"):
@@ -315,90 +391,57 @@ def local_program_entry(report, current, today, source=None):
         if (
             not isinstance(info, dict)
             or not isinstance(info.get("version"), str)
-            or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", info["version"])
+            or not re.fullmatch(r"[0-9]{1,4}(\.[0-9]{1,4}){2}", info["version"])
             or not isinstance(info.get("binary_sha256"), str)
             or not re.fullmatch(r"[0-9a-f]{64}", info["binary_sha256"])
         ):
             return row
         clean_programs[slot] = {"version": info["version"], "binary_sha256": info["binary_sha256"]}
-    raw_cases = report.get("cases")
-    if not isinstance(raw_cases, list) or not raw_cases:
+    if len({info["binary_sha256"] for info in clean_programs.values()}) != 3:
         return row
-    cases = []
+    planned = list(window_cases({slot: info["version"] for slot, info in clean_programs.items()}))
+    known = {case["id"]: case for _, case in planned}
+    raw_cases = report.get("cases")
+    if not isinstance(raw_cases, list):
+        return row
+    cases = {}
     for item in raw_cases:
-        if not isinstance(item, dict):
+        name = item.get("id") if isinstance(item, dict) else None
+        if not isinstance(name, str) or name not in known or name in cases:
             return row
-        status = item.get("status")
-        adapter_version = item.get("adapter_version")
-        case_wire = item.get("wire")
-        if (
-            status not in LOCAL_PROGRAM_STATUSES
-            or not isinstance(item.get("id"), str)
-            or not re.fullmatch(r"[a-z0-9-]+", item["id"])
-            or not isinstance(item.get("case"), str)
-            or not re.fullmatch(r"[a-z0-9-]+", item["case"])
-            or not isinstance(item.get("direction"), str)
-            or not re.fullmatch(r"[a-z0-9-]+", item["direction"])
-            or not isinstance(item.get("from_program"), str)
-            or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", item["from_program"])
-            or not isinstance(item.get("to_program"), str)
-            or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", item["to_program"])
-            or not isinstance(item.get("app_interface"), str)
-            or not re.fullmatch(r"peerdrop-app/[1-9][0-9]*", item["app_interface"])
-            or (
-                adapter_version is not None
-                and (not isinstance(adapter_version, str) or not re.fullmatch(r"[a-zA-Z0-9._>-]+", adapter_version))
-            )
-            or case_wire not in (None, "/peerdrop/1", "/peerdrop/2")
-            or item.get("outcome") not in LOCAL_PROGRAM_OUTCOMES
-            or type(item.get("prompts")) is not int
-            or item["prompts"] < 0
-            or type(item.get("checked")) is not bool
-        ):
+        cases[name] = window_case(item, known[name])
+        if cases[name] is None:
             return row
-        cases.append(
-            {
-                "id": item["id"],
-                "case": item["case"],
-                "direction": item["direction"],
-                "from_program": item["from_program"],
-                "to_program": item["to_program"],
-                "app_interface": item["app_interface"],
-                "adapter_version": adapter_version,
-                "wire": case_wire,
-                "status": status,
-                "outcome": item["outcome"],
-                "prompts": item["prompts"],
-                "checked": item["checked"],
-            }
-        )
-    summary = {s: sum(c["status"] == s for c in cases) for s in LOCAL_PROGRAM_STATUSES}
+    summary = {s: sum(c["status"] == s for c in cases.values()) for s in LOCAL_PROGRAM_STATUSES}
     if report.get("summary") != summary:
         return row
-    if summary["fail"] > 0:
+    decision = review_status(report, review, today)
+    if decision and decision != "independent":
+        status = decision
+    elif summary["fail"]:
         status = "failed"
-    elif summary["pass"] == 0:
+    elif any(required and cases.get(case["id"]) != case for required, case in planned):
         status = "incomplete"
     elif contract != current:
         status = "historical"
-    elif interface_status == "draft":
+    elif report["interface_status"] == "draft":
         status = "draft-self-reported"
     else:
         status = "self-reported"
     return row | {
         "report_blake3": fingerprint(report),
         "tested": tested.isoformat(),
-        "platform": platform,
-        "scope": scope,
-        "interface": interface,
-        "interface_status": interface_status,
+        "platform": report["platform"],
+        "scope": report["scope"],
+        "interface": report["interface"],
+        "interface_status": report["interface_status"],
         "app_build": {"file": app_build["file"], "sha256": app_build["sha256"]},
         "programs": clean_programs,
-        "wire": wire,
+        "wire": report["wire"],
         "contract_blake3": contract,
         "summary": summary,
         "assessment": status,
-        "cases": cases,
+        "cases": list(cases.values()),
     }
 
 
@@ -473,13 +516,13 @@ def directory(folder=OUT, *, pairs=(), local_programs=(), reviews=None, today=No
             history.append(pair_entry(report, current, review(report), today, source))
         for source in LOCAL_PROGRAM_REPORTS:
             report = read(OUT / source)
-            local_history.append(local_program_entry(report, current, today, source))
+            local_history.append(local_program_entry(report, current, review(report), today, source))
     for path in pairs:
         report = read(path)
         history.append(pair_entry(report, current, review(report), today))
     for path in local_programs:
         report = read(path)
-        local_history.append(local_program_entry(report, current, today))
+        local_history.append(local_program_entry(report, current, review(report), today))
     features = [
         {
             "name": name,
@@ -661,6 +704,9 @@ if __name__ == "__main__":
     parser.add_argument(
         "--pair", action="append", type=Path, default=[], help="add a local pair report, repeat for history"
     )
+    parser.add_argument(
+        "--local-program", action="append", type=Path, default=[], help="add a report from interop/studies/upgrade.py"
+    )
     parser.add_argument("--reviews", type=Path, help="local decisions keyed by report digest")
     parser.add_argument("--search", default="", help="case-insensitive substring in a public record")
     parser.add_argument("--table", action="store_true", help="write Markdown instead of JSON")
@@ -672,7 +718,9 @@ if __name__ == "__main__":
         for key, record in records.items()
     ):
         parser.error("cannot read review decisions")
-    data = directory(args.reports, pairs=args.pair, reviews=records, search=args.search)
+    data = directory(
+        args.reports, pairs=args.pair, local_programs=args.local_program, reviews=records, search=args.search
+    )
     if args.badges:
         args.badges.mkdir(parents=True, exist_ok=True)
         for name, svg in badges(data):

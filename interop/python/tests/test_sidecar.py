@@ -7,7 +7,7 @@ import os
 import re
 import subprocess
 import sys
-from contextlib import nullcontext
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from queue import Queue
 from types import SimpleNamespace
@@ -593,7 +593,12 @@ def test_newer_host_on_older_child_refuses_unknown_op_before_sending_a_job():
 @pytest.mark.parametrize(
     "described",
     [
-        {"ok": True, "v": 2, "commands": [{"command": "peerdrop " + c} for c in sidecar_cli.COMMANDS]},
+        {
+            "ok": True,
+            "v": 2,
+            "commands": [{"command": "peerdrop " + c} for c in sidecar_cli.COMMANDS],
+            "recovery_actions": API["recovery"],
+        },
         {
             "ok": True,
             "v": 1,
@@ -605,26 +610,18 @@ def test_newer_host_on_older_child_refuses_unknown_op_before_sending_a_job():
 def test_sidecar_cli_refuses_incompatible_program_before_offer(monkeypatch, described):
     seen = []
 
-    async def call(program, home, *args):
+    @asynccontextmanager
+    async def cli(program, home, *args):
         seen.append(args)
-        if args == ("describe",):
-            if described["v"] != 1:
-                raise ValueError
-            return described
-        pytest.fail(f"unexpected CLI call after failed describe: {args}")
+        stdout = asyncio.StreamReader()
+        stdout.feed_data(json.dumps(described).encode() + b"\n")
+        stdout.feed_eof()
+        yield SimpleNamespace(stdout=stdout, wait=AsyncMock(return_value=0))
 
-    monkeypatch.setattr(sidecar_cli, "call", call)
+    monkeypatch.setattr(sidecar_cli, "cli", cli)
+    request = {"op": "send", "delivery": "d1", "source": "/tmp/a", "link": "/tmp/b"}
     with pytest.raises(ValueError):
-        asyncio.run(
-            sidecar_cli.execute(
-                None,
-                None,
-                {"op": "send", "delivery": "d1", "source": "/tmp/a", "link": "/tmp/b"},
-                lambda *_, **__: None,
-                None,
-                asyncio.Event(),
-            )
-        )
+        asyncio.run(sidecar_cli.execute(None, None, request, lambda *_, **__: None, None, asyncio.Event()))
     assert seen == [("describe",)]
 
 

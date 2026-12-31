@@ -418,29 +418,3 @@ print('{"v":1,"state":"acknowledged"}')
     args = [pack], pack.pin, lab.policy(lab.UPLOAD), [lab.item(lab.FILE, True)]
     assert lab.adapter.transfer(*args, consent=True, stopped=lambda: cancelled) == ("unconfirmed", ())
     assert cancelled
-
-
-def test_published_three_release_window_record_has_required_fields(lab):
-    record_path = LOCAL.parents[1] / "docs/protocol/compatibility/trials/local-programs-2026-12-31.json"
-    record = json.loads(record_path.read_text("utf-8"))
-    assert record["format"] == "peerdrop-local-window/1"
-    assert record["interface"] == API["contract"] and record["interface_status"] == "draft"
-    assert record["app_build"]["sha256"] == lab.digest(lab.APP.read_bytes())
-    assert set(record["programs"]) == {"oldest", "previous", "current"}
-    assert len({p["binary_sha256"] for p in record["programs"].values()}) == 3
-    statuses = {c["status"] for c in record["cases"]}
-    assert statuses <= {"pass", "unsupported", "skipped", "fail"}
-    assert {"pass", "unsupported", "skipped"} <= statuses
-    for case in record["cases"]:
-        assert {
-            "id",
-            "case",
-            "direction",
-            "from_program",
-            "to_program",
-            "app_interface",
-            "adapter_version",
-            "wire",
-            "status",
-            "outcome",
-        } <= case.keys()

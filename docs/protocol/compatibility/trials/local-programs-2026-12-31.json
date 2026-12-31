@@ -13,7 +13,7 @@
     "file": "interop/local/app.py",
     "sha256": "654ea948afb7c179ed0590a4615326955f4a6de9d8d50358cddaad09e0b6abd5",
     "driver": "interop/studies/upgrade.py",
-    "driver_sha256": "90763bf4243175e5344b88880a74e34651425224b8bb30df89e23b3a924c0095"
+    "driver_sha256": "5a39d1b3d347f74afaa2de50f3c151624628f0c74e10af103d7dbf86cbe408a8"
   },
   "programs": {
     "oldest": {

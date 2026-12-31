@@ -176,9 +176,9 @@ Outside this run
 
 Read the [draft support rules and trial notes](local-programs.md). Unsupported, skipped and failed cases stay separate.
 
-### peerdrop-app/1 (draft) · linux-x86_64 · d210b5c28c55
+### peerdrop-app/1 (draft) · linux-x86_64 · 708585dc6c41
 
-Report [d210b5c28c55](trials/local-programs-2026-12-31.json) · `draft-self-reported`
+Report [708585dc6c41](trials/local-programs-2026-12-31.json) · `draft-self-reported`
 
 Tested 2026-12-31 over loopback with wire `/peerdrop/2`, contract `737f4b97255a`, app `interop/local/app.py` (`654ea948afb7`). Pass: 15, unsupported: 5, skipped: 2, fail: 0.
 

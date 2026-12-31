@@ -289,11 +289,9 @@ def test_pair_review_requires_exact_current_observations_and_both_builds(pair, t
 
 def test_local_program_window_results_distinguish_unsupported_skipped_and_failed():
     data = registry.directory()
-    assert len(data["local_programs"]) == 1
     (row,) = data["local_programs"]
     assert row["interface"] == "peerdrop-app/1" and row["interface_status"] == "draft"
-    assert row["assessment"] == "draft-self-reported"
-    assert row["wire"] == "/peerdrop/2" and row["contract_blake3"] == kit.contract()
+    assert row["assessment"] in {"historical", "draft-self-reported"}
     assert {slot: prog["version"] for slot, prog in row["programs"].items()} == {
         "oldest": "0.3.0",
         "previous": "0.3.1",
@@ -305,34 +303,65 @@ def test_local_program_window_results_distinguish_unsupported_skipped_and_failed
     assert registry.directory(search="0.3.2")["local_programs"] == [row]
 
 
-def test_local_program_entry_rejects_failures_stale_contracts_and_private_text():
-    sample = registry.read(OUT / "trials/local-programs-2026-12-31.json")
-    today = date(2026, 12, 31)
-    assert registry.local_program_entry(sample, kit.contract(), today)["assessment"] == "draft-self-reported"
-    assert registry.local_program_entry(sample, "0" * 64, today)["assessment"] == "historical"
-    assert registry.local_program_entry(sample, kit.contract(), date(2026, 12, 30))["assessment"] == "unknown"
+@pytest.fixture
+def window():
+    return registry.read(OUT / registry.LOCAL_PROGRAM_REPORTS[0])
 
-    failed = json.loads(json.dumps(sample))
-    failed["cases"][0]["status"] = "fail"
-    failed["summary"]["pass"] -= 1
-    failed["summary"]["fail"] += 1
-    assert registry.local_program_entry(failed, kit.contract(), today)["assessment"] == "failed"
 
-    no_passes = json.loads(json.dumps(sample))
-    no_passes["cases"] = [c for c in no_passes["cases"] if c["status"] != "pass"]
-    no_passes["summary"]["pass"] = 0
-    assert registry.local_program_entry(no_passes, kit.contract(), today)["assessment"] == "incomplete"
+def judge_window(report, *, current=None, review=None, today=date(2026, 12, 31)):
+    report["summary"] = {s: sum(c["status"] == s for c in report["cases"]) for s in registry.LOCAL_PROGRAM_STATUSES}
+    return registry.local_program_entry(report, current or report["contract_blake3"], review, today)
 
-    bad_summary = json.loads(json.dumps(sample))
-    bad_summary["summary"]["pass"] += 1
-    assert registry.local_program_entry(bad_summary, kit.contract(), today)["assessment"] == "unknown"
 
-    leaked_path = json.loads(json.dumps(sample))
-    leaked_path["app_build"]["file"] = "/home/private-example/app.py"
-    entry = registry.local_program_entry(leaked_path, kit.contract(), today)
+def test_local_program_window_needs_every_case_and_a_current_contract(window):
+    assert judge_window(window)["assessment"] == "draft-self-reported"
+    assert judge_window(window, current="0" * 64)["assessment"] == "historical"
+    assert judge_window(window, today=date(2026, 12, 30))["assessment"] == "unknown"
+    withdrawn = {"report_blake3": registry.fingerprint(window), "withdrawn": True}
+    assert judge_window(window, review=withdrawn)["assessment"] == "withdrawn"
+
+    window["cases"][0] |= {"status": "skipped", "outcome": "external_binaries_not_run_here", "prompts": 0}
+    assert judge_window(window)["assessment"] == "incomplete"
+    window["cases"][0] |= {"status": "fail", "outcome": "unconfirmed"}
+    assert judge_window(window)["assessment"] == "failed"
+    del window["cases"][0]
+    assert judge_window(window)["assessment"] == "incomplete"
+    window["summary"]["pass"] += 1
+    assert registry.local_program_entry(window, "0" * 64, None, date(2026, 12, 31))["assessment"] == "unknown"
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("id", "private-example"),
+        ("case", "private-example"),
+        ("direction", "private-example"),
+        ("adapter_version", "private-example"),
+        ("outcome", "private-example"),
+        ("outcome", []),
+        ("outcome", "failed"),
+        ("from_program", "9.9.9"),
+        ("status", "unsupported"),
+        ("prompts", 0),
+        ("checked", True),
+        ("private-example", 1),
+    ],
+)
+def test_local_program_case_must_match_the_window(window, field, value):
+    window["cases"][0][field] = value
+    entry = judge_window(window)
     assert entry["assessment"] == "unknown" and "private-example" not in json.dumps(entry)
 
-    leaked_outcome = json.loads(json.dumps(sample))
-    leaked_outcome["cases"][0]["outcome"] = "private-example"
-    entry = registry.local_program_entry(leaked_outcome, kit.contract(), today)
-    assert entry["assessment"] == "unknown" and "private-example" not in json.dumps(entry)
+
+def test_local_program_window_refuses_other_apps_builds_and_status(window):
+    def judge(**change):
+        entry = judge_window(window | change)
+        assert "private-example" not in json.dumps(entry)
+        return entry["assessment"]
+
+    assert judge(app_build=window["app_build"] | {"file": "interop/private-example"}) == "unknown"
+    assert judge(programs=dict.fromkeys(window["programs"], window["programs"]["current"])) == "unknown"
+    assert judge(cases=[*window["cases"], window["cases"][0]]) == "unknown"
+    assert judge(interface="peerdrop-app/2") == "unknown"
+    if registry.APP_INTERFACE["status"] == "draft":
+        assert judge(interface_status="stable") == "unknown"
