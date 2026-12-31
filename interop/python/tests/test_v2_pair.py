@@ -303,6 +303,7 @@ def test_a_yes_right_after_the_unpairing_brings_nothing(tmp_path, monkeypatch, w
         started.append(item["id"])
 
     monkeypatch.setattr(Sending, "_send_file", never)
+    monkeypatch.setattr(Sending, "_send_range", never)
 
     async def play():
         guest, host = [await Device(name, tmp_path / name).start() for name in ("guest", "host")]
@@ -326,12 +327,14 @@ def test_a_yes_right_after_the_unpairing_brings_nothing(tmp_path, monkeypatch, w
             out = await fetch(guest.peer, host.link, tmp_path / "got", choose=ask)
         else:
             host.peer.ask = ask
-            out = await push(guest.peer, host.link, text="hello")
+            # More than one range, so a `range_request` comes right behind the `accept`.
+            out = await push(guest.peer, host.link, text="hello" * 300_000, digests=True)
         assert not started
         if way == "offer":
             assert out["declined"] == "unauthorized", out
         else:
-            assert out["cancelled"] and [i["status"] for i in out["items"]] == ["cancelled"], out
+            assert out["cancelled"] and "error" not in out, out
+            assert [i["status"] for i in out["items"]] == ["cancelled"], out
         assert not host.files() and not list(tmp_path.glob("got/*.txt"))
         await guest.stop()
         await host.stop()

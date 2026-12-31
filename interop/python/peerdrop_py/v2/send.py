@@ -395,7 +395,7 @@ class Sending:
         elif who != "answer":
             await self._withdraw(who)
         elif answer["type"] == "accept" and not self.peer.trust.stands(self.paired):
-            await self._withdraw("user_cancelled")
+            await self._withdraw("user_cancelled", answer)
         elif answer["type"] == "accept":
             try:
                 self.spend(i["id"] for i in answer["items"])
@@ -584,19 +584,23 @@ class Sending:
     async def _say_cancel(self, reason):
         await self.control.say({"type": "cancel", "transfer_id": self.transfer, "reason": reason})
 
-    async def _withdraw(self, reason):
-        """Takes the offer back before it was answered (§6.7, rule 4)."""
+    async def _withdraw(self, reason, answer=None):
+        """Takes the offer back before a stream is opened (§6.7, rules 4 and 5). `answer`: the
+        `accept`, if it was read already."""
         if reason == "user_cancelled":
             self.stops.add(Stop("cancel"))
         else:
             self.error = reason
         with suppress(TimeoutError, Lost, Declined):
             await self._say_cancel(reason)
-            async with asyncio.timeout(CROSSING):
-                answer = await self._answer()
+            if not answer:
+                async with asyncio.timeout(CROSSING):
+                    answer = await self._answer()
             if answer["type"] == "accept":
-                # They crossed. No stream is opened, and the receiver says how each item ended.
+                # No stream is opened, and the receiver says how each item ended. It may ask for
+                # more ranges before it hears of the cancel.
                 self.stops.add(Stop("cancel"))
+                self.ranged = {i["id"]: 0 for i in answer["items"] if "ranges" in i}
                 async with asyncio.timeout(frames.LAST_WORD):
                     while not await self._word():
                         pass
