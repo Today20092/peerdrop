@@ -13,7 +13,7 @@ need no list of protocol names. This is a local experiment with generated data. 
 | Carry a native session over a different transport | The [transport driver](../protocol/conformance/driver.md) |
 | Test a peer against the specification | The [kit adapter](../protocol/conformance.md#write-an-adapter) |
 
-A helper owns one leg. The host owns consent, destination policy, cancellation and the
+A helper owns one leg. The calling app owns consent, destination policy, cancellation and the
 final decision. [Waft's transfer code](https://github.com/Today20092/waft/blob/f69f451e580f7313f905f8f6538ff6c58d4cd8b9/crates/waft-core/src/transfer/carrier.rs#L1-L18)
 separates progress from the final result. [Git's remote helpers](https://git-scm.com/docs/gitremote-helpers#_description)
 declare the operations they implement. We read a local manifest before starting a
@@ -58,7 +58,8 @@ The package ID is lowercase SHA-256 over the exact manifest bytes, one zero byte
 then the exact Python file bytes. The owner supplies this ID independently along
 with a local directory. A digest identifies bytes. It does not prove authorship.
 Review the source, its dependencies and requested access before approving a digest.
-The lab's `install` function approves only its own fixed test inputs.
+`trials.install` computes the digest itself and approves whatever it gets. Use it
+only in the lab.
 
 Copy [adapter.py](../../interop/local/adapter.py) to a separate folder with no
 personal files or accounts available. Put the reviewed package in `fixture/`.
@@ -90,7 +91,12 @@ result = transfer(trusted, pin, requirements, items, consent=True, stopped=lambd
 assert result == ("acknowledged", ())
 ```
 
-`catalog(trusted)` silently omits missing, invalid or changed packages.
+For a fetch, use `Item(size, expected_sha256)` without source bytes. Get the
+expected digest from a source the app trusts before the transfer, never from
+the helper.
+
+`catalog(trusted)` maps each approved digest to its manifest fields. It silently
+omits missing, invalid or changed packages.
 `requirements` must contain exactly the manifest's `operation`, `target`, `route`,
 `identity` and `evidence`. A stronger or weaker policy returns `unsupported`
 without launching the helper. So does `evidence="saved"`, even if it matches.
@@ -103,13 +109,13 @@ tuple of byte strings in request order. Otherwise it is `()`.
 | State | When |
 | --- | --- |
 | `unavailable` | No approval or the package no longer passes inspection |
-| `unsupported` | Policy mismatch, `saved`, wrong count or size, missing upload source or extra fetch source |
+| `unsupported` | Policy mismatch, `saved`, wrong item count, declared size outside 0–65,536 bytes, missing upload source or extra fetch source |
 | `changed` | Upload bytes differ from the expected size or digest |
 | `declined` | Consent is not `True` or the helper declines |
 | `cancelled` | Stop or timeout before dispatch, or the helper reports cancellation |
 | `acknowledged` | Helper acknowledges the upload |
 | `received` | Helper reports receipt and every fetched size and digest matches |
-| `unconfirmed` | Stop or timeout after dispatch, launch failure, nonzero exit, missing or invalid result |
+| `unconfirmed` | Stop or timeout after dispatch, launch failure, nonzero exit, missing or invalid reply, wrong fetched size or digest |
 
 An app can assign any new protocol name in the approved manifest. It can show
 that name, the endpoint handle, the route and what the recipient can confirm. It
@@ -154,10 +160,10 @@ helper  {"v":1,"state":"received"}
 Report `declined` or `cancelled` only when certain. For uploads the host must
 trust that report. It cannot verify that no bytes left. For fetches it rejects
 either reply if any item bytes arrived. The host drains all pipes together,
-bounds each result and checks the expected lengths and digests before exposing
-**either** fetched item. Only the host can map slots to destinations and apply
-[storage policy](storage.md). Neither an HTTP acknowledgement nor a checked
-collection is a native `saved` receipt.
+bounds each result and returns only checked bytes. A size or digest mismatch
+on either fetched item returns `("unconfirmed", ())` and exposes neither.
+The calling app maps slots to destinations and applies [storage policy](storage.md).
+Neither an HTTP acknowledgement nor a checked collection is a native `saved` receipt.
 
 ## Trust and removal
 

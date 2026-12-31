@@ -279,13 +279,25 @@ def test_an_expired_deadline_never_launches_the_helper(lab, tmp_path, monkeypatc
     assert lab.adapter.transfer(*args, consent=True, timeout=0) == ("cancelled", ())
 
 
+def test_stop_during_preparation_never_launches_the_helper(lab, tmp_path, monkeypatch):
+    pack = lab.install(tmp_path, lab.UPLOAD, (LOCAL / "upload.py").read_bytes())
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(work))
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: pytest.fail("helper started"))
+    args = [pack], pack.pin, lab.policy(lab.UPLOAD), [lab.item(lab.FILE, True)]
+    assert lab.adapter.transfer(*args, consent=True, stopped=lambda: any(work.glob("*/helper.py"))) == ("cancelled", ())
+    assert not list(work.iterdir())
+
+
 def test_cancellation_is_certain_only_before_dispatch(lab, tmp_path):
-    program = b"import time\ntime.sleep(30)"
-    pack = lab.install(tmp_path, lab.UPLOAD, program)
+    started = tmp_path / "started"
+    program = f"import time; open({str(started)!r}, 'w').close(); time.sleep(30)"
+    pack = lab.install(tmp_path, lab.UPLOAD, program.encode())
     args = [pack], pack.pin, lab.policy(lab.UPLOAD), [lab.item(lab.FILE, True)]
     assert lab.adapter.transfer(*args, consent=True, stopped=lambda: True) == ("cancelled", ())
-    after_dispatch = iter([False, True])
-    assert lab.adapter.transfer(*args, consent=True, stopped=lambda: next(after_dispatch)) == ("unconfirmed", ())
+    assert lab.adapter.transfer(*args, consent=True, stopped=started.exists) == ("unconfirmed", ())
+    assert started.exists()
     assert lab.adapter.transfer(*args, consent=True, timeout=0.1) == ("unconfirmed", ())
 
 
