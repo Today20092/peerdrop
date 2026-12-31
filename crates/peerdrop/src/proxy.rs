@@ -95,7 +95,11 @@ mod tests {
         let relays =
             ["https://first.example", "https://second.example"].map(|url| url.parse().unwrap());
         let route = |except: &str| {
-            let matcher = Matcher::builder().https(proxy).no(except).build();
+            let matcher = Matcher::builder()
+                .https(proxy)
+                .no(except)
+                .build_strict()
+                .unwrap();
             choose(proxy, &matcher, "https://lookup.example/pkarr", &relays)
         };
         assert!(matches!(route("127.0.0.1,localhost"), Proxy::Use(_)));
@@ -109,5 +113,25 @@ mod tests {
             route("second.example"),
             Proxy::Mixed { skip_pkarr: true }
         ));
+    }
+
+    #[test]
+    fn invalid_proxy_never_reaches_iroh() {
+        let matcher = Matcher::builder()
+            .https("http://localhost")
+            .build_strict()
+            .unwrap();
+        for text in [
+            "ftp://user:generated@localhost",
+            "http://user:generated@:8080",
+            "https://user:generated@localhost:broken",
+            "https://:generated@localhost",
+            "http://user:generated@localhost/path",
+        ] {
+            assert!(matches!(
+                choose(text, &matcher, "https://lookup.example", &[]),
+                Proxy::Invalid
+            ));
+        }
     }
 }

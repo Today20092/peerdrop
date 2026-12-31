@@ -3205,6 +3205,20 @@ fn auto_proxy_reaches_relays_and_lookup_without_printing_credentials() {
     }
     assert!(relay, "no relay CONNECT");
     assert!(lookup, "no lookup CONNECT");
+
+    let mixed = machine
+        .command(&["doctor"])
+        .env("HTTPS_PROXY", &proxy)
+        .env("https_proxy", &proxy)
+        .env("NO_PROXY", "dns.iroh.link")
+        .env("no_proxy", "dns.iroh.link")
+        .env_remove("IROH_FORCE_STAGING_RELAYS")
+        .output()
+        .unwrap();
+    for bytes in [&mixed.stdout, &mixed.stderr] {
+        assert!(!String::from_utf8_lossy(bytes).contains(password));
+    }
+    assert_eq!(ended(&mixed).1["network"]["proxy"], "mixed");
 }
 
 #[test]

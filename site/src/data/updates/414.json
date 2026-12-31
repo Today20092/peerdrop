@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-31",
+  "notes": [
+    {
+      "kind": "improved",
+      "title": "PeerDrop can reach relays through an HTTPS proxy",
+      "detail": "If your network sets HTTPS_PROXY, automatic transfers can use it for relays and web lookup. Direct transfers still work when the proxy is down. If NO_PROXY exempts only some of the starting servers, doctor reports mixed and the relays connect directly.",
+      "href": "/docs/commands#use-an-http-or-https-proxy"
+    }
+  ]
+}
