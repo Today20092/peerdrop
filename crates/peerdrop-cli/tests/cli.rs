@@ -4562,4 +4562,22 @@ fn files_go_to_sendme_by_a_ticket_that_only_its_file_holds() {
     let ended = sending.until("ended");
     assert_eq!(ended["reason"], "timeout", "{ended}");
     assert_eq!(sending.child.wait().unwrap().code(), Some(6));
+
+    // This receiver leaves after a part of the file, the one that proves its size.
+    std::fs::remove_file(file).unwrap();
+    let send = ["sendme", "send", "trip/photo.jpg", "--direct"];
+    let part = ["--ticket-out", file, "--timeout", "8s"];
+    let mut sending = a.stream(&[send, part].concat());
+    sending.until("ready");
+    let less = ["--into", "inbox", "--max-bytes", "1000"];
+    let (_, reply) = b.run(&[&receive[..], &less].concat());
+    assert_eq!(reply["reason"], "too_large", "{reply}");
+    let ended = sending.until("ended");
+    assert_eq!(ended["reason"], "unconfirmed", "{ended}");
+    assert_eq!(ended["items"]["counts"]["unconfirmed"], 1, "{ended}");
+    assert_eq!(sending.child.wait().unwrap().code(), Some(4));
+
+    // The folder for the ticket is looked at before the files are.
+    let (_, reply) = a.run(&["sendme", "send", "gone", "--ticket-out", "nowhere/ticket"]);
+    assert_eq!(reply["reason"], "io", "{reply}");
 }

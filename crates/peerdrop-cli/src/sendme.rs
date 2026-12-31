@@ -3,12 +3,14 @@
 //! there is no `retry`, and sendme never says that it saved anything.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use iroh::endpoint::{RelayMode, presets};
 use iroh::{Endpoint, RelayMap, RelayUrl};
 use peerdrop::wire::DeclineReason;
 use peerdrop::{Accepted, Cancel, Event, Events, Folder, FolderOptions, SendEnd};
-use peerdrop_sendme::{Error, SendReport, Ticket};
+use peerdrop_sendme::{Error, SendReport, Sent, Ticket};
 use serde_json::json;
 
 use crate::home::write_secret;
@@ -130,32 +132,40 @@ async fn send(
     if ticket_out.symlink_metadata().is_ok() {
         return Err(crate::home::is_there(ticket_out));
     }
+    let file = std::path::absolute(ticket_out)?;
+    file.parent().map(Path::metadata).transpose()?;
     let (files, left_out) = files_alone(paths)?;
     let endpoint = Endpoint::builder(presets::Minimal);
     let offer = peerdrop_sendme::offer(files, endpoint, relays, stop).await?;
     write_secret(ticket_out, offer.ticket().expose().as_bytes())?;
-    let file = std::path::absolute(ticket_out)?.display().to_string();
+    let file = file.display().to_string();
     say("ready", &Reply::ok(json!({ "ticket_file": file })));
     // Its text says that a confirmation comes, and sendme has none.
     let shown = bounds.events();
+    let began = Arc::new(AtomicBool::new(false));
+    let moved = began.clone();
     let events = Events::new(move |event| {
+        if matches!(event, Event::Progress { done: 1.., .. }) {
+            moved.store(true, Ordering::Relaxed);
+        }
         if !matches!(event, Event::AllSent) {
             shown.emit(event);
         }
     });
     let report = offer.send(events).await;
-    Ok(with_left_out(sent_reply(report), left_out))
+    let reply = sent_reply(report, began.load(Ordering::Relaxed));
+    Ok(with_left_out(reply, left_out))
 }
 
-fn sent_reply(report: SendReport) -> Reply {
+/// `began`: bytes of a file went out.
+fn sent_reply(report: SendReport, began: bool) -> Reply {
     let went = |end: &SendEnd| matches!(end, SendEnd::Unconfirmed);
     let any = report.items.iter().any(|sent| went(&sent.end));
     let items = report.items.into_iter();
+    let unconfirmed = |sent: Sent| (sent.path.unwrap_or_default(), "unconfirmed", None);
     let reply = match report.error {
         None => {
-            let all: Vec<_> = items
-                .map(|sent| (sent.path.unwrap_or_default(), "unconfirmed", None))
-                .collect();
+            let all: Vec<_> = items.map(unconfirmed).collect();
             let message = "the other device has every byte, but sendme never says that it saved \
                            them. Ask the person there before you delete the originals";
             Reply::ok(json!({ "state": "sent", "message": message })).with_items(&all)
@@ -164,6 +174,14 @@ fn sent_reply(report: SendReport) -> Reply {
         Some(error) if any => {
             let items = items.map(|sent| (sent.path, sent.end));
             acknowledged(items, error == Error::Cancelled, "sendme")
+        }
+        // sendme keeps what an earlier ticket brought and asks only for the rest,
+        // so it can have a file that did not go out whole here.
+        Some(error) if began && error != Error::Source => {
+            let all: Vec<_> = items.map(unconfirmed).collect();
+            let message = "it ended after some of the bytes went out, and sendme never says what \
+                           it has. Ask the person there before you send them again";
+            Reply::fail(Exit::Unconfirmed, "unconfirmed", message).with_items(&all)
         }
         Some(error) => error.into(),
     };

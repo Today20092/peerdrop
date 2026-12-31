@@ -454,7 +454,7 @@ The first line, `ready`, says that the ticket is in that new file, which only yo
 
 One device at a time can fetch these files and nothing else. A device that goes quiet loses its place after about 30 seconds. The ticket ends with the command: when all of it was sent, after `--timeout`, with Ctrl+C, or when a file changed. Without `--timeout` it waits a day for somebody. It also ends after sending about four times the size of the files. The file with the ticket stays, and you can delete it.
 
-The last line, `ended`, tells how it went. `"state":"sent"` means that the other device has every byte. sendme never says that it saved them, so each item stays `unconfirmed`: ask the person there before you delete the originals. When a connection broke on the way, the command ends with the reason `unconfirmed` and exit code 4, even if sendme went on and got the rest.
+The last line, `ended`, tells how it went. `"state":"sent"` means that the other device has every byte. sendme never says that it saved them, so each item stays `unconfirmed`: ask the person there before you delete the originals. When a connection broke on the way, or the time was up or you stopped it after some of the bytes went out, the command ends with the reason `unconfirmed` and exit code 4, even if sendme went on and got the rest.
 
 It uses one of the public relays that `serve` uses, or the one in `--relay`, for when the devices cannot connect directly. A relay sees addresses, time and volume, but no file. The public ones are slow, about 45 KB per second when we tried, so big files need a direct connection or a relay of your own. `--direct` uses none. Empty folders and the times of files do not go over.
 
