@@ -5,6 +5,7 @@ import shutil
 
 import compatibility
 import pytest
+import registry  # noqa: F401 - before a test changes OUT, which registry copies
 from compatibility import ALL_REPORTS, OUT, PRIVATE, REPORTS, published, readme, results, stale_reports, stored
 from jsonschema import Draft202012Validator
 from kit import REPORT, contract
