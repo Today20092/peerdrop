@@ -101,6 +101,27 @@ impl State {
         Ok(dir.join(data_encoding::HEXLOWER.encode(&file)))
     }
 
+    /// The lock of one upload between processes, or `None` if one of them writes
+    /// it. Hold `peers`, and ask only for a file of a placement that is there:
+    /// its name is never used again, so its lock can go with it.
+    #[cfg(not(target_family = "wasm"))]
+    fn claim(&self, file: FileId) -> Result<Option<fs::File>> {
+        let path = self.upload_path(file)?;
+        let dir = path.parent().ok_or_else(|| StateError::new("no folder"))?;
+        crate::state::slot(dir, &data_encoding::HEXLOWER.encode(&file))
+    }
+
+    /// Whether an attempt writes this file now, in any process. Hold `peers`.
+    pub(super) fn writes(&self, file: FileId) -> Result<bool> {
+        if lock(&self.uploads).writing.contains(&file) {
+            return Ok(true);
+        }
+        #[cfg(target_family = "wasm")]
+        return Ok(false);
+        #[cfg(not(target_family = "wasm"))]
+        Ok(self.claim(file)?.is_none())
+    }
+
     pub(super) fn finish_removal(&self, shelf: &mut Shelf) -> Result<()> {
         let before = shelf.removing.len();
         shelf.removing.retain(|p| {
@@ -114,10 +135,12 @@ impl State {
             let Ok(path) = self.upload_path(u.file) else {
                 return true;
             };
-            if let Err(e) = fs::remove_file(path)
-                && e.kind() != io::ErrorKind::NotFound
-            {
-                return true;
+            for path in [path.with_extension("lock"), path] {
+                if let Err(e) = fs::remove_file(path)
+                    && e.kind() != io::ErrorKind::NotFound
+                {
+                    return true;
+                }
             }
             let mut uploads = lock(&self.uploads);
             uploads.counted.remove(&u.file);
@@ -144,7 +167,9 @@ impl State {
             .collect();
         for entry in entries {
             let entry = entry.map_err(StateError::new)?;
-            if let Ok(file) = hex::<16>(&entry.file_name().to_string_lossy())
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if let Ok(file) = hex::<16>(name.strip_suffix(".lock").unwrap_or(&name))
                 && !kept.contains(&file)
             {
                 fs::remove_file(entry.path()).map_err(StateError::new)?;
@@ -309,6 +334,11 @@ impl State {
         {
             return Ok(p.reply("commit"));
         }
+        // Until the file is measured and `held` is stored.
+        #[cfg(not(target_family = "wasm"))]
+        let Some(_claim) = self.claim(u.file)? else {
+            return Ok(p.reply("commit"));
+        };
         let Ok(digest) = hex::<32>(t) else {
             return Ok(say(DENIED));
         };
@@ -352,6 +382,8 @@ pub(crate) struct Stage {
     state: Arc<State>,
     placement: (String, String),
     file: FileId,
+    /// Keeps other processes out until the attempt is over.
+    _claim: fs::File,
     batch: std::sync::Mutex<Option<Batch>>,
 }
 
@@ -423,18 +455,30 @@ impl State {
             ..Upload::default()
         });
         let file = u.file;
-        if !lock(&self.uploads).writing.insert(file) {
-            return Err(Error::Declined(Busy));
-        }
-        let stage = Stage {
-            state: self.clone(),
-            placement: (from.into(), p.hold_id.clone()),
-            batch: Default::default(),
-            file,
-        };
         let path = self.upload_path(file)?;
         let dir = path.parent().ok_or(Error::Unexpected)?;
         crate::owner_only::create_dir(dir).map_err(StateError::new)?;
+        if lock(&self.uploads).writing.contains(&file) {
+            return Err(Error::Declined(Busy));
+        }
+        // Before anything is cut: another process may write there.
+        let claim = match self.claim(file) {
+            Ok(Some(claim)) => claim,
+            Ok(None) => return Err(Error::Declined(Busy)),
+            // A drive without locks keeps no upload.
+            Err(_) => {
+                let _ = fs::remove_file(path.with_extension("lock"));
+                return Err(Error::Declined(StorageFull));
+            }
+        };
+        lock(&self.uploads).writing.insert(file);
+        let stage = Stage {
+            state: self.clone(),
+            placement: (from.into(), p.hold_id.clone()),
+            _claim: claim,
+            batch: Default::default(),
+            file,
+        };
         match fs::metadata(&path) {
             Ok(meta) if meta.len() >= u.prefix => {
                 if meta.len() > u.prefix {
@@ -510,15 +554,27 @@ impl Stage {
         let _peers = self.state.alone()?;
         let mut shelf = self.state.shelf()?;
         self.state.count_idle(&mut shelf, Instant::now());
-        let (u, size) = shelf
+        let (u, size) = self.still(&mut shelf, now)?;
+        change(u, size)?;
+        self.state.save_shelf(&mut shelf)
+    }
+
+    fn still<'a>(&self, shelf: &'a mut Shelf, now: u64) -> Result<(&'a mut Upload, u64)> {
+        let mut all = shelf
             .placed
             .iter_mut()
             .filter(|p| now < p.expires_at_ms)
-            .filter_map(|p| Some((p.upload.as_mut()?, p.sealed_bytes)))
-            .find(|(u, _)| u.file == self.file && u.idle_ms < RESERVE_MS && u.committed.is_none())
-            .ok_or_else(|| StateError::new("upload ended"))?;
-        change(u, size)?;
-        self.state.save_shelf(&mut shelf)
+            .filter_map(|p| Some((p.upload.as_mut()?, p.sealed_bytes)));
+        all.find(|(u, _)| u.file == self.file && u.idle_ms < RESERVE_MS && u.committed.is_none())
+            .ok_or_else(|| StateError::new("upload ended"))
+    }
+
+    /// Writes what is due. An error also once another process ended the upload,
+    /// so that one without new bytes lets go of its file too.
+    fn tick(&self, now: u64) -> Result<()> {
+        self.sync(now, false, None)?;
+        let _peers = self.state.alone()?;
+        self.still(&mut self.state.shelf()?, now).map(|_| ())
     }
 
     fn start(&self, offset: u64, now: u64) -> Result<()> {
@@ -572,12 +628,14 @@ impl Stage {
             if b.offset > size || digest.is_some() && b.offset != size {
                 return Err(StateError::new("wrong upload length"));
             }
-            u.received -= b.credit;
+            let other = || StateError::new("not the bytes of this attempt");
+            let new = b.offset.checked_sub(u.prefix).ok_or_else(other)?;
+            u.received = u.received.checked_sub(b.credit).ok_or_else(other)?;
             if more {
                 credit = WINDOW.min(size - b.offset).min(3 * size - u.received);
                 u.received += credit;
             }
-            u.synced_bytes += b.offset - u.prefix;
+            u.synced_bytes += new;
             u.progress(b.offset);
             u.digest = digest.map(|t| t.to_hex().to_string());
             if b.dirty {
@@ -1010,76 +1068,130 @@ mod tests {
                 self.now
             })
         }
-        /// `held` lets the sender delete its file, so then the copy has to be right.
-        fn is_right(&self, state: &State, path: &std::path::Path, said: &str) {
-            let now = self.answer(state, &HoldMessage::ask(STATUS, "a", &self.sender));
-            let right = fs::read(path).is_ok_and(|b| b == self.bytes);
-            assert!(
-                said != "held" || right,
-                "commit said {said}, now {now}, and the copy is wrong"
-            );
+        fn about(&self, op: &'static str) -> HoldMessage {
+            HoldMessage::ask(op, "a", &self.sender)
+        }
+        fn is_busy(&self, state: &Arc<State>) -> bool {
+            use crate::wire::DeclineReason::Busy;
+            matches!(self.stage(state), Err(Error::Declined(Busy)))
+        }
+        fn files(&self) -> usize {
+            fs::read_dir(self._dir.path().join("uploads")).map_or(0, Iterator::count)
         }
     }
 
     #[test]
-    fn a_second_process_that_begins_and_dies_leaves_no_hole() {
+    fn two_processes_never_write_one_upload() {
         let two = Two::new();
         let first = two.stage(&two.a).unwrap();
         first.start(0, two.now).unwrap();
         first.append(&two.bytes[..50], two.now).unwrap();
-        let path = first.path().unwrap();
-        // The sender reconnects and reaches the other process, which dies at once.
-        let second = two.stage(&two.b);
-        drop(second);
-        // It may fail now, and then no `held` follows.
-        let _ = first
-            .append(&two.bytes[50..], two.now)
-            .and_then(|()| first.sync(two.now, true, Some(two.t)));
-        drop(first);
-        two.is_right(&two.a, &path, &two.answer(&two.a, &two.commit));
-    }
-
-    #[test]
-    fn a_second_process_changes_no_byte_of_a_held_file() {
-        let two = Two::new();
-        let first = two.stage(&two.a).unwrap();
-        first.start(0, two.now).unwrap();
-        let path = first.path().unwrap();
-        let second = two.stage(&two.b);
-        if let Ok(second) = &second {
-            second.start(0, two.now).unwrap();
-            second.append(&[7], two.now).unwrap();
-        }
-        first.append(&two.bytes, two.now).unwrap();
-        first.sync(two.now, true, Some(two.t)).unwrap();
-        drop(first);
-        let said = two.answer(&two.a, &two.commit);
-        if let Ok(second) = second {
-            // Its window was charged before, so it asks nobody.
-            let _ = second.append(&[7; 60], two.now);
-        }
-        two.is_right(&two.a, &path, &said);
-    }
-
-    #[test]
-    fn a_slower_process_counts_right_after_the_faster_one_is_done() {
-        let two = Two::new();
-        let first = two.stage(&two.a).unwrap();
-        first.start(0, two.now).unwrap();
-        let Ok(second) = two.stage(&two.b) else {
-            return;
+        // The sender reconnects and reaches the other process. It cuts nothing.
+        assert!(two.is_busy(&two.b));
+        assert_eq!(fs::read(first.path().unwrap()).unwrap(), two.bytes[..50]);
+        // That one charged for the whole rest. It still leaves the placement.
+        let used = |u: &mut Upload, _| {
+            u.received = 300;
+            Ok(())
         };
-        second.start(0, two.now).unwrap();
-        second.append(&two.bytes[..50], two.now).unwrap();
-        first.append(&two.bytes, two.now).unwrap();
+        first.update(two.now, used).unwrap();
+        assert_eq!(two.answer(&two.b, &two.about(STATUS)), "partial");
+        first.append(&two.bytes[50..], two.now).unwrap();
         first.sync(two.now, true, Some(two.t)).unwrap();
-        let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            second.sync(two.now, true, None)
-        }));
-        assert!(end.is_ok(), "the slower process panicked");
-        drop((first, second));
-        let u = two.a.shelf().unwrap().placed[0].upload.clone().unwrap();
-        let said = two.answer(&two.a, &two.commit);
-        two.is_right(&two.a, &two.a.upload_path(u.file).unwrap(), &said);
+        assert!(two.is_busy(&two.b));
+        assert_eq!(two.answer(&two.b, &two.commit), "partial");
+        let path = first.path().unwrap();
+        drop(first);
+        assert_eq!(two.answer(&two.b, &two.commit), "held");
+        assert_eq!(fs::read(path).unwrap(), two.bytes);
+        assert!(two.stage(&two.a).is_err());
+        // The file and its lock.
+        assert_eq!(two.files(), 2);
+        assert_eq!(two.answer(&two.a, &two.about(STOP)), STOPPED);
+        assert_eq!(two.files(), 0);
+    }
+
+    #[test]
+    fn the_other_process_goes_on_where_the_first_one_ended() {
+        let two = Two::new();
+        let first = two.stage(&two.a).unwrap();
+        first.start(0, two.now).unwrap();
+        first.append(&two.bytes[..50], two.now).unwrap();
+        first.sync(two.now, false, None).unwrap();
+        first.append(&two.bytes[50..60], two.now).unwrap();
+        // It ends without another word, as a killed one does.
+        drop(first);
+        let second = two.stage(&two.b).unwrap();
+        assert!(two.is_busy(&two.a));
+        second.start(50, two.now).unwrap();
+        second.append(&two.bytes[50..], two.now).unwrap();
+        second.sync(two.now, true, Some(two.t)).unwrap();
+        let path = second.path().unwrap();
+        drop(second);
+        assert_eq!(two.answer(&two.a, &two.commit), "held");
+        assert_eq!(fs::read(path).unwrap(), two.bytes);
+    }
+
+    /// Whatever ends the placement in one process ends the writer in the other.
+    #[test]
+    fn an_upload_ends_when_another_process_ends_its_placement() {
+        type End = fn(&Two);
+        let ends: [End; 4] = [
+            |two| assert_eq!(two.answer(&two.b, &two.about(STOP)), STOPPED),
+            |two| assert!(two.b.drop_hold(&two.sender, "a").unwrap()),
+            |two| two.b.open_hold_room(None).unwrap(),
+            |two| drop(two.b.live_shelf(two.now + 86_400_000).unwrap()),
+        ];
+        for end in ends {
+            let two = Two::new();
+            let first = two.stage(&two.a).unwrap();
+            first.start(0, two.now).unwrap();
+            first.append(&two.bytes[..50], two.now).unwrap();
+            first.tick(two.now).unwrap();
+            end(&two);
+            assert_eq!(two.files(), 0);
+            // Also without a new byte.
+            assert!(first.tick(two.now).is_err());
+            let room = two.a.shelf().unwrap().room;
+            if room.is_none() {
+                continue;
+            }
+            // The same placement again has another file and another lock.
+            assert_eq!(two.answer(&two.b, &two.reserve), RESERVED);
+            let second = two.stage(&two.b).unwrap();
+            second.start(0, two.now).unwrap();
+            let _ = first.append(&[7; 50], two.now);
+            assert!(first.sync(two.now, true, Some(two.t)).is_err());
+            drop(first);
+            assert!(two.is_busy(&two.a));
+            second.append(&two.bytes, two.now).unwrap();
+            second.sync(two.now, true, Some(two.t)).unwrap();
+            let path = second.path().unwrap();
+            drop(second);
+            assert_eq!(two.answer(&two.a, &two.commit), "held");
+            assert_eq!(fs::read(path).unwrap(), two.bytes);
+        }
+    }
+
+    #[test]
+    fn a_start_removes_the_lock_that_a_crash_left() {
+        let two = Two::new();
+        drop(two.stage(&two.a).unwrap());
+        let left = two._dir.path().join("uploads").join("00".repeat(16));
+        fs::write(left.with_extension("lock"), "").unwrap();
+        fs::write(&left, "").unwrap();
+        assert_eq!(two.files(), 4);
+        two.b.remove_orphans(&two.b.shelf().unwrap()).unwrap();
+        assert_eq!(two.files(), 2);
+        // A file of this length is never counted back below zero.
+        let stage = two.stage(&two.a).unwrap();
+        stage.start(0, two.now).unwrap();
+        stage.append(&two.bytes[..50], two.now).unwrap();
+        let more = |u: &mut Upload, _| {
+            u.prefix = 60;
+            Ok(())
+        };
+        stage.update(two.now, more).unwrap();
+        assert!(stage.sync(two.now, true, None).is_err());
     }
 }

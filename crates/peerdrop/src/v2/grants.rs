@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::trust::{PairedPeer, grant_key, usual};
 use crate::delivery::Record;
 use crate::dir::{Dir, Identity};
-use crate::state::{Result, State, StateError};
+use crate::state::{Result, State, StateError, lock_file_in, slot};
 use crate::wire::{Item, ItemKind};
 
 mod home;
@@ -820,12 +820,6 @@ fn no_uses() -> StateError {
     StateError::new("the uses of a grant are missing")
 }
 
-fn lock_file(own: &Path, name: &str) -> Result<File> {
-    let mut options = File::options();
-    let file = options.write(true).create(true).truncate(false);
-    file.open(own.join(name)).map_err(StateError::new)
-}
-
 /// Keeps every other process out, or fails. [`Storage::exclusive`] says yes
 /// also on a drive without locks, which is not enough here (G5).
 ///
@@ -834,20 +828,9 @@ fn lock_file(own: &Path, name: &str) -> Result<File> {
 ///
 /// [`Storage::exclusive`]: crate::state::Storage::exclusive
 fn lock_between_processes(own: &Path) -> Result<File> {
-    let file = lock_file(own, "grants.lock")?;
+    let file = lock_file_in(own, "grants.lock")?;
     file.lock().map_err(StateError::new)?;
     Ok(file)
-}
-
-/// The lock of one running delivery, or `None` if somebody holds it. The file
-/// stays: one that is removed and made anew locks nobody out.
-fn slot(own: &Path, key: &str) -> Result<Option<File>> {
-    let file = lock_file(own, &format!("{key}.lock"))?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-        Err(std::fs::TryLockError::Error(error)) => Err(StateError::new(error)),
-    }
 }
 
 /// The folder of `grant`, held open, with its drive and its path now. Makes

@@ -475,7 +475,7 @@ impl State {
             p.lasts(now_ms)
                 || (now_ms < p.expires_at_ms
                     && p.upload.as_ref().is_some_and(|u| {
-                        u.idle_ms < RESERVE_MS && lock(&self.uploads).writing.contains(&u.file)
+                        u.idle_ms < RESERVE_MS && self.writes(u.file).unwrap_or(false)
                     }))
         });
         shelf.ended.retain(|e| e.lasts(now_ms));
