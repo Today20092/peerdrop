@@ -41,7 +41,7 @@ impl Places {
     }
 
     /// A place for one more. `None`: there are too many.
-    fn take(self: &Arc<Self>, from: IpAddr, limit: usize) -> Option<Place> {
+    pub(super) fn take(self: &Arc<Self>, from: IpAddr, limit: usize) -> Option<Place> {
         let from = match from.to_canonical() {
             // One device can have every address of its network.
             IpAddr::V6(ip) if !ip.is_loopback() => {
@@ -61,7 +61,7 @@ impl Places {
     }
 }
 
-struct Place(Arc<Places>, IpAddr);
+pub(super) struct Place(Arc<Places>, IpAddr);
 
 impl Drop for Place {
     fn drop(&mut self) {
