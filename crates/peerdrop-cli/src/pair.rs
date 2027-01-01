@@ -281,7 +281,7 @@ async fn join(home: &Home, code: &str, to: Option<&str>, how: How) -> Result<Rep
     let (pair_as, replaces) = how.pair_as(&state)?;
     // shortcut: a `serve` that runs here now has the same id, and a relay knows
     // only the last one to come; pair inside `serve` if that ever matters.
-    let node = home.start_as_me(&how.network, None).await?;
+    let node = home.start_beside(&how.network).await?;
     let pairing = node.pair(&link, CONNECT, &state, Some(&code)).await;
     let pairing = pairing.map_err(|error| {
         let wrong = matches!(error, Error::Declined(DeclineReason::Unauthorized));

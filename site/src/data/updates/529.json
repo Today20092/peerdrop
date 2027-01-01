@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-31",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Share links that work after a power cut",
+      "detail": "If peerdrop serve starts before your router or relay is back, it now picks up the relay later. New links then work from outside your home without a restart.",
+      "href": "/docs/commands#when-it-did-not-arrive"
+    }
+  ]
+}

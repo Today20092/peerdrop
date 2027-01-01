@@ -147,6 +147,7 @@
       },
       "returns": [
         "items",
+        "last_problem",
         "skipped",
         "state"
       ]
@@ -978,6 +979,51 @@
     },
     {
       "careful_with": null,
+      "command": "peerdrop keys status",
+      "effect": "read",
+      "events": null,
+      "options": {},
+      "returns": [
+        "entry",
+        "store"
+      ]
+    },
+    {
+      "careful_with": [
+        "--accept-no-backup"
+      ],
+      "command": "peerdrop keys move",
+      "effect": "write",
+      "events": null,
+      "options": {
+        "--accept-no-backup": {},
+        "--to PLACE": {
+          "choices": [
+            "files",
+            "system"
+          ],
+          "required": true
+        }
+      },
+      "returns": [
+        "entry",
+        "moved",
+        "store"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop keys unlock",
+      "effect": "write",
+      "events": null,
+      "options": {},
+      "returns": [
+        "entry",
+        "store"
+      ]
+    },
+    {
+      "careful_with": null,
       "command": "peerdrop id",
       "effect": "read",
       "events": null,
@@ -1062,6 +1108,7 @@
   ],
   "reasons": [
     "already_serving",
+    "backup_first",
     "busy",
     "cancelled",
     "carrier_nat",
@@ -1072,11 +1119,16 @@
     "connection_lost",
     "delivery_gone",
     "failed",
+    "home_in_use",
     "id_in_use",
     "io",
     "ipv6_literal",
     "items_failed",
     "key_changed",
+    "key_missing",
+    "key_move_unfinished",
+    "key_store_locked",
+    "key_store_unavailable",
     "link_damaged",
     "link_file_exists",
     "no_checker",
@@ -1130,6 +1182,7 @@
   ],
   "warning_reasons": [
     "earlier_unfinished",
+    "entry_kept",
     "first_contact",
     "left_out",
     "not_running",

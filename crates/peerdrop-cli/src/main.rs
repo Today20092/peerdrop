@@ -6,6 +6,7 @@
 mod describe;
 mod doctor;
 mod home;
+mod keys;
 mod links;
 mod localsend;
 mod network;
@@ -231,6 +232,10 @@ enum Command {
     /// `relay check`, `relay status`, `relay stop`, `relay install`, `relay uninstall`
     #[command(subcommand)]
     Relay(relay::RelayCommand),
+    /// Choose where the identity key is: in this home, or in the system's store.
+    /// An experiment: nobody outside the project has reviewed it
+    #[command(subcommand)]
+    Keys(keys::KeysCommand),
     /// Show this machine's id, and whether it serves
     ///
     /// Example: peerdrop id
@@ -378,6 +383,9 @@ async fn run(cli: Cli) -> Result<Reply> {
         let home = std::path::absolute(home)?.display().to_string();
         let _ = reply::HOME_FLAG.set(home);
     }
+    if let Command::Keys(command) = cli.command {
+        return keys::run(&Home::prepare(cli.home)?, command);
+    }
     let home = Home::open(cli.home)?;
     let _ = volunteer::DIR.set(home.folder().join("relays"));
     dispatch(&home, cli.command).await
@@ -459,7 +467,9 @@ async fn dispatch(home: &Home, command: Command) -> Result<Reply> {
             let serving = home.serving()?.is_some();
             Ok(Reply::ok(json!({ "peer": peer, "serving": serving })))
         }
-        Command::Describe { .. } | Command::Skill { .. } => unreachable!("answered above"),
+        Command::Describe { .. } | Command::Skill { .. } | Command::Keys(_) => {
+            unreachable!("answered above")
+        }
     }
 }
 

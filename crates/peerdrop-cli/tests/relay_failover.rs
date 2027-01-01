@@ -266,3 +266,52 @@ async fn one_attempt_ends_with_a_lost_connection_that_can_be_retried() {
     let heard = "connection lost: closed";
     assert!(sent.first_end.contains(heard), "{}", sent.first_end);
 }
+
+struct Serving(std::process::Child);
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A helper at home starts before its network after a power cut. Links made
+/// later need the relay that it found since.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_serve_that_started_before_its_relay_saves_it_later() {
+    let relay = Relay::start(Way::Closed).await;
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    std::fs::write(at("ca.pem"), &relay.servers.certificate).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_peerdrop"));
+    command
+        .args(["serve", "--inbox", "inbox", "--ca", "ca.pem"])
+        .args(["--relay", &relay.url, "--route-policy", "private_only"])
+        .current_dir(dir.path())
+        .env("PEERDROP_TEST_LOOPBACK", "relays")
+        .env("PEERDROP_HOME", at("home"))
+        .stdout(std::process::Stdio::null());
+    let _serving = Serving(command.spawn().unwrap());
+    let saved = || {
+        let text = std::fs::read(at("home/serving.json")).ok()?;
+        serde_json::from_slice::<Value>(&text).ok()
+    };
+    let begun = Instant::now();
+    while saved().is_none() {
+        assert!(begun.elapsed() < SOON, "it did not start");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(saved().unwrap()["relays"], serde_json::json!([]));
+    relay.set(Way::Open);
+    let opened = Instant::now();
+    while saved().unwrap()["relays"][0] != relay.url {
+        let calls = relay.calls.load(Ordering::Relaxed);
+        assert!(
+            opened.elapsed() < SOON,
+            "{calls} calls, {}",
+            saved().unwrap()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
