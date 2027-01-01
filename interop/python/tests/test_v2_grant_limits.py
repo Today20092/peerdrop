@@ -1,11 +1,15 @@
 """The current push token and a human decision are separate, even for known devices."""
 
 import asyncio
+import errno
 import io
+import json
+import os
 import threading
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from types import SimpleNamespace
+from weakref import WeakValueDictionary
 
 import pytest
 from peerdrop_py import peer, rules
@@ -314,7 +318,7 @@ def test_bytes_counted_on_arrival_do_not_bring_a_revoked_token_back(tmp_path, mo
     assert not store.file("tokens", "t").exists()
 
 
-def test_nothing_is_taken_on_a_token_while_the_store_stays_locked(tmp_path, monkeypatch):
+def test_nothing_is_counted_while_another_program_keeps_the_lock(tmp_path, monkeypatch):
     async def go():
         async with paired(tmp_path) as (host, guest):
             grant = invitation(host, max_uses=9)
@@ -323,12 +327,67 @@ def test_nothing_is_taken_on_a_token_while_the_store_stays_locked(tmp_path, monk
             monkeypatch.setattr(code, "PATIENCE", 0.05)
             with Lock(store.home):  # of another process
                 result = await push(guest.peer, grant, text="first")
+                with pytest.raises(PermissionError if os.name == "nt" else BlockingIOError):
+                    host.peer.revoke(rules.token_id(rules.token_secret(grant.token)))
             assert [item["status"] for item in result["items"]] == ["not_delivered"]
             assert store.all("tokens") == before and not stored(host)
-            result = await push(guest.peer, grant, text="second")
+            # It may still be given back, but not to what ran when the person ended it.
+            assert host.peer._stop(rules.token_id(rules.token_secret(grant.token))).is_set()
+            result = await push(guest.peer, invitation(host, max_uses=8), text="second")
             assert [item["status"] for item in result["items"]] == ["saved"]
 
     run(go())
+
+
+def test_what_needs_no_count_works_while_another_program_keeps_the_lock(tmp_path, monkeypatch):
+    async def go():
+        async with paired(tmp_path) as (host, guest):
+            free, first = invitation(host), invitation(host, first_peer=True)
+            (file := tmp_path / "a.txt").write_text("text")
+            monkeypatch.setattr(code, "PATIENCE", 0.05)
+            with Lock(host.peer.store.home):
+                assert await ends(guest, first, text="no") == ["not_delivered"]
+                assert await ends(guest, free, text="yes") == ["saved"]
+                assert await ends(guest, host.link, [file]) == ["saved"]
+
+    run(go())
+
+
+def test_everything_works_on_a_drive_without_locks(tmp_path, monkeypatch):
+    def none(_):
+        raise OSError(errno.ENOLCK, "no locks here")
+
+    async def go():
+        async with paired(tmp_path) as (host, guest):
+            grants = [invitation(host, **limits) for limits in ({}, {"max_uses": 1}, {"first_peer": True})]
+            (file := tmp_path / "a.txt").write_text("text")
+            monkeypatch.setattr(code, "_try_lock", none)
+            monkeypatch.setattr(code, "OPEN_FILES_STAY", False)  # pairings do take the lock on Windows
+            assert await ends(guest, host.link, [file]) == ["saved"]
+            for grant in grants:
+                assert await ends(guest, grant, text="yes") == ["saved"]
+            assert (await push(guest.peer, grants[1], text="no")).get("declined") == "token_used_up"
+            for grant in grants:
+                host.peer.revoke(rules.token_id(rules.token_secret(grant.token)))
+                assert (await push(guest.peer, grant, text="no")).get("declined") == "token_invalid"
+            assert not host.peer.store.all("tokens")
+
+    run(go())
+
+
+async def ends(guest, *args, **kwargs):
+    return [item["status"] for item in (await push(guest.peer, *args, **kwargs))["items"]]
+
+
+def test_a_line_that_is_half_written_is_not_read_yet(tmp_path):
+    store = peer.Store(tmp_path)
+    store.append("tokens", "t", {"token": "x"})
+    whole = json.dumps({"use": ["p", "d"], "sizes": {"a": 12}})
+    file = store.file("tokens", "t")
+    before = file.read_text("utf-8")
+    for end in range(len(whole)):
+        file.write_text(before + "\n" + whole[:end], "utf-8")
+        assert store.read("tokens", "t") == [{"token": "x"}]
 
 
 def head(*marks, place="none", **more):
@@ -389,22 +448,64 @@ def test_a_delivery_that_another_process_took_is_busy(tmp_path, monkeypatch, whe
 def test_a_record_that_two_processes_began_can_be_read(tmp_path, second, saved):
     one = peer.Peer.__new__(peer.Peer)  # its store alone, with no endpoint
     one.store = store = peer.Store(tmp_path)
-    ends = [{"id": id, "status": "saved"} for id in "012"]
-    for line in (ends[0], head("a", "b", by="grant"), second, *ends):
+    lines = [{"id": id, "status": "saved"} for id in "012"]
+    for line in (lines[0], head("a", "b"), second, *lines):
         store.append("deliveries", ["p", "d"], line)
     known, results = one._remembered("p", "d")
     assert results.keys() == saved
     assert known.pop("unclear", set()) == {"0", "1"} - saved
-    assert known == head("a", "b", by="person")  # no grant finishes what a person was asked about
+    assert known == head("a", "b", by="person")
 
 
-def test_a_grant_cannot_replace_a_person_in_a_duplicate_record(tmp_path):
+@pytest.mark.parametrize("other", ["a", "b"])
+def test_only_one_goes_on_if_the_other_is_slow_to_write(tmp_path, monkeypatch, other):
+    """One process makes the file and is held up. The next one takes that for what a crash left."""
+    slow, fast = peer.Peer.__new__(peer.Peer), peer.Peer.__new__(peer.Peer)
+    for one in slow, fast:
+        one.store, one._locks = peer.Store(tmp_path), WeakValueDictionary()
+    append = slow.store.append
+
+    def late(*args):
+        fast._remember("p", "d", "none", head(other)["items"])
+        append(*args)
+
+    monkeypatch.setattr(slow.store, "append", late)
+    with pytest.raises(rules.Declined, match="busy"):
+        slow._remember("p", "d", "none", head("a")["items"])
+    fast.store.append("deliveries", ["p", "d"], {"id": "0", "status": "saved"})
+    known, results = fast._remembered("p", "d")
+    assert known.get("unclear", set()) == (set() if other == "a" else {"0"})
+    assert results.keys() == {"0"} - known.get("unclear", set())
+
+
+@pytest.mark.parametrize("by", [(None, None), (None, "grant"), ("grant", None), ("grant", "grant")])
+def test_no_grant_finishes_what_one_of_two_processes_asked_a_person(tmp_path, by):
     one = peer.Peer.__new__(peer.Peer)
     one.store = peer.Store(tmp_path)
-    for line in (head("a"), head("a", by="grant")):
-        one.store.append("deliveries", ["p", "d"], line)
+    for who in by:
+        one.store.append("deliveries", ["p", "d"], head("a", **({"by": who} if who else {})))
     known, _ = one._remembered("p", "d")
-    assert known.get("by", "person") == "person"
+    assert known.get("by", "person") == ("grant" if None not in by else "person")
+
+
+@pytest.mark.parametrize(
+    "left", ["", "\n", "\n" + json.dumps(head("old"))[:20], '\n{"id": "1", "status": "saved"}'],
+    ids=["empty", "line break", "half a line", "only a result"],
+)  # fmt: skip
+def test_a_delivery_whose_first_line_a_crash_cut_short_can_be_taken(tmp_path, left):
+    async def go():
+        async with paired(tmp_path) as (host, guest):
+            delivery, store = "0" * 32, host.peer.store
+            (file := tmp_path / "a.txt").write_text("text")
+            record = store.file("deliveries", [guest.peer.id, delivery])
+            record.parent.mkdir(exist_ok=True)
+            record.write_text(left, "utf-8")
+            assert host.peer._delivery_status(guest.peer.id, delivery)["state"] == "unknown"
+            for _ in range(2):  # the second time it is known, and nothing comes again
+                assert await ends(guest, host.link, [file], delivery=delivery) == ["saved"]
+            assert len(stored(host)) == 1
+
+    run(go())
 
 
 def test_a_retry_resolves_an_ambiguous_item_once(tmp_path):

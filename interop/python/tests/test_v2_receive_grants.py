@@ -400,6 +400,7 @@ def test_a_record_that_cannot_be_written_costs_no_use(tmp_path, monkeypatch):
 
             with monkeypatch.context() as m:
                 m.setattr(host.peer.store, "append", full)
+                m.setattr(host.peer.store, "begin", full)
                 out = await push(guest.peer, host.link, [source(tmp_path)], delivery="d1")
             assert statuses(out) != {"saved"} and not dropped(host) and not host.asked
             assert not uses(host, guest) and not runs(host)

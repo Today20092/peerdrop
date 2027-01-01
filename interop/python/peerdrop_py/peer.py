@@ -17,7 +17,7 @@ import traceback
 import warnings
 import weakref
 from collections import Counter
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -29,7 +29,8 @@ from . import rules
 from .rules import Declined, ItemFailed, Lost, Malformed
 from .v2 import frames as v2
 from .v2 import route
-from .v2.code import Codes, lock_of
+from .v2 import code as locks
+from .v2.code import Codes, lock_of, patient
 from .v2.holding import Holding
 from .v2.room import Answer, Placements
 from .v2.session import race
@@ -504,13 +505,40 @@ class Store:
         with open(file, "a", encoding="utf-8", opener=private) as f:
             f.write("\n" + json.dumps(value))
 
-    def read(self, kind, key) -> list:
-        with self._reading(kind):
-            return self._lines(self.file(kind, key))
+    def begin(self, kind, key, value):
+        """`append` for the first line. FileExistsError if there is a file, also for one of two processes
+        at once: this needs no lock."""
+        file = self.file(kind, key)
+        file.parent.mkdir(exist_ok=True)
+        open(file, "x", opener=private).close()
+        self.append(kind, key, value)  # at the end, so that it never covers a line of another process
 
-    def _reading(self, kind):
-        """Windows deletes no file that another process has open, and a revoked token has to go."""
-        return self.lock if kind == "tokens" else nullcontext()
+    def read(self, kind, key) -> list:
+        return self._look(kind, lambda: self._lines(self.file(kind, key)))
+
+    def _look(self, kind, read):
+        """Looks at what is there now, also while another program keeps the lock, as `Trust` does. Whoever
+        writes after it holds the lock around all of it."""
+        if kind != "tokens":
+            return read()
+        # Windows deletes and replaces no file that somebody reads, so take turns with a writer if possible.
+        if locks.OPEN_FILES_STAY and (self.home / kind).is_dir():
+            with suppress(BlockingIOError, PermissionError), self.alone():
+                return read()
+        return patient(read)
+
+    @contextmanager
+    def alone(self):
+        """Around a step that reads a token's file and changes it. On a drive that has no locks the step
+        runs without: there one process answers for the store. Raises if another one keeps the lock."""
+        with ExitStack() as held:
+            try:
+                held.enter_context(self.lock)
+            except (BlockingIOError, PermissionError):  # another process keeps it
+                raise
+            except OSError:
+                pass
+            yield
 
     def rewrite(self, kind, key, values):
         """Replaces the record whole: a crash leaves the old one or the new one."""
@@ -518,14 +546,13 @@ class Store:
         part = file.with_suffix(".part")
         with open(part, "w", encoding="utf-8", opener=private) as f:
             f.write("".join("\n" + json.dumps(v) for v in values))
-        os.replace(part, file)
+        patient(lambda: os.replace(part, file))
 
     def remove(self, kind, key):
         self.file(kind, key).unlink(missing_ok=True)
 
     def all(self, kind) -> list[list]:
-        with self._reading(kind):
-            return [self._lines(f) for f in (self.home / kind).glob("*.jsonl")]
+        return self._look(kind, lambda: [self._lines(f) for f in (self.home / kind).glob("*.jsonl")])
 
     def prune(self, kind, keep: int, spared=frozenset()):
         files = [f for f in (self.home / kind).glob("*.jsonl") if f not in spared]
@@ -868,10 +895,14 @@ class Peer:
         return rules.Link(self.id, grant, [], addrs, token["token"])
 
     def revoke(self, token: str):
-        """Ends a token at once, with what runs on it."""
-        with self.store.lock:
-            self.store.file("tokens", token).unlink(missing_ok=True)
-        self._stop(token).set()
+        """Ends a token at once, with what runs on it. An OSError says that the token still works, for
+        example because another program kept the lock of the store: what runs in this process ends all
+        the same, but call it again."""
+        try:
+            with self.store.alone():
+                patient(lambda: self.store.file("tokens", token).unlink(missing_ok=True))
+        finally:
+            self._stop(token).set()
 
     async def serve(self):
         with suppress(OSError, ValueError):
@@ -1026,7 +1057,7 @@ class Peer:
         def count(n):
             nonlocal booked, came
             if came + n > booked:
-                with self.store.lock:
+                with self.store.alone():
                     folded, uses = self._spent(token)
                     spent = folded["bytes"] + sum(sum(paid.values()) for paid in uses.values())
                     left, more = budget - spent - self._bytes_held.get(token, 0), came + n - booked
@@ -1094,7 +1125,7 @@ class Peer:
 
         def spend(accepted=None):
             nonlocal reserved
-            with self.store.lock:
+            with self.store.alone():
                 if not self.store.read("tokens", token):
                     raise Declined("token_invalid")  # revoked meanwhile
                 new, sizes, _ = charge(accepted)
@@ -1116,7 +1147,7 @@ class Peer:
 
     def _note_use(self, token, key, sizes):
         """Writes a use down, unless the token is gone: a line would bring its file back."""
-        with self.store.lock:
+        with self.store.alone():
             if self.store.read("tokens", token):
                 self.store.append("tokens", token, {"use": key, "sizes": sizes})
                 self._fold(token)
@@ -1162,10 +1193,10 @@ class Peer:
                 # fixes the items (v2 §9.4). What the two say of an item in different ways proves nothing.
                 same = line["place"] == lines[0]["place"]
                 unclear |= {id for id, mark in firsts.items() if not same or line["items"].get(id) != mark}
-                if line.get("by") != "grant" or lines[0].get("by") != "grant":
+                if line.get("by") != "grant":  # one of them asked a person, and then no grant finishes it
                     lines[0]["by"] = "person"
                 continue
-            if "retry" in line:
+            if "retry" in line:  # what matched the first line; nothing else is taken since
                 unclear.clear()
                 continue
             if "by" in line:
@@ -1210,10 +1241,18 @@ class Peer:
     def _remember(self, peer, delivery, place, marks, snapshot=None, by="person"):
         first = {"place": place, "items": marks} | ({"snapshot": snapshot} if snapshot else {})
         first |= {"by": by} if by == "grant" else {}
-        with self.store.lock:
-            if self._remembered(peer, delivery)[0]:
-                raise Declined("busy")  # another process took it meanwhile (v2 §9.4)
-            self.store.append("deliveries", [peer, delivery], first)
+        try:
+            self.store.begin("deliveries", [peer, delivery], first)
+        except FileExistsError:
+            # Another process took it (v2 §9.4), and may be about to write. Or a crash left no first line.
+            time.sleep(0.05)
+            with self.store.alone():
+                if self._remembered(peer, delivery)[0]:
+                    raise Declined("busy") from None
+                self.store.append("deliveries", [peer, delivery], first)
+        # One that was slower than that wait wrote one too: then neither goes on, or only the other.
+        if sum("place" in line for line in self.store.read("deliveries", [peer, delivery])) > 1:
+            raise Declined("busy")
         # A person may still be asked about one that runs. A spent use needs its delivery for as
         # long as the token exists.
         runs = [key for key, lock in self._locks.items() if lock.locked()]
