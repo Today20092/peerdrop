@@ -736,6 +736,7 @@ impl Run<'_> {
         });
         let total = total.sum::<Option<u64>>();
         let meter = Meter::new(self.events.clone(), total.filter(|t| *t > 0)).paced(self.max_rate);
+        let _watch = crate::standstill::watch();
         let _timers = crate::timers::FineTimers::hold();
         // The streams of `stops` are reset. Without `pause` no message says why,
         // so the items of `skips` end like a source that fails (§7.6).
