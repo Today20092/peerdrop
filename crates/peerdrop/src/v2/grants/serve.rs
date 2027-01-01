@@ -225,9 +225,10 @@ impl Serving<'_> {
             Err(DeclineReason::StorageFull) => Some(WhyAsked::FreeSpace),
             Err(_) => Some(WhyAsked::Folder),
         };
-        let local = runs_on(self.conn, self.route, |path| path == PathKind::LanDirect);
+        let (conn, route) = (self.conn.clone(), self.route.clone());
         let again = covered.clone();
         let again = look(&state, move |state| {
+            let local = || runs_on(&conn, &route, |path| path == PathKind::LanDirect);
             state.grant_again(&again, &still_to_write, local)
         });
         let why = again.await.unwrap_or(Some(WhyAsked::Unreadable)).or(room);

@@ -35,14 +35,21 @@ fn of_account() -> Option<PathBuf> {
     // SAFETY: the buffer is as long as it says. Where `found` is set, `entry` is
     // too, and its texts end in 0 and live in the buffer.
     unsafe {
-        libc::getpwuid_r(
+        let error = libc::getpwuid_r(
             libc::getuid(),
             entry.as_mut_ptr(),
             buffer.as_mut_ptr(),
             buffer.len(),
             &mut found,
         );
-        let home = CStr::from_ptr(found.as_ref()?.pw_dir.as_ref()?);
+        if error != 0 {
+            return None;
+        }
+        let dir = found.as_ref()?.pw_dir;
+        if dir.is_null() {
+            return None;
+        }
+        let home = CStr::from_ptr(dir);
         Some(OsStr::from_bytes(home.to_bytes()).into())
     }
 }

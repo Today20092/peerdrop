@@ -7,7 +7,6 @@ mod common;
 
 #[cfg(feature = "unstable-receive-grants")]
 use std::path::Path;
-use std::sync::Once;
 use std::sync::atomic::Ordering::Relaxed;
 
 use common::*;
@@ -16,10 +15,9 @@ use peerdrop::{Node, SendEnd, SendOptions, SendReport, v2};
 
 /// A receiver that takes paired devices, and one of them.
 async fn paired() -> (Receiver, Node, Link) {
-    static LOOPBACK: Once = Once::new();
     // Over a VPN of this computer a connection can leave its local path.
-    // SAFETY: every test starts here, so none has a node before it is set.
-    LOOPBACK.call_once(|| unsafe { std::env::set_var("PEERDROP_TEST_LOOPBACK", "1") });
+    #[cfg(debug_assertions)]
+    peerdrop::force_loopback();
     let receiver = Receiver::start(true).await;
     std::fs::create_dir_all(&receiver.host.inbox).unwrap();
     let sender = node(None).await;
@@ -27,7 +25,9 @@ async fn paired() -> (Receiver, Node, Link) {
     let known = Link::new(sender.id(), Mode::Push);
     state.import_paired(known, "Phone", 1).unwrap();
     receiver.host.grants.store(true, Relaxed);
-    let link = on_the_lan(receiver.link(Mode::Push, None).await);
+    let link = receiver.link(Mode::Push, None).await;
+    #[cfg(debug_assertions)]
+    assert!(link.addrs.iter().all(|addr| addr.ip().is_loopback()));
     (receiver, sender, link)
 }
 
@@ -287,8 +287,14 @@ mod with_the_experiment {
     async fn a_local_path_or_room_that_goes_just_before_the_accept_asks_the_person() {
         let (receiver, sender, link) = allowed().await;
         let id: iroh::EndpointId = sender.id().parse().unwrap();
-        let leave = move |_: &Files| see_paths_as(id, Some(PathKind::OtherDirect));
-        *receiver.host.then.lock().unwrap() = Some(("granted-", Box::new(leave)));
+        // Lose the path during the last look, when it clears a stale slot.
+        let then = receiver.host.then.clone();
+        let stale = move |files: &Files| {
+            files.save("running-stale", "{}").unwrap();
+            let leave = move |_: &Files| see_paths_as(id, Some(PathKind::OtherDirect));
+            *then.lock().unwrap() = Some(("running-stale", Box::new(leave)));
+        };
+        *receiver.host.then.lock().unwrap() = Some(("granted-", Box::new(stale)));
         saved(send(&sender, &link, "d", ("a", b"hi"), false).await);
         see_paths_as(id, None);
         let full = |files: &Files| {

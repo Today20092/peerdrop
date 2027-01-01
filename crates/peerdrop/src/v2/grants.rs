@@ -333,8 +333,8 @@ struct Around<'a> {
 impl Around<'_> {
     fn now() -> Self {
         Self {
-            now_ms: crate::now_ms(),
             homes: home::homes(),
+            now_ms: crate::now_ms(),
             free: &crate::folder::free_space,
         }
     }
@@ -685,23 +685,25 @@ impl State {
         &self,
         covered: &Covered,
         still_to_write: &dyn Fn(&Path) -> u64,
-        local: bool,
+        local: impl FnOnce() -> bool,
     ) -> Option<WhyAsked> {
-        let look = self.again_at(covered, still_to_write, local, &Around::now());
+        let look = self.again_at(covered, still_to_write, local, Around::now);
         look.unwrap_or(Some(WhyAsked::Unreadable))
     }
 
-    fn again_at(
+    fn again_at<'a>(
         &self,
         covered: &Covered,
         still_to_write: &dyn Fn(&Path) -> u64,
-        local: bool,
-        around: &Around,
+        local: impl FnOnce() -> bool,
+        now: impl FnOnce() -> Around<'a>,
     ) -> Result<Option<WhyAsked>> {
         let _peers = self.alone()?;
         let own = self.grant_folder()?;
         let _only = lock_between_processes(&own)?;
         let settings = self.grant_settings()?;
+        // The grant can end and the path can change while we wait for the locks.
+        let around = now();
         let (grant, uses) = self.read_grant(&covered.peer, around.now_ms)?;
         let paired = self.paired(&covered.peer)?.map(|peer| peer.paired_ms);
         let why = grant.stands(settings.paused, paired, uses.last_ms, around.now_ms);
@@ -710,18 +712,20 @@ impl State {
         if let Some(why) = why.or(replaced) {
             return Ok(Some(why));
         }
-        if let Err(why) = open_granted(&grant, around, &own, &settings.avoid) {
+        if let Err(why) = open_granted(&grant, &around, &own, &settings.avoid) {
             return Ok(Some(why));
         }
-        let (path, free) = (&covered.path, (around.free)(&covered.path));
-        let (running, still) = (self.running(&own)?, still_to_write(path));
+        let running = self.running(&own)?;
+        // A write that leaves the budget has already taken its space on disk.
+        let still = still_to_write(&covered.path);
+        let free = (around.free)(&covered.path);
         if !covered
             .running
             .fits(&running, still, settings.stay_free, free)
         {
             return Ok(Some(WhyAsked::FreeSpace));
         }
-        Ok((!local).then_some(WhyAsked::NotLocal))
+        Ok((!local()).then_some(WhyAsked::NotLocal))
     }
 
     /// Why what `covered` runs on does not stand any more (G6).

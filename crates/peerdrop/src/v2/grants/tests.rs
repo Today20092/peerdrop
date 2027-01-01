@@ -322,7 +322,8 @@ fn decide(case: &Value) -> (Value, u64, u64, bool, bool) {
             free: &|_| free,
         };
         let still = later["still_to_write"].as_u64().unwrap();
-        let why = state.again_at(&first, &|_| still, later["local_path"] == "now", &around);
+        let local = || later["local_path"] == "now";
+        let why = state.again_at(&first, &|_| still, local, || around);
         decision = match why.unwrap() {
             Some(why) => {
                 state.give_back(&first).unwrap();
@@ -549,6 +550,25 @@ fn uses_stay_with_the_device_and_a_clock_that_was_ahead_is_cured() {
 }
 
 #[test]
+fn a_write_that_leaves_the_budget_still_takes_space_on_disk() {
+    let place = Place::new();
+    place.grant(ReceiveLimits::default());
+    let first = covered(place.offer(NOW, "d", &[file(1)]));
+    let reserve = GrantSettings::default().stay_free;
+    let free = std::cell::Cell::new(reserve + 1);
+    let around = Around {
+        free: &|_| Some(free.get()),
+        ..place.around(NOW)
+    };
+    let still = |_: &Path| {
+        free.set(reserve);
+        0
+    };
+    let again = place.state.again_at(&first, &still, || true, || around);
+    assert_eq!(again.unwrap(), Some(WhyAsked::FreeSpace));
+}
+
+#[test]
 fn what_ended_stays_ended_and_counting_brings_nothing_back() {
     let place = Place::new();
     place.grant(ReceiveLimits::default());
@@ -583,6 +603,13 @@ fn what_ended_stays_ended_and_counting_brings_nothing_back() {
     let around = place.around(NOW);
     place.state.grant_at(&until, &around).unwrap();
     let running = covered(place.offer(NOW + 9, "d2", &[file(1)]));
+    // The grant ends while the final check waits for the store.
+    let clock = || {
+        assert!(place.state.peers.try_lock().is_err());
+        place.around(NOW + 10)
+    };
+    let again = place.state.again_at(&running, &|_| 0, || true, clock);
+    assert_eq!(again.unwrap(), Some(WhyAsked::Ended));
     let gone = place.state.gone_at(&running, NOW + 10);
     assert_eq!(gone, Some(WhyAsked::Ended));
     let back = place.offer(NOW + 9, "d3", &[file(1)]);
