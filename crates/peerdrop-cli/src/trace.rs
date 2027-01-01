@@ -528,17 +528,27 @@ mod tests {
     fn concurrent_attempts_count_only_the_last_path_and_keep_moves_separate() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
+        // A busy file may cost a command its count, and changes nothing. Here
+        // every count has to arrive, so each one tries again.
+        let record = |attempt: &dyn Fn() -> Attempt, error: &Error| {
+            let start = Instant::now();
+            while let Err(e) = attempt().record(home, Some(error)) {
+                assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+                assert!(start.elapsed().as_secs() < 10, "counter stayed busy: {e}");
+            }
+        };
+        let moved = || {
+            let mut attempt = Attempt::default();
+            attempt.connected(Some(ActivePath::Relay("https://example.invalid".into())));
+            attempt.path(&ActivePath::Direct("10.0.0.1:1".parse().unwrap()));
+            attempt.path(&ActivePath::Direct("127.0.0.1:1".parse().unwrap()));
+            attempt
+        };
         std::thread::scope(|scope| {
             for _ in 0..12 {
                 scope.spawn(|| {
-                    let mut attempt = Attempt::default();
-                    attempt.connected(Some(ActivePath::Relay("https://example.invalid".into())));
-                    attempt.path(&ActivePath::Direct("10.0.0.1:1".parse().unwrap()));
-                    attempt.path(&ActivePath::Direct("127.0.0.1:1".parse().unwrap()));
-                    attempt.record(home, Some(&Error::Timeout)).unwrap();
-                    Attempt::default()
-                        .record(home, Some(&Error::NoRoute("lost")))
-                        .unwrap();
+                    record(&moved, &Error::Timeout);
+                    record(&Attempt::default, &Error::NoRoute("lost"));
                 });
             }
         });

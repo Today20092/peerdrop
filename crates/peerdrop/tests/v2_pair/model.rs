@@ -176,7 +176,8 @@ impl Known {
         true
     }
 
-    /// What it keeps of its newest code, once that is made.
+    /// What it keeps of its newest code, once that is made. A try of a code that
+    /// `Op::Expire` ended clears its password, so nothing more comes of that one.
     async fn kept_code(&self) -> Option<(std::path::PathBuf, Value)> {
         let slot = self.shown.last()?.code.slot();
         let file = self.device.person.home.path().join("state");
@@ -189,6 +190,7 @@ impl Known {
             if let Ok(record) = serde_json::from_slice::<Value>(&record)
                 && (record["password"].is_string()
                     || record["redeemed"] == true
+                    || record["expires_ms"] == 1
                     || record["guesses"].as_u64() >= Some(3))
             {
                 return Some((file.path(), record));
@@ -773,6 +775,7 @@ fn fixed_steps() {
             (OpenCode, (1, 0), yes),
             (Expire, (1, 0), yes),
             (PairCode, (1, 0), yes),
+            (Expire, (1, 0), yes),
         ],
         vec![
             (OpenCode, (1, 0), yes),
