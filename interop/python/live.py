@@ -101,17 +101,41 @@ def until(test, what, seconds=40):
     raise TimeoutError(f"waited for {what}")
 
 
+def same_port(home, start):
+    """Starts a receiver. One that ran before gets its port back, as links hold it. Another program
+    can have taken it, and then the receiver starts on a new one."""
+    file, end = WORK / home / "port", time.monotonic() + 20
+    before = file.read_text("utf-8") if file.exists() else None
+    while True:
+        run = start()
+        now = file.read_text("utf-8")
+        if before in (None, now):
+            return run
+        run.stop()
+        if time.monotonic() > end:
+            raise TimeoutError(f"the receiver did not get its port back: {before} before, {now} now")
+        file.write_text(before, "utf-8")
+        time.sleep(0.2)
+
+
 def py_listens(home, *args):
     link = WORK / f"{home}.link"
-    run = py(home, *args, "--link-file", link)
-    until(run.lines, "our listener")
-    return run, link
+
+    def start():
+        run = py(home, *args, "--link-file", link)
+        until(run.lines, "our listener")
+        return run
+
+    return same_port(home, start), link
 
 
 def exe_serves(home, *args):
-    run = exe(home, "serve", "--local", *args)
-    until(run.text, "serve")
-    return run
+    def start():
+        run = exe(home, "serve", "--local", *args)
+        until(run.text, "serve")
+        return run
+
+    return same_port(home, start)
 
 
 def exe_token(home, what, target, protocol="1"):

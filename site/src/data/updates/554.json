@@ -1,0 +1,21 @@
+{
+  "date": "2027-01-01",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "With two relays of your own, links survive when one stops",
+      "detail": "A full link now names up to two of your relays. Anyone with the link can read both addresses. If the receiver switches to the other relay in the link, the same link still works. A QR code holds at most one relay.",
+      "href": "/docs/commands#use-only-your-own-servers"
+    },
+    {
+      "kind": "fixed",
+      "title": "Setting the clock back keeps your newest unfinished file",
+      "detail": "After the clock of a computer was set back, PeerDrop could delete the file that broke off last and keep older ones. A retry then sent that file from the start."
+    },
+    {
+      "kind": "fixed",
+      "title": "Moving your key again after a failed move is safe",
+      "detail": "Using the system key store is an experiment that is off by default. If the store stopped answering during \"peerdrop keys move\", a late deletion could remove the key after a successful retry. The retry now uses a new entry."
+    }
+  ]
+}

@@ -567,3 +567,38 @@ async fn a_silent_private_relay_leads_to_no_relay_that_is_not_listed() {
     assert!(sent.unwrap().arrived());
     assert_eq!(other.calls.load(Ordering::Relaxed), 0);
 }
+
+/// A link lives longer than a relay does: with two relays of one's own, a link
+/// that was made before the first one died still leads over the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_outlives_the_first_of_two_private_relays() {
+    no_way_but_relays();
+    let (first, other) = (
+        Relay::start(Way::Open).await,
+        Relay::start(Way::Closed).await,
+    );
+    let options = NodeOptions {
+        internet: true,
+        route_policy: v2::RoutePolicy::PrivateOnly,
+        private: Private {
+            relays: vec![first.url.clone(), other.url.clone()],
+            authorities: [&first, &other]
+                .map(|r| r.servers.certificate.as_str())
+                .concat()
+                .into_bytes(),
+            ..Private::default()
+        },
+        ..NodeOptions::default()
+    };
+    let receiver = Receiver::as_peer(options.clone(), true, FolderOptions::default()).await;
+    at_home(&receiver.node, &first).await;
+    let token = receiver.token(Grant::Push("in".into()), None);
+    let link = receiver.link(Mode::Push, Some(&token)).await;
+    other.set(Way::Open);
+    first.set(Way::Closed);
+    at_home(&receiver.node, &other).await;
+    let sender = Node::start(options).await.unwrap();
+    at_home(&sender, &other).await;
+    let old = sender.connect_v2(&link, SOON, Some(&profile())).await;
+    old.unwrap();
+}
