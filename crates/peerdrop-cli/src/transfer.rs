@@ -1545,12 +1545,12 @@ fn send_options(
 ) -> SendOptions {
     let (marked, told) = (home.clone(), id.to_owned());
     let show = progress(trying.progress, peer);
+    let network = &peer.network;
     let port = if peer.protocol == Protocol::V2
-        && !peer.network.local
-        && matches!(
-            peer.network.route,
-            v2::RoutePolicy::Auto | v2::RoutePolicy::PrivateOnly
-        ) {
+        && !network.local
+        && (network.route == v2::RoutePolicy::Auto
+            || (network.route == v2::RoutePolicy::PrivateOnly && !network.relays.is_empty()))
+    {
         home::bound_port(&peer.node())
     } else {
         None
@@ -2377,11 +2377,28 @@ async fn local_sender() -> (Record, Peer) {
 
 #[tokio::test]
 async fn a_retry_leaves_a_busy_port_to_its_owner() {
+    use clap::Parser;
+
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(Some(dir.path().to_owned())).unwrap();
-    let (record, first) = local_sender().await;
+    let (record, mut first) = local_sender().await;
     let port = home::bound_port(&first.node()).unwrap();
-    home.mark_sent(&record.id, Some(port)).unwrap();
+    let cli = crate::Cli::parse_from(["peerdrop", "retry", &record.id]);
+    let crate::Command::Retry { trying, .. } = cli.command else {
+        unreachable!()
+    };
+    let accepted = |peer: &Peer| {
+        send_options(&home, &record.id, peer, &Canceller::default(), &trying)
+            .events
+            .emit(Event::Accepted);
+    };
+    first.network.local = false;
+    first.network.route = v2::RoutePolicy::PrivateOnly;
+    accepted(&first);
+    assert!(home.has_word("sent", &record.id));
+    assert_eq!(home.sent_port(&record.id), None);
+    first.network.relays.push("https://relay.example".into());
+    accepted(&first);
     assert_eq!(home.sent_port(&record.id), Some(port));
     let retry = Peer::start_on(&record, home.sent_port(&record.id))
         .await
