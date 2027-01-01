@@ -5,10 +5,13 @@ the records of the peer."""
 import asyncio
 import itertools
 import os
+import queue
 import shutil
 import tempfile
 import time
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from contextlib import suppress
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pytest
@@ -19,6 +22,7 @@ from hypothesis.stateful import RuleBasedStateMachine, rule, run_state_machine_a
 from peerdrop_py import peer as peer_module
 from peerdrop_py.v2 import receive, route, send, trust
 from peerdrop_py.v2.send import push
+from second import ACTS, Second
 from test_v2_pair import Device, until
 
 HOUR = 60 * 60 * 1000
@@ -36,6 +40,8 @@ MEANWHILE = (
 if os.name == "nt":  # the peer holds the folder open, and Windows lets nobody move it then
     MEANWHILE = tuple(what for what in MEANWHILE if what != "swap")
 ENDS = (None, None, 2 * HOUR, 30 * HOUR)
+BY_PEOPLE = "revoke", "pause", "unpair", "replace", "smaller"  # those of MEANWHILE that a second process can do
+ENDINGS = "sent", "given back", "dies"  # how a delivery of the second process ends
 
 
 @dataclass
@@ -87,6 +93,7 @@ class Runs:
     delivery: str
     size: int
     granted: bool
+    away: bool = False  # in the second process
 
 
 @dataclass(frozen=True)
@@ -107,6 +114,7 @@ class Offer:
 class GrantMachine(RuleBasedStateMachine):
     base_dir: Path
     now_runs: "GrantMachine | None" = None
+    second: Second | None = None  # one for all rounds, until it dies
     # The list never changes, and `step` fits a choice to the state: see test_v2_delivery_model.py.
     WEIGHTS = {
         "offer": 20,
@@ -126,6 +134,10 @@ class GrantMachine(RuleBasedStateMachine):
         "swap_back": 2,
         "space": 1,
         "restart": 1,
+        "away": 8,
+        "race": 12,
+        "over": 2,
+        "stopped": 1,
     }
     CHOICES = tuple(name for name, weight in WEIGHTS.items() for _ in range(weight))
 
@@ -144,6 +156,12 @@ class GrantMachine(RuleBasedStateMachine):
         self.gates: dict[str, asyncio.Event] = {}
         self.breaks: set[str] = set()
         self.meanwhile = None
+        # Who does what a person does: "here", "there" in the second process, or that one "later": while
+        # this process writes the record `at`.
+        self.who, self.at = "here", "uses-"
+        self.then: Callable[[], None] | None = None  # what the second process does during a step of this one
+        self.race: tuple | None = None
+        self.answers: list = []  # what the second process must still say
         for slot in 0, 1:
             self._new_folder(slot)
         GrantMachine.now_runs = self
@@ -173,6 +191,88 @@ class GrantMachine(RuleBasedStateMachine):
             return fits(root, held)
 
         peer._fits = between
+        write = peer.trust.grants._write
+
+        def slow(name, record):
+            """Between the check of this process and its count, the second one tries something too."""
+            if self.race and name.startswith(self.at):
+                self._tell()
+                with suppress(queue.Empty):  # it waits, as this process has the lock
+                    self._heard(0.05)
+            write(name, record)
+
+        peer.trust.grants._write = slow
+
+    # --- The second process ---
+
+    def _person(self, what: str, *args, says=None):
+        """What a person does, in one of the two processes. The model has it already."""
+        if self.who == "later":
+            self.race = what, args
+            self.answers.append(says)
+        elif self.who == "there":
+            self.race = what, args
+            self.answers.append(says)
+            self._raced()
+        else:
+            if then := self.then:
+                self._later(then)
+            ACTS[what](self.host.peer.trust.grants, *args)
+            if then:
+                self._raced()
+
+    def _later(self, then: Callable[[], None]):
+        who, self.who, self.then = self.who, "later", None
+        then()
+        self.who = who
+
+    def _tell(self):
+        assert self.race
+        if not GrantMachine.second:
+            GrantMachine.second = Second()
+        (what, args), self.race = self.race, None
+        GrantMachine.second.tell(self.root / "host" / "home", self.now, what, *args)
+
+    def _heard(self, patience=20.0):
+        assert GrantMachine.second
+        said = GrantMachine.second.says(patience)
+        if said != (want := self.answers.pop(0)):
+            self._fail("limits-hold", f"the second process says {said}, not {want}")
+
+    def _raced(self):
+        """The second process is done, also if this one wrote nothing that it could meet."""
+        if self.race:
+            self._tell()
+        if self.answers:
+            self._heard()
+
+    def _dies(self):
+        assert GrantMachine.second
+        GrantMachine.second.die()
+        GrantMachine.second = None
+        self.runs = [run for run in self.runs if not run.away]
+
+    def _take(self, guest: Guest, sizes: tuple, stops=False):
+        """The second process takes a new delivery. `stops`: it dies before it counts."""
+        delivery, named = f"other-{next(self.numbers)}", {str(n): size for n, size in enumerate(sizes)}
+        says = None
+        if guest.grant and guest.pairing:
+            says = self._why(guest, delivery, named, None) or ("counts" if stops else "accept")
+        if says == "accept":
+            self._count(guest, [Use(delivery, self.now, sum(sizes), True)])
+            self.runs.append(Runs(guest, delivery, sum(sizes), True, away=True))
+        self._person("take", guest.device.peer.id, delivery, sizes, self.local, self.free, stops, says=says)
+
+    def _over(self, how: str):
+        """The oldest delivery of the second process ends."""
+        if run := next((run for run in self.runs if run.away), None):
+            if how == "dies":
+                return self._dies()
+            self.runs.remove(run)
+            if how == "given back":
+                run.guest.uses = [use for use in run.guest.uses if use.delivery != run.delivery]
+            self.who = "there"
+            self._person("end", run.delivery, how == "sent")
 
     def teardown(self):
         async def close():
@@ -182,6 +282,8 @@ class GrantMachine(RuleBasedStateMachine):
         try:
             self.loop.run_until_complete(close())
         finally:
+            if GrantMachine.second and (self.answers or any(run.away for run in self.runs)):
+                self._dies()
             GrantMachine.now_runs = None
             self.loop.close()
             shutil.rmtree(self.root, ignore_errors=True)
@@ -245,8 +347,9 @@ class GrantMachine(RuleBasedStateMachine):
         guest.uses = [*(use for use in guest.uses if use.at > self.now - DAY), *uses]
         guest.last_use = self.now
 
-    def _room(self) -> int:
-        return self.free - sum(run.size for run in self.runs)
+    def _room(self, away=True) -> int:
+        """Only a grant counts what the second process may still write."""
+        return self.free - sum(run.size for run in self.runs if away or not run.away)
 
     # --- What the person and the world do ---
 
@@ -257,31 +360,31 @@ class GrantMachine(RuleBasedStateMachine):
     def _unpair(self, guest: Guest):
         id = guest.device.peer.id
         record = self.host.peer.trust.paired(id)
-        self.host.peer.trust.unpair(id)
         if guest.pairing:
             guest.old, guest.pairing = (guest.pairing, record), None
         if guest.grant:
             guest.grant.revoked = True
+        self._person("unpair", id, says=bool(record) if self.who != "here" else None)
 
     def _revoke(self, guest: Guest):
-        self.host.peer.trust.grants.revoke(guest.device.peer.id)
         if guest.grant:
             guest.grant.revoked = True
+        self._person("revoke", guest.device.peer.id)
 
     def _pause(self, paused=True):
-        self.host.peer.trust.grants.pause(paused)
         self.paused = paused
+        self._person("pause", paused)
 
     def _grant(self, guest: Guest, slot: int, limits: dict, ends: int | None):
         if not guest.pairing:
             return
         at = None if ends is None else self.now + ends
         path = self.folders[self.slots[slot]]
-        self.host.peer.trust.grants.make(guest.device.peer.id, path, at or "never", **limits)
         guest.grant = Grant(guest.pairing, self.slots[slot], slot, self.now, at, limits)
         for use in guest.uses:
             use.at = min(use.at, self.now)
         guest.last_use = min(guest.last_use, self.now)
+        self._person("make", guest.device.peer.id, str(path), at or "never", limits)
 
     def _new_folder(self, slot: int):
         number = self.slots[slot] = next(self.numbers)
@@ -289,6 +392,8 @@ class GrantMachine(RuleBasedStateMachine):
         self.folders[number].mkdir()
 
     def _aside(self, slot: int) -> int:
+        while os.name == "nt" and any(run.away for run in self.runs):
+            self._over("sent")  # as at MEANWHILE: a running delivery holds its folder
         number = self.slots[slot]
         self.folders[number] = self.folders[number].rename(self.root / f"moved-{number}")
         return number
@@ -361,7 +466,7 @@ class GrantMachine(RuleBasedStateMachine):
         paths = [self.root / "sources" / name for name in sizes]
         return await push(guest.device.peer, self.host.link, paths, delivery=delivery)
 
-    async def _offer(self, guest: Guest, offer: Offer, beside=None):
+    async def _offer(self, guest: Guest, offer: Offer, beside=None, rival=False):
         """One offer from its first word to the last, which must go as the model says. `beside` runs
         while its files wait."""
         delivery, sizes = self._prepare(guest, offer)
@@ -387,12 +492,15 @@ class GrantMachine(RuleBasedStateMachine):
             meanwhile = None
         if meanwhile == "clock_back" and not counts:
             meanwhile = None  # a free retry moves no time, so this may be after the last use
+        late = bool(meanwhile in BY_PEOPLE and self.who == "there" and counts)
         if meanwhile:
             if counts:
                 self._count(guest, [use] if meanwhile == "crash" else [])
 
             def act():
                 happened.append(meanwhile)
+                if late:
+                    return self._raced()
                 if meanwhile != "crash":
                     return self._happens(meanwhile, guest)
                 for run in self.host.peer.trust.grants.own.values():
@@ -416,7 +524,7 @@ class GrantMachine(RuleBasedStateMachine):
             takes = {name: size for name, size in new.items() if name == first}
             if not takes:
                 end = "user_declined"
-        room = FLOOR - 1 if meanwhile == "space" else self._room()
+        room = FLOOR - 1 if meanwhile == "space" else self._room(away=False)
         if asks and end == "saved" and sum(takes.values()) and sum(takes.values()) > room:
             end = "storage_full"
         if asks and end in ("saved", "storage_full") and known:
@@ -435,6 +543,18 @@ class GrantMachine(RuleBasedStateMachine):
             self.gates = {name: asyncio.Event() for name in (takes if beside else [last])}
         if offer.breaks and not during:
             self.breaks = {last}
+        if late:
+            self.at = "uses-"
+            self._later(lambda: self._happens(meanwhile, guest))
+        elif then := self.then:
+            # A delivery of the second process has to see the use of this one, and that it runs. What
+            # ends a grant comes after the offer here: MEANWHILE has it in between.
+            between, held.size = granted and counts and rival, sum(sizes.values())
+            self.at = "uses-" if between else "grant-"
+            self.runs += [held] * between
+            self._later(then)
+            if between:
+                self.runs.remove(held)
 
         pushing = asyncio.create_task(self._push(guest, delivery, sizes))
         if self.gates:
@@ -460,6 +580,7 @@ class GrantMachine(RuleBasedStateMachine):
             await beside()
         out = await pushing
         self.gates, self.breaks, self.meanwhile = {}, set(), None
+        self._raced()
         if meanwhile and happened != [meanwhile]:
             self._fail("else-ask", f"{delivery} was covered, and the peer did not take it")
         if meanwhile and asks:
@@ -502,8 +623,10 @@ class GrantMachine(RuleBasedStateMachine):
         if (found := self._files()) != self.where:
             self._fail("only-its-device", f"files are in {found}, not {self.where}")
         grants = self.host.peer.trust.grants
-        if grants.own or list(grants.folder.glob("run-*")):
-            self._fail("limits-hold", "something still counts as running")
+        with grants.lock:
+            running = len(grants._running())
+        if grants.own or running != sum(run.away for run in self.runs):
+            self._fail("limits-hold", "something still counts as running, or no longer does")
         for guest in self.guests:  # what the steps could not show yet
             id = guest.device.peer.id
             if not guest.grant:
@@ -521,9 +644,38 @@ class GrantMachine(RuleBasedStateMachine):
 
     # --- The steps ---
 
-    async def _act(self, name, guest, other, offer, second, slot, limits, ends, by, free):
+    async def _act(self, name, guest, other, offer, second, slot, limits, ends, by, free, race):
         self.asked = []
-        if name == "offer":
+        if name == "race":
+            first, then, self.at = race
+
+            def act():
+                if then == "take":
+                    self._take(other, second)
+                elif then == "grant":
+                    self._grant(other, slot, limits, ends)
+                elif then == "revoke":
+                    self._revoke(other)
+                else:
+                    self._pause(then == "pause")
+
+            self.then = act
+            if first == "offer":
+                plain = replace(offer, meanwhile=None, during=None)
+                await self._offer(guest, plain, rival=then == "take")
+            else:
+                await self._act(first, guest, other, offer, second, slot, limits, ends, by, free, race)
+            if (left := vars(self)["then"]) is not None:  # this process had nothing to do
+                self._later(left)
+                self._raced()
+        elif name in ("away", "stopped"):
+            self.who = "there"
+            self._take(guest, second, stops=name == "stopped")
+            if name == "stopped":
+                self._dies()
+        elif name == "over":
+            self._over(by)
+        elif name == "offer":
             await self._offer(guest, offer)
         elif name == "two":
             first = Offer(offer.sizes, says=offer.says, breaks=offer.breaks)
@@ -581,15 +733,21 @@ class GrantMachine(RuleBasedStateMachine):
     asked: list
 
     def step(
-        self, name, guest=0, other=0, offer=Offer(), second=(300,), slot=0, limits=0, ends=None, by=HOUR, free=10**6
-    ):
-        self.trace.append(f"{name} {guest} {other} {offer} {second} slot={slot} {limits} {ends} {by} {free}")
+        self, name, guest=0, other=0, offer=Offer(), second=(300,), slot=0, limits=0, ends=None, by=HOUR, free=10**6,
+        there=False, race=("offer", "take", "uses-"),
+    ):  # fmt: skip
+        self.trace.append(
+            f"{name} {guest} {other} {offer} {second} slot={slot} {limits} {ends} {by} {free} there={there} {race}"
+        )
         guests = self.guests[guest], self.guests[other]
-        act = self._act(name, *guests, offer, second, slot, LIMITS[limits], ends, by, free)
+        self.who = "there" if there and name != "race" else "here"
+        act = self._act(name, *guests, offer, second, slot, LIMITS[limits], ends, by, free, race)
         self.loop.run_until_complete(self._in_time(act))
 
     def _mend(self, guest, slot, limits, ends, anew=False):
         """Ends what would hide the later rows of G3 from an offer, as the first row that holds wins."""
+        while any(run.away for run in self.runs):
+            self.step("over", by="sent")
         if self.paused:
             self.step("go_on")
         if not self.local:
@@ -635,14 +793,31 @@ class GrantMachine(RuleBasedStateMachine):
         by=st.sampled_from((HOUR, 23 * HOUR, 25 * HOUR, "edge", "edge", -HOUR)),
         free=st.sampled_from((10**6, 10**6, 2500, 1600)),
         mend=st.sampled_from((True, True, True, False)),
+        there=st.booleans(),
+        race=st.tuples(
+            st.sampled_from(("offer", "offer", "offer", "grant", "revoke", "pause", "go_on")),
+            st.sampled_from(("take", "take", "take", "grant", "revoke", "pause", "go_on")),
+            st.sampled_from(("uses-", "grant-", "settings")),
+        ),
+        how=st.sampled_from(("sent", "given back", *ENDINGS)),
     )
-    def act(self, name, guest, other, offer, second, slot, limits, ends, by, free, mend):
+    def act(self, name, guest, other, offer, second, slot, limits, ends, by, free, mend, there, race, how):
         """One step, or a few that seldom follow each other by chance."""
-        if name in ("offer", "two", "retry") and mend:
-            self._mend(guest, slot, limits, ends, anew=name == "two")
+        if name in ("offer", "two", "retry", "away", "race", "stopped") and mend:
+            if name == "race":
+                limits, other = limits or 1, guest  # with room for a second one: then both may count
+            self._mend(guest, slot, limits, ends, anew=name in ("two", "race"))
         if name == "two" and mend:
             self._mend(other, slot, limits, ends, anew=True)
             self.step("space", free=free)
+        if name == "over":
+            by = how
+        if name == "away" and mend:  # and an offer to this process meanwhile
+            self._mend(other, slot, limits, ends)
+            self.step("space", free=free)
+            self.step("away", other, second=second)
+            self.step("offer", guest, offer=Offer(offer.sizes))
+            return self.step("over", by=how)
         if name == "retry":
             self.step("offer", guest, offer=Offer(offer.sizes, says=offer.says, breaks=True))
             if offer.says == "no":  # the person says yes in between, and the grant counts again
@@ -656,7 +831,7 @@ class GrantMachine(RuleBasedStateMachine):
                 self.step("space", free=min(free, 2500))
             self.step("offer", guest, offer=Offer(older=0))
             return
-        self.step(name, guest, other, offer, second, slot, limits, ends, by, free)
+        self.step(name, guest, other, offer, second, slot, limits, ends, by, free, there, race)
         if name == "offer" and offer.meanwhile and by in (-HOUR, "edge"):
             self.step("clock", guest, by=-HOUR)
             self.step("offer", guest)
@@ -807,6 +982,31 @@ FIXED = {
         ("swap", {}),
         ("offer", {}),
         ("swap_back", {}),
+        ("offer", {}),
+    ],
+    "two_processes_and_one_last_use": [
+        ("grant", dict(limits=1)),
+        ("offer", {}),
+        ("race", {}),
+        ("clock", dict(by="edge")),
+        ("race", {}),
+        ("offer", {}),
+    ],
+    "a_dead_process_keeps_its_use_and_frees_its_place": [
+        ("grant", dict(limits=0)),
+        ("away", {}),
+        ("offer", {}),
+        ("over", dict(by="dies")),
+        ("offer", {}),
+        ("stopped", {}),
+        ("offer", {}),
+        ("offer", {}),
+    ],
+    "an_end_that_passes_undoes_no_revoking": [
+        ("grant", dict(ends=2 * HOUR)),
+        ("clock", dict(by=23 * HOUR)),
+        ("race", dict(race=("offer", "revoke", "grant-"))),
+        ("clock", dict(by=-HOUR)),
         ("offer", {}),
     ],
 }
