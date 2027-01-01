@@ -15,8 +15,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check-cross-os:
+  # A pull request opened with the label starts `check` with it too. That run then has these jobs, and its
+  # `ci-ok` needs them, so they don't run here a second time. In doubt they run: twice is better than never.
+  covered:
     if: github.event.label.name == 'full-ci'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      actions: read
+    outputs:
+      by_check: ${{ steps.look.outputs.by_check }}
+    steps:
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # `check` decides once its job `changes` is done. Until then it lists no `check-cross-os`.
+          for _ in $(seq 40); do
+            run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/check.yml/runs?event=pull_request&head_sha=$HEAD" --jq '.workflow_runs[0].id // empty')" || run=
+            found=
+            if [ -n "$run" ]; then
+              found="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --jq '[.jobs[] | select(.name | startswith("check-cross-os")) | .conclusion // "runs"] | unique | join(" ")')" || found=
+            fi
+            if [ -n "$found" ]; then break; fi
+            sleep 15
+          done
+          echo "check run ${run:-none}: check-cross-os is ${found:-not decided}"
+          case "$found" in
+            "" | *skipped* | *cancelled*) echo "by_check=false" ;;
+            *) echo "by_check=true" ;;
+          esac >> "$GITHUB_OUTPUT"
+
+  check-cross-os:
+    needs: [covered]
+    if: ${{ !cancelled() && github.event.label.name == 'full-ci' && needs.covered.outputs.by_check != 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -69,7 +102,8 @@ jobs:
           cargo test --locked --lib mdns::swarm::receiver::tests::large_discovery_datagram_arrives_in_full -- --exact
 
   compatibility:
-    if: github.event.label.name == 'full-ci'
+    needs: [covered]
+    if: ${{ !cancelled() && github.event.label.name == 'full-ci' && needs.covered.outputs.by_check != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
