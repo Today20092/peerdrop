@@ -1,0 +1,250 @@
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess as sp
+import tempfile
+import time
+import traceback
+
+import pyatspi as at
+
+root = Path(tempfile.mkdtemp())
+downloads = Path.home() / "Downloads"
+cli = Path("target/debug/peerdrop").resolve()
+src = root / "input"
+(src / "set" / "nested").mkdir(parents=True)
+(src / "sample.bin").write_bytes(bytes(range(256)) * 257)
+(src / "set" / "one.txt").write_bytes(b"Generated for PeerDrop 563\n")
+(src / "set" / "nested" / "two.bin").write_bytes(bytes(range(251)) * 109)
+(src / "interrupt.bin").write_bytes(os.urandom(4 * 1024 * 1024))
+silent = dict(stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+wm = sp.Popen(["openbox"], **silent)
+sp.run(["gsettings", "set", "org.gnome.desktop.interface", "toolkit-accessibility", "true"], **silent)
+desktop = at.Registry.getDesktop(0)
+labels = [
+    "Send",
+    "Receive",
+    "Start Sharing",
+    "Stop Sharing",
+    "Copy to clipboard",
+    "Paste the ticket here:",
+    "Download",
+    "Download completed",
+    "Receive Failed",
+    "Cancel",
+    "Failed to receive file",
+    "Close",
+    "Dismiss",
+    "Continue",
+    "Got it",
+    "sample.bin",
+    "set",
+    "interrupt.bin",
+    "One time share ticket",
+    "Connecting to sender",
+    "Browse Files",
+    "Browse Folder",
+    "Send Again",
+    "Invalid ticket",
+]
+
+
+def tree(node):
+    try:
+        role = node.getRoleName()
+        name = node.name or ""
+        if name in labels or role in ("entry", "text", "password text", "push button", "page tab"):
+            yield node, role, name
+        for child in node:
+            yield from tree(child)
+    except Exception:
+        return
+
+
+def snap():
+    # No application text, paths, screenshots or ticket fragments in the logs.
+    print("UI", [(role, name if name in labels else "-") for _, role, name in tree(desktop)][:45])
+
+
+def wait_for(fn, seconds=12):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        value = fn()
+        if value:
+            return value
+        time.sleep(0.15)
+    raise TimeoutError
+
+
+def find(label):
+    for node, role, name in tree(desktop):
+        if name == label or (label == "field" and role in ("entry", "text")):
+            return node
+
+
+def key(keyname):
+    sp.run(["xdotool", "key", "--clearmodifiers", keyname], check=True, **silent)
+
+
+def click(label):
+    print("click", label)
+    node = wait_for(lambda: find(label))
+    try:
+        action = node.queryAction()
+        if action.nActions and action.doAction(0):
+            time.sleep(0.45)
+            return
+    except Exception:
+        pass
+    x, y, w, h = node.queryComponent().getExtents(at.DESKTOP_COORDS)
+    assert w > 0 and h > 0
+    sp.run(["xdotool", "mousemove", str(x + w // 2), str(y + h // 2), "click", "1"], check=True)
+    time.sleep(0.45)
+
+
+def mask(path):
+    raw = path.read_text().strip()
+    assert re.fullmatch("[a-zA-Z0-9]+", raw) and raw.lower().startswith("blob")
+    print("::add-mask::" + raw, flush=True)
+
+
+def offer(path):
+    click("Start Sharing")
+    wait_for(lambda: find("Stop Sharing") or find("One time share ticket"), 20)
+    time.sleep(0.5)
+    snap()
+    for node, role, _ in tree(desktop):
+        if role in ("entry", "text"):
+            text = node.queryText().getText(0, -1).strip()
+            if text.lower().startswith("blob"):
+                path.write_text(text)
+                break
+    else:
+        click("Copy to clipboard")
+        with path.open("wb") as file:
+            sp.run(["xclip", "-selection", "clipboard", "-o"], stdout=file, stderr=sp.DEVNULL, timeout=4, check=True)
+    mask(path)
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def check(source, inbox):
+    files = [source] if source.is_file() else sorted(p for p in source.rglob("*") if p.is_file())
+    for file in files:
+        rel = file.relative_to(src)
+        out = inbox / rel
+        if not out.is_file():
+            print("missing", rel, "same basename elsewhere", any(inbox.rglob(file.name)))
+        assert out.is_file() and digest(out) == digest(file)
+        print("SHA-256 matched", rel, file.stat().st_size, digest(out))
+    if source.is_dir():
+        assert len(files) == sum(f.is_file() for f in (inbox / source.name).rglob("*"))
+
+
+def result(p):
+    stdout, stderr = p.communicate(timeout=55)
+    reply = json.loads(stdout.splitlines()[-1])
+    state = reply.get("state") or reply.get("reason")
+    assert re.fullmatch("[a-z_]{1,45}", state)
+    print("CLI", p.returncode, state, "direct", b"connected directly" in stderr, "relay", b"connected over" in stderr)
+    return state
+
+
+def start(*args):
+    return sp.Popen([cli, "sendme", *args, "--timeout", "42s"], stdout=sp.PIPE, stderr=sp.PIPE)
+
+
+def run(case):
+    print("CASE", case)
+    to_app = case.startswith("to-")
+    source = src / (case.split("-")[-1] if "-" in case else "interrupt.bin")
+    folder = root / case
+    folder.mkdir()
+    inbox = folder / "inbox"
+    inbox.mkdir()
+    ticket = folder / "ticket"
+    app = sp.Popen(
+        [os.environ["DASHBEAM"], *([] if to_app else [source])], cwd=folder, **silent, start_new_session=True
+    )
+    p = None
+    try:
+        time.sleep(4)
+        print("app status", app.poll(), "desktop children", desktop.childCount)
+        snap()
+        if to_app:
+            click("Receive")
+            snap()
+            p = start("send", source, "--ticket-out", ticket, "--direct")
+            wait_for(lambda: ticket.exists() and ticket.stat().st_size)
+            mask(ticket)
+            click("field")
+            with ticket.open("rb") as file:
+                sp.run(["xclip", "-selection", "clipboard", "-i"], stdin=file, **silent, check=True)
+            key("ctrl+v")
+            time.sleep(2)
+            snap()
+            key("Return")
+            time.sleep(2)
+            snap()
+            state = result(p)
+            time.sleep(1)
+            check(source, downloads)
+            assert state == "sent" and p.returncode == 0
+        else:
+            offer(ticket)
+            if case == "wrong":
+                ticket.write_bytes(ticket.read_bytes()[:24])
+                mask(ticket)
+            p = start("receive", "--ticket", ticket, "--into", inbox)
+            if case in ("cancel", "cut"):
+
+                def partial():
+                    for f in (inbox / ".peerdrop-partial").rglob("*"):
+                        if f.is_file() and f.stat().st_size >= 65536:
+                            return f.stat().st_size
+                    return p.poll() is not None and -1
+
+                count = wait_for(partial, 35)
+                if case == "cancel":
+                    p.send_signal(signal.SIGINT)
+                else:
+                    app.kill()
+                print("staged bytes at interruption", count)
+                assert 0 < count < source.stat().st_size
+            state = result(p)
+            if case.startswith("from-"):
+                check(source, inbox)
+                assert state == "arrived" and p.returncode == 0
+            else:
+                left = sum(f.is_file() for f in inbox.rglob("*"))
+                print("inbox files left", left)
+                assert left == 0 and p.returncode != 0
+                if case == "cancel":
+                    assert state == "cancelled"
+        print("PASS", case)
+    finally:
+        if p is not None and p.poll() is None:
+            p.kill()
+            p.wait()
+        if app.poll() is None:
+            app.kill()
+        app.wait()
+        time.sleep(0.6)
+
+
+failures = 0
+for case in ["from-sample.bin", "to-sample.bin", "from-set", "to-set", "cancel", "wrong", "cut"]:
+    try:
+        run(case)
+    except Exception as error:
+        failures += 1
+        print("FAIL", case, type(error).__name__, [frame.lineno for frame in traceback.extract_tb(error.__traceback__)])
+        if failures == 2 and case == "to-sample.bin":
+            break
+wm.terminate()
+assert not failures
