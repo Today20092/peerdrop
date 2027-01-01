@@ -6,7 +6,7 @@
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -72,71 +72,79 @@ enum GateMode {
 }
 
 struct Gate {
-    threshold: AtomicU64,
-    total: AtomicU64,
-    tripped: AtomicBool,
-    mode: Mutex<GateMode>,
+    current: Mutex<Round>,
     dead: Arc<AtomicBool>,
-    /// How often it was armed.
-    round: AtomicU64,
-    /// A stopped sender's bytes come only after the gate is armed again.
-    late: AtomicBool,
+}
+
+struct Round {
+    number: u64,
+    mode: GateMode,
+    threshold: u64,
+    total: u64,
+}
+
+impl Round {
+    fn tripped(&self) -> bool {
+        self.threshold > 0 && self.total >= self.threshold
+    }
 }
 
 impl Gate {
     fn new(dead: Arc<AtomicBool>) -> Self {
         Self {
-            threshold: AtomicU64::new(0),
-            total: AtomicU64::new(0),
-            tripped: AtomicBool::new(false),
-            mode: Mutex::new(GateMode::Cut),
+            current: Mutex::new(Round {
+                number: 0,
+                mode: GateMode::Cut,
+                threshold: 0,
+                total: 0,
+            }),
             dead,
-            round: AtomicU64::new(0),
-            late: AtomicBool::new(false),
         }
     }
 
     fn arm(&self, mode: GateMode, threshold: u64) {
-        self.round.fetch_add(1, SeqCst);
-        *self.mode.lock().unwrap() = mode;
-        self.threshold.store(threshold, SeqCst);
-        self.total.store(0, SeqCst);
-        self.tripped.store(false, SeqCst);
+        let mut current = self.current.lock().unwrap();
+        current.number += 1;
+        current.mode = mode;
+        current.threshold = threshold;
+        current.total = 0;
     }
 
     fn disarm(&self) {
-        self.threshold.store(0, SeqCst);
-        self.total.store(0, SeqCst);
-        self.tripped.store(false, SeqCst);
+        self.arm(GateMode::Cut, 0);
     }
 
-    /// Counts `len` bytes of an offer that came in `round`. What a killed sender
-    /// left behind says nothing about the one that runs now.
+    fn round(&self) -> u64 {
+        self.current.lock().unwrap().number
+    }
+
+    fn tripped(&self) -> bool {
+        self.current.lock().unwrap().tripped()
+    }
+
+    /// Rearming must not come between checking the offer's round and counting its bytes.
+    fn count(&self, round: u64, len: u64) -> Option<GateMode> {
+        let mut current = self.current.lock().unwrap();
+        if round != current.number || current.tripped() {
+            return None;
+        }
+        current.total += len;
+        current.tripped().then_some(current.mode)
+    }
+
     async fn pass(&self, round: u64, len: u64, conn: &Connection) {
-        if round != self.round.load(SeqCst) {
+        let Some(mode) = self.count(round, len) else {
             return;
-        }
-        let total = self.total.fetch_add(len, SeqCst) + len;
-        let threshold = self.threshold.load(SeqCst);
-        if threshold == 0 || total < threshold || self.tripped.swap(true, SeqCst) {
-            return;
-        }
-        let mode = *self.mode.lock().unwrap();
+        };
         match mode {
             GateMode::Cut => conn.close(0u32.into(), b""),
             GateMode::StopReceiver => {
                 self.dead.store(true, SeqCst);
                 conn.close(0u32.into(), b"");
             }
-            GateMode::StopSender if self.late.load(SeqCst) => {
-                while round == self.round.load(SeqCst) {
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-                Box::pin(self.pass(round, len, conn)).await;
-            }
             GateMode::StopSender | GateMode::Watch => {}
             GateMode::Wait => {
-                while self.threshold.load(SeqCst) > 0 {
+                while self.round() == round {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
             }
@@ -294,7 +302,7 @@ impl Host for ModelHost {
         let decline = self.decline.load(SeqCst);
         let hold = self.hold.load(SeqCst);
         let gate = self.gate.clone();
-        let round = gate.round.load(SeqCst);
+        let round = gate.round();
         let inbox = self.inbox.clone();
         let conn = offer.conn.clone();
         let cancel = self.canceller.token();
@@ -886,7 +894,7 @@ impl Model {
             .spawn()
             .unwrap();
         let started_at = std::time::Instant::now();
-        while !self.gate.tripped.load(SeqCst) {
+        while !self.gate.tripped() {
             if child.try_wait().unwrap().is_some() {
                 break;
             }
@@ -911,7 +919,7 @@ impl Model {
         // QUIC lets 2 MiB, half the file, leave before the receiver takes them. So a
         // cut that resumes a larger part may come after the last byte left.
         let early = mode != GateMode::StopSender
-            && self.gate.tripped.load(SeqCst)
+            && self.gate.tripped()
             && before_partial <= SIZE as u64 / 4;
         if mode == GateMode::StopReceiver {
             self.kill_receiver().await?;
@@ -939,12 +947,11 @@ impl Model {
             assert!(!required);
             return Ok(());
         }
+        let previous = self.gate.round();
         self.gate.arm(GateMode::Wait, 1);
-        if self.gate.late.load(SeqCst) {
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            if self.gate.tripped.load(SeqCst) {
-                return Err(self.fail("one-command", "a stopped sender passed for the next one"));
-            }
+        // Replay a buffered byte from the stopped sender before starting its replacement.
+        if required && self.gate.count(previous, 1).is_some() {
+            return Err(self.fail("one-command", "a stopped sender passed for the next one"));
         }
         let before = self.files();
         let before_partial = self.partial_bytes();
@@ -956,7 +963,7 @@ impl Model {
         let mut child = child.unwrap();
         let start = std::time::Instant::now();
         let runs = loop {
-            if self.gate.tripped.load(SeqCst) {
+            if self.gate.tripped() {
                 break true;
             }
             // It was saved or cancelled before, or its file changed.
@@ -1094,7 +1101,7 @@ impl Model {
             .spawn()
             .unwrap();
         let start = std::time::Instant::now();
-        while !self.gate.tripped.load(SeqCst) {
+        while !self.gate.tripped() {
             if child.try_wait().unwrap().is_some() {
                 break;
             }
@@ -1341,8 +1348,10 @@ fn two_commands_and_one_delivery() {
     let run = async {
         let mut model = Model::new(tempfile::tempdir().unwrap()).await?;
         let result = async {
-            model.gate.late.store(true, SeqCst);
             model.interrupted(GateMode::StopSender, 1).await?;
+            if !model.gate.tripped() {
+                return Err(model.fail("one-command", "the first sender never wrote a byte"));
+            }
             model.send_beside(true).await?;
             model.check(false).await
         }
