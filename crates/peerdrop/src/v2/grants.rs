@@ -448,9 +448,10 @@ impl State {
             let Some(peer) = key.strip_prefix(&grant_key("")) else {
                 continue;
             };
-            let status = match (&settings, self.read_grant(peer, around.now_ms)) {
-                (Ok(settings), Ok((grant, uses))) => {
-                    let paired = self.paired(peer)?.map(|peer| peer.paired_ms);
+            let read = self.read_grant(peer, around.now_ms);
+            let status = match (&settings, read, self.paired(peer)) {
+                (Ok(settings), Ok((grant, uses)), Ok(paired)) => {
+                    let paired = paired.map(|peer| peer.paired_ms);
                     let now = around.now_ms;
                     let why = grant.stands(settings.paused, paired, uses.last_ms, now);
                     let folder = || open_granted(&grant, around, &own, &settings.avoid).err();
@@ -645,7 +646,8 @@ impl State {
             let paired = self.paired(&covered.peer)?.map(|peer| peer.paired_ms);
             // Replaced by another one, which this delivery was not checked against.
             let replaced = (grant.id != covered.grant.id).then_some(WhyAsked::Revoked);
-            // The clock was looked at when it was counted.
+            // The clock was looked at when it was counted, and does not stop it (G6).
+            let now = now.max(grant.made_ms);
             Ok(grant.stands(paused, paired, 0, now).or(replaced))
         };
         look().unwrap_or(Some(WhyAsked::Unreadable))

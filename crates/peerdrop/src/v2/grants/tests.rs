@@ -325,15 +325,16 @@ fn decide(case: &Value) -> (Value, u64, u64) {
     (said, deliveries, bytes)
 }
 
+#[cfg(unix)]
 fn link(to: &Path, at: &Path) -> bool {
-    #[cfg(unix)]
     std::os::unix::fs::symlink(to, at).unwrap();
-    // An account on Windows may not be allowed to.
-    #[cfg(windows)]
-    if std::os::windows::fs::symlink_dir(to, at).is_err() {
-        return false;
-    }
     true
+}
+
+/// An account on Windows may not be allowed to.
+#[cfg(windows)]
+fn link(to: &Path, at: &Path) -> bool {
+    std::os::windows::fs::symlink_dir(to, at).is_ok()
 }
 
 fn table() -> Value {
@@ -474,6 +475,8 @@ fn what_ended_stays_ended_and_counting_brings_nothing_back() {
     place.grant(ReceiveLimits::default());
     let running = covered(place.offer(NOW, "d1", &[file(5)]));
     assert_eq!(place.state.gone_at(&running, NOW), None);
+    // A clock that is set back stops nothing that runs.
+    assert_eq!(place.state.gone_at(&running, NOW - 1), None);
 
     let pause = |on| move |s: &mut GrantSettings| s.paused = on;
     place.state.change_grant_settings(pause(true)).unwrap();
@@ -520,6 +523,14 @@ fn the_list_shows_what_was_used_and_what_runs() {
     assert_eq!((details.last_use_ms, details.running), (Some(NOW + 5), 1));
     drop(running);
     assert_eq!(look().1.running, 0);
+
+    // One pairing that cannot be read does not hide the list.
+    let key = format!("paired-{}", place.peer);
+    place.state.storage().save(&key, "{}").unwrap();
+    let list = place.state.grants_at(&place.around(NOW)).unwrap();
+    assert_eq!(list[0].not_now, Some(WhyAsked::Unreadable));
+    place.state.storage().remove(&key).unwrap();
+    place.pair(PAIRED);
 
     let key = grant_key(&place.peer);
     place.state.storage().save(&key, "{}").unwrap();
