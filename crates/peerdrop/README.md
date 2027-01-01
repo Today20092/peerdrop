@@ -47,6 +47,8 @@ A peer can have an address whose answers get lost, for example on a phone with a
 
 Use `peerdrop::v2::transport()` for PeerDrop's QUIC settings. If your app sets its own windows or keep-alive interval, pass `peerdrop::v2::congestion()` to the transport builder's `congestion_controller_factory` so idle traffic does not limit the next transfer.
 
+On Windows, the library asks for 1 ms timers (`timeBeginPeriod`) for the whole process while it sends files, also while your window is minimized. With the usual 15.6 ms, a long transfer over a slow path dropped to a tenth of its speed or less. After the last transfer it gives the timers back and leaves your app's power settings as they were. If your app set `PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION` before the first transfer began, that choice stays.
+
 ## Find peers on the local network
 
 `Node::nearby`, or `nearby::Nearby::attach` on your own endpoint, is all the mDNS an app needs.
