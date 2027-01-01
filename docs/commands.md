@@ -472,7 +472,7 @@ peerdrop sendme receive --ticket ticket.txt --into ./inbox
 
 Nobody is asked again: the ticket is the yes. `--max-bytes` refuses more than that. `"state":"arrived"` means that every file is checked and in the folder. The sender does not hear that. There is no `check` or `retry`, and a transfer that broke starts again from the beginning.
 
-The two devices connect directly if they can. If not, the encrypted bytes go over the relay that the ticket names. The public relays that `fetch` uses are allowed. A ticket that names another one ends with `relay_not_allowed` before anybody is contacted. `relay` in the reply is its address, written by whoever made the ticket. Allow it with `--relay`, or use none with `--direct`.
+The two devices connect directly if they can. If not, the encrypted bytes go over the relay that the ticket names. The public relays that `fetch` uses are allowed. A ticket that names another one ends with `relay_not_allowed` before anybody is contacted. Check the `relay` in the reply before allowing it with `--relay`. If the reply says it hid private details, the displayed address cannot authorize the original. Ask for a new ticket or use no relay with `--direct`.
 
 ## Stay on this network
 
@@ -538,11 +538,13 @@ peerdrop serve --route-policy private_only --relay https://relay.example --looku
 peerdrop send ./report.pdf --to inbox.secret --route-policy private_only --relay https://relay.example --lookup https://dns.example/pkarr
 ```
 
-- `--relay`: an [iroh relay](https://github.com/n0-computer/iroh/tree/main/iroh-relay). Encrypted bytes pass through it when there is no direct way.
+- `--relay`: an [iroh relay](https://github.com/n0-computer/iroh/tree/main/iroh-relay). Encrypted bytes pass through it when there is no direct way. A link, nearby discovery and the lookup services show its address, including any secret in the path. They omit addresses with a username, a password or a part after `?` or `#`. PeerDrop does not use these parts to log in, so give the address without them.
 - `--lookup`: where devices publish and find addresses. It takes a pkarr server (such as [iroh-dns-server](https://github.com/n0-computer/iroh/tree/main/iroh-dns-server)), `dns://IP:PORT/DOMAIN`, `dns://IP` for names only, or `dht`. The DHT is public: strangers can look up the relay of a device whose id they know.
 - `--ca FILE`: the certificate of your own authority, if your servers use one.
 
 All three are optional, and the first two can be given more than once. Without any, only the addresses in the link are tried. If your servers don't answer, the transfer stops with `no_route` and uses no others. The names of your servers are looked up in the system's DNS, unless you give a `dns://` server.
+
+When PeerDrop leaves out a relay to keep its address private, the link or ticket needs another relay or a direct connection. Look for `relay_left_out` in `warnings` on the `ready` event of `serve`, `pair open` or `sendme send`, or in the reply to `token create`.
 
 If your private servers require a proxy, give `--private-proxy-file FILE`
 with `--route-policy private_only`. Put one HTTP or HTTPS proxy URL in the
@@ -728,7 +730,7 @@ peerdrop send ./backup.tar --to inbox.secret --timeout 30m
 
 If `list` shows an id in `unreadable`, its record is damaged or comes from a newer `peerdrop`. Check it with that version before you send the files again.
 
-`peerdrop describe` prints every command, option, field, reason and exit code as JSON. `peerdrop describe --brief` lists only the commands and what each one changes, and `peerdrop describe --reason token_expired` says what to do about one reason.
+`peerdrop describe` prints every command, option, field, reason and exit code as JSON. `peerdrop describe --brief` lists only the commands and what each one changes, and `peerdrop describe --reason token_expired` says what to do about one reason. A program that reads replies allows lines of up to 1 MiB.
 
 ## Ask for help
 
@@ -749,7 +751,7 @@ For a `direct_only` transfer to a link, find `dial_hints` in the trace. It count
 
 At the end of a transfer over QUIC, `packets` gives the number of packets this side sent and how many QUIC declared lost. These totals cover the whole connection, including any other transfers on it. A late packet can still arrive. If a path is still active, `rtt_ms` gives its round trip in whole milliseconds.
 
-If both `ips` and `hosts` are zero, ask the other person to create a fresh link after `peerdrop serve` reports `ready`. A link made earlier does not pick up addresses later. If a direct address was supplied, check that the receiving UDP port is reachable from the sending network. A successful VPN ping alone cannot confirm that.
+If both `ips` and `hosts` are zero, ask the other person to create a fresh link after `peerdrop serve` reports `ready`. A link made earlier does not pick up addresses later. If `serve` started before the network or its relay was there, it prints another `ready` once it reaches a relay whose address it can share. Links made from then on hold that relay. If a direct address was supplied, check that the receiving UDP port is reachable from the sending network. A successful VPN ping alone cannot confirm that.
 
 ## Take access away
 

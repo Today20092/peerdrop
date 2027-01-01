@@ -9,6 +9,10 @@ use peerdrop::v2::{self, Code};
 use crate::reply::{Exit, Reply, Result, unreadable};
 use crate::transfer::Protocol;
 
+pub const RELAY_LEFT_OUT: &str = "a relay was left out of the link because its address contains \
+    a username, a password or a part after ? or #. The link needs another relay or a direct connection. \
+    PeerDrop does not log in with these parts, so give the address without them";
+
 /// Reads a spoken code: from a file, or from stdin (`-`).
 pub fn read_code(from: &str) -> Result<Code> {
     let typed = read_secret(from, Code::parse(from).is_ok())?;

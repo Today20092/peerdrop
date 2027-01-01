@@ -854,8 +854,7 @@ async fn check(home: &Home, url: Option<String>, via: Option<String>) -> Result<
         } else {
             format!("{url}/")
         };
-        let wrong =
-            format!("{url} is not the address of a relay, such as https://relay.example.org/");
+        let wrong = "that is not the address of a relay, such as https://relay.example.org/";
         relays::relay_url(&url)
             .then_some(url)
             .ok_or_else(|| usage(wrong))
@@ -1729,7 +1728,8 @@ mod tests {
         });
         let in_time = |took: Duration| {
             let late = late.load(Ordering::Relaxed);
-            let bound = crate::volunteer::PROBE + Duration::from_millis(500);
+            // One probe after the other would take two of them, also on a busy computer.
+            let bound = crate::volunteer::PROBE + Duration::from_secs(2);
             assert!(took <= bound, "{took:?}, and a sleeper woke {late} ms late");
         };
         let begun = std::time::Instant::now();

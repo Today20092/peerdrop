@@ -23,13 +23,18 @@ use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
 
 use crate::control::Error;
+use crate::link::may_share;
 
 /// What `private_only` may use. Whatever is not in it is never contacted: a
 /// relay from a link or a lookup is left out, and there is no public fallback.
 /// Empty, it leaves the addresses in a link.
 #[derive(Debug, Clone, Default)]
 pub struct Private {
-    /// Relays, such as `https://relay.example`.
+    /// Relays, such as `https://relay.example`. One that [`may_share`] refuses,
+    /// as its address holds a password or the like, is used and never named to
+    /// others: not in a link, nearby or to a lookup service.
+    ///
+    /// [`may_share`]: crate::link::may_share
     pub relays: Vec<String>,
     /// Web lookups must bypass the system proxy or use the owner's explicit
     /// proxy via [`crate::Node::start_with_private_proxy`].
@@ -84,12 +89,7 @@ impl Private {
 
     /// The relays, checked.
     pub(crate) fn relays(&self) -> Result<Arc<[RelayUrl]>, Error> {
-        let parse = |text: &String| {
-            let url = text.parse::<RelayUrl>().ok();
-            let url = url.filter(|url| url.scheme() == "https" && url.host().is_some());
-            url.ok_or_else(|| Error::Invalid(format!("{text} is not the https address of a relay")))
-        };
-        self.relays.iter().map(parse).collect()
+        self.relays.iter().map(|text| relay(text)).collect()
     }
 
     pub(crate) fn certificates(&self) -> Result<Vec<CertificateDer<'static>>, Error> {
@@ -179,6 +179,36 @@ fn add(
     Ok(())
 }
 
+/// The address of a relay as the owner gave it.
+pub(crate) fn relay(text: &str) -> Result<RelayUrl, Error> {
+    let url = text.parse::<RelayUrl>().ok();
+    let url = url.filter(|url| url.scheme() == "https" && url.host().is_some());
+    url.ok_or_else(|| {
+        let text = repeated(text);
+        Error::Invalid(format!("{text} is not the https address of a relay"))
+    })
+}
+
+/// `text` for an error, which gets copied into reports, so without what may be
+/// a secret.
+fn repeated(text: &str) -> &str {
+    match text.contains(['@', '?', '#']) {
+        true => "an address given",
+        false => text,
+    }
+}
+
+/// What a lookup service and others nearby may learn.
+pub(crate) fn no_secrets() -> AddrFilter {
+    AddrFilter::new(|addrs| {
+        let fine = |addr: &&TransportAddr| match addr {
+            TransportAddr::Relay(url) => may_share(url),
+            _ => true,
+        };
+        Cow::Owned(addrs.iter().filter(fine).cloned().collect())
+    })
+}
+
 /// Relays first, and no more than fit in a pkarr record of 1000 bytes.
 fn the_best() -> AddrFilter {
     AddrFilter::new(|addrs| {
@@ -220,6 +250,7 @@ impl<T: AddressLookup> AddressLookup for Listed<T> {
 }
 
 fn bad_lookup(text: &str) -> Error {
+    let text = repeated(text);
     Error::Invalid(format!(
         "{text} is not a lookup service: give the https address of a pkarr server, \
          dns://IP:PORT/DOMAIN, dns://IP or dht"
@@ -267,6 +298,30 @@ impl fmt::Display for Lookup {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_secret_in_the_address_of_a_relay_is_not_announced_or_repeated() {
+        let relay_at = |url: &str| TransportAddr::Relay(url.parse().unwrap());
+        let fine = relay_at("https://relay.example/");
+        let ip = TransportAddr::Ip(([192, 0, 2, 7], 4000).into());
+        let all = vec![
+            relay_at("https://me:made-up@relay.example/"),
+            fine.clone(),
+            relay_at("https://relay.example/?token=made-up"),
+            ip.clone(),
+        ];
+        let told = EndpointData::new(all.into_iter().collect());
+        let told = told.apply_filter(&no_secrets()).into_owned();
+        assert_eq!(told.addrs().cloned().collect::<Vec<_>>(), [fine, ip]);
+
+        let wrong = relay("http://me:made-up@relay.example").unwrap_err();
+        assert!(!wrong.to_string().contains("made-up"), "{wrong}");
+        let wrong = "ftp://me:made-up@dns.example".parse::<Lookup>();
+        let wrong = wrong.unwrap_err().to_string();
+        assert!(!wrong.contains("made-up"), "{wrong}");
+        let wrong = relay("http://relay.example").unwrap_err();
+        assert!(wrong.to_string().contains("http://relay.example"));
+    }
 
     #[test]
     fn a_lookup_service_is_read_as_it_is_written() {

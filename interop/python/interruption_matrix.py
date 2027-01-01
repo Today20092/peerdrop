@@ -86,6 +86,7 @@ async def rust_cli(program, home, *args):
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
+        limit=1 << 20,
     )
     try:
         yield process

@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::home::{Home, POLL, now_ms};
-use crate::links::{read_code, read_link, write_link};
+use crate::links::{RELAY_LEFT_OUT, read_code, read_link, write_link};
 use crate::network::Network;
 use crate::reply::{APPROVAL, Exit, Reply, Result, wire_name};
 use crate::serve::{CODE, already_serving, question, say};
@@ -134,6 +134,10 @@ async fn open(home: &Home, how: How) -> Result<Reply> {
     let state = home.state()?;
     let (pair_as, _) = how.pair_as(&state)?;
     let node = home.start_as_me(&how.network, None).await?;
+    let relay_left_out = how.network.has_secret_relay();
+    if relay_left_out {
+        eprintln!("{RELAY_LEFT_OUT}");
+    }
     let nearby = node.nearby(true)?;
     let link = node.link(Mode::Push, None).await;
     let taken = nearby.slots(Duration::from_secs(2)).await;
@@ -152,7 +156,10 @@ async fn open(home: &Home, how: How) -> Result<Reply> {
         tell,
     });
     let ready = json!({ "peer": link.peer, "link": write_link(&link, Protocol::V2) });
-    say("ready", &Reply::ok(ready));
+    say(
+        "ready",
+        &Reply::ok(ready).with_relay_warning(relay_left_out),
+    );
     let shown = json!({ "code": code.expose(), "expires_in_s": CODE.as_secs() });
     say("code", &Reply::ok(shown));
     let waiting = async {
@@ -278,7 +285,7 @@ async fn join(home: &Home, code: &str, to: Option<&str>, how: How) -> Result<Rep
     let (pair_as, replaces) = how.pair_as(&state)?;
     // shortcut: a `serve` that runs here now has the same id, and a relay knows
     // only the last one to come; pair inside `serve` if that ever matters.
-    let node = home.start_as_me(&how.network, None).await?;
+    let node = home.start_beside(&how.network).await?;
     let pairing = node.pair(&link, CONNECT, &state, Some(&code)).await;
     let pairing = pairing.map_err(|error| {
         let wrong = matches!(error, Error::Declined(DeclineReason::Unauthorized));
