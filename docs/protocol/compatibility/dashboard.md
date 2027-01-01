@@ -1,6 +1,6 @@
 # PeerDrop interoperability dashboard
 
-Current contract `1642fcb394c6321ab2eb1f51b62424397c3b41af728e4a23c1ef455a7c34adb2`. Each label covers one build and role or pair.
+Current contract `1b620c88a7484d161fb81a1731751d67a828ad25971898da62e317d47753685e`. Each label covers one build and role or pair.
 Read the [assessment rules](directory.md) or [try an example](../minimal-v2.md).
 A saved result means the peer committed the file. A handoff cannot confirm a final save.
 
@@ -178,7 +178,7 @@ Read the [draft support rules and trial notes](local-programs.md). Unsupported, 
 
 ### peerdrop-app/1 (draft) · linux-x86_64 · 1512713ed833
 
-Report [1512713ed833](trials/local-programs-2027-01-01.json) · `draft-self-reported`
+Report [1512713ed833](trials/local-programs-2027-01-01.json) · `historical`
 
 Tested 2027-01-01 over loopback with wire `/peerdrop/2`, contract `1642fcb394c6`, app `interop/local/app.py` (`654ea948afb7`). Pass: 27, unsupported: 5, skipped: 1, fail: 0.
 
@@ -248,6 +248,7 @@ That list also covers message types and fields.
 | [x-preview](../../extensions.md#where-the-experiments-are-now) | experimental | pictures up to 40 KiB, needs fetch |
 | [x-compress-zstd](../../extensions.md#where-the-experiments-are-now) | experimental | requires zstd |
 | [x-relay-list](../../extensions.md#where-the-experiments-are-now) | experimental | security review pending |
+| [x-rendezvous](../../extensions.md#where-the-experiments-are-now) | experimental | no client in the command, security review pending |
 | [x-peerdrop-hold](../../extensions.md#where-the-experiments-are-now) | experimental | through encrypted hand-off, pickup pending, security review pending |
 | [x-small-batch](../../extensions.md#where-the-experiments-are-now) | experimental | field measurements pending |
 | [x-text-intent](../../extensions.md#where-the-experiments-are-now) | experimental | a hint for apps, no switch in the command |

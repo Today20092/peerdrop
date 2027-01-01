@@ -1,0 +1,3514 @@
+{
+ "about": "Meeting by code across networks (\u00a711.12), an experiment that is off unless a person turns it on. `codes` are texts that a person typed, with what they read as, or `code` null. `addresses` say whether an IP address is public. `rankings` give each volunteer by its key with the `addresses` behind its name (none: the name is not found), all volunteers in order for the bucket of `now`, and the `places` that a device takes. `buckets` are those that a caller asks at `now`, in seconds since 1970. `hints` are links with whether a caller takes them, before it looks up a name. `requests` and `answers` are messages, well formed or malformed. `volunteer` are rows of requests to one volunteer that starts at second 0: `at` is the time, `from` the address that asks, and `answer` the message, or the status if the answer is none.",
+ "codes": [
+  {
+   "typed": "417-829-361-abandon-zebra-useful",
+   "code": "417-829-361-abandon-zebra-useful",
+   "locator": "417-829-361",
+   "slot": 361
+  },
+  {
+   "typed": " 417 829  361 Abandon\tZEBRA-useful\n",
+   "code": "417-829-361-abandon-zebra-useful",
+   "locator": "417-829-361",
+   "slot": 361
+  },
+  {
+   "typed": "417-abandon-zebra-useful",
+   "code": null,
+   "locator": null,
+   "slot": null
+  },
+  {
+   "typed": "417-829-abandon-zebra-useful",
+   "code": null,
+   "locator": null,
+   "slot": null
+  },
+  {
+   "typed": "417-829-361-abandon-zebra",
+   "code": null,
+   "locator": null,
+   "slot": null
+  },
+  {
+   "typed": "417-829-361-502-abandon-zebra-useful",
+   "code": null,
+   "locator": null,
+   "slot": null
+  },
+  {
+   "typed": "417-829-361-abandon-zebra-useful-zoo",
+   "code": null,
+   "locator": null,
+   "slot": null
+  },
+  {
+   "typed": "417-0-361-abandon-zebra-useful",
+   "code": null,
+   "locator": null,
+   "slot": null
+  },
+  {
+   "typed": "417-829-1000-abandon-zebra-useful",
+   "code": null,
+   "locator": null,
+   "slot": null
+  },
+  {
+   "typed": "0417-829-361-abandon-zebra-useful",
+   "code": null,
+   "locator": null,
+   "slot": null
+  },
+  {
+   "typed": "417-829-0361-abandon-zebra-useful",
+   "code": null,
+   "locator": null,
+   "slot": null
+  },
+  {
+   "typed": "417-829-361-abandon-zebra-peerdrop",
+   "code": null,
+   "locator": null,
+   "slot": null
+  },
+  {
+   "typed": "abandon-417-829-361-zebra-useful",
+   "code": null,
+   "locator": null,
+   "slot": null
+  },
+  {
+   "typed": "417-829-361-502-zebra-useful",
+   "code": null,
+   "locator": null,
+   "slot": null
+  },
+  {
+   "typed": "417-829-\u0663\u0666\u0661-abandon-zebra-useful",
+   "code": null,
+   "locator": null,
+   "slot": null
+  },
+  {
+   "typed": "",
+   "code": null,
+   "locator": null,
+   "slot": null
+  }
+ ],
+ "addresses": [
+  {
+   "address": "1.2.3.4",
+   "public": true
+  },
+  {
+   "address": "9.255.255.255",
+   "public": true
+  },
+  {
+   "address": "11.0.0.0",
+   "public": true
+  },
+  {
+   "address": "100.63.255.255",
+   "public": true
+  },
+  {
+   "address": "100.128.0.0",
+   "public": true
+  },
+  {
+   "address": "172.15.255.255",
+   "public": true
+  },
+  {
+   "address": "172.32.0.0",
+   "public": true
+  },
+  {
+   "address": "192.0.1.0",
+   "public": true
+  },
+  {
+   "address": "192.167.0.1",
+   "public": true
+  },
+  {
+   "address": "198.17.255.255",
+   "public": true
+  },
+  {
+   "address": "198.20.0.0",
+   "public": true
+  },
+  {
+   "address": "223.255.255.255",
+   "public": true
+  },
+  {
+   "address": "2000::1",
+   "public": true
+  },
+  {
+   "address": "2001:200::1",
+   "public": true
+  },
+  {
+   "address": "2606:1:2::4",
+   "public": true
+  },
+  {
+   "address": "3ffe::1",
+   "public": true
+  },
+  {
+   "address": "0.0.0.0",
+   "public": false
+  },
+  {
+   "address": "10.1.2.3",
+   "public": false
+  },
+  {
+   "address": "100.64.0.1",
+   "public": false
+  },
+  {
+   "address": "100.127.255.255",
+   "public": false
+  },
+  {
+   "address": "127.0.0.1",
+   "public": false
+  },
+  {
+   "address": "169.254.1.1",
+   "public": false
+  },
+  {
+   "address": "172.16.0.1",
+   "public": false
+  },
+  {
+   "address": "172.31.255.255",
+   "public": false
+  },
+  {
+   "address": "192.0.0.8",
+   "public": false
+  },
+  {
+   "address": "192.0.2.7",
+   "public": false
+  },
+  {
+   "address": "192.168.1.4",
+   "public": false
+  },
+  {
+   "address": "198.18.0.1",
+   "public": false
+  },
+  {
+   "address": "198.19.255.255",
+   "public": false
+  },
+  {
+   "address": "198.51.100.7",
+   "public": false
+  },
+  {
+   "address": "203.0.113.7",
+   "public": false
+  },
+  {
+   "address": "224.0.0.1",
+   "public": false
+  },
+  {
+   "address": "255.255.255.255",
+   "public": false
+  },
+  {
+   "address": "::",
+   "public": false
+  },
+  {
+   "address": "::1",
+   "public": false
+  },
+  {
+   "address": "::ffff:1.2.3.4",
+   "public": false
+  },
+  {
+   "address": "64:ff9b::102:304",
+   "public": false
+  },
+  {
+   "address": "fc00::1",
+   "public": false
+  },
+  {
+   "address": "fe80::1",
+   "public": false
+  },
+  {
+   "address": "ff02::1",
+   "public": false
+  },
+  {
+   "address": "2001::1",
+   "public": false
+  },
+  {
+   "address": "2001:1ff::1",
+   "public": false
+  },
+  {
+   "address": "2001:db8::1",
+   "public": false
+  },
+  {
+   "address": "2002:102:304::1",
+   "public": false
+  },
+  {
+   "address": "3fff::1",
+   "public": false
+  },
+  {
+   "address": "4000::1",
+   "public": false
+  }
+ ],
+ "rankings": [
+  {
+   "name": "eight volunteers in eight networks",
+   "locator": "417-829-361",
+   "now": 1766102400,
+   "addresses": {
+    "a5e7ae01d316ef48da9b7317f3f53aeea5c06ddc234d1c38a095099050b89ca3": [
+     "5.6.0.1"
+    ],
+    "06c2d6f825a1e1c44fa4c1dc73bb86554a114a0c882ac16b664805748bc63034": [
+     "5.6.1.1"
+    ],
+    "872c904083f4721e835491fa04ff50605aa6a4c593432858781ab0444090e392": [
+     "5.6.2.1"
+    ],
+    "854215b7cb6817d0f6f6514f19cb7e60fe8a6f35be8adede5f0f290b5394bc95": [
+     "5.6.3.1"
+    ],
+    "4ba615c231c8fcaa1548811d4657214f68fbaddaff95b4ed007b38f31dbaae46": [
+     "5.6.4.1"
+    ],
+    "314640832924a781012b810b40033da66db96117bf4a3433a4cd5a5e3aa01125": [
+     "5.6.5.1"
+    ],
+    "dc4a3ad93fde93cc95f260a7080daced45d192d3aa259c057df67261aeda61e6": [
+     "5.6.6.1"
+    ],
+    "0dd41793dcfc941f3371b49704e799df57788c3edafbb5caeb5661448e46b5fb": [
+     "5.6.7.1"
+    ]
+   },
+   "ranking": [
+    "a5e7ae01d316ef48da9b7317f3f53aeea5c06ddc234d1c38a095099050b89ca3",
+    "06c2d6f825a1e1c44fa4c1dc73bb86554a114a0c882ac16b664805748bc63034",
+    "872c904083f4721e835491fa04ff50605aa6a4c593432858781ab0444090e392",
+    "854215b7cb6817d0f6f6514f19cb7e60fe8a6f35be8adede5f0f290b5394bc95",
+    "4ba615c231c8fcaa1548811d4657214f68fbaddaff95b4ed007b38f31dbaae46",
+    "314640832924a781012b810b40033da66db96117bf4a3433a4cd5a5e3aa01125",
+    "dc4a3ad93fde93cc95f260a7080daced45d192d3aa259c057df67261aeda61e6",
+    "0dd41793dcfc941f3371b49704e799df57788c3edafbb5caeb5661448e46b5fb"
+   ],
+   "places": [
+    "a5e7ae01d316ef48da9b7317f3f53aeea5c06ddc234d1c38a095099050b89ca3",
+    "06c2d6f825a1e1c44fa4c1dc73bb86554a114a0c882ac16b664805748bc63034",
+    "872c904083f4721e835491fa04ff50605aa6a4c593432858781ab0444090e392",
+    "854215b7cb6817d0f6f6514f19cb7e60fe8a6f35be8adede5f0f290b5394bc95",
+    "4ba615c231c8fcaa1548811d4657214f68fbaddaff95b4ed007b38f31dbaae46"
+   ]
+  },
+  {
+   "name": "another bucket",
+   "locator": "417-829-361",
+   "now": 1766103000,
+   "addresses": {
+    "4ba615c231c8fcaa1548811d4657214f68fbaddaff95b4ed007b38f31dbaae46": [
+     "5.6.0.1"
+    ],
+    "872c904083f4721e835491fa04ff50605aa6a4c593432858781ab0444090e392": [
+     "5.6.1.1"
+    ],
+    "854215b7cb6817d0f6f6514f19cb7e60fe8a6f35be8adede5f0f290b5394bc95": [
+     "5.6.2.1"
+    ],
+    "314640832924a781012b810b40033da66db96117bf4a3433a4cd5a5e3aa01125": [
+     "5.6.3.1"
+    ],
+    "06c2d6f825a1e1c44fa4c1dc73bb86554a114a0c882ac16b664805748bc63034": [
+     "5.6.4.1"
+    ],
+    "a5e7ae01d316ef48da9b7317f3f53aeea5c06ddc234d1c38a095099050b89ca3": [
+     "5.6.5.1"
+    ],
+    "0dd41793dcfc941f3371b49704e799df57788c3edafbb5caeb5661448e46b5fb": [
+     "5.6.6.1"
+    ],
+    "dc4a3ad93fde93cc95f260a7080daced45d192d3aa259c057df67261aeda61e6": [
+     "5.6.7.1"
+    ]
+   },
+   "ranking": [
+    "4ba615c231c8fcaa1548811d4657214f68fbaddaff95b4ed007b38f31dbaae46",
+    "872c904083f4721e835491fa04ff50605aa6a4c593432858781ab0444090e392",
+    "854215b7cb6817d0f6f6514f19cb7e60fe8a6f35be8adede5f0f290b5394bc95",
+    "314640832924a781012b810b40033da66db96117bf4a3433a4cd5a5e3aa01125",
+    "06c2d6f825a1e1c44fa4c1dc73bb86554a114a0c882ac16b664805748bc63034",
+    "a5e7ae01d316ef48da9b7317f3f53aeea5c06ddc234d1c38a095099050b89ca3",
+    "0dd41793dcfc941f3371b49704e799df57788c3edafbb5caeb5661448e46b5fb",
+    "dc4a3ad93fde93cc95f260a7080daced45d192d3aa259c057df67261aeda61e6"
+   ],
+   "places": [
+    "4ba615c231c8fcaa1548811d4657214f68fbaddaff95b4ed007b38f31dbaae46",
+    "872c904083f4721e835491fa04ff50605aa6a4c593432858781ab0444090e392",
+    "854215b7cb6817d0f6f6514f19cb7e60fe8a6f35be8adede5f0f290b5394bc95",
+    "314640832924a781012b810b40033da66db96117bf4a3433a4cd5a5e3aa01125",
+    "06c2d6f825a1e1c44fa4c1dc73bb86554a114a0c882ac16b664805748bc63034"
+   ]
+  },
+  {
+   "name": "another locator",
+   "locator": "361-829-417",
+   "now": 1766102400,
+   "addresses": {
+    "872c904083f4721e835491fa04ff50605aa6a4c593432858781ab0444090e392": [
+     "5.6.0.1"
+    ],
+    "4ba615c231c8fcaa1548811d4657214f68fbaddaff95b4ed007b38f31dbaae46": [
+     "5.6.1.1"
+    ],
+    "06c2d6f825a1e1c44fa4c1dc73bb86554a114a0c882ac16b664805748bc63034": [
+     "5.6.2.1"
+    ],
+    "dc4a3ad93fde93cc95f260a7080daced45d192d3aa259c057df67261aeda61e6": [
+     "5.6.3.1"
+    ],
+    "854215b7cb6817d0f6f6514f19cb7e60fe8a6f35be8adede5f0f290b5394bc95": [
+     "5.6.4.1"
+    ],
+    "a5e7ae01d316ef48da9b7317f3f53aeea5c06ddc234d1c38a095099050b89ca3": [
+     "5.6.5.1"
+    ],
+    "314640832924a781012b810b40033da66db96117bf4a3433a4cd5a5e3aa01125": [
+     "5.6.6.1"
+    ],
+    "0dd41793dcfc941f3371b49704e799df57788c3edafbb5caeb5661448e46b5fb": [
+     "5.6.7.1"
+    ]
+   },
+   "ranking": [
+    "872c904083f4721e835491fa04ff50605aa6a4c593432858781ab0444090e392",
+    "4ba615c231c8fcaa1548811d4657214f68fbaddaff95b4ed007b38f31dbaae46",
+    "06c2d6f825a1e1c44fa4c1dc73bb86554a114a0c882ac16b664805748bc63034",
+    "dc4a3ad93fde93cc95f260a7080daced45d192d3aa259c057df67261aeda61e6",
+    "854215b7cb6817d0f6f6514f19cb7e60fe8a6f35be8adede5f0f290b5394bc95",
+    "a5e7ae01d316ef48da9b7317f3f53aeea5c06ddc234d1c38a095099050b89ca3",
+    "314640832924a781012b810b40033da66db96117bf4a3433a4cd5a5e3aa01125",
+    "0dd41793dcfc941f3371b49704e799df57788c3edafbb5caeb5661448e46b5fb"
+   ],
+   "places": [
+    "872c904083f4721e835491fa04ff50605aa6a4c593432858781ab0444090e392",
+    "4ba615c231c8fcaa1548811d4657214f68fbaddaff95b4ed007b38f31dbaae46",
+    "06c2d6f825a1e1c44fa4c1dc73bb86554a114a0c882ac16b664805748bc63034",
+    "dc4a3ad93fde93cc95f260a7080daced45d192d3aa259c057df67261aeda61e6",
+    "854215b7cb6817d0f6f6514f19cb7e60fe8a6f35be8adede5f0f290b5394bc95"
+   ]
+  },
+  {
+   "name": "a name that is not found",
+   "locator": "417-829-361",
+   "now": 1766102400,
+   "addresses": {
+    "a5e7ae01d316ef48da9b7317f3f53aeea5c06ddc234d1c38a095099050b89ca3": [
+     "5.6.0.1"
+    ],
+    "06c2d6f825a1e1c44fa4c1dc73bb86554a114a0c882ac16b664805748bc63034": [],
+    "872c904083f4721e835491fa04ff50605aa6a4c593432858781ab0444090e392": [
+     "5.6.2.1"
+    ],
+    "854215b7cb6817d0f6f6514f19cb7e60fe8a6f35be8adede5f0f290b5394bc95": [
+     "5.6.3.1"
+    ],
+    "4ba615c231c8fcaa1548811d4657214f68fbaddaff95b4ed007b38f31dbaae46": [
+     "5.6.4.1"
+    ],
+    "314640832924a781012b810b40033da66db96117bf4a3433a4cd5a5e3aa01125": [
+     "5.6.5.1"
+    ],
+    "dc4a3ad93fde93cc95f260a7080daced45d192d3aa259c057df67261aeda61e6": [
+     "5.6.6.1"
+    ],
+    "0dd41793dcfc941f3371b49704e799df57788c3edafbb5caeb5661448e46b5fb": [
+     "5.6.7.1"
+    ]
+   },
+   "ranking": [
+    "a5e7ae01d316ef48da9b7317f3f53aeea5c06ddc234d1c38a095099050b89ca3",
+    "06c2d6f825a1e1c44fa4c1dc73bb86554a114a0c882ac16b664805748bc63034",
+    "872c904083f4721e835491fa04ff50605aa6a4c593432858781ab0444090e392",
+    "854215b7cb6817d0f6f6514f19cb7e60fe8a6f35be8adede5f0f290b5394bc95",
+    "4ba615c231c8fcaa1548811d4657214f68fbaddaff95b4ed007b38f31dbaae46",
+    "314640832924a781012b810b40033da66db96117bf4a3433a4cd5a5e3aa01125",
+    "dc4a3ad93fde93cc95f260a7080daced45d192d3aa259c057df67261aeda61e6",
+    "0dd41793dcfc941f3371b49704e799df57788c3edafbb5caeb5661448e46b5fb"
+   ],
+   "places": [
+    "a5e7ae01d316ef48da9b7317f3f53aeea5c06ddc234d1c38a095099050b89ca3",
+    "872c904083f4721e835491fa04ff50605aa6a4c593432858781ab0444090e392",
+    "854215b7cb6817d0f6f6514f19cb7e60fe8a6f35be8adede5f0f290b5394bc95",
+    "4ba615c231c8fcaa1548811d4657214f68fbaddaff95b4ed007b38f31dbaae46",
+    "314640832924a781012b810b40033da66db96117bf4a3433a4cd5a5e3aa01125"
+   ]
+  },
+  {
+   "name": "a name that leads to a private address too",
+   "locator": "417-829-361",
+   "now": 1766102400,
+   "addresses": {
+    "a5e7ae01d316ef48da9b7317f3f53aeea5c06ddc234d1c38a095099050b89ca3": [
+     "5.6.9.1",
+     "192.168.1.4"
+    ],
+    "06c2d6f825a1e1c44fa4c1dc73bb86554a114a0c882ac16b664805748bc63034": [
+     "5.6.1.1"
+    ],
+    "872c904083f4721e835491fa04ff50605aa6a4c593432858781ab0444090e392": [
+     "5.6.2.1"
+    ],
+    "854215b7cb6817d0f6f6514f19cb7e60fe8a6f35be8adede5f0f290b5394bc95": [
+     "5.6.3.1"
+    ],
+    "4ba615c231c8fcaa1548811d4657214f68fbaddaff95b4ed007b38f31dbaae46": [
+     "5.6.4.1"
+    ],
+    "314640832924a781012b810b40033da66db96117bf4a3433a4cd5a5e3aa01125": [
+     "5.6.5.1"
+    ],
+    "dc4a3ad93fde93cc95f260a7080daced45d192d3aa259c057df67261aeda61e6": [
+     "5.6.6.1"
+    ],
+    "0dd41793dcfc941f3371b49704e799df57788c3edafbb5caeb5661448e46b5fb": [
+     "5.6.7.1"
+    ]
+   },
+   "ranking": [
+    "a5e7ae01d316ef48da9b7317f3f53aeea5c06ddc234d1c38a095099050b89ca3",
+    "06c2d6f825a1e1c44fa4c1dc73bb86554a114a0c882ac16b664805748bc63034",
+    "872c904083f4721e835491fa04ff50605aa6a4c593432858781ab0444090e392",
+    "854215b7cb6817d0f6f6514f19cb7e60fe8a6f35be8adede5f0f290b5394bc95",
+    "4ba615c231c8fcaa1548811d4657214f68fbaddaff95b4ed007b38f31dbaae46",
+    "314640832924a781012b810b40033da66db96117bf4a3433a4cd5a5e3aa01125",
+    "dc4a3ad93fde93cc95f260a7080daced45d192d3aa259c057df67261aeda61e6",
+    "0dd41793dcfc941f3371b49704e799df57788c3edafbb5caeb5661448e46b5fb"
+   ],
+   "places": [
+    "06c2d6f825a1e1c44fa4c1dc73bb86554a114a0c882ac16b664805748bc63034",
+    "872c904083f4721e835491fa04ff50605aa6a4c593432858781ab0444090e392",
+    "854215b7cb6817d0f6f6514f19cb7e60fe8a6f35be8adede5f0f290b5394bc95",
+    "4ba615c231c8fcaa1548811d4657214f68fbaddaff95b4ed007b38f31dbaae46",
+    "314640832924a781012b810b40033da66db96117bf4a3433a4cd5a5e3aa01125"
+   ]
+  },
+  {
+   "name": "two in one IPv4 network",
+   "locator": "417-829-361",
+   "now": 1766102400,
+   "addresses": {
+    "a5e7ae01d316ef48da9b7317f3f53aeea5c06ddc234d1c38a095099050b89ca3": [
+     "5.6.9.1"
+    ],
+    "06c2d6f825a1e1c44fa4c1dc73bb86554a114a0c882ac16b664805748bc63034": [
+     "5.6.9.200"
+    ],
+    "872c904083f4721e835491fa04ff50605aa6a4c593432858781ab0444090e392": [
+     "5.6.2.1"
+    ],
+    "854215b7cb6817d0f6f6514f19cb7e60fe8a6f35be8adede5f0f290b5394bc95": [
+     "5.6.3.1"
+    ],
+    "4ba615c231c8fcaa1548811d4657214f68fbaddaff95b4ed007b38f31dbaae46": [
+     "5.6.4.1"
+    ],
+    "314640832924a781012b810b40033da66db96117bf4a3433a4cd5a5e3aa01125": [
+     "5.6.5.1"
+    ],
+    "dc4a3ad93fde93cc95f260a7080daced45d192d3aa259c057df67261aeda61e6": [
+     "5.6.6.1"
+    ],
+    "0dd41793dcfc941f3371b49704e799df57788c3edafbb5caeb5661448e46b5fb": [
+     "5.6.7.1"
+    ]
+   },
+   "ranking": [
+    "a5e7ae01d316ef48da9b7317f3f53aeea5c06ddc234d1c38a095099050b89ca3",
+    "06c2d6f825a1e1c44fa4c1dc73bb86554a114a0c882ac16b664805748bc63034",
+    "872c904083f4721e835491fa04ff50605aa6a4c593432858781ab0444090e392",
+    "854215b7cb6817d0f6f6514f19cb7e60fe8a6f35be8adede5f0f290b5394bc95",
+    "4ba615c231c8fcaa1548811d4657214f68fbaddaff95b4ed007b38f31dbaae46",
+    "314640832924a781012b810b40033da66db96117bf4a3433a4cd5a5e3aa01125",
+    "dc4a3ad93fde93cc95f260a7080daced45d192d3aa259c057df67261aeda61e6",
+    "0dd41793dcfc941f3371b49704e799df57788c3edafbb5caeb5661448e46b5fb"
+   ],
+   "places": [
+    "a5e7ae01d316ef48da9b7317f3f53aeea5c06ddc234d1c38a095099050b89ca3",
+    "872c904083f4721e835491fa04ff50605aa6a4c593432858781ab0444090e392",
+    "854215b7cb6817d0f6f6514f19cb7e60fe8a6f35be8adede5f0f290b5394bc95",
+    "4ba615c231c8fcaa1548811d4657214f68fbaddaff95b4ed007b38f31dbaae46",
+    "314640832924a781012b810b40033da66db96117bf4a3433a4cd5a5e3aa01125"
+   ]
+  },
+  {
+   "name": "two in one IPv6 network",
+   "locator": "417-829-361",
+   "now": 1766102400,
+   "addresses": {
+    "a5e7ae01d316ef48da9b7317f3f53aeea5c06ddc234d1c38a095099050b89ca3": [
+     "5.6.9.1",
+     "2606:1:2:3::1"
+    ],
+    "06c2d6f825a1e1c44fa4c1dc73bb86554a114a0c882ac16b664805748bc63034": [
+     "5.6.1.1"
+    ],
+    "872c904083f4721e835491fa04ff50605aa6a4c593432858781ab0444090e392": [
+     "2606:1:2:4::1",
+     "5.6.10.1"
+    ],
+    "854215b7cb6817d0f6f6514f19cb7e60fe8a6f35be8adede5f0f290b5394bc95": [
+     "5.6.3.1"
+    ],
+    "4ba615c231c8fcaa1548811d4657214f68fbaddaff95b4ed007b38f31dbaae46": [
+     "5.6.4.1"
+    ],
+    "314640832924a781012b810b40033da66db96117bf4a3433a4cd5a5e3aa01125": [
+     "5.6.5.1"
+    ],
+    "dc4a3ad93fde93cc95f260a7080daced45d192d3aa259c057df67261aeda61e6": [
+     "5.6.6.1"
+    ],
+    "0dd41793dcfc941f3371b49704e799df57788c3edafbb5caeb5661448e46b5fb": [
+     "5.6.7.1"
+    ]
+   },
+   "ranking": [
+    "a5e7ae01d316ef48da9b7317f3f53aeea5c06ddc234d1c38a095099050b89ca3",
+    "06c2d6f825a1e1c44fa4c1dc73bb86554a114a0c882ac16b664805748bc63034",
+    "872c904083f4721e835491fa04ff50605aa6a4c593432858781ab0444090e392",
+    "854215b7cb6817d0f6f6514f19cb7e60fe8a6f35be8adede5f0f290b5394bc95",
+    "4ba615c231c8fcaa1548811d4657214f68fbaddaff95b4ed007b38f31dbaae46",
+    "314640832924a781012b810b40033da66db96117bf4a3433a4cd5a5e3aa01125",
+    "dc4a3ad93fde93cc95f260a7080daced45d192d3aa259c057df67261aeda61e6",
+    "0dd41793dcfc941f3371b49704e799df57788c3edafbb5caeb5661448e46b5fb"
+   ],
+   "places": [
+    "a5e7ae01d316ef48da9b7317f3f53aeea5c06ddc234d1c38a095099050b89ca3",
+    "06c2d6f825a1e1c44fa4c1dc73bb86554a114a0c882ac16b664805748bc63034",
+    "854215b7cb6817d0f6f6514f19cb7e60fe8a6f35be8adede5f0f290b5394bc95",
+    "4ba615c231c8fcaa1548811d4657214f68fbaddaff95b4ed007b38f31dbaae46",
+    "314640832924a781012b810b40033da66db96117bf4a3433a4cd5a5e3aa01125"
+   ]
+  },
+  {
+   "name": "the network of one that was passed over is free",
+   "locator": "417-829-361",
+   "now": 1766102400,
+   "addresses": {
+    "a5e7ae01d316ef48da9b7317f3f53aeea5c06ddc234d1c38a095099050b89ca3": [
+     "5.6.9.1",
+     "10.0.0.1"
+    ],
+    "06c2d6f825a1e1c44fa4c1dc73bb86554a114a0c882ac16b664805748bc63034": [
+     "5.6.9.2"
+    ],
+    "872c904083f4721e835491fa04ff50605aa6a4c593432858781ab0444090e392": [
+     "5.6.2.1"
+    ],
+    "854215b7cb6817d0f6f6514f19cb7e60fe8a6f35be8adede5f0f290b5394bc95": [
+     "5.6.3.1"
+    ],
+    "4ba615c231c8fcaa1548811d4657214f68fbaddaff95b4ed007b38f31dbaae46": [
+     "5.6.4.1"
+    ],
+    "314640832924a781012b810b40033da66db96117bf4a3433a4cd5a5e3aa01125": [
+     "5.6.5.1"
+    ],
+    "dc4a3ad93fde93cc95f260a7080daced45d192d3aa259c057df67261aeda61e6": [
+     "5.6.6.1"
+    ],
+    "0dd41793dcfc941f3371b49704e799df57788c3edafbb5caeb5661448e46b5fb": [
+     "5.6.7.1"
+    ]
+   },
+   "ranking": [
+    "a5e7ae01d316ef48da9b7317f3f53aeea5c06ddc234d1c38a095099050b89ca3",
+    "06c2d6f825a1e1c44fa4c1dc73bb86554a114a0c882ac16b664805748bc63034",
+    "872c904083f4721e835491fa04ff50605aa6a4c593432858781ab0444090e392",
+    "854215b7cb6817d0f6f6514f19cb7e60fe8a6f35be8adede5f0f290b5394bc95",
+    "4ba615c231c8fcaa1548811d4657214f68fbaddaff95b4ed007b38f31dbaae46",
+    "314640832924a781012b810b40033da66db96117bf4a3433a4cd5a5e3aa01125",
+    "dc4a3ad93fde93cc95f260a7080daced45d192d3aa259c057df67261aeda61e6",
+    "0dd41793dcfc941f3371b49704e799df57788c3edafbb5caeb5661448e46b5fb"
+   ],
+   "places": [
+    "06c2d6f825a1e1c44fa4c1dc73bb86554a114a0c882ac16b664805748bc63034",
+    "872c904083f4721e835491fa04ff50605aa6a4c593432858781ab0444090e392",
+    "854215b7cb6817d0f6f6514f19cb7e60fe8a6f35be8adede5f0f290b5394bc95",
+    "4ba615c231c8fcaa1548811d4657214f68fbaddaff95b4ed007b38f31dbaae46",
+    "314640832924a781012b810b40033da66db96117bf4a3433a4cd5a5e3aa01125"
+   ]
+  },
+  {
+   "name": "too few are left",
+   "locator": "417-829-361",
+   "now": 1766102400,
+   "addresses": {
+    "a5e7ae01d316ef48da9b7317f3f53aeea5c06ddc234d1c38a095099050b89ca3": [
+     "5.6.0.1"
+    ],
+    "06c2d6f825a1e1c44fa4c1dc73bb86554a114a0c882ac16b664805748bc63034": [
+     "5.6.1.1"
+    ],
+    "872c904083f4721e835491fa04ff50605aa6a4c593432858781ab0444090e392": [
+     "10.0.0.1"
+    ],
+    "854215b7cb6817d0f6f6514f19cb7e60fe8a6f35be8adede5f0f290b5394bc95": [
+     "10.0.0.1"
+    ],
+    "4ba615c231c8fcaa1548811d4657214f68fbaddaff95b4ed007b38f31dbaae46": [
+     "10.0.0.1"
+    ],
+    "314640832924a781012b810b40033da66db96117bf4a3433a4cd5a5e3aa01125": [
+     "10.0.0.1"
+    ],
+    "dc4a3ad93fde93cc95f260a7080daced45d192d3aa259c057df67261aeda61e6": [
+     "10.0.0.1"
+    ],
+    "0dd41793dcfc941f3371b49704e799df57788c3edafbb5caeb5661448e46b5fb": [
+     "10.0.0.1"
+    ]
+   },
+   "ranking": [
+    "a5e7ae01d316ef48da9b7317f3f53aeea5c06ddc234d1c38a095099050b89ca3",
+    "06c2d6f825a1e1c44fa4c1dc73bb86554a114a0c882ac16b664805748bc63034",
+    "872c904083f4721e835491fa04ff50605aa6a4c593432858781ab0444090e392",
+    "854215b7cb6817d0f6f6514f19cb7e60fe8a6f35be8adede5f0f290b5394bc95",
+    "4ba615c231c8fcaa1548811d4657214f68fbaddaff95b4ed007b38f31dbaae46",
+    "314640832924a781012b810b40033da66db96117bf4a3433a4cd5a5e3aa01125",
+    "dc4a3ad93fde93cc95f260a7080daced45d192d3aa259c057df67261aeda61e6",
+    "0dd41793dcfc941f3371b49704e799df57788c3edafbb5caeb5661448e46b5fb"
+   ],
+   "places": [
+    "a5e7ae01d316ef48da9b7317f3f53aeea5c06ddc234d1c38a095099050b89ca3",
+    "06c2d6f825a1e1c44fa4c1dc73bb86554a114a0c882ac16b664805748bc63034"
+   ]
+  }
+ ],
+ "buckets": [
+  {
+   "now": 1766102400,
+   "buckets": [
+    2943504,
+    2943503,
+    2943502
+   ]
+  },
+  {
+   "now": 1766102519,
+   "buckets": [
+    2943504,
+    2943503,
+    2943502
+   ]
+  },
+  {
+   "now": 1766102520,
+   "buckets": [
+    2943504,
+    2943503
+   ]
+  },
+  {
+   "now": 1766102879,
+   "buckets": [
+    2943504,
+    2943503
+   ]
+  },
+  {
+   "now": 1766102880,
+   "buckets": [
+    2943504,
+    2943503,
+    2943505
+   ]
+  },
+  {
+   "now": 1766102999,
+   "buckets": [
+    2943504,
+    2943503,
+    2943505
+   ]
+  }
+ ],
+ "hints": [
+  {
+   "name": "an address",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000",
+   "valid": true
+  },
+  {
+   "name": "an IPv6 address",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=%5B2606:1:2::4%5D:4000",
+   "valid": true
+  },
+  {
+   "name": "a relay",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://relay.example/",
+   "valid": true
+  },
+  {
+   "name": "a relay with a dot at its end and a port",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://relay.example.:7443",
+   "valid": true
+  },
+  {
+   "name": "two relays and two addresses",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://one.example/&r=https://two.example/&a=1.2.3.4:4000&a=1.2.3.5:4000",
+   "valid": true
+  },
+  {
+   "name": "512 bytes",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=111.112.113.114:500",
+   "valid": true
+  },
+  {
+   "name": "more than 512 bytes",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=1.2.3.4:4000&a=111.112.113.114:5000",
+   "valid": false
+  },
+  {
+   "name": "a token",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000#pdt_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+   "valid": false
+  },
+  {
+   "name": "an empty fragment",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000#",
+   "valid": false
+  },
+  {
+   "name": "no way to the device",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push",
+   "valid": false
+  },
+  {
+   "name": "no mode",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?a=1.2.3.4:4000",
+   "valid": false
+  },
+  {
+   "name": "m=pull",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=pull&a=1.2.3.4:4000",
+   "valid": false
+  },
+  {
+   "name": "a name to look up",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000&h=nas.example:4000",
+   "valid": false
+  },
+  {
+   "name": "an unknown parameter",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000&x-lan-tcp=1.2.3.4:4001",
+   "valid": false
+  },
+  {
+   "name": "a private address beside a public one",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000&a=192.168.1.4:4000",
+   "valid": false
+  },
+  {
+   "name": "a loopback address",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=127.0.0.1:4000",
+   "valid": false
+  },
+  {
+   "name": "an address of a tailnet",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=100.101.102.103:4000",
+   "valid": false
+  },
+  {
+   "name": "a link-local address",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=169.254.1.1:4000",
+   "valid": false
+  },
+  {
+   "name": "a private address in the form of IPv6",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=%5B::ffff:192.168.1.4%5D:4000",
+   "valid": false
+  },
+  {
+   "name": "a relay by its address",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://1.2.3.4/",
+   "valid": false
+  },
+  {
+   "name": "a relay by its IPv6 address",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://%5B2606:1:2::4%5D/",
+   "valid": false
+  },
+  {
+   "name": "a relay with a path",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://relay.example/a",
+   "valid": false
+  },
+  {
+   "name": "a relay with a port that is none",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://relay.example:70000/",
+   "valid": false
+  },
+  {
+   "name": "three relays",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://one.example/&r=https://two.example/&r=https://three.example/",
+   "valid": false
+  },
+  {
+   "name": "version 1",
+   "hint": "peerdrop://v1/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000",
+   "valid": false
+  },
+  {
+   "name": "a peer id in capitals",
+   "hint": "peerdrop://v2/AE58FF8833241AC82D6FF7611046ED67B5072D142C588D0063E942D9A75502B6?m=push&a=1.2.3.4:4000",
+   "valid": false
+  },
+  {
+   "name": "no link",
+   "hint": "hello",
+   "valid": false
+  }
+ ],
+ "requests": {
+  "valid": [
+   {
+    "name": "register",
+    "text": "{\"type\":\"x-rendezvous_register\",\"locator\":\"417-829-361\",\"hint\":\"peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000\",\"owner\":\"0101010101010101010101010101010101010101010101010101010101010101\",\"seconds\":600}"
+   },
+   {
+    "name": "lookup",
+    "text": "{\"type\":\"x-rendezvous_lookup\",\"locator\":\"417-829-361\",\"caller\":\"0202020202020202020202020202020202020202020202020202020202020202\"}"
+   },
+   {
+    "name": "release",
+    "text": "{\"type\":\"x-rendezvous_release\",\"locator\":\"417-829-361\",\"owner\":\"0101010101010101010101010101010101010101010101010101010101010101\"}"
+   },
+   {
+    "name": "one second",
+    "text": "{\"type\":\"x-rendezvous_register\",\"locator\":\"417-829-361\",\"hint\":\"peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000\",\"owner\":\"0101010101010101010101010101010101010101010101010101010101010101\",\"seconds\":1}"
+   },
+   {
+    "name": "the ends of a locator",
+    "text": "{\"type\":\"x-rendezvous_lookup\",\"locator\":\"1-999-1\",\"caller\":\"0202020202020202020202020202020202020202020202020202020202020202\"}"
+   },
+   {
+    "name": "a field that this version does not know",
+    "text": "{\"type\":\"x-rendezvous_lookup\",\"locator\":\"417-829-361\",\"caller\":\"0202020202020202020202020202020202020202020202020202020202020202\",\"later\":[1]}"
+   }
+  ],
+  "malformed": [
+   {
+    "name": "not JSON",
+    "text": "<html>"
+   },
+   {
+    "name": "a list",
+    "text": "[{\"type\":\"x-rendezvous_lookup\",\"locator\":\"417-829-361\",\"caller\":\"0202020202020202020202020202020202020202020202020202020202020202\"}]"
+   },
+   {
+    "name": "no type",
+    "text": "{\"locator\":\"417-829-361\",\"caller\":\"0202020202020202020202020202020202020202020202020202020202020202\"}"
+   },
+   {
+    "name": "another type",
+    "text": "{\"type\":\"x-rendezvous_list\",\"locator\":\"417-829-361\",\"caller\":\"0202020202020202020202020202020202020202020202020202020202020202\"}"
+   },
+   {
+    "name": "an answer",
+    "text": "{\"type\":\"x-rendezvous_held\",\"seconds\":600}"
+   },
+   {
+    "name": "no locator",
+    "text": "{\"type\":\"x-rendezvous_lookup\",\"caller\":\"0202020202020202020202020202020202020202020202020202020202020202\"}"
+   },
+   {
+    "name": "a locator of one number",
+    "text": "{\"type\":\"x-rendezvous_lookup\",\"locator\":\"417\",\"caller\":\"0202020202020202020202020202020202020202020202020202020202020202\"}"
+   },
+   {
+    "name": "a locator of two numbers",
+    "text": "{\"type\":\"x-rendezvous_lookup\",\"locator\":\"417-829\",\"caller\":\"0202020202020202020202020202020202020202020202020202020202020202\"}"
+   },
+   {
+    "name": "a locator of four numbers",
+    "text": "{\"type\":\"x-rendezvous_lookup\",\"locator\":\"417-829-361-502\",\"caller\":\"0202020202020202020202020202020202020202020202020202020202020202\"}"
+   },
+   {
+    "name": "a locator with a zero in front",
+    "text": "{\"type\":\"x-rendezvous_lookup\",\"locator\":\"417-829-061\",\"caller\":\"0202020202020202020202020202020202020202020202020202020202020202\"}"
+   },
+   {
+    "name": "a locator with a zero",
+    "text": "{\"type\":\"x-rendezvous_lookup\",\"locator\":\"417-0-361\",\"caller\":\"0202020202020202020202020202020202020202020202020202020202020202\"}"
+   },
+   {
+    "name": "a locator with 1000",
+    "text": "{\"type\":\"x-rendezvous_lookup\",\"locator\":\"1000-829-361\",\"caller\":\"0202020202020202020202020202020202020202020202020202020202020202\"}"
+   },
+   {
+    "name": "a whole code",
+    "text": "{\"type\":\"x-rendezvous_lookup\",\"locator\":\"417-829-361-abandon-zebra-useful\",\"caller\":\"0202020202020202020202020202020202020202020202020202020202020202\"}"
+   },
+   {
+    "name": "a caller in capitals",
+    "text": "{\"type\":\"x-rendezvous_lookup\",\"locator\":\"417-829-361\",\"caller\":\"ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB\"}"
+   },
+   {
+    "name": "a caller that is short",
+    "text": "{\"type\":\"x-rendezvous_lookup\",\"locator\":\"417-829-361\",\"caller\":\"02020202020202020202020202020202020202020202020202020202020202\"}"
+   },
+   {
+    "name": "no caller",
+    "text": "{\"type\":\"x-rendezvous_lookup\",\"locator\":\"417-829-361\",\"caller\":null}"
+   },
+   {
+    "name": "no owner",
+    "text": "{\"type\":\"x-rendezvous_release\",\"locator\":\"417-829-361\"}"
+   },
+   {
+    "name": "an owner as a number",
+    "text": "{\"type\":\"x-rendezvous_release\",\"locator\":\"417-829-361\",\"owner\":1}"
+   },
+   {
+    "name": "no hint",
+    "text": "{\"type\":\"x-rendezvous_register\",\"locator\":\"417-829-361\",\"owner\":\"0101010101010101010101010101010101010101010101010101010101010101\",\"seconds\":600}"
+   },
+   {
+    "name": "an empty hint",
+    "text": "{\"type\":\"x-rendezvous_register\",\"locator\":\"417-829-361\",\"hint\":\"\",\"owner\":\"0101010101010101010101010101010101010101010101010101010101010101\",\"seconds\":600}"
+   },
+   {
+    "name": "a hint that is no link",
+    "text": "{\"type\":\"x-rendezvous_register\",\"locator\":\"417-829-361\",\"hint\":\"https://example.org/\",\"owner\":\"0101010101010101010101010101010101010101010101010101010101010101\",\"seconds\":600}"
+   },
+   {
+    "name": "a hint with a fragment",
+    "text": "{\"type\":\"x-rendezvous_register\",\"locator\":\"417-829-361\",\"hint\":\"peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000#\",\"owner\":\"0101010101010101010101010101010101010101010101010101010101010101\",\"seconds\":600}"
+   },
+   {
+    "name": "a hint with a space",
+    "text": "{\"type\":\"x-rendezvous_register\",\"locator\":\"417-829-361\",\"hint\":\"peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000 \",\"owner\":\"0101010101010101010101010101010101010101010101010101010101010101\",\"seconds\":600}"
+   },
+   {
+    "name": "a hint beyond ASCII",
+    "text": "{\"type\":\"x-rendezvous_register\",\"locator\":\"417-829-361\",\"hint\":\"peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000\u00e9\",\"owner\":\"0101010101010101010101010101010101010101010101010101010101010101\",\"seconds\":600}"
+   },
+   {
+    "name": "a hint of 513 bytes",
+    "text": "{\"type\":\"x-rendezvous_register\",\"locator\":\"417-829-361\",\"hint\":\"peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\",\"owner\":\"0101010101010101010101010101010101010101010101010101010101010101\",\"seconds\":600}"
+   },
+   {
+    "name": "no seconds",
+    "text": "{\"type\":\"x-rendezvous_register\",\"locator\":\"417-829-361\",\"hint\":\"peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000\",\"owner\":\"0101010101010101010101010101010101010101010101010101010101010101\"}"
+   },
+   {
+    "name": "0 seconds",
+    "text": "{\"type\":\"x-rendezvous_register\",\"locator\":\"417-829-361\",\"hint\":\"peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000\",\"owner\":\"0101010101010101010101010101010101010101010101010101010101010101\",\"seconds\":0}"
+   },
+   {
+    "name": "601 seconds",
+    "text": "{\"type\":\"x-rendezvous_register\",\"locator\":\"417-829-361\",\"hint\":\"peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000\",\"owner\":\"0101010101010101010101010101010101010101010101010101010101010101\",\"seconds\":601}"
+   },
+   {
+    "name": "seconds with a point",
+    "text": "{\"type\":\"x-rendezvous_register\",\"locator\":\"417-829-361\",\"hint\":\"peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000\",\"owner\":\"0101010101010101010101010101010101010101010101010101010101010101\",\"seconds\":600.0}"
+   },
+   {
+    "name": "a field given twice",
+    "text": "{\"type\":\"x-rendezvous_lookup\",\"locator\":\"417-829-361\",\"caller\":\"0202020202020202020202020202020202020202020202020202020202020202\",\"locator\":\"1-1-1\"}"
+   }
+  ]
+ },
+ "answers": {
+  "valid": [
+   {
+    "name": "held",
+    "text": "{\"type\":\"x-rendezvous_held\",\"seconds\":600}"
+   },
+   {
+    "name": "released",
+    "text": "{\"type\":\"x-rendezvous_held\",\"seconds\":0}"
+   },
+   {
+    "name": "a hint",
+    "text": "{\"type\":\"x-rendezvous_hint\",\"hint\":\"peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000\",\"seconds\":1}"
+   },
+   {
+    "name": "refused",
+    "text": "{\"type\":\"x-rendezvous_refused\",\"reason\":\"crowded\"}"
+   },
+   {
+    "name": "a reason that this version does not know",
+    "text": "{\"type\":\"x-rendezvous_refused\",\"reason\":\"later\"}"
+   }
+  ],
+  "malformed": [
+   {
+    "name": "not JSON",
+    "text": "<html>"
+   },
+   {
+    "name": "a request",
+    "text": "{\"type\":\"x-rendezvous_lookup\",\"locator\":\"417-829-361\",\"caller\":\"0202020202020202020202020202020202020202020202020202020202020202\"}"
+   },
+   {
+    "name": "held without seconds",
+    "text": "{\"type\":\"x-rendezvous_held\"}"
+   },
+   {
+    "name": "held for 601 seconds",
+    "text": "{\"type\":\"x-rendezvous_held\",\"seconds\":601}"
+   },
+   {
+    "name": "a hint without seconds",
+    "text": "{\"type\":\"x-rendezvous_hint\",\"hint\":\"peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000\"}"
+   },
+   {
+    "name": "a hint that is no text",
+    "text": "{\"type\":\"x-rendezvous_hint\",\"hint\":7,\"seconds\":1}"
+   },
+   {
+    "name": "a hint of 513 bytes",
+    "text": "{\"type\":\"x-rendezvous_hint\",\"hint\":\"peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\",\"seconds\":1}"
+   },
+   {
+    "name": "a reason that is no code",
+    "text": "{\"type\":\"x-rendezvous_refused\",\"reason\":\"Not here\"}"
+   },
+   {
+    "name": "no reason",
+    "text": "{\"type\":\"x-rendezvous_refused\"}"
+   },
+   {
+    "name": "a field given twice",
+    "text": "{\"type\":\"x-rendezvous_held\",\"seconds\":1,\"seconds\":2}"
+   }
+  ]
+ },
+ "volunteer": [
+  {
+   "name": "a meeting",
+   "steps": [
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_register",
+      "locator": "417-829-361",
+      "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000",
+      "owner": "0101010101010101010101010101010101010101010101010101010101010101",
+      "seconds": 600
+     },
+     "answer": {
+      "type": "x-rendezvous_held",
+      "seconds": 600
+     },
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 1010,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_hint",
+      "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000",
+      "seconds": 590
+     },
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 1020,
+     "send": {
+      "type": "x-rendezvous_release",
+      "locator": "417-829-361",
+      "owner": "0101010101010101010101010101010101010101010101010101010101010101"
+     },
+     "answer": {
+      "type": "x-rendezvous_held",
+      "seconds": 0
+     },
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 1030,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.7.8"
+    }
+   ]
+  },
+  {
+   "name": "nothing is taken in the first 600 s",
+   "steps": [
+    {
+     "at": 0,
+     "send": {
+      "type": "x-rendezvous_register",
+      "locator": "417-829-361",
+      "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000",
+      "owner": "0101010101010101010101010101010101010101010101010101010101010101",
+      "seconds": 600
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "busy"
+     },
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 1,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 599,
+     "send": {
+      "type": "x-rendezvous_register",
+      "locator": "417-829-361",
+      "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000",
+      "owner": "0101010101010101010101010101010101010101010101010101010101010101",
+      "seconds": 600
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "busy"
+     },
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 600,
+     "send": {
+      "type": "x-rendezvous_register",
+      "locator": "417-829-361",
+      "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000",
+      "owner": "0101010101010101010101010101010101010101010101010101010101010101",
+      "seconds": 600
+     },
+     "answer": {
+      "type": "x-rendezvous_held",
+      "seconds": 600
+     },
+     "from": "5.6.7.8"
+    }
+   ]
+  },
+  {
+   "name": "one caller",
+   "steps": [
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_register",
+      "locator": "417-829-361",
+      "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000",
+      "owner": "0101010101010101010101010101010101010101010101010101010101010101",
+      "seconds": 600
+     },
+     "answer": {
+      "type": "x-rendezvous_held",
+      "seconds": 600
+     },
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 1001,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_hint",
+      "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000",
+      "seconds": 599
+     },
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 1002,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0303030303030303030303030303030303030303030303030303030303030303"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "crowded"
+     },
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 1003,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_hint",
+      "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000",
+      "seconds": 597
+     },
+     "from": "5.6.7.8"
+    }
+   ]
+  },
+  {
+   "name": "a lookup before the hint is there binds nothing",
+   "steps": [
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0303030303030303030303030303030303030303030303030303030303030303"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 1001,
+     "send": {
+      "type": "x-rendezvous_register",
+      "locator": "417-829-361",
+      "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000",
+      "owner": "0101010101010101010101010101010101010101010101010101010101010101",
+      "seconds": 600
+     },
+     "answer": {
+      "type": "x-rendezvous_held",
+      "seconds": 600
+     },
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 1002,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_hint",
+      "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000",
+      "seconds": 599
+     },
+     "from": "5.6.7.8"
+    }
+   ]
+  },
+  {
+   "name": "one owner",
+   "steps": [
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_register",
+      "locator": "417-829-361",
+      "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000",
+      "owner": "0101010101010101010101010101010101010101010101010101010101010101",
+      "seconds": 600
+     },
+     "answer": {
+      "type": "x-rendezvous_held",
+      "seconds": 600
+     },
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 1001,
+     "send": {
+      "type": "x-rendezvous_register",
+      "locator": "417-829-361",
+      "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.5:4000",
+      "owner": "0303030303030303030303030303030303030303030303030303030303030303",
+      "seconds": 600
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "taken"
+     },
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 1002,
+     "send": {
+      "type": "x-rendezvous_register",
+      "locator": "417-829-361",
+      "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000",
+      "owner": "0303030303030303030303030303030303030303030303030303030303030303",
+      "seconds": 600
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "taken"
+     },
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 1003,
+     "send": {
+      "type": "x-rendezvous_register",
+      "locator": "417-829-361",
+      "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.5:4000",
+      "owner": "0101010101010101010101010101010101010101010101010101010101010101",
+      "seconds": 600
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "taken"
+     },
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 1004,
+     "send": {
+      "type": "x-rendezvous_release",
+      "locator": "417-829-361",
+      "owner": "0303030303030303030303030303030303030303030303030303030303030303"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 1005,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_hint",
+      "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000",
+      "seconds": 595
+     },
+     "from": "5.6.7.8"
+    }
+   ]
+  },
+  {
+   "name": "the owner registers again",
+   "steps": [
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_register",
+      "locator": "417-829-361",
+      "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000",
+      "owner": "0101010101010101010101010101010101010101010101010101010101010101",
+      "seconds": 100
+     },
+     "answer": {
+      "type": "x-rendezvous_held",
+      "seconds": 100
+     },
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 1010,
+     "send": {
+      "type": "x-rendezvous_register",
+      "locator": "417-829-361",
+      "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000",
+      "owner": "0101010101010101010101010101010101010101010101010101010101010101",
+      "seconds": 50
+     },
+     "answer": {
+      "type": "x-rendezvous_held",
+      "seconds": 90
+     },
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 1020,
+     "send": {
+      "type": "x-rendezvous_register",
+      "locator": "417-829-361",
+      "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000",
+      "owner": "0101010101010101010101010101010101010101010101010101010101010101",
+      "seconds": 600
+     },
+     "answer": {
+      "type": "x-rendezvous_held",
+      "seconds": 600
+     },
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 1030,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_hint",
+      "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000",
+      "seconds": 590
+     },
+     "from": "5.6.7.8"
+    }
+   ]
+  },
+  {
+   "name": "a released locator is free again at the end of its time",
+   "steps": [
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_register",
+      "locator": "417-829-361",
+      "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000",
+      "owner": "0101010101010101010101010101010101010101010101010101010101010101",
+      "seconds": 100
+     },
+     "answer": {
+      "type": "x-rendezvous_held",
+      "seconds": 100
+     },
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 1001,
+     "send": {
+      "type": "x-rendezvous_release",
+      "locator": "417-829-361",
+      "owner": "0101010101010101010101010101010101010101010101010101010101010101"
+     },
+     "answer": {
+      "type": "x-rendezvous_held",
+      "seconds": 0
+     },
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 1002,
+     "send": {
+      "type": "x-rendezvous_register",
+      "locator": "417-829-361",
+      "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.5:4000",
+      "owner": "0303030303030303030303030303030303030303030303030303030303030303",
+      "seconds": 600
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "taken"
+     },
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 1003,
+     "send": {
+      "type": "x-rendezvous_register",
+      "locator": "417-829-361",
+      "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000",
+      "owner": "0101010101010101010101010101010101010101010101010101010101010101",
+      "seconds": 600
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "taken"
+     },
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 1004,
+     "send": {
+      "type": "x-rendezvous_release",
+      "locator": "417-829-361",
+      "owner": "0101010101010101010101010101010101010101010101010101010101010101"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 1100,
+     "send": {
+      "type": "x-rendezvous_register",
+      "locator": "417-829-361",
+      "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.5:4000",
+      "owner": "0303030303030303030303030303030303030303030303030303030303030303",
+      "seconds": 600
+     },
+     "answer": {
+      "type": "x-rendezvous_held",
+      "seconds": 600
+     },
+     "from": "5.6.7.8"
+    }
+   ]
+  },
+  {
+   "name": "a hint ends",
+   "steps": [
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_register",
+      "locator": "417-829-361",
+      "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000",
+      "owner": "0101010101010101010101010101010101010101010101010101010101010101",
+      "seconds": 100
+     },
+     "answer": {
+      "type": "x-rendezvous_held",
+      "seconds": 100
+     },
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 1099,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_hint",
+      "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=1.2.3.4:4000",
+      "seconds": 1
+     },
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 1100,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 1101,
+     "send": {
+      "type": "x-rendezvous_release",
+      "locator": "417-829-361",
+      "owner": "0101010101010101010101010101010101010101010101010101010101010101"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.7.8"
+    }
+   ]
+  },
+  {
+   "name": "not a request",
+   "steps": [
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_held",
+      "seconds": 1
+     },
+     "answer": 400,
+     "from": "5.6.7.8"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-relay-list_have",
+      "have": {}
+     },
+     "answer": 400,
+     "from": "5.6.7.8"
+    }
+   ]
+  },
+  {
+   "name": "six a minute from one network",
+   "steps": [
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.7.0"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.7.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.7.2"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.7.3"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.7.4"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.7.5"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "busy"
+     },
+     "from": "5.6.7.200"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.8.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "2606:1:2:0::1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "2606:1:2:1::1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "2606:1:2:2::1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "2606:1:2:3::1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "2606:1:2:4::1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "2606:1:2:5::1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "busy"
+     },
+     "from": "2606:1:2:ffff::1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "2606:1:3::1"
+    },
+    {
+     "at": 1060,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.7.200"
+    }
+   ]
+  },
+  {
+   "name": "120 a minute in all, also from its own computer",
+   "steps": [
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.0.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.0.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.0.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.0.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.0.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.1.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.1.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.1.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.1.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.1.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.2.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.2.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.2.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.2.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.2.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.3.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.3.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.3.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.3.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.3.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.4.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.4.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.4.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.4.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.4.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.5.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.5.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.5.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.5.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.5.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.6.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.6.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.6.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.6.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.6.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.7.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.7.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.7.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.7.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.7.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.8.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.8.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.8.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.8.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.8.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.9.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.9.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.9.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.9.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.9.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.10.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.10.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.10.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.10.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.10.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.11.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.11.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.11.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.11.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.11.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.12.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.12.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.12.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.12.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.12.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.13.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.13.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.13.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.13.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.13.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.14.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.14.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.14.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.14.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.14.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.15.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.15.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.15.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.15.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.15.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.16.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.16.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.16.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.16.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.16.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.17.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.17.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.17.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.17.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.17.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.18.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.18.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.18.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.18.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.18.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.19.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.19.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.19.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.19.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.19.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "127.0.0.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "127.0.0.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "127.0.0.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "127.0.0.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "127.0.0.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "127.0.0.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "127.0.0.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "127.0.0.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "127.0.0.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "127.0.0.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "127.0.0.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "127.0.0.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "127.0.0.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "127.0.0.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "127.0.0.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "127.0.0.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "127.0.0.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "127.0.0.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "127.0.0.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "127.0.0.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "busy"
+     },
+     "from": "127.0.0.1"
+    },
+    {
+     "at": 1000,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "busy"
+     },
+     "from": "5.6.200.1"
+    },
+    {
+     "at": 1060,
+     "send": {
+      "type": "x-rendezvous_lookup",
+      "locator": "417-829-361",
+      "caller": "0202020202020202020202020202020202020202020202020202020202020202"
+     },
+     "answer": {
+      "type": "x-rendezvous_refused",
+      "reason": "unknown"
+     },
+     "from": "5.6.200.1"
+    }
+   ]
+  }
+ ]
+}
