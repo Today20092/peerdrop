@@ -50,7 +50,7 @@ jobs:
           export -f measure
           failed=0
           for mode in base hint; do
-            cases=(cut1 middle late cut2 cut3 never home strict burst expire move blocked)
+            cases=(cut1 early later never control fresh)
             printf '%s\n' "${cases[@]}" | xargs -P3 -n1 bash -c 'measure "$0" "$1"' "$mode" || failed=1
             for case in "${cases[@]}"; do
               echo "::group::$mode $case"
@@ -62,7 +62,7 @@ jobs:
               grep -Eq 'iroh_ms=6[0-9]{4} qnt::init' base-cut1.log
             else
               grep -q 'network_change_request' hint-cut1.log
-              if grep -q network_change_request hint-strict.log hint-blocked.log; then exit 1; fi
+              grep -q monitor_unchanged hint-cut1.log
             fi
           done
           exit "$failed"

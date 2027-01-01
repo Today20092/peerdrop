@@ -161,22 +161,35 @@ async fn disturb(case: &str, tx: &Device, router: &Router, other: &Router) -> Re
 async fn run(bin: &Path, case: &str) -> Result<()> {
     let mode = std::env::args().nth(2).context("base or hint")?;
     let rate = match case {
-        "late" => "128K",
+        "control" => "128K",
         "middle" => "256K",
         _ => "1M",
     };
     println!("case={case} mode={mode} rate={rate}");
-    let case = if matches!(case, "middle" | "late") {
+    let threshold = match case {
+        "early" => 192 << 10,
+        "later" => 4 << 20,
+        "fresh" => 19 << 20,
+        _ => 2 << 20,
+    };
+    let fresh = case == "fresh";
+    let case = if matches!(case, "early" | "later" | "fresh") {
         "cut"
     } else {
         case
     };
     let nat = match case {
-        "home" | "cut" | "never" | "burst" | "expire" | "move" | "blocked" => Nat::Moderate,
+        "home" | "control" | "cut" | "never" | "burst" | "expire" | "move" | "blocked" => {
+            Nat::Moderate
+        }
         "strict" | "no-relay" => Nat::Strict,
         _ => anyhow::bail!("unknown case"),
     };
-    let retry = matches!(case, "cut" | "never" | "burst" | "expire" | "move");
+    let retry = !fresh
+        && matches!(
+            case,
+            "control" | "cut" | "never" | "burst" | "expire" | "move"
+        );
     let lab = Lab::new().await?;
     let dc = lab
         .add_router("dc")
@@ -232,7 +245,7 @@ async fn run(bin: &Path, case: &str) -> Result<()> {
     server
         .args(["relay", "run", "--address", &ip, "--no-port-mapping"])
         .args(["--cert", "ca.pem", "--cert-key", "key.pem"]);
-    if retry {
+    if retry || fresh {
         server.args(["--device-rate", "96K"]);
     }
     let mut server = ready(&relay, server, "relay.log").await?;
@@ -265,7 +278,13 @@ async fn run(bin: &Path, case: &str) -> Result<()> {
     if case == "no-relay" {
         server.kill().await?;
     }
-    let bytes = if retry { 16 << 20 } else { 4 << 20 };
+    let bytes = if fresh {
+        32 << 20
+    } else if retry {
+        16 << 20
+    } else {
+        4 << 20
+    };
     let written = io::copy(
         &mut File::open("/dev/urandom")?.take(bytes),
         &mut File::create("payload")?,
@@ -289,13 +308,15 @@ async fn run(bin: &Path, case: &str) -> Result<()> {
         send = peer(bin, "tx");
         send.args(["retry", "trial"]);
     }
-    let deadline = if retry { "165s" } else { "12s" };
+    let deadline = if retry || fresh { "165s" } else { "12s" };
     send.args(["--attempts", "1", "--timeout", deadline, "--max-rate", rate])
         .args(["--trace-out", "sender.jsonl"]);
     send.env("LAB_CLOCK", mode);
     let mut sender = tx.spawn_command(send)?;
-    let trigger = if retry {
-        let at = transferring(&mut sender, "sender.jsonl", 2 << 20).await?;
+    let trigger = if case == "control" {
+        Some(0)
+    } else if retry || fresh {
+        let at = transferring(&mut sender, "sender.jsonl", threshold).await?;
         let started = std::time::Instant::now();
         if case == "move" {
             let next = home("next").build().await?;
@@ -349,15 +370,14 @@ async fn run(bin: &Path, case: &str) -> Result<()> {
     let paths: Vec<_> = events.iter().filter(|e| e["event"] == "path").collect();
     if let Some(at) = trigger {
         ensure!(
-            end["resumed_bytes"]
-                .as_u64()
-                .is_some_and(|n| n > 0 && n < bytes),
+            fresh
+                || end["resumed_bytes"]
+                    .as_u64()
+                    .is_some_and(|n| n > 0 && n < bytes),
             "no partial retry"
         );
         let relay_ms = longest_relay(&paths, end, at)?;
-        println!(
-            "PASS {case} SHA-256 after retry, longest observed relay after trigger = {relay_ms} ms"
-        );
+        println!("PASS {case} SHA-256, longest observed relay after trigger = {relay_ms} ms");
         return Ok(());
     }
     let expected = if case == "home" { "public" } else { "relay" };

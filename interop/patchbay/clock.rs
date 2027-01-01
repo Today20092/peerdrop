@@ -13,6 +13,15 @@ struct Label(Option<&'static str>);
 
 impl tracing::field::Visit for Label {
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "reason" {
+            self.0 = match format!("{value:?}").as_str() {
+                "TimedOut" => Some("path::abandoned timeout"),
+                "UnusableAfterNetworkChange" => Some("path::abandoned network_change"),
+                raw if raw.starts_with("RemoteAbandoned") => Some("path::abandoned by_remote"),
+                raw if raw.starts_with("ApplicationClosed") => Some("path::abandoned by_app"),
+                _ => None,
+            };
+        }
         if field.name() == "message" {
             self.0 = match format!("{value:?}").as_str() {
                 "connections are not good enough, triggering holepunching" => {
@@ -33,7 +42,11 @@ impl tracing::field::Visit for Label {
 impl<S: tracing::Subscriber> Layer<S> for Clock {
     fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
         let name = match event.metadata().target() {
-            "iroh::_events::path::abandoned" => "path::abandoned",
+            "iroh::_events::path::abandoned" => {
+                let mut reason = Label::default();
+                event.record(&mut reason);
+                reason.0.unwrap_or("path::abandoned")
+            }
             "iroh::_events::path::selected" => "path::selected",
             "iroh::_events::path::open" => "path::open",
             "iroh::_events::path::set_status" => "path::set_status",
