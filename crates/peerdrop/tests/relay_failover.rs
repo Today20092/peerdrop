@@ -281,8 +281,9 @@ async fn a_receiver_that_hears_the_sender_leave_keeps_its_part() {
     let log = Log::default();
     let meanwhile = async {
         until("a part came", || both.came() > MIB as u64).await;
-        both.change_home().await;
+        // Before the move, which can take longer than the rest of the file.
         both.first.set(Way::LaterDeaf(both.before));
+        both.change_home().await;
     };
     let ((sent, attempts, resumed), ()) = tokio::join!(both.send(&log), meanwhile);
     assert!(sent.unwrap().arrived());

@@ -3,12 +3,14 @@
 //! total rate, a data cap and the list of volunteer relays (§11.8) on top.
 
 pub(crate) mod list;
+mod router;
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use igd_next::PortMappingProtocol;
 use iroh::SecretKey;
 use iroh_relay::tls::{CaTlsConfig, default_provider};
 use n0_future::StreamExt;
@@ -20,6 +22,7 @@ use tokio::net::TcpListener;
 use tokio_rustls_acme::caches::DirCache;
 
 use self::list::{Book, Clock, World, system_clock};
+use self::router::{Route, Why};
 use crate::home::Home;
 use crate::reply::{Exit, Reply, Result};
 use crate::service::Service;
@@ -32,6 +35,8 @@ const PORT: u16 = 7443;
 const DISCOVERY: u16 = iroh_relay::defaults::DEFAULT_RELAY_QUIC_PORT;
 /// How long the router has to answer.
 const MAPPING: Duration = Duration::from_secs(8);
+/// How often the router is asked again to keep the ports, in seconds.
+const RENEW_EVERY: u64 = router::LEASE as u64 / 2;
 /// How often the running relay writes down what it carried, in seconds.
 const NOTE_EVERY: u64 = 5;
 /// A note older than this is of a relay that no longer runs, in seconds.
@@ -558,30 +563,120 @@ fn limits_shown(limits: Chosen) -> Value {
     })
 }
 
-/// Asks the router to send `port` here. Gives the address and port that the
-/// outside then sees, and the client that keeps the mapping alive.
+/// A port that the router sends here.
+enum Mapping {
+    Chosen(router::Opened),
+    /// Any port the router gave. This keeps it, until it is dropped.
+    Any(#[expect(dead_code, reason = "dropping it ends the mapping")] portmapper::Client),
+}
+
+/// Renews a mapping, and says how it is then: `kept`, `lost`, or taken by
+/// another device. Then it is given up, and the router not asked again.
+async fn keep(
+    mapping: &mut Option<Mapping>,
+    kept: &'static str,
+    lost: &'static str,
+) -> &'static str {
+    let renewed = match mapping {
+        Some(Mapping::Chosen(opened)) => opened.renew().await,
+        Some(Mapping::Any(_)) => Ok(()),
+        None => Err(Why::Closed),
+    };
+    match renewed {
+        Ok(()) => kept,
+        Err(Why::Taken) => {
+            *mapping = None;
+            "router_port_taken"
+        }
+        Err(_) => lost,
+    }
+}
+
+async fn renew_ports(
+    tcp: &mut Option<Mapping>,
+    udp: &mut Option<Mapping>,
+    mapped: &mut &'static str,
+    discovers: &mut &'static str,
+) {
+    // Leave time for cleanup within the wait of `relay stop`.
+    tokio::join!(
+        async {
+            if tcp.is_some() {
+                *mapped = keep(tcp, "router", "lost").await;
+            }
+        },
+        async {
+            if udp.is_some() {
+                *discovers = keep(udp, "listening", "not_mapped").await;
+            }
+        }
+    );
+}
+
+impl Mapping {
+    async fn close(self) {
+        if let Self::Chosen(opened) = self {
+            opened.close().await;
+        }
+    }
+}
+
+type Mapped = std::result::Result<(Mapping, SocketAddrV4), Why>;
+
+/// Asks the router to send its port `outside`, or any without one, to `port`
+/// here. Gives the address and port that the outside then sees.
 async fn map_port(
+    route: Option<&Route>,
+    outside: Option<u16>,
     port: u16,
-    protocol: portmapper::Protocol,
-) -> Option<(portmapper::Client, std::net::SocketAddrV4)> {
-    let config = portmapper::Config {
-        protocol,
+    protocol: PortMappingProtocol,
+) -> Mapped {
+    let mut config = portmapper::Config {
+        protocol: match protocol {
+            PortMappingProtocol::TCP => portmapper::Protocol::Tcp,
+            PortMappingProtocol::UDP => portmapper::Protocol::Udp,
+        },
         ..Default::default()
     };
-    let client = portmapper::Client::new(config);
-    client.update_local_port(std::num::NonZeroU16::new(port)?);
-    client.procure_mapping();
-    let mut seen = client.watch_external_address();
-    let found = async {
-        loop {
-            if let Some(external) = *seen.borrow_and_update() {
-                return Some(external);
+    if let Some(outside) = outside {
+        if let Some(route) = route {
+            match route.open(protocol, outside, port).await {
+                Ok((opened, ip)) => {
+                    return Ok((Mapping::Chosen(opened), SocketAddrV4::new(ip, outside)));
+                }
+                Err(Why::Closed) => {}
+                Err(why) => return Err(why),
             }
-            seen.changed().await.ok()?;
         }
-    };
-    let external = tokio::time::timeout(MAPPING, found).await.ok()??;
-    Some((client, external))
+        // Over UPnP this asks for any port. Over the others the router often
+        // gives the number of this device's own.
+        config.enable_upnp = false;
+    }
+    let client = portmapper::Client::new(config);
+    let external = tokio::time::timeout(MAPPING, any_port(&client, port, outside.is_some()))
+        .await
+        .ok()
+        .flatten()
+        .ok_or(Why::Closed)?;
+    Ok((Mapping::Any(client), external))
+}
+
+async fn any_port(client: &portmapper::Client, port: u16, probe: bool) -> Option<SocketAddrV4> {
+    // Without UPnP, portmapper otherwise tries PCP alone, even on a NAT-PMP router.
+    if probe {
+        let found = client.probe().await.ok()?.ok()?;
+        if !found.pcp && !found.nat_pmp {
+            return None;
+        }
+    }
+    client.update_local_port(std::num::NonZeroU16::new(port)?);
+    let mut seen = client.watch_external_address();
+    loop {
+        if let Some(external) = *seen.borrow_and_update() {
+            return Some(external);
+        }
+        seen.changed().await.ok()?;
+    }
 }
 
 /// The UDP port for address discovery. No device asks on another one. Only on
@@ -592,6 +687,55 @@ fn discovery_port(settings: &Settings, bind: IpAddr) -> u16 {
     } else {
         DISCOVERY
     }
+}
+
+/// The mapping of the relay's own `port` and its number outside, if devices
+/// can reach the relay there.
+fn outside_port(
+    mapped: Mapped,
+    port: u16,
+    fixed: Option<u16>,
+) -> std::result::Result<(Mapping, u16), Reply> {
+    let public_port = fixed.unwrap_or(port);
+    let by_hand = format!(
+        "forward TCP port {public_port} of the router to port {port} of this machine, then run \
+         again with --no-port-mapping"
+    );
+    let fail = |reason, message| {
+        Err(Reply::fail(Exit::Failed, reason, message)
+            .with("port", port)
+            .with("public_port", public_port))
+    };
+    match mapped {
+        Ok((_, external)) if !list::public((*external.ip()).into()) => Err(carrier_nat()),
+        Err(Why::Shared) => Err(carrier_nat()),
+        Ok((_, external)) if fixed.is_some_and(|fixed| fixed != external.port()) => fail(
+            "no_port_mapping",
+            format!(
+                "the router opened port {} and not {public_port}: {by_hand}",
+                external.port()
+            ),
+        ),
+        Ok((mapping, external)) => Ok((mapping, external.port())),
+        Err(Why::Taken) => fail(
+            "router_port_taken",
+            format!(
+                "the router already has a rule for TCP port {public_port}. PeerDrop leaves it \
+                 alone. Check the rule's destination and restrictions before changing it"
+            ),
+        ),
+        Err(Why::Closed) => fail(
+            "no_port_mapping",
+            format!("the router did not open a port (UPnP, NAT-PMP, PCP): {by_hand}"),
+        ),
+    }
+}
+
+fn carrier_nat() -> Reply {
+    let message = "the router itself has no public address: the provider shares one among \
+                   customers, so nothing outside can reach this machine. A relay needs a public \
+                   address, or a server";
+    Reply::fail(Exit::Failed, "carrier_nat", message)
 }
 
 /// The socket for address discovery, or a word for why there is none.
@@ -630,8 +774,16 @@ fn about_discovery(state: &str) -> Option<&'static str> {
              The relay works without it. To have it, forward the relay's TCP port and this UDP \
              port by hand, then run again with --no-port-mapping"
         }
+        "router_port_taken" => {
+            "the router already has a rule for UDP port 7842. PeerDrop leaves it alone. \
+             Devices cannot learn their address here. The relay works without it"
+        }
         _ => return None,
     })
+}
+
+async fn close(mappings: impl IntoIterator<Item = Mapping>) {
+    n0_future::join_all(mappings.into_iter().map(Mapping::close)).await;
 }
 
 async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
@@ -673,47 +825,37 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
         .or(matches!(reach, Reach::Acme(_)).then_some(443));
     let mut public_port = fixed.unwrap_or(port);
     let mut mapped = "by_hand";
-    // The mapping lasts while this client lives.
-    let mut _mappings = None;
+    let key = files.key()?;
+    let (mut tcp, mut udp) = (None, None);
     if !settings.no_port_mapping && !bind.is_loopback() {
-        let by_hand = format!(
-            "forward TCP port {public_port} of the router to port {port} of this machine, then \
-             run again with --no-port-mapping"
-        );
-        let (tcp, udp) = tokio::join!(map_port(port, portmapper::Protocol::Tcp), async {
-            match &discovery {
-                Ok(_) => map_port(discovery_port, portmapper::Protocol::Udp).await,
-                Err(_) => None,
+        let route = Route::find(bind);
+        let route = route.as_ref();
+        let (relay, discovers) = tokio::join!(
+            map_port(route, fixed, port, PortMappingProtocol::TCP),
+            async {
+                match &discovery {
+                    Ok(_) => {
+                        let udp = PortMappingProtocol::UDP;
+                        Some(map_port(route, Some(DISCOVERY), discovery_port, udp).await)
+                    }
+                    Err(_) => None,
+                }
             }
-        });
-        let Some((client, external)) = tcp else {
-            let message = format!("the router did not open a port (UPnP, NAT-PMP, PCP): {by_hand}");
-            return Err(Reply::fail(Exit::Failed, "no_port_mapping", message)
-                .with("port", port)
-                .with("public_port", public_port));
-        };
-        if !list::public((*external.ip()).into()) {
-            let message = "the router itself has no public address: the provider shares one \
-                           among customers, so nothing outside can reach this machine. A relay \
-                           needs a public address, or a server";
-            return Err(Reply::fail(Exit::Failed, "carrier_nat", message));
+        );
+        match discovers {
+            Some(Ok((mapping, external))) if external.port() == DISCOVERY => udp = Some(mapping),
+            Some(Err(Why::Taken)) => discovery = Err("router_port_taken"),
+            Some(_) => discovery = Err("not_mapped"),
+            None => {}
         }
-        if fixed.is_some_and(|fixed| fixed != external.port()) {
-            let message = format!(
-                "the router opened port {} and not {public_port}: {by_hand}",
-                external.port()
-            );
-            return Err(Reply::fail(Exit::Failed, "no_port_mapping", message)
-                .with("port", port)
-                .with("public_port", public_port));
+        match outside_port(relay, port, fixed) {
+            Ok((mapping, outside)) => (tcp, public_port) = (Some(mapping), outside),
+            Err(reply) => {
+                close(udp).await;
+                return Err(reply);
+            }
         }
-        public_port = external.port();
         mapped = "router";
-        let udp = udp.filter(|(_, external)| external.port() == DISCOVERY);
-        if udp.is_none() && discovery.is_ok() {
-            discovery = Err("not_mapped");
-        }
-        _mappings = Some((client, udp));
     }
     let mut discovers = discovery.as_ref().map_or_else(|why| *why, |_| "listening");
     let limits = settings.limits();
@@ -724,15 +866,22 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
         discovery: discovery.ok(),
         public_port,
         limits,
-        key: files.key()?,
+        key,
         clock: system_clock(),
         world: World::default(),
         announce: settings.announce,
         rendezvous: settings.rendezvous,
     };
-    let running = Running::start(start, &files.0)?;
+    let running = match Running::start(start, &files.0) {
+        Ok(running) => running,
+        Err(error) => {
+            close(tcp.into_iter().chain(udp)).await;
+            return Err(error);
+        }
+    };
     if discovers == "listening" && running.relay.address_discovery().is_none() {
         discovers = "failed";
+        close(udp.take()).await;
     }
     let mut ready = json!({
         "url": running.url,
@@ -757,6 +906,7 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
     tokio::pin!(stopping);
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let (mut next_round, mut next_look, mut next_note) = (0, 0, 0);
+    let mut next_renewal = crate::home::now_ms() / 1000 + RENEW_EVERY;
     loop {
         tokio::select! {
             () = &mut stopping => break,
@@ -771,6 +921,13 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
             continue;
         }
         next_note = now + NOTE_EVERY;
+        if now >= next_renewal {
+            next_renewal = now + RENEW_EVERY;
+            renew_ports(&mut tcp, &mut udp, &mut mapped, &mut discovers).await;
+            if mapped == "lost" || (udp.is_some() && discovers == "not_mapped") {
+                next_renewal = now + 60;
+            }
+        }
         let _ = running.relay.usage().save(&files.0.join("usage.json"));
         let (bytes, ends, left) = running.relay.usage().state();
         let mut discovery = json!({ "state": discovers, "port": discovery_port });
@@ -810,7 +967,7 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
             next_look = now + 3600;
         }
     }
-    running.relay.stop().await;
+    tokio::join!(running.relay.stop(), close(tcp.into_iter().chain(udp)));
     let _ = running.relay.usage().save(&files.0.join("usage.json"));
     let _ = std::fs::remove_file(files.0.join("status.json"));
     Ok(Reply::ok(json!({})).with("event", "stopped"))

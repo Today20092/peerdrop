@@ -454,7 +454,7 @@ const FACTS: &[Facts] = &[
             ("reached_by", RELAY),
             ("port", RELAY),
             ("public_port", RELAY),
-            ("port_mapping", RELAY),
+            ("port_mapping", MAPPING),
             ("address_discovery", DISCOVERY),
             ("limits", RELAY),
             (
@@ -491,7 +491,7 @@ const FACTS: &[Facts] = &[
             ("running", "whether a relay runs in this home"),
             ("set_up", "whether settings are saved"),
             ("reached_by", RELAY),
-            ("port_mapping", RELAY),
+            ("port_mapping", MAPPING),
             ("address_discovery", DISCOVERY),
             ("limits", RELAY),
             ("announces", RELAY),
@@ -621,8 +621,10 @@ const EXTERNAL: (&str, &str) = (
     "name, version and version_from: `negotiated`, both sides agreed on it, or `adapter`, PeerDrop spoke it and the other program may have another version. Only once they were connected",
 );
 const RELAY: &str = "how the relay is set up";
-const DISCOVERY: &str = "state is listening, off, no_tls, port_in_use, failed, not_mapped or paused; \
-                         port is its UDP port. Then status has connections and dropped, and ready a message";
+const MAPPING: &str = "router, by_hand, lost: the router no longer keeps the port, and is asked \
+                       again every minute, or router_port_taken: an existing rule conflicts";
+const DISCOVERY: &str = "state is listening, off, no_tls, port_in_use, failed, not_mapped, router_port_taken \
+                         or paused; port is its UDP port. Then status has connections and dropped, and ready a message";
 const LAST: &str = "what went wrong last, if that is not the reason";
 
 const SENT: &[(&str, &str)] = &[

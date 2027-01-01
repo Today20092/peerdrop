@@ -595,9 +595,17 @@ peerdrop relay install
 
 The relay listens on all IPv4 interfaces on port 7443 by default. `--bind` chooses the interface address and `--port` chooses the port. For a test confined to this machine, use `--address 127.0.0.1 --bind 127.0.0.1` with a certificate for that address. `--address` alone sets the address that clients use and leaves the listener open on all IPv4 interfaces by default.
 
-Unless you bind to loopback or pass `--no-port-mapping`, the relay asks the router to open its port (UPnP, NAT-PMP, PCP). If the router does not answer, the command ends with `no_port_mapping` and says which port to forward by hand. Then run it with `--no-port-mapping`. With a certificate from Let's Encrypt, expect to forward port 443 by hand: the command cannot ask a router for a chosen outside port yet, so it usually gets another one and stops ([#475](https://github.com/Today20092/peerdrop/issues/475)). `--public-port` names the outside port when it differs. `carrier_nat` means that the provider shares one address among customers. Such a line cannot hold a public relay. An IPv6 address without a name is refused with `ipv6_literal`.
+Unless you bind to loopback or pass `--no-port-mapping`, the relay asks the router to open its port (UPnP, NAT-PMP, PCP). If the router does not answer, the command ends with `no_port_mapping` and says which port to forward by hand. Then run it with `--no-port-mapping`. Let's Encrypt needs the outside port 443. Only UPnP lets the command ask for a chosen port, so forward 443 by hand if your router has no UPnP. No real router has been tried with this yet. `--public-port` names the outside port when it differs. `carrier_nat` means that the provider shares one address among customers. Such a line cannot hold a public relay. An IPv6 address without a name is refused with `ipv6_literal`.
 
-**Fewer transfers through your relay.** The relay also tells each device the address it is seen from (QUIC address discovery), on UDP port 7842. Two devices behind routers can then often connect directly, and their files do not use your line. This is on by default and needs TLS. The relay asks the router for this port too, but many routers give another outside port, which is of no use here. If you forward ports by hand, forward UDP port 7842 as well. `address_discovery` in the `ready` line and in `relay status` has a `state`:
+If a rule already sends the TCP port elsewhere, is disabled or limits who can connect, PeerDrop leaves it alone and reports `router_port_taken`. It also leaves temporary rules from other programs alone. A permanent rule that already forwards the port here for everyone can stay in place.
+
+Over UPnP the router lends the port for an hour, and the relay renews it every half hour. When the relay stops, it removes the entry it made if the address, gateway and rule still match.
+
+After a crash, the relay can reuse a temporary rule that still points here and has the full name "peerdrop relay". If the router shortened or dropped that name, or this machine changed address, the port counts as taken. Wait up to an hour for the rule to expire or check its ports and destination in the router before removing it. Some routers support only permanent rules. These stay after a crash until you remove them.
+
+`port_mapping` in `relay status` is `lost` when the relay cannot renew the rule. It tries again every minute. If the local address or gateway changed, restart the relay. A conflicting rule gives `router_port_taken`. Then the relay runs on but stops asking for the port.
+
+**Fewer transfers through your relay.** The relay also tells each device the address it is seen from (QUIC address discovery), on UDP port 7842. Two devices behind routers can then often connect directly, and their files do not use your line. This is on by default and needs TLS. The relay asks the router for exactly this port too. If you forward ports by hand, forward UDP port 7842 as well. `address_discovery` in the `ready` line and in `relay status` has a `state`:
 
 | State | Meaning |
 | --- | --- |
@@ -606,6 +614,7 @@ Unless you bind to loopback or pass `--no-port-mapping`, the relay asks the rout
 | `port_in_use` | Another program uses UDP port 7842 |
 | `failed` | The system cannot serve the UDP port |
 | `not_mapped` | The router did not open UDP port 7842. Forward it and the TCP port by hand, then add `--no-port-mapping` |
+| `router_port_taken` | An existing router rule conflicts with forwarding UDP port 7842 |
 | `no_tls` | The relay runs with `--insecure-http` |
 | `off` | You turned it off with `--no-address-discovery` |
 
