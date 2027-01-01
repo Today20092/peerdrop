@@ -19,6 +19,10 @@
 //! {"granted":PEER,"delivery":ID}
 //! {"asked":PEER,"delivery":ID,"not_covered":WORD or null}
 //! ```
+//!
+//! Do not copy this into an app: `grant` also sets the free space that must stay
+//! on the drive to 0, for every grant of that HOME, so that a test runs on a
+//! drive that is nearly full.
 
 use std::collections::HashSet;
 use std::io::Write as _;
