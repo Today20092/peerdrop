@@ -749,7 +749,7 @@ For a `direct_only` transfer to a link, find `dial_hints` in the trace. It count
 
 At the end of a transfer over QUIC, `packets` gives the number of packets this side sent and how many QUIC declared lost. These totals cover the whole connection, including any other transfers on it. A late packet can still arrive. If a path is still active, `rtt_ms` gives its round trip in whole milliseconds.
 
-If both `ips` and `hosts` are zero, ask the other person to create a fresh link after `peerdrop serve` reports `ready`. A link made earlier does not pick up addresses later. If `serve` started before the network or its relay was there, it prints another `ready` once it reaches a relay. Links made from then on hold that relay. If a direct address was supplied, check that the receiving UDP port is reachable from the sending network. A successful VPN ping alone cannot confirm that.
+If both `ips` and `hosts` are zero, ask the other person to create a fresh link after `peerdrop serve` reports `ready`. A link made earlier does not pick up addresses later. If `serve` started before the network or its relay was there, it prints another `ready` once it reaches a relay whose address it can share. Links made from then on hold that relay. If a direct address was supplied, check that the receiving UDP port is reachable from the sending network. A successful VPN ping alone cannot confirm that.
 
 ## Take access away
 

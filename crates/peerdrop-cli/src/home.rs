@@ -354,8 +354,15 @@ impl Home {
     pub async fn start_beside(&self, network: &Network) -> Result<Node> {
         let node = self.bind_as_me(network, None).await?;
         let lock = File::create(self.0.join("serve.lock"))?;
-        if lock.try_lock().is_ok() && self.last_port().is_none() {
-            self.remember_port(&node)?;
+        // An exclusive lock would make status readers see a running receiver.
+        if lock.try_lock_shared().is_ok()
+            && let Some(port) = bound_port(&node)
+        {
+            match File::create_new(self.0.join("port")) {
+                Ok(mut file) => write!(file, "{port}")?,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.into()),
+            }
         }
         Ok(node)
     }
@@ -373,10 +380,8 @@ impl Home {
     }
 
     fn remember_port(&self, node: &Node) -> Result<()> {
-        // Not an address from a link: a router may show another port there.
-        let sockets = node.endpoint().bound_sockets();
-        if let Some(port) = sockets.iter().find(|s| s.is_ipv4()).map(|s| s.port()) {
-            self.keep_port(port)?;
+        if let Some(port) = bound_port(node) {
+            std::fs::write(self.0.join("port"), port.to_string())?;
         }
         Ok(())
     }
@@ -540,10 +545,6 @@ impl Home {
     pub fn last_port(&self) -> Option<u16> {
         let last = std::fs::read_to_string(self.0.join("port")).ok()?;
         last.trim().parse().ok()
-    }
-
-    pub fn keep_port(&self, port: u16) -> Result<()> {
-        Ok(std::fs::write(self.0.join("port"), port.to_string())?)
     }
 
     /// Leaves a word about `id` for the process that runs it.
@@ -728,6 +729,12 @@ impl Home {
     }
 }
 
+/// A router may show another port in a link.
+fn bound_port(node: &Node) -> Option<u16> {
+    let sockets = node.endpoint().bound_sockets();
+    sockets.iter().find(|s| s.is_ipv4()).map(|s| s.port())
+}
+
 /// A key in the form the files hold it.
 pub fn new_key() -> String {
     let mut key = [0; 32];
@@ -899,6 +906,21 @@ mod tests {
         assert!(home.answering("job").unwrap().is_none());
         assert!(!home.has_word("request", "job"));
         assert!(!home.has_word("answering", "job"));
+    }
+
+    #[tokio::test]
+    async fn a_first_pairing_saves_its_port_during_a_status_check() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(Some(root.path().to_owned())).unwrap();
+        let reader = File::create(root.path().join("serve.lock")).unwrap();
+        reader.try_lock_shared().unwrap();
+        let network = Network {
+            local: true,
+            ..Network::default()
+        };
+        let joining = home.start_beside(&network).await.unwrap();
+        assert!(home.last_port().is_some());
+        joining.close().await;
     }
 
     #[tokio::test]
