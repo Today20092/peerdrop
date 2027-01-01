@@ -130,8 +130,7 @@ class Answering:
 def delivery_status(peer, from_id, delivery, limits) -> list[dict]:
     """The answer to a `delivery_check` of `from_id` (§9.5), a message for each page."""
     head = {"type": "delivery_status", "delivery_id": delivery}
-    lock = peer._locks.get((from_id, delivery))
-    if lock and lock.locked():
+    if peer._runs(from_id, delivery):
         return [head | {"state": "active"}]
     known, results = peer._remembered(from_id, delivery)
     if not known:
@@ -326,7 +325,7 @@ class Serving:
         try:  # an attempt that broke off may not have noticed yet
             async with asyncio.timeout(TURN):
                 await lock.acquire()
-        except TimeoutError:
+        except (TimeoutError, Declined):
             return None, "busy"
         try:
             async with self.peer._manifests:
@@ -491,7 +490,7 @@ class Serving:
         try:
             async with asyncio.timeout(TURN):
                 await lock.acquire()
-        except TimeoutError:
+        except (TimeoutError, Declined):
             return "busy"
         try:
             await peer._reconcile(self.from_id, delivery)

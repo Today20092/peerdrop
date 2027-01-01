@@ -25,6 +25,7 @@ from .room import HOUR, REQUESTS, PerAddress, _reply, check
 from .session import race, stalled, stop
 
 READY = 8  # placements of one sender that got `ready` and have no result
+A_LOOK = 0.5  # seconds an offer waits: no attempt ends within it, but a look of another process does
 IDLE = 15 * 60  # seconds without a new byte, after which one of them counts no more
 
 
@@ -206,12 +207,19 @@ class Pickups:
         taking = Taking(self, serving, offer, verified, opened, root)
         self._running.add(key)
         try:
-            async with lock:
+            try:
+                async with asyncio.timeout(A_LOOK):
+                    await lock.acquire()
+            except (TimeoutError, rules.Declined):
+                return False, "busy"
+            try:
                 await peer._reconcile(*where)
                 try:
                     reason = await taking.run()
                 finally:
                     await peer._reconcile(*where)
+            finally:
+                lock.release()
         finally:
             self._running.discard(key)
         # From here on `present` finds the result: the holder asks as soon as it hears the end.

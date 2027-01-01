@@ -246,6 +246,14 @@ struct Killable {
 }
 
 impl Storage for Killable {
+    fn run(&self, key: &str) -> peerdrop::state::Result<Option<peerdrop::state::Running>> {
+        self.files.run(key)
+    }
+
+    fn is_running(&self, key: &str) -> peerdrop::state::Result<bool> {
+        self.files.is_running(key)
+    }
+
     fn load(&self, key: &str) -> peerdrop::state::Result<Option<String>> {
         self.files.load(key)
     }

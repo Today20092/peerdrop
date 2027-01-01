@@ -1,6 +1,7 @@
 """Codes that people say to each other (§11.2), and what both sides keep so that nobody can try many
 of them."""
 
+import asyncio
 import errno
 import json
 import os
@@ -17,12 +18,15 @@ from typing import NamedTuple
 
 from blake3 import blake3
 
+from ..rules import Declined
 from . import pake
 
 WORDS = (Path(__file__).parent / "words.txt").read_text("ascii").split()
 SLOTS = range(1, 1000)
 GUESSES = 3  # how often one code can be tried, whoever does it
 LONGEST = 60 * 60  # seconds that a code works at most
+NO_LOCKS = errno.ENOLCK, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP  # of a drive that has none
+ASK_AGAIN = 0.1  # seconds between two looks at the attempt of another process
 PATIENCE = 10  # seconds that a step waits for one of another process
 OPEN_FILES_STAY = os.name == "nt"  # whether nobody can replace a file while somebody reads it
 BRIEF = 1  # seconds to try again where that is in the way
@@ -101,6 +105,103 @@ def release(fd: int):
         os.close(fd)
 
 
+class Turn(asyncio.Lock):
+    """Held by the one attempt that may run for a delivery (§9.4), in all processes that use its store.
+
+    On a drive without locks it holds off this process only, so one process has to answer for a store
+    there. `locked` tells of this process, and `taken` of the others."""
+
+    def __init__(self, file: Path):
+        super().__init__()
+        self.file, self._fd = file, -1
+
+    async def acquire(self):
+        """Waits without an end, so give it one. Declines if the drive fails."""
+        await super().acquire()
+        try:
+            while (fd := self._claim()) is None:
+                await asyncio.sleep(ASK_AGAIN)
+        except OSError:
+            super().release()
+            raise Declined("busy") from None
+        except BaseException:
+            super().release()
+            raise
+        self._fd = fd
+        return True
+
+    def release(self):
+        # First, or the next one here would meet this lock.
+        fd, self._fd = self._fd, -1
+        try:
+            self._free(fd)
+        finally:
+            super().release()
+
+    def taken(self) -> bool:
+        """Whether an attempt runs in another process. A look, which leaves nothing behind. Not while
+        this process has the turn."""
+        try:
+            fd = self._claim(os.O_RDWR)
+        except FileNotFoundError:
+            return False
+        if fd is None:
+            return True
+        os.close(fd)
+        return False
+
+    def _claim(self, flags=os.O_RDWR | os.O_CREAT) -> int | None:
+        """None: another process has it, or is deleting the file, so try again."""
+        if flags & os.O_CREAT:
+            self.file.parent.mkdir(exist_ok=True)
+        try:
+            fd = os.open(self.file, flags, 0o600)
+        except PermissionError:
+            if sys.platform == "win32":
+                return None
+            raise
+        try:
+            if self._lock(fd) and (sys.platform == "win32" or self._has_its_name(fd)):
+                return fd
+        except BaseException:
+            os.close(fd)
+            raise
+        os.close(fd)
+        return None
+
+    @staticmethod
+    def _lock(fd) -> bool:
+        try:
+            _try_lock(fd)
+        except (BlockingIOError, PermissionError):
+            return False
+        except OSError as error:
+            # Windows is expected to say EINVAL on a drive without locks. Not tried on such a drive, but a
+            # lock that somebody holds is EACCES.
+            if error.errno not in NO_LOCKS and not (sys.platform == "win32" and error.errno == errno.EINVAL):
+                raise
+        return True
+
+    def _has_its_name(self, fd) -> bool:
+        """False: whoever had the lock before deleted the file, and the next one makes a new one."""
+        try:
+            return os.path.samestat(os.fstat(fd), os.stat(self.file))
+        except FileNotFoundError:
+            return False
+
+    def _free(self, fd):
+        """The file goes too, or offers with ever new ids would fill the disk. Windows deletes none that
+        somebody has open, so it goes after the lock. Elsewhere it goes before: `_has_its_name`."""
+        if sys.platform == "win32":
+            with suppress(OSError):  # there was no lock
+                _unlock(fd)
+            os.close(fd)
+        with suppress(OSError):
+            self.file.unlink()
+        if sys.platform != "win32":
+            os.close(fd)  # the lock belongs to this open file, and goes with it
+
+
 class Lock:
     """Held around each step that reads and changes records of one home, by one thread of one process.
     The system frees it if that process dies. One for the whole home: with one for each folder, two
@@ -139,7 +240,7 @@ class Lock:
             try:
                 held.enter_context(self)
             except OSError as error:
-                if error.errno not in (errno.ENOLCK, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP):
+                if error.errno not in NO_LOCKS:
                     raise
             yield
 

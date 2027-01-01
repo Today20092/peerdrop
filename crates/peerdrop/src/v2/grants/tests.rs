@@ -33,6 +33,13 @@ impl Storage for Store {
     fn exclusive(&self) -> Result<Box<dyn std::any::Any>> {
         self.0.exclusive()
     }
+    fn run(&self, key: &str) -> Result<Option<crate::state::Running>> {
+        self.0.run(key)
+    }
+
+    fn is_running(&self, key: &str) -> Result<bool> {
+        self.0.is_running(key)
+    }
     fn directory(&self) -> Option<PathBuf> {
         self.0.directory().filter(|_| self.1)
     }

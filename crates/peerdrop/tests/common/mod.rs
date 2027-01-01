@@ -28,12 +28,26 @@ use tokio::sync::{mpsc, watch};
 
 pub const SOON: Duration = Duration::from_secs(20);
 
+/// The folder of a receiver. One without the second stays when it is over.
+struct Home(PathBuf, Option<tempfile::TempDir>);
+
+impl Home {
+    fn new() -> Arc<Self> {
+        let dir = tempfile::tempdir().unwrap();
+        Arc::new(Self(dir.path().to_owned(), Some(dir)))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
 /// A receiver whose state survives [`Receiver::restart`].
 pub struct Receiver {
     pub node: Node,
     pub host: Arc<TestHost>,
     pub reports: mpsc::UnboundedReceiver<ReceiveReport>,
-    home: Arc<tempfile::TempDir>,
+    home: Arc<Home>,
     peer: NodeOptions,
     task: tokio::task::JoinHandle<()>,
 }
@@ -389,6 +403,14 @@ impl Storage for Dying {
         Ok(())
     }
 
+    fn run(&self, key: &str) -> state::Result<Option<state::Running>> {
+        self.files.run(key)
+    }
+
+    fn is_running(&self, key: &str) -> state::Result<bool> {
+        self.files.is_running(key)
+    }
+
     fn exclusive(&self) -> state::Result<Box<dyn std::any::Any>> {
         self.files.exclusive()
     }
@@ -445,14 +467,24 @@ impl Receiver {
     }
 
     pub async fn as_peer(mut peer: NodeOptions, open: bool, options: FolderOptions) -> Self {
-        let home = Arc::new(tempfile::tempdir().unwrap());
+        let home = Home::new();
         peer.key = Some(*blake3::hash(Secret::generate().expose().as_bytes()).as_bytes());
         Self::on(home, peer, open, options, Vec::new(), None).await
     }
 
     /// With a key that the node makes for itself, as a meeting needs (§11.12).
     pub async fn for_a_meeting(peer: NodeOptions) -> Self {
-        let home = Arc::new(tempfile::tempdir().unwrap());
+        let home = Home::new();
+        Self::on(home, peer, true, FolderOptions::default(), Vec::new(), None).await
+    }
+
+    /// In the folder of another process, which serves the same store and inbox.
+    pub async fn at(home: &Path) -> Self {
+        let peer = NodeOptions {
+            key: Some(*blake3::hash(Secret::generate().expose().as_bytes()).as_bytes()),
+            ..NodeOptions::default()
+        };
+        let home = Arc::new(Home(home.to_owned(), None));
         Self::on(home, peer, true, FolderOptions::default(), Vec::new(), None).await
     }
 
@@ -466,7 +498,7 @@ impl Receiver {
     }
 
     async fn on(
-        home: Arc<tempfile::TempDir>,
+        home: Arc<Home>,
         peer: NodeOptions,
         open: bool,
         options: FolderOptions,

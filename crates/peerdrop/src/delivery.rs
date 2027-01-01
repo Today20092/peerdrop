@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::OwnedMutexGuard;
 
 use crate::connection::{Connection, WeakConnection};
-use crate::state::{Result, State, StateError, lock};
+use crate::state::{Result, Running, State, StateError, lock};
 use crate::token::Token;
 use crate::v2::Close;
 use crate::wire::{DeclineReason, DeliveryState, Item, ItemKind, ItemResult, Status};
@@ -59,10 +59,6 @@ impl Key {
         };
         let hash = data_encoding::HEXLOWER.encode(&hasher.finalize().as_bytes()[..16]);
         Self(format!("{side}-{hash}"))
-    }
-
-    pub(crate) fn name(&self) -> &str {
-        &self.0
     }
 
     fn is_of_sender(&self) -> bool {
@@ -265,6 +261,8 @@ pub(crate) struct Attempt {
     /// What it runs on. Weak, as a file on its way keeps the attempt.
     conn: Option<WeakConnection>,
     guard: Option<OwnedMutexGuard<()>>,
+    /// The same turn among all processes on this store.
+    running: Option<Running>,
 }
 
 impl Drop for Attempt {
@@ -272,6 +270,8 @@ impl Drop for Attempt {
         if self.guard.is_some() {
             lock(&self.state.attempts).remove(&self.key.0);
         }
+        // First, or the next one here would meet this lock.
+        self.running.take();
         self.guard.take();
         let mut running = lock(&self.state.running);
         // Nobody else waits for it: forget the lock.
@@ -707,6 +707,9 @@ fn size(item: &Item) -> Option<u64> {
     }
 }
 
+/// How often an attempt looks whether that of another process is over.
+const ASK_AGAIN: Duration = Duration::from_millis(100);
+
 impl State {
     /// Takes the delivery's turn, waiting up to `wait` for a running attempt
     /// to end. `None`: still running, or what it did can't be found out.
@@ -730,22 +733,30 @@ impl State {
             key: key.clone(),
             conn: conn.map(Connection::weak_handle),
             guard: None,
+            running: None,
         };
         // Only the end of the earlier attempt gives the turn, so by then it
         // has stopped writing.
         let turn = async {
             let turn = turn.lock_owned();
-            let Some(conn) = conn else {
-                return turn.await;
+            let guard = match conn {
+                None => turn.await,
+                Some(conn) => tokio::select! {
+                    biased;
+                    guard = turn => guard,
+                    never = self.end_the_dead(key, conn) => match never {},
+                },
             };
-            tokio::select! {
-                biased;
-                guard = turn => guard,
-                never = self.end_the_dead(key, conn) => match never {},
+            // Then from the other processes, within the same time.
+            loop {
+                if let Some(running) = self.storage().run(&key.0)? {
+                    return Ok::<_, StateError>((guard, running));
+                }
+                n0_future::time::sleep(ASK_AGAIN).await;
             }
         };
-        let guard = n0_future::time::timeout(wait, turn).await;
-        attempt.guard = Some(guard.ok()?);
+        let (guard, running) = n0_future::time::timeout(wait, turn).await.ok()?.ok()?;
+        (attempt.guard, attempt.running) = (Some(guard), Some(running));
         let attempt = Arc::new(attempt);
         lock(&self.attempts).insert(key.0.clone(), Arc::downgrade(&attempt));
         self.reconcile(key).await.ok()?;
@@ -1071,13 +1082,18 @@ impl State {
         delivery: &str,
     ) -> Result<(DeliveryState, Option<Vec<ItemResult>>)> {
         let key = Key::new(Side::Receiver, peer, delivery);
-        if lock(&self.running).contains_key(&key.0) {
+        if self.runs(&key)? {
             return Ok((DeliveryState::Active, None));
         }
         Ok(match self.record(&key)? {
             Some(record) => (DeliveryState::Ended, Some(record.results())),
             None => (DeliveryState::Unknown, None),
         })
+    }
+
+    /// Whether an attempt at this delivery runs, in any process.
+    pub(crate) fn runs(&self, key: &Key) -> Result<bool> {
+        Ok(lock(&self.running).contains_key(&key.0) || self.storage().is_running(&key.0)?)
     }
 
     /// Forgets the oldest deliveries, but for those that run or that a live
@@ -1115,6 +1131,9 @@ impl State {
             let mut kept = 0;
             for (touched, key) in old {
                 if touched < limit || kept >= KEEP {
+                    if self.storage().is_running(&key)? {
+                        continue; // in another process
+                    }
                     self.storage().remove(&Key(key.clone()).intents())?;
                     self.storage().remove(&key)?;
                 } else {
@@ -1492,6 +1511,90 @@ mod tests {
         drop(state.attempt(&key, Duration::ZERO, None).await.unwrap());
         let record = state.record(&key).unwrap().unwrap();
         assert_eq!(record.result("1").unwrap().status, Status::Saved);
+    }
+
+    /// The states of two processes on one store.
+    fn two_on_one(dir: &Path) -> [Arc<State>; 2] {
+        [(); 2].map(|()| Arc::new(State::new(crate::state::Files::open(dir).unwrap())))
+    }
+
+    #[tokio::test]
+    async fn an_attempt_waits_once_for_this_process_and_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let [one, two] = two_on_one(dir.path());
+        let (key, other) = (got("d"), Key::new(Side::Receiver, "q", "d"));
+        let first = one.attempt(&key, Duration::ZERO, None).await.unwrap();
+        assert_eq!(two.status("p", "d").unwrap().0, DeliveryState::Active);
+        // That of another peer with the same id is another delivery.
+        drop(two.attempt(&other, Duration::ZERO, None).await.unwrap());
+        assert_eq!(two.status("q", "d").unwrap().0, DeliveryState::Unknown);
+        // Half of its time it waits for an attempt here, and the rest for there.
+        let wait = Duration::from_millis(1000);
+        let here = two.attempt(&key, wait / 2, None);
+        let start = Instant::now();
+        let (here, late) = tokio::join!(here, two.attempt(&key, wait, None));
+        assert!(here.is_none() && late.is_none());
+        assert!(start.elapsed() < wait * 3 / 2, "{:?}", start.elapsed());
+        // One that is dropped while it waits, or later, leaves nothing locked.
+        drop(tokio::time::timeout(wait / 4, two.attempt(&key, wait, None)).await);
+        let waits = two.attempt(&key, wait * 5, None);
+        let (next, ()) = tokio::join!(waits, async {
+            tokio::time::sleep(wait / 4).await;
+            drop(first);
+        });
+        drop(next.unwrap());
+        drop(one.attempt(&key, Duration::ZERO, None).await.unwrap());
+        let mut names = std::fs::read_dir(dir.path()).unwrap().flatten();
+        assert!(!names.any(|name| name.path().extension().is_some_and(|e| e == "lock")));
+    }
+
+    /// Looks of another process, as for a `delivery_check`, only delay it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn looks_never_keep_an_attempt_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let [one, two] = two_on_one(dir.path());
+        let over = std::sync::atomic::AtomicBool::new(false);
+        let relaxed = std::sync::atomic::Ordering::Relaxed;
+        let (started, start) = std::sync::mpsc::channel();
+        tokio::task::block_in_place(|| {
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    while !over.load(relaxed) {
+                        two.status("p", "d").unwrap();
+                        let _ = started.send(());
+                        std::thread::sleep(Duration::from_micros(200));
+                    }
+                });
+                start.recv().unwrap();
+                let took = tokio::runtime::Handle::current().block_on(async {
+                    for _ in 0..100 {
+                        // As a pick-up waits, which waits the least.
+                        let wait = Duration::from_millis(500);
+                        one.attempt(&got("d"), wait, None).await?;
+                    }
+                    Some(())
+                });
+                over.store(true, relaxed);
+                assert!(took.is_some());
+            });
+        });
+    }
+
+    #[tokio::test]
+    async fn a_delivery_that_runs_in_another_process_is_not_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let [one, two] = two_on_one(dir.path());
+        let items = [file("1", "a")];
+        for n in 0..KEEP + 50 {
+            let id = format!("d{n}");
+            let mut journal = one.journal(&got(&id), "p", &id, &items, None).unwrap();
+            journal.record.touched_ms = 1;
+            one.put(&got(&id).0, &journal.record).unwrap();
+        }
+        let _turn = two.attempt(&got("d0"), Duration::ZERO, None).await.unwrap();
+        one.prune().unwrap();
+        assert!(one.record(&got("d0")).unwrap().is_some());
+        assert_eq!(one.storage().list("got-").unwrap().len(), 1);
     }
 
     /// A person may take minutes to answer a retry, and many other deliveries

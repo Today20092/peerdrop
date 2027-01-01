@@ -633,6 +633,7 @@ def test_a_status_in_pages_names_every_item(tmp_path):
     class Receiver:
         store, _locks = shared.Store(tmp_path), {}
         _remembered, _remember = shared.Peer._remembered, shared.Peer._remember
+        _lock, _runs = shared.Peer._lock, shared.Peer._runs
 
     peer, sent = Receiver(), many(10)
     marks = {i["id"]: ["", None] for i in sent["items"]}

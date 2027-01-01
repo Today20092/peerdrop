@@ -35,6 +35,9 @@ use crate::wire::{DeclineReason, FailReason, Item, ItemKind, ItemResult, Status}
 /// their bytes, and how long one counts without a new byte.
 const WAITING: usize = 8;
 const IDLE_MS: u64 = 900_000;
+/// How long an offer waits for the turn at its delivery: no attempt ends within
+/// it, but another process that only looks at the lock does.
+const A_LOOK: Duration = Duration::from_millis(500);
 /// Files of one sender that are looked at in an hour.
 const PLACEMENTS: usize = 60;
 const HOUR_MS: u64 = 3_600_000;
@@ -705,7 +708,7 @@ impl Hub {
         // whichever way (§9.4).
         let delivery = opened.item.delivery_id.clone();
         let original = Key::new(Side::Receiver, &sender, &delivery);
-        let Some(_turn) = state.attempt(&original, Duration::ZERO, None).await else {
+        let Some(_turn) = state.attempt(&original, A_LOOK, None).await else {
             return no(DeclineReason::Busy);
         };
         let known = state.record(&original)?;

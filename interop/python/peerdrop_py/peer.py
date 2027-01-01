@@ -30,7 +30,7 @@ from .rules import Declined, ItemFailed, Lost, Malformed
 from .v2 import frames as v2
 from .v2 import route
 from .v2 import code as locks
-from .v2.code import Codes, lock_of, patient
+from .v2.code import Codes, Turn, lock_of, patient
 from .v2.holding import Holding
 from .v2.room import Answer, Placements
 from .v2.session import race
@@ -546,7 +546,9 @@ class Store:
         files = [f for f in (self.home / kind).glob("*.jsonl") if f not in spared]
         now = time.time()
         for file in sorted(files, key=lambda f: _modified(f, now), reverse=True)[keep:]:
-            file.unlink(missing_ok=True)
+            # The lock of a delivery has the name of its record.
+            if kind != "deliveries" or not Turn(self.home / "turns" / f"{file.stem}.lock").taken():
+                file.unlink(missing_ok=True)
 
     @staticmethod
     def _lines(file) -> list:
@@ -758,9 +760,15 @@ class Peer:
         port_file.write_text(endpoint.bound_sockets()[0].rpartition(":")[2])
         return cls(endpoint, store, report)
 
-    def _lock(self, *key) -> asyncio.Lock:
+    def _lock(self, *key) -> Turn:
         """Held by the one attempt that may run for a delivery (§3.7)."""
-        return self._locks.setdefault(key, asyncio.Lock())
+        file = self.store.file("turns", list(key)).with_suffix(".lock")
+        return self._locks.setdefault(key, Turn(file))
+
+    def _runs(self, *key) -> bool:
+        """Whether an attempt at a delivery runs, in any process."""
+        lock = self._lock(*key)
+        return lock.locked() or lock.taken()
 
     def cancel(self):
         """Cancels every transfer that runs. Finished files stay."""
@@ -1168,8 +1176,7 @@ class Peer:
 
     def _delivery_status(self, peer, delivery) -> dict:
         out = {"type": "delivery_status", "delivery_id": delivery}
-        lock = self._locks.get((peer, delivery))
-        if lock and lock.locked():
+        if self._runs(peer, delivery):
             return out | {"state": "active"}
         known, results = self._remembered(peer, delivery)
         if not known:
@@ -1286,9 +1293,17 @@ class Peer:
 
     async def _recover_one(self, peer, delivery):
         lock = self._lock(peer, delivery)
-        if not lock.locked() and self.store.file("intents", [peer, delivery]).exists():
-            async with lock:
-                await self._reconcile(peer, delivery)
+        if lock.locked() or not self.store.file("intents", [peer, delivery]).exists():
+            return
+        try:
+            async with asyncio.timeout(0):
+                await lock.acquire()
+        except (TimeoutError, Declined):
+            return  # it runs in another process
+        try:
+            await self._reconcile(peer, delivery)
+        finally:
+            lock.release()
 
     async def _recover(self):
         for lines in self.store.all("intents"):
@@ -1308,19 +1323,26 @@ class Peer:
     async def _receive(self, conn, peer, control, offer, into, caps, place, spend, ways, ask=None) -> dict:
         """Answers an offer, saves what comes and confirms it. Returns the results by id."""
         transfer, delivery = offer["transfer_id"], offer.get("delivery_id", offer["transfer_id"])
-        lock = self._lock(peer, delivery)
+        lock, ours = self._lock(peer, delivery), False
         results = None
-        if await self._until_cancel(control, transfer, lock.acquire(), ways, waits=True):
-            try:
-                await self._reconcile(peer, delivery)
-                results = await self._receive_one(
-                    conn, peer, control, offer, delivery, into, caps, place, spend, ways, ask
-                )
-            finally:
+
+        async def turn():
+            nonlocal ours
+            ours = await lock.acquire()
+            return True
+
+        try:
+            if await self._until_cancel(control, transfer, turn(), ways, waits=True):
                 try:
                     await self._reconcile(peer, delivery)
+                    results = await self._receive_one(
+                        conn, peer, control, offer, delivery, into, caps, place, spend, ways, ask
+                    )
                 finally:
-                    lock.release()
+                    await self._reconcile(peer, delivery)
+        finally:
+            if ours:  # also if this was cancelled as its turn came
+                lock.release()
         if results is None:  # cancelled before the answer
             if ways.over():
                 await self._linger(conn, control)
