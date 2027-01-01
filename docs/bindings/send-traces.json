@@ -8,6 +8,12 @@
       {"event": "accepted", "prompt": "q5", "selected": ["a"]},
       {"event": "ended", "outcome": "received"}
     ],
+    "taken-by-grant": [
+      {"event": "started", "attempt": 1},
+      {"event": "accepted_by_grant", "items": ["a"]},
+      {"event": "committed", "item": "a"},
+      {"event": "ended", "outcome": "saved"}
+    ],
     "cancel-lost-to-commit": [
       {"event": "started", "attempt": 1},
       {"event": "offered", "prompt": "q1", "items": ["a", "b"]},

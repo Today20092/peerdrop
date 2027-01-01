@@ -97,7 +97,7 @@ impl How {
 }
 
 /// A device by its id, or by its name if it is paired.
-fn find<'a>(peers: &'a [PairedPeer], peer: &str) -> Result<&'a PairedPeer> {
+pub fn find<'a>(peers: &'a [PairedPeer], peer: &str) -> Result<&'a PairedPeer> {
     let by_id = peers.iter().find(|p| p.peer.eq_ignore_ascii_case(peer));
     let named = |p: &&PairedPeer| p.trust == Trust::Paired && p.label == peer;
     by_id.or_else(|| peers.iter().find(named)).ok_or_else(|| {
@@ -356,6 +356,8 @@ pub fn unpair(home: &Home, peer: &str, revoke_tokens: bool) -> Result<Reply> {
     let state = home.state()?;
     let peers = state.peers()?;
     let found = find(&peers, peer)?;
+    // `unpair` ends it too, and does not say so.
+    let granted = state.revoke_receiving(&found.peer)?;
     let unpaired = state.unpair(&found.peer)?;
     let (mut its, mut open) = (Vec::new(), Vec::new());
     for token in state.tokens()? {
@@ -369,6 +371,9 @@ pub fn unpair(home: &Home, peer: &str, revoke_tokens: bool) -> Result<Reply> {
         }
     }
     let mut reply = Reply::ok(json!({ "peer": found.peer, "unpaired": unpaired }));
+    if granted {
+        reply = reply.with("grant_revoked", true);
+    }
     if revoke_tokens {
         for id in &its {
             state.revoke(id)?;

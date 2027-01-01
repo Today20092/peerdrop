@@ -40,6 +40,11 @@ def validate(trace):
                 assert isinstance(body["selected"], list) and len(body["selected"]) == 1
                 selected = set(body["selected"])
                 assert selected and selected <= offered
+            case "accepted_by_grant":
+                # Nobody was asked, and a grant takes the whole offer.
+                assert prompt is None and not selected and "prompt" not in body
+                assert isinstance(body["items"], list) and len(body["items"]) == 1
+                selected = set(body["items"])
             case "progress" | "committed":
                 assert body["item"] in selected - committed
                 if event == "committed":

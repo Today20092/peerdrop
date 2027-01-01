@@ -127,16 +127,36 @@ const FACTS: &[Facts] = &[
         returns: &[
             ("link", "ready: where this machine is. It holds no token"),
             ("tokens", "ready: how many tokens there are"),
+            (
+                "grants",
+                "ready, with --experimental-grants: who may leave files unasked. peer, label, into, state and unused_90_days of each, or null if that cannot be read",
+            ),
             ("code", "code: the spoken code, a secret until it is used"),
             ("expires_in_s", "code: how long it works, in seconds"),
+            ("label", "accepted_by_grant: what the device is called here"),
+            (
+                "not_covered",
+                "asked: why the grant of this device does not cover the offer, such as daily_bytes or not_local",
+            ),
+            ("message", "asked, with not_local: what usually helps"),
+            (
+                "by_grant",
+                "received: true if a grant took it and nobody was asked",
+            ),
             ("claims", "asked: what the sender calls itself. Not proven"),
             (
                 "items",
-                "asked and receiving: how many. received and shared: how they ended. A whole file sent without a receipt stays unconfirmed even after a cancel",
+                "asked, accepted_by_grant and receiving: how many. received and shared: how they ended. A whole file sent without a receipt stays unconfirmed even after a cancel",
             ),
-            ("bytes", "asked: how many, if the sender knows"),
-            ("names", "asked and receiving: the first names"),
-            ("into", "asked and receiving: the folder"),
+            (
+                "bytes",
+                "asked and accepted_by_grant: how many, if the sender knows",
+            ),
+            (
+                "names",
+                "asked, accepted_by_grant and receiving: the first names",
+            ),
+            ("into", "asked, accepted_by_grant and receiving: the folder"),
             ("token", "asked: the id of the token it came with"),
             ("number", "asked: compare it with the other device"),
             ("paired", "asked: the name of the paired device"),
@@ -279,12 +299,60 @@ const FACTS: &[Facts] = &[
         )],
     },
     Facts {
+        command: "peerdrop grant add",
+        effect: "write",
+        careful: &["--approved"],
+        undo: "peerdrop grant revoke PEER. A grant that it replaced does not come back",
+        returns: GRANT,
+    },
+    Facts {
+        command: "peerdrop grant list",
+        effect: "read",
+        careful: &[],
+        undo: NOTHING,
+        returns: &[
+            (
+                "paused",
+                "whether all grants are paused; null if that cannot be read",
+            ),
+            ("grants", GRANTS),
+        ],
+    },
+    Facts {
+        command: "peerdrop grant revoke",
+        effect: "destructive",
+        careful: &[],
+        undo: "cannot be undone: make a new grant",
+        returns: &[("revoked", "false if none stood")],
+    },
+    Facts {
+        command: "peerdrop grant pause",
+        effect: "write",
+        careful: &[],
+        undo: "peerdrop grant resume --approved, which needs the user's yes",
+        returns: &[("paused", "true")],
+    },
+    Facts {
+        command: "peerdrop grant resume",
+        effect: "write",
+        careful: &["--approved"],
+        undo: "peerdrop grant pause",
+        returns: &[
+            ("paused", "false once grants count"),
+            (
+                "grants",
+                "without --approved: those that would count again, as in `grant list`",
+            ),
+        ],
+    },
+    Facts {
         command: "peerdrop unpair",
         effect: "destructive",
         careful: &["--revoke-tokens"],
         undo: "pair the two devices again",
         returns: &[
             ("unpaired", "whether it was paired"),
+            ("grant_revoked", "true if it had a grant, which ended"),
             ("revoked", "the tokens that ended"),
             ("its_tokens", "tokens for this device alone that still work"),
             (
@@ -706,6 +774,26 @@ const PAIRING: &[(&str, &str)] = &[
     ("paired_ms", "ended: when"),
 ];
 
+const GRANT: &[(&str, &str)] = &[
+    ("label", "what the device is called here"),
+    ("fingerprint", "of the device"),
+    ("into", "the folder, resolved"),
+    ("routes", "local: only over the local network"),
+    ("expires_ms", "when it ends; null: when the user revokes it"),
+    (
+        "limits",
+        "files and file_bytes of one delivery; daily_deliveries and daily_bytes of any 24 hours; at_once",
+    ),
+    (
+        "replaces",
+        "the grant that it takes the place of, as in `grant list`, or null",
+    ),
+    ("paused", "whether all grants are paused"),
+    ("why", "with folder_refused: what kind of folder it is"),
+];
+
+const GRANTS: &str = "peer, label, fingerprint, state, into, routes, expires_ms, made_ms, last_use_ms, unused_90_days, limits, used (of 24 hours) and running of each. state is active, or why it covers nothing now";
+
 pub fn facts(command: &str) -> Option<&'static Facts> {
     FACTS.iter().find(|facts| facts.command == command)
 }
@@ -773,6 +861,7 @@ const STREAMS: [(&str, &[&str]); 7] = [
             "ready",
             "code",
             "asked",
+            "accepted_by_grant",
             "receiving",
             "received",
             "shared",

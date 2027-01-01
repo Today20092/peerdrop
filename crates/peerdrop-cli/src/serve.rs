@@ -13,19 +13,21 @@ use peerdrop::state::State;
 use peerdrop::token::{Grant, Policy, Token, new_id};
 use peerdrop::v2;
 use peerdrop::v2::capability::X_SHORT_CODE;
+use peerdrop::v2::grants::{GrantedOffer, WhyAsked};
 use peerdrop::wire::{DeclineReason, Item, Profile};
 use peerdrop::{
-    Accepted, Budget, Canceller, Folder, FolderDelivery, FolderOptions, Host, Incoming, Node,
-    Outgoing, Paths, ReceiveReport, SendReport, from_paths, from_text,
+    Accepted, Budget, Cancel, Canceller, Events, Folder, FolderDelivery, FolderOptions, Host,
+    Incoming, Node, Outgoing, Paths, ReceiveReport, SendReport, from_paths, from_text,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
+use crate::grant;
 use crate::home::{Home, Items, POLL, Pending, Serving, now_ms};
 use crate::links::{RELAY_LEFT_OUT, write_link};
 use crate::network::{self, Network};
-use crate::reply::{APPROVAL, Exit, Reply, Result};
+use crate::reply::{APPROVAL, Exit, Reply, Result, wire_name};
 use crate::trace::Trace;
 use crate::transfer::{
     Odd, Protocol, lock, named, profile, received_reply, saved, sent_reply, told, with_saved_gap,
@@ -93,6 +95,11 @@ pub struct ServeArgs {
     /// sender alone, and each one still waits for `approve`
     #[arg(long, requires = "inbox")]
     pub experimental_code: bool,
+    /// An experiment that nobody has reviewed: take files without a question from
+    /// the devices in `grant list`, each into its own folder and within its
+    /// limits. Everything else is asked about as always
+    #[arg(long)]
+    pub experimental_grants: bool,
     #[command(flatten)]
     pub network: Network,
     /// The UDP port. By default the one used last time, so links keep working
@@ -123,6 +130,11 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
             ServiceCommand::Uninstall => service.uninstall(),
         };
     }
+    if args.experimental_grants && args.max_bytes.is_some() {
+        let message = "--max-bytes does not limit what a grant takes, so it cannot go with \
+                       --experimental-grants. Limit a device with `grant add --daily-bytes`";
+        return Err(Reply::fail(Exit::Usage, "usage", message));
+    }
     args.network.compress = args.compression.experimental_compress;
     let Some(_claim) = home.claim_serving().await? else {
         return Err(already_serving(home));
@@ -135,12 +147,17 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
     if relay_left_out {
         eprintln!("{RELAY_LEFT_OUT}");
     }
+    let state = home.state()?;
+    if args.experimental_grants {
+        grant::prepare(home, &state)?;
+    }
     let (mut nearby, mut link) = announce(home, &args, &node).await?;
     let (tell, mut heard) = mpsc::unbounded_channel();
     let host = Arc::new(CliHost {
         home: home.clone(),
         no_events: args.no_events,
-        state: home.state()?,
+        state,
+        grants: args.experimental_grants,
         inbox: args.inbox.as_ref().map(std::path::absolute).transpose()?,
         name: args.name.clone(),
         by_code: args.experimental_code,
@@ -158,7 +175,7 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
     });
     let stopping = crate::service::asked_to_stop();
     ready(&link, &host, relay_left_out)?;
-    trace.note("ready", []);
+    trace.note("ready", [("grants", args.experimental_grants.into())]);
     let mut slot = None;
     if let Some(nearby) = nearby.as_ref().filter(|_| args.experimental_code) {
         let taken = nearby.slots(Duration::from_secs(2)).await;
@@ -226,7 +243,7 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
                 // Direct addresses come and go too often to tell each time.
                 let tell = needs_ready(&fresh, &link);
                 // A full disk ends no transfer: the next look tries again.
-                if save_link(home, &args.network, &fresh).is_ok() {
+                if save_link(home, &args, &fresh).is_ok() {
                     link = fresh;
                     if tell {
                         ready(&link, &host, relay_left_out)?;
@@ -288,6 +305,7 @@ pub fn note(home: &Home, event: &str, reply: &Reply) -> Result<()> {
         "reason",
         "saved",
         "saved_unlisted",
+        "by_grant",
     ] {
         if let Some(value) = reply.get(field) {
             line[field] = value.clone();
@@ -341,17 +359,18 @@ async fn announce(home: &Home, args: &ServeArgs, node: &Node) -> Result<(Option<
         None => None,
     };
     let link = node.link(Mode::Push, None).await;
-    save_link(home, &args.network, &link)?;
+    save_link(home, args, &link)?;
     Ok((nearby, link))
 }
 
-fn save_link(home: &Home, network: &Network, link: &Link) -> Result<()> {
+fn save_link(home: &Home, args: &ServeArgs, link: &Link) -> Result<()> {
     home.set_serving(&Serving {
         peer: link.peer.clone(),
         relays: link.relays.clone(),
         addrs: link.addrs.clone(),
         lan_tcp: link.lan_tcp.clone(),
-        relay_left_out: network.has_secret_relay(),
+        relay_left_out: args.network.has_secret_relay(),
+        grants: args.experimental_grants,
     })
 }
 
@@ -410,15 +429,18 @@ fn ready(link: &Link, host: &CliHost, relay_left_out: bool) -> Result<()> {
     if host.no_events {
         return Ok(());
     }
-    let ready = json!({
+    let mut ready = json!({
         "peer": link.peer,
         "link": write_link(link, Protocol::V2),
         "tokens": host.state.tokens()?.len(),
     });
-    say(
-        "ready",
-        &Reply::ok(ready).with_relay_warning(relay_left_out),
-    );
+    let mut theirs: &[&str] = &[];
+    if host.grants {
+        ready["grants"] = json!(grant::reminder(&host.state));
+        theirs = &["grants[].label"];
+    }
+    let ready = Reply::ok(ready).with_relay_warning(relay_left_out);
+    say("ready", &ready.untrusted(theirs));
     Ok(())
 }
 
@@ -442,6 +464,8 @@ struct CliHost {
     home: Home,
     no_events: bool,
     state: Arc<State>,
+    /// Whether a grant may take an offer.
+    grants: bool,
     inbox: Option<PathBuf>,
     name: String,
     /// Only a sender that knows the code may use the inbox.
@@ -461,6 +485,7 @@ struct Running {
     conn: peerdrop::Connection,
     /// Where it saves, until it has ended.
     folder: Option<FolderDelivery>,
+    by_grant: bool,
 }
 
 impl CliHost {
@@ -545,6 +570,9 @@ impl CliHost {
                 Some(inbox) if !self.by_code && (offer.is_nearby() || offer.paired.is_some()) => {
                     Ok(inbox.clone())
                 }
+                // Nobody can be asked. Every paired device hears the same, so none
+                // learns whether it has or had a grant (G3).
+                None if self.grants && offer.paired.is_some() => Err(DeclineReason::NoAnswer),
                 _ => Err(DeclineReason::Unauthorized),
             },
         }
@@ -569,6 +597,35 @@ impl Host for CliHost {
 
     fn short_code(&self) -> bool {
         self.by_code
+    }
+
+    fn receive_grants(&self) -> bool {
+        self.grants
+    }
+
+    fn granted(&self, granted: GrantedOffer) -> (Cancel, Events) {
+        let offer = &granted.offer;
+        let into = PathBuf::from(grant::shown(granted.delivery.root()));
+        let bytes: Option<u64> = offer.items.iter().map(|item| item.size).sum();
+        let accepted = json!({
+            "id": offer.delivery_id,
+            "peer": offer.peer,
+            "label": offer.paired.as_ref().map(|peer| &peer.label),
+            "items": offer.items.len(),
+            "bytes": bytes,
+            "names": first_names(&offer.items),
+            "into": into.display().to_string(),
+        });
+        let accepted = Reply::ok(accepted).untrusted(&["label", "names"]);
+        self.tell("accepted_by_grant", accepted);
+        let begun = Begun {
+            home: &self.home,
+            tell: &self.tell,
+            running: &self.running,
+            by_grant: true,
+        };
+        let canceller = begun.runs(offer, &into, granted.delivery.clone());
+        (canceller.token(), Events::default())
     }
 
     fn incoming(
@@ -599,34 +656,23 @@ impl Host for CliHost {
             .is_some_and(|t| t.policy == Policy::AutoAccept);
         let (home, tell) = (self.home.clone(), self.tell.clone());
         Box::pin(async move {
-            let canceller = Canceller::default();
-            let mut accepted = Accepted::new(Box::new(delivery.clone()), canceller.token());
+            let mut chosen = None;
             if !unasked && let Some(paths) = ask(&home, &offer, &into, &tell).await? {
                 offer
                     .items
                     .retain(|item| item.path.as_ref().is_some_and(|path| paths.contains(path)));
-                accepted.items = Some(offer.items.iter().map(|item| item.id.clone()).collect());
+                chosen = Some(offer.items.iter().map(|item| item.id.clone()).collect());
             }
-            let items = (offer.conn.alpn() == v2::ALPN).then(|| by_name(&offer.items));
-            let begun = Reply::ok(json!({
-                "id": offer.delivery_id,
-                "peer": offer.peer,
-                "items": offer.items.len(),
-                "names": offer.items.iter().take(5).map(name).collect::<Vec<_>>(),
-                "into": into.display().to_string(),
-            }))
-            .untrusted(&["names"]);
-            let key = (offer.peer, offer.delivery_id);
-            let now = Running {
-                conn: offer.conn.clone(),
-                folder: Some(delivery),
+            let begun = Begun {
+                home: &home,
+                tell: &tell,
+                running: &running,
+                by_grant: false,
             };
-            lock(&running).insert(key.clone(), now);
+            let canceller = begun.runs(&offer, &into, delivery.clone());
             drop(deciding);
-            let _ = home.forget_words(&key.1);
-            let _ = tell.send(("receiving", begun));
-            let items = Mutex::new(items);
-            tokio::spawn(watch(home, running, key, offer.conn, items, canceller));
+            let mut accepted = Accepted::new(Box::new(delivery), canceller.token());
+            accepted.items = chosen;
             Ok(accepted)
         })
     }
@@ -635,9 +681,13 @@ impl Host for CliHost {
         let _reporting = self.reporting.clone();
         let key = (report.peer.clone(), report.delivery_id.clone());
         let mut reply = received_reply(&report);
-        let folder = lock(&self.running)
-            .get_mut(&key)
-            .and_then(|r| r.folder.take());
+        let (folder, by_grant) = match lock(&self.running).get_mut(&key) {
+            Some(running) => (running.folder.take(), running.by_grant),
+            None => (None, false),
+        };
+        if by_grant {
+            reply = reply.with("by_grant", true);
+        }
         if let Some(delivery) = folder {
             let mut odd = Odd::default();
             odd.note(&delivery, named(&report));
@@ -702,6 +752,52 @@ impl Host for CliHost {
     }
 }
 
+/// What an offer needs once it is accepted.
+struct Begun<'a> {
+    home: &'a Home,
+    tell: &'a mpsc::UnboundedSender<(&'static str, Reply)>,
+    running: &'a Arc<Mutex<HashMap<(String, String), Running>>>,
+    by_grant: bool,
+}
+
+impl Begun<'_> {
+    /// Says that `offer` runs, and lets other processes stop it from now on.
+    fn runs(self, offer: &Incoming, into: &Path, delivery: FolderDelivery) -> Canceller {
+        let canceller = Canceller::default();
+        let items = (offer.conn.alpn() == v2::ALPN).then(|| by_name(&offer.items));
+        let begun = Reply::ok(json!({
+            "id": offer.delivery_id,
+            "peer": offer.peer,
+            "items": offer.items.len(),
+            "names": first_names(&offer.items),
+            "into": into.display().to_string(),
+        }))
+        .untrusted(&["names"]);
+        let key = (offer.peer.clone(), offer.delivery_id.clone());
+        let now = Running {
+            conn: offer.conn.clone(),
+            folder: Some(delivery),
+            by_grant: self.by_grant,
+        };
+        lock(self.running).insert(key.clone(), now);
+        let _ = self.home.forget_words(&key.1);
+        let _ = self.tell.send(("receiving", begun));
+        tokio::spawn(watch(
+            self.home.clone(),
+            self.running.clone(),
+            key,
+            offer.conn.clone(),
+            Mutex::new(items),
+            canceller.clone(),
+        ));
+        canceller
+    }
+}
+
+fn first_names(items: &[Item]) -> Vec<String> {
+    items.iter().take(5).map(name).collect()
+}
+
 fn name(item: &Item) -> String {
     item.path.clone().unwrap_or_else(|| item.id.clone())
 }
@@ -709,6 +805,14 @@ fn name(item: &Item) -> String {
 /// The ids of `items`, to stop some of them by name.
 pub fn by_name(items: &[Item]) -> HashMap<String, String> {
     items.iter().map(|i| (name(i), i.id.clone())).collect()
+}
+
+const NOT_LOCAL: &str = "a grant covers the local network, and this came another way. If both \
+     devices are at home, the connection went over a VPN such as Tailscale: sending again usually helps";
+
+/// What to tell the person about a word of G3, where the word is not enough.
+fn advice(why: Option<WhyAsked>) -> Option<&'static str> {
+    (why == Some(WhyAsked::NotLocal)).then_some(NOT_LOCAL)
 }
 
 /// Asks about an offer.
@@ -736,9 +840,13 @@ async fn ask(
         number: offer.met_by_code.clone(),
         paired: offer.paired.as_ref().map(|p| p.label.clone()),
         key_changed: offer.key_changed.as_ref().map(|p| p.label.clone()),
+        not_covered: offer.not_covered.map(wire_name),
     };
     let mut asked = serde_json::to_value(&pending).map_err(|_| DeclineReason::Internal)?;
     asked["can_select"] = offer.items.iter().any(|item| item.path.is_some()).into();
+    if let Some(advice) = advice(offer.not_covered) {
+        asked["message"] = advice.into();
+    }
     let theirs = ["claims", "names", "paired", "key_changed"];
     let tell = |asked: Reply| drop(tell.send(("asked", asked.untrusted(&theirs))));
     wait_for_answer(home, &pending.id, asked, tell, Some(offer)).await
@@ -1017,6 +1125,32 @@ mod tests {
         let mut fresh = link.clone();
         fresh.relays.reverse();
         assert!(needs_ready(&fresh, &link));
+    }
+
+    #[test]
+    fn only_a_way_that_is_not_local_comes_with_advice() {
+        use WhyAsked::*;
+        assert!(advice(Some(NotLocal)).unwrap().contains("VPN"));
+        assert_eq!(advice(None), None);
+        for why in [
+            Unreadable,
+            Paused,
+            Revoked,
+            PairingEnded,
+            Ended,
+            Clock,
+            AskedBefore,
+            Content,
+            Files,
+            FileSize,
+            DailyDeliveries,
+            DailyBytes,
+            AtOnce,
+            Folder,
+            FreeSpace,
+        ] {
+            assert_eq!(advice(Some(why)), None, "{why:?}");
+        }
     }
 
     #[test]

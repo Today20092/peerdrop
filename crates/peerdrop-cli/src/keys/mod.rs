@@ -350,6 +350,10 @@ impl Storage for SealedState {
         self.files.exclusive()
     }
 
+    fn directory(&self) -> Option<PathBuf> {
+        self.files.directory()
+    }
+
     fn load(&self, key: &str) -> std::result::Result<Option<String>, StateError> {
         let value = self.files.load(key)?;
         let (Some(path), Some(value)) = (self.secret(key), &value) else {
