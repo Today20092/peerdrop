@@ -220,7 +220,7 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
             fresh = &mut refresh => {
                 drop(refresh);
                 // Direct addresses come and go too often to tell each time.
-                let tell = !same(&fresh.relays, &link.relays) || fresh.lan_tcp != link.lan_tcp;
+                let tell = needs_ready(&fresh, &link);
                 // A full disk ends no transfer: the next look tries again.
                 if save_link(home, &fresh).is_ok() {
                     link = fresh;
@@ -371,15 +371,18 @@ async fn changed_link(node: &Node, published: &Link) -> Link {
             if fresh.relays.is_empty() {
                 fresh.relays.clone_from(&published.relays);
             }
-            let changed = fresh.relays != published.relays
-                || fresh.lan_tcp != published.lan_tcp
-                || !same(&fresh.addrs, &published.addrs);
+            let changed = needs_ready(&fresh, published) || !same(&fresh.addrs, &published.addrs);
             if changed && !node.has_moved() {
                 return fresh;
             }
             seen = Some(now);
         }
     }
+}
+
+fn needs_ready(fresh: &Link, published: &Link) -> bool {
+    // The first relay is the current one, and may be the only one a QR code holds.
+    fresh.relays != published.relays || fresh.lan_tcp != published.lan_tcp
 }
 
 /// Whether both hold the same, in any order.
@@ -1000,6 +1003,15 @@ pub fn pending(home: &Home) -> Result<Reply> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_the_home_relay_needs_a_new_ready_link() {
+        let mut link = Link::new("peer".into(), Mode::Push);
+        link.relays = vec!["https://a.example/".into(), "https://b.example/".into()];
+        let mut fresh = link.clone();
+        fresh.relays.reverse();
+        assert!(needs_ready(&fresh, &link));
+    }
 
     #[test]
     fn selecting_by_path_never_guesses_or_uses_an_id_instead() {

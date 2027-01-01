@@ -774,6 +774,7 @@ pub async fn cancel(home: &Home, id: &str) -> Result<Reply> {
     if known && home.lock(id).is_ok() {
         return Ok(not_running(reply(false)));
     }
+    let _stopping = known.then(|| home.stopping(id)).transpose()?;
     home.say("cancel", id)?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     // Without a record, all there is to see is whether someone took the word.
@@ -826,6 +827,7 @@ pub async fn stop(
     if known && home.lock(id).is_ok() {
         return Ok(not_running(Reply::ok(json!({ "id": id, done: false }))));
     }
+    let _stopping = known.then(|| home.stopping(id)).transpose()?;
     // Another command's wish may not be heard yet.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     wait_for(deadline, || (!home.has_word("stop", id)).then_some(())).await;
@@ -2540,6 +2542,28 @@ async fn stopping_a_transfer_that_just_ended_does_not_deny_it_existed() {
         assert_eq!(reply.get(done), Some(&json!(false)));
         assert_eq!(reply.get("warnings").unwrap()[0]["reason"], "not_running");
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn overlapping_cancels_cannot_acknowledge_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(Some(dir.path().to_owned())).unwrap();
+    let record = local_record(Protocol::V2);
+    home.save(&record).unwrap();
+    let id = &record.id;
+    let claim = home.claim(id).unwrap();
+    let (first, second, ()) = tokio::join!(biased;
+        cancel(&home, id),
+        cancel(&home, id),
+        async {
+            drop(claim);
+            // A retry must not clear the unread request either.
+            assert_eq!(home.claim(id).unwrap_err().reason(), Some("busy"));
+        },
+    );
+    assert_eq!(first.unwrap().get("cancelled"), Some(&json!(false)));
+    assert_eq!(second.unwrap_err().reason(), Some("busy"));
+    home.claim(id).unwrap();
 }
 
 #[tokio::test(start_paused = true)]

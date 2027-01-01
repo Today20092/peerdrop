@@ -354,8 +354,13 @@ impl Home {
     pub async fn start_beside(&self, network: &Network) -> Result<Node> {
         let node = self.bind_as_me(network, None).await?;
         let lock = File::create(self.0.join("serve.lock"))?;
-        if lock.try_lock().is_ok() && self.last_port().is_none() {
-            self.remember_port(&node)?;
+        // An exclusive lock would tell status readers that a receiver is running.
+        if lock.try_lock_shared().is_ok()
+            && let Some(port) = bound_port(&node)
+            && let Err(error) = write_new(&self.0.join("port"), port.to_string().as_bytes())
+            && error.kind() != io::ErrorKind::AlreadyExists
+        {
+            return Err(error.into());
         }
         Ok(node)
     }
@@ -373,10 +378,8 @@ impl Home {
     }
 
     fn remember_port(&self, node: &Node) -> Result<()> {
-        // Not an address from a link: a router may show another port there.
-        let sockets = node.endpoint().bound_sockets();
-        if let Some(port) = sockets.iter().find(|s| s.is_ipv4()).map(|s| s.port()) {
-            self.keep_port(port)?;
+        if let Some(port) = bound_port(node) {
+            std::fs::write(self.0.join("port"), port.to_string())?;
         }
         Ok(())
     }
@@ -433,7 +436,23 @@ impl Home {
     pub fn claim(&self, id: &str) -> Result<File> {
         let file = self.lock(id)?;
         // Word left over from an earlier run is not for this one.
+        let _stopping = self.stopping(id)?;
         self.forget_words(id)?;
+        Ok(file)
+    }
+
+    /// Only one command can use or clear the stop messages for a transfer.
+    pub fn stopping(&self, id: &str) -> Result<File> {
+        check_id(id)?;
+        let file = File::create(self.0.join("transfers").join(format!("stop-{id}.lock")))?;
+        file.try_lock().map_err(|_| {
+            Reply::fail(
+                Exit::Failed,
+                "busy",
+                "another command is stopping this transfer",
+            )
+            .recover(id, Recovery::Check)
+        })?;
         Ok(file)
     }
 
@@ -543,10 +562,6 @@ impl Home {
     pub fn last_port(&self) -> Option<u16> {
         let last = std::fs::read_to_string(self.0.join("port")).ok()?;
         last.trim().parse().ok()
-    }
-
-    pub fn keep_port(&self, port: u16) -> Result<()> {
-        Ok(std::fs::write(self.0.join("port"), port.to_string())?)
     }
 
     /// Leaves a word about `id` for the process that runs it.
@@ -729,6 +744,12 @@ impl Home {
     fn pending_file(&self, id: &str) -> PathBuf {
         self.0.join("say").join(format!("pending-{id}.json"))
     }
+}
+
+/// A router may show another port in a link.
+fn bound_port(node: &Node) -> Option<u16> {
+    let sockets = node.endpoint().bound_sockets();
+    sockets.iter().find(|s| s.is_ipv4()).map(|s| s.port())
 }
 
 /// A key in the form the files hold it.
@@ -969,6 +990,21 @@ mod tests {
             let read = home.localsend().unwrap_or_else(|e| panic!("{}", e.line()));
             assert_eq!(read.certificate(), made.certificate());
         });
+    }
+
+    #[tokio::test]
+    async fn a_first_pairing_can_save_its_port_during_a_status_check() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(Some(root.path().to_owned())).unwrap();
+        let status = File::create(root.path().join("serve.lock")).unwrap();
+        status.try_lock_shared().unwrap();
+        let network = Network {
+            local: true,
+            ..Network::default()
+        };
+        let joining = home.start_beside(&network).await.unwrap();
+        assert!(home.last_port().is_some());
+        joining.close().await;
     }
 
     #[tokio::test]
