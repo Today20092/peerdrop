@@ -36,6 +36,8 @@ H and R read again too. In the cut case H read 20 GB and R 10 GB. Without a cut 
 - **One run of each case**, so the times are samples and not a comparison of speed. All three programs shared one
   processor and one SSD (Intel Core i5-10400F, 16 GB, Windows 11). The computer was not reserved for this run.
 - **The build** was optimized but had debug assertions on, as only such a build stays on the loopback address.
+- **The code has changed since.** The run used commit `b53baecf`, before #477 and before the example moved off the main
+  thread. Only runs of 60 MB and less were made after that.
 - **Bytes on the wire** were not measured. What H and R wrote to their disks stands in for them, without what the network adds.
 - **Energy** was not measured. There is no meter here.
 - **S was "switched off"** by the end of its process, and each cut was a killed process. No device lost power.
@@ -64,7 +66,7 @@ The phone is S. H is a computer on the same Wi-Fi, and R a second process on it 
 1. Phone: 12 GB free, 50 % battery or on a charger, USB debugging on, on the same Wi-Fi as the computer.
 2. Computer: 25 GB free, or 15 GB if R is another device.
 3. Connect the phone by USB and allow the computer on the phone's screen.
-4. The computer may ask once whether `hold` may use the network. Allow it for private networks only.
+4. The computer may ask once each whether `pair` and `hold` may use the network. Allow them for private networks only.
 5. **When the agent says "held", switch the phone off completely.** Leave it off until the agent says "saved".
 6. Switch the phone on again and connect it, so that the agent can ask how it ended and delete the test files.
 
@@ -76,7 +78,7 @@ The phone is S. H is a computer on the same Wi-Fi, and R a second process on it 
 2. Use one folder on the phone, `/data/local/tmp/peerdrop-hold`: push both programs there, keep HOME there, and make the
    file there with `head -c 10000000000 /dev/urandom`. Install no app and touch nothing else. Note its `sha256sum`.
 3. Pair each two devices, then `keep`, `choose` and `meet`, as in [Try it](../protocol/extensions/x-peerdrop-hold.md#try-it).
-   Use `--local` everywhere, so that nothing leaves the Wi-Fi.
+   Use `--local` with every `hold` command, so that nothing leaves the Wi-Fi. `pair` has no such option and uses no internet.
 4. Start `send` on the phone. When H's `state/uploads` has 5 GB, kill it and restart H with `keep`. Run the same `send`
    with H's new link until it prints `"may_disconnect":true`. Note the time from the first start.
 5. While it runs, note `VmHWM` in `/proc/PID/status` and `du -s` of HOME on the phone. Both should stay small, as above.
