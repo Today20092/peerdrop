@@ -45,8 +45,8 @@ impl Code {
     /// Reads a code of `x-rendezvous` (§11.12), which has three numbers and
     /// also works across networks. Only where a person turned that on.
     #[cfg(all(feature = "unstable-rendezvous", not(target_family = "wasm")))]
-    pub fn parse_ring(typed: &str) -> std::result::Result<Self, BadCode> {
-        Self::read(typed, 3)
+    pub fn parse_ring(typed: &str) -> std::result::Result<Self, super::rendezvous::MeetError> {
+        Self::read(typed, 3).map_err(|_| super::rendezvous::MeetError::BadCode)
     }
 
     /// The numbers of a code for other networks, which volunteers see: all

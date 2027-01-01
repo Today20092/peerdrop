@@ -56,6 +56,8 @@ fn codes() {
     }
     let near = Code::parse("417-abandon-zebra-useful").unwrap();
     assert_eq!(near.locator(), None);
+    let error = Code::parse_ring(near.expose()).unwrap_err();
+    assert!(error.to_string().contains("three numbers"));
 }
 
 #[test]
@@ -107,6 +109,21 @@ fn hints_to_take_and_to_refuse() {
         let read = read_hint(text(&row["hint"]), public);
         assert_eq!(json!(read.is_some()), row["valid"], "{name}");
     }
+}
+
+#[test]
+fn relay_names_use_the_host_limit_even_with_an_implicit_port() {
+    let label = "a".repeat(63);
+    let prefix = format!("{label}.{label}.{label}.");
+    let name = format!("{prefix}{}", "b".repeat(54));
+    let url = format!("https://{name}/");
+    assert_eq!(url.len(), 255);
+    assert!(relays::relay_url(&url));
+    assert_eq!(name_of(&url), (name.as_str(), 443));
+    let last = format!("{prefix}{}", "b".repeat(61));
+    assert_eq!(last.len(), 253);
+    assert!(relay_host(&format!("https://{last}.:65535/")).is_some());
+    assert!(relay_host(&format!("https://{last}x/")).is_none());
 }
 
 #[test]
@@ -253,7 +270,7 @@ impl Ring {
             root,
         });
         let volunteers = Volunteers::within(&entries, World { test });
-        assert_eq!(volunteers.urls.len(), entries.len());
+        assert_eq!(volunteers.entries.len(), entries.len());
         Self { volunteers, heard }
     }
 
@@ -269,6 +286,32 @@ impl Ring {
         all.sort_unstable();
         all
     }
+}
+
+#[tokio::test]
+async fn expired_entries_are_skipped_when_reusing_a_list() {
+    let mut ring = Ring::of(vec![says(&hints("a=1.2.3.4:4000"))]).await;
+    ring.volunteers.world.test.as_mut().unwrap().now = NOW + 7199;
+    assert!(ring.find().await.is_ok());
+    ring.volunteers.world.test.as_mut().unwrap().now += 1;
+    assert_eq!(ring.find().await.unwrap_err(), MeetError::NotFound);
+    assert_eq!(ring.asked(), [0]);
+}
+
+#[tokio::test]
+async fn malformed_hint_answers_do_not_conflict_with_a_good_hint() {
+    let mut replies = vec![says(&hints("a=1.2.3.4:4000"))];
+    for hint in [
+        "",
+        "peerdrop://v2/#",
+        "peerdrop://v2/a b",
+        "peerdrop://v2/é",
+    ] {
+        replies.push(says(
+            &json!({"type":"x-rendezvous_hint", "hint":hint, "seconds":1}),
+        ));
+    }
+    assert_eq!(Ring::of(replies).await.find().await.unwrap().peer, PEER);
 }
 
 #[tokio::test]
@@ -368,7 +411,7 @@ fn nothing_that_is_shown_holds_a_part_of_a_code() {
     let code = Code::parse_ring("417-829-361-abandon-zebra-useful").unwrap();
     assert_eq!(format!("{code:?}"), "Code(361-***)");
     for error in [
-        Crowded, NotFound, TwoDevices, BadHint, OneNetwork, NotAllowed, LastingKey,
+        BadCode, Crowded, NotFound, TwoDevices, BadHint, OneNetwork, NotAllowed, LastingKey,
     ] {
         let shown = format!("{error:?} {error}");
         assert!(!shown.contains(|c: char| c.is_ascii_digit()), "{shown}");
@@ -447,7 +490,7 @@ fn only_entries_with_the_role_are_volunteers() {
         (Entry::sign_with_roles(&key, &body, &[ROLE_RENDEZVOUS]), 1),
     ] {
         let volunteers = Volunteers::new(&[entry]);
-        assert_eq!(volunteers.urls.len(), count);
+        assert_eq!(volunteers.entries.len(), count);
         assert_eq!(format!("{volunteers:?}"), format!("Volunteers({count})"));
     }
 }

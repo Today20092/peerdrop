@@ -18,13 +18,13 @@ use tokio::time::{Instant, timeout, timeout_at};
 
 use super::Code;
 use super::frame::{code_text, object};
+use super::link;
 use super::relays::{self, Entry, ROLE_RENDEZVOUS};
 use crate::link::{Link, Mode};
 use crate::now_ms;
 
 const PATH: &str = ".well-known/peerdrop/rendezvous";
 const MAX_BYTES: usize = 1024;
-const MAX_HINT: usize = 512;
 /// Seconds that a ranking holds, and the longest that a hint is held.
 const BUCKET: u64 = 600;
 /// How far two clocks may differ, in seconds.
@@ -43,6 +43,8 @@ const AFTER_A_HINT: Duration = Duration::from_millis(if cfg!(test) { 500 } else 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum MeetError {
+    #[error("a code for other networks needs three numbers and three words from the list")]
+    BadCode,
     /// A volunteer gives a hint to one caller only. This peer after a restart
     /// is another caller to it, so nobody knows who that was.
     #[error("this code was already asked for; make a new one")]
@@ -66,14 +68,13 @@ pub enum MeetError {
 
 /// The volunteers of a list of §11.8 that hold hints. Experimental.
 pub struct Volunteers {
-    /// Each `url` by its `key`.
-    urls: HashMap<[u8; 32], String>,
+    entries: HashMap<[u8; 32], relays::Body>,
     world: World,
 }
 
 impl std::fmt::Debug for Volunteers {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Volunteers({})", self.urls.len())
+        write!(f, "Volunteers({})", self.entries.len())
     }
 }
 
@@ -87,28 +88,33 @@ impl Volunteers {
 
     fn within(entries: &[Entry], world: World) -> Self {
         let now = world.now();
-        let urls = relays::merge(entries.iter().cloned(), now)
+        let entries = relays::merge(entries.iter().cloned(), now)
             .iter()
             .filter(|entry| entry.has_role(ROLE_RENDEZVOUS))
             .filter_map(|entry| {
                 let body = entry.read(now).ok()?;
                 let key = HEXLOWER.decode(body.key.as_bytes()).ok()?;
-                Some((key.try_into().ok()?, body.url))
+                Some((key.try_into().ok()?, body))
             })
             .collect();
-        Self { urls, world }
+        Self { entries, world }
     }
 
     /// The volunteers for `bucket`, the first to ask first, with the addresses
     /// that were checked.
     async fn places(&self, locator: &str, bucket: u64) -> Vec<([u8; 32], Vec<IpAddr>)> {
-        let mut order = ranking(self.urls.keys(), locator, bucket);
+        let now = self.world.now();
+        let live = self
+            .entries
+            .iter()
+            .filter_map(|(key, entry)| (now < entry.expires).then_some(key));
+        let mut order = ranking(live, locator, bucket);
         order.truncate(NAMES);
         let (mut places, mut networks) = (Vec::new(), HashSet::new());
         for some in order.chunks(PLACES) {
             let found = some
                 .iter()
-                .map(|key| self.world.resolve(name_of(&self.urls[key])));
+                .map(|key| self.world.resolve(name_of(&self.entries[key].url)));
             for (key, addresses) in some.iter().zip(join_all(found).await) {
                 let fits = takes_place(&addresses, &mut networks, |ip| self.world.public(ip));
                 if places.len() < PLACES && fits {
@@ -129,7 +135,7 @@ impl Volunteers {
         addresses: &[IpAddr],
         request: &Request<'_>,
     ) -> Option<Answer> {
-        let url = &self.urls[key];
+        let url = &self.entries[key].url;
         let client = self.world.client(name_of(url).0, addresses)?;
         let request = client
             .post(format!("{url}{PATH}"))
@@ -290,7 +296,7 @@ impl Answer {
         let Strict(answer) = serde_json::from_slice(text).ok()?;
         let fine = match &answer {
             Self::Held { seconds } => *seconds <= BUCKET,
-            Self::Hint { hint, seconds } => *seconds <= BUCKET && hint.len() <= MAX_HINT,
+            Self::Hint { hint, seconds } => *seconds <= BUCKET && link::is_hint(hint),
             Self::Refused { .. } => true,
         };
         fine.then_some(answer)
@@ -402,15 +408,14 @@ fn public(ip: IpAddr) -> bool {
 /// The link in a hint, if it keeps every rule of §11.12 but the one on the
 /// addresses behind the names of its relays.
 fn read_hint(text: &str, public: impl Fn(IpAddr) -> bool) -> Option<Link> {
-    let plain = text.len() <= MAX_HINT && text.bytes().all(|b| b.is_ascii_graphic() && b != b'#');
-    let (_, query) = text.split_once('?').filter(|_| plain)?;
+    let (_, query) = text.split_once('?').filter(|_| link::is_hint(text))?;
     let mut names = query.split('&').map(|pair| pair.split('=').next());
     // A link without `m` is one for `push` too, but no hint.
     let moded = query.split('&').any(|pair| pair.starts_with("m="));
     if !moded || !names.all(|name| matches!(name, Some("m" | "r" | "a"))) {
         return None;
     }
-    let link = super::link::parse(text).ok()?;
+    let link = link::parse(text).ok()?;
     let fine = link.mode == Mode::Push
         && link.relays.len() <= 2
         && !(link.relays.is_empty() && link.addrs.is_empty())
@@ -425,8 +430,8 @@ fn relay_host(url: &str) -> Option<(&str, u16)> {
     let middle = url.strip_prefix("https://")?;
     let middle = middle.strip_suffix('/').unwrap_or(middle);
     let (name, port) = middle.split_once(':').unwrap_or((middle, "443"));
-    let bare = name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase();
-    relays::relay_url(&format!("https://{bare}:{port}/")).then_some(())?;
+    let bare = name.strip_suffix('.').unwrap_or(name);
+    link::host(&format!("{bare}:{port}")).then_some(())?;
     Some((name, port.parse().ok()?))
 }
 

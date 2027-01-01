@@ -217,7 +217,7 @@ impl Node {
         options: NodeOptions,
         proxy: Option<&str>,
     ) -> Result<Self, Error> {
-        let node = Self::start_udp(&options, proxy).await?;
+        let node = Self::start_udp(&options, proxy, None).await?;
         #[cfg(feature = "lan-tcp")]
         if options.lan_tcp {
             let fixed = options.port.filter(|port| *port != 0);
@@ -239,11 +239,10 @@ impl Node {
                     }
                     drop(node);
                     let mut options = options;
-                    options.key = Some(key);
                     let mut pair = async |port| {
                         let tcp = listen(port)?;
                         options.port = Some(tcp.addr()?.port());
-                        let node = Self::start_udp(&options, proxy).await?;
+                        let node = Self::start_udp(&options, proxy, Some(key)).await?;
                         Ok::<_, Error>((node, tcp))
                     };
                     let mut bound = pair(0).await;
@@ -271,8 +270,16 @@ impl Node {
         Ok(node)
     }
 
-    async fn start_udp(options: &NodeOptions, private_proxy: Option<&str>) -> Result<Self, Error> {
-        let key = options.key.map(|key| SecretKey::from_bytes(&key));
+    async fn start_udp(
+        options: &NodeOptions,
+        private_proxy: Option<&str>,
+        retry_key: Option<[u8; 32]>,
+    ) -> Result<Self, Error> {
+        // A key generated for the first port still belongs to this meeting.
+        let key = options
+            .key
+            .or(retry_key)
+            .map(|key| SecretKey::from_bytes(&key));
         let policy = options.route_policy;
         let proxy = options.validate(private_proxy)?;
         let private = &options.private;
@@ -488,7 +495,7 @@ impl Node {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }
-        let next = Self::start_udp(&options, None).await;
+        let next = Self::start_udp(&options, None, None).await;
         if let Some(tcp) = &tcp {
             if next.is_err() {
                 // A handshake may still hold a clone when the caller retries.
@@ -1454,6 +1461,27 @@ mod tests {
             .map(|n| handshakes.begin(key(n as u8)))
             .collect();
         assert!(after.iter_mut().all(waits), "none of them had to make room");
+    }
+
+    #[cfg(all(feature = "unstable-rendezvous", feature = "lan-tcp"))]
+    #[tokio::test]
+    async fn rendezvous_keeps_the_meeting_key_on_a_port_retry() {
+        let options = NodeOptions {
+            internet: true,
+            route_policy: RoutePolicy::DirectOnly,
+            lan_tcp: true,
+            ..NodeOptions::default()
+        };
+        let first = Node::start_udp(&options, None, None).await.unwrap();
+        let key = first.endpoint.secret_key().to_bytes();
+        first.close().await;
+        let retry = Node::start_udp(&options, None, Some(key)).await.unwrap();
+        assert_eq!(first.id(), retry.id());
+        let volunteers = v2::rendezvous::Volunteers::new(&[]);
+        let code = v2::Code::parse_ring("1-2-3-able-able-able").unwrap();
+        let error = retry.find_code(&code, &volunteers).await.unwrap_err();
+        assert_eq!(error, v2::rendezvous::MeetError::NotFound);
+        retry.close().await;
     }
 
     #[tokio::test]
