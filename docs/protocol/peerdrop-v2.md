@@ -2257,11 +2257,19 @@ The **ranking** of a bucket is the volunteers by score, the greatest first, comp
 
 **The listener** first makes its code, by all rules of §11.2, and then registers:
 
-1. It works out the places for the bucket of now, and registers at the first three at once. For each that does not hold the hint it goes on with one of the other two. It gives all this 10 s (recommended: 4 s for one request).
+1. It works out the places for the bucket of now, and registers at the first three at once. For each that does not hold the hint it goes on with one of the other two. It gives all this 10 s (recommended: 4 s for one request). Before this it SHOULD put its places in another order, which keeps the relay of its hint apart (below).
 2. If one answers `taken`, it releases what it has, and starts again with a new code. After three codes it gives up.
 3. It shows the code once two volunteers hold the hint. If there are fewer than three places, one is enough. Otherwise it releases, gives up and says so.
 4. While the code works, it registers again at the places of each new bucket. A hint is never held beyond the end of its code.
 5. When the code was used, ran out or was taken back, it releases the hint everywhere.
+
+**The relay in another network.** A volunteer that holds the hint and also carries the files learns more than either job needs. So the listener puts those of its five places last that are a relay of its hint, or that have an address in the same IPv4 `/24` or IPv6 `/48` as such a relay. One shared network is enough. The others keep their order. So a volunteer near the relay gets the hint only if fewer than three others hold it, and a meeting does not fail for this.
+
+- The listener looks up the name of each relay of its hint once for this (recommended: for 2 s at most). If that gives no address, or if it uses a proxy for relays or its policy forbids the lookup, it asks nobody else and goes on without the rule.
+- It can then tell its person whether the relay is **known to be in another network** than every volunteer that may have the hint. If it does not know, it MUST NOT say so. The caller is told nothing.
+- **Another network is not another operator.** One party with servers in two networks passes, and nobody can prove that two volunteers are independent.
+- **Whoever controls the DNS name of that relay decides which volunteers look near it.** They can have chosen ones put last, or hide that one is near. They cannot add a volunteer or bring one in from outside the five places, and the listener chose that relay itself.
+- **This makes nobody anonymous.** The caller still asks the volunteer that was put last, which sees the address of the caller and the three numbers. And a relay sees the addresses of both devices while it carries the files.
 
 **The caller** looks once for each time its person enters the code:
 
@@ -2286,7 +2294,7 @@ The **ranking** of a bucket is the volunteers by score, the greatest first, comp
 
 **Once two devices are connected, each can name more addresses for a direct path, also private ones, and the transport of the other one sends UDP test packets there.** That happens before the words are proven, and it holds for every connection of this protocol.
 
-**Schema and vectors.** [`x-rendezvous.schema.json`](schema/x-rendezvous.schema.json) holds the requests and the answers. [`rendezvous-v2.json`](fixtures/rendezvous-v2.json) holds codes, addresses, rankings, buckets, hints and messages to take and to refuse, and rows of requests with what a volunteer answers to each.
+**Schema and vectors.** [`x-rendezvous.schema.json`](schema/x-rendezvous.schema.json) holds the requests and the answers. [`rendezvous-v2.json`](fixtures/rendezvous-v2.json) holds codes, addresses, rankings, orders of holders, buckets, hints and messages to take and to refuse, and rows of requests with what a volunteer answers to each.
 
 ### 11.13 Files without a question: receive grants
 

@@ -738,9 +738,9 @@ impl Node {
         volunteers: &v2::rendezvous::Volunteers,
         lifetime: Duration,
     ) -> Result<v2::rendezvous::Shown, v2::rendezvous::MeetError> {
-        let (own, _) = self.may_meet()?;
+        let (own, names) = self.may_meet()?;
         let link = self.link(Mode::Push, None).await;
-        volunteers.show(&link, state, &own, lifetime).await
+        volunteers.show(&link, state, &own, lifetime, names).await
     }
 
     /// The key of this node and its names, if it may ask volunteers.

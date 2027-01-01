@@ -9,10 +9,15 @@ import pytest
 from blake3 import blake3
 
 PAGE = Path(__file__).resolve().parents[3] / "docs/research-dht-rendezvous-2026-12-27.md"
-ROWS = [
-    tuple(cell.strip(" %") for cell in line.strip("|").split("|"))
-    for line in PAGE.read_text("utf-8").split("| Volunteers on each list |")[1].split("\n\n")[0].splitlines()[2:]
-]
+
+
+def table(first):
+    lines = PAGE.read_text("utf-8").split(f"| {first} |")[1].split("\n\n")[0].splitlines()[2:]
+    return [tuple(cell.strip(" %") for cell in line.strip("|").split("|")) for line in lines]
+
+
+ROWS = table("Volunteers on each list")
+APART = table("Volunteers, with the relay among them")
 WRITE, READ, MEETINGS = 3, 5, 10_000
 
 
@@ -40,6 +45,29 @@ def test_how_often_two_devices_meet(row):
         for lost in range(3):
             met[lost] += not asked.isdisjoint(registered[lost:])
     assert [f"{100 * n / MEETINGS:.1f}" for n in met] == shown
+
+
+@pytest.mark.parametrize("row", APART, ids="-".join)
+def test_what_it_costs_to_keep_the_relay_apart(row):
+    """The relay of the hint is any volunteer. With the rule it comes last of the five places."""
+    size, apart, *shown = row
+    own = round(int(size) / 4)
+    chance = Random(187)
+    keys = [chance.randbytes(32) for _ in range(int(size) + own)]
+    met, both = [0, 0, 0], 0
+    for _ in range(MEETINGS):
+        prefix = b"peerdrop/hrw/v1\0" + chance.randbytes(16)
+        relay = chance.choice(keys[: int(size)])
+        places = best(prefix, keys[: int(size)], READ)
+        if apart == "yes":
+            places.sort(key=lambda key: key == relay)
+        registered = places[:WRITE]
+        both += relay in registered
+        asked = set(best(prefix, keys[own:], READ))
+        chance.shuffle(registered)
+        for lost in range(3):
+            met[lost] += not asked.isdisjoint(registered[lost:])
+    assert [f"{100 * n / MEETINGS:.1f}" for n in (both, *met)] == shown
 
 
 def test_one_volunteer_that_leaves_moves_only_its_own_meetings():

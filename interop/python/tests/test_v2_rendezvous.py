@@ -193,6 +193,11 @@ def test_rankings(case):
     assert [key for key in order if rules.takes_place(case["addresses"][key], networks)][:5] == case["places"]
 
 
+@cases(ALL["holders"])
+def test_who_holds_a_hint_first(case):
+    assert rules.holders_first(case["places"], case["relays"]) == case["order"]
+
+
 def test_buckets():
     for case in ALL["buckets"]:
         assert rules.buckets(case["now"]) == case["buckets"], case["now"]

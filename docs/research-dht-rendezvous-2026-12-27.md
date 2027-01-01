@@ -183,6 +183,27 @@ caller finds nobody, and nothing is sent. Its person reads "no volunteer knows t
 make a new one", and both people start again with a new code. This is enough while the experiment is off
 by default. An AI coordinator decided this, not the owner, and the outside review (#169) can open it again.
 
+**Keeping the relay in another network costs little.** A listener registers at volunteers in other
+networks than the relay of its hint first
+([§11.12](protocol/peerdrop-v2.md#1112-meeting-by-code-across-networks-x-rendezvous)). Here the relay is any
+volunteer of the list, and the lists differ by a quarter:
+
+| Volunteers, with the relay among them | Rule | The relay holds the hint too | All there | One lost | Two lost |
+| --- | --- | --- | --- | --- | --- |
+| 3 | no | 100.0% | 100.0% | 100.0% | 66.8% |
+| 3 | yes | 100.0% | 100.0% | 100.0% | 67.4% |
+| 4 | no | 74.1% | 100.0% | 100.0% | 74.8% |
+| 4 | yes | 0.0% | 100.0% | 100.0% | 74.6% |
+| 8 | no | 37.7% | 100.0% | 96.6% | 75.0% |
+| 8 | yes | 0.0% | 100.0% | 96.4% | 74.2% |
+| 20 | no | 15.4% | 99.1% | 94.8% | 74.7% |
+| 20 | yes | 0.0% | 99.1% | 94.6% | 74.3% |
+| 100 | no | 3.3% | 98.5% | 93.7% | 73.9% |
+| 100 | yes | 0.0% | 98.5% | 93.7% | 73.6% |
+
+Each volunteer takes the hint here. If some do not, one in the network of the relay stands in, so 0% is
+the best case. The same test computes this table.
+
 **Fetch the list again shortly before a meeting.** Devices with the same list met every time, also
 after two of the three volunteers were lost.
 
@@ -221,8 +242,9 @@ because probing 12 candidates directly takes <3.5 s with real RTT rather than sy
 - **Home IP churn:** residential IPs change; a 6-hour signed entry + 1-hour re-sign handles
   normal churn, and dual-relay `r=` links protect in-flight transfers.
 - **Co-located relay + rendezvous correlation:** a volunteer running both roles can link a
-  meeting lookup to subsequent relayed traffic. Clients should prefer picking a **different**
-  operator for the payload relay than the rendezvous node that matched the code.
+  meeting lookup to subsequent relayed traffic. So the listener prefers volunteers in **another
+  network** than the relay of its hint. Nobody can prove another operator: one party with servers
+  in two networks passes.
 - **No-domain port 80/443 limit:** Let's Encrypt IP certificates require inbound port 80 or 443
   for HTTP-01/TLS-ALPN-01; home volunteers whose ISP blocks 80/443 still need a domain (DNS-01)
   or a cheap VPS. Document both paths honestly.

@@ -54,12 +54,22 @@ def buckets(now: float) -> list[int]:
     return [bucket, bucket - 1, *more]
 
 
+def _networks(addresses) -> set:
+    ips = map(ipaddress.ip_address, addresses)
+    return {ipaddress.ip_network((ip, 24 if ip.version == 4 else 48), strict=False) for ip in ips}
+
+
+def holders_first(places: list, relays: list) -> list:
+    """The order in which a listener registers, as numbers of its places: those in the network of a relay of
+    its hint come last. `places` holds the addresses of each. This peer has no relay, so it never needs it."""
+    return sorted(range(len(places)), key=lambda n: bool(_networks(places[n]) & _networks(relays)))
+
+
 def takes_place(addresses, networks: set, is_public=public) -> bool:
     """Whether a volunteer at `addresses` gets a place beside those in `networks`. Adds its own."""
     if not addresses or not all(map(is_public, addresses)):
         return False
-    ips = map(ipaddress.ip_address, addresses)
-    own = {ipaddress.ip_network((ip, 24 if ip.version == 4 else 48), strict=False) for ip in ips}
+    own = _networks(addresses)
     if own & networks:
         return False
     networks |= own

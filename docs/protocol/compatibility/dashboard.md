@@ -1,6 +1,6 @@
 # PeerDrop interoperability dashboard
 
-Current contract `9958656d80fcc900f0fdb4bfa7045301a5c1b0a626287f93858395ffd0151d0f`. Each label covers one build and role or pair.
+Current contract `d8a2bb00b2d427e6aff3d0fa642a8f79fed18d80db336712d4171da01e61376b`. Each label covers one build and role or pair.
 Read the [assessment rules](directory.md) or [try an example](../minimal-v2.md).
 A saved result means the peer committed the file. A handoff cannot confirm a final save.
 
@@ -19,7 +19,7 @@ A saved result means the peer committed the file. A handoff cannot confirm a fin
 
 ### peerdrop-cli 0.3.2
 
-[`manual-pending`](peerdrop-cli.json) · agent-cli · initiator and acceptor · durable
+[`historical`](peerdrop-cli.json) · agent-cli · initiator and acceptor · durable
 
 - Tested 2027-01-01 on Linux with iroh. The kit reported `pass`.
 - Build `912e0e21f1e4`, kit 1.1.0, contract `9958656d80fc`.
@@ -29,7 +29,7 @@ A saved result means the peer committed the file. A handoff cannot confirm a fin
 
 ### peerdrop-py 0.1.0
 
-[`manual-pending`](peerdrop-py.json) · full-peer · initiator and acceptor · durable
+[`historical`](peerdrop-py.json) · full-peer · initiator and acceptor · durable
 
 - Tested 2027-01-01 on Linux with iroh. The kit reported `pass`.
 - Build `912e0e21f1e4`, kit 1.1.0, contract `9958656d80fc`.
