@@ -593,9 +593,11 @@ peerdrop relay install
 
 The relay listens on all IPv4 interfaces on port 7443 by default. `--bind` chooses the interface address and `--port` chooses the port. For a test confined to this machine, use `--address 127.0.0.1 --bind 127.0.0.1` with a certificate for that address. `--address` alone sets the address that clients use and leaves the listener open on all IPv4 interfaces by default.
 
-Unless you bind to loopback or pass `--no-port-mapping`, the relay asks the router to open its port (UPnP, NAT-PMP, PCP). If the router does not answer, the command ends with `no_port_mapping` and says which port to forward by hand. Then run it with `--no-port-mapping`. With a certificate from Let's Encrypt, expect to forward port 443 by hand: the command cannot ask a router for a chosen outside port yet, so it usually gets another one and stops ([#475](https://github.com/Today20092/peerdrop/issues/475)). `--public-port` names the outside port when it differs. `carrier_nat` means that the provider shares one address among customers. Such a line cannot hold a public relay. An IPv6 address without a name is refused with `ipv6_literal`.
+Unless you bind to loopback or pass `--no-port-mapping`, the relay asks the router to open its port (UPnP, NAT-PMP, PCP). If the router does not answer, the command ends with `no_port_mapping` and says which port to forward by hand. Then run it with `--no-port-mapping`. Let's Encrypt needs the outside port 443. Only UPnP lets the command ask for a chosen port, so forward 443 by hand if your router has no UPnP. No real router has been tried with this yet. `--public-port` names the outside port when it differs. `carrier_nat` means that the provider shares one address among customers. Such a line cannot hold a public relay. An IPv6 address without a name is refused with `ipv6_literal`.
 
-**Fewer transfers through your relay.** The relay also tells each device the address it is seen from (QUIC address discovery), on UDP port 7842. Two devices behind routers can then often connect directly, and their files do not use your line. This is on by default and needs TLS. The relay asks the router for this port too, but many routers give another outside port, which is of no use here. If you forward ports by hand, forward UDP port 7842 as well. `address_discovery` in the `ready` line and in `relay status` has a `state`:
+A port that the router already sends to another device or program stays as it is, and the command ends with `router_port_taken`. Over UPnP the router lends the port for an hour, and the relay renews that every half hour. When the relay stops, it removes the entry it made. After a crash the entry ends by itself within the hour. Some routers know only entries without an end: there it stays after a crash until you remove it in the router. There it is called "peerdrop relay". After a crash the next run goes on with its old entry. If this machine has another address in your network since, the old entry leads elsewhere and counts as taken: wait an hour, or remove it in the router. `port_mapping` in `relay status` is `lost` while the router does not keep the port, and the relay asks again every minute. It is `router_port_taken` if another device or program got the port meanwhile. Then the relay runs on, but stops asking for the port.
+
+**Fewer transfers through your relay.** The relay also tells each device the address it is seen from (QUIC address discovery), on UDP port 7842. Two devices behind routers can then often connect directly, and their files do not use your line. This is on by default and needs TLS. The relay asks the router for exactly this port too. If you forward ports by hand, forward UDP port 7842 as well. `address_discovery` in the `ready` line and in `relay status` has a `state`:
 
 | State | Meaning |
 | --- | --- |
@@ -604,6 +606,7 @@ Unless you bind to loopback or pass `--no-port-mapping`, the relay asks the rout
 | `port_in_use` | Another program uses UDP port 7842 |
 | `failed` | The system cannot serve the UDP port |
 | `not_mapped` | The router did not open UDP port 7842. Forward it and the TCP port by hand, then add `--no-port-mapping` |
+| `router_port_taken` | The router sends UDP port 7842 to another device or program |
 | `no_tls` | The relay runs with `--insecure-http` |
 | `off` | You turned it off with `--no-address-discovery` |
 
