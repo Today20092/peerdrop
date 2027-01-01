@@ -136,8 +136,8 @@ struct Upload {
     standby: bool,
 }
 
-#[cfg(not(target_family = "wasm"))]
 impl Upload {
+    #[cfg(not(target_family = "wasm"))]
     fn progress(&mut self, offset: u64) {
         self.prefix = offset;
         if offset > self.highest {
