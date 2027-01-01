@@ -46,7 +46,10 @@ fn tls(socket: TcpStream, server: bool, pin: Option<&[u8]>) -> Result<SslStream<
         .peer_certificate()
         .ok_or("missing certificate")?;
     if let Some(expected) = pin {
-        assert!(cert.to_der()?.as_slice() == expected, "different certificate");
+        assert!(
+            cert.to_der()?.as_slice() == expected,
+            "different certificate"
+        );
     }
     Ok(stream)
 }
@@ -70,7 +73,10 @@ fn wait_for(id: &str, flag: &str) -> Result<()> {
 
 fn size(p: &Value) -> Option<usize> {
     let value = &p["payloadSize"];
-    value.as_u64().and_then(|v| usize::try_from(v).ok()).or_else(|| value.as_str()?.parse().ok())
+    value
+        .as_u64()
+        .and_then(|v| usize::try_from(v).ok())
+        .or_else(|| value.as_str()?.parse().ok())
 }
 
 fn share_port(p: &Value) -> Option<u16> {
@@ -87,20 +93,12 @@ fn main() -> Result<()> {
     let listener = TcpListener::bind((LOCAL, 1727))?;
     listener.set_nonblocking(true)?;
     let udp = UdpSocket::bind((LOCAL, 1716))?;
-    let mut hello = json!({"id":0,"type":"kdeconnect.identity","body":{
-        "deviceId":id,"protocolVersion":8,"tcpPort":1727}});
-    println!("Announcing UDP identity");
-    let mut attempts = 0;
+    let identity = json!({"id":0,"type":"kdeconnect.identity","body":{
+        "deviceId":id,"deviceName":"Rust Trial","deviceType":"desktop","protocolVersion":8,
+        "tcpPort":1727,"incomingCapabilities":[SHARE],"outgoingCapabilities":[SHARE]}});
+    println!("Announcing full UDP identity");
     let socket = loop {
-        attempts += 1;
-        if attempts == 6 {
-            println!("Retrying with full identity");
-            hello["body"]["deviceName"] = json!("Rust Trial");
-            hello["body"]["deviceType"] = json!("desktop");
-            hello["body"]["incomingCapabilities"] = json!([SHARE]);
-            hello["body"]["outgoingCapabilities"] = json!([SHARE]);
-        }
-        udp.send_to(format!("{hello}\n").as_bytes(), ("kde", 1716))?;
+        udp.send_to(format!("{identity}\n").as_bytes(), ("kde", 1716))?;
         thread::sleep(Duration::from_millis(500));
         match listener.accept() {
             Ok((s, _)) => break s,
@@ -115,8 +113,12 @@ fn main() -> Result<()> {
         body["protocolVersion"].as_u64().unwrap_or_default()
     );
     assert!(first["type"] == "kdeconnect.identity" && body["protocolVersion"] == 8);
-    println!("Target ID matched: {}, target version matched: {}", body["targetDeviceId"] == id, body["targetProtocolVersion"] == 8);
-    assert!(body["targetDeviceId"] == id && body["targetProtocolVersion"] == 8);
+    // Ubuntu's daemon can omit both target fields. Never accept a different target.
+    if body.get("targetDeviceId").is_none() && body.get("targetProtocolVersion").is_none() {
+        println!("No target fields");
+    } else {
+        assert!(body["targetDeviceId"] == id && body["targetProtocolVersion"] == 8);
+    }
     let mut link = BufReader::new(tls(socket, false, None)?);
     let cert = link.get_ref().ssl().peer_certificate().unwrap();
     let pin = cert.to_der()?;
@@ -126,10 +128,8 @@ fn main() -> Result<()> {
             .entries_by_nid(openssl::nid::Nid::COMMONNAME)
             .any(|e| e.data().as_slice() == peer.as_bytes())
     );
-    let identity = json!({"id":0,"type":"kdeconnect.identity","body":{
-        "deviceId":id,"deviceName":"Rust Trial","deviceType":"desktop","protocolVersion":8,
-        "incomingCapabilities":[SHARE],"outgoingCapabilities":[SHARE]}});
     writeln!(link.get_mut(), "{identity}")?;
+    println!("TLS established, awaiting encrypted identity");
     let remote = packet(&mut link)?;
     assert!(
         remote["type"] == "kdeconnect.identity"
@@ -138,6 +138,7 @@ fn main() -> Result<()> {
     );
     println!("TLS identity matched, asking KDE to pair");
     wait_for(&id, "-l")?;
+    println!("Listed by KDE");
     let mut request = Command::new("kdeconnect-cli")
         .args(["-d", &id, "--pair"])
         .stdout(Stdio::null())
@@ -158,6 +159,7 @@ fn main() -> Result<()> {
     let accept = case != "deny-pair";
     let reply = json!({"id":0,"type":"kdeconnect.pair","body":{"pair":accept}});
     writeln!(link.get_mut(), "{reply}")?;
+    println!("Answered pairing request");
     request.wait()?;
     if !accept {
         thread::sleep(Duration::from_secs(1));
@@ -185,7 +187,9 @@ fn main() -> Result<()> {
             "payloadTransferInfo":{"port":1741}});
         writeln!(link.get_mut(), "{offer}")?;
         println!("Offered file");
-        let mut data = tls(listener.accept()?.0, true, Some(&pin))?;
+        let socket = listener.accept()?.0;
+        println!("KDE connected to payload listener");
+        let mut data = tls(socket, true, Some(&pin))?;
         let bytes = fs::read("source")?;
         assert_eq!(bytes.len(), SIZE);
         if case == "cut" {

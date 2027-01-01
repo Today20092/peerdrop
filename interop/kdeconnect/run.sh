@@ -4,7 +4,8 @@ set -euo pipefail
 if [[ $# == 0 ]]; then
   image=$(docker build -q - <<'EOF'
 FROM ubuntu:26.04
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends kdeconnect dbus-x11 xvfb xauth openssl && install -d -o ubuntu /bus
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends kdeconnect=25.12.3-0ubuntu1 dbus-x11 xvfb xauth openssl && install -d -o ubuntu /bus
+ENV LANG=C.UTF-8
 USER ubuntu
 WORKDIR /home/ubuntu
 EOF
@@ -70,8 +71,6 @@ head -c 65553 /dev/urandom > source
 sha256sum < source > /bus/expected
 touch kde.bin
 sleep 2
-if [[ $1 == send ]]; then kdeconnect-cli --help | grep -E 'available|id-only|list-devices|--pair|--share'; fi
-kdeconnect-cli --list-devices --id-only >/dev/null || echo "No devices yet"
 /trial/target/release/kdeconnect-trial "$1"
 if [[ $1 == receive ]]; then
   test "$(sha256sum < received)" = "$(cat /bus/kde.sha)"
