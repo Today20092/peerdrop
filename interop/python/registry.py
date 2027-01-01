@@ -35,11 +35,12 @@ PAIR_REPORTS = (
     "pairs/2026-12-27-v0.1.0-windows.json",
     "pairs/2026-12-27-windows.json",
 )
-LOCAL_PROGRAM_REPORTS = ("trials/local-programs-2026-12-31.json",)
+LOCAL_PROGRAM_REPORTS = ("trials/local-programs-2027-01-01.json",)
 LOCAL_PROGRAM_STATUSES = ("pass", "unsupported", "skipped", "fail")
 LOCAL_PROGRAM_OUTCOMES = (
     "saved",
     "received",
+    "acknowledged",
     "arrived",
     "declined",
     "cancelled",
@@ -330,17 +331,14 @@ def window_cases(versions):
             "awaiting_owner_stability_decision",
         ),
     )
-    yield (
-        False,
-        case(
-            "installed-helpers-0-3-window",
-            "installed-helpers-upgrade",
-            "oldest-to-current",
-            *skipped,
-            "external_binaries_not_run_here",
-            adapter_version="trial-1->trial-2",
-        ),
-    )
+    for helper, outcome in (("localsend", "acknowledged"), ("sendme", "received")):
+        for first, second in permutations(versions, 2):
+            way = f"{first}-to-{second}"
+            name, adapter = f"installed-{helper}-{way}", "trial-1->trial-2"
+            yield (
+                False,
+                case(name, "installed-helper", way, first, second, "pass", outcome, adapter_version=adapter),
+            )
 
 
 def window_case(item, expected):
