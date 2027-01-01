@@ -1,21 +1,17 @@
 # Apps that could get an adapter
 
-Try these three next:
+Try these two next:
 
-1. **[DashBeam](https://github.com/tonyantony300/dashbeam): run `peerdrop-sendme` against it.** 10.8k
-   stars. It says [manual tickets and the sendme command keep working](https://github.com/tonyantony300/dashbeam#paired-devices),
-   and it [depends on](https://github.com/tonyantony300/dashbeam/blob/main/src-tauri/Cargo.toml)
-   `iroh-blobs` 0.105, as the crate does. The trial may need no new code.
-2. **KDE Connect.** It has a [written protocol](https://invent.kde.org/network/kdeconnect-meta/-/blob/master/protocol.md)
+1. **KDE Connect.** It has a [written protocol](https://invent.kde.org/network/kdeconnect-meta/-/blob/master/protocol.md)
    with a version number, and there is an MIT Rust library to try. It is on Linux desktops
    and Android. Moderate work: an adapter has to pair before it sends.
-3. **Quick Share.** It reaches the most people, as Android has it built in. Google publishes
+2. **Quick Share.** It reaches the most people, as Android has it built in. Google publishes
    [message definitions](https://github.com/google/nearby/blob/main/sharing/proto/wire_format.proto).
-   It is third because the trial still relies on reverse-engineered behaviour and needs a real phone.
+   It is second because the trial still relies on reverse-engineered behaviour and needs a real phone.
    [Warpinator](https://github.com/linuxmint/warpinator) is cheaper and steadier but reaches fewer people.
 
 The order weighs people reached, work and how stable the protocol is. It is a judgement from reading:
-nothing here was run. Facts were read on 1 January 2027. Stars are GitHub stars, which are not a count
+apart from the tested rows, nothing here was run. Facts were read on 1 January 2027. Stars are GitHub stars, which are not a count
 of users. The rule for adding an app is in [adapter crates](adapter-crates.md#find-a-new-app).
 
 ## Already built or on trial
@@ -34,7 +30,7 @@ Only a test with the real program proves this.
 | App | Why it might work | Licence | Stars, last release | Adapter | Next |
 | --- | --- | --- | --- | --- | --- |
 | [wormhole-william](https://github.com/psanford/wormhole-william) | Speaks Magic Wormhole | MIT | 1.3k, v1.0.8, 2025-03-30 | `peerdrop-wormhole`, [tested](../protocol/compatibility/wormhole.md#the-rust-crate) | Done |
-| [DashBeam](https://github.com/tonyantony300/dashbeam) | Says sendme works with it | AGPL-3.0 | 10.8k, v0.7.4, 2026-12-18 | `peerdrop-sendme`, untested | Trial: first in the list above |
+| [DashBeam](https://github.com/tonyantony300/dashbeam) | Says sendme works with it | AGPL-3.0 | 10.8k, v0.7.4, 2026-12-18 | `peerdrop-sendme`, [tested by manual ticket](../protocol/compatibility/bridges.md#dashbeam-desktop-by-manual-ticket) | Done; not tested between two computers |
 | [Rymdport](https://github.com/Jacalz/rymdport) | Says it [speaks Magic Wormhole](https://github.com/Jacalz/rymdport#readme) | GPL-3.0 | 1.3k, v3.9.1, 2025-08-11 | `peerdrop-wormhole`, untested | Trial: cheap |
 | [nekodrop](https://github.com/zheznanohana/nekodrop) | Says it has LocalSend v2, as experimental | Not checked | 6.6k, release not checked | `peerdrop-localsend`, untested | Wait: its LocalSend part is experimental |
 
@@ -63,7 +59,7 @@ it has no row.
 
 ## What was not checked
 
-- No app was installed or run.
+- Apart from the tested rows, no app was installed or run.
 - The search was GitHub's most-starred file-transfer, file-sharing, AirDrop and Quick Share topics, a
   few name searches and crates.io. Apps that live elsewhere may be missing.
 - Server-upload and web file-server projects are left out.
