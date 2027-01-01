@@ -684,7 +684,7 @@ async fn check_once(home: &Home, id: &str) -> Result<Reply> {
     if record.outcome.as_deref() == Some("arrived") {
         return Ok(reply(Exit::Ok, "arrived"));
     }
-    let Ok(_claim) = home.claim(id) else {
+    let Ok(_claim) = home.lock(id) else {
         let running = reply(Exit::Unconfirmed, "running");
         return Ok(running.recover(id, Recovery::Check));
     };
@@ -771,11 +771,11 @@ async fn check_once(home: &Home, id: &str) -> Result<Reply> {
 pub async fn cancel(home: &Home, id: &str) -> Result<Reply> {
     let reply = |stopped: bool| Reply::ok(json!({ "id": id, "cancelled": stopped }));
     let known = home.load(id)?.is_some();
-    if known && home.claim(id).is_ok() {
+    if known && home.lock(id).is_ok() {
         return Ok(not_running(reply(false)));
     }
     home.say("cancel", id)?;
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     // Without a record, all there is to see is whether someone took the word.
     let over = || match known {
         true => home.lock(id).is_ok(),
@@ -823,11 +823,11 @@ pub async fn stop(
     let done = if wish.pause { "paused" } else { "cancelled" };
     let recovery = home.load(id)?.as_ref().map(Record::recovery);
     let (known, whole) = (recovery.is_some(), wish.items.is_empty());
-    if known && home.claim(id).is_ok() {
+    if known && home.lock(id).is_ok() {
         return Ok(not_running(Reply::ok(json!({ "id": id, done: false }))));
     }
     // Another command's wish may not be heard yet.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     wait_for(deadline, || (!home.has_word("stop", id)).then_some(())).await;
     home.take_word("stopped", id)?;
     home.say_this("stop", id, &wish)?;
@@ -836,9 +836,10 @@ pub async fn stop(
     let said = wait_for(deadline, || {
         // Looked at first: it answers before it ends.
         let ended = known && home.lock(id).is_ok();
-        let said = home.take_this::<Stopped>("stopped", id).transpose();
-        said.map(|said| said.map(Some))
-            .or_else(|| ended.then_some(Ok(None)))
+        match home.take_this::<Stopped>("stopped", id) {
+            Ok(None) if !ended => None,
+            said => Some(said),
+        }
     });
     let said = said.await.transpose()?;
     let Some(Some(said)) = said else {
@@ -870,7 +871,7 @@ pub async fn stop(
         return Ok(reply.with("items", wish.items));
     }
     if known {
-        wait_for(deadline, || home.claim(id).is_ok().then_some(())).await;
+        wait_for(deadline, || home.lock(id).is_ok().then_some(())).await;
     }
     Ok(match recovery {
         Some(action) => reply.recover(id, action),
@@ -879,12 +880,15 @@ pub async fn stop(
 }
 
 /// Looks every [`home::POLL`] until `found` gives something, or `deadline` is past.
-async fn wait_for<T>(deadline: Instant, mut found: impl FnMut() -> Option<T>) -> Option<T> {
+async fn wait_for<T>(
+    deadline: tokio::time::Instant,
+    mut found: impl FnMut() -> Option<T>,
+) -> Option<T> {
     loop {
         if let Some(found) = found() {
             return Some(found);
         }
-        if Instant::now() > deadline {
+        if tokio::time::Instant::now() > deadline {
             return None;
         }
         tokio::time::sleep(home::POLL).await;
@@ -2508,7 +2512,7 @@ async fn a_deadline_during_backoff_does_not_count_another_attempt() {
     assert_eq!(connections(dir.path()).unwrap()["timeout"], Fact::Number(2));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stopping_a_transfer_that_just_ended_does_not_deny_it_existed() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(Some(dir.path().to_owned())).unwrap();
@@ -2519,19 +2523,63 @@ async fn stopping_a_transfer_that_just_ended_does_not_deny_it_existed() {
         let ends = async {
             tokio::time::sleep(Duration::from_millis(500)).await;
             drop(claim);
+            // A second command sees the exit before the first one wakes up.
+            cancel(&home, &record.id).await.unwrap();
         };
         let asked = async {
-            let begun = Instant::now();
             let reply = if pause {
                 stop(&home, &record.id, Some(v2::PauseReason::UserPaused), vec![]).await
             } else {
                 cancel(&home, &record.id).await
             };
-            (reply.unwrap_or_else(|e| e), begun.elapsed())
+            reply.unwrap()
         };
-        let (((), (reply, took)),) = (tokio::join!(ends, asked),);
-        assert_eq!(reply.reason(), None, "{}", reply.line());
+        let ((), reply) = tokio::join!(ends, tokio::time::timeout(Duration::from_secs(5), asked));
+        let reply = reply.unwrap();
+        let done = if pause { "paused" } else { "cancelled" };
+        assert_eq!(reply.get(done), Some(&json!(false)));
         assert_eq!(reply.get("warnings").unwrap()[0]["reason"], "not_running");
-        assert!(took < Duration::from_secs(5), "{took:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn checking_an_ended_fetch_leaves_its_pause_reply_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(Some(dir.path().to_owned())).unwrap();
+    let mut record = local_record(Protocol::V2);
+    record.kind = Kind::Fetch;
+    home.save(&record).unwrap();
+    let id = &record.id;
+    let claim = home.claim(id).unwrap();
+    let pause = || stop(&home, id, Some(v2::PauseReason::UserPaused), vec![]);
+    let (reply, ()) = tokio::join!(pause(), async {
+        tokio::time::sleep(home::POLL / 2).await;
+        let items = Mutex::new(Some(HashMap::new()));
+        home.hear_stop(id, &items, &Canceller::default());
+        drop(claim);
+        check(&home, id, None).await.unwrap();
+        assert_eq!(pause().await.unwrap().get("paused"), Some(&json!(false)));
+    });
+    assert_eq!(reply.unwrap().get("paused"), Some(&json!(true)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopping_an_unresponsive_transfer_suggests_checking_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(Some(dir.path().to_owned())).unwrap();
+    let mut record = local_record(Protocol::V2);
+    record.id = "job".into();
+    home.save(&record).unwrap();
+    let _claim = home.claim("job").unwrap();
+    for word in ["cancel", "stop"] {
+        let reply = if word == "cancel" {
+            cancel(&home, "job").await
+        } else {
+            stop(&home, "job", Some(v2::PauseReason::UserPaused), vec![]).await
+        }
+        .unwrap_err();
+        assert_eq!(reply.reason(), Some("busy"));
+        assert_eq!(reply.get("next").unwrap()[0], "peerdrop check job");
+        assert!(!home.has_word(word, "job"));
     }
 }

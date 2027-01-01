@@ -82,11 +82,20 @@ struct Sent {
 }
 
 /// Sends a file with the command. Once a part came, it hears nothing more over
-/// its relay. The receiver does, also that the command leaves. If all of the
-/// `mib` came before that, as on a slow machine, it starts over with more.
-async fn send(attempts: &str, mib: u64) -> Sent {
+/// its relay. The receiver does, also that the command leaves.
+async fn send(attempts: &str) -> Sent {
     // SAFETY: each test here sets the same value, before it starts anything.
     unsafe { std::env::set_var("PEERDROP_TEST_LOOPBACK", "relays") };
+    for mib in [4, 16, 64] {
+        if let Some(sent) = try_send(attempts, mib).await {
+            return sent;
+        }
+    }
+    panic!("every file arrived before the relay cut");
+}
+
+/// Try a larger file only if this one arrived before the cut.
+async fn try_send(attempts: &str, mib: u64) -> Option<Sent> {
     let first = Relay::start(Way::Late(Duration::from_millis(20))).await;
     let other = Relay::start(Way::Closed).await;
     let certificates = [&first, &other].map(|r| r.servers.certificate.as_str());
@@ -122,7 +131,7 @@ async fn send(attempts: &str, mib: u64) -> Sent {
     other.set(Way::Open);
     // Only a receiver with relays of volunteers names a second one itself.
     link.relays.push(other.url.clone());
-    tokio::spawn({
+    let serving = tokio::spawn({
         let (node, host) = (node.clone(), host.clone());
         async move { node.serve(host).await }
     });
@@ -154,22 +163,30 @@ async fn send(attempts: &str, mib: u64) -> Sent {
         assert!(begun.elapsed() < SOON, "no part came");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let cut = Instant::now();
     // The other relay is the faster one, so a new measurement leads there.
     let url = other.url.parse::<iroh::RelayUrl>().unwrap();
     let config = Arc::new(url.clone().into());
     node.endpoint().insert_relay(url, config).await;
-    while node.link(Mode::Push, None).await.relays.first() != Some(&other.url) {
+    while !sending.is_finished()
+        && node.link(Mode::Push, None).await.relays.first() != Some(&other.url)
+    {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    if sending.is_finished() || at("inbox/big").exists() {
-        sending.await.unwrap();
-        return Box::pin(send(attempts, 4 * mib)).await;
+    let late = sending.is_finished() || kept(&host.folder) >= mib * MIB;
+    let cut = Instant::now();
+    if !late {
+        first.set(Way::LaterDeaf(before));
     }
-    first.set(Way::LaterDeaf(before));
     let output = sending.await.unwrap();
-    println!("ended {:?} after the cut", cut.elapsed());
     let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    if late {
+        serving.abort();
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["state"], "arrived", "{reply}");
+        println!("{mib} MiB arrived before the cut");
+        return None;
+    }
+    println!("ended {:?} after the cut", cut.elapsed());
     if reply["ok"] == true {
         assert_eq!(reply["state"], "arrived", "{reply}");
         assert!(reply["resumed_bytes"].as_u64() > Some(0), "{reply}");
@@ -177,17 +194,17 @@ async fn send(attempts: &str, mib: u64) -> Sent {
         assert!(std::fs::read(at("inbox/big")).unwrap() == content);
     }
     let first_end = host.ends.lock().unwrap().first().cloned();
-    Sent {
+    Some(Sent {
         reply,
         said: String::from_utf8(output.stderr).unwrap(),
         first_end: first_end.unwrap_or_default(),
         kept: kept(&host.folder),
-    }
+    })
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_send_goes_on_over_the_other_relay() {
-    let sent = send("3", 4).await;
+    let sent = send("3").await;
     assert_eq!(sent.reply["ok"], true, "{}", sent.reply);
     assert!(sent.said.contains("attempt 2 follows"), "{}", sent.said);
     assert!(!sent.said.contains("attempt 3 follows"), "{}", sent.said);
@@ -195,8 +212,7 @@ async fn a_send_goes_on_over_the_other_relay() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn one_attempt_ends_with_a_lost_connection_that_can_be_retried() {
-    // It ends at the cut, so a large file takes no longer.
-    let sent = send("1", 64).await;
+    let sent = send("1").await;
     assert_eq!(sent.reply["reason"], "connection_lost", "{}", sent.reply);
     assert_eq!(sent.reply["next"][0], "peerdrop retry big");
     assert!(sent.kept >= MIB);
