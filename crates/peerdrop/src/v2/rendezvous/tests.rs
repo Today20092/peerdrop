@@ -267,8 +267,12 @@ impl Ring {
     }
 
     async fn find(&self) -> Result<Link, MeetError> {
+        self.find_with(&Names::default()).await
+    }
+
+    async fn find_with(&self, names: &Names) -> Result<Link, MeetError> {
         let code = Code::parse_ring("417-829-361-abandon-zebra-useful").unwrap();
-        self.volunteers.find(&code, &OWN).await
+        self.volunteers.find(&code, &OWN, names).await
     }
 
     /// The relays of hints that were looked up.
@@ -418,7 +422,8 @@ fn nothing_that_is_shown_holds_a_part_of_a_code() {
         E::BadHint,
         E::OneNetwork,
         E::NotAllowed,
-        E::LastingKey,
+        E::WrongNode,
+        E::Proxy,
         E::NoWay,
         E::TooFewVolunteers,
     ] {
@@ -480,7 +485,85 @@ async fn a_hint_that_leads_home_is_refused() {
         .as_mut()
         .unwrap()
         .insert("relay.example".into(), leads);
-    assert!(ring.find().await.is_ok());
+    let names = Names::default();
+    assert!(ring.find_with(&names).await.is_ok());
+    let url = "https://relay.example/".parse::<iroh::RelayUrl>().unwrap();
+    let leads = names.resolver().resolve_host(&url, false, MINUTE).await;
+    assert_eq!(leads.unwrap(), IpAddr::from([1, 2, 3, 4]));
+}
+
+#[tokio::test]
+async fn a_meeting_checks_each_relay_name_once_even_on_retry() {
+    let ways = "r=https://relay.example/&r=https://RELAY.example.:7443/";
+    let mut ring = Ring::of(vec![says(&hints(ways))]).await;
+    let world = ring.volunteers.world.test.as_mut().unwrap();
+    let first = IpAddr::from([1, 2, 3, 4]);
+    let answers = world.names.as_mut().unwrap();
+    answers.insert("relay.example".into(), vec![first]);
+    answers.insert("RELAY.example.".into(), vec![[5, 6, 7, 8].into()]);
+    let names = Names::default();
+    let retry = names.clone();
+    tokio::try_join!(ring.find_with(&names), ring.find_with(&retry)).unwrap();
+    ring.find_with(&names).await.unwrap();
+    assert_eq!(ring.relays_looked_up(), ["relay.example"]);
+    let url = "https://relay.example/".parse().unwrap();
+    let leads = names.resolver().resolve_host(&url, false, MINUTE).await;
+    assert_eq!(leads.unwrap(), first);
+}
+
+/// A proxy would look the name up again, and could be led home.
+#[tokio::test]
+async fn behind_a_proxy_no_relay_of_a_hint_is_used() {
+    let proxy = "http://127.0.0.1:1/".parse().unwrap();
+    let names = Names::new(&[], Some(&proxy));
+    let ring = Ring::of(vec![says(&hints("r=https://relay.example/"))]).await;
+    assert_eq!(ring.find_with(&names).await.unwrap_err(), MeetError::Proxy);
+    let both = hints("r=https://relay.example/&a=1.2.3.4:4000");
+    let beside = Ring::of(vec![says(&both)]).await;
+    let link = beside.find_with(&names).await.unwrap();
+    assert_eq!((link.relays.len(), link.addrs.len()), (0, 1));
+    for ring in [ring, beside] {
+        assert_eq!(ring.relays_looked_up(), [] as [&str; 0]);
+    }
+}
+
+#[tokio::test]
+async fn a_node_for_a_meeting_has_no_lookup_service_and_only_a_new_key() {
+    use crate::v2::RoutePolicy;
+    use crate::{Node, NodeOptions};
+
+    let meeting = |route_policy| NodeOptions {
+        internet: true,
+        route_policy,
+        meeting: true,
+        ..NodeOptions::default()
+    };
+    for wrong in [
+        meeting(RoutePolicy::LocalOnly),
+        meeting(RoutePolicy::PrivateOnly),
+        NodeOptions {
+            internet: false,
+            ..meeting(RoutePolicy::Auto)
+        },
+        NodeOptions {
+            key: Some([9; 32]),
+            ..meeting(RoutePolicy::Auto)
+        },
+    ] {
+        assert!(wrong.check().is_err(), "{wrong:?}");
+    }
+    meeting(RoutePolicy::Auto).check().unwrap();
+    let node = Node::start(meeting(RoutePolicy::DirectOnly)).await.unwrap();
+    let services = node.endpoint().address_lookup().unwrap();
+    assert_eq!(services.len(), 0);
+    let code = Code::parse_ring("417-829-361-abandon-zebra-useful").unwrap();
+    let nobody = Volunteers::new(&[]);
+    let error = node.find_code(&code, &nobody).await.unwrap_err();
+    assert_eq!(error, MeetError::NotFound);
+    services.add(iroh::address_lookup::memory::MemoryLookup::new());
+    let error = node.find_code(&code, &nobody).await.unwrap_err();
+    assert_eq!(error, MeetError::WrongNode);
+    node.close().await;
 }
 
 #[tokio::test]
@@ -523,12 +606,14 @@ fn only_entries_with_the_role_are_volunteers() {
 async fn a_code_of_one_network_asks_nobody() {
     let ring = Ring::of(vec![says(&hints("a=1.2.3.4:4000"))]).await;
     let near = Code::parse("417-abandon-zebra-useful").unwrap();
-    let error = ring.volunteers.find(&near, &OWN).await.unwrap_err();
+    let names = Names::default();
+    let error = ring.volunteers.find(&near, &OWN, &names);
+    let error = error.await.unwrap_err();
     assert_eq!(error, MeetError::OneNetwork);
     assert_eq!(ring.asked(), [] as [usize; 0]);
 }
 
-/// A policy comes before everything, and then the key of the node.
+/// A policy comes before everything, and then what the node was made for.
 #[tokio::test]
 async fn a_node_refuses_before_it_asks() {
     use crate::v2::RoutePolicy;
@@ -543,8 +628,9 @@ async fn a_node_refuses_before_it_asks() {
             true,
             RoutePolicy::DirectOnly,
             Some([9; 32]),
-            MeetError::LastingKey,
+            MeetError::WrongNode,
         ),
+        (true, RoutePolicy::DirectOnly, None, MeetError::WrongNode),
     ] {
         let options = NodeOptions {
             key,

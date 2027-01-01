@@ -89,13 +89,24 @@ pub struct NodeOptions {
     /// experiment without an outside review, off unless a person turns it on.
     #[cfg(feature = "lan-tcp")]
     pub lan_tcp: bool,
+    /// For one meeting by a code across networks (v2 §11.12), and nothing else:
+    /// [`Node::find_code`] and [`Node::show_code`] take no other node. It has a
+    /// new key, so `key` stays empty, and no lookup service hears of it or is
+    /// asked: it finds no peer by its key alone. It reaches the relay of a hint
+    /// only at the addresses that were checked. Only under `auto` and
+    /// `direct_only`. An experiment without an outside review, off unless a
+    /// person turns it on.
+    #[cfg(feature = "unstable-rendezvous")]
+    pub meeting: bool,
 }
 
 /// Without the key, which is a secret.
 impl std::fmt::Debug for NodeOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("NodeOptions")
-            .field("internet", &self.internet)
+        let mut all = f.debug_struct("NodeOptions");
+        #[cfg(feature = "unstable-rendezvous")]
+        all.field("meeting", &self.meeting);
+        all.field("internet", &self.internet)
             .field("route_policy", &self.route_policy)
             .field("private", &self.private)
             .field("volunteers", &self.volunteers.len())
@@ -133,6 +144,17 @@ impl NodeOptions {
                     .into(),
             ));
         }
+        #[cfg(feature = "unstable-rendezvous")]
+        if self.meeting {
+            let asks = auto || self.internet && self.route_policy == RoutePolicy::DirectOnly;
+            if !asks || self.key.is_some() {
+                return Err(Error::Invalid(
+                    "a meeting by volunteers takes a new key, and the route policy `auto` or \
+                     `direct_only`"
+                        .into(),
+                ));
+            }
+        }
         self.volunteers()?;
         // Authorities alone may go with them: a group's own, or a test's.
         let for_volunteers = !self.volunteers.is_empty()
@@ -165,9 +187,9 @@ pub struct Node {
     endpoint: Endpoint,
     proxy_warning: Option<&'static str>,
     internet: bool,
-    /// Whether the key was made for this node, and nobody knows it elsewhere.
+    /// What a node for one meeting may look up. Its key is new.
     #[cfg(feature = "unstable-rendezvous")]
-    new_key: bool,
+    meeting: Option<v2::rendezvous::Names>,
     route: Ours,
     /// The relays that were named for this node, in their order: its own, or
     /// those of volunteers. Not the public ones.
@@ -319,7 +341,7 @@ impl Node {
             builder = private.apply(builder, &relays)?;
         } else if !volunteers.is_empty() {
             let authorities = private.certificates()?;
-            let map = RelayMap::from_iter(volunteers);
+            let map = RelayMap::from_iter(volunteers.iter().cloned());
             builder = builder.relay_mode(RelayMode::Custom(map));
             if !authorities.is_empty() {
                 let trusted = iroh::tls::CaTlsConfig::embedded().with_extra_roots(authorities);
@@ -349,6 +371,24 @@ impl Node {
             Proxy::Invalid => (None, Some("unusable")),
             Proxy::Direct => (None, None),
         };
+        #[cfg(feature = "unstable-rendezvous")]
+        let meeting = options.meeting.then(|| {
+            let own = match (relayless, volunteers.is_empty()) {
+                (true, _) => Vec::new(),
+                (_, false) => volunteers.clone(),
+                _ => iroh::endpoint::default_relay_mode().relay_map().urls(),
+            };
+            v2::rendezvous::Names::new(&own, relay_proxy.as_ref())
+        });
+        #[cfg(feature = "unstable-rendezvous")]
+        let resolver = meeting.as_ref().map(v2::rendezvous::Names::resolver);
+        #[cfg(not(feature = "unstable-rendezvous"))]
+        let resolver: Option<iroh::dns::DnsResolver> = None;
+        if let Some(resolver) = &resolver {
+            builder = builder
+                .clear_address_lookup()
+                .dns_resolver(resolver.clone());
+        }
         builder = builder
             .secret_key(key.unwrap_or_else(SecretKey::generate))
             .addr_filter(crate::private::no_secrets())
@@ -386,13 +426,18 @@ impl Node {
             tcp: None,
             follow: (map.len() > 1).then(|| follow_home(&endpoint, map, doubt.clone())),
             doubt,
-            dialer: Dialer::with_relays(endpoint.clone(), options.private.clone(), relay_proxy),
+            dialer: Dialer::with_relays(
+                endpoint.clone(),
+                options.private.clone(),
+                relay_proxy,
+                resolver,
+            ),
             warm: Arc::default(),
             endpoint,
             proxy_warning,
             internet: options.internet,
             #[cfg(feature = "unstable-rendezvous")]
-            new_key: options.key.is_none(),
+            meeting,
             named,
             route: Ours {
                 policy,
@@ -670,7 +715,8 @@ impl Node {
         code: &v2::Code,
         volunteers: &v2::rendezvous::Volunteers,
     ) -> Result<Link, v2::rendezvous::MeetError> {
-        volunteers.find(code, &self.may_meet()?).await
+        let (own, names) = self.may_meet()?;
+        volunteers.find(code, &own, names).await
     }
 
     /// Makes a code that works for `lifetime`, at most an hour, and has
@@ -692,23 +738,27 @@ impl Node {
         volunteers: &v2::rendezvous::Volunteers,
         lifetime: Duration,
     ) -> Result<v2::rendezvous::Shown, v2::rendezvous::MeetError> {
-        let own = self.may_meet()?;
+        let (own, _) = self.may_meet()?;
         let link = self.link(Mode::Push, None).await;
         volunteers.show(&link, state, &own, lifetime).await
     }
 
-    /// The key of this node, if it may ask volunteers.
+    /// The key of this node and its names, if it may ask volunteers.
     #[cfg(feature = "unstable-rendezvous")]
-    fn may_meet(&self) -> Result<[u8; 32], v2::rendezvous::MeetError> {
+    fn may_meet(&self) -> Result<([u8; 32], &v2::rendezvous::Names), v2::rendezvous::MeetError> {
         use v2::rendezvous::MeetError;
 
         if self.routes().public_lookup != v2::Services::All {
             return Err(MeetError::NotAllowed);
         }
-        if !self.new_key {
-            return Err(MeetError::LastingKey);
-        }
-        Ok(self.endpoint.secret_key().to_bytes())
+        // An app may have added one since. It could name a relay that nobody checked.
+        let asks = self
+            .endpoint
+            .address_lookup()
+            .is_ok_and(|all| !all.is_empty());
+        let names = self.meeting.as_ref().filter(|_| !asks);
+        let names = names.ok_or(MeetError::WrongNode)?;
+        Ok((self.endpoint.secret_key().to_bytes(), names))
     }
 
     /// Asks who is behind `link`, over PeerDrop v2, without starting anything
@@ -1517,6 +1567,7 @@ mod tests {
             internet: true,
             route_policy: RoutePolicy::DirectOnly,
             lan_tcp: true,
+            meeting: true,
             ..NodeOptions::default()
         };
         let first = Node::start_udp(&options, None, None).await.unwrap();

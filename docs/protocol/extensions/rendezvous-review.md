@@ -286,13 +286,13 @@ hears `crowded` and asks the other person for a new code; the listener learns it
 its code ends. A volunteer also cannot tell a stranger from the right caller after a restart, whose secret
 is new. So a program says "this code was already asked for", and not that somebody else did it.
 
-**A relay in a hint is looked up twice:** once for the check that its addresses are public, and again when
-the transport dials it. A name that changes in between still leads the caller to another address. The
-transport then asks that address for a certificate of the relay's name. So a stranger can gain one TLS
-handshake towards an inner address of the caller's network, with no byte of a file, and reads nothing back.
-It takes a person who typed a code, and only the relays of the one hint that is used are looked up. They
-never become relays of the device itself, and go with the key of the meeting. **Open before this may be on by
-default or promoted:** the transport connects to the address that was checked.
+**A relay in a hint keeps its checked addresses for the meeting.** The caller checks that every
+address is public. The Rust transport uses only those addresses, even on a retry or after a network
+change, and checks the certificate against the relay's name. With a relay proxy the caller drops
+the hint's relays. The Python peer checks the names but uses only direct paths. Neither peer uses
+a service that finds devices by their keys. Once connected, peers can still suggest addresses for
+UDP tests, including private addresses, before proving the words ([§11.12](../peerdrop-v2.md#1112-meeting-by-code-across-networks-x-rendezvous)).
+
 On a private service, the group access token restricts lookups to group members.
 
 A bad node can also refuse, delay, or return a wrong hint. A wrong hint cannot pass the words

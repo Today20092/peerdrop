@@ -258,8 +258,17 @@ async def find(peer, code: Code, entries, world=None):
             raise Lost("this code was already asked for; make a new one")
         raise Lost("no volunteer knows this code")
     link = rules.read_hint(hints.pop(), world.public)
-    for relay in link.relays:
-        addresses = await world.resolve(*rules.relay_name(relay))
-        if not addresses or not all(map(world.public, addresses)):
-            raise ValueError("the hint names a relay at an address that is not public")
+    # This peer never dials a relay. It only needs the names to avoid another lookup on a retry (§11.12).
+    async with peer._checking_relays:
+        checked = set()
+        for relay in link.relays:
+            name, port = rules.relay_name(relay)
+            name = name.lower()
+            if name in checked or name in peer._checked_relays:
+                continue
+            addresses = await world.resolve(name, port)
+            if not addresses or not all(map(world.public, addresses)):
+                raise ValueError("the hint names a relay at an address that is not public")
+            checked.add(name)
+        peer._checked_relays.update(checked)
     return link

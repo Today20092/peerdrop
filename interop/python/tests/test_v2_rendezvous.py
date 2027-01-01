@@ -15,7 +15,7 @@ from jsonschema import Draft202012Validator
 from nacl.signing import SigningKey
 
 from peerdrop_py import rendezvous
-from peerdrop_py.peer import Peer
+from peerdrop_py.peer import Peer, Store
 from peerdrop_py.rules import Lost, Malformed
 from peerdrop_py.v2 import capability, relays
 from peerdrop_py.v2 import rendezvous as rules
@@ -501,6 +501,25 @@ def test_a_hint_that_leads_into_a_network_at_home_is_refused(tmp_path):
                 world.names |= names
                 with pytest.raises(ValueError, match="not public"):
                     await rendezvous.find(b, code, entries(volunteers), world)
+
+    run(go())
+
+
+def test_a_meeting_checks_each_relay_name_once_even_on_retry(tmp_path):
+    async def go():
+        endpoint = SimpleNamespace(id=lambda: SimpleNamespace(to_bytes=lambda: bytes(32)))
+        peer = Peer(endpoint, Store(tmp_path))
+        peer.throwaway = secrets.token_bytes(32)
+        code = parse("1-2-3-able-able-able", ring=True)
+        ways = "r=https://relay.example/&r=https://RELAY.example.:7443/"
+        hint = f"peerdrop://v2/{'cd' * 32}?m=push&{ways}"
+        volunteers = ring(1, wrong={"type": "x-rendezvous_hint", "hint": hint, "seconds": 9})
+        async with World(volunteers).running() as world:
+            world.names["relay.example"] = "1.2.3.4"
+            await rendezvous.find(peer, code, entries(volunteers), world)
+            del world.names["relay.example"]
+            await rendezvous.find(peer, code, entries(volunteers), world)
+            assert world.asked.count("relay.example") == 1
 
     run(go())
 
