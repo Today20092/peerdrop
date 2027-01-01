@@ -178,6 +178,10 @@ pub(super) enum Asked<T> {
     Lost,
 }
 
+/// Announce acceptance and keep the use only once the delivery is on disk.
+pub(super) type ConfirmGrant =
+    Box<dyn FnOnce(&dyn Host) -> (Arc<grants::Covered>, Accepted) + Send>;
+
 /// What of an offer an earlier attempt brought.
 #[derive(Default)]
 pub(super) struct Here {
@@ -895,10 +899,9 @@ impl Serving<'_> {
             receive::tell(self.conn, self.control, offer, limits, &results).await?;
             return Ok(Handled::Over);
         }
-        let mut covered: Option<Arc<grants::Covered>> = None;
         // Nobody is asked about a proof: it brings nothing (§9.4).
-        let (accepted, take) = if take_idx.is_empty() {
-            (None, Vec::new())
+        let (accepted, confirm, take) = if take_idx.is_empty() {
+            (None, None, Vec::new())
         } else {
             // Only a stranger may be refused for being elsewhere (§9.1). One holds
             // no place while that is looked up.
@@ -924,16 +927,9 @@ impl Serving<'_> {
                     Asked::Lost => return Ok(Handled::Lost),
                 }
             };
-            let (taken, why) = match granted {
-                grants::Granted::Cover(by, accepted, take) => {
-                    covered = Some(by);
-                    (Some((accepted, take)), None)
-                }
-                grants::Granted::Ask(why) => (None, why),
-            };
-            let asked = match taken {
-                Some(taken) => Asked::Yes(taken),
-                None => {
+            let answer = match granted {
+                grants::Granted::Cover(yes, take) => (None, Some(yes), take),
+                grants::Granted::Ask(why) => {
                     let taking = self.take(
                         offer,
                         negotiated,
@@ -944,23 +940,23 @@ impl Serving<'_> {
                         &here,
                         why,
                     );
-                    taking.await?
+                    match taking.await? {
+                        Asked::Yes((accepted, take)) => (Some(accepted), None, take),
+                        Asked::No(reason) => return Ok(Handled::Declined(reason)),
+                        Asked::Withdrawn => return Ok(Handled::Over),
+                        Asked::Lost => return Ok(Handled::Lost),
+                    }
                 }
             };
             drop(question);
-            match asked {
-                Asked::Yes((accepted, take)) => (Some(accepted), take),
-                Asked::No(reason) => return Ok(Handled::Declined(reason)),
-                Asked::Withdrawn => return Ok(Handled::Over),
-                Asked::Lost => return Ok(Handled::Lost),
-            }
+            answer
         };
         drop(take_idx);
         // On disk before `accept` leaves, so that after a crash a retry matches
         // and the use stays spent (§8.4, §9.3).
         let snapshot = offer.snapshot().map(str::to_owned);
         // Who said yes stays with the delivery: a person's yes ends the grant's.
-        let by_grant = accepted.as_ref().map(|_| covered.is_some());
+        let by_grant = (!take.is_empty()).then_some(confirm.is_some());
         let about = (scope, snapshot);
         let mut journal = if take.len() == offer.items.len() {
             state.journal_of(&key, &peer, offer.delivery(), &take, about, by_grant)?
@@ -971,6 +967,13 @@ impl Serving<'_> {
         if let Some(reserved) = &mut reserved {
             reserved.spend(&take)?;
         }
+        let (covered, accepted) = match confirm {
+            Some(confirm) => {
+                let (by, yes) = confirm(self.host);
+                (Some(by), Some(yes))
+            }
+            None => (None, accepted),
+        };
         let counted = accepted.as_ref().map(|accepted| Counted {
             inner: &*accepted.destination,
             allowance: reserved.as_ref().and_then(Reservation::allowance),
