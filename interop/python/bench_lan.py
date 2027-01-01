@@ -29,7 +29,7 @@ class Receiver(Peer):
     allowed: frozenset[str] = frozenset()
 
     async def open_to(self, peer, conn, within=None, unlisted=None):
-        return peer in self.allowed and await super().open_to(peer, conn, within)
+        return peer in self.allowed and await super().open_to(peer, conn, within, unlisted)
 
     async def connected(self, session, first):
         if session.negotiated.peer_id not in self.allowed:

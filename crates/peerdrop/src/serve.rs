@@ -145,17 +145,18 @@ pub(crate) async fn find_late_path(
     listed: impl Fn() -> bool,
     gone: impl Future,
 ) -> bool {
+    let deadline = Instant::now() + NO_PATH;
     if find_local_path(nearby).await {
         return true;
     }
     if cfg!(target_family = "wasm") || listed() {
         return false;
     }
-    let found = n0_future::time::timeout(NO_PATH - LOCAL_PATH, nearby.wait_for(|found| *found));
     tokio::select! {
         biased;
-        found = found => matches!(found, Ok(Ok(_))),
         _ = gone => false,
+        _ = n0_future::time::sleep_until(deadline) => false,
+        found = nearby.wait_for(|found| *found) => found.is_ok(),
     }
 }
 
@@ -1354,5 +1355,12 @@ mod tests {
         assert_eq!(waited(None, false, None).await, (false, 15));
         // One that left holds its place no longer.
         assert_eq!(waited(None, false, Some(9)).await, (false, 9));
+        // The first timer may only be polled again at 10 s on a busy receiver.
+        let (answer, ()) = tokio::join!(
+            biased;
+            waited(Some(17), false, None),
+            tokio::time::advance(Duration::from_secs(10)),
+        );
+        assert_eq!(answer, (false, 15));
     }
 }

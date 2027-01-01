@@ -795,16 +795,18 @@ class Peer:
             return False
         # iroh may move the next connection of a peer to another path at once, and looks for a
         # local one only every 5 s: so a local path counts for 6 s.
-        if conn in self._local or time.monotonic() - self._nearby.get(peer, -LOCAL_PATH) < LOCAL_PATH:
+        start = time.monotonic()
+        if conn in self._local or start - self._nearby.get(peer, -LOCAL_PATH) < LOCAL_PATH:
             return True
         within = LOCAL_PATH if within is None else within
         near = await reached(conn, within, lambda path: path == "lan_direct" or conn in self._local)
         if not near and unlisted and not conn.paths():
-            end = time.monotonic() + unlisted - within
-            while not (near := conn in self._local or route.local_now(conn)):
-                if time.monotonic() >= end or conn.close_reason() is not None:
+            end = start + unlisted
+            while (left := end - time.monotonic()) > 0 and conn.close_reason() is None:
+                if conn in self._local or route.local_now(conn):
+                    near = True
                     break
-                await asyncio.sleep(0.1)
+                await asyncio.sleep(min(0.1, left))
         if near:
             self._was_local(conn, peer)
         return near

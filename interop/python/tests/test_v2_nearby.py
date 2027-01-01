@@ -7,6 +7,7 @@ from typing import Any
 
 import ifaddr
 import pytest
+from bench_lan import Receiver
 from iroh import iroh_ffi as iroh
 from peerdrop_py import peer as peer_module
 from peerdrop_py.peer import Peer
@@ -141,16 +142,18 @@ def test_an_offer_whose_local_path_only_flashes_is_not_refused(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize(
-    ("listed", "local_after", "near", "waits"),
-    [(False, 8, True, 8), (False, None, False, 15), (True, 8, False, 6)],
+    ("listed", "local_after", "delay", "near", "waits"),
+    [(False, 8, 0, True, 8), (False, None, 0, False, 15), (True, 8, 0, False, 6), (False, 17, 4, False, 15)],
 )
 def test_a_peer_with_no_listed_path_gets_longer_to_show_a_local_one(
-    tmp_path, monkeypatch, listed, local_after, near, waits
+    tmp_path, monkeypatch, listed, local_after, delay, near, waits
 ):
     """Nothing listed says nothing of where the peer is (§9.1, #590). One elsewhere is refused after 6 s."""
 
     async def go():
-        peer = await Peer.open(tmp_path)
+        endpoint = SimpleNamespace(id=lambda: SimpleNamespace(to_bytes=lambda: bytes(32)))
+        peer = Receiver(endpoint, peer_module.Store(tmp_path))
+        peer.allowed = frozenset({"them"})
         now = start = 1000.0
         conn: Any = Conn()
         vpn = conn.paths()
@@ -160,7 +163,7 @@ def test_a_peer_with_no_listed_path_gets_longer_to_show_a_local_one(
             now += seconds
 
         async def reached(conn, within, allowed):  # its own waiting, on this clock
-            await sleep(within)
+            await sleep(within + delay)
             return any(allowed(route.kind(p.remote_addr, p.is_ip)) for p in conn.paths())
 
         def paths():
@@ -174,7 +177,6 @@ def test_a_peer_with_no_listed_path_gets_longer_to_show_a_local_one(
             fake.setattr(peer_module.asyncio, "sleep", sleep)
             assert await peer.open_to("them", conn, unlisted=peer_module.NO_PATH) is near
         assert now - start == pytest.approx(waits, abs=0.2)
-        await peer.endpoint.close()
 
     run(go())
 
