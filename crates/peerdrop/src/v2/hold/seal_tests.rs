@@ -30,6 +30,7 @@ fn local_files() {
         2,
         3,
         4,
+        5,
         BLOCK - 1,
         BLOCK,
         BLOCK + 1,
@@ -234,6 +235,25 @@ fn roundtrip(size: u64) {
             after.hold_due(&s, id, past).unwrap().unwrap().1.unwrap().op,
             "stop"
         );
+    } else if size == 5 {
+        // The answer to a commit comes after the person stopped the file.
+        sender.hold_uploaded(id).unwrap();
+        let commit = sender.hold_commit(&s, id, now, false).unwrap().unwrap();
+        assert!(sender.stop_hold(id).unwrap());
+        assert!(sender.hold_commit(&s, id, now, false).unwrap().is_none());
+        let mut held = HoldMessage::about("commit", id, &s, "held");
+        held.expires_at_ms = Some(wanted - 100);
+        held.upload_id = commit.upload_id.clone();
+        held.sealed_blake3 = commit.sealed_blake3.clone();
+        let late = sender.hold_heard(&commit, &held, now).unwrap().unwrap();
+        assert_eq!(late.state, HoldState::Stopping);
+        let stop = sender.hold_due(&s, id, now).unwrap().unwrap().1.unwrap();
+        let stopped = HoldMessage::about("stop", id, &s, "stopped");
+        let gone = sender.hold_heard(&stop, &stopped, now).unwrap().unwrap();
+        assert_eq!(gone.state, HoldState::Gone);
+        assert!(sender.hold_heard(&commit, &held, now).unwrap().is_none());
+        let after = sender.hold_placement(id).unwrap().unwrap();
+        assert_eq!(after.state, HoldState::Gone);
     } else if size == 2 * BLOCK {
         use tokio::io::AsyncReadExt;
         let state = std::sync::Arc::new(sender);

@@ -88,11 +88,15 @@ impl Device {
 
     /// As `examples/pair.rs` leaves it.
     fn paired_with(&self, others: [&Self; 2]) {
-        let state = State::new(Files::open(self.home.path().join("state")).unwrap());
         for other in others {
-            let link = Link::new(other.id.clone(), Mode::Push);
-            state.import_paired(link, &other.id[..8], 1).unwrap();
+            self.paired_at(Link::new(other.id.clone(), Mode::Push));
         }
+    }
+
+    fn paired_at(&self, link: Link) {
+        let state = State::new(Files::open(self.home.path().join("state")).unwrap());
+        let label = link.peer[..8].to_owned();
+        state.import_paired(link, &label, 1).unwrap();
     }
 
     fn args<'a>(&'a self, args: &[&'a str]) -> Vec<&'a str> {
@@ -160,10 +164,12 @@ fn text(path: &Path) -> &str {
 fn a_file_goes_through_the_holder_or_straight() {
     let (r, s, h) = (Device::new(1), Device::new(2), Device::new(3));
     r.paired_with([&s, &h]);
-    s.paired_with([&r, &h]);
     h.paired_with([&r, &s]);
     let holding = h.run(&["keep", "100000000"]);
     let to_h = holding.next()["link"].as_str().unwrap().to_owned();
+    // The sender knows where the holder is, so that its id is enough.
+    s.paired_at(peerdrop::v2::link::parse(&to_h).unwrap());
+    s.paired_at(Link::new(r.id.clone(), Mode::Push));
     let bytes: Vec<u8> = (0..300_000_u32).map(|i| (i % 251) as u8).collect();
     let first = s.file("first.bin", &bytes);
 
@@ -177,7 +183,7 @@ fn a_file_goes_through_the_holder_or_straight() {
     assert_eq!(giving.last()["given_to"], *s.id);
 
     // The sender hands it over, and its process ends. The recipient is away.
-    let sent = s.run(&["send", text(&first), &to_h, &r.id]).last();
+    let sent = s.run(&["send", text(&first), &h.id, &r.id]).last();
     assert_eq!(sent["placement"], "held", "{sent}");
     assert_eq!(sent["outcome"], "open");
     assert_eq!(sent["may_disconnect"], true);

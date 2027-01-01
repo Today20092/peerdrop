@@ -10,19 +10,22 @@
 //!
 //!   keep MAX_BYTES                         the holder: keeps files for paired senders
 //!   choose SENDER HOLDER                   the recipient: lets SENDER use HOLDER
-//!   meet RECIPIENT_LINK                    the sender: takes that permission
-//!   send FILE HOLDER_LINK RECIPIENT        the sender: hands a copy to the holder
-//!   send FILE HOLDER_LINK RECIPIENT_LINK --direct    and tries the recipient itself
-//!   receive HOLDER_LINK [--yes]            the recipient: picks up, asks before it saves
-//!   status [LINK]                          the sender: asks that peer first, if given
-//!   stop HOLD_ID [HOLDER_LINK]             the sender: takes the copy back
+//!   meet RECIPIENT                         the sender: takes that permission
+//!   send FILE HOLDER RECIPIENT [--direct]  the sender: hands a copy to the holder, and
+//!                                          with --direct tries the recipient itself
+//!   receive HOLDER [--yes]                 the recipient: picks up, asks before it saves
+//!   status [DEVICE]                        the sender: asks that device first, if given
+//!   stop HOLD_ID [HOLDER]                  the sender: takes the copy back
 //! ```
 //!
 //! First pair every two of the three devices with `examples/pair.rs` and the same
-//! HOME. `keep`, `choose` and `receive` print the link of their device. It holds
-//! no token. Every verb takes `--local`: no relay and no lookup, only the
-//! addresses in the links. If a `send` breaks off, run the same command again: it
-//! goes on where it was, once the holder saw that the old connection is gone.
+//! HOME. `keep`, `choose` and `receive` print the id and the link of their device,
+//! and a device can be named by either. The link holds no token, and says where
+//! the device is now. An id leads to where a lookup on the internet finds it.
+//! Every verb takes `--local`: no relay and no lookup. Then use the link that the
+//! running program printed, as an id leads only to where the device was when the
+//! two paired. If a `send` breaks off, run the same command again: it goes on where
+//! it was, once the holder saw that the old connection is gone.
 //!
 //! Two answers, which an app should show apart:
 //!
@@ -74,8 +77,7 @@ const WEEK_MS: u64 = 7 * 86_400_000;
 const LARGEST: u64 = 1 << 40;
 
 enum Role {
-    /// The most bytes it keeps for others.
-    Holder(u64),
+    Holder,
     /// The sender that waits for its permission.
     Giver(String),
     Recipient {
@@ -193,7 +195,7 @@ impl Host for App {
     fn connected(&self, session: Persistent) {
         let peer = session.negotiated().peer().to_string();
         match &self.role {
-            Role::Holder(_) => {
+            Role::Holder => {
                 tokio::spawn(bring(self.state.clone(), session, peer));
             }
             Role::Giver(sender) if *sender == peer => {
@@ -215,7 +217,7 @@ impl Host for App {
 
     /// The holder. The library made its own checks, and counts the room again.
     fn hold(&self, request: HoldRequest) -> BoxFuture<HoldAnswer> {
-        let known = request.known && matches!(self.role, Role::Holder(_));
+        let known = request.known && matches!(self.role, Role::Holder);
         Box::pin(async move {
             match known {
                 true => HoldAnswer::Allow {
@@ -226,13 +228,8 @@ impl Host for App {
         })
     }
 
-    /// shortcut: MAX_BYTES, as if the disk had them. An app asks its system how
-    /// much is free. A full disk ends the upload here, and the sender hears it.
     fn hold_free(&self) -> Option<u64> {
-        match self.role {
-            Role::Holder(most) => Some(most),
-            _ => None,
-        }
+        self.state.hold_free()
     }
 
     /// The recipient: a holder brings a file.
@@ -297,9 +294,12 @@ async fn bring(state: Arc<State>, session: Persistent, to: String) {
     }
 }
 
-/// The id of a peer from its link or its id. Only one that is paired: a link
-/// proves nothing about whose it is, so its key has to be one that we know.
-fn known(state: &State, text: &str) -> Res<(String, Option<Link>)> {
+/// A paired device by its id, and its link if the person gave that.
+type Known = (String, Option<Link>);
+
+/// The device that a person named by its link or its id. Only one that is paired:
+/// a link proves nothing about whose it is, so its key has to be one that we know.
+fn known(state: &State, text: &str) -> Res<Known> {
     let link = v2::link::parse(text).ok();
     let peer = link.as_ref().map_or(text, |link| &link.peer).to_owned();
     if state.paired(&peer)?.is_none() {
@@ -310,19 +310,18 @@ fn known(state: &State, text: &str) -> Res<(String, Option<Link>)> {
     Ok((peer, link))
 }
 
-fn known_link(state: &State, text: &str) -> Res<Link> {
-    let (_, link) = known(state, text)?;
-    Ok(link.ok_or("a link is needed here, not an id: `keep`, `choose` and `receive` print it")?)
-}
-
-/// Connects to a peer that [`known_link`] let through. The transport proves that
-/// the other side has the key of the link.
-///
-/// `Node::connect_paired` can't list an experiment, so this goes by the link.
-async fn connect(node: &Node, app: &Arc<App>, link: &Link) -> Res<Persistent> {
-    let me = profile();
-    let session = node.connect_v2_with(link, SOON, Some(&me), &[X_PEERDROP_HOLD]);
-    let session = session.await?;
+/// Connects to a device that [`known`] let through. The transport proves that the
+/// other side has its key. [`v2::Session::keep`] ends what is sent if the two are
+/// unpaired meanwhile, also where a link led there.
+async fn connect(node: &Node, app: &Arc<App>, (peer, link): &Known) -> Res<Persistent> {
+    let (me, lists) = (profile(), &[X_PEERDROP_HOLD]);
+    let session = match link {
+        Some(link) => node.connect_v2_with(link, SOON, Some(&me), lists).await?,
+        None => {
+            let session = node.connect_paired_with(&app.state, peer, SOON, Some(&me), lists);
+            session.await?
+        }
+    };
     if !session.negotiated().has(X_PEERDROP_HOLD) {
         session.close();
         return Err("the other device did not turn x-peerdrop-hold on".into());
@@ -478,13 +477,10 @@ async fn offer(at: Res<Persistent>, parcel: &Parcel, copy: &Canceller) -> &'stat
 async fn send(node: &Node, app: &Arc<App>, jobs: &Jobs, args: [&str; 3], direct: bool) -> Res<()> {
     let [file, holder, recipient] = args;
     let (state, me) = (&app.state, app.me());
-    let holder = known_link(state, holder)?;
-    let (recipient, there) = known(state, recipient)?;
-    let there = match direct {
-        true => Some(there.ok_or("--direct needs the recipient's link")?),
-        false => None,
-    };
-    let parcel = Parcel::of(Path::new(file), &recipient)?;
+    let holder = known(state, holder)?;
+    let there = known(state, recipient)?;
+    let recipient = &there.0;
+    let parcel = Parcel::of(Path::new(file), recipient)?;
     let delivery = &parcel.item.delivery_id;
     let snapshot = Snapshot {
         // shortcut: nobody may change the file until it is held. The time and the
@@ -509,8 +505,8 @@ async fn send(node: &Node, app: &Arc<App>, jobs: &Jobs, args: [&str; 3], direct:
         Some(p) if p.state == HoldState::Unconfirmed => {
             report(jobs, &p);
             let what = "the file may have arrived, so nothing was sent again. Run `status` with the \
-                        link of the recipient or the holder. To send it again all the same, \
-                        `stop` it first, with the link of the holder";
+                        recipient or the holder. To send it again all the same, `stop` it \
+                        first, with the holder";
             return Err(what.into());
         }
         // The holder has nothing of these any more, or never had all of it.
@@ -520,7 +516,7 @@ async fn send(node: &Node, app: &Arc<App>, jobs: &Jobs, args: [&str; 3], direct:
                 HoldState::Denied | HoldState::Expired | HoldState::Gone | HoldState::Withdrawn
             ) =>
         {
-            if p.holder != holder.peer {
+            if p.holder != holder.0 {
                 return Err("another holder has this file. Stop that one first".into());
             }
             p.hold_id
@@ -528,7 +524,7 @@ async fn send(node: &Node, app: &Arc<App>, jobs: &Jobs, args: [&str; 3], direct:
         _ => {
             let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
             let ends = u64::try_from(now)? + WEEK_MS;
-            let placed = state.place_hold_file(&me, &holder.peer, &recipient, &snapshot, ends)?;
+            let placed = state.place_hold_file(&me, &holder.0, recipient, &snapshot, ends)?;
             let none = "the recipient did not let this device use that holder. Run `choose` there \
                         and `meet` here";
             let hold_id = placed.ok_or(none)?.hold_id;
@@ -539,7 +535,7 @@ async fn send(node: &Node, app: &Arc<App>, jobs: &Jobs, args: [&str; 3], direct:
 
     let at_holder = connect(node, app, &holder).await?;
     let mut ended = "open";
-    if let Some(there) = there {
+    if direct {
         let (copy, over) = (Canceller::default(), Notify::new());
         let keep = async {
             let upload = at_holder.upload_hold(state, &app.key, &id, &snapshot, true, copy.token());
@@ -592,19 +588,19 @@ async fn send(node: &Node, app: &Arc<App>, jobs: &Jobs, args: [&str; 3], direct:
     }
 }
 
-/// The sender: asks the holder or the recipient at `link` about its files, or
-/// about the one with this id.
-async fn settle(node: &Node, app: &Arc<App>, link: &str, only: Option<&str>) -> Res<()> {
-    let link = known_link(&app.state, link)?;
-    let at = connect(node, app, &link).await?;
+/// The sender: asks the holder or the recipient `there` about its files, or about
+/// the one with this id.
+async fn settle(node: &Node, app: &Arc<App>, there: &str, only: Option<&str>) -> Res<()> {
+    let there = known(&app.state, there)?;
+    let at = connect(node, app, &there).await?;
     for placement in app.state.hold_placements()? {
         let id = &placement.hold_id;
         if only.is_some_and(|only| only != id) {
             continue;
         }
-        if placement.holder == link.peer {
+        if placement.holder == there.0 {
             at.settle_hold(&app.state, id).await?;
-        } else if placement.recipient == link.peer {
+        } else if placement.recipient == there.0 {
             at.hold_result(&app.state, id).await?;
         }
     }
@@ -667,7 +663,7 @@ async fn run() -> Res<()> {
     let state = Arc::new(State::new(Files::open(home.join("state"))?));
     let jobs = Jobs(home.join("holds"));
     let role = match (*verb, rest) {
-        ("keep", [most]) => Role::Holder(most.parse()?),
+        ("keep", [_]) => Role::Holder,
         ("choose", [sender, _]) => Role::Giver(known(&state, sender)?.0),
         ("receive", [_]) => Role::Recipient { yes },
         _ => Role::Sender,
@@ -717,19 +713,19 @@ async fn run() -> Res<()> {
             say(json!({ "given_to": sender }));
         }
         ("meet", [recipient]) => {
-            let there = known_link(&state, recipient)?;
+            let there = known(&state, recipient)?;
             let session = connect(&node, &app, &there).await?;
             // The recipient ends it once this device has the permission.
             let _ = tokio::time::timeout(SOON, session.closed()).await;
-            let holders = state.hold_permissions(&there.peer)?;
+            let holders = state.hold_permissions(&there.0)?;
             let holders: Vec<_> = holders.iter().map(|(_, p)| &p.holder).collect();
-            say(json!({ "recipient": there.peer, "holders": holders }));
+            say(json!({ "recipient": there.0, "holders": holders }));
         }
         ("send", &[file, holder, recipient]) => {
             send(&node, &app, &jobs, [file, holder, recipient], direct).await?;
         }
         ("receive", [holder]) => {
-            let holder = known_link(&state, holder)?;
+            let holder = known(&state, holder)?;
             let pick_up = async {
                 loop {
                     match connect(&node, &app, &holder).await {
@@ -746,23 +742,23 @@ async fn run() -> Res<()> {
             }
         }
         ("status", asked @ ([] | [_])) => {
-            if let [link] = asked {
-                settle(&node, &app, link, None).await?;
+            if let [there] = asked {
+                settle(&node, &app, there, None).await?;
             }
             for placement in state.hold_placements()? {
                 report(&jobs, &placement);
             }
         }
         ("stop", [hold_id, asked @ ..]) if asked.len() < 2 => {
-            if let [link] = asked {
-                known_link(&state, link)?;
+            if let [holder] = asked {
+                known(&state, holder)?;
             }
             if !state.stop_hold(hold_id)? {
                 return Err("nothing to stop with this id".into());
             }
             // It says `stopping` until the holder heard it, now or later.
-            if let [link] = asked
-                && let Err(error) = settle(&node, &app, link, Some(hold_id)).await
+            if let [holder] = asked
+                && let Err(error) = settle(&node, &app, holder, Some(hold_id)).await
             {
                 eprintln!("the holder: {error}");
             }
