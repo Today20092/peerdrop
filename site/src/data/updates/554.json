@@ -1,0 +1,21 @@
+{
+  "date": "2027-01-01",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "With two relays of your own, links survive when one stops",
+      "detail": "If you give a receiver two or more relays with --relay, a link now names the one in use and the next on your list. When one stops, the receiver moves within seconds and older links still work. Anyone with the link can read both addresses.",
+      "href": "/docs/commands#use-only-your-own-servers"
+    },
+    {
+      "kind": "fixed",
+      "title": "Setting the clock back keeps your newest unfinished file",
+      "detail": "After the clock of a computer was set back, PeerDrop could delete the file that broke off last and keep older ones. A retry then sent that file from the start."
+    },
+    {
+      "kind": "fixed",
+      "title": "Moving your key again after a failed move is safe",
+      "detail": "If the key store of your system stopped answering during \"peerdrop keys move\", a second try could lose the key later. The second try now uses a new entry."
+    }
+  ]
+}
