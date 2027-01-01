@@ -216,7 +216,7 @@ def test_python_finds_rust_after_a_stranger_took_the_first_code(tmp_path, built_
 
 
 NOBODY = "no volunteer knows this code"
-SEARCH = 14  # seconds: 10 for the volunteers, and 2 for each of two relays in a hint (§11.12)
+SEARCH = 10 + 1  # §11.12 lookup deadline plus local overhead. No hint means no relay names to check.
 CLOSE = 4 + 1  # seconds for one request to each, and for this computer
 
 
@@ -252,8 +252,10 @@ def test_python_finds_nothing_in_time_after_the_only_volunteer_died(tmp_path, bu
                     with pytest.raises(Lost, match=NOBODY):
                         await rendezvous.find(caller, code, [entry], world)
                     assert time.monotonic() - since < SEARCH
-                    # Rust got no offer, and no try of its code was spent.
                     assert says(rust, "end") == {"end": None}
+                    record = tmp_path / f"rust/state/code-{code.slot}.json"
+                    guesses = json.loads(record.read_bytes())["guesses"]
+                    assert guesses == 0
                     since = time.monotonic()
                     assert await asyncio.to_thread(says, rust, "stop") == {"closed": True}
                     assert time.monotonic() - since < CLOSE

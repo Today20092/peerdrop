@@ -350,7 +350,7 @@ then says nothing. Two real networks were not tried.
 
 | Lost | Who | Ends within | Measured | What the person reads |
 | --- | --- | --- | --- | --- |
-| Every volunteer | The caller | 14 s: 10 s for the volunteers, and 2 s for each of two relays in a hint | 4.1 s in Rust, 4.0 s in Python | "no volunteer knows this code" |
+| Every volunteer | The caller | 10 s for the lookup. Without a hint there are no relay names to check | 4.1 s in Rust, 4.0 s in Python | "no volunteer knows this code" |
 | Every volunteer | The listener that makes a code | 14 s: 10 s to register, and 4 s to take it back | Not measured | "too few volunteers" took the code or answered |
 | Every volunteer | The listener that takes a code back | 4 s | 4.0 s in Rust | Nothing: the hint ends by itself after 10 minutes at most |
 | The relay, before the call | A caller in Rust | The time that the app gives | 5.0 s of 5 s | "the other peer did not answer in time" |

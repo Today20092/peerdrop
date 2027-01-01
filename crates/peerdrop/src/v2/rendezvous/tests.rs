@@ -850,10 +850,17 @@ async fn a_locator_that_is_taken_gives_way_to_a_new_code_three_times() {
 #[tokio::test]
 async fn a_meeting_ends_in_time_when_every_volunteer_is_lost() {
     let all = [Lost::Gone, Lost::Silent, Lost::Nameless].map(async |lost| {
-        let mut ring = Ring::of(vec![Does::Hold(hints("a=1.2.3.4:4000")); PLACES]).await;
+        let mut ring = Ring::of(vec![Does::Hold(hints("a=1.2.3.4:1")); PLACES]).await;
         let state = memory();
         let shown = ring.show(&state, MINUTE).await.unwrap();
-        assert_eq!(ring.find().await.unwrap().peer, PEER);
+        let names = Names::default();
+        let code = shown.code();
+        let found = ring.volunteers.find(code, &OWN, &names).await.unwrap();
+        assert_eq!(found.peer, PEER);
+        // The test volunteers answer any lookup. Check it was for the code they took.
+        for request in ring.bodies("register").iter().chain(&ring.bodies("lookup")) {
+            assert_eq!(request["locator"].as_str(), code.locator());
+        }
         let heard = ring.asked().len();
         *lock(&ring.lost) = Some(lost);
         if lost == Lost::Nameless {
@@ -862,10 +869,15 @@ async fn a_meeting_ends_in_time_when_every_volunteer_is_lost() {
         }
 
         let since = Instant::now();
-        let error = ring.find().await.unwrap_err();
+        let error = ring.volunteers.find(code, &OWN, &names).await.unwrap_err();
         assert_eq!(error, MeetError::NotFound, "{lost:?}");
-        assert!(since.elapsed() < WITHIN + ONE, "{lost:?}");
+        assert!(
+            since.elapsed() < WITHIN + Duration::from_millis(500),
+            "{lost:?}"
+        );
         // No try of the code was spent, and it can still be taken back.
+        let key = format!("code-{}", code.slot());
+        assert_eq!(state.get::<Value>(&key).unwrap().unwrap()["guesses"], 0);
         assert_eq!(shown.end(&state).unwrap(), None);
         let since = Instant::now();
         shown.close().await;

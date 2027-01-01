@@ -7,7 +7,6 @@
 mod common;
 
 use std::path::PathBuf;
-use std::sync::LazyLock;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -15,7 +14,7 @@ use common::{Receiver, SOON, until};
 use iroh::SecretKey;
 use peerdrop::link::{Link, Mode};
 use peerdrop::relay_server::{Access, Config, Limits, Relay, Tls};
-use peerdrop::state::{Memory, State};
+use peerdrop::state::{Files, Memory, State, Storage};
 use peerdrop::v2;
 use peerdrop::v2::relays::{Body, Entry, ROLE_RELAY, ROLE_RENDEZVOUS};
 use peerdrop::v2::rendezvous::{Shown, Volunteers};
@@ -31,22 +30,32 @@ async fn relay(tls: Tls, rendezvous: bool) -> (Relay, String) {
     (config.start(listener).unwrap(), url)
 }
 
-/// The certificate of every relay here. All tests share it, because what the
-/// program is told of it is set once, before any of them starts anything.
-static MADE: LazyLock<(tempfile::TempDir, String)> = LazyLock::new(|| {
+/// Set the relay options before any worker starts. The parent removes the
+/// certificate and key when the test exits, even on failure.
+fn relay_process() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("PEERDROP_MEETING_CHILD") {
+        return Some(dir.into());
+    }
     let dir = tempfile::tempdir().unwrap();
     let made = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let cert = dir.path().join("cert.pem");
     std::fs::write(&cert, made.cert.pem()).unwrap();
     std::fs::write(dir.path().join("key.pem"), made.signing_key.serialize_pem()).unwrap();
-    // SAFETY: every test here waits for this first, and nothing started yet.
-    unsafe {
-        std::env::set_var("PEERDROP_TEST_LOOPBACK", "relays");
-        std::env::set_var("PEERDROP_TEST_RENDEZVOUS_AT_ONCE", "1");
-        std::env::set_var("PEERDROP_TEST_VOLUNTEERS", &cert);
-    }
-    (dir, made.cert.pem())
-});
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", std::thread::current().name().unwrap()])
+        .env("PEERDROP_MEETING_CHILD", dir.path())
+        .env("PEERDROP_TEST_LOOPBACK", "relays")
+        .env("PEERDROP_TEST_RENDEZVOUS_AT_ONCE", "1")
+        .env("PEERDROP_TEST_VOLUNTEERS", cert)
+        .output()
+        .unwrap();
+    let told = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && told.contains("1 passed"),
+        "{told}"
+    );
+    None
+}
 
 /// Two devices that only a relay joins, and a code that one of them shows.
 struct Meeting {
@@ -66,9 +75,11 @@ struct Meeting {
     content: Vec<u8>,
 }
 
-async fn meeting(apart: bool) -> Meeting {
-    let (made, authority) = &*MADE;
-    let tls = || Tls::files(&made.path().join("cert.pem"), &made.path().join("key.pem")).unwrap();
+async fn meeting(apart: bool) -> Option<Meeting> {
+    let made = relay_process()?;
+    let cert = made.join("cert.pem");
+    let authority = std::fs::read(&cert).unwrap();
+    let tls = || Tls::files(&cert, &made.join("key.pem")).unwrap();
     let (volunteer, at) = relay(tls(), true).await;
     let (payload, there) = match apart {
         true => {
@@ -83,7 +94,7 @@ async fn meeting(apart: bool) -> Meeting {
         meeting: true,
         volunteers: vec![url.clone()],
         private: Private {
-            authorities: authority.clone().into_bytes(),
+            authorities: authority.clone(),
             ..Private::default()
         },
         ..NodeOptions::default()
@@ -111,7 +122,7 @@ async fn meeting(apart: bool) -> Meeting {
     let dir = tempfile::tempdir().unwrap();
     let content = common::noise(3 << 20);
     std::fs::write(dir.path().join("f.bin"), &content).unwrap();
-    Meeting {
+    Some(Meeting {
         volunteer,
         payload,
         own,
@@ -123,7 +134,7 @@ async fn meeting(apart: bool) -> Meeting {
         caller,
         dir,
         content,
-    }
+    })
 }
 
 impl Meeting {
@@ -149,7 +160,9 @@ impl Meeting {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_goes_over_the_relay_of_the_hint() {
-    let mut met = meeting(false).await;
+    let Some(mut met) = meeting(false).await else {
+        return;
+    };
     let link = met.find().await;
     let mine = State::new(Memory::default());
     let code = met.shown.code();
@@ -173,10 +186,13 @@ async fn a_file_goes_over_the_relay_of_the_hint() {
 /// The volunteers still lead to the other device, and that is all.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_relay_lost_before_the_call_ends_it_in_time_without_an_offer() {
-    let met = meeting(true).await;
+    let Some(met) = meeting(true).await else {
+        return;
+    };
     met.payload.as_ref().unwrap().stop().await;
     let link = met.find().await;
-    let mine = State::new(Memory::default());
+    let state = met.dir.path().join("state");
+    let mine = State::new(Files::open(&state).unwrap());
     let within = Duration::from_secs(5);
     let since = Instant::now();
     let code = met.shown.code();
@@ -185,13 +201,22 @@ async fn a_relay_lost_before_the_call_ends_it_in_time_without_an_offer() {
     assert!(since.elapsed() < within + Duration::from_secs(1));
     assert!(met.receiver.host.offers.lock().unwrap().is_empty());
     // No try of the code was spent.
+    let tried = Files::open(state).unwrap().list("tried-").unwrap();
+    assert!(tried.is_empty());
+    let kept = Files::open(met.receiver.home().join("state")).unwrap();
+    let key = format!("code-{}", code.slot());
+    let record = kept.load(&key).unwrap().unwrap();
+    let record: serde_json::Value = serde_json::from_str(&record).unwrap();
+    assert_eq!(record["guesses"], 0);
     assert_eq!(met.shown.end(&met.receiver.host.state).unwrap(), None);
     met.nothing_else_was_tried();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_relay_lost_after_the_offer_ends_the_transfer_in_time() {
-    let met = meeting(true).await;
+    let Some(met) = meeting(true).await else {
+        return;
+    };
     let link = met.find().await;
     let mine = State::new(Memory::default());
     let code = met.shown.code();
