@@ -1,0 +1,57 @@
+name: Verify retry port
+
+on:
+  push:
+    branches: [test/386-retry-check]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nftables iproute2 conntrack
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+          workspaces: |
+            .
+            interop/patchbay
+      - run: cargo build --locked -p peerdrop-cli --bin peerdrop
+      - run: cargo test --locked --manifest-path interop/patchbay/Cargo.toml
+      - run: cargo build --locked --manifest-path interop/patchbay/Cargo.toml
+      - name: Run the actual CLI in separate network namespaces
+        run: |
+          set -euo pipefail
+          check() {
+            local name=$1 kind=peerdrop-lab case=${1%%[0-9]}
+            case "$case" in
+              parallel|clean|wait|immediate) kind=control;;
+            esac
+            sudo unshare --net timeout 150 "interop/patchbay/target/debug/$kind" "$case" fixed > "$name.log" 2>&1
+          }
+          export -f check
+          failed=0
+          cases=(cut wait parallel resume1 resume2 resume3 resume4 resume5 clean move strict home blocked expire burst no-relay immediate)
+          printf '%s\n' "${cases[@]}" | xargs -P3 -n1 bash -c 'check "$0"' || failed=1
+          for case in "${cases[@]}"; do
+            echo "::group::fixed $case"
+            cat "$case.log"
+            echo "::endgroup::"
+          done
+          exit "$failed"
+      - name: Check occupied port and previous versions' markers
+        if: always()
+        run: |
+          cargo test --locked -p peerdrop-cli --bin peerdrop a_retry_leaves_a_busy_port_to_its_owner
+      - name: Lint CLI
+        if: always()
+        run: cargo clippy --locked -p peerdrop-cli --bin peerdrop -- -D warnings
