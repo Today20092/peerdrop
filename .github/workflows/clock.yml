@@ -1,0 +1,68 @@
+name: Measure path recovery
+on:
+  push:
+    branches: [test/386-path-clock]
+permissions:
+  contents: read
+concurrency:
+  group: peerdrop-386-clock
+  cancel-in-progress: true
+
+jobs:
+  clock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 31
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nftables iproute2 conntrack
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          cache-on-failure: true
+          workspaces: |
+            .
+            interop/patchbay
+      - name: Instrument just the disposable CLI build
+        run: |
+          cp interop/patchbay/clock.rs crates/peerdrop-cli/src/clock.rs
+          sed -i '/^mod describe;/i mod clock;
+                  /^fn main() -> ExitCode {/a \    clock::start();
+          ' crates/peerdrop-cli/src/main.rs
+          sed -i '/^fn progress(wanted:/a \    let hint = crate::clock::hints(peer.node(), \&peer.network);
+                  /current.path(path);/a \                    hint(path);
+          ' crates/peerdrop-cli/src/transfer.rs
+          sed -i '/^\[dependencies\]$/a tracing = "=0.1.45"\ntracing-subscriber = "=0.3.24"' crates/peerdrop-cli/Cargo.toml
+          sed -i '/^name = "peerdrop-cli"$/,/^]$/ { / "tokio-websockets",/a\ "tracing",\n "tracing-subscriber",
+          }' Cargo.lock
+          cargo build --locked -p peerdrop-cli --bin peerdrop
+          cargo build --locked --manifest-path interop/patchbay/Cargo.toml
+      - name: Measure the clock, then repeat with network hints
+        run: |
+          set -euo pipefail
+          measure() {
+            local mode=$1 case=$2
+            sudo unshare --net timeout 195 interop/patchbay/target/debug/peerdrop-lab "${case%%[0-9]}" "$mode" > "$mode-$case.log" 2>&1
+          }
+          export -f measure
+          failed=0
+          for mode in base hint; do
+            cases=(cut1 middle late cut2 cut3 never home strict burst expire move blocked)
+            printf '%s\n' "${cases[@]}" | xargs -P3 -n1 bash -c 'measure "$0" "$1"' "$mode" || failed=1
+            for case in "${cases[@]}"; do
+              echo "::group::$mode $case"
+              cat "$mode-$case.log"
+              echo "::endgroup::"
+            done
+            if [ "$mode" = base ]; then
+              grep -q 'path::abandoned' base-cut1.log
+              grep -Eq 'iroh_ms=6[0-9]{4} qnt::init' base-cut1.log
+            else
+              grep -q 'network_change_request' hint-cut1.log
+              if grep -q network_change_request hint-strict.log hint-blocked.log; then exit 1; fi
+            fi
+          done
+          exit "$failed"
