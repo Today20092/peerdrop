@@ -1476,6 +1476,27 @@ mod tests {
         relay.running.relay.stop().await;
     }
 
+    /// Its owner may offer to hold hints only.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_peer_takes_no_relay_that_offers_no_traffic() {
+        let place = place("localhost").await;
+        let world = around(&[&place]);
+        let relay = open(place, world.clone()).await;
+        let book = &relay.running.book;
+        let body = book.own().unwrap().read(now()).unwrap();
+        for (role, used) in [(relays::ROLE_RENDEZVOUS, 0), (relays::ROLE_RELAY, 1)] {
+            let entry = Entry::sign_with_roles(book.secret(), &body, &[role]);
+            let dir = tempfile::tempdir().unwrap();
+            let copy = relays::write_copy(&[entry]);
+            std::fs::write(dir.path().join("list.json"), copy).unwrap();
+            let notes = json!({ "fetched": now() }).to_string();
+            std::fs::write(dir.path().join("notes.json"), notes).unwrap();
+            let store = store(dir.path(), &world, &[]);
+            assert_eq!(store.candidates(now()).await.len(), used, "{role}");
+        }
+        relay.running.relay.stop().await;
+    }
+
     /// A list of one relay that works and many that do not: closed ports,
     /// and servers that take a connection and never answer.
     #[tokio::test(flavor = "multi_thread")]

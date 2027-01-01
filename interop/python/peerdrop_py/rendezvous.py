@@ -17,7 +17,7 @@ from blake3 import blake3
 from .rules import Lost, Malformed
 from .v2 import capability, relays, route
 from .v2 import rendezvous as rules
-from .v2.code import Code
+from .v2.code import LONGEST, Code
 
 WITHIN = 10  # seconds for a whole lookup, and for a round of registrations
 ONE = 4  # seconds for one request
@@ -144,22 +144,23 @@ class _Shown:
         """Whether enough volunteers of the bucket of now hold the hint."""
         places, held = [], []
 
-        async def hold(some):
-            held.extend(await asyncio.gather(*(self._hold(*place) for place in some)))
+        async def hold(key, addresses):  # each counts at once, also if the time ends before the others
+            held.append(await self._hold(key, addresses))
 
         with suppress(TimeoutError):
             async with asyncio.timeout(WITHIN):
                 bucket = int(self.volunteers.world.now()) // rules.BUCKET
                 places = list((await self.volunteers.places(self.code.locator, bucket)).items())
-                await hold(places[:HOLDERS])
-                await hold(places[HOLDERS:][: held.count(False)])
+                await asyncio.gather(*(hold(*place) for place in places[:HOLDERS]))
+                await asyncio.gather(*(hold(*place) for place in places[HOLDERS:][: held.count(False)]))
         return not self.taken and held.count(True) >= (2 if len(places) >= HOLDERS else 1)
 
     async def renew(self):
         """Registers at the volunteers of each new bucket, while the code works."""
         world = self.volunteers.world
         while True:
-            await world.sleep(rules.BUCKET - world.now() % rules.BUCKET)
+            # A second more: the clock that sleeps may be ahead of this one.
+            await world.sleep(rules.BUCKET + 1 - world.now() % rules.BUCKET)
             if self._left() < 1:
                 return
             await self.register()
@@ -184,7 +185,7 @@ async def showing(peer, entries, lifetime: float = 600, world=None):
     # This peer has no relay, so its hint holds addresses only.
     hint = rules.write_hint(peer.id, [], peer.endpoint.addr().direct_addresses(), world.public)
     for _ in range(CODES):
-        ends = world.now() + lifetime
+        ends = world.now() + min(lifetime, LONGEST)
         code = await asyncio.to_thread(peer.codes.open, capability.X_SHORT_CODE, lifetime, ring=True)
         shown = _Shown(volunteers, code, hint, ends)
         try:

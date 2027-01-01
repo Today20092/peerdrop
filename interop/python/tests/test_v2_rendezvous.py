@@ -306,6 +306,45 @@ def test_nobody_answers(tmp_path, monkeypatch):
     run(go())
 
 
+def test_two_holders_are_enough_when_a_third_is_silent_to_the_end(tmp_path, monkeypatch):
+    monkeypatch.setattr(rendezvous, "WITHIN", 1)  # less than ONE, so that the round ends first
+    monkeypatch.setattr(rendezvous, "ONE", 2)
+
+    async def go():
+        volunteers = ring()
+
+        def first_is_silent(self, said, answer=Volunteer.answer):
+            if not any(v.wrong for v in volunteers):
+                self.wrong = "silent"
+            return answer(self, said)
+
+        monkeypatch.setattr(Volunteer, "answer", first_is_silent)
+        async with two_peers(tmp_path) as (a, _), World(volunteers).running() as world:
+            async with rendezvous.showing(a, entries(volunteers), 300, world):
+                assert len([v for v in volunteers if v.held and not v.wrong]) == 2
+
+    run(go())
+
+
+def test_a_hint_ends_with_its_code_after_an_hour(tmp_path):
+    async def go():
+        volunteers = ring()
+        async with two_peers(tmp_path) as (a, _), World(volunteers).running() as world:
+            naps = []
+
+            async def sleep(seconds):
+                naps.append(seconds)
+                world.time = NOW + 3600
+
+            world.sleep = sleep
+            async with rendezvous.showing(a, entries(volunteers), 7200, world):
+                await asyncio.sleep(0.2)
+                assert len(naps) == 1
+                assert sum(len(v.heard) for v in volunteers) == 3
+
+    run(go())
+
+
 def test_a_volunteer_that_is_busy_is_asked_once(tmp_path):
     async def go():
         volunteers = ring(wrong={"type": "x-rendezvous_refused", "reason": "busy"})
@@ -440,7 +479,7 @@ def test_the_hint_moves_to_the_volunteers_of_the_next_bucket(tmp_path):
             async def sleep(seconds):
                 if slept.is_set():
                     await asyncio.Event().wait()
-                world.time += seconds
+                world.time += seconds - 1  # this clock lags behind the one that sleeps
                 slept.set()
 
             world.sleep = sleep
@@ -448,8 +487,9 @@ def test_the_hint_moves_to_the_volunteers_of_the_next_bucket(tmp_path):
                 bucket = NOW // 600 + 1
                 keys = {v.key: v for v in volunteers}
                 next_ones = [keys[key] for key in rules.ranking(keys, code.locator, bucket)[:3]]
-                while not all(v.held for v in next_ones):
-                    await asyncio.sleep(0.01)
+                async with asyncio.timeout(10):
+                    while not all(v.held for v in next_ones):
+                        await asyncio.sleep(0.01)
                 # Never beyond the end of the code.
                 assert {held["until"] for v in volunteers for held in v.held.values()} == {NOW + 400}
                 assert (await rendezvous.find(b, code, entries(volunteers), world)).peer == a.id
