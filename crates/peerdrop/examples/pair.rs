@@ -6,6 +6,18 @@
 //! cargo run --example pair -- HOME listen code|short|qr|off [expired|resume]
 //! cargo run --example pair -- HOME with LINK [CODE]
 //! cargo run --example pair -- HOME probe|send|fetch|unpair PEER
+//! cargo run --example pair -- HOME send PEER [rate=BYTES_PER_SECOND] FILE...
+//! ```
+//!
+//! Built with `--features unstable-receive-grants`, an experiment that nobody has
+//! reviewed, `listen` also uses the receive grants of its HOME. It then says
+//! which offer a grant accepted, and which one it asked its person about and why:
+//!
+//! ```text
+//! cargo run --features unstable-receive-grants --example pair -- HOME grant PEER FOLDER [files=N]
+//! cargo run --features unstable-receive-grants --example pair -- HOME revoke PEER
+//! {"granted":PEER,"delivery":ID}
+//! {"asked":PEER,"delivery":ID,"not_covered":WORD or null}
 //! ```
 
 use std::collections::HashSet;
@@ -55,7 +67,31 @@ impl Host for App {
         paired.map(|_| profile())
     }
 
+    #[cfg(feature = "unstable-receive-grants")]
+    fn receive_grants(&self) -> bool {
+        true
+    }
+
+    #[cfg(feature = "unstable-receive-grants")]
+    fn granted(&self, offer: v2::grants::GrantedOffer) -> (Cancel, peerdrop::Events) {
+        let offer = offer.offer;
+        println!(
+            "{}",
+            json!({ "granted": offer.peer, "delivery": offer.delivery_id })
+        );
+        (Cancel::never(), peerdrop::Events::default())
+    }
+
     fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>> {
+        #[cfg(feature = "unstable-receive-grants")]
+        println!(
+            "{}",
+            json!({
+                "asked": offer.peer,
+                "delivery": offer.delivery_id,
+                "not_covered": offer.not_covered,
+            })
+        );
         let folder = Folder::open(&self.inbox, FolderOptions::default());
         Box::pin(async move {
             if offer.paired.is_none() && offer.met_by_code.is_none() {
@@ -119,6 +155,46 @@ fn key(home: &Path) -> std::io::Result<[u8; 32]> {
     Ok(key)
 }
 
+/// Makes or revokes a grant, while another process may use it. `None`: `verb` is
+/// something else.
+#[cfg(feature = "unstable-receive-grants")]
+fn grants(
+    state: &State,
+    home: &Path,
+    verb: &str,
+    rest: &[String],
+) -> Result<Option<serde_json::Value>, Box<dyn std::error::Error>> {
+    use v2::grants::{NewGrant, ReceiveLimits, Until};
+
+    // A test has its folders among the temporary ones, which on Windows are among
+    // the settings below the real home folder.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("PEERDROP_TEST_LOOPBACK").is_some() {
+        v2::grants::see_home_as(home.to_owned());
+    }
+    let _ = home;
+    Ok(match (verb, rest) {
+        ("grant", [peer, folder, files @ ..]) => {
+            let mut limits = ReceiveLimits::default();
+            if let Some(files) = files.first() {
+                let files = files.strip_prefix("files=").ok_or("expected files=N")?;
+                limits.files = files.parse()?;
+            }
+            // So that it can be tried on a drive that is nearly full.
+            state.change_grant_settings(|all| all.stay_free = 0)?;
+            state.grant_receiving(&NewGrant {
+                peer: peer.clone(),
+                folder: folder.into(),
+                until: Until::TURNED_OFF,
+                limits,
+            })?;
+            Some(json!({ "made": peer }))
+        }
+        ("revoke", [peer]) => Some(json!({ "revoked": state.revoke_receiving(peer)? })),
+        _ => None,
+    })
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -128,6 +204,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let home = PathBuf::from(home);
     std::fs::create_dir_all(&home)?;
     let state = Arc::new(State::new(Files::open(home.join("state"))?));
+    #[cfg(feature = "unstable-receive-grants")]
+    if let Some(said) = grants(&state, &home, verb, rest)? {
+        println!("{said}");
+        return Ok(());
+    }
     let options = NodeOptions {
         key: Some(key(&home)?),
         ..NodeOptions::default()
@@ -194,6 +275,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let items = vec![v2::from_text("from the example")];
             let report = session.send(items, None, SendOptions::default()).await?;
             json!({ "arrived": report.arrived(), "declined": report.declined })
+        }
+        ("send", [peer, files @ ..]) => {
+            let rate = files.first().and_then(|first| first.strip_prefix("rate="));
+            let options = SendOptions {
+                max_rate: rate.map(str::parse).transpose()?,
+                ..SendOptions::default()
+            };
+            let files = files.iter().skip(usize::from(rate.is_some()));
+            let files: Vec<PathBuf> = files.map(PathBuf::from).collect();
+            let items = peerdrop::from_paths(&files)?.items;
+            let session = node.connect_paired(&state, peer, SOON, &profile()).await?;
+            match session.send(items, None, options).await {
+                Ok(report) => {
+                    json!({ "arrived": report.arrived(), "declined": report.declined })
+                }
+                Err(error) => json!({ "arrived": false, "error": error.to_string() }),
+            }
         }
         ("fetch", [peer]) => {
             // Use the paired identity, without a grant. Never take an unexpected offer.
