@@ -181,6 +181,13 @@ class Codes(Records):
 
     kind = "codes"
 
+    def _over(self, slot: int, record: dict) -> bool:
+        """Whether the time of `record` is over. Its `w` goes then (rule 5)."""
+        over = record["expires"] <= time.time()
+        if over and record["password"]:
+            self._write(f"slot-{slot}", record | {"password": None})
+        return over
+
     @whole
     def open(self, extension: str, lifetime: float, taken=frozenset()) -> Code:
         """Makes a code for one meeting, that works for `lifetime` seconds but at most an hour.
@@ -189,11 +196,9 @@ class Codes(Records):
 
         Experimental: the cryptography has had no outside review.
         """
-        now = time.time()
-        free = [
-            s for s in SLOTS
-            if s not in taken and (self._read(f"slot-{s}") or {"expires": 0})["expires"] <= now
-        ]  # fmt: skip
+        records = {s: self._read(f"slot-{s}") for s in SLOTS}
+        held = {s for s, record in records.items() if record and not self._over(s, record)}
+        free = [s for s in SLOTS if s not in taken and s not in held]
         if not free:
             raise ValueError("every slot for a code is taken; wait until one runs out")
         slot = secrets.choice(free)
@@ -209,7 +214,7 @@ class Codes(Records):
     def admit(self, slot: int) -> Admitted | None:
         """Counts a guess, durably, before anything of the exchange happens."""
         record = self._read(f"slot-{slot}")
-        if not record or record["redeemed"] or record["expires"] <= time.time():
+        if not record or self._over(slot, record) or record["redeemed"]:
             return None
         if record["guesses"] >= GUESSES or not record["password"]:
             return None
@@ -224,9 +229,9 @@ class Codes(Records):
     def redeem(self, admitted: Admitted) -> bool:
         """Uses the code up, durably. False if its time is over, or if another peer was faster."""
         record = self._read(f"slot-{admitted.slot}")
-        if not record or record["expires"] != admitted.expires:
+        if not record or self._over(admitted.slot, record):
             return False
-        if record["redeemed"] or record["expires"] <= time.time():
+        if record["redeemed"] or record["expires"] != admitted.expires:
             return False
         self._write(f"slot-{admitted.slot}", record | {"redeemed": True, "password": None})
         return True

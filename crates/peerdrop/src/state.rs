@@ -60,8 +60,10 @@ pub trait Storage: Send + Sync + 'static {
     /// Keeps every other process that uses this store out, until what it
     /// returns is dropped. Held for a moment, while a record is read, changed
     /// and written. A store that several processes open has to do this, or one
-    /// change can undo another. By default nothing is locked.
-    #[cfg(feature = "unstable-hold")]
+    /// change can undo another, and a spoken code gets more than its three
+    /// guesses (v2 §11.2). By default nothing is locked, and then one process
+    /// must answer for the store. Called again before the first is dropped, it
+    /// may wait for ever.
     fn exclusive(&self) -> Result<Box<dyn std::any::Any>> {
         Ok(Box::new(()))
     }
@@ -144,7 +146,7 @@ impl Files {
     }
 }
 
-#[cfg(all(feature = "unstable-hold", windows))]
+#[cfg(windows)]
 fn lock_file(file: &std::fs::File) -> std::io::Result<()> {
     match file.lock() {
         // shortcut: some network drives have no locks, so there one process
@@ -156,7 +158,7 @@ fn lock_file(file: &std::fs::File) -> std::io::Result<()> {
 }
 
 /// `File::lock` does not know every Unix, such as Android.
-#[cfg(all(feature = "unstable-hold", unix))]
+#[cfg(unix)]
 fn lock_file(file: &std::fs::File) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     loop {
@@ -182,7 +184,6 @@ impl Storage for Files {
         Some(self.0.join("uploads"))
     }
 
-    #[cfg(feature = "unstable-hold")]
     fn exclusive(&self) -> Result<Box<dyn std::any::Any>> {
         let mut options = std::fs::OpenOptions::new();
         // Always this one file: one that is replaced locks nobody out.
@@ -443,7 +444,7 @@ mod tests {
         assert_eq!(files.load("kept").unwrap().as_deref(), Some("1"));
     }
 
-    /// The lock file belongs to the experiment, so nobody else gets one.
+    /// Spoken codes lock the store in every build, pairing only with holding.
     #[test]
     fn only_with_holding_do_processes_lock_the_store() {
         let dir = tempfile::tempdir().unwrap();

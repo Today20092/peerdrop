@@ -1175,7 +1175,7 @@ greeting (§11.8). See [how to choose an app name](../extensions.md#choose-an-ap
 
 ### 11.2 Meeting by code: `x-short-code` and `x-pake-pair`
 
-Two people say a short code to each other, and their devices prove to each other that both know it. `x-short-code` then lets the one device send to the other, once: only the first `offer` of the session counts as invited by the code, in a session of either kind (§4.2) and also if it is declined. The acceptor treats each later one as a stranger's. `x-pake-pair` is for pairing (§11.3). Both share the exchange below.
+Two people say a short code to each other, and their devices prove to each other that both know it. `x-short-code` then lets the device that typed the code (the initiator) send to the one that showed it, once. The code invites no `offer` the other way. Only the first `offer` of the initiator in the session counts as invited by the code, in a session of either kind (§4.2) and also if it is declined. The acceptor treats each later one as a stranger's. `x-pake-pair` is for pairing (§11.3). Both share the exchange below.
 
 **Nobody outside this project has reviewed this cryptography.** It stays off by default. Before it is on by default, several AI models from different companies review it, each on its own ([#169](https://github.com/Today20092/peerdrop/issues/169)). An implementation MUST keep it behind a switch that a person turns on, and MUST NOT call it reviewed, proven or safe.
 
@@ -1225,11 +1225,11 @@ With `x-pake-pair` it goes on as in §11.3. With `x-short-code` the session goes
 
 **Guesses.** Each exchange lets the other side test one code. So both sides count, and store the count durably **before** they go on:
 
-1. The acceptor counts a guess when step 1 arrives, before it computes or answers anything, in one atomic step over all its connections. **A code has three guesses, for all peers together**, and an exchange that breaks off has used one. A fourth is declined.
-2. The acceptor marks the code as used in one atomic step after `cA` passed and before it sends `cB`. Of two peers that knew the code, one gets in. A code works once, also if the transfer after it fails.
-3. The initiator sends at most three shares for one code, to whomever, and none after it worked once.
-4. A code has an end: 10 minutes is recommended, an hour is the most. It is checked at step 1 and again at rule 2.
-5. All this holds after a restart. An acceptor that cannot store a count declines. It keeps `w`, not the code, as it keeps a private key, and deletes it once no further exchange may start.
+1. The acceptor counts a guess when step 1 arrives, before it computes or answers anything, in one atomic step over all its connections and over all processes that share its store. Where a store cannot lock out other processes, one process answers for it: no other may open, try or use its codes. **A code has three guesses, for all peers together**, and an exchange that breaks off has used one. A fourth is declined.
+2. The acceptor marks the code as used in one such atomic step after `cA` passed and before it sends `cB`. Of two peers that knew the code, one gets in. A code works once, also if the transfer after it fails.
+3. The initiator sends at most three shares for one code and purpose (`x-short-code` or `x-pake-pair`), to whomever, and none for that purpose after it worked once. It counts by `w`, which differs between the two, over the same processes as in rule 1.
+4. A code has an end: 10 minutes is recommended, an hour is the most. It is checked at step 1 and again at rule 2, with the clock of the device that showed the code, because the time has to survive a restart. A clock that is set back makes the code work for longer. Its three guesses and its one use still hold.
+5. All this holds after a restart. An acceptor that cannot store a count declines. It keeps `w`, not the code, as it keeps a private key, and deletes it once no further exchange may start. When only the time ran out, that is as soon as it meets the record again: at a guess, or when it makes another code.
 6. A slot stays taken until the end of its code, also when that is used or exhausted. A peer picks a free slot at random, and not one that another peer shows. With none free, it makes no code.
 
 Anyone who can reach the acceptor can use up the three guesses. That stops the meeting and lets nobody in. The people make a new code.
@@ -1238,7 +1238,7 @@ Anyone who can reach the acceptor can use up the three guesses. That stops the m
 
 With the [draft TCP binding](extensions/lan-bindings.md#5-where-a-peer-listens) on, the acceptor can also announce its TCP port in the same record. The slot and the proof of the code stay the same.
 
-**Names.** Until step 4 is over, no side shows or sends a label: not in `hello` (§4.1), and not in a `profile` to a peer that asks meanwhile.
+**Names.** Until step 4 is over, no side sends a label on this connection, also not in `hello` (§4.1). A code changes nothing about who gets a `profile`: a `probe` comes on a connection of its own, and §10.2 decides the answer. A peer MAY hide from strangers while it shows a code.
 
 **The number that people compare** belongs to one session, unlike a fingerprint (§8.1). It comes from `Ke`, after both MACs passed. Never from `K`, `Ka`, `KcA` or `KcB`: RFC 9382 keeps these for the confirmation.
 
@@ -1277,11 +1277,11 @@ The [draft TCP binding](extensions/lan-bindings.md#5-where-a-peer-listens) adds 
 
 **A link with a secret.** The acceptor MAY put a secret of its own in the link that it shows (§10.1), such as one that works once. The initiator's `x-pair` then proves it, as an `offer` proves a token (§8.3): `auth` holds `token_id` and `mac`, with `operation` `"x-pair"`, stream number `0` and an empty `transfer_id`. The secret is never sent. A proof of the wrong form proves nothing, and is not malformed. The acceptor checks the `mac` against the secrets it gave out; a secret is no grant (§8.4), and opens no folder. An acceptor without a person, such as an always-on device, SHOULD take a pairing by QR code only with such a proof, and SHOULD then forget the secret. By code, `x-pair` carries no `auth`.
 
-**A no.** In place of `x-pair`, either side sends `decline` without `transfer_id`. `"user_declined"` is a person's no, also for numbers that differ. The side that hears it closes with code `0`, and nothing is stored. While a person thinks, their device keeps listening: a `decline` or a lost connection ends the question. Waiting for a person takes as long as for an answer to an offer (§3.4). After it, the acceptor sends `decline` with `"no_answer"`, and an initiator closes with code `0`. Any other message is malformed.
+**A no.** In place of `x-pair`, either side sends `decline` without `transfer_id`. `"user_declined"` is a person's no, also for numbers that differ. The side that hears it closes with code `0`, and nothing is stored. While the acceptor's person thinks, their device keeps listening: a `decline` or a lost connection ends the question. The initiator MAY read only after its own person's yes, as nobody is asked on the other side before that. If the connection is lost by then, it stores nothing. Waiting for a person takes as long as for an answer to an offer (§3.4). After it, the acceptor sends `decline` with `"no_answer"`, and an initiator closes with code `0`. Any other message is malformed.
 
 **Half a pairing.** If the last `x-pair` is lost, only the acceptor has stored the peer. That is harmless: each side answers only for what it trusts itself, and the other one can do no more than ask. Pairing again completes it. Two people who start at the same time, each from their own device, run two pairings on two connections. Both end with the same two records.
 
-**What a device stores** for each peer: the full `peer_id`, a label, the state `paired` or `revoked`, when each began, and where the peer was. The label is the person's choice, or else the name in `x-pair`, cleaned as in §4.1. No two paired peers have the same label, compared without capitals. Of two pairings that want one label at the same time, one gets it: check and store in one atomic step.
+**What a device stores** for each peer: the full `peer_id`, a label, the state `paired` or `revoked`, when each began, and where the peer was. The label is the person's choice, or else the name in `x-pair`, cleaned as in §4.1. No two paired peers have the same label, compared in small letters and in no other way: names that only look alike, or write the same letters in another Unicode form, count as different and get no warning. No access depends on a label. Of two pairings that want one label at the same time, one gets it: check and store in one atomic step.
 
 **A key that changed.** Trust belongs to the `peer_id` and never moves to another one. When a peer with another `peer_id` has the name of a paired one, its device was set up anew, or somebody pretends to be it. Then:
 

@@ -140,11 +140,14 @@ def test_a_code_that_ran_out_unused_keeps_no_password(tmp_path, monkeypatch):
     now = 1000.0
     monkeypatch.setattr("peerdrop_py.v2.code.time", SimpleNamespace(time=lambda: now))
     code = Codes(tmp_path).open(FOR, 60)
+    untried = Codes(tmp_path).open(FOR, 60)
     now += 61
     assert Codes(tmp_path).admit(code.slot) is None
-    kept = json.loads((tmp_path / "codes" / f"slot-{code.slot}.json").read_text())
-    still_there = kept["password"] is not None  # never in a failure message
-    assert not still_there, "w outlives its code"
+    Codes(tmp_path).open(FOR, 60, {code.slot, untried.slot})  # which meets the record that nobody tried
+    for slot in (code.slot, untried.slot):
+        kept = json.loads((tmp_path / "codes" / f"slot-{slot}.json").read_text())
+        still_there = kept["password"] is not None  # never in a failure message
+        assert not still_there, "w outlives its code"
 
 
 def test_a_joiner_stops(tmp_path):

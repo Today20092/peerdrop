@@ -1526,6 +1526,23 @@ async fn a_host_without_a_person_pairs_only_with_who_knows_its_secret() {
 }
 
 #[tokio::test]
+async fn a_pairing_refuses_a_connection_to_another_peer_than_the_link() {
+    let (host, guest) = (Device::new("host").await, Device::new("guest").await);
+    let other = Device::new("other").await;
+    host.open(PairBy::Qr);
+    let to = host.link().await;
+    let mut addr = EndpointAddr::new(to.peer.parse().unwrap());
+    for ip in &to.addrs {
+        addr = addr.with_ip_addr(*ip);
+    }
+    let conn = guest.node.endpoint().connect(addr, v2::ALPN).await.unwrap();
+    let (me, link) = (guest.node.id(), other.link().await);
+    let pairing = v2::Pairing::open(conn, &me, &link, guest.state(), None).await;
+    assert!(matches!(pairing, Err(Error::Invalid(_))));
+    assert!(guest.trusts().is_empty() && host.trusts().is_empty());
+}
+
+#[tokio::test]
 async fn a_host_lets_pair_only_the_peers_it_chose() {
     let (host, guest) = (Device::new("host").await, Device::new("guest").await);
     let other = Device::new("other").await;

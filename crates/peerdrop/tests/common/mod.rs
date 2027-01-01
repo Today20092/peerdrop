@@ -338,7 +338,6 @@ impl Storage for Dying {
         Ok(())
     }
 
-    #[cfg(feature = "unstable-hold")]
     fn exclusive(&self) -> state::Result<Box<dyn std::any::Any>> {
         self.files.exclusive()
     }
