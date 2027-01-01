@@ -431,15 +431,19 @@ impl Home {
 
     /// Holds a transfer for this process; `busy` if another one runs it.
     pub fn claim(&self, id: &str) -> Result<File> {
+        let file = self.lock(id)?;
+        // Word left over from an earlier run is not for this one.
+        self.forget_words(id)?;
+        Ok(file)
+    }
+
+    /// Like [`claim`](Self::claim), but leaves the words, to tell whether the
+    /// process that ran it heard them.
+    pub fn lock(&self, id: &str) -> Result<File> {
         check_id(id)?;
         let path = self.0.join("transfers").join(format!("t-{id}.lock"));
         let file = File::create(path)?;
-        file.try_lock().map_err(|_| {
-            let busy = "another process runs this transfer now";
-            Reply::fail(Exit::Failed, "busy", busy).recover(id, Recovery::Check)
-        })?;
-        // Word left over from an earlier run is not for this one.
-        self.forget_words(id)?;
+        file.try_lock().map_err(|_| busy(id))?;
         Ok(file)
     }
 
@@ -758,6 +762,12 @@ fn read_localsend(path: &Path) -> Result<Identity> {
     let der = |hex: &String| HEXLOWER.decode(hex.as_bytes()).map_err(|_| damaged());
     let [certificate, secret] = both.ok_or_else(damaged)?;
     Identity::from_der(der(&certificate)?, der(&secret)?).map_err(|_| damaged())
+}
+
+/// Another process holds transfer `id`.
+pub fn busy(id: &str) -> Reply {
+    let busy = "another process runs this transfer now";
+    Reply::fail(Exit::Failed, "busy", busy).recover(id, Recovery::Check)
 }
 
 /// Writes a new file only this user can read. Never replaces one.

@@ -86,6 +86,16 @@ struct Sent {
 async fn send(attempts: &str) -> Sent {
     // SAFETY: each test here sets the same value, before it starts anything.
     unsafe { std::env::set_var("PEERDROP_TEST_LOOPBACK", "relays") };
+    for mib in [4, 16, 64] {
+        if let Some(sent) = try_send(attempts, mib).await {
+            return sent;
+        }
+    }
+    panic!("every file arrived before the relay cut");
+}
+
+/// Try a larger file only if this one arrived before the cut.
+async fn try_send(attempts: &str, mib: u64) -> Option<Sent> {
     let first = Relay::start(Way::Late(Duration::from_millis(20))).await;
     let other = Relay::start(Way::Closed).await;
     let certificates = [&first, &other].map(|r| r.servers.certificate.as_str());
@@ -121,7 +131,7 @@ async fn send(attempts: &str) -> Sent {
     other.set(Way::Open);
     // Only a receiver with relays of volunteers names a second one itself.
     link.relays.push(other.url.clone());
-    tokio::spawn({
+    let serving = tokio::spawn({
         let (node, host) = (node.clone(), host.clone());
         async move { node.serve(host).await }
     });
@@ -134,7 +144,7 @@ async fn send(attempts: &str) -> Sent {
         noise ^= noise << 17;
         noise as u8
     };
-    let content: Vec<u8> = (0..4 * MIB).map(|_| next()).collect();
+    let content: Vec<u8> = (0..mib * MIB).map(|_| next()).collect();
     std::fs::write(at("big"), &content).unwrap();
     std::fs::write(at("peer.link"), peerdrop::v2::link::expose(&link)).unwrap();
     std::fs::write(at("ca.pem"), certificates.concat()).unwrap();
@@ -153,18 +163,31 @@ async fn send(attempts: &str) -> Sent {
         assert!(begun.elapsed() < SOON, "no part came");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let cut = Instant::now();
     // The other relay is the faster one, so a new measurement leads there.
     let url = other.url.parse::<iroh::RelayUrl>().unwrap();
     let config = Arc::new(url.clone().into());
     node.endpoint().insert_relay(url, config).await;
-    while node.link(Mode::Push, None).await.relays.first() != Some(&other.url) {
+    while !sending.is_finished()
+        && node.link(Mode::Push, None).await.relays.first() != Some(&other.url)
+    {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    first.set(Way::LaterDeaf(before));
+    // Not by size: the unfinished file can have all of it from the start.
+    let late = sending.is_finished() || at("inbox/big").exists();
+    let cut = Instant::now();
+    if !late {
+        first.set(Way::LaterDeaf(before));
+    }
     let output = sending.await.unwrap();
-    println!("ended {:?} after the cut", cut.elapsed());
     let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    if late {
+        serving.abort();
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["state"], "arrived", "{reply}");
+        println!("{mib} MiB arrived before the cut");
+        return None;
+    }
+    println!("ended {:?} after the cut", cut.elapsed());
     if reply["ok"] == true {
         assert_eq!(reply["state"], "arrived", "{reply}");
         assert!(reply["resumed_bytes"].as_u64() > Some(0), "{reply}");
@@ -172,12 +195,12 @@ async fn send(attempts: &str) -> Sent {
         assert!(std::fs::read(at("inbox/big")).unwrap() == content);
     }
     let first_end = host.ends.lock().unwrap().first().cloned();
-    Sent {
+    Some(Sent {
         reply,
         said: String::from_utf8(output.stderr).unwrap(),
         first_end: first_end.unwrap_or_default(),
         kept: kept(&host.folder),
-    }
+    })
 }
 
 #[tokio::test(flavor = "multi_thread")]
