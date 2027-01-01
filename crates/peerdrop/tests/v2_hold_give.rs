@@ -742,7 +742,8 @@ async fn another_holder() {
     let Ok(store) = std::env::var(STORE) else {
         return;
     };
-    let home = tempfile::tempdir().unwrap();
+    // The parent cleans up even when this process is killed.
+    let home = tempfile::tempdir_in(&store).unwrap();
     let h = Device::with_store(home, store.as_ref(), HOLDER, true, None).await;
     h.state().set_hold_rate(None, Some(2 << 20)).unwrap();
     println!("holder at {}", h.endpoint.bound_sockets()[0]);

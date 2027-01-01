@@ -179,14 +179,16 @@ class Room(Records):
         for a placement that is there: the name of its file is never used again, so its lock can go with it."""
         return claim(self.path(p).with_suffix(".lock"))
 
-    def _writes(self, p) -> bool:
-        """Whether an attempt writes this file now, in any process."""
+    def _writes(self, p) -> bool | None:
+        """Whether any process writes this file. Only False proves the last window is unused."""
         if p["file"] in self._writing:
             return True
-        with suppress(OSError):
+        try:
             if (fd := self._claim(p)) is None:
                 return True
             release(fd)
+        except OSError:
+            return None
         return False
 
     def _private(self):
@@ -233,7 +235,7 @@ class Room(Records):
                     p["idle"] += used
                     changed = True
                 if p["idle"] >= LASTS or (
-                    p["received"] >= 3 * p["sealed_bytes"] and "digest" not in p and not self._writes(p)
+                    p["received"] >= 3 * p["sealed_bytes"] and "digest" not in p and self._writes(p) is False
                 ):
                     p["deleting"] = "unknown"
                     changed = True

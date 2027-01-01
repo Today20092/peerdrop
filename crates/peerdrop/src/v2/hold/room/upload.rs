@@ -449,6 +449,11 @@ impl State {
             return Err(Error::Declined(Unauthorized));
         }
         if free.is_none_or(|bytes| bytes < needed) {
+            if let Some(u) = &p.upload
+                && self.writes(u.file).unwrap_or(false)
+            {
+                return Err(Error::Declined(Busy));
+            }
             return Err(Error::Declined(StorageFull));
         }
         let new = p.upload.is_none();
@@ -1093,6 +1098,13 @@ mod tests {
         first.append(&two.bytes[..50], two.now).unwrap();
         // The sender reconnects and reaches the other process. It cuts nothing.
         assert!(two.is_busy(&two.b));
+        let full = two
+            .b
+            .stage_upload(&two.reserve, &two.h, &two.sender, Some(0), || two.now);
+        assert!(matches!(
+            full,
+            Err(Error::Declined(crate::wire::DeclineReason::Busy))
+        ));
         assert_eq!(fs::read(first.path().unwrap()).unwrap(), two.bytes[..50]);
         // That one charged for the whole rest. It still leaves the placement.
         let used = |u: &mut Upload, _| {
@@ -1176,6 +1188,25 @@ mod tests {
             assert_eq!(two.answer(&two.a, &two.commit), "held");
             assert_eq!(fs::read(path).unwrap(), two.bytes);
         }
+    }
+
+    #[test]
+    fn the_last_window_survives_an_unreadable_lock() {
+        let two = Two::new();
+        let stage = two.stage(&two.a).unwrap();
+        stage
+            .update(two.now, |u, size| {
+                u.received = 3 * size;
+                Ok(())
+            })
+            .unwrap();
+        let lock = stage.path().unwrap().with_extension("lock");
+        drop(stage);
+        fs::remove_file(&lock).unwrap();
+        fs::create_dir(&lock).unwrap();
+        assert_eq!(two.answer(&two.b, &two.about(STATUS)), "partial");
+        fs::remove_dir(&lock).unwrap();
+        assert_eq!(two.answer(&two.b, &two.about(STATUS)), UNKNOWN);
     }
 
     #[test]

@@ -712,7 +712,7 @@ class Two:
         await writer.receive(Header("t", "0", writer_began, self.size - writer_began), stream, two.item, prefix)
 
 
-def test_two_processes_never_write_one_upload(tmp_path):
+def test_two_processes_never_write_one_upload(tmp_path, monkeypatch):
     """Else `commit` says `held` for a file with a hole, and the sender deletes its own."""
 
     async def run():
@@ -723,11 +723,20 @@ def test_two_processes_never_write_one_upload(tmp_path):
         async def other():
             here = writer.path.read_bytes()
             assert len(here) == 512 and two.is_busy(two.b) and writer.path.read_bytes() == here
+            with pytest.raises(Declined, match="busy"), upload.stage(two.b, H, S, two.ask, two.offer, lambda: 0):
+                pass
             # That one charged for the whole rest. It still leaves the placement.
             totals, placed = two.b._load()
             placed[0]["received"] = 3 * two.size
             two.b._store(totals, placed)
             assert await two.say(two.b, two.about("status")) == "partial"
+            with monkeypatch.context() as patch:
+
+                def unreadable(p):
+                    raise OSError("lock unavailable")
+
+                patch.setattr(two.b, "_claim", unreadable)
+                assert await two.say(two.b, two.about("status")) == "partial"
 
         with two.stage(two.a) as writer:
             await two.send(writer, other, 512)
@@ -792,6 +801,31 @@ def test_an_upload_ends_when_another_process_ends_its_placement(tmp_path, end, s
                 assert again.path != writer.path and two.is_busy(two.a)
                 await two.send(again)
             assert await two.say(two.a, two.commit) == "held" and again.path.read_bytes() == two.raw
+
+    asyncio.run(run())
+
+
+def test_stop_while_waiting_for_the_upload_header(tmp_path):
+    from types import SimpleNamespace
+    from peerdrop_py.v2 import hello, persistent, receive
+    from peerdrop_py.v2.negotiated import Negotiated
+
+    async def run():
+        two = Two(tmp_path)
+        assert await two.say(two.a, two.ask) == "reserved"
+
+        async def say(message):
+            if message["type"] == "accept":
+                two.b.free(S, two.id)
+
+        peer = SimpleNamespace(room=two.a, id=H, hold_free=lambda: 2**40, ask=None)
+        conn = SimpleNamespace(paths=lambda: [], remote_id=lambda: SimpleNamespace(to_bytes=lambda: bytes.fromhex(S)))
+        control = SimpleNamespace(say=say, hear=asyncio.Event().wait)
+        serving = receive.Serving(peer, conn, control, persistent.Inbox())
+        serving.agreed(Negotiated(S, hello.ours(), hello.ours()))
+        taking = serving.upload(two.offer | {"transfer_id": "t"}, two.ask)
+        assert await asyncio.wait_for(taking, 5) == (False, None)
+        assert two.b.taken(two.now) == (0, 0) and not two.files()
 
     asyncio.run(run())
 

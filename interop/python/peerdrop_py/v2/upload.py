@@ -66,6 +66,8 @@ def _stage(room, me, sender, request, offer, space, now, claimed) -> dict:
     if not room._permission(request, me, now) or not seal.usable(permission.seal_key):
         raise Declined("unauthorized")
     if space is None or space < sum(q["sealed_bytes"] - q.get("offset", 0) for q in placed if "deleting" not in q):
+        if "file" in p and room._writes(p):
+            raise Declined("busy")
         raise Declined("storage_full")
     if new := "file" not in p:
         p.update(file=secrets.token_hex(16), offset=0, highest=0, idle=0, received=0)
@@ -132,6 +134,14 @@ class Upload:
         if self.name not in self.room._writing or not any(p.get("file") == self.name for p in placed):
             raise ItemFailed("not_saved")
         self.checkpoint_at = time.monotonic()
+
+    async def header(self, inbox):
+        while True:
+            try:
+                async with asyncio.timeout(1):
+                    return await inbox.next()
+            except TimeoutError:
+                self._look()
 
     def _sync(self):
         with self._syncing:
