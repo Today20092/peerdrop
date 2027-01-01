@@ -4249,6 +4249,10 @@ fn a_relay_of_this_program_carries_a_transfer_and_counts_it() {
     assert_eq!(ready["suggested_limits"]["total_rate"], 1_250_000);
     assert_eq!(ready["suggested_limits"]["cap_period"], "month");
     assert_eq!(ready["announces"], false);
+    let discovery = &ready["address_discovery"];
+    assert_eq!(discovery["state"], "listening", "{ready}");
+    let message = discovery["message"].as_str().unwrap();
+    assert!(message.contains("--no-address-discovery"), "{message}");
     assert_eq!(ready["rendezvous"], false);
     // Its port is taken now.
     let port = ready["port"].to_string();
@@ -4315,6 +4319,10 @@ fn a_relay_of_this_program_carries_a_transfer_and_counts_it() {
     assert_eq!(status["limits"]["cap_period"], "day");
     assert!(status["cap_left"].as_u64().unwrap() < 1 << 30);
     assert_eq!(status["carries"], true);
+    let discovery = &status["address_discovery"];
+    assert_eq!(discovery["state"], "listening", "{status}");
+    assert_eq!(discovery["dropped"], 0, "{status}");
+    assert_eq!(discovery["message"], Value::Null, "{status}");
     let text = status.to_string();
     assert!(
         !text.contains("127.0.0.1") && !text.contains("://"),
@@ -4330,8 +4338,9 @@ fn a_relay_of_this_program_carries_a_transfer_and_counts_it() {
     // The saved settings are enough to run it again.
     drop(relay);
     drop(serve);
-    let mut relay = r.stream(&["relay", "run", "--port", "0"]);
+    let mut relay = r.stream(&["relay", "run", "--port", "0", "--no-address-discovery"]);
     let ready = relay.until("ready");
+    assert_eq!(ready["address_discovery"]["state"], "off", "{ready}");
     assert_eq!(ready["limits"]["total_rate"], 8 << 20, "{ready}");
     // Asked to stop, it says so and ends well.
     #[cfg(unix)]
