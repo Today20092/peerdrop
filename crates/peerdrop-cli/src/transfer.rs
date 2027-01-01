@@ -772,18 +772,39 @@ pub async fn cancel(home: &Home, id: &str) -> Result<Reply> {
     let reply = |stopped: bool| Reply::ok(json!({ "id": id, "cancelled": stopped }));
     let known = home.load(id)?.is_some();
     if known && home.claim(id).is_ok() {
-        let reply = reply(false).with("message", "it was not running");
-        return Ok(reply.warn("not_running", json!({})));
+        return Ok(not_running(reply(false)));
     }
     home.say("cancel", id)?;
     let deadline = Instant::now() + Duration::from_secs(10);
-    let taken = || !home.has_word("cancel", id) && (!known || home.claim(id).is_ok());
-    let stopped = wait_for(deadline, || taken().then_some(())).await.is_some();
+    // Without a record, all there is to see is whether someone took the word.
+    let over = || match known {
+        true => home.lock(id).is_ok(),
+        false => !home.has_word("cancel", id),
+    };
+    let over = wait_for(deadline, || over().then_some(())).await.is_some();
     // It heard this, but can wait longer than that for the other peer's receipt.
-    if stopped || !home.take_word("cancel", id)? {
+    if !home.take_word("cancel", id)? {
         return Ok(reply(true));
     }
-    Err(home.no_transfer(id))
+    if over {
+        // It ended by itself before it looked.
+        return Ok(not_running(reply(false)));
+    }
+    Err(unheard(home, id, known))
+}
+
+fn not_running(reply: Reply) -> Reply {
+    let reply = reply.with("message", "it was not running");
+    reply.warn("not_running", json!({}))
+}
+
+/// Nobody took a word about `id` in time.
+fn unheard(home: &Home, id: &str, known: bool) -> Reply {
+    if known {
+        home::busy(id)
+    } else {
+        home.no_transfer(id)
+    }
 }
 
 /// Pauses a transfer of this program, or pauses or cancels `items` of it, in
@@ -803,9 +824,7 @@ pub async fn stop(
     let recovery = home.load(id)?.as_ref().map(Record::recovery);
     let (known, whole) = (recovery.is_some(), wish.items.is_empty());
     if known && home.claim(id).is_ok() {
-        let reply = Reply::ok(json!({ "id": id, done: false }));
-        let reply = reply.with("message", "it was not running");
-        return Ok(reply.warn("not_running", json!({})));
+        return Ok(not_running(Reply::ok(json!({ "id": id, done: false }))));
     }
     // Another command's wish may not be heard yet.
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -815,13 +834,21 @@ pub async fn stop(
     // Give the transfer a look's time to hear it, even when the wait above took it all.
     tokio::time::sleep(home::POLL).await;
     let said = wait_for(deadline, || {
-        home.take_this::<Stopped>("stopped", id).transpose()
+        // Looked at first: it answers before it ends.
+        let ended = known && home.lock(id).is_ok();
+        let said = home.take_this::<Stopped>("stopped", id).transpose();
+        said.map(|said| said.map(Some))
+            .or_else(|| ended.then_some(Ok(None)))
     });
-    let Some(said) = said.await else {
+    let said = said.await.transpose()?;
+    let Some(Some(said)) = said else {
         home.take_word("stop", id)?;
-        return Err(home.no_transfer(id));
+        return match said {
+            // It ended by itself before it looked.
+            Some(_) => Ok(not_running(Reply::ok(json!({ "id": id, done: false })))),
+            None => Err(unheard(home, id, known)),
+        };
     };
-    let said = said?;
     if said.cannot {
         let message = "this transfer speaks PeerDrop 1, which can only be cancelled as a whole";
         let reply = Reply::fail(Exit::Failed, "not_pausable", message).with("id", id);
@@ -2479,4 +2506,32 @@ async fn a_deadline_during_backoff_does_not_count_another_attempt() {
     });
     assert!(matches!(result.unwrap(), Err(Error::Cancelled)));
     assert_eq!(connections(dir.path()).unwrap()["timeout"], Fact::Number(2));
+}
+
+#[tokio::test]
+async fn stopping_a_transfer_that_just_ended_does_not_deny_it_existed() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(Some(dir.path().to_owned())).unwrap();
+    let record = local_record(Protocol::V2);
+    home.save(&record).unwrap();
+    for pause in [false, true] {
+        let claim = home.claim(&record.id).unwrap();
+        let ends = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            drop(claim);
+        };
+        let asked = async {
+            let begun = Instant::now();
+            let reply = if pause {
+                stop(&home, &record.id, Some(v2::PauseReason::UserPaused), vec![]).await
+            } else {
+                cancel(&home, &record.id).await
+            };
+            (reply.unwrap_or_else(|e| e), begun.elapsed())
+        };
+        let (((), (reply, took)),) = (tokio::join!(ends, asked),);
+        assert_eq!(reply.reason(), None, "{}", reply.line());
+        assert_eq!(reply.get("warnings").unwrap()[0]["reason"], "not_running");
+        assert!(took < Duration::from_secs(5), "{took:?}");
+    }
 }
