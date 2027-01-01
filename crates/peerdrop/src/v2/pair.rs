@@ -234,7 +234,7 @@ impl Pairing {
     ) -> Result<Self, Error> {
         // What is stored in the end is the link's peer, so it has to be the one
         // that proves itself here.
-        if link.peer != conn.remote_id().to_string() {
+        if link.peer.parse().ok() != Some(conn.remote_id()) {
             let other = "the connection leads to another peer than the link";
             return Err(close(&conn, Error::Invalid(other.into())));
         }
