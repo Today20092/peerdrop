@@ -82,8 +82,9 @@ struct Sent {
 }
 
 /// Sends a file with the command. Once a part came, it hears nothing more over
-/// its relay. The receiver does, also that the command leaves.
-async fn send(attempts: &str) -> Sent {
+/// its relay. The receiver does, also that the command leaves. If all of the
+/// `mib` came before that, as on a slow machine, it starts over with more.
+async fn send(attempts: &str, mib: u64) -> Sent {
     // SAFETY: each test here sets the same value, before it starts anything.
     unsafe { std::env::set_var("PEERDROP_TEST_LOOPBACK", "relays") };
     let first = Relay::start(Way::Late(Duration::from_millis(20))).await;
@@ -134,7 +135,7 @@ async fn send(attempts: &str) -> Sent {
         noise ^= noise << 17;
         noise as u8
     };
-    let content: Vec<u8> = (0..4 * MIB).map(|_| next()).collect();
+    let content: Vec<u8> = (0..mib * MIB).map(|_| next()).collect();
     std::fs::write(at("big"), &content).unwrap();
     std::fs::write(at("peer.link"), peerdrop::v2::link::expose(&link)).unwrap();
     std::fs::write(at("ca.pem"), certificates.concat()).unwrap();
@@ -161,6 +162,10 @@ async fn send(attempts: &str) -> Sent {
     while node.link(Mode::Push, None).await.relays.first() != Some(&other.url) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    if sending.is_finished() || at("inbox/big").exists() {
+        sending.await.unwrap();
+        return Box::pin(send(attempts, 4 * mib)).await;
+    }
     first.set(Way::LaterDeaf(before));
     let output = sending.await.unwrap();
     println!("ended {:?} after the cut", cut.elapsed());
@@ -182,7 +187,7 @@ async fn send(attempts: &str) -> Sent {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_send_goes_on_over_the_other_relay() {
-    let sent = send("3").await;
+    let sent = send("3", 4).await;
     assert_eq!(sent.reply["ok"], true, "{}", sent.reply);
     assert!(sent.said.contains("attempt 2 follows"), "{}", sent.said);
     assert!(!sent.said.contains("attempt 3 follows"), "{}", sent.said);
@@ -190,7 +195,8 @@ async fn a_send_goes_on_over_the_other_relay() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn one_attempt_ends_with_a_lost_connection_that_can_be_retried() {
-    let sent = send("1").await;
+    // It ends at the cut, so a large file takes no longer.
+    let sent = send("1", 64).await;
     assert_eq!(sent.reply["reason"], "connection_lost", "{}", sent.reply);
     assert_eq!(sent.reply["next"][0], "peerdrop retry big");
     assert!(sent.kept >= MIB);
