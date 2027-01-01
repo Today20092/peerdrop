@@ -277,8 +277,10 @@ seconds ago does not count, although it does for the question of who may ask. Th
 to 6 seconds for one, and then asks.
 
 This proves that the device is on the same network. It does not prove that every byte stays off a
-relay, because the sender picks the path. The local network is any network that both are on, also
-in a café.
+relay, because the sender picks the path. If both devices also share a VPN, the connection can move
+to that and close its local path. The receiver then pauses as in [G6](#g6-while-it-runs), although
+the local network still works. A retry is decided anew. The local network is any network that both
+are on, also in a café.
 
 **From anywhere** needs no local path. The screen MUST say in plain words, before the person says
 yes:

@@ -7,6 +7,7 @@ mod common;
 
 #[cfg(feature = "unstable-receive-grants")]
 use std::path::Path;
+use std::sync::Once;
 use std::sync::atomic::Ordering::Relaxed;
 
 use common::*;
@@ -15,6 +16,10 @@ use peerdrop::{Node, SendEnd, SendOptions, SendReport, v2};
 
 /// A receiver that takes paired devices, and one of them.
 async fn paired() -> (Receiver, Node, Link) {
+    static LOOPBACK: Once = Once::new();
+    // Over a VPN of this computer a connection can leave its local path.
+    // SAFETY: every test starts here, so none has a node before it is set.
+    LOOPBACK.call_once(|| unsafe { std::env::set_var("PEERDROP_TEST_LOOPBACK", "1") });
     let receiver = Receiver::start(true).await;
     std::fs::create_dir_all(&receiver.host.inbox).unwrap();
     let sender = node(None).await;
