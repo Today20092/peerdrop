@@ -61,6 +61,18 @@ const NO_MULTICAST: Problem = (
     None,
 );
 
+/// All of them, for `describe --reason`.
+pub const PROBLEMS: [Problem; 8] = [
+    NOT_PRIVATE,
+    NOT_READABLE,
+    STATE_NOT_READABLE,
+    NOT_SERVING,
+    NO_NETWORK,
+    NOT_STARTED,
+    NO_RELAY,
+    NO_MULTICAST,
+];
+
 pub async fn doctor(home: &Home, network: &Network) -> Result<Reply> {
     let mut problems = Vec::new();
     let mut find = |found: bool, problem: Problem| {

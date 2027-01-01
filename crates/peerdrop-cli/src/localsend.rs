@@ -556,7 +556,7 @@ async fn receive(
             }
             Some((event, reply)) = heard.recv() => {
                 if tell(event, &reply) {
-                    last = Reply::new(reply.exit, json!({}));
+                    last = reply.last();
                     open = false;
                     stop.cancel();
                 }
@@ -565,7 +565,7 @@ async fn receive(
     }
     while let Ok((event, reply)) = heard.try_recv() {
         if tell(event, &reply) {
-            last = Reply::new(reply.exit, json!({}));
+            last = reply.last();
         }
     }
     Ok(last.with("event", "stopped"))

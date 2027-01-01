@@ -234,8 +234,7 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
                         }
                     };
                     let _ = tokio::time::timeout(Duration::from_secs(10), over).await;
-                    let exit = reply.exit;
-                    break Reply::new(exit, json!({}));
+                    break reply.last();
                 }
             }
         }
@@ -397,7 +396,6 @@ pub fn already_serving(home: &Home) -> Reply {
 }
 
 /// One line for one event.
-#[allow(clippy::print_stdout)]
 pub fn say(event: &str, reply: &Reply) {
     println!("{}", reply.clone().with("event", event).line());
 }

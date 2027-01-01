@@ -526,6 +526,15 @@ impl Reply {
         self
     }
 
+    /// What the last line of a receiver says of the one transfer it waited for.
+    pub fn last(&self) -> Self {
+        let last = Self::new(self.exit, json!({}));
+        match self.reason() {
+            Some(reason) => last.with("reason", reason),
+            None => last,
+        }
+    }
+
     pub fn reason(&self) -> Option<&str> {
         self.body.get("reason").and_then(Value::as_str)
     }
