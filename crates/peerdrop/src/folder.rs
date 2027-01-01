@@ -1386,7 +1386,10 @@ fn prune(dir: &Dir, root: &Path) {
         .flatten()
         .filter_map(|e| Some((newest_in(&e.path()), e.file_name().into_string().ok()?)))
         .collect();
-    deliveries.sort_unstable_by(|a, b| b.cmp(a));
+    // A time still to come is from before the clock was set back: older than all
+    // others. File times are rounded, so a new one can seem to be ahead.
+    let soon = now + Duration::from_secs(2);
+    deliveries.sort_unstable_by(|a, b| (b.0 <= soon, b).cmp(&(a.0 <= soon, a)));
     for (n, (at, key)) in deliveries.into_iter().enumerate() {
         let old = now.duration_since(at).is_ok_and(|age| age > KEEP_FOR);
         let this = (root.to_owned(), key);
@@ -2725,6 +2728,23 @@ mod tests {
         Folder::open(dir.path(), FolderOptions::default()).unwrap();
         let left = fs::read_dir(dir.path().join(PARTIALS)).unwrap().count();
         assert_eq!(left, KEEP);
+    }
+
+    #[test]
+    fn a_clock_set_back_does_not_take_the_newest_unfinished_file() {
+        let dir = tempfile::tempdir().unwrap();
+        for n in 0..=KEEP {
+            let delivery = dir.path().join(PARTIALS).join(n.to_string());
+            fs::create_dir_all(&delivery).unwrap();
+            let file = fs::File::create(delivery.join("x")).unwrap();
+            if n < KEEP {
+                file.set_modified(SystemTime::now() + KEEP_FOR).unwrap();
+            }
+        }
+        Folder::open(dir.path(), FolderOptions::default()).unwrap();
+        let left = dir.path().join(PARTIALS);
+        assert!(left.join(KEEP.to_string()).exists());
+        assert_eq!(fs::read_dir(left).unwrap().count(), KEEP);
     }
 
     #[tokio::test]

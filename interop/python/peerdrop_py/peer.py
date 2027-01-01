@@ -1456,8 +1456,9 @@ class Peer:
                     continue
             transfers.setdefault(file.name[:32], []).append(file)
         newest = {k: max(f.stat().st_mtime for f in v) for k, v in transfers.items()}
-        kept = sorted(newest, key=newest.__getitem__, reverse=True)[:KEPT_PARTIALS]
         now = time.time()
+        # A time still to come is from before the clock was set back, as in `Store.prune`.
+        kept = sorted(newest, key=lambda k: (newest[k] <= now + 2, newest[k]), reverse=True)[:KEPT_PARTIALS]
         for key, files in transfers.items():
             all_go = key not in kept or newest[key] < now - KEPT_DAYS * 86400
             for file in files:

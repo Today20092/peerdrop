@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 from peerdrop_py import rules
-from peerdrop_py.peer import STEP, Peer
+from peerdrop_py.peer import KEPT_PARTIALS, STEP, Peer
 from peerdrop_py.v2 import hello, send
 from peerdrop_py.v2.send import push
 from test_peer import run
@@ -242,6 +242,18 @@ def test_a_crash_leaves_no_part_of_a_pipe(tmp_path):
         os.utime(part, (time.time() - 7200, time.time() - 7200))
     Peer._prune_partials(root)
     assert [part.exists() for part in parts] == [True, False, True]
+
+
+def test_a_clock_set_back_does_not_take_the_newest_part(tmp_path):
+    root = tmp_path.resolve()
+    parts = [Peer._partial(root, "p", str(n), {"id": "a", "size": 9}) for n in range(KEPT_PARTIALS + 1)]
+    parts[0].parent.mkdir()
+    for n, part in enumerate(parts):
+        part.write_bytes(b"x")
+        if n:
+            os.utime(part, (time.time() + 3600 + n, time.time() + 3600 + n))
+    Peer._prune_partials(root)
+    assert [n for n, part in enumerate(parts) if not part.exists()] == [1], "of the early ones, the oldest goes"
 
 
 def test_the_room_comes_back_when_the_note_of_a_delivery_fails(tmp_path, monkeypatch):

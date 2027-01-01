@@ -2347,6 +2347,20 @@ async fn local_sender() -> (Record, Peer) {
 }
 
 #[test]
+fn a_clock_set_back_does_not_hide_the_newest_transfer() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(Some(dir.path().to_owned())).unwrap();
+    for (id, ahead) in [("early", 3_600_000), ("new", 0)] {
+        let mut record = local_record(Protocol::V2);
+        record.id = id.to_owned();
+        record.created_ms = now_ms() + ahead;
+        home.save(&record).unwrap();
+    }
+    let reply = list(&home, 1).unwrap();
+    assert_eq!(reply.get("transfers").unwrap()[0]["id"], "new");
+}
+
+#[test]
 fn list_counts_paths_left_out_of_the_shown_transfers() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(Some(dir.path().to_owned())).unwrap();
