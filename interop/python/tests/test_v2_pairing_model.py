@@ -157,7 +157,9 @@ class PairingMachine(RuleBasedStateMachine):
                 told.extend((what, self._second().does(home, 0, *what)))
             elif len(told) == 1:
                 told.append(self._second().says())
-            if told and told[1] != self.says:
+            # The right code may be used up before the other process has its turn.
+            used = what and any(shown.over for shown in to.shown if shown.code.slot == what[1])
+            if told and told[1] != self.says and not (used and self.says):
                 rule = "code-opens-once" if what else "one-name-one-key"
                 self._fail(rule, f"the process beside {to.device.name}: {self.race} is {told[1]}, not {self.says}")
 
