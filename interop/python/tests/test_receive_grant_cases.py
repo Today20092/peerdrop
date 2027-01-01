@@ -88,6 +88,9 @@ def decide(s):
 def test_case(case):
     expected = case["result"], case.get("why"), case.get("costs")
     state = merge(TABLE["base"], case["change"])
+    if "then" in case:
+        assert decide(state)[0] == "accept"
+        state = merge(state, case["then"])
     assert decide(state) == expected
     ends = state.get("grant", {}).get("ends", "never")
     passed = ends != "never" and ends <= state["now_ms"]

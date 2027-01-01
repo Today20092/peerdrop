@@ -220,11 +220,17 @@ impl Serving<'_> {
         let folder = Folder::of_grant(covered.folder.clone(), covered.path.clone());
         let delivery = folder.delivery(&paired.peer, offer.delivery());
         // The last look before `accept` (G6).
-        let why = match delivery.prepare(&take).await {
-            Ok(()) => gone(&state, &covered).await,
+        let room = match delivery.prepare(&take).await {
+            Ok(()) => None,
             Err(DeclineReason::StorageFull) => Some(WhyAsked::FreeSpace),
             Err(_) => Some(WhyAsked::Folder),
         };
+        let local = runs_on(self.conn, self.route, |path| path == PathKind::LanDirect);
+        let again = covered.clone();
+        let again = look(&state, move |state| {
+            state.grant_again(&again, &still_to_write, local)
+        });
+        let why = again.await.unwrap_or(Some(WhyAsked::Unreadable)).or(room);
         if let Some(why) = why {
             return Ok(match ways.withdrawn(&state)? {
                 Some(reason) => Asked::No(reason),

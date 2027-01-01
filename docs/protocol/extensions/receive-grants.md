@@ -184,12 +184,15 @@ own person, and is that of the first row that fits.
 ### G4. Counting
 
 - **What an offer costs:** one delivery, and the `size` of every item in it. It costs that when it
-  is accepted. A delivery that breaks off, is cancelled or fails keeps its cost.
+  is accepted. A delivery that breaks off, is cancelled or fails keeps its cost. One that broke off
+  may finish later without counting again, so more bytes than those of one day can arrive close
+  together.
 - **The 24 hours roll.** A use counts until 24 hours after it was made, so there is no midnight at
   which two days fit.
 - **Uses belong to the peer, not to the grant.** A new grant, or unpairing and pairing again, does
   not empty the last 24 hours. The time of the last use is kept for good, also when no use counts
-  any more.
+  any more. But if the clock was far ahead by mistake, the next counted delivery forgets the uses that
+  look older than 24 hours. They stay forgotten when the clock is right again ([G5](#g5-the-store)).
 - **One step.** Checking the limits and storing the use is one step under the lock of
   [G5](#g5-the-store), and is on disk before `accept` leaves. If two offers want what is left, one
   gets it and the other is asked about. No reservation waits, so nobody hears `"busy"`.
@@ -241,7 +244,8 @@ one id again and again to pass the daily limits.
   one that was read before.
 - If the clock was wrong once, a last use can lie in the future, and `clock` would hold for as long.
   When the person makes a new grant, the time of the last use and uses with a later time are moved
-  to now. They still count.
+  to now. They still count. Uses that were forgotten while the clock was ahead do not come back
+  ([G4](#g4-counting)).
 
 | Peer | The lock |
 | --- | --- |
@@ -250,10 +254,11 @@ one id again and again to pass the daily limits.
 
 ### G6. While it runs
 
-- **Just before `accept`** the receiver reads the grant again. If it was revoked, paused, replaced,
-  has ended or cannot be read, the use is given back and **the person is asked about this same
-  offer**. The word is that of the first row that fits now, and `revoked` if only the grant was
-  replaced. `"busy"` would not do: the Python peer tries again after it, but the `peerdrop` command
+- **Just before `accept`** the receiver repeats the whole check of [G3](#g3-covered-or-asked), with
+  the same words in the same order. What this offer counted and holds itself does not speak against
+  it. So it asks as `not_local` if no local path is open any more, as `free_space` if the room went,
+  and as `folder`, `paused`, `ended`, `unreadable` or `revoked`, which is also the word for a grant
+  that was replaced. The use is given back and **the person is asked about this same offer**. `"busy"` would not do: the Python peer tries again after it, but the `peerdrop` command
   does not. If the pairing has ended, nobody is asked: the answer is `"unauthorized"`, as without a
   grant (§11.3).
 - **During the transfer** it looks at least once a second. If the grant was revoked, paused,

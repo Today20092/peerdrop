@@ -310,6 +310,19 @@ struct Running {
     drive: u64,
 }
 
+impl Running {
+    /// Whether enough stays free beside all that run, of which this may be one.
+    /// How much of another one is written is not known here: all of it counts.
+    fn fits(&self, all: &[Self], still_to_write: u64, stay_free: u64, free: Option<u64>) -> bool {
+        let others = all.iter().filter(|one| {
+            one.drive == self.drive && (&one.peer, &one.delivery) != (&self.peer, &self.delivery)
+        });
+        let needed = [still_to_write, self.bytes, stay_free].into_iter();
+        let needed = needed.chain(others.map(|one| one.bytes));
+        free.is_some_and(|free| free >= needed.fold(0, u64::saturating_add))
+    }
+}
+
 /// What the decision takes from outside, so that tests can set it.
 struct Around<'a> {
     now_ms: u64,
@@ -363,6 +376,7 @@ pub(crate) struct Covered {
     /// Save through this one, and not by the path again.
     pub(crate) folder: Arc<Dir>,
     pub(crate) path: PathBuf,
+    running: Running,
     _slot: File,
 }
 
@@ -609,30 +623,21 @@ impl State {
             Ok(opened) => opened,
             Err(why) => return Ok(Err(why)),
         };
-        // How much of a running one is written is not known here: all of it
-        // counts.
-        let others = running.iter().filter(|one| one.drive == drive);
-        let others = others.fold((offer.still_to_write)(&path), |sum, one| {
-            sum.saturating_add(one.bytes)
-        });
-        let needed = [others, bytes, settings.stay_free];
-        let needed = needed.into_iter().fold(0, u64::saturating_add);
-        if (around.free)(&path).is_none_or(|free| free < needed) {
+        let ours = Running {
+            peer: peer.clone(),
+            delivery: offer.delivery.to_owned(),
+            bytes,
+            drive,
+        };
+        let still = (offer.still_to_write)(&path);
+        if !ours.fits(&running, still, settings.stay_free, (around.free)(&path)) {
             return Ok(Err(WhyAsked::FreeSpace));
         }
         if !offer.local {
             return Ok(Err(WhyAsked::NotLocal));
         }
 
-        let slot = self.take_slot(
-            &own,
-            &Running {
-                peer: peer.clone(),
-                delivery: offer.delivery.to_owned(),
-                bytes,
-                drive,
-            },
-        )?;
+        let slot = self.take_slot(&own, &ours)?;
         let used = (!(counted && same)).then(|| Use {
             delivery: offer.delivery.to_owned(),
             at_ms: now,
@@ -653,6 +658,7 @@ impl State {
             used,
             folder: Arc::new(folder),
             path,
+            running: ours,
             _slot: slot,
         }))
     }
@@ -671,6 +677,51 @@ impl State {
             self.put(&key, &uses)?;
         }
         Ok(())
+    }
+
+    /// The last look before `accept`: the rows of G3 that can have changed since
+    /// [`charge_grant`](Self::charge_grant), in their order (G6).
+    pub(crate) fn grant_again(
+        &self,
+        covered: &Covered,
+        still_to_write: &dyn Fn(&Path) -> u64,
+        local: bool,
+    ) -> Option<WhyAsked> {
+        let look = self.again_at(covered, still_to_write, local, &Around::now());
+        look.unwrap_or(Some(WhyAsked::Unreadable))
+    }
+
+    fn again_at(
+        &self,
+        covered: &Covered,
+        still_to_write: &dyn Fn(&Path) -> u64,
+        local: bool,
+        around: &Around,
+    ) -> Result<Option<WhyAsked>> {
+        let _peers = self.alone()?;
+        let own = self.grant_folder()?;
+        let _only = lock_between_processes(&own)?;
+        let settings = self.grant_settings()?;
+        let (grant, uses) = self.read_grant(&covered.peer, around.now_ms)?;
+        let paired = self.paired(&covered.peer)?.map(|peer| peer.paired_ms);
+        let why = grant.stands(settings.paused, paired, uses.last_ms, around.now_ms);
+        // Another grant, which this offer was not checked against.
+        let replaced = (grant.id != covered.grant.id).then_some(WhyAsked::Revoked);
+        if let Some(why) = why.or(replaced) {
+            return Ok(Some(why));
+        }
+        if let Err(why) = open_granted(&grant, around, &own, &settings.avoid) {
+            return Ok(Some(why));
+        }
+        let (path, free) = (&covered.path, (around.free)(&covered.path));
+        let (running, still) = (self.running(&own)?, still_to_write(path));
+        if !covered
+            .running
+            .fits(&running, still, settings.stay_free, free)
+        {
+            return Ok(Some(WhyAsked::FreeSpace));
+        }
+        Ok((!local).then_some(WhyAsked::NotLocal))
     }
 
     /// Why what `covered` runs on does not stand any more (G6).

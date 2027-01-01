@@ -282,6 +282,27 @@ mod with_the_experiment {
         until("the use is given back", back).await;
     }
 
+    /// The same look also repeats what is not in the store (G6).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_local_path_or_room_that_goes_just_before_the_accept_asks_the_person() {
+        let (receiver, sender, link) = allowed().await;
+        let id: iroh::EndpointId = sender.id().parse().unwrap();
+        let leave = move |_: &Files| see_paths_as(id, Some(PathKind::OtherDirect));
+        *receiver.host.then.lock().unwrap() = Some(("granted-", Box::new(leave)));
+        saved(send(&sender, &link, "d", ("a", b"hi"), false).await);
+        see_paths_as(id, None);
+        let full = |files: &Files| {
+            let all = format!(r#"{{"paused":false,"stay_free":{},"avoid":[]}}"#, u64::MAX);
+            files.save("grants-settings", &all).unwrap();
+        };
+        *receiver.host.then.lock().unwrap() = Some(("granted-", Box::new(full)));
+        saved(send(&sender, &link, "e", ("b", b"hi"), false).await);
+        let words = [WhyAsked::NotLocal, WhyAsked::FreeSpace].map(Some);
+        assert_eq!((whys(&receiver), granted(&receiver)), (words.into(), 0));
+        let back = || details(&receiver).deliveries == 0;
+        until("the uses are given back", back).await;
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_pairing_that_ends_just_before_the_accept_is_unauthorized() {
         let (receiver, sender, link) = allowed().await;
@@ -418,7 +439,7 @@ mod with_the_experiment {
         assert_eq!(details(&receiver).deliveries, 1);
     }
 
-    /// Who swaps the folder after the check gets nothing. Windows does not let
+    /// Who swaps the folder after the last look gets nothing. Windows does not let
     /// an open folder go.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
@@ -430,7 +451,8 @@ mod with_the_experiment {
             std::fs::rename(&from, &to).unwrap();
             std::fs::create_dir(&from).unwrap();
         };
-        *receiver.host.then.lock().unwrap() = Some(("granted-", Box::new(swap)));
+        // The record of the delivery is written after that look.
+        *receiver.host.then.lock().unwrap() = Some(("got-", Box::new(swap)));
         saved(send(&sender, &link, "d", ("a", b"hi"), false).await);
         assert_eq!(files_in(&moved), [("a".to_owned(), b"hi".to_vec())]);
         assert!(files_in(&inbox).is_empty());

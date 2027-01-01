@@ -300,7 +300,38 @@ fn decide(case: &Value) -> (Value, u64, u64, bool, bool) {
     };
     let uses = || state.get::<Uses>(&uses_key(&peer)).ok().flatten();
     let before = uses();
-    let decision = state.charge_at(&offered, &around);
+    let mut decision = state.charge_at(&offered, &around);
+    // Just before `accept`.
+    if let Some(then) = case.get("then") {
+        let first = covered(decision);
+        let mut later = case.clone();
+        merge(&mut later, then);
+        if later["grant"]["revoked"] == true {
+            state.revoke_receiving(&peer).unwrap();
+        }
+        state
+            .change_grant_settings(|all| all.paused = later["paused"] == true)
+            .unwrap();
+        if later["folder"] == "missing" {
+            std::fs::remove_dir(&inbox).unwrap();
+        }
+        let free = later["free_bytes"].as_u64();
+        let around = Around {
+            homes: around.homes.clone(),
+            free: &|_| free,
+            ..around
+        };
+        let still = later["still_to_write"].as_u64().unwrap();
+        let why = state.again_at(&first, &|_| still, later["local_path"] == "now", &around);
+        decision = match why.unwrap() {
+            Some(why) => {
+                state.give_back(&first).unwrap();
+                assert_eq!(uses().unwrap().uses, before.as_ref().unwrap().uses);
+                Decision::Ask(why)
+            }
+            None => Decision::Cover(Box::new(first)),
+        };
+    }
     drop(running);
     // What is 24 hours old goes with the next write, so count what is new.
     let (deliveries, bytes, every) = match &decision {
@@ -311,8 +342,9 @@ fn decide(case: &Value) -> (Value, u64, u64, bool, bool) {
             (1, used.bytes, used.every)
         }
         _ => {
-            // Neither the uses nor the time of the last one.
-            assert_eq!(uses(), before);
+            // Neither the uses nor the time of the last one, unless it was
+            // counted and given back.
+            assert!(uses() == before || case.get("then").is_some());
             (0, 0, true)
         }
     };
@@ -354,6 +386,9 @@ fn every_case_of_the_rules_is_decided_as_they_say() {
         let anywhere = name == "from anywhere, by choice";
         let mut all = table["base"].clone();
         merge(&mut all, &case["change"]);
+        if let Some(then) = case.get("then") {
+            all["then"] = then.clone();
+        }
         let wanted = match case["result"].as_str().unwrap() {
             _ if anywhere => json!({"ask": "unreadable"}),
             "ask" => json!({"ask": case["why"]}),
