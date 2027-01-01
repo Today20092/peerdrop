@@ -5,7 +5,7 @@ For a small Rust and Python exchange in each direction, see [pair evidence](pair
 See the [interoperability dashboard](dashboard.md) or [search the implementation directory](directory.md)
 for role reports, measured pairs and capability status.
 
-These reports show what three version 2 peers of this repository do when the [verification kit](../conformance.md#check-a-version-2-peer) tests them. [Version 2 is frozen at 2.0](../../versioning.md#the-protocol). Each report names the contract and commit it tested. Earlier reports describe drafts.
+These reports show what three version 2 peers of this repository do when the [verification kit](../conformance.md#check-a-version-2-peer) tests them. [Version 2 is stable](../../versioning.md#the-protocol). Each report names the contract and commit it tested. Earlier reports describe drafts.
 
 | Report | Peer |
 | --- | --- |

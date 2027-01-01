@@ -11,6 +11,19 @@ An extension starts as an experiment. It becomes part of the stable protocol whe
 
 You need no permission to try an experiment in your own program.
 
+## Add to a value that is closed
+
+Older peers ignore unknown fields and capability names. Add a code without negotiation only if its fallback preserves the meaning for those peers. For example, older peers read a new `status` in `complete` as `"failed"` (§6.8), so a new success code needs a capability that both peers list.
+
+The values below are closed. A malformed control message ends the connection on stream 0 and only the affected transfer on any other control stream (§3.3). A bad data header ends the whole connection (§7.1).
+
+| Closed | How to add to it |
+| --- | --- |
+| A limit above its ceiling ([§4.5](protocol/peerdrop-v2.md#45-limits)) | A new optional limit under a new name. A peer without it ignores the name and uses the old limit |
+| A fifth `route_policy` (§5) | A new capability. Without it, the peer stops before it sends files (§4.4) |
+| Another `phase` of a whole transfer (§6.6) | A new capability, or a new optional field beside a valid message |
+| Another message `type` (§3.3), or another `mode` or `flags` of a data stream (§7.1) | A new capability |
+
 ## Choose an app name
 
 Start with `x-` and your app name. Use 3 to 64 ASCII characters in all, with lowercase

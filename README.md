@@ -89,7 +89,7 @@ To add both skills to your agent yourself, run `npx skills add Today20092/peerdr
 
 ## Version 2
 
-PeerDrop 0.3.0 freezes the protocol v2.0 [wire rules](docs/protocol/peerdrop-v2.md), [schema](docs/protocol/schema/peerdrop-v2.schema.json) and [test vectors](docs/protocol/fixtures) for the baseline and seven capabilities. [Experiments](docs/extensions.md) remain optional and may change. The command, Rust library and Python peer speak both versions. The command creates version 2 links by default. Use `--protocol 1` for a [version 1](docs/protocol/peerdrop-v1.md) peer. See [upgrading and rolling back](docs/versioning.md#move-to-version-2), the [work map](docs/roadmap.md) and the [documentation index](docs/README.md).
+Protocol v2.0 is stable since PeerDrop 0.3.0. That covers the [wire rules](docs/protocol/peerdrop-v2.md), [schema](docs/protocol/schema/peerdrop-v2.schema.json) and [test vectors](docs/protocol/fixtures) for the baseline and seven capabilities. [Experiments](docs/extensions.md) remain optional and may change. The command, Rust library and Python peer speak both versions. The command creates version 2 links by default. Use `--protocol 1` for a [version 1](docs/protocol/peerdrop-v1.md) peer. See [upgrading and rolling back](docs/versioning.md#move-to-version-2), the [work map](docs/roadmap.md) and the [documentation index](docs/README.md).
 
 Before you rely on it:
 
