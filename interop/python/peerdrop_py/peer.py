@@ -582,6 +582,7 @@ class Incoming:
     spare: float  # bytes of unknown size that the receiver's own limit still allows
     settle: Callable
     delivery: list  # the key of its record
+    token: str | None = None  # whose byte budget counts an item of unknown length
 
 
 @dataclass
@@ -968,27 +969,61 @@ class Peer:
         if record["expires_at"] is not None and time.time() >= record["expires_at"]:
             raise Declined("token_expired")
 
+    def _spent(self, token) -> tuple[dict, dict]:
+        """The uses and bytes folded away, and the sizes paid by each recent use."""
+        folded, uses = {"uses": 0, "bytes": 0}, {}
+        for line in self.store.read("tokens", token)[1:]:
+            if "folded" in line:
+                folded = line["folded"]
+            elif "use" in line:
+                uses.setdefault(tuple(line["use"]), {}).update(line.get("sizes", {}))
+        return folded, uses
+
+    @contextmanager
+    def _counting(self, token, peer, delivery, id):
+        """Counts an item of unknown length in steps (v2 §8.4). Yields what to call before more bytes are kept."""
+        record, key = (self.store.read("tokens", token) if token else None) or [{}], (peer, delivery)
+        budget = record[0].get("max_total_bytes")
+        if budget is None:
+            yield lambda n: None
+            return
+        before = booked = self._spent(token)[1].get(key, {}).get(id, 0)
+        came = 0
+
+        def count(n):
+            nonlocal booked, came
+            if came + n > booked:
+                if not self.store.read("tokens", token):
+                    raise ItemFailed("not_saved")  # revoked meanwhile
+                folded, uses = self._spent(token)
+                spent = folded["bytes"] + sum(sum(paid.values()) for paid in uses.values())
+                left, more = budget - spent - self._bytes_held.get(token, 0), came + n - booked
+                if more > left:
+                    raise ItemFailed("too_large")
+                booked += max(more, min(STEP, left))
+                self.store.append("tokens", token, {"use": key, "sizes": {id: booked}})
+                self._fold(token)
+            came += n
+
+        try:
+            yield count
+        finally:
+            # What was booked ahead comes back. After a crash it stays counted, never too little.
+            if booked > max(before, came) and self.store.read("tokens", token):
+                with suppress(OSError):
+                    self.store.append("tokens", token, {"use": key, "sizes": {id: max(before, came)}})
+
     @contextmanager
     def _use(self, token, record, peer, delivery, items=()):
         """Reserves a use of the token for a delivery (§3.4). Yields what spends it."""
         limit, key = record and record["max_uses"], (peer, delivery)
         budget = record and record.get("max_total_bytes")
 
-        def spent() -> tuple[dict, dict]:
-            """The uses and bytes folded away, and the sizes paid by each recent use."""
-            folded, uses = {"uses": 0, "bytes": 0}, {}
-            for line in self.store.read("tokens", token)[1:]:
-                if "folded" in line:
-                    folded = line["folded"]
-                elif "use" in line:
-                    uses.setdefault(tuple(line["use"]), {}).update(line.get("sizes", {}))
-            return folded, uses
-
         if limit is None and budget is None:
             yield lambda accepted=None: None
             return
         held = self._uses_held.setdefault(token, Counter())
-        folded, uses = spent()
+        folded, uses = self._spent(token)
         if limit is not None and key not in uses.keys() | held.keys():
             if folded["uses"] + len(uses) >= limit:
                 raise Declined("token_used_up")
@@ -997,16 +1032,16 @@ class Peer:
         sizes = {}
         if budget is not None:
             total = folded["bytes"] + sum(sum(paid.values()) for paid in uses.values())
-            paid = uses.get(key, {})
+            paid, unknown = uses.get(key, {}), 0
             for item in items:
+                if item["kind"] == "file" and "size" not in item and not paid.get(item["id"]):
+                    unknown = 1  # it needs a byte to start with, and counts as it arrives
                 if item["id"] in paid:
                     continue
-                if item["kind"] == "file" and "size" not in item:
-                    raise Declined("too_large")
                 sizes[item["id"]] = item.get("size", 0)
-            if total + sum(sizes.values()) > budget:
+            if total + sum(sizes.values()) + unknown > budget:
                 raise Declined("token_used_up")
-            if total + sum(sizes.values()) + self._bytes_held.get(token, 0) > budget:
+            if total + sum(sizes.values()) + unknown + self._bytes_held.get(token, 0) > budget:
                 raise Declined("busy")
         reserved = sum(sizes.values())
         self._bytes_held[token] = self._bytes_held.get(token, 0) + reserved
@@ -1017,9 +1052,9 @@ class Peer:
             if not self.store.read("tokens", token):
                 raise Declined("token_invalid")  # revoked meanwhile
             selected = sizes if accepted is None else {i: sizes[i] for i in accepted if i in sizes}
-            if key not in spent()[1] or selected:
+            if key not in self._spent(token)[1] or selected:
                 self.store.append("tokens", token, {"use": key, "sizes": selected})
-                self._fold(token, spent)
+                self._fold(token)
             self._bytes_held[token] -= reserved
             reserved = 0
 
@@ -1034,13 +1069,13 @@ class Peer:
             if not held:
                 del self._bytes_held[token]
 
-    def _fold(self, token, spent):
+    def _fold(self, token):
         """Keeps the token's file small (§8): past KEPT_USES lines, the oldest uses become counts.
         A retry of a folded use is charged again, which errs on the safe side."""
         lines = self.store.read("tokens", token)
         if sum("use" in line for line in lines) <= 2 * KEPT_USES:
             return
-        folded, uses = spent()
+        folded, uses = self._spent(token)
         old = list(uses)[:-KEPT_USES]
         folded = {"uses": folded["uses"] + len(old),
                   "bytes": folded["bytes"] + sum(sum(uses.pop(k).values()) for k in old)}  # fmt: skip

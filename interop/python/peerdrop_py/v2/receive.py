@@ -113,6 +113,7 @@ class Answering:
     prove: dict
     spend: Callable
     over: asyncio.Event
+    token: str | None
 
 
 def delivery_status(peer, from_id, delivery, limits) -> list[dict]:
@@ -550,7 +551,7 @@ class Serving:
         settled, prove = here
         take = [i for i in take if i["id"] not in settled and i["id"] not in prove]
         stop = peer._stop(token)
-        answering = Answering(offer, root, delivery, settled, prove, spend, stop)
+        answering = Answering(offer, root, delivery, settled, prove, spend, stop, token)
         if not take:  # nobody is asked about a proof: it brings nothing
             if not prove:
                 await self._tell(offer, settled)
@@ -678,7 +679,7 @@ class Serving:
         names = {i["id"]: name for i, name in zip(take, names)}
         inc = shared.Incoming(
             transfer, root, files, partials, starts, names, held, limit - total, settle,
-            [self.from_id, delivery],
+            [self.from_id, delivery], a.token,
         )  # fmt: skip
         # The files that still wait for their stream, and the work on the others.
         proofs = {i["id"]: i for i in offer["items"] if i["id"] in prove}
@@ -1165,11 +1166,13 @@ class Serving:
             shared.partials_in(inc.root)
             if not offset:  # the old part goes, if there was one
                 inc.held[id] = item.get("size", 0)
-            with open(partial, "r+b" if offset else "wb", buffering=0) as f:
+            counting = self.peer._counting(None if "size" in item else inc.token, *inc.delivery, id)
+            with counting as count, open(partial, "r+b" if offset else "wb", buffering=0) as f:
                 f.seek(offset)
                 save = self.peer._writer(f, inc, item)
 
                 def write(data):
+                    count(len(data))
                     save(data)
                     self.moved += 1
                     board.moved(id, f.tell())

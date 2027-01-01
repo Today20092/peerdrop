@@ -1,6 +1,7 @@
 """The current push token and a human decision are separate, even for known devices."""
 
 import asyncio
+import io
 from contextlib import asynccontextmanager
 from dataclasses import replace
 
@@ -142,5 +143,49 @@ def test_only_selected_items_spend_the_byte_budget(tmp_path):
             extra = await push(guest.peer, after, text="x")
             assert extra.get("declined") == "token_used_up" and len(host.asked) == 2
             assert {p: p.read_bytes() for p in stored(host)} == {folder / "left": b"ab", folder / "right": b"cde"}
+
+    run(go())
+
+
+def test_a_pipe_spends_the_byte_budget_as_it_arrives(tmp_path):
+    """An unknown length needs one byte to start, and counts what came (v2 §8.4)."""
+
+    async def go():
+        async with paired(tmp_path) as (host, guest):
+            grant = invitation(host, peer=guest.peer.id, max_total_bytes=10)
+
+            async def pipe(data):
+                result = await push(guest.peer, grant, pipe=("log", io.BytesIO(data)))
+                end = result["items"][0]
+                return result.get("declined") or end.get("reason") or end["status"]
+
+            assert await pipe(b"1234") == "saved"
+            # What was booked ahead came back: six bytes are left, and seven are one too many.
+            assert await pipe(b"1234567") == "too_large"
+            assert await pipe(b"123456") == "saved"
+            assert await pipe(b"1") == "token_used_up"
+            assert sorted(f.read_bytes() for f in stored(host)) == [b"1234", b"123456"]
+
+    run(go())
+
+
+def test_bytes_of_a_pipe_are_counted_before_they_are_kept(tmp_path, monkeypatch):
+    """After a crash the token has never counted too little (v2 §8.4)."""
+    from peerdrop_py import rules
+
+    async def go():
+        async with paired(tmp_path) as (host, guest):
+            grant = invitation(host, peer=guest.peer.id, max_total_bytes=10)
+            counted, real = [], rules.write_all
+            token = rules.token_id(rules.token_secret(grant.token))
+
+            def write_all(file, data):
+                _, uses = host.peer._spent(token)
+                counted.append(sum(sum(paid.values()) for paid in uses.values()))
+                real(file, data)
+
+            monkeypatch.setattr(rules, "write_all", write_all)
+            await push(guest.peer, grant, pipe=("log", io.BytesIO(b"1234")))
+            assert counted and min(counted) >= 4
 
     run(go())
