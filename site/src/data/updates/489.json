@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-31",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Your relay can help two strangers meet by a spoken code",
+      "detail": "If you run a relay for others, add --rendezvous. It then remembers for ten minutes at most where a device with a code is, and never sees the secret words. An experiment, off by default, that nobody outside the project has reviewed. The peerdrop command cannot use such codes to send or receive yet.",
+      "href": "/docs/commands#run-a-relay-for-others"
+    }
+  ]
+}
