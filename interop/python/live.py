@@ -10,6 +10,7 @@ end. Every process here is started by this script and stopped by it, by its own 
 import argparse
 import asyncio
 import hashlib
+import ipaddress
 import json
 import os
 import subprocess
@@ -18,9 +19,11 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import cache
 from pathlib import Path
 
 from blake3 import blake3
+from iroh.iroh_ffi import EndpointOptions, Preset
 from peerdrop_py import rules
 from peerdrop_py.peer import CAPS, Control, Lost, Peer
 
@@ -37,6 +40,34 @@ WORK: Path
 ALBUM: Path
 LARGE: Path
 running, results = [], []
+
+
+@cache
+def own_addresses():
+    # Hostname lookup can miss VPN interfaces. ifaddr gives IPv6 as (address, flowinfo, scope).
+    import ifaddr
+
+    return {
+        ipaddress.ip_address(addr.ip if isinstance(addr.ip, str) else addr.ip[0])
+        for adapter in ifaddr.get_adapters()
+        for addr in adapter.ips
+    }
+
+
+class Loopback(Preset):
+    """`EndpointOptions` takes one address, and iroh then still listens on `[::]`. A preset may add the other."""
+
+    def __init__(self, preset):
+        self.preset = preset
+
+    def apply(self, builder):
+        self.preset.apply(builder)
+        if ipaddress.ip_address("::1") in own_addresses():  # iroh fails to start where a named address is missing
+            builder.bind_addr("[::1]:0")
+
+
+def loopback_options(*, preset, bind_addr, **given):
+    return EndpointOptions(preset=Loopback(preset), bind_addr=bind_addr.replace("0.0.0.0", "127.0.0.1"), **given)
 
 
 def check(what, good, detail=""):

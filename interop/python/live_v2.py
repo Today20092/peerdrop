@@ -24,7 +24,7 @@ import live
 from blake3 import blake3
 from iroh import iroh_ffi as iroh
 from live import check, digests, exe, exe_serves, exe_token, same, until
-from peerdrop_kit.script import on_the_lan
+from peerdrop_kit.script import loopback, on_the_lan
 from peerdrop_py import nearby, rules
 from peerdrop_py.bindings import lan_tcp
 from peerdrop_py.peer import Peer, Store
@@ -675,6 +675,19 @@ def files_in(folder):
     return sorted(f.relative_to(folder).as_posix() for f in folder.rglob("*") if f.is_file())
 
 
+async def grant_peer(home, listen=False):
+    with mock.patch.object(iroh, "EndpointOptions", live.loopback_options):
+        peer = await Peer.open(live.WORK / home, listen)
+    sockets = peer.endpoint.bound_sockets()
+    assert sockets and set(sockets) == set(loopback(sockets))
+    return peer
+
+
+async def in_progress(sending, drop):
+    await asyncio.to_thread(until, lambda: partial_bytes(drop) > 1_000_000 or sending.done(), "some bytes")
+    return not sending.done()
+
+
 async def the_peer_gives_own_a_grant():
     """An experiment that is off by default (extensions/receive-grants.md)."""
     home, what, drop = "v2-grant-exe", "v2: the peer gives own a grant", live.WORK / "v2-grant-exe-drop"
@@ -682,7 +695,7 @@ async def the_peer_gives_own_a_grant():
     one, two = small_files("v2-grant-own-src")
     serve = example(home, "listen", "qr", **ALONE)
     link = links.parse((await asyncio.to_thread(until, serve.lines, "a link"))[0]["link"])
-    me = await Peer.open(live.WORK / "v2-grant-own")
+    me = await grant_peer("v2-grant-own")
 
     async def yes(number, _):
         return {}
@@ -707,11 +720,11 @@ async def the_peer_gives_own_a_grant():
 
     with mock.patch.object(send, "open", lambda file, _: Slow(file), create=True):
         sending = asyncio.create_task(push(me, kept, paths=[live.LARGE]))
-        await asyncio.to_thread(until, lambda: live.bytes_under(drop) > 1_000_000 or sending.done(), "some bytes")
+        moving = await in_progress(sending, drop)
         gone = await says(home, "revoke", me.id, **ALONE)
         out = await sending
     good = said()[3:] == ["granted"] and gone == {"revoked": True} and ends(out) == {"hundred.bin": "cancelled"}
-    check(f"{what}: revoked while it runs", good and files_in(drop) == ["one.txt"], out)
+    check(f"{what}: revoked while it runs", moving and good and files_in(drop) == ["one.txt"], out)
     out = await push(me, kept, paths=[one])
     good = said()[4:] == ["revoked"] and set(ends(out).values()) == {"saved"}
     check(f"{what}: asked again", good and files_in(drop) == ["one.txt"], out)
@@ -723,7 +736,7 @@ async def own_gives_the_peer_a_grant():
     home, what, drop = "v2-grant-exe-to", "v2: own gives the peer a grant", live.WORK / "v2-grant-own-drop"
     drop.mkdir()
     one, two = small_files("v2-grant-exe-src")
-    own, said = await Peer.open(live.WORK / "v2-grant-own-r", True), []
+    own, said, received = await grant_peer("v2-grant-own-r", True), [], []
 
     async def ask(offer):
         said.append(offer.get("not_covered"))
@@ -735,7 +748,10 @@ async def own_gives_the_peer_a_grant():
     def report(event):
         if event.get("event") == "accepted_by_grant":
             said.append("granted")
+        if event.get("event") == "received":
+            received.append([item["status"] for item in event["items"]])
 
+    own.contacts_only = True
     own.inbox, own.ask, own.report, own.receive_grants = live.WORK / "v2-grant-own-in", ask, report, True
     own.pairing, own.confirm = "qr", confirm
     serving = asyncio.create_task(own.serve())
@@ -757,10 +773,11 @@ async def own_gives_the_peer_a_grant():
         check(f"{what}: not covered", good and files_in(drop) == ["one.txt"], out)
 
         sending = asyncio.create_task(says(home, "send", own.id, "rate=2000000", live.LARGE, **ALONE))
-        await asyncio.to_thread(until, lambda: live.bytes_under(drop) > 1_000_000 or sending.done(), "some bytes")
+        moving = await in_progress(sending, drop)
         grants.revoke(peer)
         out = await sending
         good = said[3:] == ["granted"] and out == {"arrived": False, "declined": None}
+        good = good and moving and received[-1:] == [["cancelled"]]
         check(f"{what}: revoked while it runs", good and files_in(drop) == ["one.txt"], out)
         out = await says(home, "send", own.id, one, **ALONE)
         good = said[4:] == ["revoked"] and out == saved

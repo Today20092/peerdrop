@@ -106,7 +106,6 @@ class Offer:
 
 class GrantMachine(RuleBasedStateMachine):
     base_dir: Path
-    monkeypatch: pytest.MonkeyPatch
     now_runs: "GrantMachine | None" = None
     # The list never changes, and `step` fits a choice to the state: see test_v2_delivery_model.py.
     WEIGHTS = {
@@ -145,14 +144,9 @@ class GrantMachine(RuleBasedStateMachine):
         self.gates: dict[str, asyncio.Event] = {}
         self.breaks: set[str] = set()
         self.meanwhile = None
-        (self.root / "me").mkdir()
-        for name in "HOME", "USERPROFILE":
-            self.monkeypatch.setenv(name, str(self.root / "me"))
-        self.monkeypatch.setattr(trust, "_account_home", lambda: None)
-        self.monkeypatch.setattr(trust, "_now", lambda: self.now)
-        self.monkeypatch.setattr(route, "is_local", lambda path: self.local)
         for slot in 0, 1:
             self._new_folder(slot)
+        GrantMachine.now_runs = self
         self.loop.run_until_complete(self._start())
 
     async def _start(self):
@@ -188,6 +182,7 @@ class GrantMachine(RuleBasedStateMachine):
         try:
             self.loop.run_until_complete(close())
         finally:
+            GrantMachine.now_runs = None
             self.loop.close()
             shutil.rmtree(self.root, ignore_errors=True)
 
@@ -290,12 +285,12 @@ class GrantMachine(RuleBasedStateMachine):
 
     def _new_folder(self, slot: int):
         number = self.slots[slot] = next(self.numbers)
-        self.folders[number] = self.root / "me" / f"drop-{slot}"
+        self.folders[number] = self.root / f"drop-{slot}"
         self.folders[number].mkdir()
 
     def _aside(self, slot: int) -> int:
         number = self.slots[slot]
-        self.folders[number] = self.folders[number].rename(self.root / "me" / f"moved-{number}")
+        self.folders[number] = self.folders[number].rename(self.root / f"moved-{number}")
         return number
 
     def _swap(self, slot: int):
@@ -566,7 +561,7 @@ class GrantMachine(RuleBasedStateMachine):
             if self.moved[slot]:
                 self._aside(slot)
                 number = self.slots[slot] = self.moved[slot].pop()
-                self.folders[number] = self.folders[number].rename(self.root / "me" / f"drop-{slot}")
+                self.folders[number] = self.folders[number].rename(self.root / f"drop-{slot}")
         elif name == "space":
             self.free = free
         elif name == "restart":
@@ -694,14 +689,18 @@ def machine(tmp_path, monkeypatch):
     monkeypatch.setattr(send, "gather", numbered)
     monkeypatch.setattr(receive.Serving, "_take", held)
     monkeypatch.setattr(peer_module, "LOCAL_PATH", 0.05)
-    start = GrantMachine._start
 
-    async def started(self):
-        GrantMachine.now_runs = self
-        await start(self)
+    # Patching per round keeps every earlier machine alive in monkeypatch's undo list.
+    def active():
+        assert GrantMachine.now_runs is not None
+        return GrantMachine.now_runs
 
-    monkeypatch.setattr(GrantMachine, "_start", started)
-    GrantMachine.base_dir, GrantMachine.monkeypatch = tmp_path, monkeypatch
+    GrantMachine.base_dir = tmp_path
+    for name in "HOME", "USERPROFILE":
+        monkeypatch.setenv(name, str(tmp_path))
+    monkeypatch.setattr(trust, "_account_home", lambda: None)
+    monkeypatch.setattr(trust, "_now", lambda: active().now)
+    monkeypatch.setattr(route, "is_local", lambda path: active().local)
 
 
 TRIALS = settings(
@@ -717,6 +716,7 @@ TRIALS = settings(
 
 def test_grant_model():
     run_state_machine_as_test(GrantMachine, settings=TRIALS)
+    assert GrantMachine.now_runs is None
 
 
 TWO = (600, 300)

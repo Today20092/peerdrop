@@ -7,7 +7,7 @@ import os
 import threading
 from pathlib import Path
 
-import ifaddr
+import live
 import pytest
 from iroh import iroh_ffi as iroh
 
@@ -15,12 +15,7 @@ from peerdrop_py.v2 import route
 
 # This PC's own addresses. A connection between two test peers may move to one of them, such as
 # that of a VPN, which is not local (§9.1). It is still this PC.
-# Hostname lookup can miss VPN interfaces. ifaddr gives IPv6 as (address, flowinfo, scope).
-OWN = {
-    ipaddress.ip_address(addr.ip if isinstance(addr.ip, str) else addr.ip[0])
-    for adapter in ifaddr.get_adapters()
-    for addr in adapter.ips
-}
+OWN = live.own_addresses()
 
 
 def pytest_configure(config):
@@ -55,30 +50,13 @@ def waiting(test):
     return "\n".join(lines) + "\n"
 
 
-class Loopback(iroh.Preset):
-    """`EndpointOptions` takes one address, and iroh then still listens on `[::]`. A preset may add the other."""
-
-    def __init__(self, preset):
-        self.preset = preset
-
-    def apply(self, builder):
-        self.preset.apply(builder)
-        if ipaddress.ip_address("::1") in OWN:  # iroh fails to start where a named address is missing
-            builder.bind_addr("[::1]:0")
-
-
 @pytest.fixture(autouse=True)
 def loopback_only(monkeypatch):
     """Nothing in this process listens where another device could reach it, with two exceptions. When it
     starts, iroh looks for a router (UPnP) from a port on 0.0.0.0, mostly for a second or two, and its
     Python package has no switch for that. One test needs an address of the network and calls
     `monkeypatch.undo()`. A program that a test starts binds as it always does."""
-    options = iroh.EndpointOptions
-
-    def bound(*, preset, bind_addr, **given):
-        return options(preset=Loopback(preset), bind_addr=bind_addr.replace("0.0.0.0", "127.0.0.1"), **given)
-
-    monkeypatch.setattr(iroh, "EndpointOptions", bound)
+    monkeypatch.setattr(iroh, "EndpointOptions", live.loopback_options)
 
 
 @pytest.fixture(autouse=True)
