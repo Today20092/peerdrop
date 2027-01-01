@@ -1,0 +1,10 @@
+{
+  "date": "2027-01-01",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "A sender nearby is no longer refused too early",
+      "detail": "A busy receiver could, rarely, refuse a device on the same network before anybody was asked. It now waits up to 15 seconds when it can't see yet where that device is."
+    }
+  ]
+}

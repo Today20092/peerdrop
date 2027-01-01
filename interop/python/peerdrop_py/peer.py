@@ -47,6 +47,7 @@ ANSWER = 300
 KEPT_USES = 64  # uses of a token kept by name; a retry of one is free
 LINGER = 15
 LOCAL_PATH = 6  # seconds a peer without a token has to show that it is on this network
+NO_PATH = 15  # and in all, over v2, when iroh lists no path of its connection by then (v2 §9.1)
 KEPT_PARTIALS, KEPT_DAYS = 32, 7
 # How long a part of unknown length stays after its last byte. Nobody can go on with it, but another
 # process may still be writing it.
@@ -786,17 +787,26 @@ class Peer:
             await asyncio.sleep(0.5)
         wishes.add(Stop("cancel"))
 
-    async def open_to(self, peer: str, conn, within=None) -> bool:
+    async def open_to(self, peer: str, conn, within=None, unlisted=None) -> bool:
         """Whether a peer without a token, a code or a pairing may ask the person: only one on this
-        network (v2 §9.1). `within`: how long `conn` may take to find a local path."""
+        network (v2 §9.1). `within`: how long `conn` may take to find a local path. `unlisted`: how
+        long in all, if it has no path at all by then, so that nothing is known of it yet."""
         if self.short_code or self.contacts_only or self.trust.revoked(peer):
             return False
         # iroh may move the next connection of a peer to another path at once, and looks for a
         # local one only every 5 s: so a local path counts for 6 s.
-        if conn in self._local or time.monotonic() - self._nearby.get(peer, -LOCAL_PATH) < LOCAL_PATH:
+        start = time.monotonic()
+        if conn in self._local or start - self._nearby.get(peer, -LOCAL_PATH) < LOCAL_PATH:
             return True
         within = LOCAL_PATH if within is None else within
         near = await reached(conn, within, lambda path: path == "lan_direct" or conn in self._local)
+        if not near and unlisted and not conn.paths():
+            end = start + unlisted
+            while (left := end - time.monotonic()) > 0 and conn.close_reason() is None:
+                if conn in self._local or route.local_now(conn):
+                    near = True
+                    break
+                await asyncio.sleep(min(0.1, left))
         if near:
             self._was_local(conn, peer)
         return near
