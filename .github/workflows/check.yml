@@ -255,6 +255,10 @@ jobs:
           shared-key: check-linux
           save-if: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Receive grants in a build without the experiment
+        run: |
+          cargo test --locked -p peerdrop --test v2_grants a_build_without_the_experiment_asks_as_always | tee grants.log
+          grep -q "1 passed" grants.log
       - name: Build the long Rust permission model
         run: cargo test --locked -p peerdrop --test v2_permission_model permission_model_long --no-run
       - name: Long random permission models (9 minutes each, side by side)
