@@ -1,6 +1,6 @@
 # PeerDrop interoperability dashboard
 
-Current contract `a04155adb15c826047c319ff25f83e04cb575dad5a332314dd70dca9cf07f09e`. Each label covers one build and role or pair.
+Current contract `729bc9cbe09dd11dd8001d83f0aa97b0d43d99b333750b62cf8b746ce699d9af`. Each label covers one build and role or pair.
 Read the [assessment rules](directory.md) or [try an example](../minimal-v2.md).
 A saved result means the peer committed the file. A handoff cannot confirm a final save.
 

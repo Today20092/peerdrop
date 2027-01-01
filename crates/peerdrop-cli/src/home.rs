@@ -435,7 +435,10 @@ impl Home {
                 }
             }
         }
-        all.sort_by_key(|record| std::cmp::Reverse(record.created_ms));
+        // A time still to come is from before the clock was set back: older than all others.
+        let now = now_ms();
+        let age = |record: &Record| (record.created_ms <= now, record.created_ms);
+        all.sort_by_key(|record| std::cmp::Reverse(age(record)));
         unreadable.sort();
         Ok((all, unreadable))
     }

@@ -26,6 +26,14 @@ impl Stage {
     }
 }
 
+/// Whether `offer` is the one file that the sender reserved room for.
+pub(super) fn is_reserved(offer: &Offer, reservation: &HoldMessage) -> bool {
+    offer.valid()
+        && offer.hold_id == reservation.hold_id
+        && offer.delivery_id == reservation.upload_id
+        && matches!(&offer.items[..], [item] if item.size == reservation.sealed_bytes)
+}
+
 impl Hub {
     pub(in crate::v2) async fn receive_upload(
         &self,
@@ -38,11 +46,7 @@ impl Hub {
         let [item] = offer.items.as_slice() else {
             return Err(Error::Unexpected);
         };
-        if !offer.valid()
-            || offer.hold_id != reservation.hold_id
-            || offer.delivery_id != reservation.upload_id
-            || item.size != reservation.sealed_bytes
-        {
+        if !is_reserved(offer, reservation) {
             return Ok(Handled::Declined(DeclineReason::Unauthorized));
         }
         // As for any offer, and before anything is on disk (§4.5, §5.2).

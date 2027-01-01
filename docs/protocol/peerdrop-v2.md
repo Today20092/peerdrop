@@ -2208,7 +2208,7 @@ score = BLAKE3("peerdrop/hrw/v1\0" || lp("public") || lp(locator) || bucket || k
 
 The **ranking** of a bucket is the volunteers by score, the greatest first, compared byte by byte. Of equal ones the smaller key is first. From this ranking a device makes its **places**, from the top:
 
-1. Resolve the name of the volunteer. Pass over it if that fails or if one of its addresses is not public.
+1. Resolve the name of the volunteer. Pass over it if that fails or if one of its addresses is not public. A name without an answer after a short time (recommended: 2 s) has failed: it MUST NOT cost the volunteers that were already found, or the time to ask them.
 2. Pass over it if one of its addresses is in the same IPv4 `/24` or IPv6 `/48` as an address of an earlier place.
 3. Stop with five places, or after 15 volunteers.
 

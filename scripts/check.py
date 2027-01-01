@@ -504,6 +504,17 @@ def cli_and_live(args, *, wait_for=None) -> bool:
     if not (
         cargo("build cli", "build", "--locked", "-p", "peerdrop-cli")
         and cargo("build examples", "build", "--locked", "-p", "peerdrop", "--example", "pair", "--example", "share")
+        and cargo(
+            "build meeting",
+            "build",
+            "--locked",
+            "-p",
+            "peerdrop",
+            "--features",
+            "unstable-rendezvous",
+            "--example",
+            "meet",
+        )
     ):
         return False
     if wait_for is not None:

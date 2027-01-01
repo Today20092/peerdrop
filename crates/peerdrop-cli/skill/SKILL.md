@@ -177,8 +177,8 @@ Keep the same PeerDrop home for every relay command. `relay status` reads local 
 To make a relay reachable from other networks, follow these steps.
 
 1. `peerdrop relay run --name NAME --save`, with a domain name that leads to this machine. Wait for the `ready` line. It runs until stopped.
-2. `no_port_mapping`: the router did not open the port. The message names the port to forward; a person does that in the router. Then add `--no-port-mapping`. Behind a router, expect this with a Let's Encrypt certificate, which needs port 443. `carrier_nat`: this line cannot hold a relay. Stop and say so.
-   `address_discovery` in the `ready` line helps devices connect directly, over UDP port 7842. A person who forwards ports by hand forwards that one too. With `not_mapped`, `port_in_use` or `failed` the relay works without it: tell the user, and don't stop for it. `--no-address-discovery` turns it off.
+2. `no_port_mapping`: the router did not open the port. The message names the port to forward; a person does that in the router. Then add `--no-port-mapping`. `router_port_taken`: an existing rule conflicts, even if disabled or limited to one outside host. Say which port, and let the user decide. `carrier_nat`: this line cannot hold a relay. Stop and say so.
+   `address_discovery` in the `ready` line helps devices connect directly, over UDP port 7842. A person who forwards ports by hand forwards that one too. With `not_mapped`, `port_in_use`, `failed` or `router_port_taken` the relay works without it: tell the user, and don't stop for it. `--no-address-discovery` turns it off.
 3. `peerdrop relay check` asks another relay to reach this one. `no_checker`: none is known. Run `peerdrop relay check URL` on a machine in another network, or say that it is unchecked.
 4. `peerdrop relay install` keeps it running after a restart, and takes over from the one you started. For that, the program, the home and the certificate files must be in folders that last. `peerdrop relay status` shows limits and use, as numbers and fixed words. `peerdrop relay stop` stops it.
 

@@ -34,6 +34,9 @@ fn local_files() {
         BLOCK - 1,
         BLOCK,
         BLOCK + 1,
+        BLOCK + 2,
+        BLOCK + 3,
+        BLOCK + 4,
         2 * BLOCK,
         4 * BLOCK + 73,
     ] {
@@ -70,7 +73,8 @@ fn roundtrip(size: u64) {
         .unwrap()
         .message;
     sender.answer_holding(&give, &s, &r).unwrap();
-    let mut source = tempfile::tempfile().unwrap();
+    let named = tempfile::NamedTempFile::new().unwrap();
+    let mut source = named.reopen().unwrap();
     let original = vec![77; size as usize];
     source.write_all(&original).unwrap();
     let item = Item {
@@ -314,8 +318,25 @@ fn roundtrip(size: u64) {
             sender.hold_placement(id).unwrap().unwrap().state,
             HoldState::Expired
         );
-    } else if size == BLOCK + 1 {
-        snapshot.version = "changed";
+    } else if (BLOCK + 1..=BLOCK + 4).contains(&size) {
+        use std::io::{Seek as _, SeekFrom};
+        let made = snapshot.file.metadata().unwrap().modified().unwrap();
+        let mut no_reader = std::fs::File::options();
+        let mut no_reader = no_reader.write(true).open(named.path()).unwrap();
+        match size - BLOCK {
+            1 => snapshot.version = "changed",
+            // Other bytes, with the same size and time.
+            2 => {
+                no_reader.seek(SeekFrom::End(-1)).unwrap();
+                no_reader.write_all(&[78]).unwrap();
+                no_reader.set_modified(made).unwrap();
+            }
+            3 => {
+                let later = made + std::time::Duration::from_secs(1);
+                no_reader.set_modified(later).unwrap();
+            }
+            _ => snapshot.file = &mut no_reader,
+        }
         assert!(
             sender
                 .seal_hold_file(id, &sk, &mut snapshot, &mut Vec::new(), None)

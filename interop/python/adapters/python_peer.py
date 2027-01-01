@@ -9,9 +9,12 @@ import shutil
 import sys
 import tempfile
 import time
+from contextlib import suppress
 from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
+
+from blake3 import blake3
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -35,14 +38,37 @@ from peerdrop_py.v2 import (
     text_intent,
     token,
     trust,
+    upload,
 )
+from peerdrop_py.v2.data import Header
 from peerdrop_py.v2.manifest import Snapshot
 from peerdrop_py.v2.send import push
 
 
+async def hold_upload(kept, case, step, reservation):
+    """What arrives of one offer, through the code that a stream goes through."""
+    offer, sealed = step["upload"]["offer"], bytes.fromhex(case["sealed_hex"])
+    size, until, now = len(sealed), step["upload"]["until"], lambda: step["now_ms"]
+    try:
+        with upload.stage(kept, case["holder"], step["from"], reservation, offer, lambda: step["free"], now) as writer:
+            at, before = writer.offset, writer.path.read_bytes()
+            arrives = sealed[at:until]
+            if step["upload"]["inverted"]:
+                arrives = bytes(b ^ 255 for b in arrives)
+            stream = asyncio.StreamReader()
+            stream.feed_data(arrives + (blake3(before + arrives).digest() if until == size else b""))
+            stream.feed_eof()
+            header = Header(offer["transfer_id"], "0", at, size - at)
+            with suppress(rules.ItemFailed):
+                await writer.receive(header, stream, offer["items"][0], blake3(before))
+            return {"accepted_from": at, "kept": writer.path.stat().st_size}
+    except rules.Declined:
+        return {"declined": True}
+
+
 async def hold_room(home, case) -> list:
-    """The replies to the steps of a vector of `rooms` (hold-v2.json)."""
-    replies = []
+    """The replies to the steps of a vector of `rooms` or `uploads` (hold-v2.json)."""
+    replies, reserved = [], {}
     trust.Trust(home).pin(case["known"], [], "a phone")
     room.Room(home).open(case["totals"] and room.Totals(**case["totals"]))
     for step in case["steps"]:
@@ -52,12 +78,18 @@ async def hold_room(home, case) -> list:
         async def decide(_, step=step):
             return room.Answer(**step["app"])
 
+        if "upload" in step:
+            session = reserved.get((step["from"], step["upload"]["offer"]["x-peerdrop-hold"]))
+            replies.append(await hold_upload(kept, case, step, session))
+            continue
         try:
             asked = messages.decode(json.dumps(step["message"]).encode(), frames.GREETING)
             reply, clock = None, lambda step=step: step["now_ms"]
             if asked["op"] in room.OPS:
                 args = (asked, case["holder"], step["from"], room.RELAYED, decide, lambda step=step: step["free"])
                 reply, _ = await kept.answer(*args, clock)
+                if reply and reply["state"] in ("reserved", "partial") and asked["op"] == "reserve":
+                    reserved[step["from"], asked["hold_id"]] = asked
         except rules.Malformed:
             reply = "malformed"
         replies.append(reply)
@@ -278,7 +310,7 @@ class Adapter:
                             replies.append("malformed")
                     usable = [p.permission_id for p in kept.usable(recipient, now)]
                 return {"replies": replies, "usable": usable}
-            case "hold_room":
+            case "hold_room" | "hold_upload":
                 with tempfile.TemporaryDirectory() as home:
                     return {"replies": await hold_room(Path(home), input)}
             case "hold_pickup":

@@ -1252,6 +1252,7 @@
     "relay_not_running",
     "relay_running",
     "relay_not_set_up",
+    "router_port_taken",
     "secret_on_command_line",
     "service_failed",
     "source_changed",

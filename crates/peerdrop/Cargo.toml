@@ -29,7 +29,8 @@ unstable-hold = ["dep:aes-gcm-siv", "dep:hpke"]
 # The same: meeting by code across networks, x-rendezvous (§11.12).
 unstable-rendezvous = ["dep:reqwest"]
 # Another one: a chosen paired device leaves files without a question (extensions/receive-grants.md).
-unstable-receive-grants = []
+# It also has iroh keep a local path beside a VPN, for which iroh has only an unstable setting.
+unstable-receive-grants = ["iroh/unstable-custom-transports"]
 
 [dependencies]
 aes-gcm-siv = { version = "0.12.1", optional = true }
@@ -132,12 +133,20 @@ name = "relay_server"
 required-features = ["relay-server"]
 
 [[test]]
+name = "rendezvous"
+required-features = ["relay-server", "unstable-rendezvous"]
+
+[[test]]
 name = "v2_hold"
 required-features = ["unstable-hold"]
 
 [[test]]
 name = "v2_hold_give"
 required-features = ["unstable-hold"]
+
+[[example]]
+name = "meet"
+required-features = ["unstable-rendezvous"]
 
 [[example]]
 name = "hold"

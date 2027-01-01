@@ -313,6 +313,14 @@ to that and close its local path. The receiver then pauses as in [G6](#g6-while-
 the local network still works. A retry is decided anew. The local network is any network that both
 are on, also in a café.
 
+If the VPN answers first, the sender can also close the local path before the receiver decides. It
+then asks as `not_local`. With two computers at home that both run Tailscale, this happened to about
+one in ten deliveries of a newly started sender ([#181](https://github.com/Today20092/peerdrop/issues/181)).
+So a sender SHOULD keep to a local path that is not much slower. In the Rust library a `Node` with
+the feature `unstable-receive-grants` gives a local path a 15 ms head start. IPv6 gets another
+3 ms, and switching between direct paths takes a gain of at least 5 ms after both adjustments.
+So an IPv4 local path can replace an IPv6 VPN path when it is up to 7 ms slower.
+
 **From anywhere** needs no local path. The screen MUST say in plain words, before the person says
 yes:
 
@@ -467,7 +475,7 @@ Each is a pull request that can be merged alone.
 | --- | --- | --- |
 | 1 | These rules and the cases | This page |
 | 2a | The Rust library, behind the feature `unstable-receive-grants`: the store, its lock, the folder check and the decision | `v2/grants.rs`, `state.rs`, `dir.rs`, `v2/trust.rs` |
-| 2b | Its use when an offer comes, local network only. An app says yes in `Host::receive_grants`, hears of each one in `Host::granted`, and finds the word of G3 in `Incoming::not_covered` | `v2/grants/serve.rs`, `v2/serve.rs`, `serve.rs`, `folder.rs` |
+| 2b | Its use when an offer comes, local network only. An app says yes in `Host::receive_grants`, hears of each one in `Host::granted`, and finds the word of G3 in `Incoming::not_covered` | `v2/grants/serve.rs`, `v2/serve.rs`, `serve.rs`, `folder.rs`, and `path_choice.rs` for the sender |
 | 2c | The [random tests](#what-the-random-tests-check) of the Rust library | `tests/v2_grant_model.rs`, which is new |
 | 3 | The Python peer, from this page. Then Rust and Python together, both ways | `v2/trust.py`, `v2/receive.py` |
 | 4 | The command, only with an experimental option, and the event for apps | `peerdrop-cli` |

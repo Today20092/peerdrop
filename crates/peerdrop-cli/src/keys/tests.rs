@@ -255,6 +255,27 @@ fn a_move_that_crashes_anywhere_loses_nothing() {
     }
 }
 
+/// A store that did not answer in time may still delete what the first try wrote.
+#[test]
+fn a_late_delete_of_a_broken_move_does_not_reach_the_next_one() {
+    let a = setup();
+    // The entry is written, and the key is still in its file.
+    STEPS.set(Some(2));
+    let broken = a.move_to(Place::System);
+    STEPS.set(None);
+    assert!(broken.is_err() && a.fake.lock().unwrap().entries.contains_key("entry-1"));
+    a.fake.lock().unwrap().read_only = true;
+    let retry = relocate(&a.dir(), &a.store, Place::System, "entry-2".into());
+    assert_eq!(refused(retry), "key_store_locked");
+    let note = read_json::<Moving>(&a.file(MOVING)).unwrap().unwrap();
+    assert_eq!(note.entry, "entry-1");
+    a.fake.lock().unwrap().read_only = false;
+    relocate(&a.dir(), &a.store, Place::System, "entry-2".into()).unwrap();
+    assert_eq!(a.fake.lock().unwrap().entries.len(), 1, "the first is gone");
+    a.store.delete("entry-1").unwrap();
+    a.whole(Place::System);
+}
+
 #[test]
 fn a_store_that_refuses_changes_nothing_and_is_never_gone_around() {
     let unavailable = || Refused::Unavailable("none".into());

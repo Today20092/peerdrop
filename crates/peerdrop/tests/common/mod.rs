@@ -440,6 +440,12 @@ impl Receiver {
         Self::on(home, peer, open, options, Vec::new(), None).await
     }
 
+    /// With a key that the node makes for itself, as a meeting needs (§11.12).
+    pub async fn for_a_meeting(peer: NodeOptions) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        Self::on(home, peer, true, FolderOptions::default(), Vec::new(), None).await
+    }
+
     async fn on(
         home: tempfile::TempDir,
         peer: NodeOptions,

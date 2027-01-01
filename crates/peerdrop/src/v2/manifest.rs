@@ -504,8 +504,10 @@ fn prune(state: &State, keep: usize) -> Stored<()> {
             old.push((at.parse().unwrap_or(0), key));
         }
     }
-    old.sort_unstable_by(|a, b| b.cmp(a));
-    let limit = crate::now_ms().saturating_sub(KEEP_MS);
+    let now = crate::now_ms();
+    // A time still to come is from before the clock was set back: older than all others.
+    old.sort_unstable_by(|a, b| (b.0 <= now, b).cmp(&(a.0 <= now, a)));
+    let limit = now.saturating_sub(KEEP_MS);
     for (n, (at, key)) in old.into_iter().enumerate() {
         if n >= keep || at < limit {
             state.storage().remove(&key)?;
@@ -730,5 +732,20 @@ mod tests {
         let left = state.storage().list("page-").unwrap();
         assert_eq!(left.len(), KEEP);
         assert!(!left.contains(&old) && !left.contains(&keys[0]));
+    }
+
+    #[test]
+    fn a_clock_set_back_does_not_take_the_newest_broken_offer() {
+        let state = State::new(Memory::default());
+        let now = crate::now_ms();
+        for n in 0..=KEEP as u64 {
+            let at = if n == 0 { now } else { now + KEEP_MS + n };
+            let key = format!("page-{n:032x}-{at}");
+            state.storage().save(&key, "").unwrap();
+        }
+        prune_manifests(&state).unwrap();
+        let left = state.storage().list("page-").unwrap();
+        assert_eq!(left.len(), KEEP);
+        assert!(left.contains(&format!("page-{:032x}-{now}", 0)));
     }
 }

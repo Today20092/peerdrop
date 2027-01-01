@@ -16,12 +16,16 @@ use peerdrop::{Canceller, SendOptions};
 /// Late timers make QUIC send ever less on a long path (#488).
 #[tokio::test(flavor = "multi_thread")]
 async fn windows_wakes_a_sender_on_time_and_only_while_it_sends() {
+    // The middle one: on a busy computer a few take long with any timer.
     async fn late() -> Duration {
-        let start = std::time::Instant::now();
-        for _ in 0..20 {
+        let mut took = [Duration::ZERO; 21];
+        for took in &mut took {
+            let start = std::time::Instant::now();
             tokio::time::sleep(Duration::from_millis(2)).await;
+            *took = start.elapsed();
         }
-        start.elapsed() / 20
+        took.sort_unstable();
+        took[10]
     }
     let coarse = Duration::from_millis(8);
     let (receiver, sender) = (Receiver::start(true).await, node(None).await);

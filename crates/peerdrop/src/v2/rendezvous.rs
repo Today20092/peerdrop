@@ -7,21 +7,26 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use data_encoding::HEXLOWER;
 use futures_util::StreamExt;
 use futures_util::future::join_all;
 use futures_util::stream::FuturesUnordered;
+use n0_future::task::AbortOnDropHandle;
 use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, timeout, timeout_at};
 
-use super::Code;
+use super::capability::X_SHORT_CODE;
+use super::code::{Code, LONGEST};
 use super::frame::{code_text, object};
 use super::link;
 use super::relays::{self, Entry, ROLE_RENDEZVOUS};
 use crate::link::{Link, Mode};
 use crate::now_ms;
+use crate::state::{State, StateError, lock};
 
 const PATH: &str = ".well-known/peerdrop/rendezvous";
 const MAX_BYTES: usize = 1024;
@@ -30,17 +35,27 @@ const BUCKET: u64 = 600;
 /// How far two clocks may differ, in seconds.
 const SKEW: u64 = 120;
 const PLACES: usize = 5;
+/// Volunteers that shall hold a hint.
+const HOLDERS: usize = 3;
+/// Codes that a listener makes before it gives up.
+const CODES: usize = 3;
 /// The most volunteers of one bucket whose names are looked up.
 const NAMES: usize = 15;
-/// For a whole lookup. Shorter in tests, where some volunteers never answer.
+/// For a whole lookup, or a round of registrations. Shorter in tests, where some volunteers never answer.
 const WITHIN: Duration = Duration::from_millis(if cfg!(test) { 3000 } else { 10_000 });
-/// For one request, or for one name.
+/// For one request.
 const ONE: Duration = Duration::from_millis(if cfg!(test) { 1500 } else { 4000 });
+/// For one name.
+const NAME: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 2000 });
+// A name without an answer in every group still leaves the time of a request.
+const _: () = assert!(
+    NAMES.div_ceil(PLACES) as u128 * NAME.as_millis() + ONE.as_millis() <= WITHIN.as_millis()
+);
 /// That other volunteers have to say something else, after the first hint.
 const AFTER_A_HINT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 2000 });
 
 /// Why two devices do not meet by a code. No text here holds a part of it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum MeetError {
     #[error("a code for other networks needs three numbers and three words from the list")]
@@ -64,9 +79,32 @@ pub enum MeetError {
     /// A node that was given its key would show who it is to a stranger.
     #[error("a meeting by volunteers needs a node with a new key")]
     LastingKey,
+    #[error("this device has no relay and no public address that a volunteer may show")]
+    NoWay,
+    #[error("too few volunteers took the code; meet on one network, or send a link")]
+    TooFewVolunteers,
+    /// No code could be made or kept on this device.
+    #[error("{0}")]
+    Code(String),
+}
+
+/// Why a code that was shown no longer works. Nobody hears from a volunteer
+/// that a stranger asked for the code first: the other person says so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum CodeEnd {
+    /// Somebody proved to know it, or it was taken back.
+    #[error("this code was used")]
+    Used,
+    /// The third try may still be on its way, and turn this into `Used`.
+    #[error("the three tries for this code are used up; make a new one")]
+    Guessed,
+    #[error("the time of this code is over; make a new one")]
+    RanOut,
 }
 
 /// The volunteers of a list of §11.8 that hold hints. Experimental.
+#[derive(Clone)]
 pub struct Volunteers {
     entries: HashMap<[u8; 32], relays::Body>,
     world: World,
@@ -83,7 +121,7 @@ impl Volunteers {
     /// now, or has no role `rendezvous`, is passed over.
     #[must_use]
     pub fn new(entries: &[Entry]) -> Self {
-        Self::within(entries, World::default())
+        Self::within(entries, World::new())
     }
 
     fn within(entries: &[Entry], world: World) -> Self {
@@ -162,8 +200,7 @@ impl Volunteers {
         let end = Instant::now() + WITHIN;
         let every = buckets(self.world.now());
         let every = join_all(every.iter().map(|bucket| self.places(locator, *bucket)));
-        let every = timeout_at(end, every).await.unwrap_or_default();
-        let once: HashMap<_, _> = every.into_iter().flatten().collect();
+        let once: HashMap<_, _> = every.await.into_iter().flatten().collect();
         let mut asking: FuturesUnordered<_> = once
             .iter()
             .map(|(key, addresses)| async move {
@@ -203,38 +240,262 @@ impl Volunteers {
         }
         Ok(link)
     }
+
+    /// Makes a code of `state`, and has volunteers hold the public part of
+    /// `link`, which leads to this peer.
+    pub(crate) async fn show(
+        &self,
+        link: &Link,
+        state: &State,
+        own: &[u8; 32],
+        lifetime: Duration,
+    ) -> Result<Shown, MeetError> {
+        let hint = write_hint(link, |ip| self.world.public(ip)).ok_or(MeetError::NoWay)?;
+        for _ in 0..CODES {
+            let ends = self.world.now() + lifetime.min(LONGEST).as_secs();
+            let (code, expires_ms) = state
+                .open(X_SHORT_CODE, lifetime, &HashSet::new(), true)
+                .map_err(|error| MeetError::Code(error.to_string()))?;
+            let held = Arc::new(Held {
+                volunteers: self.clone(),
+                own: *own,
+                locator: code.locator().unwrap_or_default().to_owned(),
+                hint: hint.clone(),
+                ends,
+                asked: Mutex::default(),
+                taken: AtomicBool::new(false),
+            });
+            let bucket = self.world.now() / BUCKET;
+            if held.register(bucket).await {
+                let renewing = held.clone();
+                let renewing = n0_future::task::spawn(async move { renewing.renew(bucket).await });
+                return Ok(Shown {
+                    code,
+                    expires_ms,
+                    held,
+                    renewing: AbortOnDropHandle::new(renewing),
+                });
+            }
+            // Nobody hears this code, so it just runs out.
+            held.release().await;
+            if !held.taken.load(Ordering::Relaxed) {
+                break;
+            }
+        }
+        Err(MeetError::TooFewVolunteers)
+    }
 }
 
-/// What this reaches. Only the unit tests of this crate can put another one
-/// in its place: no other build has the fields for it.
-#[derive(Default)]
+/// A code that volunteers hold the hint for. They get it again every ten
+/// minutes while the code lasts. Dropped without [`close`](Self::close), it
+/// leaves the hint with them for ten minutes at most.
+pub struct Shown {
+    code: Code,
+    expires_ms: u64,
+    held: Arc<Held>,
+    renewing: AbortOnDropHandle<()>,
+}
+
+impl std::fmt::Debug for Shown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Shown").field(&self.code).finish()
+    }
+}
+
+impl Shown {
+    /// For the one person who has to hear it.
+    #[must_use]
+    pub fn code(&self) -> &Code {
+        &self.code
+    }
+
+    /// Why the code no longer works. `None` while it does. `state` is the one
+    /// that [`Node::show_code`](crate::Node::show_code) got.
+    pub fn end(&self, state: &State) -> Result<Option<CodeEnd>, StateError> {
+        state.code_end(self.code.slot(), self.expires_ms)
+    }
+
+    /// Has the volunteers forget where this peer is. Call it once the code was
+    /// used or is over. To take back a code that still works, call
+    /// [`State::close_codes`] as well.
+    pub async fn close(self) {
+        drop(self.renewing);
+        self.held.release().await;
+    }
+}
+
+/// The hint of one code, and who may hold it.
+struct Held {
+    volunteers: Volunteers,
+    own: [u8; 32],
+    locator: String,
+    hint: String,
+    /// When the code ends, in seconds since 1970.
+    ends: u64,
+    asked: Mutex<HashMap<[u8; 32], Vec<IpAddr>>>,
+    /// Whether another device has this locator.
+    taken: AtomicBool,
+}
+
+impl Held {
+    fn left(&self) -> u64 {
+        let left = self.ends.saturating_sub(self.volunteers.world.now());
+        left.min(BUCKET)
+    }
+
+    async fn hold(&self, key: &[u8; 32], addresses: &[IpAddr], held: &AtomicUsize) {
+        let seconds = self.left();
+        if seconds == 0 {
+            return;
+        }
+        // Also without an answer it may hold the hint.
+        lock(&self.asked).insert(*key, addresses.to_vec());
+        let request = Request::Register {
+            locator: &self.locator,
+            hint: &self.hint,
+            owner: secret(&self.own, key, &self.locator),
+            seconds,
+        };
+        match self.volunteers.ask(key, addresses, &request).await {
+            Some(Answer::Held { seconds }) if seconds > 0 => {
+                held.fetch_add(1, Ordering::Relaxed);
+            }
+            Some(Answer::Refused { reason }) if reason == "taken" => {
+                self.taken.store(true, Ordering::Relaxed);
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether enough volunteers of the bucket of now hold the hint. Each
+    /// counts at once, also if the time ends before the others answered.
+    async fn register(&self, bucket: u64) -> bool {
+        let (held, count) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let round = async {
+            let places = self.volunteers.places(&self.locator, bucket).await;
+            count.store(places.len(), Ordering::Relaxed);
+            let (first, more) = places.split_at(places.len().min(HOLDERS));
+            join_all(first.iter().map(|(key, at)| self.hold(key, at, &held))).await;
+            let missing = HOLDERS - held.load(Ordering::Relaxed);
+            let more = more.iter().take(missing);
+            join_all(more.map(|(key, at)| self.hold(key, at, &held))).await;
+        };
+        let _ = timeout(WITHIN, round).await;
+        let enough = match count.into_inner() {
+            0..HOLDERS => 1,
+            _ => 2,
+        };
+        self.left() > 0 && !self.taken.load(Ordering::Relaxed) && held.into_inner() >= enough
+    }
+
+    /// Registers at the volunteers of each new bucket, while the code lasts.
+    async fn renew(&self, mut bucket: u64) {
+        loop {
+            // The first answers may already have crossed into the next bucket.
+            let next = (bucket + 1) * BUCKET + 1;
+            tokio::time::sleep(Duration::from_secs(
+                next.saturating_sub(self.volunteers.world.now()),
+            ))
+            .await;
+            if self.left() < 1 {
+                return;
+            }
+            bucket = self.volunteers.world.now() / BUCKET;
+            self.register(bucket).await;
+        }
+    }
+
+    async fn release(&self) {
+        let asked = std::mem::take(&mut *lock(&self.asked));
+        let all = asked.iter().map(|(key, addresses)| async move {
+            let request = Request::Release {
+                locator: &self.locator,
+                owner: secret(&self.own, key, &self.locator),
+            };
+            self.volunteers.ask(key, addresses, &request).await
+        });
+        join_all(all).await;
+    }
+}
+
+/// What this reaches. Only tests and debug builds can put another one in its
+/// place: a release build has neither the field nor the code for it.
+#[derive(Clone)]
 struct World {
+    #[cfg(any(test, debug_assertions))]
+    test: Option<Elsewhere>,
+}
+
+/// Volunteers on 127.0.0.1, whatever their names are.
+#[cfg(any(test, debug_assertions))]
+#[derive(Clone)]
+struct Elsewhere {
+    /// What the time was at an instant. `None` is the time of this computer.
+    clock: Option<(u64, Instant)>,
+    /// A name that is missing here never gets an answer. `None` gives every name one public address, and lets a hint name
+    /// loopback, for a program that runs beside a real relay.
+    names: Option<HashMap<String, Vec<IpAddr>>>,
+    root: rustls_pki_types::CertificateDer<'static>,
+    /// Every name that was looked up.
     #[cfg(test)]
-    test: Option<tests::Elsewhere>,
+    looked_up: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl World {
+    fn new() -> Self {
+        Self {
+            #[cfg(any(test, debug_assertions))]
+            test: std::env::var_os("PEERDROP_TEST_VOLUNTEERS").map(|file| {
+                use rustls_pki_types::pem::PemObject;
+                let root = rustls_pki_types::CertificateDer::from_pem_file(file);
+                Elsewhere {
+                    clock: None,
+                    names: None,
+                    root: root.expect("PEERDROP_TEST_VOLUNTEERS is a certificate"),
+                    #[cfg(test)]
+                    looked_up: Default::default(),
+                }
+            }),
+        }
+    }
+
     fn now(&self) -> u64 {
-        #[cfg(test)]
-        if let Some(test) = &self.test {
-            return test.now;
+        #[cfg(any(test, debug_assertions))]
+        if let Some((then, since)) = self.test.as_ref().and_then(|test| test.clock) {
+            return then + since.elapsed().as_secs();
         }
         now_ms() / 1000
     }
 
     fn public(&self, ip: IpAddr) -> bool {
+        #[cfg(any(test, debug_assertions))]
+        if ip.is_loopback() && self.test.as_ref().is_some_and(|test| test.names.is_none()) {
+            return true;
+        }
         public(ip)
     }
 
     /// Every address of a name, or none.
-    async fn resolve(&self, (name, port): (&str, u16)) -> Vec<IpAddr> {
-        #[cfg(test)]
+    async fn resolve(&self, at: (&str, u16)) -> Vec<IpAddr> {
+        timeout(NAME, self.look_up(at)).await.unwrap_or_default()
+    }
+
+    async fn look_up(&self, (name, port): (&str, u16)) -> Vec<IpAddr> {
+        #[cfg(any(test, debug_assertions))]
         if let Some(test) = &self.test {
-            return test.resolve(name);
+            #[cfg(test)]
+            test.looked_up.lock().unwrap().push(name.to_owned());
+            return match &test.names {
+                Some(names) => match names.get(name) {
+                    Some(found) => found.clone(),
+                    None => std::future::pending().await,
+                },
+                None => vec![Ipv4Addr::new(5, 6, 7, 8).into()],
+            };
         }
-        match timeout(ONE, tokio::net::lookup_host((name, port))).await {
-            Ok(Ok(found)) => found.map(|at| at.ip()).collect(),
-            _ => Vec::new(),
+        match tokio::net::lookup_host((name, port)).await {
+            Ok(found) => found.map(|at| at.ip()).collect(),
+            Err(_) => Vec::new(),
         }
     }
 
@@ -242,12 +503,12 @@ impl World {
     /// it does not look the name up again.
     fn client(&self, name: &str, addresses: &[IpAddr]) -> Option<reqwest::Client> {
         let trust = iroh::tls::CaTlsConfig::default();
-        #[cfg(test)]
+        #[cfg(any(test, debug_assertions))]
         let trust = match &self.test {
             Some(test) => trust.with_extra_roots([test.root.clone()]),
             None => trust,
         };
-        #[cfg(test)]
+        #[cfg(any(test, debug_assertions))]
         let addresses = match &self.test {
             Some(_) => &[IpAddr::V4(Ipv4Addr::LOCALHOST)],
             None => addresses,
@@ -272,6 +533,15 @@ impl World {
 enum Request<'a> {
     #[serde(rename = "x-rendezvous_lookup")]
     Lookup { locator: &'a str, caller: String },
+    #[serde(rename = "x-rendezvous_register")]
+    Register {
+        locator: &'a str,
+        hint: &'a str,
+        owner: String,
+        seconds: u64,
+    },
+    #[serde(rename = "x-rendezvous_release")]
+    Release { locator: &'a str, owner: String },
 }
 
 #[derive(Deserialize)]
@@ -403,6 +673,26 @@ fn public(ip: IpAddr) -> bool {
                 })
         }
     }
+}
+
+/// The hint for as many of the public ways in `to` as fit, or `None` if there
+/// is none.
+fn write_hint(to: &Link, public: impl Fn(IpAddr) -> bool) -> Option<String> {
+    let mut link = Link::new(to.peer.clone(), Mode::Push);
+    let fits = |link: &Link| read_hint(&super::link::expose(link), &public).is_some();
+    for relay in &to.relays {
+        link.relays.push(relay.clone());
+        if !fits(&link) {
+            link.relays.pop();
+        }
+    }
+    for address in &to.addrs {
+        link.addrs.push(*address);
+        if !fits(&link) {
+            link.addrs.pop();
+        }
+    }
+    fits(&link).then(|| super::link::expose(&link))
 }
 
 /// The link in a hint, if it keeps every rule of §11.12 but the one on the

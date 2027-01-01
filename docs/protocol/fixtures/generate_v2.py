@@ -3062,7 +3062,7 @@ def under_small(name, key):
 PROOF_LABEL = b"peerdrop x-peerdrop-hold proof v1\0"
 
 
-def sealed_file():
+def sealed_file(size, envelope):
     """Test keys only. The Rust HPKE test reproduces the fixed encapsulation from its ikm."""
     from cryptography.hazmat.primitives import hashes, hpke
     from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
@@ -3083,9 +3083,9 @@ def sealed_file():
     permit = permission_body(seal_key=pk.hex())
     signed = hold_statement(permit)
     block = 1 << 20
-    size = 4 * block + 73
+    count = (size + block - 1) // block
     source = b"\x4d" * size
-    z = size + 5 * 16
+    z = size + count * 16
     ends = HOLD_NOW + DAY_MS
     prefix = (
         label(b"placement")
@@ -3099,8 +3099,8 @@ def sealed_file():
     c = digest(prefix)
     secret = bytes(range(32, 64))
     segments = []
-    for i in range(5):
-        aad = label(b"segment") + c + struct.pack(">QQQB", size, 5, i, i == 4)
+    for i in range(count):
+        aad = label(b"segment") + c + struct.pack(">QQQB", size, count, i, i == count - 1)
         key = HKDF(hashes.SHA256(), 44, c, aad).derive(secret)
         segments.append(AESGCMSIV(key[:32]).encrypt(key[32:], source[i * block : (i + 1) * block], aad))
     t = digest(b"".join(segments))
@@ -3118,7 +3118,6 @@ def sealed_file():
     # PyCA deliberately exposes no fixed-randomness encryptor. Open the exact output of
     # hpke::single_shot_seal_with_rng with the test ikm below. Neither peer imports this script.
     ephemeral = "98a300999027ec7ab4e1ed2c0d39ce965d9d2dec29a0c88d4ab6cb527c588b7d"
-    envelope = "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE="
     e = base64.b64decode(envelope)
     suite = hpke.Suite(hpke.KEM.X25519, hpke.KDF.HKDF_SHA256, hpke.AEAD.CHACHA20_POLY1305)
     assert suite.decrypt(e, sk, info) == record
@@ -3131,7 +3130,7 @@ def sealed_file():
         envelope_blake3=digest(e).hex(),
     )
     result = result_body(sealed_blake3=t.hex())
-    return {
+    return b"".join(segments), {
         "about": "Test keys only. The file repeats byte 77. The test ephemeral ikm is input to DeriveKeyPair (RFC 9180 section 7.1.3), not a private key.",
         "size": size,
         "hold_id": "trial-01",
@@ -3215,7 +3214,50 @@ def upload_frames(file):
     }
 
 
-sealed = sealed_file()
+_, sealed = sealed_file(
+    4 * 2**20 + 73,
+    "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0XrJxaJR6Z9Wx7ej5d5Z836xz/DvNY6V4B//gU7vvrxTxBD4cJbbyLaGcBrmO0q5uED3VkRUqWMof7JMqEx48LXmK5LlohfI9AwoM6eM+dj9dfndSqLxuR7PC7mkVlTS90qwwYHVHanyVdJ7N+bRxhmYs3d6g33q8wjjq3YMm7Uz0mDNLUSMywEn1X1LYQEKTu9qvx9YUMfskjd8NSBKAineGV7HKcKGvjLG3J92I8l9bQx/Tn0FX/8iUGtt7zGUy6VmB5s+rftZ/VZ0tnUKdoqZdgVV/iFoPne+CJCOGqFBInC8lhWq6jJopOPB8ODJ4oYWBRixVH3lw8S3Y2Xb2MO4qoGOWdpII4BVOsJ9IFrYoOgAwIcuIsRXTqXAi4KxYptyY7CwzKoW7JXuH37BSxF8hdT/ye3aB71TWUHqybquub830eZXm5hZty82Z7koavFeJqD51lCSEN1UUJxzTLpGarsa92VFxSaASjliqaz3vk4nu3llPw+nYubJj4ZoPGA4chF6jBd4wRpZuN64QWS1h164abXKTOoCrPvfdnUWFl0IyN0P3UsrtELeHSLbq/CEeGX2qs1Dsvj67ljxFrTPtu0pck6FVqt7kcTtGyUbQtGbPI6oOndEbzdqReDfJGoPGETDPu1ST/FzscYioBJLz+kEGXZ6bB40uJD///bV3s71Eqk5nhmSOxZG+Jx9CLE=",
+)
+# The same for a file of 1,000 bytes.
+small_bytes, small_file = sealed_file(
+    1000,
+    "rjvxzYfC0u0lr0oaI57tBKmQ8A50A+TIBlkn3gEP0Xo4NtxXQNqrUq8FHyO1RNJbFh1Kne4+qnWIaqhfzi9f8Xl2sDen/IsbWoVBvGpa3ZnPtRCg84aKD7tVjGFyumdHLuf/YMM64C7sCvRa8ewbABKGp2BO3ZEqSoAPDYfPLdOs8Zfg1mnkWHqZw8p8h7jdi92pHctAAGOfgbHg3gCnRGEYk593sTMSa3I7T8ZvMzGBl/I3uYYVjyp6LIpyrXn8rUdaKiIhjOZf9O/vRfO0/Y/pJzG3n7y050uCoL/c0saCrTBiin2NJn6xOd0EeY4t5sPUnOFBsyVDLy/egWFiTyglc44w6ojKF53MeajSm540DV/iGRjBQui/ujt63emLkCJehrQ968+zs7OVNCuxzw3w6iCH6geRcYeH5c4iafc/88x2Xdjz/frGmB0YpJulIejsofGo+PGa5D4eiM+Am7OaUhFtOIGoGHnPBLMvatHkBYZV75mbN2XeILtJgVyQqHGCK32FHfI5WiqIJUmKhbX7GMN+6/gfz4/xMAly8d1KeeOMaUA33y/yyTNS+BuyWbLrZYNdTBUBW8ZaP+1MdDnKaGPd7qQjQduBrKmuce+QyJq4rwieg2yX/f7Hj3ZTcseQ5bFJWoChE4MzKG2wgf6Qh12FRt2BEx+MX/bxTASFltRP6enahSzw2dg7s7TW6Xn9D3QIGchHOiJLLupR6Xc6MikY+gu+0tbGu/niX2s=",
+)
+
+
+def upload(name, *steps, **more):
+    """Like `room`. A step is a message, or an offer and how much of the file has arrived when the stream ends."""
+    case = room(name, *steps)
+    for step in case["steps"]:
+        if "offer" in step["message"]:
+            step["upload"] = step.pop("message")
+    return case | more
+
+
+def offered(until=len(small_bytes), item={}, inverted=False, **fields):
+    offer = upload_frames(small_file)["upload"][0] | fields
+    offer["items"] = [offer["items"][0] | item]
+    return {"offer": offer, "until": until, "inverted": inverted}
+
+
+def kept(until=len(small_bytes), at=0):
+    return {"accepted_from": at, "kept": until}
+
+
+def has_copy(op, state, **fields):
+    """A reply about a placement that has a file."""
+    more = {"standby": True} if state == "partial" else {"sealed_blake3": small_file["sealed_blake3"]}
+    return about(op, state=state, upload_id="upload", expires_at_ms=HOLD_NOW + DAY_MS) | more | fields
+
+
+def evidence(**fields):
+    return upload_frames(small_file)["request"][0] | fields
+
+
+ASK = reserve(upload_id="upload", sealed_bytes=len(small_bytes), permission=small_file["permission"])
+WHOLE = ((ASK, reserved()), (offered(), kept()))
+HELD_NOW = (*WHOLE, (evidence(), has_copy("commit", "held")))
+NO_UPLOAD = {"declined": True}
 
 
 def present(id="trial-01", at=HH, signer=HS, permit=None, upload_id="upload", ends=HOLD_NOW + DAY_MS, **fields):
@@ -3269,7 +3311,7 @@ FILES["hold-v2.json"] = {
     "sealing": sealed,
     "upload_frames": upload_frames(sealed),
     "proof_label_hex": PROOF_LABEL.hex(),
-    "about": "The three signed statements (permission, result and sender proof) of x-peerdrop-hold (§11.11), an experiment that is off unless a person turns it on. `keys` are test peers with the secret seeds of their Ed25519 keys. `permissions` are statements with whether each is a valid permission of `recipient`, and, if so, the object that its body `reads` as. `placements` are valid permissions with whether each `allows` one placement. `results` are statements with the `outcome` that each gives for the file `held`, or null for no result. In `signs` are bodies that a peer signs itself: with the fields in this order and no spaces it gets exactly this statement. `conversations` are requests that the paired `recipient` sends to the `sender`, who begins each conversation with nothing stored: `reply` is its answer at `now_ms` by its clock, null if it finishes the stream without one, or the text `malformed`. `usable` are the ids of the permissions that it may use after the last step. `rooms` are requests to the `holder`, who begins with nothing reserved and `totals` for what it takes (null: it holds nothing for others; `strangers_bytes` null: no senders that its person does not know). It knows only the `sender`. In each step `from` is the peer at the other end, `app` what its app says if it is asked (`yes`, `full` or `denied`, and for a yes maybe an earlier deadline), `free` the bytes that are free on its disk, or null if it can not tell, and `reply` as above. All come over a relay. `pickups` are requests to the `recipient`, who begins with nothing saved or bound: `live` are the permissions that it gave and that have not ended, `known` and `blocked` the peers that its person knows or unpaired, `auto` whether its route policy is `auto`, and `steps` as in `rooms`. No offer follows a `ready`.",
+    "about": "The three signed statements (permission, result and sender proof) of x-peerdrop-hold (§11.11), an experiment that is off unless a person turns it on. `keys` are test peers with the secret seeds of their Ed25519 keys. `permissions` are statements with whether each is a valid permission of `recipient`, and, if so, the object that its body `reads` as. `placements` are valid permissions with whether each `allows` one placement. `results` are statements with the `outcome` that each gives for the file `held`, or null for no result. In `signs` are bodies that a peer signs itself: with the fields in this order and no spaces it gets exactly this statement. `conversations` are requests that the paired `recipient` sends to the `sender`, who begins each conversation with nothing stored: `reply` is its answer at `now_ms` by its clock, null if it finishes the stream without one, or the text `malformed`. `usable` are the ids of the permissions that it may use after the last step. `rooms` are requests to the `holder`, who begins with nothing reserved and `totals` for what it takes (null: it holds nothing for others; `strangers_bytes` null: no senders that its person does not know). It knows only the `sender`. In each step `from` is the peer at the other end, `app` what its app says if it is asked (`yes`, `full` or `denied`, and for a yes maybe an earlier deadline), `free` the bytes that are free on its disk, or null if it can not tell, and `reply` as above. All come over a relay. `pickups` are requests to the `recipient`, who begins with nothing saved or bound: `live` are the permissions that it gave and that have not ended, `known` and `blocked` the peers that its person knows or unpaired, `auto` whether its route policy is `auto`, and `steps` as in `rooms`. No offer follows a `ready`. `uploads` are for the `holder`, with `totals` and `steps` as in `rooms`. Its process starts again before each step, with what it has on disk. A step with `upload` in place of a `message` is an offer on the session of the last `reserve` before it. Of the file `upload_sealed_hex` (test keys only, sealed like the one in `sealing`) the bytes from the offset that the holder accepts to `until` arrive, then the stream ends cleanly (at the full size behind the §7.2 digest of all that arrived). With `inverted` each of these bytes arrives with all its bits flipped. The `reply` has that offset and how many bytes are `kept` on disk, or `declined`. A case with `needs` is only for a holder that has what it names.",
     "permission_label_hex": PERMISSION_LABEL.hex(),
     "result_label_hex": RESULT_LABEL.hex(),
     "keys": {
@@ -3511,6 +3553,29 @@ FILES["hold-v2.json"] = {
             *({k: v for k, v in present().items() if k != field} for field in ("hold_id", "sender")),
             present(pickup_id="a b"), present(proof="x"),
         )), (HH, present(), READY)),
+    ],
+    "upload_sealed_hex": small_bytes.hex(),
+    "uploads": [
+        upload("a broken upload goes on after a restart, and each answer again", (ASK, reserved()), (offered(600), kept(600)), (evidence(), has_copy("commit", "partial")), (about("status"), has_copy("status", "partial")), (ASK, has_copy("reserve", "partial")), (offered(), kept(at=600)), (evidence(), has_copy("commit", "held")), (evidence(), has_copy("commit", "held")), (about("status"), has_copy("status", "held")), (ASK, has_copy("reserve", "held"))),
+        upload("the rest arrives with other bytes", (ASK, reserved()), (offered(600), kept(600)), (ASK, has_copy("reserve", "partial")), (offered(inverted=True), kept(at=600)), (evidence(), answered("commit", "denied")), (about("status"), has_copy("status", "partial"))),
+        upload("evidence that does not fit, and then the right one", *WHOLE, *((evidence(**other), answered("commit", "denied")) for other in (
+            {"sealed_blake3": DIGEST}, {"envelope": sealed["envelope"]}, {"proof": sealed["proof"]}, {"upload_id": "another"},
+            {"proof": hold_statement(json.loads(bytes.fromhex(small_file["proof_signed_hex"])[len(PROOF_LABEL):]), HO, PROOF_LABEL)},
+        )), (about("status"), has_copy("status", "partial")), (evidence(), has_copy("commit", "held"))),
+        upload("other evidence after it is held changes nothing", *HELD_NOW, *((evidence(**other), answered("commit", "denied")) for other in (
+            {"sealed_blake3": DIGEST}, {"envelope": sealed["envelope"]}, {"proof": sealed["proof"]}, {"upload_id": "another"},
+        )), (about("status"), has_copy("status", "held"))),
+        upload("a commit from another sender, and one for no placement", *WHOLE, (evidence(), answered("commit", "unknown"), 0, BY_STRANGER), (evidence(hold_id="trial-02"), answered("commit", "unknown", "trial-02")), (about("status"), has_copy("status", "partial"))),
+        upload("offers that are not the reserved one", (offered(), NO_UPLOAD), *(step for other in (
+            {"item": {"size": len(small_bytes) - 1}}, {"delivery_id": "another"}, {"x-peerdrop-hold": "trial-02"},
+        ) for step in ((ASK, reserved()), (offered(**other), NO_UPLOAD))), (ASK, reserved()), (offered(), NO_UPLOAD, 0, BY_STRANGER), (about("status"), reserved(op="status"))),
+        upload("a disk without room for the rest", (ASK, reserved()), (offered(), NO_UPLOAD, 0, {"free": len(small_bytes) - 1}), (about("status"), reserved(op="status"))),
+        upload("an offer after it is held", *HELD_NOW, (ASK, has_copy("reserve", "held")), (offered(), NO_UPLOAD), (about("status"), has_copy("status", "held"))),
+        upload("a stop after the commit is remembered", *HELD_NOW, (about("stop"), answered("stop", "stopped")), (evidence(), answered("commit", "stopped")), (about("status"), answered("status", "stopped"))),
+        upload("a stop before the commit is not", *WHOLE, (about("stop"), answered("stop", "stopped")), (evidence(), answered("commit", "unknown")), (about("status"), answered("status", "unknown"))),
+        upload("the deadline is over", *WHOLE, (about("status"), has_copy("status", "partial"), DAY_MS - 1), (evidence(), answered("commit", "unknown"), DAY_MS)),
+        upload("the deadline of a held file is over", *HELD_NOW, (about("status"), has_copy("status", "held"), DAY_MS - 1), (evidence(), answered("commit", "unknown"), DAY_MS)),
+        upload("on standby, and then held", *WHOLE, (evidence(standby=True), has_copy("commit", "standby")), (about("status"), has_copy("status", "standby")), (evidence(), has_copy("commit", "held")), (evidence(standby=True), has_copy("commit", "held")), needs="standby"),
     ],
 }  # fmt: skip
 

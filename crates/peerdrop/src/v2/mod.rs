@@ -55,6 +55,7 @@
 //! | `text_intent` | §11.10 what to do with a saved text, a hint |
 //! | `grants` | who may leave files without a question, with the feature `unstable-receive-grants` |
 //! | `hold` | §11.11 what a recipient signs for a holder, with the feature `unstable-hold` |
+//! | `rendezvous` | §11.12 meeting by code across networks, with the feature `unstable-rendezvous` |
 //!
 //! **To add a capability:** say `true` in its line of `capability::REGISTRY`,
 //! put what it needs in the `hello` in `Hello::ours`, and ask

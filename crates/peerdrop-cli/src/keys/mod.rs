@@ -614,12 +614,19 @@ fn relocate(dir: &Path, store: &Store, to: Place, entry: String) -> Result<Moved
     let known = marker.as_ref().map(|m| (&m.entry, &m.folder));
     let known = known.or(before.as_ref().map(|m| (&m.entry, &m.folder)));
     let (entry, folder) = match known {
-        Some((entry, folder)) if to == Place::Files || *folder == here || marker.is_some() => {
+        Some((entry, folder)) if to == Place::Files || marker.is_some() => {
             (entry.clone(), folder.clone())
         }
-        // A new one: that of `before` belongs to the home this is a copy of.
+        // A new one: that of `before` belongs to the home this is a copy of, or
+        // the store may still delete it, if it did not answer in time.
         _ => (entry, here.clone()),
     };
+    if let (None, Some(old), Place::System) = (&marker, &before, to)
+        && old.folder == here
+    {
+        // Keep the old entry in the recovery note until its deletion succeeds.
+        store.delete(&old.entry)?;
+    }
     let note = Moving {
         to,
         entry: entry.clone(),

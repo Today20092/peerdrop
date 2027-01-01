@@ -203,6 +203,8 @@ pub(crate) fn answer(kind: &str, v: &Value) -> Option<Value> {
             json!({"replies": replies, "usable": usable})
         }
         "hold_room" => json!({"replies": hold_room(v)?}),
+        #[cfg(not(target_family = "wasm"))]
+        "hold_upload" => json!({"replies": hold_upload(v)?}),
         // A browser keeps nothing that a holder could bring.
         #[cfg(not(target_family = "wasm"))]
         "hold_pickup" => {
@@ -269,40 +271,104 @@ async fn hold_pickup(v: &Value) -> Option<Vec<Value>> {
 /// The replies of a holder, whose person knows one sender.
 fn hold_room(v: &Value) -> Option<Vec<Value>> {
     use peerdrop::state::{Memory, State};
-    use v2::hold::{HoldAnswer, HoldRoom};
     let state = State::new(Memory::default());
+    open_room(&state, v)?;
+    let steps = v["steps"].as_array()?.iter();
+    steps.map(|step| hold_reply(&state, v, step)).collect()
+}
+
+fn open_room(state: &peerdrop::state::State, v: &Value) -> Option<()> {
     let known = peerdrop::link::Link::new(v["known"].as_str()?.to_owned(), Mode::Push);
     state.import_paired(known, "a phone", 1).ok()?;
     let totals = &v["totals"];
-    let room = totals["bytes"].as_u64().map(|max_bytes| HoldRoom {
-        max_bytes,
-        max_placements: totals["placements"].as_u64().unwrap_or(0) as usize,
-        strangers_max_bytes: totals["strangers_bytes"].as_u64(),
-    });
-    state.open_hold_room(room).ok()?;
-    let mut replies = Vec::new();
+    let room = totals["bytes"]
+        .as_u64()
+        .map(|max_bytes| v2::hold::HoldRoom {
+            max_bytes,
+            max_placements: totals["placements"].as_u64().unwrap_or(0) as usize,
+            strangers_max_bytes: totals["strangers_bytes"].as_u64(),
+        });
+    state.open_hold_room(room).ok()
+}
+
+fn hold_reply(state: &peerdrop::state::State, v: &Value, step: &Value) -> Option<Value> {
+    use v2::hold::HoldAnswer;
+    let app = &step["app"];
+    let answer = match app["word"].as_str()? {
+        "yes" => HoldAnswer::Allow {
+            expires_at_ms: app["expires_at_ms"].as_u64(),
+        },
+        "full" => HoldAnswer::Full,
+        _ => HoldAnswer::Denied,
+    };
+    let (me, from) = (v["holder"].as_str()?, step["from"].as_str()?);
+    let decided = (answer, step["free"].as_u64());
+    let now = step["now_ms"].as_u64()?;
+    let asked = v2::Message::parse(step["message"].to_string().as_bytes());
+    let reply = match &asked {
+        Ok(v2::Message::Hold(asked)) => state.answer_hold_at(asked, me, from, decided, now).ok(),
+        _ => None,
+    };
+    Some(match reply {
+        Some(reply) => json!(reply.map(|reply| v2::Message::Hold(Box::new(reply)))),
+        None => json!("malformed"),
+    })
+}
+
+/// The replies of a holder that starts again before each step, with what is on disk.
+#[cfg(not(target_family = "wasm"))]
+fn hold_upload(v: &Value) -> Option<Vec<Value>> {
+    use peerdrop::state::{Files, State};
+    let home = tempfile::tempdir().ok()?;
+    let start = || {
+        Some(std::sync::Arc::new(State::new(
+            Files::open(home.path()).ok()?,
+        )))
+    };
+    open_room(&*start()?, v)?;
+    let sealed = data_encoding::HEXLOWER.decode(v["sealed_hex"].as_str()?.as_bytes());
+    let sealed = sealed.ok()?;
+    let (mut replies, mut reserved) = (Vec::new(), std::collections::HashMap::new());
     for step in v["steps"].as_array()? {
-        let app = &step["app"];
-        let answer = match app["word"].as_str()? {
-            "yes" => HoldAnswer::Allow {
-                expires_at_ms: app["expires_at_ms"].as_u64(),
-            },
-            "full" => HoldAnswer::Full,
-            _ => HoldAnswer::Denied,
-        };
-        let (me, from) = (v["holder"].as_str()?, step["from"].as_str()?);
-        let decided = (answer, step["free"].as_u64());
-        let now = step["now_ms"].as_u64()?;
-        let asked = v2::Message::parse(step["message"].to_string().as_bytes());
-        let reply = match &asked {
-            Ok(v2::Message::Hold(asked)) => {
-                state.answer_hold_at(asked, me, from, decided, now).ok()
+        let (state, from, upload) = (start()?, step["from"].as_str()?, &step["upload"]);
+        if upload.is_null() {
+            let reply = hold_reply(&state, v, step)?;
+            let asked = &step["message"];
+            if asked["op"] == "reserve"
+                && (reply["state"] == "reserved" || reply["state"] == "partial")
+            {
+                reserved.insert((from, asked["hold_id"].as_str()?), asked);
             }
-            _ => None,
+            replies.push(reply);
+            continue;
+        }
+        let offer = v2::Message::parse(upload["offer"].to_string().as_bytes());
+        let Ok(v2::Message::Offer(offer)) = offer else {
+            return None;
         };
-        replies.push(match reply {
-            Some(reply) => json!(reply.map(|reply| v2::Message::Hold(Box::new(reply)))),
-            None => json!("malformed"),
+        let until = upload["until"].as_u64()? as usize;
+        let inverted = upload["inverted"].as_bool()?;
+        let arrive = |at: u64| {
+            let bytes = sealed[at as usize..until].iter();
+            bytes.map(|b| if inverted { !b } else { *b }).collect()
+        };
+        let reservation = reserved.get(&(from, upload["offer"]["x-peerdrop-hold"].as_str()?));
+        let kept = match reservation {
+            None => None,
+            Some(asked) => {
+                let asked = v2::Message::parse(asked.to_string().as_bytes());
+                let Ok(v2::Message::Hold(asked)) = asked else {
+                    return None;
+                };
+                let (me, free) = (v["holder"].as_str()?, step["free"].as_u64());
+                let now = step["now_ms"].as_u64()?;
+                let kept = state.upload_hold_at(&offer, &asked, (me, from), free, arrive, now);
+                kept.ok()?
+            }
+        };
+        replies.push(match kept {
+            Some((at, kept)) => json!({"accepted_from": at, "kept": kept}),
+            None => json!({"declined": true}),
         });
     }
     Some(replies)
