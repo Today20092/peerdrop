@@ -250,8 +250,8 @@ one id again and again to pass the daily limits.
 
 | Peer | The lock |
 | --- | --- |
-| Rust | `State::alone` is a mutex. It takes the file lock of `Storage::exclusive` as well (`flock` or `LockFileEx` on `lock` in the state folder) in a build with `unstable-hold` or `unstable-receive-grants`. That one says "locked" also on a drive without locks, so a grant takes a second lock, `grants.lock`, which fails there. A storage without `Storage::directory` has no grants. A delivery that runs holds `running-PEER-N.lock`. An offer or a running delivery waits 10 seconds for both locks. Then the person is asked, or the delivery stops. One look at a time waits there, so offers that were given up do not use up the threads for files. A person's own change, such as a revoke, waits for as long as another program holds the lock, unless the app set a limit with `Files::wait_at_most`. The command gives up after 10 seconds, and then nothing was changed |
-| Python | `Records` holds `records.lock` for each step, between threads and processes. It gives up after 10 seconds, and then the person is asked |
+| Rust | `State::alone` is a mutex. It takes the file lock of `Storage::exclusive` as well (`flock` or `LockFileEx` on `lock` in the state folder). That one says "locked" also on a drive without locks, so a grant takes a second lock, `grants.lock`, which fails there. A storage without `Storage::directory` has no grants. A delivery that runs holds `running-PEER-N.lock`. An offer or a running delivery waits 10 seconds for both locks. Then the person is asked, or the delivery stops. One look at a time waits there, so offers that were given up do not use up the threads for files. A person's own change, such as a revoke, waits for as long as another program holds the lock, unless the app set a limit with `Files::wait_at_most`. The command gives up after 10 seconds, and then nothing was changed |
+| Python | `Records` holds `records.lock` for each grant decision or write, between threads and processes. If a grant decision cannot get the lock in 10 seconds, the person is asked. A single pairing record can be read without the lock. On Windows, if the peers folder exists, each such read first waits up to 10 seconds for the lock so a writer can replace the file |
 
 ### G6. While it runs
 
@@ -499,6 +499,9 @@ Each peer has its own model, written without reading the other. Both make, repla
 pause grants in random order. They unpair devices and pair them again, send two offers at once and retry with some or all of the items, even
 a day later. They also swap the folder, move the clock, restart the receiver and simulate a
 crash between the count and `accept`.
+
+A second process works on the same store. It revokes, makes and pauses grants, unpairs, and takes
+offers at the same moment as the first one. Together they have the limits of one.
 
 The short run uses a fixed seed. The long run also tries leaving the local network, which the
 Python model does in both. Run it by hand with the seed from a failure to replay that round. The

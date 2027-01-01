@@ -505,7 +505,7 @@ ${usePrompt}
 
   status: `# Status of PeerDrop v2
 
-The rules of version 2 are frozen. The Rust and Python peers implement them independently. Updated ${asOf}.
+The rules of version 2 are stable. The Rust and Python peers implement them independently. Updated ${asOf}.
 
 ## What version 2.0 promises
 

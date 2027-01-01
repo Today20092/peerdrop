@@ -8,7 +8,7 @@
 
 ## Install the command
 
-The installers use the latest published release. Check `peerdrop --version` after installation. [Version 0.3.0](https://github.com/Today20092/peerdrop/releases/tag/v0.3.0) was the first release to implement the frozen v2.0 rules.
+The installers use the latest published release. Check `peerdrop --version` after installation. [Version 0.3.0](https://github.com/Today20092/peerdrop/releases/tag/v0.3.0) was the first release to implement the stable v2.0 rules.
 
 On Linux and macOS:
 
@@ -910,7 +910,7 @@ On GitHub, the `package` workflow runs this on Windows (x86_64), Linux (x86_64, 
 
 ## Write your own
 
-[Version 2](protocol/peerdrop-v2.md) and [version 1](protocol/peerdrop-v1.md) are frozen. You can implement either without our code. Use the specifications under CC0-1.0 or MIT OR Apache-2.0.
+[Version 2](protocol/peerdrop-v2.md) is stable and [version 1](protocol/peerdrop-v1.md) is frozen. You can implement either without our code. Use the specifications under CC0-1.0 or MIT OR Apache-2.0.
 
 - [The test cases](https://github.com/Today20092/peerdrop/tree/main/docs/protocol/fixtures) are plain JSON, and [this guide](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/conformance.md) shows how to run them against any program.
 - [A small Python version](https://github.com/Today20092/peerdrop/tree/main/interop/python) was written from the specification alone and exchanges files with the command.

@@ -3753,6 +3753,13 @@ FILES["rendezvous-v2.json"] = {
                     ("a private address in the form of IPv6", hint_with("a=%5B::ffff:192.168.1.4%5D:4000")),
                     ("a relay by its address", hint_with("r=https://1.2.3.4/")),
                     ("a relay by its IPv6 address", hint_with("r=https://%5B2606:1:2::4%5D/")),
+                    (
+                        "a relay by a private address in the form of IPv6",
+                        hint_with("r=https://%5B::ffff:10.0.0.5%5D/"),
+                    ),
+                    ("a relay by an address in hexadecimal", hint_with("r=https://0x7f.1/")),
+                    ("a relay by an address as one number", hint_with("r=https://2130706433/")),
+                    ("a relay by an address with a dot at its end", hint_with("r=https://10.0.0.5./")),
                     ("a relay with a path", hint_with("r=https://relay.example/a")),
                     ("a relay with a port that is none", hint_with("r=https://relay.example:70000/")),
                     ("three relays", hint_with(*(f"r=https://{n}.example/" for n in ("one", "two", "three")))),

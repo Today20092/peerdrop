@@ -872,6 +872,26 @@
    "valid": false
   },
   {
+   "name": "a relay by a private address in the form of IPv6",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://%5B::ffff:10.0.0.5%5D/",
+   "valid": false
+  },
+  {
+   "name": "a relay by an address in hexadecimal",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://0x7f.1/",
+   "valid": false
+  },
+  {
+   "name": "a relay by an address as one number",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://2130706433/",
+   "valid": false
+  },
+  {
+   "name": "a relay by an address with a dot at its end",
+   "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://10.0.0.5./",
+   "valid": false
+  },
+  {
    "name": "a relay with a path",
    "hint": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://relay.example/a",
    "valid": false

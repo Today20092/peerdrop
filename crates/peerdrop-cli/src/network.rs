@@ -194,9 +194,8 @@ impl Network {
                 authorities: if volunteers { Vec::new() } else { authorities },
             },
             compress: self.compress,
-            small_batch: false,
-            volunteers: Vec::new(),
             lan_tcp: self.experimental_lan_tcp,
+            ..NodeOptions::default()
         };
         options
             .check_with_private_proxy(proxy)

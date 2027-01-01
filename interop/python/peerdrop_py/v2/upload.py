@@ -12,7 +12,7 @@ from ..rules import Declined, ItemFailed, read_file_body
 from . import hold, seal
 from .code import release
 from .holding import now_ms
-from .room import _key, _uncertain
+from .room import _key, _seen, _uncertain
 
 WINDOW = 8 * 1024 * 1024
 
@@ -31,7 +31,7 @@ def stage(room, me, sender, request, offer, free, clock=now_ms):
                 file.close()  # Windows does not remove a file that is open
                 raise
             room._writing.add(p["file"])
-        room._idle.setdefault(p["file"], time.monotonic())
+        room._idle.setdefault(p["file"], (time.monotonic(), _seen(p)))
         try:
             with file:
                 yield Upload(room, p, file, clock)
@@ -119,7 +119,7 @@ class Upload:
             p["highest"] = self.offset
             p["idle"] = 0
         if self.dirty:
-            self.room._idle[self.name] = time.monotonic()
+            self.room._idle[self.name] = time.monotonic(), _seen(p)
         p.pop("digest", None)
         if digest is not None:
             p["digest"] = digest

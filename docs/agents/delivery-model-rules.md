@@ -30,3 +30,11 @@ The Rust model drives the public `peerdrop` command and the public receiver
 5. `stop-stays-stopped`: A refused offer saves nothing and leaves no partial
    bytes. A cancelled item stays cancelled on later offers, its partial is
    removed, and it never appears as saved.
+
+In both models a second process has a part. In Python it receives beside the
+first one, into the same store and folder: it goes on with a delivery that the first
+one began, and takes a stranger's delivery with the same `delivery_id` at the same
+moment. In Rust two more commands try a delivery that one command runs: both are
+told `busy`, and the first one still arrives. Two receivers that take the same
+delivery at the same moment are not checked: `peerdrop` lets one process serve a
+home.

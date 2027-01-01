@@ -123,7 +123,7 @@ export const routes: Route[] = [
     effort: 4,
     work: "Write the messages, the checks and the storage on iroh bindings for your language, then pass the kit.",
     limits: [
-      "Protocol v2.0 is frozen. Use the specification at the v0.3.0 tag.",
+      "Protocol v2.0 is stable. Use the specification at the v0.3.0 tag.",
       "Your language needs iroh bindings, or another transport that meets the specification.",
     ],
     links: [

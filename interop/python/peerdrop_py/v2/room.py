@@ -23,6 +23,7 @@ OPS = ("reserve", "status", "stop", "commit")
 LASTS = 900_000  # a reservation without an upload: 15 minutes
 LONGEST = 30 * DAY  # from a reservation to its deadline
 ANSWER = 10  # seconds that the app has
+LOOK = 60_000  # the most idle time that one look adds: what is more, this process slept
 STANDBY = 60  # seconds after the last renewal in which a copy is not presented
 # Placements of senders that the person does not know: of one sender, from one address, in all. In all
 # also at most half of the total.
@@ -85,6 +86,11 @@ def _key(p):
 
 def _uncertain(p, permission, now):
     return not now or max(p["made_ms"], permission.signed_ms) > now + hold.MAX_AHEAD_MS
+
+
+def _seen(p) -> tuple[int, int]:
+    """Changes with new bytes and with counted idle time, in any process."""
+    return p["idle"], p.get("synced_bytes", 0)
 
 
 def _lasts(placed: dict, now) -> bool:
@@ -164,7 +170,7 @@ class Room(Records):
         self._writing = set()
         self._delivering: dict[str, Stops] = {}  # file name -> what stops its pick-up
         self._renewed = {}  # file name -> when its standby was renewed, or this process first saw it
-        self._idle = {}
+        self._idle = {}  # file name -> when this process last counted idle time, and what was stored then
         self.rates = {}
         self._turns = {}
 
@@ -229,10 +235,13 @@ class Room(Records):
                     changed = True
             elif "evidence" not in p:
                 at = time.monotonic()
-                used = int(1000 * (at - self._idle.setdefault(p["file"], at)))
-                if used >= 30_000 or used + p["idle"] >= LASTS:
-                    self._idle[p["file"]] = at
+                last, seen = self._idle.setdefault(p["file"], (at, _seen(p)))
+                used = min(int(1000 * (at - last)), LOOK)
+                if seen != _seen(p):  # new bytes, or another process counted this time
+                    self._idle[p["file"]] = at, _seen(p)
+                elif used >= 30_000 or used + p["idle"] >= LASTS:
                     p["idle"] += used
+                    self._idle[p["file"]] = at, _seen(p)
                     changed = True
                 if p["idle"] >= LASTS or (
                     p["received"] >= 3 * p["sealed_bytes"] and "digest" not in p and self._writes(p) is False

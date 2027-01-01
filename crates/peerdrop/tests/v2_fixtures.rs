@@ -77,6 +77,36 @@ fn as_written(message: &Value) -> Value {
     clean(message)
 }
 
+/// `value` as a later version may send it: with one more field in every object (§3.2).
+fn extended(value: &Value) -> Value {
+    match value {
+        Value::Object(fields) => {
+            let mut fields: serde_json::Map<_, _> = fields
+                .iter()
+                .map(|(name, value)| (name.clone(), extended(value)))
+                .collect();
+            fields.insert("x_later".into(), json!({"a": [1]}));
+            Value::Object(fields)
+        }
+        Value::Array(items) => items.iter().map(extended).collect(),
+        other => other.clone(),
+    }
+}
+
+#[test]
+fn unknown_fields_change_nothing() {
+    for case in list(&load("control-v2"), "valid") {
+        let parse = |message: &Value| Message::parse(message.to_string().as_bytes()).unwrap();
+        let message = &case["message"];
+        assert_eq!(
+            parse(&extended(message)),
+            parse(message),
+            "{}",
+            text(case, "name")
+        );
+    }
+}
+
 #[test]
 fn control_messages() {
     let all = load("control-v2");

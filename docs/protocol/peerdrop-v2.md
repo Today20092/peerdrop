@@ -465,7 +465,7 @@ An item that is left out gets no data. It is `"skipped"`, unless an earlier atte
 **If several reasons apply to an offer**, the answer is the first of these:
 
 1. `"token_invalid"`, `"token_expired"` or `"token_used_up"`, if its proof shows it
-2. `"unauthorized"`. For a stranger it MAY come later, because it can take 6 s to find out where it is (§9.1), but always before a person is asked
+2. `"unauthorized"`. For a stranger it MAY come later, because it can take 6 s, or 15 s where no path is listed, to find out where it is (§9.1), but always before a person is asked
 3. `"manifest_invalid"`. Of an offer in pages, only the last page may show it, so others can come before
 
 The order of the rest is up to the receiver. `"busy"` and `"route_policy"` invite another try, so they SHOULD come after `"too_large"` and `"unsupported"`. A sender reads a reason as one that applies, not as the only one.
@@ -912,6 +912,7 @@ The issuer checks in this order:
 | Experiments | Which experiments of §11.4 and §11.10 an offer with this token may apply. None unless named |
 
 - **Reserve, then spend.** A use and its bytes are reserved, in one atomic step over all transfers, before a person is asked (`push`) or the `offer` goes out (`pull`). They are spent, and stored durably, just before `accept` is sent (`push`) or when it arrives (`pull`). No file byte moves before that. A decline, a cancel or a lost connection before that point gives them back.
+- **Several processes on one store.** All transfers means those of every process that shares the store. Where a store does not hold what is reserved for all its processes, one process answers for it: no other may accept or serve its tokens. The same holds for which peer is the first of a token.
 - A spent use is never given back. Another attempt at the same delivery needs a new proof, but no new use, and bytes that were counted are not counted again.
 - All spent, or the offer needs more bytes than are not spent: `"token_used_up"`. It would fit, but not beside what is reserved: `"busy"`.
 - **An unknown length** is counted in steps, each stored before its bytes are kept, so that a crash never counts too little. It needs at least one byte that is not spent to start. When no more are left, that item ends with `"too_large"`, and what arrived stays counted. In a `pull` the file sender counts, before it sends. It then ends the stream early (§7.3), and reads that item as `"not_received"`.
@@ -928,7 +929,7 @@ Without `max_total_bytes`, the limits of §9.2 still hold.
 - **A peer that was unpaired** is refused everywhere, also where a stranger may ask. Only a token that fits or a new code still lets it in.
 - **From anywhere else**, it MUST refuse strangers: `"unauthorized"`. A stranger has no token that fits, is not paired, and meets no session that the person opened to receive.
 
-A path is on the **local network** if it is direct, and its remote address is loopback, link-local or private (RFC 1918, or IPv6 ULA), and it belongs to a network that this device is attached to. A relay never is. Nor is a VPN or tunnel, unless its owner says so: `100.64.0.0/10`, `fd7a:115c:a1e0::/48` and tunnel interfaces (point-to-point, PPP, or on Windows of the type "proprietary virtual") are not local. A connection can start on another path and find the local one later, so a receiver SHOULD wait up to 6 s before it refuses. It SHOULD NOT wait for a peer that it refuses from nowhere, such as a paired one. A local path that was open and closed again still counts for that connection: iroh keeps only the path it prefers, and may close the local one within a millisecond. It also counts for the next connections of the same peer, for 6 s: iroh looks for the paths to a peer only every 5 s, so one that connects again at once would keep its person waiting.
+A path is on the **local network** if it is direct, and its remote address is loopback, link-local or private (RFC 1918, or IPv6 ULA), and it belongs to a network that this device is attached to. A relay never is. Nor is a VPN or tunnel, unless its owner says so: `100.64.0.0/10`, `fd7a:115c:a1e0::/48` and tunnel interfaces (point-to-point, PPP, or on Windows of the type "proprietary virtual") are not local. A connection can start on another path and find the local one later, so a receiver SHOULD wait up to 6 s before it refuses. If no path at all is listed by then, it knows nothing of where the peer is, and SHOULD wait on, up to 15 s in all. A path still counts only once it was seen. It SHOULD NOT wait for a peer that it refuses from nowhere, such as a paired one. A local path that was open and closed again still counts for that connection: iroh keeps only the path it prefers, and may close the local one within a millisecond. It also counts for the next connections of the same peer, for 6 s: iroh looks for the paths to a peer only every 5 s, so one that connects again at once would keep its person waiting.
 
 A receiver bounds the work that strangers can cause, before they prove anything: handshakes at once, open prompts, and streams with an unfinished header. Peers it knows still get through.
 
@@ -2188,12 +2189,16 @@ The 15 minutes without a new byte may be counted with the clock of the device or
 
 **A key for the meeting.** Each side makes a new transport key, uses its `peer_id` for this meeting only, and keeps the key in memory only. So neither a volunteer nor somebody who guesses a locator learns the identity that a device has elsewhere. A retry in the same process uses the same key, and resumes (§9.4). After the process ends, the other side sees a stranger and the transfer starts again: a program says so when it reports a transfer that broke off.
 
+**No lookup service hears of this key.** Neither side publishes its own key, or looks for the other one, at a service that finds devices by their key. Whoever wrote the hint could name a relay or an address there that nobody checked.
+
 **The hint** is a link of §10.1, at most 512 bytes long, with these limits:
 
 - `m=push`, at most two `r` and any number of `a`, with at least one `r` or `a`. There is no token, `#`, `h` or other parameter.
 - The IP address of every `a` is **public**. It is not in the table below. The host of every `r` is a name as in §10.1, with or without a dot at its end, and its path is `/` or nothing.
 - The listener leaves out what does not fit. With nothing left it has no hint, and says so. It makes the hint once for each code and sends the same text everywhere.
-- The caller refuses a hint that breaks one of these rules as a whole. It then resolves the name of each `r`, and refuses the hint if one leads to an address that is not public.
+- The caller refuses a hint that breaks one of these rules as a whole. It then resolves the name of each `r`, and refuses the hint if the name is not found or if **one** of its addresses is not public, also beside public ones.
+- The caller reaches a relay of the hint **only at the addresses that it just checked**. It MUST NOT resolve the name again: not when it dials, not for another try, and not after a change of network. Capital letters and a dot at the end make no other name. The certificate of the relay is still one for the name, and the caller follows no redirect.
+- A caller that reaches relays through a proxy cannot keep this, because the proxy resolves the name. It drops every `r`, and says why if nothing is left.
 
 | Not public | |
 | --- | --- |
@@ -2272,12 +2277,14 @@ The **ranking** of a bucket is the volunteers by score, the greatest first, comp
 | Threat | Answer |
 | --- | --- |
 | A volunteer that gives a false hint | The words: whoever answers there has to prove them, and gets one guess for each share, three in all (§11.2). The keys of the meeting show no identity |
-| A hint that leads into a network at home | Public addresses only, checked by both sides, for names too |
+| A hint that leads into a network at home | Public addresses only, checked by both sides, for names too. The caller goes only to what it checked, and asks no lookup service |
 | Somebody who looks up locators | One caller for each locator, and the limits, which only slow this down (below). Who asks first gets the hint, and the addresses in it |
 | One party with many volunteers | One place for each network, and an entry needs a name, a certificate and the reach check of §11.8 |
 | A volunteer that repeats what it heard to another | Another `owner` and `caller` at each |
 
 **What this does not prevent.** A volunteer that holds a hint sees the locator, the hint, the addresses of both devices and the time. One bad volunteer can stop a meeting, with a false hint or with `taken`. So can a stranger who asks for the locator first. The limits count for one volunteer, not for the ring: at 120 lookups a minute each, 100 volunteers let strangers try 0.012% of the 997,002,999 locators in ten minutes, and 512 let them try 0.06%. That makes a chosen meeting hard to find, and not impossible. **Anybody can also use up the 120 requests a minute of a volunteer**, from 20 networks. It is then `busy` for honest devices too, which treat it as lost. Who does this to all places of a locator stops the meeting. None of them can read a file or take the place of the other device without the three words. [How often two devices meet](../research-dht-rendezvous-2026-12-27.md#how-often-two-devices-meet) when volunteers fail or lists differ is measured apart.
+
+**Once two devices are connected, each can name more addresses for a direct path, also private ones, and the transport of the other one sends UDP test packets there.** That happens before the words are proven, and it holds for every connection of this protocol.
 
 **Schema and vectors.** [`x-rendezvous.schema.json`](schema/x-rendezvous.schema.json) holds the requests and the answers. [`rendezvous-v2.json`](fixtures/rendezvous-v2.json) holds codes, addresses, rankings, buckets, hints and messages to take and to refuse, and rows of requests with what a volunteer answers to each.
 

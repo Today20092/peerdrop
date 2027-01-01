@@ -1,6 +1,7 @@
 """Codes that people say to each other (§11.2), and what both sides keep so that nobody can try many
 of them."""
 
+import errno
 import json
 import os
 import re
@@ -8,7 +9,7 @@ import secrets
 import sys
 import threading
 import time
-from contextlib import suppress
+from contextlib import ExitStack, contextmanager, suppress
 from functools import wraps
 from pathlib import Path
 from time import monotonic, sleep
@@ -23,6 +24,8 @@ SLOTS = range(1, 1000)
 GUESSES = 3  # how often one code can be tried, whoever does it
 LONGEST = 60 * 60  # seconds that a code works at most
 PATIENCE = 10  # seconds that a step waits for one of another process
+OPEN_FILES_STAY = os.name == "nt"  # whether nobody can replace a file while somebody reads it
+BRIEF = 1  # seconds to try again where that is in the way
 REMEMBER = 24 * 60 * 60  # seconds a joiner remembers what it tried: longer than any code works
 
 
@@ -128,6 +131,18 @@ class Lock:
         finally:
             self._thread.release()
 
+    @contextmanager
+    def where_supported(self):
+        """For steps that can run on a drive without locks, with one process owning the store there.
+        A busy lock or a failed drive still stops the step."""
+        with ExitStack() as held:
+            try:
+                held.enter_context(self)
+            except OSError as error:
+                if error.errno not in (errno.ENOLCK, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP):
+                    raise
+            yield
+
     def _open(self) -> int:
         self.file.parent.mkdir(0o700, parents=True, exist_ok=True)
         fd = os.open(self.file, os.O_RDWR | os.O_CREAT, 0o600)
@@ -149,6 +164,10 @@ class Lock:
 _locks: dict[str, Lock] = {}  # by home: those of one process have to know of each other
 
 
+def lock_of(home: Path) -> Lock:
+    return _locks.setdefault(os.path.realpath(home), Lock(home))
+
+
 def whole(step):
     """Makes `step`, a method of `Records`, one step for every task, thread and process. Nothing in it
     may wait for another task or call the app."""
@@ -161,6 +180,18 @@ def whole(step):
     return locked
 
 
+def patient(step):
+    """Runs `step` again for a moment while another program has its file open, on Windows."""
+    until = monotonic() + BRIEF
+    while True:
+        try:
+            return step()
+        except PermissionError:
+            if not OPEN_FILES_STAY or monotonic() >= until:
+                raise
+        sleep(0.005)
+
+
 class Records:
     """Small records of one home, a file each. Whoever changes one after reading it does so in a step
     that is `whole`."""
@@ -169,7 +200,7 @@ class Records:
 
     def __init__(self, home: Path):
         self.folder = home / self.kind
-        self.lock = _locks.setdefault(os.path.realpath(home), Lock(home))
+        self.lock = lock_of(home)
 
     def _read(self, name) -> dict | None:
         if not self.folder.is_dir():
@@ -190,7 +221,7 @@ class Records:
             json.dump(record, f)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(temporary, file)
+        patient(lambda: os.replace(temporary, file))  # `Trust` also reads without the lock
         if os.name == "posix":
             folder = os.open(self.folder, os.O_RDONLY)
             try:

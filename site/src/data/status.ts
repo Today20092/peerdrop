@@ -126,7 +126,7 @@ export const groups: Group[] = [
     issue: 7,
     done: [
       "The command and Python peer each passed 927 checks on Windows and Linux at e8623c69 (#44)",
-      "Version 2.0 rules and test vectors frozen for the baseline and seven capabilities (#45)",
+      "Version 2.0 rules and test vectors stable for the baseline and seven capabilities (#45)",
     ],
     open: [
       {

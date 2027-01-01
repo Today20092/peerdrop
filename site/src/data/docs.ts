@@ -127,7 +127,7 @@ export const docSources: DocSource[] = [
     group: "Specification",
     label: "Specification",
     description:
-      "Version 2 freezes the baseline and seven capabilities. Experiments may change.",
+      "In version 2 the baseline and seven capabilities are stable. Experiments may change.",
   },
   {
     slug: "versioning",

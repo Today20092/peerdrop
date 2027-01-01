@@ -15,7 +15,7 @@ from jsonschema import Draft202012Validator
 from nacl.signing import SigningKey
 
 from peerdrop_py import rendezvous
-from peerdrop_py.peer import Peer
+from peerdrop_py.peer import Peer, Store
 from peerdrop_py.rules import Lost, Malformed
 from peerdrop_py.v2 import capability, relays
 from peerdrop_py.v2 import rendezvous as rules
@@ -313,6 +313,72 @@ def test_nobody_answers(tmp_path, monkeypatch):
     run(go())
 
 
+@pytest.mark.parametrize("lost", ["gone", "silent", "nameless"])
+def test_a_meeting_ends_in_time_when_every_volunteer_is_lost(tmp_path, monkeypatch, lost):
+    """They held the hint, and then none of them answers."""
+    for name, seconds in (("WITHIN", 2), ("ONE", 0.8), ("NAME", 0.4)):
+        monkeypatch.setattr(rendezvous, name, seconds)
+
+    async def go():
+        volunteers = ring(rules.PLACES)
+        async with two_peers(tmp_path) as (a, b), World(volunteers).running() as world:
+
+            @asynccontextmanager
+            async def ends_within(seconds, match):
+                since = time.monotonic()
+                with pytest.raises(Lost, match=match):
+                    yield
+                assert time.monotonic() - since < seconds + 0.5
+
+            async with rendezvous.showing(a, entries(volunteers), 300, world) as code:
+                assert (await rendezvous.find(b, code, entries(volunteers), world)).peer == a.id
+                heard = sum(len(v.heard) for v in volunteers)
+                if lost == "gone":
+                    world.lost = set(world.at)
+                elif lost == "nameless":
+                    world.hanging = set(world.names)
+                for v in volunteers:
+                    v.wrong = "silent"
+                async with ends_within(rendezvous.WITHIN, "no volunteer knows"):
+                    await rendezvous.find(b, code, entries(volunteers), world)
+                assert a.codes._read(f"slot-{code.slot}")["guesses"] == 0
+                since = time.monotonic()
+            assert time.monotonic() - since < rendezvous.ONE + 0.5
+            async with ends_within(rendezvous.WITHIN + rendezvous.ONE, "too few"):
+                async with rendezvous.showing(a, entries(volunteers), 300, world):
+                    pass
+            if lost == "gone":
+                assert sum(len(v.heard) for v in volunteers) == heard
+            # Nobody else was asked, and nothing came to the listener.
+            assert set(world.asked) <= set(world.names) | set(world.at)
+            assert not list((tmp_path / "in").rglob("*"))
+
+    run(go())
+
+
+def test_a_hint_with_only_a_relay_ends_at_once(tmp_path):
+    """This peer dials no relay, so for it the relay of a hint is always lost."""
+
+    async def go():
+        async with two_peers(tmp_path) as (a, b):
+            hint = f"peerdrop://v2/{a.id}?m=push&r=https://relay.example/"
+            volunteers = ring(3, wrong={"type": "x-rendezvous_hint", "hint": hint, "seconds": 9})
+            async with World(volunteers).running() as world:
+                world.names["relay.example"] = "1.2.3.4"
+                code = await asyncio.to_thread(a.codes.open, capability.X_SHORT_CODE, 300, ring=True)
+                link = await rendezvous.find(b, code, entries(volunteers), world)
+                since = time.monotonic()
+                out = await push(b, link, text="hi", code=code)
+                assert time.monotonic() - since < 5
+                assert out["error"] == "connection_lost"
+                assert [item["status"] for item in out["items"]] == ["not_delivered"]
+                assert a.codes._read(f"slot-{code.slot}")["guesses"] == 0
+                assert "1.2.3.4" not in world.asked
+                assert not list((tmp_path / "in").rglob("*"))
+
+    run(go())
+
+
 def test_two_holders_are_enough_when_a_third_is_silent_to_the_end(tmp_path, monkeypatch):
     monkeypatch.setattr(rendezvous, "WITHIN", 1)  # less than ONE, so that the round ends first
     monkeypatch.setattr(rendezvous, "ONE", 2)
@@ -501,6 +567,25 @@ def test_a_hint_that_leads_into_a_network_at_home_is_refused(tmp_path):
                 world.names |= names
                 with pytest.raises(ValueError, match="not public"):
                     await rendezvous.find(b, code, entries(volunteers), world)
+
+    run(go())
+
+
+def test_a_meeting_checks_each_relay_name_once_even_on_retry(tmp_path):
+    async def go():
+        endpoint = SimpleNamespace(id=lambda: SimpleNamespace(to_bytes=lambda: bytes(32)))
+        peer = Peer(endpoint, Store(tmp_path))
+        peer.throwaway = secrets.token_bytes(32)
+        code = parse("1-2-3-able-able-able", ring=True)
+        ways = "r=https://relay.example/&r=https://RELAY.example.:7443/"
+        hint = f"peerdrop://v2/{'cd' * 32}?m=push&{ways}"
+        volunteers = ring(1, wrong={"type": "x-rendezvous_hint", "hint": hint, "seconds": 9})
+        async with World(volunteers).running() as world:
+            world.names["relay.example"] = "1.2.3.4"
+            await rendezvous.find(peer, code, entries(volunteers), world)
+            del world.names["relay.example"]
+            await rendezvous.find(peer, code, entries(volunteers), world)
+            assert world.asked.count("relay.example") == 1
 
     run(go())
 

@@ -268,7 +268,7 @@ class Taking:
             return "storage_full"
         if reason := await self._ask(bool(known)):
             return reason
-        peer._by_person(*self.delivery, known)
+        peer._retry(*self.delivery, known)
         if known:
             await self._look()
         held = {self.id: self.size - self._here()}
@@ -283,6 +283,8 @@ class Taking:
                 peer._remember(*self.delivery, "none", marks)
         except hold.Invalid:
             return "unauthorized"
+        except rules.Declined as e:
+            return e.reason
         except OSError:  # nothing is accepted that a retry would not find again
             return "busy"
         peer._room_held[self] = self.root.stat().st_dev, held

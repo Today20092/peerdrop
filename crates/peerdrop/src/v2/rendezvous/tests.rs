@@ -165,7 +165,20 @@ fn each_volunteer_knows_this_peer_by_another_text() {
 #[derive(Clone)]
 enum Does {
     Say(Duration, String),
+    /// Holds what it is given, and answers a lookup with this.
+    Hold(Value),
     Nothing,
+}
+
+/// How volunteers are lost that worked before.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Lost {
+    /// They end every connection.
+    Gone,
+    /// They take a connection, and say nothing more.
+    Silent,
+    /// Their names no longer get an answer.
+    Nameless,
 }
 
 fn says(answer: &Value) -> Does {
@@ -192,6 +205,7 @@ fn hints(ways: &str) -> Value {
 struct Ring {
     volunteers: Volunteers,
     heard: Arc<Mutex<Vec<(usize, String)>>>,
+    lost: Arc<Mutex<Option<Lost>>>,
 }
 
 impl Ring {
@@ -209,6 +223,7 @@ impl Ring {
             .unwrap();
         let tls = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
         let heard = Arc::new(Mutex::new(Vec::new()));
+        let lost = Arc::new(Mutex::new(None));
         let (mut entries, mut names) = (Vec::new(), HashMap::new());
         for (n, does) in all.into_iter().enumerate() {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -224,9 +239,15 @@ impl Ring {
             let roles = &[ROLE_RELAY, ROLE_RENDEZVOUS];
             entries.push(Entry::sign_with_roles(&key, &body, roles));
             names.insert(name(n), vec![IpAddr::from([5, 6, n as u8, 1])]);
-            let (tls, heard) = (tls.clone(), heard.clone());
+            let (tls, heard, lost) = (tls.clone(), heard.clone(), lost.clone());
             tokio::spawn(async move {
+                let mut silent = Vec::new();
                 while let Ok((stream, _)) = listener.accept().await {
+                    let now = *lock(&lost);
+                    if now.is_some() {
+                        silent.extend((now == Some(Lost::Silent)).then_some(stream));
+                        continue;
+                    }
                     let Ok(mut stream) = tls.accept(stream).await else {
                         continue;
                     };
@@ -242,9 +263,14 @@ impl Ring {
                             all.extend_from_slice(&some[..n]);
                         }
                         let all = String::from_utf8(all).unwrap();
+                        let does = match does {
+                            Does::Hold(hint) if all.contains("_lookup") => says(&hint),
+                            Does::Hold(_) => says(&held()),
+                            other => other,
+                        };
                         heard.lock().unwrap().push((n, all));
                         match does {
-                            Does::Nothing => std::future::pending().await,
+                            Does::Nothing | Does::Hold(_) => std::future::pending().await,
                             Does::Say(after, text) => {
                                 tokio::time::sleep(after).await;
                                 let _ = stream.write_all(text.as_bytes()).await;
@@ -263,12 +289,20 @@ impl Ring {
         });
         let volunteers = Volunteers::within(&entries, World { test });
         assert_eq!(volunteers.entries.len(), entries.len());
-        Self { volunteers, heard }
+        Self {
+            volunteers,
+            heard,
+            lost,
+        }
     }
 
     async fn find(&self) -> Result<Link, MeetError> {
+        self.find_with(&Names::default()).await
+    }
+
+    async fn find_with(&self, names: &Names) -> Result<Link, MeetError> {
         let code = Code::parse_ring("417-829-361-abandon-zebra-useful").unwrap();
-        self.volunteers.find(&code, &OWN).await
+        self.volunteers.find(&code, &OWN, names).await
     }
 
     /// The relays of hints that were looked up.
@@ -418,7 +452,8 @@ fn nothing_that_is_shown_holds_a_part_of_a_code() {
         E::BadHint,
         E::OneNetwork,
         E::NotAllowed,
-        E::LastingKey,
+        E::WrongNode,
+        E::Proxy,
         E::NoWay,
         E::TooFewVolunteers,
     ] {
@@ -480,7 +515,85 @@ async fn a_hint_that_leads_home_is_refused() {
         .as_mut()
         .unwrap()
         .insert("relay.example".into(), leads);
-    assert!(ring.find().await.is_ok());
+    let names = Names::default();
+    assert!(ring.find_with(&names).await.is_ok());
+    let url = "https://relay.example/".parse::<iroh::RelayUrl>().unwrap();
+    let leads = names.resolver().resolve_host(&url, false, MINUTE).await;
+    assert_eq!(leads.unwrap(), IpAddr::from([1, 2, 3, 4]));
+}
+
+#[tokio::test]
+async fn a_meeting_checks_each_relay_name_once_even_on_retry() {
+    let ways = "r=https://relay.example/&r=https://RELAY.example.:7443/";
+    let mut ring = Ring::of(vec![says(&hints(ways))]).await;
+    let world = ring.volunteers.world.test.as_mut().unwrap();
+    let first = IpAddr::from([1, 2, 3, 4]);
+    let answers = world.names.as_mut().unwrap();
+    answers.insert("relay.example".into(), vec![first]);
+    answers.insert("RELAY.example.".into(), vec![[5, 6, 7, 8].into()]);
+    let names = Names::default();
+    let retry = names.clone();
+    tokio::try_join!(ring.find_with(&names), ring.find_with(&retry)).unwrap();
+    ring.find_with(&names).await.unwrap();
+    assert_eq!(ring.relays_looked_up(), ["relay.example"]);
+    let url = "https://relay.example/".parse().unwrap();
+    let leads = names.resolver().resolve_host(&url, false, MINUTE).await;
+    assert_eq!(leads.unwrap(), first);
+}
+
+/// A proxy would look the name up again, and could be led home.
+#[tokio::test]
+async fn behind_a_proxy_no_relay_of_a_hint_is_used() {
+    let proxy = "http://127.0.0.1:1/".parse().unwrap();
+    let names = Names::new(&[], Some(&proxy));
+    let ring = Ring::of(vec![says(&hints("r=https://relay.example/"))]).await;
+    assert_eq!(ring.find_with(&names).await.unwrap_err(), MeetError::Proxy);
+    let both = hints("r=https://relay.example/&a=1.2.3.4:4000");
+    let beside = Ring::of(vec![says(&both)]).await;
+    let link = beside.find_with(&names).await.unwrap();
+    assert_eq!((link.relays.len(), link.addrs.len()), (0, 1));
+    for ring in [ring, beside] {
+        assert_eq!(ring.relays_looked_up(), [] as [&str; 0]);
+    }
+}
+
+#[tokio::test]
+async fn a_node_for_a_meeting_has_no_lookup_service_and_only_a_new_key() {
+    use crate::v2::RoutePolicy;
+    use crate::{Node, NodeOptions};
+
+    let meeting = |route_policy| NodeOptions {
+        internet: true,
+        route_policy,
+        meeting: true,
+        ..NodeOptions::default()
+    };
+    for wrong in [
+        meeting(RoutePolicy::LocalOnly),
+        meeting(RoutePolicy::PrivateOnly),
+        NodeOptions {
+            internet: false,
+            ..meeting(RoutePolicy::Auto)
+        },
+        NodeOptions {
+            key: Some([9; 32]),
+            ..meeting(RoutePolicy::Auto)
+        },
+    ] {
+        assert!(wrong.check().is_err(), "{wrong:?}");
+    }
+    meeting(RoutePolicy::Auto).check().unwrap();
+    let node = Node::start(meeting(RoutePolicy::DirectOnly)).await.unwrap();
+    let services = node.endpoint().address_lookup().unwrap();
+    assert_eq!(services.len(), 0);
+    let code = Code::parse_ring("417-829-361-abandon-zebra-useful").unwrap();
+    let nobody = Volunteers::new(&[]);
+    let error = node.find_code(&code, &nobody).await.unwrap_err();
+    assert_eq!(error, MeetError::NotFound);
+    services.add(iroh::address_lookup::memory::MemoryLookup::new());
+    let error = node.find_code(&code, &nobody).await.unwrap_err();
+    assert_eq!(error, MeetError::WrongNode);
+    node.close().await;
 }
 
 #[tokio::test]
@@ -523,12 +636,14 @@ fn only_entries_with_the_role_are_volunteers() {
 async fn a_code_of_one_network_asks_nobody() {
     let ring = Ring::of(vec![says(&hints("a=1.2.3.4:4000"))]).await;
     let near = Code::parse("417-abandon-zebra-useful").unwrap();
-    let error = ring.volunteers.find(&near, &OWN).await.unwrap_err();
+    let names = Names::default();
+    let error = ring.volunteers.find(&near, &OWN, &names);
+    let error = error.await.unwrap_err();
     assert_eq!(error, MeetError::OneNetwork);
     assert_eq!(ring.asked(), [] as [usize; 0]);
 }
 
-/// A policy comes before everything, and then the key of the node.
+/// A policy comes before everything, and then what the node was made for.
 #[tokio::test]
 async fn a_node_refuses_before_it_asks() {
     use crate::v2::RoutePolicy;
@@ -543,8 +658,9 @@ async fn a_node_refuses_before_it_asks() {
             true,
             RoutePolicy::DirectOnly,
             Some([9; 32]),
-            MeetError::LastingKey,
+            MeetError::WrongNode,
         ),
+        (true, RoutePolicy::DirectOnly, None, MeetError::WrongNode),
     ] {
         let options = NodeOptions {
             key,
@@ -727,6 +843,55 @@ async fn a_locator_that_is_taken_gives_way_to_a_new_code_three_times() {
     };
     assert_eq!(locators("register").len(), CODES);
     assert_eq!(locators("register"), locators("release"));
+}
+
+/// Both sides hear of it within the time of a round and of one more request,
+/// and neither asks anybody but the volunteers.
+#[tokio::test]
+async fn a_meeting_ends_in_time_when_every_volunteer_is_lost() {
+    let all = [Lost::Gone, Lost::Silent, Lost::Nameless].map(async |lost| {
+        let mut ring = Ring::of(vec![Does::Hold(hints("a=1.2.3.4:1")); PLACES]).await;
+        let state = memory();
+        let shown = ring.show(&state, MINUTE).await.unwrap();
+        let names = Names::default();
+        let code = shown.code();
+        let found = ring.volunteers.find(code, &OWN, &names).await.unwrap();
+        assert_eq!(found.peer, PEER);
+        // The test volunteers answer any lookup. Check it was for the code they took.
+        for request in ring.bodies("register").iter().chain(&ring.bodies("lookup")) {
+            assert_eq!(request["locator"].as_str(), code.locator());
+        }
+        let heard = ring.asked().len();
+        *lock(&ring.lost) = Some(lost);
+        if lost == Lost::Nameless {
+            let world = ring.volunteers.world.test.as_mut().unwrap();
+            world.names = Some(HashMap::new());
+        }
+
+        let since = Instant::now();
+        let error = ring.volunteers.find(code, &OWN, &names).await.unwrap_err();
+        assert_eq!(error, MeetError::NotFound, "{lost:?}");
+        assert!(
+            since.elapsed() < WITHIN + Duration::from_millis(500),
+            "{lost:?}"
+        );
+        // No try of the code was spent, and it can still be taken back.
+        let key = format!("code-{}", code.slot());
+        assert_eq!(state.get::<Value>(&key).unwrap().unwrap()["guesses"], 0);
+        assert_eq!(shown.end(&state).unwrap(), None);
+        let since = Instant::now();
+        shown.close().await;
+        assert!(since.elapsed() < 2 * ONE, "{lost:?}");
+
+        let since = Instant::now();
+        let error = ring.show(&state, MINUTE).await.unwrap_err();
+        assert_eq!(error, MeetError::TooFewVolunteers, "{lost:?}");
+        assert!(since.elapsed() < WITHIN + 2 * ONE, "{lost:?}");
+
+        assert_eq!(ring.asked().len(), heard, "{lost:?}");
+        assert_eq!(ring.relays_looked_up(), [] as [&str; 0]);
+    });
+    join_all(all).await;
 }
 
 /// The next second starts in 400 ms, so that an answer after 500 ms comes in it
