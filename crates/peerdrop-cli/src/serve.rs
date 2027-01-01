@@ -1,7 +1,7 @@
 //! `serve`: answers other peers, and prints one line for each thing that
 //! happens.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -215,11 +215,17 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
                 ready(&link, &host)?;
                 trace.note("network_changed", []);
             }
-            fresh = changed_link(&node, &link), if args.network.experimental_lan_tcp => {
-                link = fresh;
-                save_link(home, &link)?;
-                ready(&link, &host)?;
-                trace.note("network_changed", []);
+            fresh = changed_link(&node, &link) => {
+                // Direct addresses come and go too often to tell each time.
+                let tell = !same(&fresh.relays, &link.relays) || fresh.lan_tcp != link.lan_tcp;
+                // A full disk ends no transfer: the next look tries again.
+                if save_link(home, &fresh).is_ok() {
+                    link = fresh;
+                    if tell {
+                        ready(&link, &host)?;
+                        trace.note("network_changed", []);
+                    }
+                }
             }
             () = &mut stopping => break Reply::ok(json!({})),
             Some((event, reply)) = heard.recv() => {
@@ -345,19 +351,35 @@ fn answering(node: &Node, host: &Arc<CliHost>) -> BoxFuture<()> {
     Box::pin(async move { node.serve(host).await })
 }
 
-/// A late TCP bind can change a link without requiring new sockets. Reopening
-/// the node could lose the port in earlier links. Let `moved` handle changes
-/// that do need a new node, and keep serving while the link is prepared.
+/// A relay, a network or a late TCP bind can change a link without requiring
+/// new sockets. Reopening the node could lose the port in earlier links. Let
+/// `moved` handle changes that do need a new node, and keep serving while the
+/// link is prepared.
 async fn changed_link(node: &Node, published: &Link) -> Link {
+    let mut seen = None;
     loop {
-        if node.lan_tcp_addresses() != published.lan_tcp && !node.has_moved() {
-            let fresh = node.link(Mode::Push, None).await;
-            if fresh.lan_tcp != published.lan_tcp && !node.has_moved() {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let now = (node.endpoint().addr(), node.lan_tcp_addresses());
+        if seen.as_ref() != Some(&now) && !node.has_moved() {
+            let mut fresh = node.link(Mode::Push, None).await;
+            // A relay that is away for a moment still leads here later.
+            if fresh.relays.is_empty() {
+                fresh.relays.clone_from(&published.relays);
+            }
+            let changed = fresh.relays != published.relays
+                || fresh.lan_tcp != published.lan_tcp
+                || !same(&fresh.addrs, &published.addrs);
+            if changed && !node.has_moved() {
                 return fresh;
             }
+            seen = Some(now);
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
     }
+}
+
+/// Whether both hold the same, in any order.
+fn same<T: Ord>(one: &[T], other: &[T]) -> bool {
+    one.iter().collect::<BTreeSet<_>>() == other.iter().collect()
 }
 
 /// Resolves once `node` has to start again to be on this device's networks, and

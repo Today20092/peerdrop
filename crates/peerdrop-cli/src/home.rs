@@ -321,6 +321,17 @@ impl Home {
         Ok(node)
     }
 
+    /// The same beside a `serve` that may run now: the saved port stays the one
+    /// in its links.
+    pub async fn start_beside(&self, network: &Network) -> Result<Node> {
+        let port = self.last_port();
+        let node = self.start_as_me(network, None).await?;
+        if let Some(port) = port {
+            self.keep_port(port)?;
+        }
+        Ok(node)
+    }
+
     /// A network change can leave other addresses in earlier links reachable.
     /// Keep their TCP listeners while replacing the UDP endpoint.
     pub async fn reopen(&self, node: Node, network: &Network, port: Option<u16>) -> Result<Node> {
@@ -808,5 +819,22 @@ mod tests {
         assert!(home.answering("job").unwrap().is_none());
         assert!(!home.has_word("request", "job"));
         assert!(!home.has_word("answering", "job"));
+    }
+
+    #[tokio::test]
+    async fn a_second_node_leaves_the_port_of_the_first() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(Some(root.path().to_owned())).unwrap();
+        let network = Network {
+            local: true,
+            ..Network::default()
+        };
+        let serving = home.start_as_me(&network, None).await.unwrap();
+        let port = home.last_port();
+        assert!(port.is_some());
+        let joining = home.start_beside(&network).await.unwrap();
+        assert_eq!(home.last_port(), port);
+        joining.close().await;
+        serving.close().await;
     }
 }
