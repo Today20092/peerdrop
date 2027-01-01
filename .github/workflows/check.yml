@@ -371,12 +371,12 @@ jobs:
           RUSTUP_TOOLCHAIN: "1.101.0"
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-          cargo semver-checks --package peerdrop
+          cargo semver-checks --package peerdrop --package peerdrop-sendme
       - run: uv run --no-project python scripts/check.py --only benches
       - name: Check the registry packages outside the workspace
         shell: bash
         run: |
-          cargo package --locked -p peerdrop -p peerdrop-localsend -p peerdrop-cli
+          cargo package --locked -p peerdrop -p peerdrop-localsend -p peerdrop-sendme -p peerdrop-cli
           root="$(cd "$RUNNER_TEMP" && pwd -P)/packaged"
           mkdir -p "$root/crates" "$root/docs/protocol/fixtures"
           cp docs/protocol/fixtures/{metadata,paths}-v2.json "$root/docs/protocol/fixtures/"
@@ -442,7 +442,7 @@ jobs:
       - name: Check the registry packages outside the workspace
         shell: bash
         run: |
-          cargo package --locked -p peerdrop -p peerdrop-localsend -p peerdrop-cli
+          cargo package --locked -p peerdrop -p peerdrop-localsend -p peerdrop-sendme -p peerdrop-cli
           # Recreate the fixture paths used by unrelated unit tests. Only the
           # archive supplies Rust code, outside the workspace and its config.
           # GNU tar interprets backslash escapes in Windows paths such as D:\a\_temp.
