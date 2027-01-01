@@ -1,22 +1,20 @@
-"""The cases of the design for receive grants agree with its rules (extensions/receive-grants.md). No
-peer has a grant yet: `decide` and `refused` only read the page, and go once the Python peer runs the
-same cases."""
+"""The cases of the design for receive grants agree with its rules (extensions/receive-grants.md), and
+the Python peer decides each of them as they say, from a store on disk."""
 
 import json
-import os
 import re
-import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from jsonschema import Draft202012Validator
+from peerdrop_py.v2 import code, trust
+from peerdrop_py.v2.receive import Serving
 
 PAGE = Path(__file__).resolve().parents[3] / "docs/protocol/extensions/receive-grants.md"
 RULES = PAGE.read_text("utf-8")
 TABLE = json.loads(PAGE.with_suffix(".json").read_text("utf-8"))
 CASES, FOLDERS = TABLE["cases"], TABLE["folders"]
-DAY = 24 * 60 * 60 * 1000
-FIELDS = TABLE["base"]["grant"].keys()
 WORDS = re.findall(r"^\| `(\w+)` \|", RULES.split("### G3.")[1].split("### G4.")[0], re.MULTILINE)
 
 
@@ -33,55 +31,104 @@ def merge(base, change):
     return out
 
 
-def same(item, known):
-    fixed = all(item.get(k) == known.get(k) for k in ("id", "kind", "path", "size", "modified_ms"))
-    return fixed and ("blake3" not in item or "blake3" not in known or item["blake3"] == known["blake3"])
+PEER = "ab" * 32
 
 
-def plain(item):
-    return item["kind"] == "file" and "size" in item and not any(key.startswith("x-") for key in item)
+class Played:
+    """A case as the store of a receiver, on disk."""
+
+    def __init__(self, tmp_path, monkeypatch, s):
+        self.s, self.home = s, tmp_path / "state"
+        self.inbox = tmp_path / "me" / "inbox"
+        self.inbox.mkdir(parents=True)
+        for name in "HOME", "USERPROFILE":
+            monkeypatch.setenv(name, str(tmp_path / "me"))
+        monkeypatch.setattr(trust, "_now", lambda: s["now_ms"])
+        self.trust = trust.Trust(self.home)
+        if "paired_ms" in s:
+            record = {"peer": PEER, "label": "phone", "trust": "paired", "paired": s["paired_ms"] / 1000}
+            self.trust._write(PEER, record | {"revoked": None, "addrs": []})
+        self.grants = self.trust.grants
+        kept = trust.Folder(self.inbox.resolve())
+        kept.close()
+        uses = [{"every": True} | use for use in s["uses"]]
+        settings = {"v": 1, "paused": s["paused"], "must_stay_free": s["must_stay_free"]}
+        self.grants._write("settings", settings)
+        self.grants._write(f"uses-{PEER}", {"v": 1, "last_use_ms": s["last_use_ms"], "uses": uses})
+        if "grant" in s:
+            self.grants._write(f"grant-{PEER}", s["grant"] | {"id": "g1", "folder": kept.kept})
+        self.others = trust.Grants(self.home, self.trust)  # as another process
+        for delivery in s["running"]:
+            trust.Running(self.others, PEER, {}, trust.Folder(self.inbox.resolve()), self.asked(delivery, [], "nobody"))
+        if s["folder"] == "missing":
+            self.inbox.rmdir()
+        elif s["folder"] in ("replaced", "link"):
+            old = self.inbox.rename(tmp_path / "me" / "old")
+            if s["folder"] == "replaced":
+                self.inbox.mkdir()
+            else:
+                try:
+                    self.inbox.symlink_to(old, target_is_directory=True)
+                except OSError:
+                    pytest.skip("this account may not make links")
+        elif s["folder"] == "refused":
+            self.grants.states.append(self.inbox)
+        if s["store"] == "failed":
+            (self.grants.folder / f"uses-{PEER}.json").write_text("{", "utf-8")
+        elif s["store"] == "no_lock":
+            for module in trust, code:
+                monkeypatch.setattr(module, "_try_lock", lambda fd: None)
+
+    def asked(self, delivery, items, by):
+        s, here = self.s, {item["id"] for item in self.s["record"]["items"]}
+        every = not here or here == {item["id"] for item in items}
+        free = s.get("free_bytes", trust.UNKNOWN_ROOM)
+        return trust.Asked(
+            delivery, items, items, True, every, by, s["local_path"] == "now",
+            lambda root: free, lambda drive: s["still_to_write"],
+        )  # fmt: skip
+
+    def used(self):
+        uses = json.loads((self.grants.folder / f"uses-{PEER}.json").read_text("utf-8"))["uses"]
+        recent = [use for use in uses if use["at_ms"] > self.s["now_ms"] - trust.DAY]
+        return len(recent), sum(use["bytes"] for use in recent)
+
+    def decide(self):
+        """What `Serving` and the store say: the result, the word for the person, and what it costs."""
+        s, offer = self.s, self.s["offer"]
+        serving = Serving.__new__(Serving)
+        serving.peer, serving.paired = SimpleNamespace(receive_grants=s["on"]), self.trust.paired(PEER)
+        serving.number = "1" if offer["by"] == "code" else None
+        serving.into = self.inbox if offer["by"] == "fetch" else None
+        if not serving._may_be_granted("t" if offer["by"] == "token" else None):
+            return "without", None, None
+        before = self.used() if s["store"] == "ok" else None
+        said = self.grants.take(PEER, self.asked(offer["delivery"], offer["items"], s["record"]["by"]))
+        if not isinstance(said, trust.Running):
+            assert before is None or self.used() == before
+            return ("ask", said, None) if said else ("without", None, None)
+        assert before
+        costs = [now - then for now, then in zip(self.used(), before)]
+        said.release()
+        assert self.used() == before  # no `accept` was sent
+        return "accept", None, dict(zip(("deliveries", "bytes"), costs))
 
 
-def decide(s):
-    """What G2 to G4 say: the result, the word for the person, and what it costs."""
-    grant, offer, items = s.get("grant"), s["offer"], s["offer"]["items"]
-    if not s["on"] or not grant or "paired_ms" not in s or offer["by"] != "pairing":
-        return "without", None, None
-    known = grant.keys() == FIELDS and grant["v"] == 1 and grant["routes"] in ("local", "anywhere")
-    if s["store"] != "ok" or not known:
-        return "ask", "unreadable", None
-    now, record = s["now_ms"], s["record"]
-    uses = [use for use in s["uses"] if use["at_ms"] > now - DAY]
-    free = record["by"] == "grant" and any(use["delivery"] == offer["delivery"] for use in uses)
-    free = free and all(any(same(item, kept) for kept in record["items"]) for item in items)
-    size = sum(item.get("size", 0) for item in items)
-    deliveries, cost = (0, 0) if free else (1, size)
-    running = s["running"]
-    rows = {
-        "paused": s["paused"],
-        "revoked": grant["revoked"],
-        "pairing_ended": grant["paired_ms"] != s["paired_ms"],
-        "ended": grant["ended"] or grant["ends"] != "never" and grant["ends"] <= now,
-        "clock": now < max(grant["made_ms"], s["last_use_ms"]),
-        "asked_before": record["by"] == "person",
-        "content": not all(map(plain, items)),
-        "files": len(items) > grant["files"],
-        "file_size": any(item.get("size", 0) > grant["file_size"] for item in items),
-        "daily_deliveries": len(uses) + deliveries > grant["daily_deliveries"] and not free,
-        "daily_bytes": sum(use["bytes"] for use in uses) + cost > grant["daily_bytes"] and not free,
-        "at_once": len(running) >= grant["at_once"] or offer["delivery"] in running,
-        "folder": s["folder"] != "same",
-        "free_space": s.get("free_bytes", 0) - s["still_to_write"] - size < s["must_stay_free"],
-        "not_local": grant["routes"] == "local" and s["local_path"] != "now",
-    }
-    why = next((word for word in WORDS if rows.get(word)), None)
-    return ("ask", why, None) if why else ("accept", None, {"deliveries": deliveries, "bytes": cost})
+# Version 1 and a holder have their own ways in, which never ask for a grant: test_v2_receive_grants.py
+# plays both. "From anywhere" is a later slice.
+ELSEWHERE = [c["name"] for c in CASES if c["change"].get("offer", {}).get("by") in ("v1", "holder")]
+LATER = ["from anywhere, by choice"]
+HERE = [case for case in CASES if case["name"] not in ELSEWHERE + LATER]
 
 
-@pytest.mark.parametrize("case", CASES, ids=[case["name"] for case in CASES])
-def test_case(case):
-    expected = case["result"], case.get("why"), case.get("costs")
-    assert decide(merge(TABLE["base"], case["change"])) == expected
+@pytest.mark.parametrize("case", HERE, ids=[case["name"] for case in HERE])
+def test_case(tmp_path, monkeypatch, case):
+    played = Played(tmp_path, monkeypatch, merge(TABLE["base"], case["change"]))
+    try:
+        assert played.decide() == (case["result"], case.get("why"), case.get("costs"))
+    finally:
+        for run in list(played.others.own.values()):
+            run.release()
 
 
 def test_every_reason_has_a_case_and_the_page_names_it():
@@ -103,24 +150,7 @@ def test_a_peer_can_be_sent_every_item():
             Draft202012Validator(item).validate(sent)
 
 
-def refused(folder: Path, home: Path, state: Path) -> bool:
-    """What G7 says, by the identity of the folders."""
-
-    def above(low: Path, high: Path):
-        """Whether `high` is `low` or one of its parents."""
-        return any(os.path.samefile(at, high) for at in (low, *low.parents))
-
-    folder, home, state = folder.resolve(), home.resolve(), state.resolve()
-    if folder == folder.parent or folder.stat().st_dev != folder.parent.stat().st_dev:
-        return True
-    if above(home, folder) or above(state, folder) or above(folder, state):
-        return True
-    below = folder.relative_to(home).parts if above(folder, home) else ()
-    system = {"darwin": "library", "win32": "appdata"}.get(sys.platform)
-    return any(name.startswith(".") for name in below) or [name.lower() for name in below[:1]] == [system]
-
-
-def test_refused_folders(tmp_path):
+def test_refused_folders(tmp_path, monkeypatch):
     for name in [FOLDERS["home"], FOLDERS["state"], *(case["folder"] for case in FOLDERS["cases"])]:
         if name != "/" and name not in FOLDERS["links"]:
             (tmp_path / name).mkdir(parents=True, exist_ok=True)
@@ -130,5 +160,7 @@ def test_refused_folders(tmp_path):
         except OSError:
             pytest.skip("this account may not make links")
     home, state = tmp_path / FOLDERS["home"], tmp_path / FOLDERS["state"]
-    said = {case["folder"]: refused(tmp_path / case["folder"], home, state) for case in FOLDERS["cases"]}
+    for name in "HOME", "USERPROFILE":
+        monkeypatch.setenv(name, str(home))
+    said = {case["folder"]: trust.refused((tmp_path / case["folder"]).resolve(), [state]) for case in FOLDERS["cases"]}
     assert said == {case["folder"]: case["refused"] for case in FOLDERS["cases"]}

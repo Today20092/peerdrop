@@ -582,6 +582,7 @@ class Incoming:
     spare: float  # bytes of unknown size that the receiver's own limit still allows
     settle: Callable
     delivery: list  # the key of its record
+    place: Path | None = None  # where `root` is, if that only leads to an open folder
 
 
 @dataclass
@@ -637,6 +638,9 @@ class Peer:
         self.codes = Codes(store.home)
         self.trust = Trust(store.home)  # who is paired (v2 §11.3)
         self.contacts_only = False  # whether only they may offer without a token
+        # Whether the receive grants in `trust.grants` are looked at, over v2. An experiment that nobody
+        # has reviewed: only a person turns it on.
+        self.receive_grants = False
         # Whether peers may pair with this one now: None, "code" with a code of `codes`, or "qr"
         # with the link that it shows. As much of an experiment.
         self.pairing = None
@@ -756,6 +760,12 @@ class Peer:
     async def _cancel_unpaired(self, paired, wishes: Stops):
         """Cancels the transfer that hears `wishes`, once the peer of this record is unpaired."""
         await self.trust.unpaired(paired)
+        wishes.add(Stop("cancel"))
+
+    async def _cancel_ungranted(self, grant, wishes: Stops):
+        """Cancels the transfer that hears `wishes`, once its receive grant does not stand any more."""
+        while not grant.gone():
+            await asyncio.sleep(0.5)
         wishes.add(Stop("cancel"))
 
     async def open_to(self, peer: str, conn, within=None) -> bool:
@@ -1061,6 +1071,9 @@ class Peer:
         lines = self.store.read("deliveries", [peer, delivery])
         results = {}
         for line in lines[1:]:
+            if "by" in line:
+                lines[0]["by"] = line["by"]
+                continue
             # v2 notes the digest of what it saved: a later offer must not differ from it.
             if digest := line.pop("blake3", None):
                 lines[0]["items"][line["id"]][1] = digest
@@ -1083,8 +1096,17 @@ class Peer:
             for first, (digest, b3) in zip(firsts.values(), marks.values())
         )
 
-    def _remember(self, peer, delivery, place, marks, snapshot=None):
+    def _by_person(self, peer, delivery, known):
+        """A person accepts this delivery, so that no receive grant ever finishes it. On disk before it
+        returns: without this line a grant could bring what the person left out."""
+        if known.get("by") == "grant":
+            self.store.append("deliveries", [peer, delivery], {"by": "person"})
+            with open(self.store.file("deliveries", [peer, delivery]), "rb+") as f:
+                os.fsync(f.fileno())
+
+    def _remember(self, peer, delivery, place, marks, snapshot=None, by="person"):
         first = {"place": place, "items": marks} | ({"snapshot": snapshot} if snapshot else {})
+        first |= {"by": by} if by == "grant" else {}
         self.store.append("deliveries", [peer, delivery], first)
         # A person may still be asked about one that runs. A spent use needs its delivery for as
         # long as the token exists.
@@ -1097,7 +1119,8 @@ class Peer:
         whether it was saved (v2 §9.3)."""
 
         def intend(target):
-            line = {"of": inc.delivery, "id": id, "blake3": digest, "path": str(target)}
+            path = inc.place / target.relative_to(inc.root) if inc.place else target
+            line = {"of": inc.delivery, "id": id, "blake3": digest, "path": str(path)}
             self.store.append("intents", inc.delivery, line)
 
         return intend
@@ -1359,9 +1382,10 @@ class Peer:
         return True
 
     def _room(self, root) -> int:
-        drive = root.stat().st_dev
-        taken = sum(sum(held.values()) for on, held in self._room_held.values() if on == drive)
-        return self.free(root) - taken
+        return self.free(root) - self._still_to_write(root.stat().st_dev)
+
+    def _still_to_write(self, drive) -> int:
+        return sum(sum(held.values()) for on, held in self._room_held.values() if on == drive)
 
     def _fits(self, root, held) -> bool:
         need = sum(held.values())

@@ -81,6 +81,15 @@ def _kinds(conn) -> list[str]:
     return [kind(p.remote_addr, p.is_ip) for p in conn.paths()]
 
 
+def local_now(conn) -> bool:
+    """Whether a local path (§9.1) is open at this moment."""
+    return _runs_on(conn, is_local)
+
+
+def is_local(path: str) -> bool:
+    return path == "lan_direct"
+
+
 def _runs_on(conn, allowed) -> bool:
     return any(map(allowed, _kinds(conn)))
 
