@@ -55,28 +55,74 @@ async fn transferring(child: &mut Child, trace: &str, threshold: u64) -> Result<
         if child.try_wait()?.is_some() {
             anyhow::bail!("send ended before fault injection\n{text}");
         }
-        let mut trigger = None;
-        let mut direct = false;
-        for event in text
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        {
-            if event["event"] == "path" {
-                direct = event["way"] == "public";
-                trigger = None;
-            }
-            if direct
-                && event["event"] == "progress"
-                && event["done"].as_u64().is_some_and(|n| n >= threshold)
-            {
-                trigger = Some(event);
-            }
-        }
-        if let Some(event) = trigger {
+        if let Some(event) = trigger(&text, threshold)? {
             println!("trigger {event}");
             return event["at_ms"].as_u64().context("trigger time");
         }
         sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn trigger(text: &str, threshold: u64) -> Result<Option<Value>> {
+    let mut progress = None;
+    let mut direct = false;
+    for event in text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    {
+        match event["event"].as_str() {
+            Some("path") => {
+                direct = event["way"] == "public";
+                progress = None;
+            }
+            Some("progress")
+                if direct && event["done"].as_u64().is_some_and(|n| n >= threshold) =>
+            {
+                progress = Some(event);
+            }
+            Some("all_sent" | "packets" | "ended") => {
+                anyhow::bail!("send finished before fault injection\n{text}");
+            }
+            _ => {}
+        }
+    }
+    Ok(progress)
+}
+
+#[test]
+fn only_trigger_while_still_sending_directly() -> Result<()> {
+    use serde_json::json;
+    let live = r#"{"event":"path","way":"public"}
+{"event":"progress","done":2}"#;
+    assert!(trigger(live, 3)?.is_none());
+    assert!(trigger(live, 2)?.is_some());
+    let relayed = format!("{live}\n{}", json!({"event":"path","way":"relay"}));
+    assert!(trigger(&relayed, 2)?.is_none());
+    for event in ["all_sent", "packets", "ended"] {
+        let finished = format!("{live}\n{}", json!({"event":event}));
+        assert!(trigger(&finished, 2).is_err());
+    }
+    Ok(())
+}
+
+fn failed_to_route(events: &[Value]) -> bool {
+    events
+        .last()
+        .is_some_and(|end| matches!(end["reason"].as_str(), Some("no_route" | "timeout")))
+        && !events
+            .iter()
+            .any(|e| matches!(e["event"].as_str(), Some("path" | "offered")))
+}
+
+#[test]
+fn no_relay_requires_failure_before_connecting() {
+    use serde_json::json;
+    let end = |reason: &str| json!({"event":"ended","reason":reason});
+    assert!(failed_to_route(&[end("timeout")]));
+    assert!(failed_to_route(&[end("no_route")]));
+    assert!(!failed_to_route(&[end("unconfirmed")]));
+    for event in ["path", "offered"] {
+        assert!(!failed_to_route(&[json!({"event":event}), end("timeout")]));
     }
 }
 
@@ -315,11 +361,8 @@ async fn run(bin: &Path, case: &str) -> Result<()> {
     if case == "no-relay" {
         ensure!(
             !status.success()
-                && !Path::new("inbox/payload").exists()
-                && matches!(
-                    end["reason"].as_str(),
-                    Some("no_route" | "timeout" | "unconfirmed")
-                ),
+                && !Path::new("inbox/payload").try_exists()?
+                && failed_to_route(&events),
             "expected a routing failure"
         );
         println!("PASS strict send failed without relay");
