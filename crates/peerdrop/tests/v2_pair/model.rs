@@ -195,7 +195,10 @@ impl Known {
     /// What it keeps of its newest code, once that is made. A try of a code that
     /// `Op::Expire` ended clears its password, so nothing more comes of that one.
     async fn kept_code(&self) -> Option<(std::path::PathBuf, Value)> {
-        let slot = self.shown.last()?.code.slot();
+        self.kept_slot(self.shown.last()?.code.slot()).await
+    }
+
+    async fn kept_slot(&self, slot: u16) -> Option<(std::path::PathBuf, Value)> {
         let file = self.device.person.home.path().join("state");
         let file = std::fs::read_dir(file).unwrap().flatten().find(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -449,6 +452,9 @@ impl Model {
     /// the same store. Together they have the guesses of one.
     async fn two_guesses(&mut self, pair: (usize, usize), codes: Vec<Code>) -> R {
         let (one, to) = self.both(pair);
+        let slot = codes[0].slot();
+        // Only the process that made the code can wait for its background write.
+        to.kept_slot(slot).await;
         let (name, home) = (to.name().to_owned(), to.device.person.home.clone());
         // It waits between the look at the count and the write.
         let slow = Arc::new(Mutex::new(Some(("code-", Duration::from_millis(50)))));
@@ -487,12 +493,21 @@ impl Model {
         other.task.abort();
         other.node.close().await;
         let (_, to) = self.both(pair);
-        let owed = to.shown.last().map(|shown| (shown.over, shown.guesses));
-        if let (Some((_, record)), Some((false, guesses))) = (to.kept_code().await, owed)
-            && record["guesses"] != guesses
-        {
-            let what = format!("{} guesses are counted, not {guesses}", record["guesses"]);
-            return Err(self.fail("code-opens-once", &what));
+        let shown = to
+            .shown
+            .iter()
+            .rev()
+            .find(|s| s.code.slot() == slot)
+            .unwrap();
+        if !shown.over {
+            let Some((_, record)) = to.kept_slot(slot).await else {
+                return Err(self.fail("code-opens-once", "the guessed code disappeared"));
+            };
+            let guesses = shown.guesses;
+            if record["guesses"] != guesses {
+                let what = format!("{} guesses are counted, not {guesses}", record["guesses"]);
+                return Err(self.fail("code-opens-once", &what));
+            }
         }
         Ok(())
     }
@@ -891,6 +906,17 @@ fn fixed_steps() {
         });
         runtime.block_on(run_case(picks.collect())).unwrap();
     }
+    // Guess at the older of two open codes in both processes.
+    let picks = [OpenCode, OpenCode, WrongCode].map(|op| Pick {
+        op,
+        pair: (1, 0),
+        people: yes,
+        opens: true,
+        older: true,
+        unpairs: None,
+        there: true,
+    });
+    runtime.block_on(run_case(picks.into())).unwrap();
     // Unpaired while the person thinks.
     for op in [Offer, Fetch] {
         for by in [By::Starter, By::Other] {

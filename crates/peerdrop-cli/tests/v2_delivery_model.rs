@@ -904,8 +904,9 @@ impl Model {
 
     /// A delivery belongs to the command that runs it. Others are told so, send
     /// nothing, and leave it alone.
-    async fn send_beside(&mut self) -> R {
+    async fn send_beside(&mut self, required: bool) -> R {
         if self.recv.is_none() {
+            assert!(!required);
             return Ok(());
         }
         self.gate.arm(GateMode::Wait, 1);
@@ -945,6 +946,12 @@ impl Model {
         let (_, reply) = Self::parse(&output.await.unwrap());
         self.started = true;
         self.sent_snapshots.push(self.content.clone());
+        if required && !runs {
+            return Err(self.fail(
+                "one-command",
+                "the sender exited before the competing commands ran",
+            ));
+        }
         if let Some(other) = others.iter().find(|other| other["reason"] != "busy") {
             let what = format!("another command was not told that one runs: {other}");
             return Err(self.fail("one-command", &what));
@@ -1124,7 +1131,7 @@ impl Model {
             Op::StrangerCheck => self.check(true).await,
             Op::Refuse => self.refuse().await,
             Op::CancelItem => self.cancel_item().await,
-            Op::SendBeside => self.send_beside().await,
+            Op::SendBeside => self.send_beside(false).await,
         }
     }
 
@@ -1297,15 +1304,12 @@ proptest! {
 fn two_commands_and_one_delivery() {
     let run = async {
         let mut model = Model::new(tempfile::tempdir().unwrap()).await?;
-        let mut result = Ok(());
-        // At once, and after a part came in.
-        for op in [Op::StopSenderAt, Op::SendBeside, Op::Check] {
-            model.trace.push(format!("{op:?}"));
-            result = model.apply(op, 1).await;
-            if result.is_err() {
-                break;
-            }
+        let result = async {
+            model.interrupted(GateMode::StopSender, 1).await?;
+            model.send_beside(true).await?;
+            model.check(false).await
         }
+        .await;
         model.shutdown().await;
         result
     };

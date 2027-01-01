@@ -581,8 +581,15 @@ impl Model {
 
     async fn revoke(&mut self, on: usize) -> R {
         let id = self.given[on].token.id();
-        // False if `revoke_inside` did it already.
         self.by_person().revoke(&id).unwrap();
+        self.after_revoke(on).await
+    }
+
+    async fn after_revoke(&mut self, on: usize) -> R {
+        let id = self.given[on].token.id();
+        if self.host.state.token(&id).unwrap().is_some() {
+            return Err(self.fail("revoked-stays-revoked", "the issuer still sees the token"));
+        }
         self.given[on].revoked = true;
         let all = std::mem::take(&mut self.waiting);
         let (gone, stay) = all.into_iter().partition(|w| w.on == on);
@@ -615,13 +622,23 @@ impl Model {
         *self.person.says.lock().unwrap() = Some(Says::Yes);
         let got = self.attempt(on, slot, push).await.await.unwrap();
         self.settling = false;
-        // A token without limits stores no use, so nothing met it.
-        *self.host.then.lock().unwrap() = None;
+        let missed = self.host.then.lock().unwrap().take().is_some();
         if let Got::Saved(id) = got {
+            let token = &self.given[on].token;
+            if missed && (first || token.max_uses.is_some() || token.max_total_bytes.is_some()) {
+                return Err(self.fail(
+                    "revoked-stays-revoked",
+                    "the write never triggered revocation",
+                ));
+            }
             self.given[on].spent.insert(slot);
             self.given[on].ids.insert(slot, id);
         }
-        self.revoke(on).await
+        // Only revoke here if the write never happened, as with an unlimited token.
+        if missed {
+            return self.revoke(on).await;
+        }
+        self.after_revoke(on).await
     }
 
     /// The same devices after their processes died.
@@ -778,6 +795,19 @@ fn search(seed: u64, steps: usize) {
                 .map_err(TestCaseError::fail)
         })
         .unwrap_or_else(|error| panic!("PERMISSION_MODEL_SEED={seed}: {error}"));
+}
+
+#[test]
+fn revoke_while_another_offer_waits() {
+    let picks = [Op::Issue, Op::Wait, Op::RevokeInside, Op::Use].map(|op| Pick {
+        op,
+        token: 0,
+        holder: 0,
+        delivery: 1,
+        kind: 1, // two uses
+        there: false,
+    });
+    runtime().block_on(run_case(picks.into())).unwrap();
 }
 
 #[test]

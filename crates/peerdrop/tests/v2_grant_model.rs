@@ -620,6 +620,7 @@ impl Model {
         let kind = grant.map_or(0, |grant| grant.kind);
         self.grant_with(device, kind, 1);
         if self.expected(device, delivery, 2) != (Expected::Covered { free: false }) {
+            self.grant(device, kind);
             return Ok(());
         }
         let host = self.receiver().host.clone();
@@ -961,6 +962,23 @@ fn search(seed: u64, cases: u32, steps: usize, long: bool) {
                 .map_err(TestCaseError::fail)
         })
         .unwrap_or_else(|error| panic!("GRANT_MODEL_SEED={seed}: {error}"));
+}
+
+#[test]
+fn skipped_busy_restores_the_limit() {
+    runtime().block_on(async {
+        let mut model = Model::new().await;
+        model.pause(true);
+        model.busy(0, 0, false).await.unwrap();
+        let grants = model.receiver().host.state.receive_grants().unwrap();
+        assert_eq!(grants.len(), 2);
+        for grant in grants {
+            assert_eq!(
+                grant.details.unwrap().limits.at_once,
+                ReceiveLimits::default().at_once
+            );
+        }
+    });
 }
 
 #[test]
