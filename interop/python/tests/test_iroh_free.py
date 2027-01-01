@@ -133,6 +133,56 @@ asyncio.run(main())
 """
 
 
+# Each makes one step of the hold slow or useless, as a busy machine does at times (#605).
+A_SLOW_FREE = """
+peer._to_free.put((lambda _: time.sleep(1.5), None))
+"""
+
+CLOSES_DONE_AT_ONCE = """
+poll, at_once = iroh._UniffiLib.ffi_iroh_ffi_rust_future_poll_void, [None] * 20
+
+
+def done(future, callback, number):
+    if at_once and callback is not iroh._uniffi_continuation_callback:
+        at_once.pop()
+        callback(number, iroh._UNIFFI_RUST_FUTURE_POLL_READY)
+    else:
+        poll(future, callback, number)
+
+
+iroh._UniffiLib.ffi_iroh_ffi_rust_future_poll_void = done
+"""
+
+A_STUCK_IROH = """
+import os
+
+bound, stuck = [], threading.Event()
+peer.HOLD = 0.5
+
+
+async def main():
+    loop = asyncio.get_running_loop()
+    real = loop.call_soon_threadsafe
+
+    def on_a_thread_of_iroh(*args, **kw):
+        if bound and isinstance(threading.current_thread(), threading._DummyThread):
+            stuck.set()
+            time.sleep(1e9)
+        return real(*args, **kw)
+
+    loop.call_soon_threadsafe = on_a_thread_of_iroh
+    bound.extend([await iroh.Endpoint.bind(options()), await iroh.Endpoint.bind(options())])
+    await connected(*bound)  # the work of iroh's one thread, where a bind has helpers too
+
+
+threading.Thread(target=asyncio.run, args=[main()], daemon=True).start()
+assert stuck.wait(10)
+peer._hold_iroh()
+print("done", flush=True)
+os._exit(0)
+"""
+
+
 CLOSES_AT_EXIT = """
 import atexit
 
@@ -182,11 +232,23 @@ def test_a_free_that_fails_does_not_end_the_others(capsys):
     assert "a panic of iroh" in capsys.readouterr().err
 
 
-def test_no_thread_of_iroh_calls_python_at_its_end():
+@pytest.mark.parametrize(
+    "cause",
+    ["", A_SLOW_FREE, CLOSES_DONE_AT_ONCE],
+    ids=["usual", "slow_free", "closes_done_at_once"],
+)
+def test_no_thread_of_iroh_calls_python_at_its_end(cause):
     """Before 3.13.8 such a call aborts the program (#447). This shows the hold on every version."""
-    command, here = [sys.executable, "-c", SHARED + AT_THE_END], Path(__file__).parents[1]
+    command, here = [sys.executable, "-c", SHARED + cause + AT_THE_END], Path(__file__).parents[1]
+    ran = subprocess.run(command, cwd=here, capture_output=True, text=True, timeout=30)
+    assert (ran.returncode, ran.stdout, ran.stderr) == (0, "done\n", "")
+
+
+def test_a_stuck_iroh_does_not_keep_the_program_and_is_told():
+    command, here = [sys.executable, "-c", SHARED + A_STUCK_IROH], Path(__file__).parents[1]
     ran = subprocess.run(command, cwd=here, capture_output=True, text=True, timeout=30)
     assert (ran.returncode, ran.stdout) == (0, "done\n"), ran.stderr
+    assert "in _hold_iroh" in ran.stderr  # the traceback names the step
 
 
 def test_only_a_python_that_would_abort_holds_iroh_at_exit():
