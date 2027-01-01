@@ -79,7 +79,7 @@ impl Place {
 
     fn grant(&self, limits: ReceiveLimits) {
         let new = self.new_grant("me/inbox", limits);
-        self.state.grant_at(&new, &self.around(NOW)).unwrap();
+        self.state.grant_at(&new, || self.around(NOW)).unwrap();
     }
 
     fn around(&self, now_ms: u64) -> Around<'static> {
@@ -471,7 +471,7 @@ fn every_act_of_the_person_does_what_the_rules_say() {
         let new = place.new_grant("me/inbox", ReceiveLimits::default());
         let lost = case["settings"] != "paused";
         let done = match case["act"].as_str().unwrap() {
-            "grant" => state.grant_at(&new, &place.around(NOW)).is_ok(),
+            "grant" => state.grant_at(&new, || place.around(NOW)).is_ok(),
             "set" => state.change_grant_settings(|all| all.stay_free = 1).is_ok(),
             "revoke" => state.revoke_receiving(&place.peer).unwrap(),
             "pause" => state.pause_grants(true).unwrap() == lost,
@@ -495,7 +495,7 @@ fn every_act_of_the_person_does_what_the_rules_say() {
 #[test]
 fn a_grant_is_made_only_where_the_rules_allow_one() {
     let place = Place::new();
-    let make = |new: &NewGrant| place.state.grant_at(new, &place.around(NOW));
+    let make = |new: &NewGrant| place.state.grant_at(new, || place.around(NOW));
     let to = |folder: &str| place.new_grant(folder, ReceiveLimits::default());
 
     let missing = make(&to("me/new"));
@@ -517,10 +517,10 @@ fn a_grant_is_made_only_where_the_rules_allow_one() {
         homes: Vec::new(),
         ..place.around(NOW)
     };
-    let nowhere = place.state.grant_at(&to("me/inbox"), &nowhere);
+    let nowhere = place.state.grant_at(&to("me/inbox"), || nowhere);
     assert!(matches!(nowhere, Err(GrantError::Refused(Refusal::NoHome))));
     let unlocked = open(place.dir.path(), false);
-    let unlocked = unlocked.grant_at(&to("me/inbox"), &place.around(NOW));
+    let unlocked = unlocked.grant_at(&to("me/inbox"), || place.around(NOW));
     assert!(matches!(unlocked, Err(GrantError::State(_))));
     assert!(place.state.receive_grants().unwrap().is_empty());
 
@@ -547,7 +547,9 @@ fn a_grant_is_found_by_either_spelling_of_the_id() {
         ..place.new_grant("me/inbox", ReceiveLimits::default())
     };
     for (made, revoked) in [(&base32, &place.peer), (&place.peer, &base32)] {
-        state.grant_at(&spelled(made), &place.around(NOW)).unwrap();
+        state
+            .grant_at(&spelled(made), || place.around(NOW))
+            .unwrap();
         let listed = state.receive_grants().unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].peer, place.peer);
@@ -559,7 +561,7 @@ fn a_grant_is_found_by_either_spelling_of_the_id() {
         );
         assert!(!state.revoke_receiving(made).unwrap());
     }
-    let no_id = state.grant_at(&spelled("x"), &place.around(NOW));
+    let no_id = state.grant_at(&spelled("x"), || place.around(NOW));
     assert!(matches!(no_id, Err(GrantError::NotPaired)));
     assert!(!state.revoke_receiving("x").unwrap());
 }
@@ -609,23 +611,29 @@ fn what_ended_stays_ended_and_counting_brings_nothing_back() {
     let place = Place::new();
     place.grant(ReceiveLimits::default());
     let running = covered(place.offer(NOW, "d1", &[file(5)]));
-    assert_eq!(place.state.gone_at(&running, NOW), None);
+    assert_eq!(place.state.gone_at(&running, || NOW), None);
     // A clock that is set back stops nothing that runs.
-    assert_eq!(place.state.gone_at(&running, NOW - 1), None);
+    assert_eq!(place.state.gone_at(&running, || NOW - 1), None);
 
     let pause = |on| move |s: &mut GrantSettings| s.paused = on;
     place.state.change_grant_settings(pause(true)).unwrap();
-    assert_eq!(place.state.gone_at(&running, NOW), Some(WhyAsked::Paused));
+    assert_eq!(
+        place.state.gone_at(&running, || NOW),
+        Some(WhyAsked::Paused)
+    );
     place.state.change_grant_settings(pause(false)).unwrap();
-    assert_eq!(place.state.gone_at(&running, NOW), None);
+    assert_eq!(place.state.gone_at(&running, || NOW), None);
 
     place.grant(ReceiveLimits::default());
-    assert_eq!(place.state.gone_at(&running, NOW), Some(WhyAsked::Revoked));
+    assert_eq!(
+        place.state.gone_at(&running, || NOW),
+        Some(WhyAsked::Revoked)
+    );
 
     assert!(place.state.revoke_receiving(&place.peer).unwrap());
     assert!(!place.state.revoke_receiving(&place.peer).unwrap());
     place.state.give_back(&running).unwrap();
-    let list = place.state.grants_at(&place.around(NOW)).unwrap();
+    let list = place.state.grants_at(|| place.around(NOW)).unwrap();
     assert_eq!(list[0].not_now, Some(WhyAsked::Revoked));
     let details = list[0].details.as_ref().unwrap();
     // The use went, but not its time.
@@ -636,17 +644,25 @@ fn what_ended_stays_ended_and_counting_brings_nothing_back() {
         until: Until::Ms(NOW + 10),
         ..place.new_grant("me/inbox", ReceiveLimits::default())
     };
-    let around = place.around(NOW);
-    place.state.grant_at(&until, &around).unwrap();
-    let running = covered(place.offer(NOW + 9, "d2", &[file(1)]));
-    // The grant ends while the final check waits for the store.
-    let clock = || {
+    let clock = |time| {
         assert!(place.state.peers.try_lock().is_err());
-        place.around(NOW + 10)
+        let lock = lock_file(&place.at("state"), "grants.lock").unwrap();
+        assert!(matches!(
+            lock.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        place.around(time)
     };
-    let again = place.state.again_at(&running, &|_| 0, || true, clock);
+    place.state.grant_at(&until, || clock(NOW)).unwrap();
+    let running = covered(place.offer(NOW + 9, "d2", &[file(1)]));
+    let list = place.state.grants_at(|| clock(NOW + 9)).unwrap();
+    assert_eq!(list[0].not_now, None);
+    // The grant ends while the final check waits for the store.
+    let again = place
+        .state
+        .again_at(&running, &|_| 0, || true, || clock(NOW + 10));
     assert_eq!(again.unwrap(), Some(WhyAsked::Ended));
-    let gone = place.state.gone_at(&running, NOW + 10);
+    let gone = place.state.gone_at(&running, || clock(NOW + 10).now_ms);
     assert_eq!(gone, Some(WhyAsked::Ended));
     let back = place.offer(NOW + 9, "d3", &[file(1)]);
     assert_eq!(why(&back), Some(WhyAsked::Ended));
@@ -658,7 +674,7 @@ fn the_list_shows_what_was_used_and_what_runs() {
     place.grant(ReceiveLimits::default());
     let running = covered(place.offer(NOW + 5, "d1", &[file(7)]));
     let look = || {
-        let mut list = place.state.grants_at(&place.around(NOW + 5)).unwrap();
+        let mut list = place.state.grants_at(|| place.around(NOW + 5)).unwrap();
         (list[0].not_now, list.remove(0).details.unwrap())
     };
     let (not_now, details) = look();
@@ -671,14 +687,14 @@ fn the_list_shows_what_was_used_and_what_runs() {
     // One pairing that cannot be read does not hide the list.
     let key = format!("paired-{}", place.peer);
     place.state.storage().save(&key, "{}").unwrap();
-    let list = place.state.grants_at(&place.around(NOW)).unwrap();
+    let list = place.state.grants_at(|| place.around(NOW)).unwrap();
     assert_eq!(list[0].not_now, Some(WhyAsked::Unreadable));
     place.state.storage().remove(&key).unwrap();
     place.pair(PAIRED);
 
     let key = grant_key(&place.peer);
     place.state.storage().save(&key, "{}").unwrap();
-    let list = place.state.grants_at(&place.around(NOW)).unwrap();
+    let list = place.state.grants_at(|| place.around(NOW)).unwrap();
     assert_eq!(list[0].not_now, Some(WhyAsked::Unreadable));
 }
 
@@ -689,7 +705,7 @@ fn a_link_above_the_folder_cannot_hide_where_it_is() {
     let place = Place::new();
     std::fs::create_dir_all(place.at("me/a/box")).unwrap();
     let new = place.new_grant("me/a/box", ReceiveLimits::default());
-    place.state.grant_at(&new, &place.around(NOW)).unwrap();
+    place.state.grant_at(&new, || place.around(NOW)).unwrap();
     std::fs::create_dir(place.at("me/.config")).unwrap();
     std::fs::rename(place.at("me/a"), place.at("me/.config/a")).unwrap();
     assert!(link(&place.at("me/.config/a"), &place.at("me/a")));

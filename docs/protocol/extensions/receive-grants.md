@@ -484,11 +484,19 @@ so the Python peer has to ask the system (`statx`) itself.
 
 ### What the random tests check
 
-The models of [the permission rules](../../agents/permission-model-rules.md) get these steps: grant,
-replace, revoke, pause all, unpair, pair again, offer, two offers at once, retry, retry with some of
-the items only (also a day later), leave the local network, swap the folder, move the clock, restart,
-and a crash between the count and `accept`. Both peers check the same rules, and each rule is tried
-with a mistake planted in each peer.
+The Rust model makes, replaces, revokes and pauses grants in random order. It unpairs devices
+and pairs them again, sends two offers at once and retries with some or all of the items, even
+a day later. It also swaps the folder, moves the clock, restarts the receiver and simulates a
+crash between the count and `accept`. The Python model is still to come.
+
+The short run uses a fixed seed. The long run also tries leaving the local network. Run it by
+hand with the seed from a failure to replay that round. The nightly workflow separately checks
+that a build without the feature still asks.
+
+```sh
+cargo test --locked -p peerdrop --features unstable-receive-grants --test v2_grant_model
+GRANT_MODEL_SEED=181 cargo test --locked -p peerdrop --features unstable-receive-grants --test v2_grant_model grant_model_long -- --ignored --exact --nocapture
+```
 
 | Rule | What it says | Planted mistake |
 | --- | --- | --- |

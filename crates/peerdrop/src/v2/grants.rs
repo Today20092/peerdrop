@@ -385,14 +385,20 @@ impl State {
     /// answer to a person who chose this peer and this folder. A grant that the
     /// peer had is replaced, and what runs under it stops.
     pub fn grant_receiving(&self, new: &NewGrant) -> std::result::Result<(), GrantError> {
-        self.grant_at(new, &Around::now())
+        self.grant_at(new, Around::now)
     }
 
-    fn grant_at(&self, new: &NewGrant, around: &Around) -> std::result::Result<(), GrantError> {
-        let now = around.now_ms;
+    fn grant_at<'a>(
+        &self,
+        new: &NewGrant,
+        now: impl FnOnce() -> Around<'a>,
+    ) -> std::result::Result<(), GrantError> {
         let _peers = self.alone()?;
         let own = self.grant_folder()?;
         let _only = lock_between_processes(&own)?;
+        // A use counted while we waited must keep its full 24 hours.
+        let around = now();
+        let now = around.now_ms;
         // What is no id is no paired peer either.
         let peer = &usual(&new.peer).map_err(|_| GrantError::NotPaired)?;
         let paired = self.paired(peer)?.ok_or(GrantError::NotPaired)?;
@@ -487,15 +493,16 @@ impl State {
 
     /// Every grant that was ever made and not replaced, for the person's list.
     pub fn receive_grants(&self) -> Result<Vec<GrantStatus>> {
-        self.grants_at(&Around::now())
+        self.grants_at(Around::now)
     }
 
-    fn grants_at(&self, around: &Around) -> Result<Vec<GrantStatus>> {
+    fn grants_at<'a>(&self, now: impl FnOnce() -> Around<'a>) -> Result<Vec<GrantStatus>> {
         let _peers = self.alone()?;
         let own = self.grant_folder()?;
         let _only = lock_between_processes(&own)?;
         let settings = self.grant_settings();
         let running = self.running(&own)?;
+        let around = now();
         let mut all = Vec::new();
         for key in self.storage().list(&grant_key(""))? {
             let Some(peer) = key.strip_prefix(&grant_key("")) else {
@@ -507,7 +514,7 @@ impl State {
                     let paired = paired.map(|peer| peer.paired_ms);
                     let now = around.now_ms;
                     let why = grant.stands(settings.paused, paired, uses.last_ms, now);
-                    let folder = || open_granted(&grant, around, &own, &settings.avoid).err();
+                    let folder = || open_granted(&grant, &around, &own, &settings.avoid).err();
                     GrantStatus {
                         peer: peer.to_owned(),
                         not_now: why.or_else(folder),
@@ -735,14 +742,15 @@ impl State {
 
     /// Why what `covered` runs on does not stand any more (G6).
     pub(crate) fn grant_gone(&self, covered: &Covered) -> Option<WhyAsked> {
-        self.gone_at(covered, crate::now_ms())
+        self.gone_at(covered, crate::now_ms)
     }
 
-    fn gone_at(&self, covered: &Covered, now: u64) -> Option<WhyAsked> {
+    fn gone_at(&self, covered: &Covered, now: impl FnOnce() -> u64) -> Option<WhyAsked> {
         let look = || -> Result<_> {
             let _peers = self.alone()?;
             let _only = lock_between_processes(&self.grant_folder()?)?;
             let paused = self.grant_settings()?.paused;
+            let now = now();
             let (grant, _) = self.read_grant(&covered.peer, now)?;
             let paired = self.paired(&covered.peer)?.map(|peer| peer.paired_ms);
             // Replaced by another one, which this delivery was not checked against.

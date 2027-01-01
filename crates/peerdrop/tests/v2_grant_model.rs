@@ -1,13 +1,12 @@
 //! Model tests for receive grants: random steps against a small model of what
 //! the receiver owes each offer. The rules are in
 //! docs/protocol/extensions/receive-grants.md, "What the random tests check".
-#![cfg(feature = "unstable-receive-grants")]
+#![cfg(all(debug_assertions, feature = "unstable-receive-grants"))]
 #![allow(clippy::unwrap_used)]
 
 mod common;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Once;
 use std::sync::atomic::Ordering::SeqCst;
 use std::time::Duration;
 
@@ -169,9 +168,7 @@ struct Model {
 
 /// Keeps every node of this process on loopback.
 fn runtime() -> tokio::runtime::Runtime {
-    static ONCE: Once = Once::new();
-    // SAFETY: set once, before the first runtime of this process has threads.
-    ONCE.call_once(|| unsafe { std::env::set_var("PEERDROP_TEST_LOOPBACK", "1") });
+    peerdrop::force_loopback();
     // On Windows a temporary folder is among the settings of the real one.
     peerdrop::v2::grants::see_home_as(env!("CARGO_TARGET_TMPDIR").into());
     tokio::runtime::Builder::new_multi_thread()
@@ -835,7 +832,7 @@ fn grant_model() {
 /// Rounds with the seeds from `GRANT_MODEL_SEED` up, for `GRANT_MODEL_SECONDS`
 /// (one round without it). It ends by itself, so that a timeout is a failure.
 #[test]
-#[ignore = "nightly long random search"]
+#[ignore = "long random search"]
 fn grant_model_long() {
     let number = |name| std::env::var(name).map_or(0, |v| v.parse::<u64>().expect(name));
     let end = std::time::Instant::now() + Duration::from_secs(number("GRANT_MODEL_SECONDS"));
