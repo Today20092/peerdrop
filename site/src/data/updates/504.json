@@ -1,0 +1,11 @@
+{
+  "date": "2027-01-01",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "See when the transfer list leaves out paths",
+      "detail": "PeerDrop lists up to five source paths per send. Your script can now tell how many paths are missing from the rows it sees.",
+      "href": "/docs/commands#when-it-did-not-arrive"
+    }
+  ]
+}

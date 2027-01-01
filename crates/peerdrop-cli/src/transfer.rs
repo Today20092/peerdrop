@@ -847,6 +847,7 @@ async fn wait_for<T>(deadline: Instant, mut found: impl FnMut() -> Option<T>) ->
 
 pub fn list(home: &Home, limit: usize) -> Result<Reply> {
     let (all, unreadable) = home.records()?;
+    let mut dropped_paths = 0;
     let transfers: Vec<_> = all
         .iter()
         .take(limit)
@@ -863,8 +864,9 @@ pub fn list(home: &Home, limit: usize) -> Result<Reply> {
             match &record.into {
                 Some(into) => line["into"] = into.display().to_string().into(),
                 None => {
-                    let paths = record.paths.iter().take(5);
-                    line["paths"] = paths.map(|p| p.display().to_string()).collect();
+                    let mut paths = record.paths.iter();
+                    line["paths"] = paths.by_ref().take(5).map(|p| p.display().to_string()).collect();
+                    dropped_paths += paths.len();
                     line["files"] = record.files.len().into();
                     line["bytes"] = record
                         .files
@@ -885,7 +887,8 @@ pub fn list(home: &Home, limit: usize) -> Result<Reply> {
             line
         })
         .collect();
-    let mut reply = Reply::ok(json!({ "transfers": transfers }));
+    let mut reply =
+        Reply::ok(json!({ "transfers": transfers })).dropped("transfers[].paths", dropped_paths);
     if !unreadable.is_empty() {
         reply = reply.with("unreadable", unreadable);
     }
@@ -2259,6 +2262,30 @@ async fn local_sender() -> (Record, Peer) {
     let record = local_record(Protocol::V2);
     let peer = Peer::start(&record).await.unwrap();
     (record, peer)
+}
+
+#[test]
+fn list_counts_paths_left_out_of_the_shown_transfers() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(Some(dir.path().to_owned())).unwrap();
+    for count in [5, 6, 7] {
+        let mut record = local_record(Protocol::V2);
+        record.created_ms = count;
+        record.paths = (0..count).map(|i| PathBuf::from(i.to_string())).collect();
+        home.save(&record).unwrap();
+    }
+    let reply = list(&home, 3).unwrap();
+    assert_eq!(
+        reply.get("transfers").unwrap()[0]["paths"],
+        json!(["0", "1", "2", "3", "4"])
+    );
+    assert_eq!(reply.get("truncated"), Some(&json!(true)));
+    assert_eq!(reply.get("dropped"), Some(&json!({"transfers[].paths": 3})));
+    let reply = list(&home, 1).unwrap();
+    assert_eq!(
+        reply.get("dropped"),
+        Some(&json!({"transfers": 2, "transfers[].paths": 2}))
+    );
 }
 
 #[test]

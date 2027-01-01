@@ -710,6 +710,8 @@ peerdrop check ID --wait 10m
 peerdrop send ./backup.tar --to inbox.secret --timeout 30m
 ```
 
+`peerdrop list` shows the first five source paths of each send. If it omits any, `truncated` is true and `dropped["transfers[].paths"]` counts the missing paths across the rows shown. `dropped.transfers` counts entire rows left out by `--limit`.
+
 If `list` shows an id in `unreadable`, its record is damaged or comes from a newer `peerdrop`. Check it with that version before you send the files again.
 
 `peerdrop describe` prints every command, option, field, reason and exit code as JSON. `peerdrop describe --brief` lists only the commands and what each one changes, and `peerdrop describe --reason token_expired` says what to do about one reason.
