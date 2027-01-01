@@ -3014,6 +3014,7 @@ dependencies = [
  "iroh-blobs",
  "iroh-relay",
  "n0-future",
+ "noq",
  "peerdrop",
  "peerdrop-localsend",
  "peerdrop-sendme",

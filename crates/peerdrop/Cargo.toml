@@ -28,6 +28,8 @@ lan-tcp = ["lan-quic", "dep:tokio-rustls"]
 unstable-hold = ["dep:aes-gcm-siv", "dep:hpke"]
 # The same: meeting by code across networks, x-rendezvous (§11.12).
 unstable-rendezvous = ["dep:reqwest"]
+# Another one: a chosen paired device leaves files without a question (extensions/receive-grants.md).
+unstable-receive-grants = []
 
 [dependencies]
 aes-gcm-siv = { version = "0.12.1", optional = true }
@@ -93,6 +95,7 @@ windows-sys = { version = "0.101", features = [
     "Wdk_Foundation",
     "Wdk_Storage_FileSystem",
     "Win32_Foundation",
+    "Win32_Media",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",

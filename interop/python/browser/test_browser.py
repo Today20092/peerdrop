@@ -193,6 +193,9 @@ def test_peers_sending_the_same_delivery_have_separate_controls(kind, site, rela
             # The newest row is first. Stop only a, then let b finish.
             await buttons.last.click()
             await peer.until(lambda e: e["event"] == "received" and e["cancelled"])
+            await expect(peer.page.locator("#running li").last).to_contain_text(
+                "1 file stopped before the end. The transfer was cancelled."
+            )
             await expect(buttons).to_have_count(1)
             await sender.play(stream(on="b"), hear("complete", on="b", items=[{"id": "1", "status": "saved"}]))
             await expect(buttons).to_have_count(0)
@@ -1186,6 +1189,102 @@ def test_the_person_sends_a_file(kind, site, relay, tmp_path):
                 say("complete", transfer_id="$t", items=[{"id": "$i", "status": "saved"}]),
             )  # fmt: skip
             await page.get_by_text("Sending 1 file: 1 file delivered.").wait_for()
+
+    asyncio.run(go())
+
+
+@browsers()
+def test_chosen_files_with_one_name_all_arrive_under_their_own(kind, site, relay, tmp_path):
+    """v2 §6.3: two folders can each hold a file of that name, and a browser tells only the name."""
+
+    async def go():
+        async with opened(kind, site, relay, tmp_path) as (peer, sender):
+            for folder in ("one", "two"):
+                (tmp_path / folder).mkdir()
+                (tmp_path / folder / "a.txt").write_text(folder)
+            (tmp_path / "a (2).txt").write_text("numbered")
+            chosen = [tmp_path / "one/a.txt", tmp_path / "two/a.txt", tmp_path / "a (2).txt"]
+            link = links.write(rules.Link(await sender.id_of("a"), "push", [], [], None))
+            await peer.page.get_by_label("Files", exact=True).set_input_files(chosen)
+            await peer.page.get_by_label("Link of the receiver").fill(link)
+            await peer.page.get_by_role("button", name="Send").click()
+            await sender.called()
+            await sender.play(meet()[1])
+            offered = await sender.hear("a")
+            items = offered["items"]
+            assert [item["path"] for item in items] == ["a.txt", "a (3).txt", "a (2).txt"]
+            assert len({item["id"] for item in items}) == 3
+            await sender.play(say("decline", transfer_id=offered["transfer_id"], reason="user_declined"))
+
+    asyncio.run(go())
+
+
+@browsers()
+@pytest.mark.parametrize("stop", ("paused", "cancelled"))
+def test_the_sender_sees_what_was_left_out(kind, stop, site, relay, tmp_path):
+    async def go():
+        async with opened(kind, site, relay, tmp_path) as (peer, sender):
+            chosen = [tmp_path / name for name in ("a.txt", "b.txt", "c.txt")]
+            for path in chosen:
+                path.write_text("hello")
+            link = links.write(rules.Link(await sender.id_of("a"), "push", [], [], None))
+            await peer.page.get_by_label("Files", exact=True).set_input_files(chosen)
+            await peer.page.get_by_label("Link of the receiver").fill(link)
+            await peer.page.get_by_role("button", name="Send").click()
+            await sender.called()
+            await sender.play(meet()[1])
+            offered = await sender.hear("a")
+            t, ids = offered["transfer_id"], [item["id"] for item in offered["items"]]
+            ends = [{"id": one, "status": status} for one, status in zip(ids, ("saved", "skipped", stop), strict=True)]
+            await sender.play(
+                say("accept", transfer_id=t, items=[{"id": one} for one in (ids[0], ids[2])]),
+                {"on": "a", "receive": {"transfer_id": t, "item": ids[0], "content": {"text": "hello"}}},
+            )
+            said = "1 file delivered. 1 file skipped. 1 file stopped before the end."
+            if stop == "cancelled":
+                await sender.play(say("cancel", transfer_id=t, reason="user_cancelled"))
+                said += " The transfer was cancelled."
+            await sender.play(say("complete", transfer_id=t, items=ends))
+            row = peer.page.locator("#running li")
+            await expect(row).to_contain_text(said)
+
+    asyncio.run(go())
+
+
+@browsers()
+def test_a_receive_that_does_not_fit_says_so(kind, site, relay, tmp_path):
+    async def go():
+        async with opened(kind, site, relay, tmp_path, max=10) as (peer, sender):
+            await sender.hello()
+            declined = await sender.asks(file("big.bin", 40 * GROUP + 5))
+            assert (declined["type"], declined["reason"]) == ("decline", "too_large")
+            row = peer.page.locator("#running li")
+            await expect(row).to_contain_text("This transfer is too large.")
+
+    asyncio.run(go())
+
+
+@browsers("chromium")
+def test_full_storage_never_hides_the_saved_files(kind, site, relay, tmp_path):
+    async def go():
+        async with opened(kind, site, relay, tmp_path) as (peer, sender):
+            needs_storage(peer)
+            await sender.hello()
+            await sender.asks(file("kept.bin", 40 * GROUP + 5))
+            await sender.play(stream(BIG))
+            await peer.until(lambda e: e["event"] == "received")
+            tell = await peer.context.new_cdp_session(peer.page)
+            origin = peer.url.partition("/?")[0]
+            used = await peer.page.evaluate(USAGE)
+            await tell.send("Storage.overrideQuotaForOrigin", {"origin": origin, "quotaSize": used})
+            before = peer.id
+            await reload(peer)
+            assert (peer.ready["durable"], peer.id) == (True, before)
+            # Only here can the person make room again.
+            await peer.page.get_by_role("button", name="Remove kept.bin").click()
+            await peer.page.get_by_text("kept.bin was removed.").wait_for()
+            await reload(peer)
+            assert peer.ready["durable"] and await peer.files() == {}
 
     asyncio.run(go())
 

@@ -1,5 +1,7 @@
 //! Names that come from another peer (spec §3.5).
 
+use std::collections::{HashMap, HashSet};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the path is not allowed")]
 pub struct BadPath;
@@ -110,15 +112,39 @@ fn reserved(name: &str) -> bool {
     RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem)) || numbered("COM") || numbered("LPT")
 }
 
-#[cfg(not(target_family = "wasm"))]
 /// `name`, or "name (2).txt" and so on for a higher `n`.
 pub(crate) fn numbered(name: &str, n: usize) -> String {
     if n == 1 {
         return name.to_owned();
     }
-    let dot = name.rfind('.').filter(|dot| *dot > 0);
+    let last = name.rfind('/').map_or(0, |slash| slash + 1);
+    let dot = name.rfind('.').filter(|dot| *dot > last);
     let (stem, extension) = name.split_at(dot.unwrap_or(name.len()));
     format!("{stem} ({n}){extension}")
+}
+
+/// A name of its own for each of `wished`, which `raw` became. One that travels
+/// unchanged keeps its name; the others, and repeated ones, get a number (v2 §6.3).
+#[doc(hidden)]
+pub fn distinct(raw: &[&str], wished: &[String]) -> Vec<String> {
+    let wanted: HashSet<_> = wished.iter().collect();
+    let mut order: Vec<_> = (0..raw.len()).collect();
+    order.sort_by_key(|&at| wished[at] != raw[at]);
+    let mut next = HashMap::new();
+    let mut taken = HashSet::new();
+    let mut names = wished.to_vec();
+    for at in order {
+        let n = next.entry(&wished[at]).or_insert(0);
+        loop {
+            *n += 1;
+            let name = numbered(&wished[at], *n);
+            if (*n == 1 || !wanted.contains(&name)) && taken.insert(name.clone()) {
+                names[at] = name;
+                break;
+            }
+        }
+    }
+    names
 }
 
 /// Two names that some system takes for one have one fold: case and Unicode
@@ -237,6 +263,13 @@ fn is_hidden(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repeated_path_gets_its_number_in_the_last_part() {
+        let paths = ["v1.0/notes", "v1.0/notes", ".env", ".env"].map(String::from);
+        let named = distinct(&paths.each_ref().map(String::as_str), &paths);
+        assert_eq!(named, ["v1.0/notes", "v1.0/notes (2)", ".env", ".env (2)"]);
+    }
 
     #[cfg(not(target_family = "wasm"))]
     #[test]

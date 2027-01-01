@@ -27,7 +27,7 @@ SIZE = 1 << 20
 AFTER = 128 * 1024
 RATE = 1 << 20
 TIMEOUT = 30
-FAULTS = ("cut", "kill-sender", "kill-receiver", "lost-receipt")
+FAULTS = ("cut", "sender-leaves", "kill-sender", "kill-receiver", "lost-receipt")
 DIRECTIONS = ("rust-to-python", "python-to-rust")
 BUILDS = ("current", "previous")
 COMMAND = (
@@ -47,6 +47,8 @@ def cells(previous):
         for build in builds
         for direction in DIRECTIONS
         for fault in FAULTS
+        # The Python sender leaves by itself in "cut" already.
+        if (direction, fault) != ("python-to-rust", "sender-leaves")
     ]
 
 
@@ -266,7 +268,7 @@ async def python_send(home, invitation, source, delivery, timeout=12):
 
 
 def rust_send(program, home, source, invitation, delivery, fault):
-    slow = () if fault == "lost-receipt" else ("--max-rate", "1M")
+    slow = () if fault == "lost-receipt" else ("--max-rate", "128K" if fault == "sender-leaves" else "1M")
     to = ("--to", invitation, "--local", "--protocol", "2", "--id", delivery)
     return rust_cli(program, home, "send", source, *to, "--attempts", "1", "--timeout", "4s", *slow)
 
@@ -299,13 +301,17 @@ async def exchange(program, direction, fault, folder, control=False):
     rust_home, python_home = folder / "rust", folder / "python"
     invitation = folder / "target.link"
     delivery = "trial"
-    peer_fault = fault if fault in ("cut", "lost-receipt") else "none"
+    peer_fault = fault if fault in ("cut", "sender-leaves", "lost-receipt") else "none"
     if direction == "rust-to-python":
         active = python_receiver(python_home, inbox, invitation, peer_fault)
         receiver = await active.__aenter__()
         try:
             async with rust_send(program, rust_home, source, invitation, delivery, fault) as sender:
-                if peer_fault == "none":
+                if fault == "sender-leaves":
+                    # Its time is up in the middle: it closes the connection with code 0 and keeps the delivery.
+                    if json.loads(await receiver.stdout.readline()) != {"event": "left", "reason": "closed by peer: 0"}:
+                        raise RuntimeError("the sender did not leave with code 0")
+                elif peer_fault == "none":
                     await wait_partial(inbox, sender)
                     victim = sender if fault == "kill-sender" else receiver
                     victim.kill()
@@ -324,7 +330,10 @@ async def exchange(program, direction, fault, folder, control=False):
                     receiver = await active.__aenter__()
                     # It forgot the delivery, so the command wants a person's yes first (`confirm_copy`).
                     again += ("--accept-copy",)
-                final_saved = rust_saved(*await rust_run(program, rust_home, *again))
+                code, reply = await rust_run(program, rust_home, *again)
+                final_saved = rust_saved(code, reply)
+                if fault == "sender-leaves" and not reply.get("resumed_bytes"):
+                    raise RuntimeError("the receiver did not keep its part")
         finally:
             await active.__aexit__(None, None, None)
     else:
