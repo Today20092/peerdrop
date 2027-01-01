@@ -41,7 +41,7 @@ tar -xzf peerdrop-*.tar.gz
 
 On Windows, `Get-FileHash FILE` in PowerShell shows the checksum, and File Explorer unpacks the `.zip`. The checksum proves that the file is whole, not who made it: the archives are not signed, so Windows and macOS may warn you. On Linux you need glibc 2.35 or later, as in Ubuntu 22.04.
 
-Every command prints one JSON object and exits when it knows how the transfer ended. Read `ok` and `reason`. The `next` field gives example commands for people. [Code and agents](#give-it-to-an-ai-agent) use `next_steps`, or `recovery` and `id`. `serve` and `pair` keep running and print one JSON object per event.
+Every command prints one JSON object and exits when it knows how the transfer ended. Read `ok` and `reason`. The `next` field gives example commands for people. [Code and agents](#give-it-to-an-ai-agent) use `next_steps`, or `recovery` and `id`. `serve`, `pair`, `relay run`, `localsend receive`, `wormhole send` and `sendme send` print one JSON object per event.
 
 ## Send files to a program
 
@@ -756,6 +756,42 @@ If both `ips` and `hosts` are zero, ask the other person to create a fresh link 
 Give less in the first place. When you create a token, add `--uses 1`, `--max-total-bytes 1000000000`, `--first-peer` (a copy of the link is of no use once somebody used it) or `--peer PEER_ID`. The `peerdrop` command has a new id for each transfer. So from it, `--first-peer` allows one transfer and its retries, and `--peer` is for other programs.
 
 `peerdrop token list` shows the permissions you gave, and what is used of them. `peerdrop token revoke ID` ends one, and stops what it is transferring. In Waft, use **Settings > App access > Remove**.
+
+## Keep the key in the system's store (experiment)
+
+**Nobody outside this project has reviewed this yet.** It is off unless you turn it on. Normally the identity key of this device and the secrets of its tokens and transfers are files in `~/.peerdrop` that only you can read. This moves the key into Windows Credential Manager, macOS Keychain or the Linux Secret Service, such as GNOME Keyring, and seals the other files with it. A copy of the folder alone is then of no use to anybody. [What it protects from, and what not](threat-model.md#optional-os-key-storage-experiment).
+
+Stop `peerdrop serve` and wait for your transfers. Then:
+
+```sh
+peerdrop keys move --to system
+```
+
+The first time, this changes nothing. It tells you that a copy of the home will not hold the identity any more, and gives the command that accepts it, with `--accept-no-backup`. For a full backup, copy the home first and keep the copy as private as a password.
+
+`peerdrop keys status` says where the key is. `peerdrop keys move --to files` takes it back at any time. The links, tokens and pairings you gave go on working in both directions.
+
+**On a server, or anywhere without a signed-in desktop, stay with files.** A system's store often opens only when you sign in, so a session over SSH, or a service that starts before you do, may find none. Every command then stops.
+
+| `reason` | What to do |
+| --- | --- |
+| `key_store_locked` | Run `peerdrop keys unlock` where you can see the screen, and answer the system. On macOS, choose "Always Allow". An update of `peerdrop` can make macOS ask again |
+| `key_store_unavailable` | No store answers here. Use a session that you signed in to on this computer |
+| `key_missing` | The entry was deleted, or this home is a copy. Restore the entry, or a backup of the home from before the move. Otherwise start in a new home and pair again |
+| `key_move_unfinished` | A move was interrupted. Run `keys move` again, in either direction. Nothing is lost |
+| `home_in_use` | Stop `serve` and wait for the transfers that run |
+
+Before you delete a home, move its key back, so that no entry stays behind. If the home is gone already, or a reply has the warning `entry_kept`, the entry is still there.
+
+**Remove it only when no other home needs it.** A copy of a home uses the entry of the first one, so the entry stays when the copy takes its key back. Run `peerdrop --home FOLDER keys status` for each home you keep. If one shows the same `entry`, leave it: without it, that home loses its identity. Otherwise remove it yourself. Its name is `PeerDrop/` and the `entry` from the warning or from `keys status`:
+
+- **Windows:** Credential Manager > Windows Credentials > Generic Credentials, or `cmdkey /delete:PeerDrop/ENTRY`.
+- **macOS:** the app Keychain Access, under `PeerDrop`, or `security delete-generic-password -s PeerDrop -a ENTRY`.
+- **Linux:** your desktop's password app, or `secret-tool clear application peerdrop entry ENTRY`.
+
+The move deletes the plain files, but a disk and your backups can still hold them. If somebody else may have such a copy, revoke your tokens and make new ones. To shut them out fully, start with a new identity in a new home.
+
+Don't use an older `peerdrop` on a home that was moved: it stops with `io`. If one wrote a record there anyway, the newer version lists it as `unreadable`.
 
 ## Give it to an AI agent
 

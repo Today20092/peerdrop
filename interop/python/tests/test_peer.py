@@ -401,3 +401,30 @@ def test_a_file_from_before_1970_arrives(tmp_path):
             assert statuses(out) == {"saved"} and (tmp_path / "in" / "old.txt").read_bytes() == b"old"
 
     run(go())
+
+
+def test_a_clock_set_back_does_not_forget_the_newest_delivery(tmp_path):
+    from peerdrop_py.peer import Store
+
+    store = Store(tmp_path)
+    ahead = time.time() + 3600
+    for n in range(5):
+        store.append("deliveries", ["early", n], {"n": n})
+        os.utime(store.file("deliveries", ["early", n]), (ahead + n, ahead + n))
+    store.append("deliveries", ["new"], {"n": "new"})
+    store.prune("deliveries", 5)
+    assert store.read("deliveries", ["new"]) == [{"n": "new"}]
+    assert not store.read("deliveries", ["early", 0]), "of the early ones, the oldest goes"
+    assert store.read("deliveries", ["early", 1])
+
+
+def test_a_delivery_whose_file_time_is_rounded_up_is_still_new(tmp_path):
+    from peerdrop_py.peer import Store
+
+    store = Store(tmp_path)
+    for name, off in [("old", -60), ("new", 1)]:
+        store.append("deliveries", [name], {"n": name})
+        at = time.time() + off
+        os.utime(store.file("deliveries", [name]), (at, at))
+    store.prune("deliveries", 1)
+    assert store.read("deliveries", ["new"]) == [{"n": "new"}]

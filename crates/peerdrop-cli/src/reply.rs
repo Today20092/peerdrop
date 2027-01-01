@@ -58,10 +58,14 @@ pub const EXITS: [(Exit, &str); 9] = [
 
 /// The reasons this program gives itself. Those a peer gives when it declines
 /// come on top, named as in the protocol.
-pub const REASONS: [(&str, &str); 46] = [
+pub const REASONS: [(&str, &str); 52] = [
     (
         "already_serving",
         "a `serve`, `pair open` or `localsend receive` runs in this home",
+    ),
+    (
+        "backup_first",
+        "a move of the identity key into the system's store needs a person's yes first",
     ),
     ("busy", "this transfer is running already"),
     ("cancelled", "the transfer was cancelled"),
@@ -85,6 +89,10 @@ pub const REASONS: [(&str, &str); 46] = [
         "the share changed, so that delivery is over",
     ),
     ("failed", "something failed that has no reason of its own"),
+    (
+        "home_in_use",
+        "a `keys move` runs in this home, or cannot start as another command does",
+    ),
     ("id_in_use", "that id belongs to another transfer"),
     ("io", "a file or folder could not be read or written"),
     (
@@ -95,6 +103,22 @@ pub const REASONS: [(&str, &str); 46] = [
     (
         "key_changed",
         "a paired or named device has another key now; only a person can check it",
+    ),
+    (
+        "key_missing",
+        "the system's store does not have the identity key of this home; no new one is made",
+    ),
+    (
+        "key_move_unfinished",
+        "a `keys move` did not finish; run it again, in either direction",
+    ),
+    (
+        "key_store_locked",
+        "the system's store needs a person before it gives the identity key",
+    ),
+    (
+        "key_store_unavailable",
+        "the system's store with the identity key is not there, or does not work",
     ),
     ("link_damaged", "the text is not a usable PeerDrop link"),
     (
@@ -175,6 +199,10 @@ pub const WARNINGS: &[(&str, &str)] = &[
     (
         "earlier_unfinished",
         "the same was started before under `id` and did not finish. If it arrived after all, this makes a second copy: use --id",
+    ),
+    (
+        "entry_kept",
+        "the key also stays in the system's store, under `entry`: another home may need it, or the store did not delete it",
     ),
     (
         "first_contact",
@@ -496,6 +524,15 @@ impl Reply {
     pub fn with(mut self, key: &str, value: impl Into<Value>) -> Self {
         self.body.insert(key.into(), value.into());
         self
+    }
+
+    /// What the last line of a receiver says of the one transfer it waited for.
+    pub fn last(&self) -> Self {
+        let last = Self::new(self.exit, json!({}));
+        match self.reason() {
+            Some(reason) => last.with("reason", reason),
+            None => last,
+        }
     }
 
     pub fn reason(&self) -> Option<&str> {

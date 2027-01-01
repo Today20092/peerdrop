@@ -92,10 +92,7 @@ fn renew_only_once_the_path_has_drained() {
     let now = Instant::now();
     let replay = |in_flight, limited, largest, signal: fn(&mut dyn Controller, Instant)| {
         let capture = Capture::default();
-        let mut cc = IdleBbr {
-            inner: capture.clone_box(),
-            pending: None,
-        };
+        let mut cc = wrap(capture.clone_box(), now);
         cc.on_end_acks(now, in_flight, limited, largest);
         assert_eq!(capture.batches.load(Ordering::Relaxed), 1);
         signal(&mut cc, now);
@@ -121,10 +118,7 @@ fn renew_only_once_the_path_has_drained() {
 fn ecn_reaches_the_controller_before_its_packet_record_expires() {
     let now = Instant::now();
     let capture = Capture::default();
-    let mut cc = IdleBbr {
-        inner: capture.clone_box(),
-        pending: None,
-    };
+    let mut cc = wrap(capture.clone_box(), now);
     cc.on_packet_sent(now, MTU, 7);
     cc.on_end_acks(now + RTT, 0, true, Some(7));
     cc.on_congestion_event(now + RTT, now, false, true, 0, 7);
@@ -139,10 +133,7 @@ fn persistent_loss_and_recovery_keep_the_same_window_as_bbr() {
     let now = Instant::now();
     let rtt = initial_rtt(now);
     let mut stock = Arc::new(Bbr3Config::default()).build(now, MTU);
-    let mut wrapped = IdleBbr {
-        inner: stock.clone_box(),
-        pending: None,
-    };
+    let mut wrapped = wrap(stock.clone_box(), now);
     let original = stock.window();
     for cc in [&mut *stock, &mut wrapped as &mut dyn Controller] {
         cc.on_packet_sent(now, MTU, 1);
@@ -160,6 +151,46 @@ fn persistent_loss_and_recovery_keep_the_same_window_as_bbr() {
     }
     assert_eq!(wrapped.window(), stock.window());
     assert_eq!(wrapped.metrics().pacing_rate, stock.metrics().pacing_rate);
+}
+
+fn wrap(inner: Box<dyn Controller>, now: Instant) -> IdleBbr {
+    IdleBbr {
+        inner,
+        pending: None,
+        mtu: MTU,
+        last: now,
+        silence: None,
+    }
+}
+
+/// One test, as there is one last standstill for the process. Its time is far
+/// ahead, so that no other test lives through it.
+#[test]
+fn a_standstill_begins_again_and_a_silent_network_does_not() {
+    let start = Instant::now() + Duration::from_secs(3600);
+    let rtt = initial_rtt(start);
+    let woke = start + RTT + Duration::from_secs(5);
+    let window = |cc: &mut dyn Controller| {
+        for pn in 1..=10 {
+            cc.on_packet_sent(start, MTU, pn);
+        }
+        for pn in 1..=10 {
+            cc.on_ack(woke, start, MTU.into(), pn, false, &rtt);
+            cc.on_end_acks(woke, u64::from(MTU) * (10 - pn), false, Some(pn));
+        }
+        cc.window()
+    };
+    let mut stock = Arc::new(Bbr3Config::default()).build(start, MTU);
+    let went_on = window(&mut *stock);
+    assert!(went_on > stock.initial_window());
+    let mut ours = crate::v2::congestion().build(start, MTU);
+    assert_eq!(window(&mut *ours), went_on, "only the network was silent");
+
+    crate::standstill::note(start + RTT, woke);
+    ours.on_packet_sent(woke, MTU, 11);
+    assert_eq!(ours.window(), ours.initial_window(), "noticed late");
+    let mut ours = crate::v2::congestion().build(start, MTU);
+    assert_eq!(window(&mut *ours), ours.initial_window());
 }
 
 // RttEstimator has a private constructor. Copy it from the first ACK of an
