@@ -204,7 +204,8 @@ impl Promised {
 }
 
 /// What deliveries of this process that no grant accepted may still write on
-/// the drive of `path`. One with a budget of its own is not in it.
+/// the drive of `path`, which is resolved as that of a [`Folder`] is. One with a
+/// budget of its own is not in it.
 #[cfg(all(feature = "unstable-receive-grants", not(target_family = "wasm")))]
 pub(crate) fn still_to_write(path: &Path) -> u64 {
     SHARED.not_granted(path)
@@ -1549,14 +1550,14 @@ mod tests {
             .prepare(&[file("1", "b", Some(5_000))])
             .await
             .unwrap();
-        assert_eq!(budget.not_granted(dir.path()), 0);
+        assert_eq!(budget.not_granted(folder.root()), 0);
         asked.prepare(&[file("1", "a", Some(3_000))]).await.unwrap();
-        let rest = budget.not_granted(dir.path());
+        let rest = budget.not_granted(folder.root());
         assert!((3_000..5_000).contains(&rest), "{rest}");
         drop(granted);
-        assert_eq!(budget.not_granted(dir.path()), rest);
+        assert_eq!(budget.not_granted(folder.root()), rest);
         drop(asked);
-        assert_eq!(budget.not_granted(dir.path()), 0);
+        assert_eq!(budget.not_granted(folder.root()), 0);
     }
 
     fn folder(free: u64, max_bytes: Option<u64>) -> (tempfile::TempDir, Folder) {
