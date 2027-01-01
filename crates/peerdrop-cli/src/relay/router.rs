@@ -155,7 +155,7 @@ impl Opened {
 
     /// A router that does not tell its entries gets no request either: some
     /// overwrite the entry of another device without a word.
-    async fn holder(&mut self) -> Result<Holder, Why> {
+    async fn holder(&mut self, just_made: bool) -> Result<Holder, Why> {
         for index in 0..ENTRIES {
             let entry = match self.gateway.get_generic_port_mapping_entry(index).await {
                 Ok(entry) => entry,
@@ -175,9 +175,9 @@ impl Opened {
                     return Ok(Holder::Other);
                 }
                 let shown = entry.port_mapping_description;
-                // A router may cut our name or wrap it. An unrelated name could
-                // be a replacement even before the first read.
-                if self.name.is_none() && !shown.contains(NAME) && !NAME.starts_with(&shown) {
+                // After a missed read, a longer name could be a replacement.
+                let wrapped = just_made && shown.contains(NAME);
+                if self.name.is_none() && !wrapped && !NAME.starts_with(&shown) {
                     return Ok(Holder::Renamed(entry.lease_duration));
                 }
                 let same = *self.name.get_or_insert_with(|| shown.clone()) == shown;
@@ -192,7 +192,7 @@ impl Opened {
     }
 
     async fn hold(&mut self) -> Result<(), Why> {
-        let new = match self.holder().await? {
+        let new = match self.holder(false).await? {
             Holder::Other | Holder::Renamed(_) => return Err(Why::Taken),
             Holder::Us(0) => return Ok(()),
             Holder::Us(_) => false,
@@ -203,9 +203,9 @@ impl Opened {
             self.gateway
                 .add_port(self.protocol, self.outside, self.here, lease, NAME)
         };
-        let (added, endless) = match add(LEASE).await {
-            Err(AddPortError::OnlyPermanentLeasesSupported) => (add(0).await, true),
-            added => (added, false),
+        let (added, requested) = match add(LEASE).await {
+            Err(AddPortError::OnlyPermanentLeasesSupported) => (add(0).await, 0),
+            added => (added, LEASE),
         };
         added.map_err(|error| match error {
             AddPortError::PortInUse => Why::Taken,
@@ -213,12 +213,11 @@ impl Opened {
         })?;
         if new {
             self.name = None;
-            return match self.holder().await? {
+            return match self.holder(true).await? {
                 Holder::Us(_) => Ok(()),
                 Holder::Renamed(lease) => {
-                    // With the lease just asked for it is ours, and must not
-                    // stay. One that a person adds by hand has no end.
-                    if (lease == 0) == endless {
+                    // The lease can only have counted down during this request.
+                    if lease <= requested && u64::from(requested - lease) <= ANSWER.as_secs() {
                         let _ = self.gateway.remove_port(self.protocol, self.outside).await;
                     }
                     Err(Why::Taken)
@@ -246,7 +245,7 @@ impl Opened {
             return;
         }
         let _ = tokio::time::timeout(ANSWER, async {
-            if let Ok(Holder::Us(_)) = self.holder().await {
+            if let Ok(Holder::Us(_)) = self.holder(false).await {
                 let _ = self.gateway.remove_port(self.protocol, self.outside).await;
             }
         })
@@ -606,6 +605,16 @@ mod tests {
         assert_eq!(asked.err(), Some(Why::Taken));
         assert_eq!(fake.changes(), ["add"]);
 
+        // A replacement can also have a temporary lease of its own.
+        let fake = Fake::new(vec![]).await;
+        fake.told.lock().unwrap().keeps = |entry| {
+            entry.name = "backup".into();
+            entry.lease = "600".into();
+        };
+        let asked = fake.route().open(TCP, 443, 7443).await;
+        assert_eq!(asked.err(), Some(Why::Taken));
+        assert_eq!(fake.changes(), ["add"]);
+
         let fake = Fake::new(vec![]).await;
         let (mut opened, _) = fake.route().open(TCP, 443, 7443).await.unwrap();
         fake.told.lock().unwrap().entries[0].name = "manual".into();
@@ -643,7 +652,12 @@ mod tests {
             let fake = Fake::new(vec![]).await;
             {
                 let mut told = fake.told.lock().unwrap();
-                told.keeps = |entry| entry.name = "UPnP".into();
+                told.keeps = |entry| {
+                    entry.name = "UPnP".into();
+                    if entry.lease != "0" {
+                        entry.lease = (LEASE - 1).to_string();
+                    }
+                };
                 told.permanent_only = permanent_only;
             }
             let asked = fake.route().open(TCP, 443, 7443).await;
@@ -676,18 +690,20 @@ mod tests {
             assert_eq!(fake.changes(), ["add", "delete"], "no orphan stays");
         }
         // A replacement can arrive before we get to read the new entry.
-        let fake = Fake::new(vec![]).await;
-        let (mut opened, _) = fake.route().open(TCP, 443, 7443).await.unwrap();
-        assert_eq!(fake.changes(), ["add"]);
-        {
-            let mut told = fake.told.lock().unwrap();
-            told.entries.clear();
-            told.loses_read = true;
+        for replacement in ["manual", "backup peerdrop relay"] {
+            let fake = Fake::new(vec![]).await;
+            let (mut opened, _) = fake.route().open(TCP, 443, 7443).await.unwrap();
+            assert_eq!(fake.changes(), ["add"]);
+            {
+                let mut told = fake.told.lock().unwrap();
+                told.entries.clear();
+                told.loses_read = true;
+            }
+            assert_eq!(opened.renew().await, Err(Why::Closed));
+            fake.told.lock().unwrap().entries[0].name = replacement.into();
+            opened.close().await;
+            assert_eq!(fake.changes(), ["add"]);
         }
-        assert_eq!(opened.renew().await, Err(Why::Closed));
-        fake.told.lock().unwrap().entries[0].name = "manual".into();
-        opened.close().await;
-        assert_eq!(fake.changes(), ["add"]);
 
         let fake = Fake::new(vec![]).await;
         fake.told.lock().unwrap().keeps = |entry| entry.to.0 = OTHER.0.into();
