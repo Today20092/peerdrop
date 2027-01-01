@@ -3283,6 +3283,53 @@ fn nothing_tells_to_retry_what_a_person_ended() {
     assert_eq!(ended(&retrying.wait_with_output().unwrap()).0, 0);
 }
 
+/// An app may read the link and close the pipe, and `| head -1` does the same.
+#[test]
+fn a_reader_that_is_gone_stops_no_transfer() {
+    let (a, b) = (Machine::new(), Machine::new());
+    std::fs::write(b.path("a.txt"), "x").unwrap();
+    let gone = |machine: &Machine, args: &[&str], lines: usize| {
+        let mut command = machine.command(args);
+        let mut child = (command.stdout(Stdio::piped()).stderr(Stdio::piped()))
+            .spawn()
+            .unwrap();
+        drop(child.stderr.take());
+        let out = std::io::BufReader::new(child.stdout.take().unwrap());
+        assert_eq!(std::io::BufRead::lines(out).take(lines).count(), lines);
+        child
+    };
+    let mut serve = gone(&a, &["serve", "--local"], 1);
+    link(&a, &b, &["--into", "inbox"]);
+    let send = ["send", "a.txt", "--to", "peer.link", "--local"];
+    let codes = [0, 1].map(|_| gone(&b, &send, 0).wait().unwrap().code());
+    let serving = serve.try_wait().unwrap().is_none();
+    // Before a check fails, or it would run on.
+    let _ = serve.kill();
+    serve.wait().unwrap();
+    assert_eq!((codes, serving), ([Some(0); 2], true));
+    assert_eq!(names(&a.path("inbox")), ["a (2).txt", "a.txt"]);
+}
+
+#[test]
+fn the_last_line_of_once_says_why_it_failed() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let mut serve = a.serve(&["--once"]);
+    std::fs::write(b.path("big"), vec![7; 20_000_000]).unwrap();
+    link(&a, &b, &["--into", "inbox"]);
+    let send = ["send", "big", "--to", "peer.link", "--local"];
+    let mut sending = b
+        .command(&[&send[..], &["--id", "one", "--max-rate", "1M"]].concat())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    serve.until("receiving");
+    assert_eq!(b.run(&["cancel", "one"]).0, 0);
+    let reason = serve.until("received")["reason"].clone();
+    assert_eq!(reason, "cancelled");
+    assert_eq!(serve.until("stopped")["reason"], reason);
+    sending.wait().unwrap();
+}
+
 #[test]
 fn a_route_is_kept_to_also_when_the_transfer_goes_on_later() {
     let (a, b) = (Machine::new(), Machine::new());

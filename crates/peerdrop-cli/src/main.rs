@@ -1,7 +1,21 @@
 //! `peerdrop`: sends and receives files directly between two machines, for
 //! scripts and agents. The protocol is in the `peerdrop` library; this is the
 //! command line over it.
-#![allow(clippy::print_stdout, clippy::print_stderr)]
+
+// The macros of std with these names panic once the program that reads the output is gone, as
+// after `| head -1`. That must neither stop a transfer nor change the exit code.
+macro_rules! println {
+    ($($text:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($text)*);
+    }};
+}
+macro_rules! eprintln {
+    ($($text:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($text)*);
+    }};
+}
 
 mod describe;
 mod doctor;
@@ -36,7 +50,7 @@ use crate::transfer::{FetchArgs, SendArgs, Trying};
 /// Sends and receives files directly between two machines.
 ///
 /// Every command prints one JSON object on stdout (`serve`, `pair`,
-/// `localsend receive`, `wormhole send` and `relay run` print one per event) and says the rest on stderr. `ok` tells success, `reason` is a stable
+/// `localsend receive`, `wormhole send`, `sendme send` and `relay run` print one per event) and says the rest on stderr. `ok` tells success, `reason` is a stable
 /// code to act on, and `next` holds the commands that go on from there.
 /// `peerdrop describe` lists every command, reason and exit code.
 #[derive(Debug, Parser)]
