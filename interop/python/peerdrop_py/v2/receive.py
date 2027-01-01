@@ -696,6 +696,8 @@ class Serving:
         spend, over, grant = a.spend, a.over, a.grant
         place = grant.folder.path if grant else None
         peer, transfer = self.peer, offer["transfer_id"]
+        if first and peer._remembered(self.from_id, delivery)[0]:
+            return "busy"  # another process took it while the person thought: its parts stay as they are
         self.offered = {i["id"] for i in offer["items"]}
         wishes, seen, can_pause = self.wishes or peer._wishes(), 0, self.control.has("pause")
         stops, board = self.stops, Board(transfer)
@@ -806,11 +808,11 @@ class Serving:
             if why := grant.grants.again(grant, route.local_now(self.conn)):
                 raise NotCovered(why)
             grant.counted = True  # nothing waits from here to `accept`
+        if first:  # on disk before `accept` leaves, so that a retry matches after a crash
+            peer._remember(self.from_id, delivery, *first, by="grant" if grant else "person")
         if files:  # a proof alone may have no inbox
             peer._room_held[key] = root.stat().st_dev, held
         try:
-            if first:  # on disk before `accept` leaves, so that a retry matches after a crash
-                peer._remember(self.from_id, delivery, *first, by="grant" if grant else "person")
             if grant:
                 grant.sent = True  # not before the record: if that fails, the use is given back
             spend(i["id"] for i in take)

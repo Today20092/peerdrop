@@ -283,6 +283,8 @@ class Taking:
                 peer._remember(*self.delivery, "none", marks)
         except hold.Invalid:
             return "unauthorized"
+        except rules.Declined as e:
+            return e.reason
         except OSError:  # nothing is accepted that a retry would not find again
             return "busy"
         peer._room_held[self] = self.root.stat().st_dev, held

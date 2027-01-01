@@ -1141,10 +1141,23 @@ class Peer:
     def _remembered(self, peer, delivery) -> tuple[dict, dict]:
         """Where a delivery went and what identifies its items, and the results so far."""
         lines = self.store.read("deliveries", [peer, delivery])
-        results = {}
+        while lines and "place" not in lines[0]:
+            del lines[0]  # it came after the record was deleted
+        if not lines:
+            return {}, {}
+        firsts, results, unclear = {id: [*mark] for id, mark in lines[0]["items"].items()}, {}, set()
         for line in lines[1:]:
+            if "place" in line:
+                # Two processes once took it at the same moment. The first line counts, as the first offer
+                # fixes the items (v2 §9.4). What the two say of an item in different ways proves nothing.
+                same = line["place"] == lines[0]["place"]
+                unclear |= {id for id, mark in firsts.items() if not same or line["items"].get(id) != mark}
+                lines[0]["by"] = line.get("by", "person")
+                continue
             if "by" in line:
                 lines[0]["by"] = line["by"]
+                continue
+            if line["id"] in unclear or line["id"] not in firsts:
                 continue
             # v2 notes the digest of what it saved: a later offer must not differ from it.
             if digest := line.pop("blake3", None):
@@ -1153,7 +1166,7 @@ class Peer:
                 lines[0].setdefault("dropped", set()).add(line["id"])
             if results.get(line["id"], {}).get("status") not in FINAL:
                 results[line["id"]] = line
-        return (lines[0] if lines else {}), results
+        return lines[0], results
 
     @staticmethod
     def _same_delivery(known, place, marks, snapshot=None) -> bool:
@@ -1179,7 +1192,10 @@ class Peer:
     def _remember(self, peer, delivery, place, marks, snapshot=None, by="person"):
         first = {"place": place, "items": marks} | ({"snapshot": snapshot} if snapshot else {})
         first |= {"by": by} if by == "grant" else {}
-        self.store.append("deliveries", [peer, delivery], first)
+        with self.store.lock:
+            if self._remembered(peer, delivery)[0]:
+                raise Declined("busy")  # another process took it meanwhile (v2 §9.4)
+            self.store.append("deliveries", [peer, delivery], first)
         # A person may still be asked about one that runs. A spent use needs its delivery for as
         # long as the token exists.
         runs = [key for key, lock in self._locks.items() if lock.locked()]

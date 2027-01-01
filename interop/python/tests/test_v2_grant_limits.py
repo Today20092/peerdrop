@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from peerdrop_py import peer, rules
+from peerdrop_py.v2 import code
 from peerdrop_py.v2.code import Lock
 from peerdrop_py.v2.send import push
 from test_peer import run
@@ -311,3 +312,70 @@ def test_bytes_counted_on_arrival_do_not_bring_a_revoked_token_back(tmp_path, mo
         with pytest.raises(rules.ItemFailed, match="not_saved"):
             count(9)
     assert not store.file("tokens", "t").exists()
+
+
+def test_nothing_is_taken_on_a_token_while_the_store_stays_locked(tmp_path, monkeypatch):
+    async def go():
+        async with paired(tmp_path) as (host, guest):
+            grant = invitation(host, max_uses=9)
+            store = host.peer.store
+            before = store.all("tokens")
+            monkeypatch.setattr(code, "PATIENCE", 0.05)
+            with Lock(store.home):  # of another process
+                result = await push(guest.peer, grant, text="first")
+            assert [item["status"] for item in result["items"]] == ["not_delivered"]
+            assert store.all("tokens") == before and not stored(host)
+            result = await push(guest.peer, grant, text="second")
+            assert [item["status"] for item in result["items"]] == ["saved"]
+
+    run(go())
+
+
+def head(*marks, place="none", **more):
+    return {"place": place, "items": {str(n): [mark, None] for n, mark in enumerate(marks)}} | more
+
+
+@pytest.mark.parametrize("when", ["while the person thinks", "just before the write"])
+def test_a_delivery_that_another_process_took_is_busy(tmp_path, monkeypatch, when):
+    async def go():
+        async with paired(tmp_path) as (host, guest):
+            file, delivery = tmp_path / "a.txt", "0" * 32
+            file.write_text("text")
+            store, key = host.peer.store, [guest.peer.id, delivery]
+            takes, remember = [lambda: store.append("deliveries", key, head("other"))], host.peer._remember
+
+            async def ask(_):
+                if when == "while the person thinks":
+                    takes.pop()()
+                return True
+
+            def late(*args, **kwargs):
+                if takes:
+                    takes.pop()()
+                remember(*args, **kwargs)
+
+            host.peer.ask = ask
+            monkeypatch.setattr(host.peer, "_remember", late)
+            assert (await push(guest.peer, host.link, [file], delivery=delivery)).get("declined") == "busy"
+            assert store.read("deliveries", key) == [head("other")] and not stored(host)
+
+    run(go())
+
+
+@pytest.mark.parametrize(
+    "second, saved",
+    [
+        (head("a", "b"), {"0", "1"}),  # the usual case: one sender, the same offer
+        (head("a", "other"), {"0"}),  # which of the two was saved is not known
+        (head("a", "b", place="elsewhere"), set()),
+    ],
+)
+def test_a_record_that_two_processes_began_can_be_read(tmp_path, second, saved):
+    one = peer.Peer.__new__(peer.Peer)  # its store alone, with no endpoint
+    one.store = store = peer.Store(tmp_path)
+    ends = [{"id": id, "status": "saved"} for id in "012"]
+    for line in (ends[0], head("a", "b", by="grant"), second, *ends):
+        store.append("deliveries", ["p", "d"], line)
+    known, results = one._remembered("p", "d")
+    assert results.keys() == saved
+    assert known == head("a", "b", by="person")  # no grant finishes what a person was asked about
