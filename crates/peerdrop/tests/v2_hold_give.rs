@@ -253,7 +253,7 @@ impl Device {
             .bind()
             .await
             .unwrap();
-        let (state, dead, _) = mortal_state_in(&home.path().join("state"), fault);
+        let (state, dead, _) = mortal_state_in(&home.path().join("state"), fault, Arc::default());
         let app = Arc::new(App {
             state: Arc::new(state),
             experiments: holding

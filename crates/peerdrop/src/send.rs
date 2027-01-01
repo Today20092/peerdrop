@@ -362,6 +362,7 @@ impl Run<'_> {
             total.sum::<Option<u64>>().filter(|t| *t > 0),
         )
         .paced(self.max_rate);
+        let _watch = crate::standstill::watch();
         let _timers = crate::timers::FineTimers::hold();
         let stop = Canceller::default();
         let slots = Semaphore::new(PARALLEL);

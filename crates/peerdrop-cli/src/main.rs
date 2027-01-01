@@ -1,7 +1,21 @@
 //! `peerdrop`: sends and receives files directly between two machines, for
 //! scripts and agents. The protocol is in the `peerdrop` library; this is the
 //! command line over it.
-#![allow(clippy::print_stdout, clippy::print_stderr)]
+
+// The macros of std with these names panic once the program that reads the output is gone, as
+// after `| head -1`. That must neither stop a transfer nor change the exit code.
+macro_rules! println {
+    ($($text:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($text)*);
+    }};
+}
+macro_rules! eprintln {
+    ($($text:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($text)*);
+    }};
+}
 
 mod describe;
 mod doctor;
@@ -22,6 +36,7 @@ mod transfer;
 mod volunteer;
 mod wormhole;
 
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -37,7 +52,7 @@ use crate::transfer::{FetchArgs, SendArgs, Trying};
 /// Sends and receives files directly between two machines.
 ///
 /// Every command prints one JSON object on stdout (`serve`, `pair`,
-/// `localsend receive`, `wormhole send` and `relay run` print one per event) and says the rest on stderr. `ok` tells success, `reason` is a stable
+/// `localsend receive`, `wormhole send`, `sendme send` and `relay run` print one per event) and says the rest on stderr. `ok` tells success, `reason` is a stable
 /// code to act on, and `next` holds the commands that go on from there.
 /// `peerdrop describe` lists every command, reason and exit code.
 #[derive(Debug, Parser)]
@@ -285,17 +300,20 @@ async fn command() -> ExitCode {
         }
         Err(error) => {
             // A secret can be in what was typed.
+            let typed: Vec<_> = (std::env::args_os())
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
             let clean = |text: &str| {
-                let wormhole = std::env::args().any(|arg| arg == "wormhole");
-                let codes = std::env::args().filter(|arg| {
+                let wormhole = typed.iter().any(|arg| arg == "wormhole");
+                let codes = typed.iter().filter(|arg| {
                     Code::parse(arg).is_ok()
                         || links::is_ticket(arg)
                         || (wormhole && links::is_wormhole_code(arg))
                 });
-                codes.fold(reply::redact(text), |text, code| text.replace(&code, "***"))
+                codes.fold(reply::redact(text), |text, code| text.replace(code, "***"))
             };
             let message = clean(&error.to_string());
-            eprint!("{message}");
+            let _ = std::io::stderr().write_all(message.as_bytes());
             // Up to the empty line before the usage, so with the missing options.
             let lines = message.lines().take_while(|line| !line.is_empty());
             let message = lines.map(str::trim).collect::<Vec<_>>().join(" ");

@@ -41,7 +41,7 @@ tar -xzf peerdrop-*.tar.gz
 
 On Windows, `Get-FileHash FILE` in PowerShell shows the checksum, and File Explorer unpacks the `.zip`. The checksum proves that the file is whole, not who made it: the archives are not signed, so Windows and macOS may warn you. On Linux you need glibc 2.35 or later, as in Ubuntu 22.04.
 
-Every command prints one JSON object and exits when it knows how the transfer ended. Read `ok` and `reason`. The `next` field gives example commands for people. [Code and agents](#give-it-to-an-ai-agent) use `next_steps`, or `recovery` and `id`. `serve` and `pair` keep running and print one JSON object per event.
+Every command prints one JSON object and exits when it knows how the transfer ended. Read `ok` and `reason`. The `next` field gives example commands for people. [Code and agents](#give-it-to-an-ai-agent) use `next_steps`, or `recovery` and `id`. `serve`, `pair`, `relay run`, `localsend receive`, `wormhole send` and `sendme send` print one JSON object per event.
 
 ## Send files to a program
 

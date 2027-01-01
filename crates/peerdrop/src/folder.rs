@@ -59,6 +59,8 @@ pub struct Folder {
     options: FolderOptions,
     /// When an offer last pruned it.
     pruned: Arc<Mutex<Option<Instant>>>,
+    /// A receive grant counts what comes into it.
+    granted: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -93,7 +95,20 @@ impl Folder {
             dir,
             options,
             pruned: Arc::new(Mutex::new(Some(Instant::now()))),
+            granted: false,
         })
+    }
+
+    /// A folder that is open already, and that a receive grant reaches.
+    #[cfg(all(feature = "unstable-receive-grants", not(target_family = "wasm")))]
+    pub(crate) fn of_grant(dir: Arc<Dir>, root: PathBuf) -> Self {
+        Self {
+            root,
+            dir,
+            options: FolderOptions::default(),
+            pruned: Arc::default(),
+            granted: true,
+        }
     }
 
     /// The experiments of v2 §11.4 that a folder can apply: execute bits and
@@ -134,6 +149,7 @@ impl Folder {
                 at: self.root.clone(),
                 budget,
                 held: Mutex::new(0),
+                granted: self.granted,
             },
             allowance: self.options.max_bytes.map(Mutex::new),
             taken: Mutex::default(),
@@ -168,7 +184,31 @@ type FreeSpace = Box<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
 /// alone don't both start (§3.6).
 pub struct Budget {
     free: FreeSpace,
-    promised: Mutex<HashMap<String, u64>>,
+    promised: Mutex<HashMap<String, Promised>>,
+}
+
+#[derive(Default)]
+struct Promised {
+    all: u64,
+    /// The part of it that receive grants count themselves.
+    granted: u64,
+}
+
+impl Promised {
+    fn add(&mut self, bytes: u64, granted: bool) {
+        self.all = self.all.saturating_add(bytes);
+        if granted {
+            self.granted = self.granted.saturating_add(bytes);
+        }
+    }
+}
+
+/// What deliveries of this process that no grant accepted may still write on
+/// the drive of `path`, which is resolved as that of a [`Folder`] is. One with a
+/// budget of its own is not in it.
+#[cfg(all(feature = "unstable-receive-grants", not(target_family = "wasm")))]
+pub(crate) fn still_to_write(path: &Path) -> u64 {
+    SHARED.not_granted(path)
 }
 
 impl Default for Budget {
@@ -184,6 +224,13 @@ impl Budget {
             promised: Mutex::default(),
         }
     }
+
+    #[cfg(all(feature = "unstable-receive-grants", not(target_family = "wasm")))]
+    fn not_granted(&self, path: &Path) -> u64 {
+        let promised = lock(&self.promised);
+        let of_drive = promised.get(&drive_of(path));
+        of_drive.map_or(0, |sum| sum.all.saturating_sub(sum.granted))
+    }
 }
 
 impl std::fmt::Debug for Budget {
@@ -198,6 +245,7 @@ struct Room {
     drive: String,
     at: PathBuf,
     held: Mutex<u64>,
+    granted: bool,
 }
 
 impl Room {
@@ -208,11 +256,12 @@ impl Room {
         let fits = bytes == 0
             || (self.budget.free)(&self.at).is_none_or(|free| {
                 of_drive
+                    .all
                     .checked_add(bytes)
                     .is_some_and(|wanted| wanted <= free)
             });
         if fits {
-            *of_drive = of_drive.saturating_add(bytes);
+            of_drive.add(bytes, self.granted);
             *lock(&self.held) += bytes;
         }
         fits
@@ -222,7 +271,7 @@ impl Room {
     fn take_back(&self, bytes: u64) {
         let mut promised = lock(&self.budget.promised);
         let of_drive = promised.entry(self.drive.clone()).or_default();
-        *of_drive = of_drive.saturating_add(bytes);
+        of_drive.add(bytes, self.granted);
         *lock(&self.held) += bytes;
     }
 
@@ -233,7 +282,10 @@ impl Room {
         let bytes = bytes.min(*held);
         *held -= bytes;
         if let Some(of_drive) = promised.get_mut(&self.drive) {
-            *of_drive -= bytes;
+            of_drive.all -= bytes;
+            if self.granted {
+                of_drive.granted -= bytes;
+            }
         }
     }
 }
@@ -1204,7 +1256,8 @@ impl PartsOf {
         let room = &self.delivery.room;
         // Without a digest nobody needs the outboard yet, and `prepare` did
         // not count it. The file goes first.
-        let extra = outboard_room(&self.item) == 0;
+        let total = outboard_room(&self.item);
+        let extra = total == 0;
         if pairs.is_empty() || extra && !room.take(bytes) {
             return Ok(());
         }
@@ -1226,10 +1279,16 @@ impl PartsOf {
             }
             return Err(error);
         }
-        let mut held = lock(&self.held);
-        let done = if extra { bytes } else { bytes.min(held.pairs) };
-        held.pairs = held.pairs.saturating_sub(done);
-        room.give_back(done);
+        if extra {
+            room.give_back(bytes);
+        } else if let Some(outboard) = &*outboard {
+            // Ranges can repeat proof pairs. Only newly occupied space counts.
+            let missing = total.saturating_sub(on_disk(&outboard.file).unwrap_or(0));
+            let mut held = lock(&self.held);
+            let done = held.pairs.saturating_sub(missing);
+            held.pairs -= done;
+            room.give_back(done);
+        }
         Ok(())
     }
 
@@ -1476,6 +1535,36 @@ mod tests {
             size,
             ..Item::default()
         }
+    }
+
+    /// A grant counts its own deliveries, so here it asks for the others.
+    #[cfg(all(feature = "unstable-receive-grants", not(target_family = "wasm")))]
+    #[tokio::test]
+    async fn what_grants_accepted_is_told_from_the_rest() {
+        let budget = Arc::new(Budget::with_free_space(|_| Some(1_000_000)));
+        let options = FolderOptions {
+            budget: Some(budget.clone()),
+            ..FolderOptions::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let folder = Folder::open(dir.path(), options).unwrap();
+        let by_grant = Folder {
+            granted: true,
+            ..folder.clone()
+        };
+        let (asked, granted) = (folder.delivery("p", "a"), by_grant.delivery("p", "b"));
+        granted
+            .prepare(&[file("1", "b", Some(5_000))])
+            .await
+            .unwrap();
+        assert_eq!(budget.not_granted(folder.root()), 0);
+        asked.prepare(&[file("1", "a", Some(3_000))]).await.unwrap();
+        let rest = budget.not_granted(folder.root());
+        assert!((3_000..5_000).contains(&rest), "{rest}");
+        drop(granted);
+        assert_eq!(budget.not_granted(folder.root()), rest);
+        drop(asked);
+        assert_eq!(budget.not_granted(folder.root()), 0);
     }
 
     fn folder(free: u64, max_bytes: Option<u64>) -> (tempfile::TempDir, Folder) {
@@ -2483,6 +2572,31 @@ mod tests {
         for kind in [io::ErrorKind::StorageFull, io::ErrorKind::QuotaExceeded] {
             assert_eq!(reason(&kind.into()), FailReason::StorageFull);
         }
+    }
+
+    #[tokio::test]
+    async fn repeated_proof_pairs_do_not_free_room_for_another_transfer() {
+        let size = 4 * GROUP;
+        let mut item = file("1", "a", Some(size));
+        item.blake3 = Some("ab".repeat(32));
+        let (_dir, folder, free) = changing(size + 3 * 64);
+        let to = folder.delivery("p", "d");
+        to.prepare(std::slice::from_ref(&item)).await.unwrap();
+        let parts = to.parts(&item, false).await.unwrap().file;
+        // Separate ranges for groups 0 and 1 carry the same two proof pairs.
+        for at in [0, GROUP] {
+            let data = Bytes::from(vec![1; GROUP as usize]);
+            parts
+                .write(at, data, vec![(0, [1; 64]), (64, [2; 64])])
+                .await
+                .unwrap();
+        }
+        free.store(2 * GROUP + 64, Ordering::Relaxed);
+        assert!(
+            !fits(&folder, 1).await,
+            "two groups and one pair still need room"
+        );
+        parts.discard().await;
     }
 
     #[tokio::test]
