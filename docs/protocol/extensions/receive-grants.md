@@ -316,7 +316,9 @@ If the VPN answers first, the sender can also close the local path before the re
 then asks as `not_local`. With two computers at home that both run Tailscale, this happened to about
 one in ten deliveries of a newly started sender ([#181](https://github.com/Today20092/peerdrop/issues/181)).
 So a sender SHOULD keep to a local path that is not much slower. In the Rust library a `Node` with
-the feature `unstable-receive-grants` lets it be 15 ms slower.
+the feature `unstable-receive-grants` gives a local path a 15 ms head start. IPv6 gets another
+3 ms, and switching between direct paths takes a gain of at least 5 ms after both adjustments.
+So an IPv4 local path can replace an IPv6 VPN path when it is up to 7 ms slower.
 
 **From anywhere** needs no local path. The screen MUST say in plain words, before the person says
 yes:

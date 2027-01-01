@@ -22,10 +22,14 @@ fn only_receive_grants_bring_the_unstable_part_of_iroh() {
         assert!(said.starts_with("iroh v"), "{said}");
         said.contains(r#"iroh feature "unstable-"#)
     };
-    assert!(
-        !uses(&["--workspace"]),
-        "see cargo tree -e features -i iroh"
-    );
+    assert!(!uses(&["-p", "peerdrop"]));
+    // GitHub builds the whole workspace. A library-only build can lack other crates offline.
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+        assert!(
+            !uses(&["--workspace"]),
+            "see cargo tree -e features -i iroh"
+        );
+    }
     assert!(uses(&[
         "-p",
         "peerdrop",

@@ -15,7 +15,7 @@ use iroh::endpoint::transports::{
 
 use crate::lan::Lan;
 
-/// What a local path may be slower. It has to cover `SWITCH`, `IPV6` and a busy
+/// The local path's head start. It has to cover `SWITCH`, `IPV6` and a busy
 /// local network: between two computers at home it took up to 7 ms under a
 /// transfer at full speed, and Tailscale 2 to 4 ms. It stays small because a
 /// private address can also be far away, in the VPN of a company.
@@ -130,6 +130,10 @@ mod tests {
                 }
             }
         }
+        // Against IPv6, 15 ms less its 3 ms head start and 5 ms to switch leaves 7 ms.
+        let paths = |ms| [(TAILSCALE6, 2), (LAN, ms)];
+        assert_eq!(after(Some(TAILSCALE6), &paths(9)), LAN);
+        assert_eq!(after(Some(TAILSCALE6), &paths(10)), TAILSCALE6);
     }
 
     #[test]
