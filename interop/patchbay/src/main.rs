@@ -216,11 +216,13 @@ async fn run(bin: &Path, case: &str) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    patchbay::init_userns()?;
     let case = std::env::args().nth(1).context("missing case")?;
-    let bin = fs::canonicalize("target/debug/peerdrop")?;
     let dir = tempfile::tempdir()?;
+    // The mapped uid may not be able to traverse the runner's home.
+    let bin = dir.path().join("peerdrop");
+    fs::copy("target/debug/peerdrop", &bin).context("stage CLI")?;
     std::env::set_current_dir(dir.path())?;
+    patchbay::init_userns()?;
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
