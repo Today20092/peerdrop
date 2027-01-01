@@ -1,58 +1,81 @@
-//! Work in progress: this crate cannot transfer files yet.
+//! Direct, single-use file exchanges with AlterSend 2.2.0. See the crate README.
+//! The sender hosts a fresh [Code]. The receiver joins and asks its [Host].
+//! Possession of the code proves neither a person's name nor a PeerDrop pairing.
+//! AlterSend supplies no content hash. Never delete originals based on a receipt.
+#![cfg(not(target_family = "wasm"))]
 
-use std::{fmt, str::FromStr};
+mod code;
+mod network;
+mod receive;
+mod send;
+mod wire;
 
-/// An AlterSend join code. Treat its contents as a secret.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Code([u8; 32]);
+pub use code::{Code, InvalidCode};
+pub use network::Network;
+pub use receive::{Host, Offer, ReceiveReport};
+pub use send::{SendReport, Sent};
 
-/// The supplied text is not an AlterSend join code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InvalidCode;
+use peerdrop::wire::{DeclineReason, FailReason};
+use peerdrop::{Cancel, Event, Events};
+use std::time::Duration;
+use tokio::time::timeout;
 
-impl fmt::Display for InvalidCode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("invalid AlterSend join code")
+type Result<T> = std::result::Result<T, Error>;
+
+/// Fixed diagnostics only. Neither peer text nor local I/O errors escape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    #[error("invalid or unsupported files")]
+    Invalid,
+    #[error("no direct connection with a peer proving the code")]
+    NoDirectPath,
+    #[error("the connection ended")]
+    Disconnected,
+    #[error("invalid AlterSend message")]
+    Protocol,
+    #[error("the peer did not answer in time")]
+    Timeout,
+    #[error("cancelled")]
+    Cancelled,
+    #[error("declined: {0:?}")]
+    Declined(DeclineReason),
+    #[error("source changed or could not be read")]
+    Source,
+    #[error("destination failed: {0:?}")]
+    NotSaved(FailReason),
+}
+
+const IDLE: Duration = Duration::from_secs(30);
+const CONSENT: Duration = Duration::from_secs(180);
+
+async fn wait<T>(
+    cancel: &Cancel,
+    limit: Duration,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => Err(Error::Cancelled),
+        done = timeout(limit, work) => done.map_err(|_| Error::Timeout)?,
     }
 }
 
-impl std::error::Error for InvalidCode {}
-
-impl FromStr for Code {
-    type Err = InvalidCode;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let mut bytes = [0; 32];
-        hex::decode_to_slice(text, &mut bytes).map_err(|_| InvalidCode)?;
-        Ok(Self(bytes))
-    }
+struct Progress<'a> {
+    events: &'a Events,
+    done: u64,
+    total: Option<u64>,
 }
 
-impl Code {
-    /// Reveal the code for sharing with the other participant.
-    #[must_use]
-    pub fn expose(&self) -> String {
-        hex::encode(self.0)
-    }
-}
-
-impl fmt::Debug for Code {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Code(…)")
+impl Progress<'_> {
+    fn add(&mut self, bytes: usize) {
+        self.done += bytes as u64;
+        self.events.emit(Event::Progress {
+            done: self.done,
+            total: self.total,
+        });
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::Code;
-
-    #[test]
-    fn code_is_checked_and_redacted() {
-        let text = "12".repeat(32);
-        let code: Code = text.parse().expect("valid code");
-        assert_eq!(code.expose(), text);
-        assert!(!format!("{code:?}").contains(&text));
-        assert!("12".parse::<Code>().is_err());
-        assert!("zz".repeat(32).parse::<Code>().is_err());
-    }
-}
+mod tests;
