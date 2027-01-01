@@ -616,6 +616,9 @@ async def say_cancel(control, transfer):
     await control.send({"type": "cancel", "transfer_id": transfer, "reason": "user_cancelled"})
 
 
+PEERS = weakref.WeakSet()  # of this process
+
+
 class Peer:
     def __init__(self, endpoint, store: Store, report=lambda event: None):
         self.endpoint, self.store, self.report = endpoint, store, report
@@ -677,6 +680,7 @@ class Peer:
         self._stopping = weakref.WeakSet()  # the stops of each transfer that runs over v2
         self.serving = set()
         self._stops = {}  # token id -> set when that token is revoked
+        PEERS.add(self)
         self._room_held = {}  # transfer -> its drive, and `held` of `Incoming`
         self._nearby = {}  # peer -> when it was last on a local path
         self._local = weakref.WeakSet()  # the connections that had one, open or closed again
@@ -1390,6 +1394,11 @@ class Peer:
 
     def _still_to_write(self, drive) -> int:
         return sum(sum(held.values()) for on, held in self._room_held.values() if on == drive)
+
+    @staticmethod
+    def _process_writes(drive) -> int:
+        """What every peer of this process may still write on a drive."""
+        return sum(peer._still_to_write(drive) for peer in PEERS)
 
     def _fits(self, root, held) -> bool:
         need = sum(held.values())

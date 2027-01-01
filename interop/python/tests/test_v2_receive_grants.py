@@ -25,6 +25,7 @@ def home(tmp_path, monkeypatch):
     (tmp_path / "me").mkdir()
     for name in "HOME", "USERPROFILE":
         monkeypatch.setenv(name, str(tmp_path / "me"))
+    monkeypatch.setattr(trust, "_account_home", lambda: None)
 
 
 @asynccontextmanager
@@ -179,7 +180,7 @@ def test_not_covered_asks_and_says_why(tmp_path, what):
             elif what == "unreadable":
                 (host.grants.folder / f"uses-{guest.peer.id}.json").unlink()
             elif what == "paused":
-                host.grants.set(paused=True)
+                host.grants.pause()
             else:
                 host.grants.revoke(guest.peer.id)
             assert statuses(await push(guest.peer, host.link, [sent], delivery="d1")) == {"saved"}
@@ -268,7 +269,7 @@ def test_it_stops_what_runs(tmp_path, monkeypatch, how):
             if how == "revoked":
                 host.grants.revoke(id)
             elif how == "paused":
-                host.grants.set(paused=True)
+                host.grants.pause()
             elif how == "replaced":
                 host.grants.make(id, host.drop, "never")
             elif how == "ended":
@@ -298,7 +299,7 @@ def test_it_stops_what_runs(tmp_path, monkeypatch, how):
     run(go())
 
 
-@pytest.mark.parametrize("how", ["revoked", "unpaired", "not_local", "free_space"])
+@pytest.mark.parametrize("how", ["revoked", "unpaired", "not_local", "free_space", "folder", "clock", "file_size"])
 def test_it_ends_just_before_accept(tmp_path, monkeypatch, how):
     """The use is given back, and the person is asked about this same offer. Nobody is, if the pairing
     ended."""
@@ -312,6 +313,13 @@ def test_it_ends_just_before_accept(tmp_path, monkeypatch, how):
                     counted.extend(uses(host, guest))
                     if how == "not_local":
                         not_local(monkeypatch)
+                    elif how == "folder":
+                        host.grants.states.append(host.drop)  # one that no grant takes any more
+                    elif how == "clock":
+                        now = trust._now() - 1000
+                        monkeypatch.setattr(trust, "_now", lambda: now)
+                    elif how == "file_size":  # a new grant, which does not cover it either
+                        host.grants.make(guest.peer.id, host.drop, "never", file_size=1)
                     elif how == "free_space":
                         host.peer.free = lambda path: 0 if path.samefile(host.drop) else 100
                     else:
@@ -349,7 +357,7 @@ def test_space_drops_below_the_floor_before_accept(tmp_path):
     async def go():
         async with granted(tmp_path) as (host, guest):
             host.grants.set(must_stay_free=100)
-            free = iter([105])
+            free = iter([105, 105])  # for the look, and for the reservation
             host.peer.free = lambda _: next(free, 104)
             out = await push(guest.peer, host.link, [source(tmp_path)])
             assert statuses(out) == {"saved"} and why(host) == ["free_space"]
@@ -387,7 +395,7 @@ def test_a_persons_yes_ends_the_grant_for_that_delivery(tmp_path, monkeypatch):
             files = [source(tmp_path), source(tmp_path, "big.bin", os.urandom(2_000_000))]
             sending = asyncio.create_task(push(guest.peer, host.link, files, delivery="d1"))
             await asyncio.wait_for(reached.wait(), 20)
-            host.grants.set(paused=True)
+            host.grants.pause()
             await asyncio.wait_for(sending, 20)
             # The person takes nothing of the rest but says yes: a file fails, as it hangs again.
             second = asyncio.create_task(push(guest.peer, host.link, files, delivery="d1"))
@@ -397,7 +405,7 @@ def test_a_persons_yes_ends_the_grant_for_that_delivery(tmp_path, monkeypatch):
             await asyncio.wait_for(second, 20)
             host.peer.cancelled.clear()
             more.set()
-            host.grants.set(paused=False)
+            host.grants.pause(False)
             await host.stop()
             await host.start()
             host.peer.receive_grants = True
@@ -548,6 +556,7 @@ TAKES = """
 import sys
 from pathlib import Path
 from peerdrop_py.v2 import trust
+trust._account_home = lambda: None
 items = [{"id": "1", "kind": "file", "path": "a", "size": 1}]
 asked = trust.Asked(sys.argv[3], items, 1, True, True, "nobody", True, lambda _: 100, lambda _: 0)
 said = trust.Trust(Path(sys.argv[1])).grants.take(sys.argv[2], asked)
@@ -612,6 +621,111 @@ def test_other_processes_hold_their_room(store):
     assert isinstance(fits, trust.Running)
     fits.release()
     running.release()
+
+
+def test_all_that_this_process_writes_holds_its_room(tmp_path):
+    """Also what another peer object in it receives, and what a person accepted there."""
+
+    async def go():
+        async with granted(tmp_path) as (host, guest):
+            file = source(tmp_path)
+            drive = host.drop.stat().st_dev
+            guest.peer._room_held["x"] = drive, {"1": 96}
+            host.peer.free = lambda _: 100
+            await push(guest.peer, host.link, [file])
+            guest.peer._room_held["x"] = drive, {"1": 95}
+            await push(guest.peer, host.link, [file])
+            guest.peer._room_held.clear()
+            assert why(host) == ["free_space"] and dropped(host) == {"a.txt": b"hello"}
+
+    run(go())
+
+
+def test_a_free_retry_needs_room_for_every_item(tmp_path, monkeypatch):
+    async def go():
+        reached, more = sticks(monkeypatch)
+        async with granted(tmp_path) as (host, guest):
+            files = [source(tmp_path), source(tmp_path, "big.bin", b"b" * 200_000)]
+            sending = asyncio.create_task(push(guest.peer, host.link, files, delivery="d1"))
+            await asyncio.wait_for(reached.wait(), 20)
+            await until(lambda: (host.drop / "a.txt").exists())
+            host.grants.pause()
+            await asyncio.wait_for(sending, 20)
+            more.set()
+            host.grants.pause(False)
+            host.peer.free, host.to_offers = lambda _: 200_004, "no"
+            await push(guest.peer, host.link, files, delivery="d1")
+            host.peer.free = lambda _: 200_005
+            assert statuses(await push(guest.peer, host.link, files, delivery="d1")) == {"saved"}
+            assert why(host) == ["free_space"] and len(uses(host, guest)) == 1
+
+    run(go())
+
+
+@pytest.mark.parametrize("how", ["missing", "failed"])
+def test_lost_settings_come_back_only_by_pausing_or_turning_on(store, how):
+    grants, peer = store
+    file = grants.folder / "settings.json"
+    path = grants._read(f"grant-{peer}")["folder"]["path"]
+
+    def lose():
+        file.unlink() if how == "missing" else file.write_text("{", "utf-8")
+
+    lose()
+    before = {f.name: f.read_bytes() for f in grants.folder.iterdir()}
+    assert asks(grants, peer) == "unreadable"
+    for act in (
+        lambda: grants.make(peer, path, "never"),
+        lambda: grants.set(must_stay_free=1),
+        lambda: grants.pause(False),
+    ):
+        with pytest.raises(trust.SettingsLost):
+            act()
+    assert {f.name: f.read_bytes() for f in grants.folder.iterdir()} == before
+    grants.pause()
+    assert grants._settings() == trust.SETTINGS | {"paused": True}
+    lose()
+    grants.pause(False, lost=True)
+    assert grants._settings() == trust.SETTINGS
+    lose()
+    grants.revoke(peer)
+    assert grants._read(f"grant-{peer}")["revoked"]
+
+
+def test_an_end_that_passed_is_noted_beside_another_word(store, monkeypatch):
+    grants, peer = store
+    grants.make(peer, grants._read(f"grant-{peer}")["folder"]["path"], trust._now() + trust.DAY)
+    later = trust._now() + 2 * trust.DAY
+    grants.pause()
+    real = trust._now
+    monkeypatch.setattr(trust, "_now", lambda: later)
+    settings = (grants.folder / "settings.json").read_bytes()
+    (grants.folder / "settings.json").unlink()
+    assert asks(grants, peer) == "unreadable" and not grants._read(f"grant-{peer}")["ended"]
+    (grants.folder / "settings.json").write_bytes(settings)
+    assert asks(grants, peer) == "paused"
+    monkeypatch.setattr(trust, "_now", real)
+    grants.pause(False)
+    assert asks(grants, peer) == "ended"
+
+
+def test_both_homes_are_refused(tmp_path, monkeypatch, store):
+    grants, peer = store
+    login = tmp_path / "login"
+    (login / ".config").mkdir(parents=True)
+    (login / "inbox").mkdir()
+    monkeypatch.setattr(trust, "_account_home", lambda: str(login))
+    for folder in login, login / ".config", tmp_path / "me", tmp_path:
+        with pytest.raises(ValueError):
+            grants.make(peer, folder, "never")
+    grants.make(peer, login / "inbox", "never")
+    for name in "HOME", "USERPROFILE":
+        monkeypatch.setenv(name, str(tmp_path / "gone"))
+    grants.make(peer, tmp_path / "me", "never")  # no home any more
+    monkeypatch.setattr(trust, "_account_home", lambda: None)
+    with pytest.raises(ValueError):
+        grants.make(peer, tmp_path / "me", "never")
+    assert asks(grants, peer) == "folder"
 
 
 def test_a_use_that_counted_some_items_makes_no_retry_free(store):

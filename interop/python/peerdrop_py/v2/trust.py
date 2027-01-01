@@ -15,8 +15,9 @@ import sys
 import time
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import ClassVar
 
 from .. import rules
 from .code import Records, _try_lock, _unlock, whole
@@ -226,6 +227,33 @@ class Folder:
         os.close(self.fd)
 
 
+class SettingsLost(ValueError):
+    """There are grants, and the settings for all of them are missing or cannot be read. Nothing was
+    written."""
+
+    def __init__(self):
+        super().__init__("the settings of all grants are lost: pause all grants, or turn them on, to store them anew")
+
+
+def _account_home() -> str | None:
+    """The home folder of this account, whatever the environment says."""
+    if sys.platform != "win32":
+        import pwd
+
+        with suppress(KeyError):
+            return pwd.getpwuid(os.getuid()).pw_dir
+        return None
+    path = ctypes.create_unicode_buffer(260)
+    ask = ctypes.windll.shell32.SHGetFolderPathW
+    return path.value if ask(None, 0x28, None, 0, path) == 0 else None  # CSIDL_PROFILE
+
+
+def _homes() -> list[Path]:
+    """The home folders that exist: the one from the environment, and the one of the account."""
+    told = os.environ.get("USERPROFILE" if os.name == "nt" else "HOME"), _account_home()
+    return [Path(home).resolve() for home in told if home and Path(home).is_absolute() and Path(home).is_dir()]
+
+
 def refused(folder: Path, states) -> bool:
     """Whether new files in this resolved folder could change how the computer behaves (G7). `states`:
     the folders where PeerDrop and the app keep their state. It goes by the folders and not by the
@@ -235,32 +263,32 @@ def refused(folder: Path, states) -> bool:
         """Whether `high` is `low` or one of its parents."""
         return any(os.path.samefile(at, high) for at in (low, *low.parents))
 
-    home = Path(os.path.expanduser("~"))
-    if not home.is_absolute():
-        return True  # nobody knows the home folder
-    home = home.resolve(strict=True)
-    if folder == folder.parent or folder.stat().st_dev != folder.parent.stat().st_dev:
+    homes = _homes()
+    if not homes or any(above(home, folder) for home in homes):
         return True
-    if above(home, folder):
+    if folder == folder.parent or folder.stat().st_dev != folder.parent.stat().st_dev:
         return True
     for state in states:
         state = Path(state).resolve(strict=True)
         if above(state, folder) or above(folder, state):
             return True
-    at = next((at for at in folder.parents if os.path.samefile(at, home)), None)
-    below = folder.relative_to(at).parts if at else ()
     system = {"darwin": "library", "win32": "appdata"}.get(sys.platform)
-    return any(name.startswith(".") for name in below) or [n.lower() for n in below[:1]] == [system]
+    for at in folder.parents:
+        if any(os.path.samefile(at, home) for home in homes):
+            below = folder.relative_to(at).parts
+            if any(name.startswith(".") for name in below) or below[0].lower() == system:
+                return True
+    return False
 
 
 @dataclass
 class Asked:
-    """An offer as a grant looks at it. `items`: all of it, as they would be applied. `needed`: bytes
-    still to write, including temporary files. `whole`: whether the receiver can take every item. `every`:
+    """An offer as a grant looks at it. `items`: all of it, as they would be applied. `needed`: the bytes
+    of every item, and of temporary files. `whole`: whether the receiver can take every item. `every`:
     whether it names every item of its delivery. `by`: who accepted
     this delivery before, "nobody", "grant" or "person". `local`: whether a local path is open now.
-    `free` tells the room on the drive of a folder, and `writing` what this process may still write
-    on a drive."""
+    `free` tells the room on the drive of a folder, and `writing` what this whole process may
+    still write on a drive."""
 
     delivery: str
     items: list[dict]
@@ -319,12 +347,12 @@ class Grants(Records):
     grant back: `grant-PEER`, and `uses-PEER`, which outlives it. `settings` holds for all of them."""
 
     kind = "grants"
+    own: ClassVar[dict[str, Running]] = {}  # what runs in this process, in every home
 
     def __init__(self, home, trust: Trust):
         super().__init__(home)
         self.trust = trust
         self.states = [home]  # an app adds its own state folder (G7)
-        self.own: dict[str, Running] = {}
 
     # What the person does. Only this makes, changes or ends a grant.
 
@@ -340,6 +368,7 @@ class Grants(Records):
             raise ValueError("a grant ends at a later time, or never")
         if limits.keys() - LIMITS.keys() or not all(_count(n) and n for n in limits.values()):
             raise ValueError("not a limit of a grant")
+        settings = self._settings_or_lost()
         self._locks_out()
         opened = Folder(Path(folder).resolve(strict=True))
         try:
@@ -347,14 +376,13 @@ class Grants(Records):
                 raise ValueError("no grant can be given for this folder")
         finally:
             opened.close()
+        self._write("settings", settings)  # before the grant: without them it covers nothing
         # Uses belong to the peer and stay. Times from a clock that was wrong are moved to now (G5).
         uses: dict = {"v": 1, "last_use_ms": 0, "uses": []}
         if self._read(f"uses-{peer}") is not None:
             uses = self._uses(peer)
         moved = [use | {"at_ms": min(use["at_ms"], now)} for use in uses["uses"]]
         self._write(f"uses-{peer}", uses | {"last_use_ms": min(uses["last_use_ms"], now), "uses": moved})
-        if self._read("settings") is None:
-            self._write("settings", SETTINGS)
         grant = {
             "v": 1, "id": secrets.token_hex(8), "paired": pairing["paired"], "made_ms": now,
             "ends": ends, "ended": False, "revoked": False, "routes": "local", "folder": opened.kept,
@@ -370,12 +398,24 @@ class Grants(Records):
             self._write(f"grant-{peer}", grant | {"revoked": True})
 
     @whole
-    def set(self, **settings):
-        """`paused` stops all grants until the person turns them on again. `must_stay_free`: the bytes
-        that stay free on a drive."""
-        new = (self._settings() if self._read("settings") is not None else SETTINGS) | settings
-        self._known_settings(new)
-        self._write("settings", new)
+    def set(self, *, must_stay_free: int):
+        """The bytes that stay free on a drive."""
+        if not _count(must_stay_free):
+            raise ValueError("not a number of bytes")
+        self._write("settings", self._settings_or_lost() | {"must_stay_free": must_stay_free})
+
+    @whole
+    def pause(self, paused: bool = True, *, lost=False):
+        """Stops all grants until the person turns them on again. This alone stores settings that were
+        lost anew. To turn grants on then needs `lost`: first tell the person that a pause from before
+        is lost, and that every grant will count."""
+        try:
+            settings = self._settings_or_lost()
+        except SettingsLost:
+            if not paused and not lost:
+                raise
+            settings = SETTINGS
+        self._write("settings", settings | {"paused": paused})
 
     # What is stored. A record that is missing, or that this program does not know, raises.
 
@@ -388,6 +428,15 @@ class Grants(Records):
     def _settings(self) -> dict:
         return self._known_settings(self._read("settings"))
 
+    def _settings_or_lost(self) -> dict:
+        """The settings, or those of the start while there never was a grant."""
+        try:
+            if self._read("settings") is None and not any(self.folder.glob("grant-*.json")):
+                return SETTINGS
+            return self._settings()
+        except UNREADABLE:
+            raise SettingsLost from None
+
     def _uses(self, peer) -> dict:
         found = _record(self._read(f"uses-{peer}"), {"v", "last_use_ms", "uses"})
         _check(_count(found["last_use_ms"]) and isinstance(found["uses"], list))
@@ -397,8 +446,7 @@ class Grants(Records):
             _check(_count(use["at_ms"]) and _count(use["bytes"]) and type(use["every"]) is bool)
         return found
 
-    def _grant(self, peer, now) -> dict | None:
-        """The grant as it is now. An end that has passed is noted, and no clock undoes it (G5)."""
+    def _grant(self, peer) -> dict | None:
         found = self._read(f"grant-{peer}")
         if found is None:
             return None
@@ -411,10 +459,13 @@ class Grants(Records):
         folder = found["folder"]
         _check(folder.keys() == {"path", "number", "born"} and Path(folder["path"]).is_absolute())
         _check(_count(folder["number"]) and type(folder["born"]) in (int, float))
-        if not found["ended"] and found["ends"] != "never" and found["ends"] <= now:
-            found["ended"] = True
-            self._write(f"grant-{peer}", found)
         return found
+
+    def _note_end(self, peer, grant, now):
+        """Stores that an end has passed, so that no clock undoes it (G5)."""
+        if not grant["ended"] and grant["ends"] != "never" and grant["ends"] <= now:
+            grant["ended"] = True
+            self._write(f"grant-{peer}", grant)
 
     def _locks_out(self):
         """Raises on a drive that says "locked" although nothing is. Call it with the lock."""
@@ -459,40 +510,51 @@ class Grants(Records):
 
     # What a grant decides.
 
-    def _stands(self, peer, grant, settings) -> str | None:
-        """The first word of G3 that holds also for what runs."""
+    def _stands(self, peer, grant, settings, now) -> str | None:
+        """The first word of G3 that holds also for what runs. Everything was read by then."""
+        pairing = self.trust.paired(peer)
+        self._note_end(peer, grant, now)
         if settings["paused"]:
             return "paused"
         if grant["revoked"]:
             return "revoked"
-        pairing = self.trust.paired(peer)
         if not pairing or pairing["paired"] != grant["paired"]:
             return "pairing_ended"
         return "ended" if grant["ended"] else None
 
-    def _room(self, asked, folder, running, settings, needed) -> bool:
+    def _room(self, asked, folder, running, settings, besides) -> bool:
+        """Whether enough room stays, without what `besides` holds already."""
         room = asked.free(folder.root)
-        still = asked.writing(folder.drive) + sum(
-            run["bytes"] for name, run in running.items()
-            if run["drive"] == folder.drive and not (name in self.own and self.own[name].counted)
-        )  # fmt: skip
-        return room < UNKNOWN_ROOM and room - still - needed >= settings["must_stay_free"]
+        here = [run for run in self.own.values() if run.folder.drive == folder.drive and not run.counted]
+        others = (run for name, run in running.items() if run["drive"] == folder.drive and name not in self.own)
+        still = asked.writing(folder.drive) + sum(run.asked.needed for run in here if run is not besides)
+        still += sum(run["bytes"] for run in others)
+        return room < UNKNOWN_ROOM and room - still - asked.needed >= settings["must_stay_free"]
 
     def gone(self, run: Running) -> str | None:
         try:
             with self.lock:
-                now = self._grant(run.peer, _now())
-                _check(now)
-                assert now
-                settings = self._settings()
-                if why := self._stands(run.peer, now, settings):
+                grant, settings = self._grant(run.peer), self._settings()
+                _check(grant)
+                assert grant
+                if why := self._stands(run.peer, grant, settings, _now()):
                     return why
-                if now["id"] != run.grant["id"]:
+                if grant["id"] != run.grant["id"]:
                     return "revoked"
-                # Just before accept this delivery is already in the receiver's reservations.
-                if not run.sent and not self._room(run.asked, run.folder, self._running(), settings, 0):
-                    return "free_space"
                 return None
+        except UNREADABLE:
+            return "unreadable"
+
+    def again(self, run: Running, local: bool) -> str | None:
+        """The whole check once more, just before `accept` (G6). A word of G3, if it does not hold now."""
+        try:
+            with self.lock:
+                found = self._look(run.peer, replace(run.asked, local=local), run)
+                if found is None or isinstance(found, str):
+                    return found or "revoked"
+                grant, *_, folder = found
+                folder.close()
+                return "revoked" if grant["id"] != run.grant["id"] else None
         except UNREADABLE:
             return "unreadable"
 
@@ -506,13 +568,35 @@ class Grants(Records):
             return "unreadable"
 
     def _take(self, peer, asked) -> Running | str | None:
+        found = self._look(peer, asked)
+        if found is None or isinstance(found, str):
+            return found
+        grant, uses, counting, free, folder = found
+        run = None
+        try:
+            run = Running(self, peer, grant, folder, asked)
+            if not free:
+                now, size = _now(), sum(item["size"] for item in asked.items)
+                use = {"delivery": asked.delivery, "at_ms": now, "bytes": size, "every": asked.every}
+                self._write(f"uses-{peer}", uses | {"last_use_ms": now, "uses": [*counting, use]})
+                run.use = use
+            return run
+        except BaseException:
+            (run.release if run else folder.close)()
+            raise
+
+    def _look(self, peer, asked, run: Running | None = None) -> tuple | str | None:
+        """Goes through the rows of G3. What `run` took already does not count against itself."""
         now = _now()
-        grant = self._grant(peer, now)
+        grant = self._grant(peer)
         if not grant or not self.trust.paired(peer):
             return None
         self._locks_out()
         settings, uses, running = self._settings(), self._uses(peer), self._running()
-        if why := self._stands(peer, grant, settings):
+        if run:
+            running.pop(run.file.name, None)
+            uses = self._without(uses, run.use)
+        if why := self._stands(peer, grant, settings, now):
             return why
         if now < max(grant["made_ms"], uses["last_use_ms"]):
             return "clock"
@@ -530,34 +614,24 @@ class Grants(Records):
         size = sum(item["size"] for item in asked.items)
         # A use that counted only some items of the delivery makes no later retry free (G4).
         free = asked.by == "grant" and any(u["delivery"] == asked.delivery and u["every"] for u in counting)
+        free = free or bool(run and not run.use)
         if not free and len(counting) >= grant["daily_deliveries"]:
             return "daily_deliveries"
         if not free and sum(use["bytes"] for use in counting) + size > grant["daily_bytes"]:
             return "daily_bytes"
-        deliveries = [run["delivery"] for run in running.values() if run["peer"] == peer]
+        deliveries = [other["delivery"] for other in running.values() if other["peer"] == peer]
         if len(deliveries) >= grant["at_once"] or asked.delivery in deliveries:
             return "at_once"
         if not (folder := self._folder(grant["folder"], asked.items)):
             return "folder"
-        run = None
+        why: str | None = "free_space"
         try:
-            if not self._room(asked, folder, running, settings, asked.needed):
-                return "free_space"
-            if not asked.local:
-                return "not_local"
-            run = Running(self, peer, grant, folder, asked)
-            if not free:
-                use = {"delivery": asked.delivery, "at_ms": now, "bytes": size, "every": asked.every}
-                self._write(f"uses-{peer}", uses | {"last_use_ms": now, "uses": [*counting, use]})
-                run.use = use
-            return run
-        except BaseException:
-            if run:
-                run.release()
-            raise
+            if self._room(asked, folder, running, settings, run):
+                why = None if asked.local else "not_local"
         finally:
-            if not run:
+            if why:
                 folder.close()
+        return why or (grant, uses, counting, free, folder)
 
     def _folder(self, kept, items) -> Folder | None:
         """The folder of a grant, opened, if it is still the same and no grant refuses it (G7)."""
@@ -577,9 +651,11 @@ class Grants(Records):
 
     @whole
     def give_back(self, peer: str, use: dict):
-        """Takes back what `take` counted. The time of a use may have been moved since."""
-        uses = self._uses(peer)
-        same = [n for n, u in enumerate(uses["uses"]) if u | {"at_ms": use["at_ms"]} == use]
-        if same:
-            del uses["uses"][same[-1]]
-            self._write(f"uses-{peer}", uses)
+        """Takes back what `take` counted."""
+        self._write(f"uses-{peer}", self._without(self._uses(peer), use))
+
+    @staticmethod
+    def _without(uses: dict, use: dict | None) -> dict:
+        """Without one use. Its time may have been moved since."""
+        same = [n for n, u in enumerate(uses["uses"]) if use and u | {"at_ms": use["at_ms"]} == use]
+        return uses | {"uses": [u for n, u in enumerate(uses["uses"]) if n not in same[-1:]]}

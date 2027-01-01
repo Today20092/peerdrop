@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 from jsonschema import Draft202012Validator
 from peerdrop_py.v2 import code, trust
+from peerdrop_py.v2.offer import acceptable
 from peerdrop_py.v2.receive import Serving
 
 PAGE = Path(__file__).resolve().parents[3] / "docs/protocol/extensions/receive-grants.md"
@@ -43,6 +44,7 @@ class Played:
         self.inbox.mkdir(parents=True)
         for name in "HOME", "USERPROFILE":
             monkeypatch.setenv(name, str(tmp_path / "me"))
+        monkeypatch.setattr(trust, "_account_home", lambda: None)
         monkeypatch.setattr(trust, "_now", lambda: s["now_ms"])
         self.trust = trust.Trust(self.home)
         if "paired_ms" in s:
@@ -77,6 +79,9 @@ class Played:
             self.grants.states.append(self.inbox)
         if s["store"] == "failed":
             (self.grants.folder / f"uses-{PEER}.json").write_text("{", "utf-8")
+        elif s["store"] in ("no_uses", "no_settings"):
+            name = f"uses-{PEER}" if s["store"] == "no_uses" else "settings"
+            (self.grants.folder / f"{name}.json").unlink()
         elif s["store"] == "no_lock":
             for module in trust, code:
                 monkeypatch.setattr(module, "_try_lock", lambda fd: None)
@@ -86,8 +91,9 @@ class Played:
         every = not here or here == {item["id"] for item in items}
         free = s.get("free_bytes", trust.UNKNOWN_ROOM)
         needed = sum(item.get("size", 0) for item in items)
+        whole = all(acceptable(item, {"max_path_bytes": 4096}) for item in items)
         return trust.Asked(
-            delivery, items, needed, True, every, by, s["local_path"] == "now",
+            delivery, items, needed, whole, every, by, s["local_path"] == "now",
             lambda root: free, lambda drive: s["still_to_write"],
         )  # fmt: skip
 
@@ -131,6 +137,9 @@ def test_case(tmp_path, monkeypatch, case):
     played = Played(tmp_path, monkeypatch, merge(TABLE["base"], case["change"]))
     try:
         assert played.decide() == (case["result"], case.get("why"), case.get("costs"))
+        if case.get("notes_end"):
+            stored = played.grants._read(f"grant-{PEER}")
+            assert stored and stored["ended"]
     finally:
         for run in list(played.others.own.values()):
             run.release()
@@ -156,7 +165,12 @@ def test_a_peer_can_be_sent_every_item():
 
 
 def test_refused_folders(tmp_path, monkeypatch):
-    for name in [FOLDERS["home"], FOLDERS["state"], *(case["folder"] for case in FOLDERS["cases"])]:
+    for name in [
+        FOLDERS["home"],
+        FOLDERS["state"],
+        FOLDERS.get("account_home", "/"),
+        *(case["folder"] for case in FOLDERS["cases"]),
+    ]:
         if name != "/" and name not in FOLDERS["links"]:
             (tmp_path / name).mkdir(parents=True, exist_ok=True)
     for link, target in FOLDERS["links"].items():
@@ -167,5 +181,7 @@ def test_refused_folders(tmp_path, monkeypatch):
     home, state = tmp_path / FOLDERS["home"], tmp_path / FOLDERS["state"]
     for name in "HOME", "USERPROFILE":
         monkeypatch.setenv(name, str(home))
+    account = FOLDERS.get("account_home")
+    monkeypatch.setattr(trust, "_account_home", lambda: account and str(tmp_path / account))
     said = {case["folder"]: trust.refused((tmp_path / case["folder"]).resolve(), [state]) for case in FOLDERS["cases"]}
     assert said == {case["folder"]: case["refused"] for case in FOLDERS["cases"]}

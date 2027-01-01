@@ -572,7 +572,7 @@ class Serving:
         first = None if known else (place, marks, snapshot)
         shown = offer
         if self._may_be_granted(token):
-            who, grant = await self._granted(offer, delivery, wanted, take, known)
+            who, grant = await self._granted(offer, delivery, wanted, known)
             if who == "cancelled":
                 return None  # dropped, and not answered (§6.7, rule 4)
             if isinstance(grant, Running):
@@ -630,18 +630,19 @@ class Serving:
     def _ranges(self, item) -> bool:
         return self.negotiated.has("bao_ranges") and Fetch.can_take(item)
 
-    async def _granted(self, offer, delivery, wanted, take, known) -> tuple:
+    async def _granted(self, offer, delivery, wanted, known) -> tuple:
         """What ended this: "cancelled" by the sender, or else with the answer of `Grants.take`."""
         peer = self.peer
-        needed = sum(i.get("size", 0) for i in take)
-        needed += sum(bao.outboard_len(i["size"]) for i in take if self._ranges(i))
+        # Of every item, also one that was saved before (G3).
+        needed = sum(i.get("size", 0) for i in wanted)
+        needed += sum(bao.outboard_len(i["size"]) for i in wanted if self._ranges(i))
 
         def decide():
             by = known.get("by", "person") if known else "nobody"
             whole = len(wanted) == len(offer["items"])
             every = not known or len(known["items"]) == len(offer["items"])
             local = route.local_now(self.conn)
-            asked = Asked(delivery, wanted, needed, whole, every, by, local, peer.free, peer._still_to_write)
+            asked = Asked(delivery, wanted, needed, whole, every, by, local, peer.free, peer._process_writes)
             return peer.trust.grants.take(self.from_id, asked)
 
         if (grant := decide()) != "not_local":
@@ -792,16 +793,13 @@ class Serving:
             return frames.HASHING if mute else frames.DATA
 
         key, who, tasks = object(), "done", []
+        if grant:  # before its bytes are held, as the check counts them itself
+            if why := grant.grants.again(grant, route.local_now(self.conn)):
+                raise NotCovered(why)
+            grant.sent = grant.counted = True  # nothing waits from here to `accept`
         if files:  # a proof alone may have no inbox
             peer._room_held[key] = root.stat().st_dev, held
         try:
-            if grant:
-                grant.counted = True
-                if why := grant.gone():
-                    raise NotCovered(why)
-                if not route.local_now(self.conn):
-                    raise NotCovered("not_local")
-                grant.sent = True  # nothing waits from here to `accept`
             if first:  # on disk before `accept` leaves, so that a retry matches after a crash
                 peer._remember(self.from_id, delivery, *first, by="grant" if grant else "person")
             spend(i["id"] for i in take)
