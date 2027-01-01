@@ -89,7 +89,7 @@ impl Bucket {
         Self::with_burst(rate, rate.unwrap_or(0))
     }
 
-    fn with_burst(rate: Option<u64>, burst: u64) -> Self {
+    pub(super) fn with_burst(rate: Option<u64>, burst: u64) -> Self {
         let burst = burst as f64;
         Self {
             rate: rate.map(|rate| rate.max(1) as f64),
@@ -105,19 +105,25 @@ impl Bucket {
 
     /// Returns once `bytes` may go.
     pub async fn take(&self, bytes: usize) {
-        let Some(rate) = self.rate else {
-            return;
-        };
-        let wait = {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let now = Instant::now();
-            let filled = state.0 + now.duration_since(state.1).as_secs_f64() * rate;
-            *state = (filled.min(self.burst) - bytes as f64, now);
-            (state.0 < 0.0).then(|| Duration::from_secs_f64(-state.0 / rate))
-        };
-        if let Some(wait) = wait {
+        if let Some(wait) = self.charge(bytes) {
             tokio::time::sleep(wait).await;
         }
+    }
+
+    /// Takes `bytes` at once. What they are over the rate, the next ones wait
+    /// for: gives how long.
+    pub(super) fn charge(&self, bytes: usize) -> Option<Duration> {
+        let rate = self.rate?;
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let filled = state.0 + now.duration_since(state.1).as_secs_f64() * rate;
+        *state = (filled.min(self.burst) - bytes as f64, now);
+        (state.0 < 0.0).then(|| Duration::from_secs_f64(-state.0 / rate))
+    }
+
+    /// Whether nothing is still to be paid for.
+    pub(super) fn ready(&self) -> bool {
+        self.charge(0).is_none()
     }
 }
 
@@ -181,6 +187,12 @@ impl DeviceRates {
 struct Counted {
     period: u64,
     bytes: u64,
+    /// The days since 1970, and the bytes of address discovery on this one.
+    /// A file from before there was any has neither.
+    #[serde(default)]
+    day: u64,
+    #[serde(default)]
+    discovery: u64,
 }
 
 /// The bytes carried in the current period, and whether its cap is reached.
@@ -197,7 +209,7 @@ impl Usage {
     pub(super) fn new(cap: Option<u64>, period: Period, clock: Clock) -> Self {
         let counted = Counted {
             period: period.at(clock()).0,
-            bytes: 0,
+            ..Counted::default()
         };
         Self {
             cap,
@@ -211,9 +223,13 @@ impl Usage {
     /// The count of the current period, with a new period started if it is time.
     fn now(&self) -> std::sync::MutexGuard<'_, Counted> {
         let mut counted = self.counted.lock().unwrap_or_else(|e| e.into_inner());
-        let period = self.period.at((self.clock)()).0;
+        let now = (self.clock)();
+        let (period, day) = (self.period.at(now).0, Period::Day.at(now).0);
         if counted.period != period {
-            *counted = Counted { period, bytes: 0 };
+            (counted.period, counted.bytes) = (period, 0);
+        }
+        if counted.day != day {
+            (counted.day, counted.discovery) = (day, 0);
         }
         counted
     }
@@ -239,6 +255,33 @@ impl Usage {
         counted.bytes < cap
     }
 
+    /// Counts bytes of address discovery, which are part of all.
+    pub(super) fn add_discovery(&self, bytes: usize) {
+        let mut counted = self.now();
+        counted.discovery = counted.discovery.saturating_add(bytes as u64);
+        drop(counted);
+        self.add(bytes);
+    }
+
+    /// Whether address discovery has something left today. It gets a twentieth
+    /// of the cap, spread over the days of the period: no flood of datagrams
+    /// uses up the cap, and one bad day ends at midnight.
+    pub(super) fn discovery_open(&self) -> bool {
+        let Some(cap) = self.cap else {
+            return true;
+        };
+        let days = match self.period {
+            Period::Day => 1,
+            Period::Month => {
+                let (month, next) = self.period.at((self.clock)());
+                let first = first_day((month / 12) as i64, (month % 12) as i64);
+                next / 86_400 - first as u64
+            }
+        };
+        let counted = self.now();
+        counted.bytes < cap && counted.discovery < cap / 20 / days
+    }
+
     /// Changes each time the cap is reached.
     pub(super) fn full(&self) -> watch::Receiver<u64> {
         self.full.subscribe()
@@ -257,6 +300,9 @@ impl Usage {
         let mut counted = self.now();
         if kept.period == counted.period {
             counted.bytes = counted.bytes.max(kept.bytes);
+        }
+        if kept.day == counted.day {
+            counted.discovery = counted.discovery.max(kept.discovery);
         }
         Ok(())
     }
@@ -405,5 +451,48 @@ mod tests {
         let later = Usage::new(Some(1000), Period::Month, Arc::new(|| DEC_2026));
         later.load(&file).unwrap();
         assert_eq!(later.state().0, 0);
+        // As a version without address discovery wrote it.
+        let period = Period::Month.at(JAN_2026).0;
+        std::fs::write(&file, format!(r#"{{"period":{period},"bytes":300}}"#)).unwrap();
+        let old = Usage::new(Some(1000), Period::Month, Arc::new(|| JAN_2026));
+        old.load(&file).unwrap();
+        assert_eq!(old.state().0, 300);
+    }
+
+    #[test]
+    fn address_discovery_gets_a_part_of_the_cap_each_day() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("usage.json");
+        let now = Arc::new(AtomicU64::new(FEB_2024));
+        let clock: Clock = {
+            let now = now.clone();
+            Arc::new(move || now.load(Ordering::Relaxed))
+        };
+        // February 2024 had 29 days: 100 bytes for each.
+        let new = || Usage::new(Some(100 * 29 * 20), Period::Month, clock.clone());
+        let usage = new();
+        usage.add_discovery(99);
+        assert!(usage.discovery_open());
+        usage.add_discovery(1);
+        assert!(!usage.discovery_open() && usage.open());
+        usage.save(&file).unwrap();
+        let again = new();
+        again.load(&file).unwrap();
+        assert!(!again.discovery_open(), "a restart gives nothing back");
+        now.store(FEB_2024 + 86_400, Ordering::Relaxed);
+        assert!(again.discovery_open(), "a new day");
+        assert_eq!(again.state().0, 100, "the month goes on");
+
+        let daily = Usage::new(Some(2000), Period::Day, clock.clone());
+        daily.add_discovery(99);
+        assert!(daily.discovery_open());
+        daily.add_discovery(1);
+        assert!(!daily.discovery_open());
+        let full = new();
+        full.add(100 * 29 * 20);
+        assert!(!full.discovery_open(), "the cap ends it too");
+        let free = Usage::new(None, Period::Month, clock);
+        free.add_discovery(usize::MAX);
+        assert!(free.discovery_open());
     }
 }
