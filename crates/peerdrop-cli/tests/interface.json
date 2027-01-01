@@ -1286,6 +1286,7 @@
     "earlier_unfinished",
     "entry_kept",
     "first_contact",
+    "grant_receiver_unknown",
     "grant_settings_lost",
     "grant_unreadable",
     "grants_off",

@@ -3290,6 +3290,63 @@ fn of_grants(a: &Machine) -> Value {
 }
 
 #[cfg(debug_assertions)]
+fn paired_as(label: &str) -> (Machine, String) {
+    let a = Machine::new();
+    for folder in ["user", "from laptop", "home"] {
+        std::fs::create_dir(a.path(folder)).unwrap();
+    }
+    let state = State::new(Files::open(a.path("home/state")).unwrap());
+    let peer = iroh::SecretKey::generate().public().to_string();
+    let link = peerdrop::link::Link::new(peer.clone(), Mode::Push);
+    state.import_paired(link, label, 1).unwrap();
+    (a, peer)
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn grant_changes_stay_visible_when_receiver_status_is_unavailable() {
+    let (a, _) = paired_as("laptop");
+    std::fs::create_dir(a.path("home/serve.lock")).unwrap();
+    let (code, made) = a.run(&[&ADD[..], &["--approved"]].concat());
+    assert_eq!(code, 0, "{made}");
+    assert_eq!(made["warnings"][0]["reason"], "grant_receiver_unknown");
+    assert_eq!(a.run(&["grant", "pause"]).0, 0);
+    let (code, resumed) = a.run(&["grant", "resume", "--approved"]);
+    assert_eq!(code, 0, "{resumed}");
+    assert_eq!(resumed["warnings"][0]["reason"], "grant_receiver_unknown");
+    assert_eq!(of_grants(&a)[0]["state"], "active");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn grant_resume_shows_a_device_whose_folder_can_return() {
+    let (a, _) = paired_as("laptop");
+    assert_eq!(a.run(&[&ADD[..], &["--approved"]].concat()).0, 0);
+    assert_eq!(a.run(&["grant", "pause"]).0, 0);
+    std::fs::rename(a.path("from laptop"), a.path("away")).unwrap();
+    let (_, preview) = a.run(&["grant", "resume"]);
+    assert_eq!(preview["grants"][0]["state"], "folder", "{preview}");
+    assert_eq!(a.run(&["grant", "resume", "--approved"]).0, 0);
+    std::fs::rename(a.path("away"), a.path("from laptop")).unwrap();
+    assert_eq!(of_grants(&a)[0]["state"], "active");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn grant_revoke_recognizes_the_same_name_as_add_even_when_it_looks_like_an_id() {
+    let label = iroh::SecretKey::generate().public().to_string();
+    let (a, peer) = paired_as(&label);
+    let add = [&ADD[..2], &[label.as_str()], &ADD[3..], &["--approved"]].concat();
+    assert_eq!(a.run(&add).0, 0);
+    let (_, reply) = a.run(&["grant", "revoke", &label]);
+    assert_eq!(reply["revoked"], true, "{reply}");
+    assert_eq!(reply["peer"], peer);
+    assert_eq!(a.run(&add).0, 0);
+    std::fs::write(a.path(&format!("home/state/paired-{peer}.json")), "{").unwrap();
+    assert_eq!(a.run(&["grant", "revoke", &peer]).1["revoked"], true);
+}
+
+#[cfg(debug_assertions)]
 #[test]
 fn a_grant_needs_its_flag_and_a_persons_yes_and_then_takes_files_unasked() {
     let (a, b, a_id, b_id) = with_a_laptop();

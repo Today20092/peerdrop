@@ -229,6 +229,10 @@ pub const WARNINGS: &[(&str, &str)] = &[
         "only an address named the device, so nothing shows that it is the one you meant. Next time give `to` from this reply",
     ),
     (
+        "grant_receiver_unknown",
+        "could not check whether a receiver is using grants. The grants may be in effect",
+    ),
+    (
         "grant_settings_lost",
         "the settings of all grants could not be read. A pause from before may be lost, and the other settings start anew",
     ),

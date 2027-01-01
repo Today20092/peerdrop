@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 
 use peerdrop::state::State;
 use peerdrop::v2::fingerprint;
-use peerdrop::v2::grants::{GrantError, GrantStatus, NewGrant, ReceiveLimits, Refusal, Until};
+use peerdrop::v2::grants::{
+    GrantError, GrantStatus, NewGrant, ReceiveLimits, Refusal, Until, WhyAsked,
+};
 use serde_json::{Value, json};
 
 use crate::home::{Home, now_ms};
@@ -98,11 +100,17 @@ pub fn run(home: &Home, command: GrantCommand) -> Result<Reply> {
         GrantCommand::Add(args) => add(home, &state, args),
         GrantCommand::List => list(home, &state),
         GrantCommand::Revoke { device } => {
-            // By its whole id also if its pairing is gone or cannot be read.
-            let peer = match device.parse::<iroh::EndpointId>() {
-                Ok(id) => id.to_string(),
-                Err(_) => find(&state.peers()?, &device)?.peer.clone(),
-            };
+            // Resolve names as in add. A full id works even if the pairing is unreadable.
+            let known = state
+                .peers()
+                .map_err(Reply::from)
+                .and_then(|peers| find(&peers, &device).map(|paired| paired.peer.clone()));
+            let peer = known.or_else(|error| {
+                device
+                    .parse::<iroh::EndpointId>()
+                    .map(|id| id.to_string())
+                    .map_err(|_| error)
+            })?;
             let revoked = state.revoke_receiving(&peer);
             let revoked = revoked.map_err(|e| unchanged(e, "the grant still stands"))?;
             Ok(Reply::ok(json!({ "peer": peer, "revoked": revoked })))
@@ -250,9 +258,11 @@ fn add(home: &Home, state: &State, args: AddArgs) -> Result<Reply> {
         GrantError::State(error) => unchanged(error, "nothing was changed"),
         error => Reply::fail(Exit::Failed, "failed", error.to_string()),
     })?;
-    let paused = state.grant_settings()?.paused;
-    let reply = Reply::ok(allows).with("paused", paused).untrusted(&theirs);
-    told_if_off(home, reply)
+    let paused = state.grant_settings().ok().map(|all| all.paused);
+    let reply = Reply::ok(allows)
+        .with("paused", json!(paused))
+        .untrusted(&theirs);
+    Ok(told_if_off(home, told_of_loss(reply, paused.is_none())))
 }
 
 fn list(home: &Home, state: &State) -> Result<Reply> {
@@ -262,18 +272,20 @@ fn list(home: &Home, state: &State) -> Result<Reply> {
     let reply = json!({ "paused": settings.as_ref().map(|all| all.paused), "grants": lines });
     let reply = told_of_loss(Reply::ok(reply), settings.is_none());
     let reply = reply.untrusted(&["grants[].label"]);
-    match all.is_empty() {
-        true => Ok(reply),
-        false => told_if_off(home, reply),
-    }
+    Ok(if all.is_empty() {
+        reply
+    } else {
+        told_if_off(home, reply)
+    })
 }
 
 /// Otherwise `active` says more than is so.
-fn told_if_off(home: &Home, reply: Reply) -> Result<Reply> {
-    Ok(match home.serving()? {
-        Some(serving) if serving.grants => reply,
-        running => reply.warn("grants_off", json!({ "serving": running.is_some() })),
-    })
+fn told_if_off(home: &Home, reply: Reply) -> Reply {
+    match home.serving() {
+        Ok(Some(serving)) if serving.grants => reply,
+        Ok(running) => reply.warn("grants_off", json!({ "serving": running.is_some() })),
+        Err(_) => reply.warn("grant_receiver_unknown", json!({})),
+    }
 }
 
 fn resume(home: &Home, state: &State, approved: bool) -> Result<Reply> {
@@ -284,8 +296,16 @@ fn resume(home: &Home, state: &State, approved: bool) -> Result<Reply> {
     }
     if !approved {
         let could = state.receive_grants()?;
-        let could: Vec<_> = (could.iter().map(|grant| describe(state, grant)))
-            .filter(|line| line["state"] == "paused" || line["state"] == "unreadable")
+        // A folder can return and a clock can catch up without another approval.
+        let could: Vec<_> = could
+            .iter()
+            .filter(|grant| {
+                !matches!(
+                    grant.not_now,
+                    Some(WhyAsked::Revoked | WhyAsked::Ended | WhyAsked::PairingEnded)
+                )
+            })
+            .map(|grant| describe(state, grant))
             .collect();
         let message = match lost {
             true => {
@@ -293,8 +313,8 @@ fn resume(home: &Home, state: &State, approved: bool) -> Result<Reply> {
                  whether they were paused. After this every grant counts again. Ask the user first"
             }
             false => {
-                "nothing was changed. After this the devices in `grants` can leave files without \
-                 a question again. Ask the user first"
+                "nothing was changed. After this the devices in `grants` may leave files without \
+                 a question again, even if some cannot do so yet. Ask the user first"
             }
         };
         let reply = Reply::fail(Exit::Failed, "approval_first", message);
@@ -309,7 +329,7 @@ fn resume(home: &Home, state: &State, approved: bool) -> Result<Reply> {
     protect(home, state)?;
     state.pause_grants(false).map_err(still)?;
     let reply = told_of_loss(Reply::ok(json!({ "paused": false })), lost);
-    told_if_off(home, reply)
+    Ok(told_if_off(home, reply))
 }
 
 /// One grant, for a person's list.

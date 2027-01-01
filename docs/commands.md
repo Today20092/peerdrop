@@ -373,6 +373,8 @@ A delivery that the grant covers comes as `accepted_by_grant` in place of `asked
 - **When nobody is there to answer**, nothing is saved and the sender gets `no_answer`, with exit code 3: at once if `serve` has no `--inbox`, like every paired device then, and after 9.5 minutes if it has one. Nothing is lost. `peerdrop retry ID` on the sender sends it again, and the grant takes it if it covers it then.
 - `peerdrop serve install` starts a receiver without options, so grants are off there.
 - `peerdrop unpair laptop` ends the grant too.
+- Before you approve `grant resume`, check every device it lists. A grant marked `folder` or `clock` can take effect again when the folder returns or the clock catches up.
+- The warning `grant_receiver_unknown` means the command could not check the running receiver. A successful add or resume still took effect. Use `grant pause` to stop all grants.
 - If another program holds the lock of this home for 10 seconds, the command ends with `home_in_use`, and the grant still stands. Try again. A running `serve` goes on: it asks you about new files, and what arrives under a grant stops and has to be sent again. Transfers that you approved are not touched.
 
 ## Share files for a program to fetch

@@ -341,7 +341,7 @@ const FACTS: &[Facts] = &[
             ("paused", "false once grants count"),
             (
                 "grants",
-                "without --approved: those that would count again, as in `grant list`",
+                "without --approved: grants that could count again, including temporarily unavailable folders",
             ),
         ],
     },
@@ -790,7 +790,10 @@ const GRANT: &[(&str, &str)] = &[
         "replaces",
         "the grant that it takes the place of, as in `grant list`, or null",
     ),
-    ("paused", "whether all grants are paused"),
+    (
+        "paused",
+        "whether all grants are paused; null if that cannot be read",
+    ),
     ("why", "with folder_refused: what kind of folder it is"),
 ];
 
