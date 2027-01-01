@@ -147,11 +147,12 @@ impl Store {
         })
     }
 
-    fn unlock(&self) -> system::Result<()> {
-        self.within(PATIENCE_WITH_A_PERSON, "", |store, _| match store {
-            Self::System => system::unlock(),
+    /// `entry` is what has to open, or empty before there is one.
+    fn unlock(&self, entry: &str) -> system::Result<()> {
+        self.within(PATIENCE_WITH_A_PERSON, entry, |store, entry| match store {
+            Self::System => system::unlock(entry),
             #[cfg(test)]
-            Self::Fake(fake) => tests::Fake::unlock(fake),
+            Self::Fake(fake) => tests::Fake::unlock(fake, entry),
         })
     }
 
@@ -423,13 +424,17 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
     }
 }
 
-/// `None` if the file holds the key itself, is damaged or is not there.
-fn marker(dir: &Path) -> io::Result<Option<Marker>> {
-    match std::fs::read(dir.join(KEY)) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
+/// `None` if the file holds the key itself or is not there. A damaged one is an
+/// error, as it may have been a marker.
+fn marker(dir: &Path) -> Result<Option<Marker>> {
+    let bytes = match std::fs::read(dir.join(KEY)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        bytes => bytes?,
+    };
+    if let Ok(marker) = serde_json::from_slice(&bytes) {
+        return Ok(Some(marker));
     }
+    parse_key(&String::from_utf8_lossy(&bytes)).map(|_| None)
 }
 
 /// The key in its file, made on first use.
@@ -537,6 +542,9 @@ fn relocate(dir: &Path, store: &Store, to: Place, entry: String) -> Result<Moved
     let before = read_json::<Moving>(&dir.join(MOVING))?;
     let marker = marker(dir)?;
     if before.is_none() && marker.is_some() == (to == Place::System) {
+        if let Some(marker) = &marker {
+            fetch(store, marker, false)?;
+        }
         let (files, kept) = (0, None);
         return Ok(Moved { files, kept });
     }
@@ -577,13 +585,17 @@ fn relocate(dir: &Path, store: &Store, to: Place, entry: String) -> Result<Moved
     let done = || -> Result<Moved> {
         let mut kept = None;
         if to == Place::System && marker.is_none() {
-            if let Err(error) = put(store, &entry, &held.key) {
+            if let Err((error, left)) = put(store, &entry, &held.key) {
                 // Nothing was moved, so this home goes on as it was. Not after
                 // silence, when the entry may still come.
                 if before.is_none() && error != Refused::Silent {
                     std::fs::remove_file(dir.join(MOVING))?;
                 }
-                return Err(error.into());
+                let reply = Reply::from(error);
+                return Err(match left {
+                    true => reply.warn("entry_kept", json!({ "entry": entry })),
+                    false => reply,
+                });
             }
             step()?;
             let peer = crate::peer_id(&held.key);
@@ -610,9 +622,12 @@ fn relocate(dir: &Path, store: &Store, to: Place, entry: String) -> Result<Moved
             changed += 1;
         }
         // What a crash left half-written can hold a secret in plain text.
-        for places in [SECRETS, &[("", KEY)]] {
+        for places in [SECRETS, &[("", "key."), ("", "keys.")]] {
             for path in files_in(dir, places, ".tmp")? {
-                std::fs::remove_file(path)?;
+                // The user may keep files of their own here.
+                if has_new_id(&path) {
+                    std::fs::remove_file(path)?;
+                }
             }
         }
         if to == Place::Files {
@@ -632,21 +647,29 @@ fn relocate(dir: &Path, store: &Store, to: Place, entry: String) -> Result<Moved
     })
 }
 
+/// Whether a temporary file is one that this program named: `NAME.ID.tmp`.
+fn has_new_id(path: &Path) -> bool {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let id = stem.rsplit_once('.').map_or("", |(_, id)| id);
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn json_bytes(value: &impl Serialize) -> io::Result<Vec<u8>> {
     Ok(serde_json::to_vec(value)?)
 }
 
-/// Writes the key to the store and compares what comes back.
-fn put(store: &Store, entry: &str, key: &[u8; 32]) -> system::Result<()> {
+/// Writes the key to the store and compares what comes back. An error also says
+/// whether the entry was written and could not be deleted again.
+fn put(store: &Store, entry: &str, key: &[u8; 32]) -> std::result::Result<(), (Refused, bool)> {
     let key = write_key(key);
-    store.write(entry, &key)?;
+    store.write(entry, &key).map_err(|error| (error, false))?;
     let back = store.read(entry, false);
     if matches!(&back, Ok(Some(back)) if back == key.as_bytes()) {
         return Ok(());
     }
-    let _ = store.delete(entry);
+    let left = store.delete(entry).is_err();
     let differs = || Refused::Unavailable("it did not give back what was written".into());
-    Err(back.err().unwrap_or_else(differs))
+    Err((back.err().unwrap_or_else(differs), left))
 }
 
 /// `dir` is the folder of a home that this command did not open: it has to work
@@ -715,8 +738,8 @@ fn start(dir: &Path, store: &Store, to: Place, accepted: bool, entry: String) ->
 }
 
 fn unlock(dir: &Path, store: &Store) -> Result<Reply> {
-    store.unlock()?;
     let marker = marker(dir)?;
+    store.unlock(marker.as_ref().map_or("", |marker| &marker.entry))?;
     if let Some(marker) = &marker {
         // The Keychain asks for each program too.
         fetch(store, marker, true)?;

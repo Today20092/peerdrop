@@ -753,7 +753,9 @@ The first time, this changes nothing. It tells you that a copy of the home will 
 | `key_move_unfinished` | A move was interrupted. Run `keys move` again, in either direction. Nothing is lost |
 | `home_in_use` | Stop `serve` and wait for the transfers that run |
 
-Before you delete a home, move its key back, so that no entry stays behind. If the home is gone already, or a reply has the warning `entry_kept`, remove the entry yourself. Its name is `PeerDrop/` and the `entry` from `keys status`:
+Before you delete a home, move its key back, so that no entry stays behind. If the home is gone already, or a reply has the warning `entry_kept`, the entry is still there.
+
+**Remove it only when no other home needs it.** A copy of a home uses the entry of the first one, so the entry stays when the copy takes its key back. Run `peerdrop --home FOLDER keys status` for each home you keep. If one shows the same `entry`, leave it: without it, that home loses its identity. Otherwise remove it yourself. Its name is `PeerDrop/` and the `entry` from the warning or from `keys status`:
 
 - **Windows:** Credential Manager > Windows Credentials > Generic Credentials, or `cmdkey /delete:PeerDrop/ENTRY`.
 - **macOS:** the app Keychain Access, under `PeerDrop`, or `security delete-generic-password -s PeerDrop -a ENTRY`.

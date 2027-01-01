@@ -19,6 +19,8 @@ pub struct Fake {
     hides: bool,
     /// It takes reads, and nothing that changes it.
     read_only: bool,
+    /// It locks itself once it took a key.
+    locks: bool,
     hangs: bool,
 }
 
@@ -51,6 +53,9 @@ impl Fake {
             return Err(Refused::Locked);
         }
         fake.entries.insert(entry.to_owned(), secret.to_vec());
+        if fake.locks {
+            fake.refuses = Some(Refused::Locked);
+        }
         Ok(())
     }
 
@@ -63,9 +68,10 @@ impl Fake {
         Ok(())
     }
 
-    pub fn unlock(fake: &Shared) -> system::Result<()> {
+    /// Opens only where `entry` is, as a system can have several keyrings.
+    pub fn unlock(fake: &Shared, entry: &str) -> system::Result<()> {
         let mut fake = fake.lock().unwrap();
-        if fake.refuses == Some(Refused::Locked) {
+        if fake.refuses == Some(Refused::Locked) && fake.entries.contains_key(entry) {
             fake.refuses = None;
         }
         Ok(())
@@ -299,6 +305,49 @@ fn a_store_that_does_not_give_the_key_back_keeps_no_entry() {
 }
 
 #[test]
+fn an_entry_that_a_failed_move_leaves_behind_is_named() {
+    let a = setup();
+    a.fake.lock().unwrap().locks = true;
+    let error = a.move_to(Place::System).err().unwrap();
+    assert_eq!(error.reason(), Some("key_store_locked"));
+    assert_eq!(error.get("warnings").unwrap()[0]["entry"], "entry-1");
+    assert!(a.fake.lock().unwrap().entries.contains_key("entry-1"));
+    assert_eq!(a.open().unwrap().key().unwrap(), a.id);
+}
+
+/// It may have been a marker, so nothing goes on as if the key were in files.
+#[test]
+fn a_damaged_key_file_is_an_error_everywhere() {
+    let a = setup();
+    a.move_to(Place::System).unwrap();
+    let marker = std::fs::read(a.file(KEY)).unwrap();
+    for damaged in [&marker[..marker.len() / 2], b""] {
+        std::fs::write(a.file(KEY), damaged).unwrap();
+        assert_eq!(refused(a.open()), "io");
+        assert_eq!(refused(status(&a.dir(), &a.store)), "io");
+        for to in [Place::Files, Place::System] {
+            assert_eq!(refused(a.move_to(to)), "io");
+        }
+        assert_eq!(std::fs::read(a.file(KEY)).unwrap(), damaged);
+    }
+    std::fs::write(a.file(KEY), marker).unwrap();
+    a.whole(Place::System);
+}
+
+#[test]
+fn a_move_clears_its_own_temporary_files_and_no_others() {
+    let a = setup();
+    let ours = a.file(&format!("key.{}.tmp", peerdrop::token::new_id()));
+    let theirs = ["keyboard.tmp", "key.old.tmp", "keys.tmp"].map(|name| a.file(name));
+    for path in theirs.iter().chain([&ours]) {
+        std::fs::write(path, "x").unwrap();
+    }
+    a.move_to(Place::System).unwrap();
+    assert!(!ours.exists());
+    assert!(theirs.iter().all(|path| path.exists()));
+}
+
+#[test]
 fn a_store_that_hangs_is_given_up_after_a_while() {
     let a = setup();
     a.move_to(Place::System).unwrap();
@@ -321,7 +370,9 @@ fn a_missing_or_other_key_is_an_error_and_never_a_new_identity() {
         fake.entries.extend(wrong.map(|w| ("entry-1".into(), w)));
         drop(fake);
         assert_eq!(refused(a.open()), "key_missing");
-        assert_eq!(refused(a.move_to(Place::Files)), "key_missing");
+        for to in [Place::Files, Place::System] {
+            assert_eq!(refused(a.move_to(to)), "key_missing");
+        }
         assert_eq!(std::fs::read(a.file(KEY)).unwrap(), before);
     }
     let mut fake = a.fake.lock().unwrap();

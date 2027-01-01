@@ -98,7 +98,7 @@ mod sys {
     }
 
     /// It is open as long as the user is signed in.
-    pub fn unlock() -> Result<()> {
+    pub fn unlock(_entry: &str) -> Result<()> {
         Ok(())
     }
 }
@@ -149,7 +149,7 @@ mod sys {
         quietly(|| passwords::delete_generic_password(SERVICE, entry)).map(drop)
     }
 
-    pub fn unlock() -> Result<()> {
+    pub fn unlock(_entry: &str) -> Result<()> {
         let keychain = SecKeychain::default();
         keychain.and_then(|mut k| k.unlock(None)).map_err(refused)
     }
@@ -213,9 +213,14 @@ mod sys {
         HashMap::from([("application", "peerdrop"), ("entry", entry)])
     }
 
+    /// The items of `entry` in open keyrings, and those in locked ones.
+    async fn search(service: &Proxy<'_>, entry: &str) -> Result<[Vec<OwnedObjectPath>; 2]> {
+        let (open, locked) = service.call("SearchItems", &(named(entry),)).await?;
+        Ok([open, locked])
+    }
+
     async fn find(service: &Proxy<'_>, entry: &str) -> Result<Option<OwnedObjectPath>> {
-        let (open, locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) =
-            service.call("SearchItems", &(named(entry),)).await?;
+        let [open, locked] = search(service, entry).await?;
         match open.into_iter().next() {
             None if !locked.is_empty() => Err(Refused::Locked),
             found => Ok(found),
@@ -288,13 +293,19 @@ mod sys {
         })
     }
 
-    pub fn unlock() -> Result<()> {
+    pub fn unlock(entry: &str) -> Result<()> {
         on_the_bus(async |bus| {
-            let keyring = collection(bus).await?.path().to_owned();
-            let (_, prompt): (Vec<OwnedObjectPath>, OwnedObjectPath) = service(bus)
-                .await?
-                .call("Unlock", &(vec![keyring],))
-                .await?;
+            let service = service(bus).await?;
+            let [open, mut closed] = search(&service, entry).await?;
+            if !open.is_empty() {
+                return Ok(());
+            }
+            if closed.is_empty() {
+                closed.push(collection(bus).await?.path().to_owned().into());
+            }
+            // An item opens with its keyring, which need not be the default one.
+            let (_, prompt): (Vec<OwnedObjectPath>, OwnedObjectPath) =
+                service.call("Unlock", &(closed,)).await?;
             if prompt.as_str() == "/" {
                 return Ok(());
             }
@@ -334,7 +345,7 @@ mod sys {
         none()
     }
 
-    pub fn unlock() -> Result<()> {
+    pub fn unlock(_: &str) -> Result<()> {
         none()
     }
 }
