@@ -194,7 +194,7 @@ mod with_the_experiment {
         assert_eq!(details(&receiver).deliveries, 0);
     }
 
-    /// What a person was asked about stays with the person (G5).
+    /// What a person was asked about stays with the person (G3).
     #[tokio::test(flavor = "multi_thread")]
     async fn a_persons_yes_ends_the_grants_for_that_delivery() {
         let (mut receiver, sender, link) = allowed().await;
@@ -333,7 +333,9 @@ mod with_the_experiment {
         });
         assert!(receiver.files().is_empty());
 
-        // Elsewhere, the person is asked about another one.
+        // Elsewhere, the person is asked about another one. Looking for a local
+        // path first takes nothing of the time to answer.
+        *receiver.host.answer_within.lock().unwrap() = Duration::from_secs(1);
         saved(send(&sender, &link, "other", ("b", b"hi"), false).await);
         assert_eq!(whys(&receiver), [Some(WhyAsked::NotLocal)]);
 

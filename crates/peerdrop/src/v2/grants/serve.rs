@@ -172,7 +172,9 @@ impl Serving<'_> {
             }
             Ok(decision)
         });
-        let mut unsent = match self.ask(&offer.transfer_id, deciding, ways).await? {
+        // Not `ask`: its time is the person's, who has not been asked yet.
+        let decided = self.wait(&offer.transfer_id, deciding, ways, Duration::MAX);
+        let mut unsent = match decided.await? {
             Asked::Yes(Ok(unsent)) => unsent,
             Asked::Yes(Err(why)) => return Ok(Asked::Yes(Granted::Ask(why))),
             Asked::No(reason) => return Ok(Asked::No(reason)),

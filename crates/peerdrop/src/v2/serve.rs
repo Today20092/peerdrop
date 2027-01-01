@@ -1013,6 +1013,8 @@ impl Serving<'_> {
         // Saved, remembered, then told (§9.3).
         let results = here.results(offer, outcome.results);
         let written = journal.close(&results);
+        // It runs no more, though the sender may take its time to hang up.
+        drop(covered);
         let lost = outcome.lost.or(written.err().map(Error::from));
         if accepted.is_some() || self.fetching {
             self.host.received(ReceiveReport {

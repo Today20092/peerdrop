@@ -400,12 +400,12 @@ or partial before approval, decline, timeout, an accepted offer, unpairing, a se
 token and its revocation across restarts. The
 [pairing scenarios](../../../interop/python/tests/test_v2_pair.py) include a change during an
 offer or a blocked read. The application checks exercise refusal and cancellation. They
-establish the **current** boundary only. No test covers a grant in a peer, because none exists,
-and none here covers a token across a change of network.
+establish the **current** boundary only. None of them covers a grant, or a token
+across a change of network.
 [`test_receive_grant_cases.py`](../../../interop/python/tests/test_receive_grant_cases.py) checks
 only that the cases agree with the rules. The
 [tests of the Rust store](../../../crates/peerdrop/src/v2/grants/tests.rs) run the same cases, and two
-programs on one store.
+programs on one store. [Two Rust peers](../../../crates/peerdrop/tests/v2_grants.rs) then use a grant.
 
 ### What an existing push token can do
 

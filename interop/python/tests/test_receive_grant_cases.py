@@ -1,5 +1,5 @@
-"""The cases of the design for receive grants agree with its rules (extensions/receive-grants.md). No
-peer has a grant yet: `decide` and `refused` only read the page, and go once the Python peer runs the
+"""The cases of the design for receive grants agree with its rules (extensions/receive-grants.md). The
+Python peer has no grant yet: `decide` and `refused` only read the page, and go once it runs the
 same cases."""
 
 import json
