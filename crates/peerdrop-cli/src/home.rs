@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -314,17 +314,16 @@ impl Home {
                 _ => {}
             }
         }
-        let damaged = || {
-            Reply::fail(
-                Exit::Failed,
-                "io",
-                "localsend.json in the PeerDrop home is damaged",
-            )
-        };
-        let both: Option<[String; 2]> = read(&path).map_err(|_| damaged())?;
-        let der = |hex: &String| HEXLOWER.decode(hex.as_bytes()).map_err(|_| damaged());
-        let [certificate, secret] = both.ok_or_else(damaged)?;
-        Identity::from_der(der(&certificate)?, der(&secret)?).map_err(|_| damaged())
+        // The process that makes it may not have written all of it yet.
+        let begun = std::time::Instant::now();
+        loop {
+            match read_localsend(&path) {
+                Err(_) if begun.elapsed() < Duration::from_millis(500) => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                done => return done,
+            }
+        }
     }
 
     /// Starts the peer that others know this machine as, on its own port if that
@@ -481,11 +480,18 @@ impl Home {
         if !path.exists() {
             write_new(&path, b"")?;
         }
-        let mut file = File::options().append(true).open(&path)?;
-        file.write_all(format!("{line}\n").as_bytes())?;
+        let mut file = File::options().read(true).append(true).open(&path)?;
+        // A crash can cut a line short: the next one starts on its own.
+        let mut last = *b"\n";
+        if file.seek(io::SeekFrom::End(-1)).is_ok() {
+            file.read_exact(&mut last)?;
+        }
+        let start = if last == *b"\n" { "" } else { "\n" };
+        file.write_all(format!("{start}{line}\n").as_bytes())?;
         if file.metadata()?.len() > MOST_SERVED {
             // The older half goes.
-            let all = std::fs::read_to_string(&path)?;
+            let all = std::fs::read(&path)?;
+            let all = String::from_utf8_lossy(&all);
             let half = all.lines().skip(all.lines().count() / 2);
             let half: String = half.flat_map(|line| [line, "\n"]).collect();
             let shorter = path.with_extension("tmp");
@@ -499,11 +505,12 @@ impl Home {
 
     /// What was noted, newest first.
     pub fn served(&self) -> Result<Vec<Value>> {
-        let all = match std::fs::read_to_string(self.0.join("served.jsonl")) {
+        let all = match std::fs::read(self.0.join("served.jsonl")) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             all => all?,
         };
-        // A line that a crash cut short is left out.
+        // A line that a crash cut short, maybe inside a letter, is left out.
+        let all = String::from_utf8_lossy(&all);
         let lines = all.lines().rev();
         Ok(lines
             .filter_map(|line| serde_json::from_str(line).ok())
@@ -721,6 +728,20 @@ pub fn parse_key(text: &str) -> Result<[u8; 32]> {
     })
 }
 
+fn read_localsend(path: &Path) -> Result<Identity> {
+    let damaged = || {
+        Reply::fail(
+            Exit::Failed,
+            "io",
+            "localsend.json in the PeerDrop home is damaged",
+        )
+    };
+    let both: Option<[String; 2]> = read(path).map_err(|_| damaged())?;
+    let der = |hex: &String| HEXLOWER.decode(hex.as_bytes()).map_err(|_| damaged());
+    let [certificate, secret] = both.ok_or_else(damaged)?;
+    Identity::from_der(der(&certificate)?, der(&secret)?).map_err(|_| damaged())
+}
+
 /// Writes a new file only this user can read. Never replaces one.
 pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = owner_only::create_file(path)?;
@@ -834,5 +855,41 @@ mod tests {
         assert!(home.answering("job").unwrap().is_none());
         assert!(!home.has_word("request", "job"));
         assert!(!home.has_word("answering", "job"));
+    }
+
+    #[test]
+    fn a_line_cut_short_does_not_take_the_next_one_with_it() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(Some(root.path().to_owned())).unwrap();
+        home.note_served(&serde_json::json!({ "n": 1 })).unwrap();
+        let log = root.path().join("served.jsonl");
+        let mut file = File::options().append(true).open(log).unwrap();
+        file.write_all(b"{\"n\":2,\"\xc3").unwrap();
+        home.note_served(&serde_json::json!({ "n": 3 })).unwrap();
+        let all = home.served().unwrap();
+        assert_eq!(
+            all,
+            [serde_json::json!({ "n": 3 }), serde_json::json!({ "n": 1 })]
+        );
+    }
+
+    #[test]
+    fn first_commands_at_once_agree_on_the_localsend_certificate() {
+        for _ in 0..20 {
+            let root = tempfile::tempdir().unwrap();
+            let home = Home::open(Some(root.path().to_owned())).unwrap();
+            let start = std::sync::Barrier::new(4);
+            let made: Vec<_> = std::thread::scope(|scope| {
+                let first = || {
+                    start.wait();
+                    home.localsend().map(|me| me.certificate().to_vec())
+                };
+                let all: Vec<_> = (0..4).map(|_| scope.spawn(first)).collect();
+                let all = all.into_iter().map(|one| one.join().unwrap());
+                all.map(|one| one.unwrap_or_else(|e| panic!("{}", e.line())))
+                    .collect()
+            });
+            assert!(made.iter().all(|one| *one == made[0]));
+        }
     }
 }
