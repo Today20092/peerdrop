@@ -24,7 +24,7 @@ const NAME: &str = "peerdrop relay";
 /// Why the router does not send the port here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Why {
-    /// It sends the port to another device or program, and goes on doing so.
+    /// An existing rule conflicts with the relay's request.
     Taken,
     /// The router itself has no public address.
     Shared,
@@ -108,6 +108,7 @@ impl Route {
         let asked = asked.await.unwrap_or(Err(Why::Closed));
         match (asked, opened) {
             (Ok(ip), Some(opened)) => Ok((opened, ip)),
+            (Err(Why::Taken), _) => Err(Why::Taken),
             (Err(why), Some(opened)) => {
                 opened.close().await;
                 Err(why)
@@ -137,6 +138,15 @@ pub struct Opened {
 }
 
 impl Opened {
+    // A lease can outlive this machine's address on the network.
+    fn still_here(&self) -> bool {
+        let gateway = self.gateway.addr.ip();
+        if gateway.is_loopback() {
+            return self.here.ip() == gateway;
+        }
+        Route::find(self.here.ip()).is_some_and(|route| route.router.ip() == gateway)
+    }
+
     /// A router that does not tell its entries gets no request either: some
     /// overwrite the entry of another device without a word.
     async fn holder(&self) -> Result<Holder, Why> {
@@ -151,8 +161,12 @@ impl Opened {
                 Err(_) => return Err(Why::Closed),
             };
             if entry.external_port == self.outside && entry.protocol == self.protocol {
-                let here = entry.internal_client.parse() == Ok(self.here.ip())
-                    && entry.internal_port == self.here.port();
+                let here = entry.enabled
+                    && entry.remote_host.is_empty()
+                    && entry.internal_client.parse() == Ok(self.here.ip())
+                    && entry.internal_port == self.here.port()
+                    && (entry.port_mapping_description == NAME
+                        || (!self.made && entry.lease_duration == 0));
                 return Ok(if here {
                     Holder::Us(entry.lease_duration)
                 } else {
@@ -187,13 +201,16 @@ impl Opened {
     /// Asks again before the lease ends. An error means that the port no
     /// longer leads here for sure.
     pub async fn renew(&mut self) -> Result<(), Why> {
+        if !self.still_here() {
+            return Err(Why::Closed);
+        }
         let held = tokio::time::timeout(ANSWER, self.hold()).await;
         held.unwrap_or(Err(Why::Closed))
     }
 
     /// Removes the entry if this run made it and it still leads here.
     pub async fn close(self) {
-        if !self.made {
+        if !self.made || !self.still_here() {
             return;
         }
         let _ = tokio::time::timeout(ANSWER, async {
@@ -215,7 +232,7 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
 
-    use super::super::{Mapping, keep, map_port, outside_port};
+    use super::super::{Mapping, any_port, keep, map_port, outside_port, renew_ports};
     use super::*;
 
     const HERE: Ipv4Addr = Ipv4Addr::LOCALHOST;
@@ -228,6 +245,9 @@ mod tests {
         outside: String,
         to: (String, String),
         lease: String,
+        remote: String,
+        enabled: bool,
+        name: String,
     }
 
     fn entry(outside: u16, to: (&str, u16), lease: u32) -> Entry {
@@ -236,6 +256,9 @@ mod tests {
             outside: outside.to_string(),
             to: (to.0.into(), to.1.to_string()),
             lease: lease.to_string(),
+            remote: String::new(),
+            enabled: true,
+            name: NAME.into(),
         }
     }
 
@@ -246,6 +269,8 @@ mod tests {
         /// The host of its control URL.
         control: String,
         permanent_only: bool,
+        taken_on_add: bool,
+        wait_for_both: Option<Arc<tokio::sync::Barrier>>,
         tells_entries: bool,
         changes: Vec<&'static str>,
     }
@@ -279,6 +304,8 @@ mod tests {
                     ip: "9.9.9.9",
                     control: at.to_string(),
                     permanent_only: false,
+                    taken_on_add: false,
+                    wait_for_both: None,
                     tells_entries: true,
                     changes: Vec::new(),
                 })),
@@ -318,6 +345,12 @@ mod tests {
                     break;
                 }
             }
+            if asked.contains("#AddPortMapping") {
+                let wait = self.told.lock().unwrap().wait_for_both.clone();
+                if let Some(wait) = wait {
+                    wait.wait().await;
+                }
+            }
             let answer = self.answer(&asked);
             let answer = format!(
                 "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{answer}",
@@ -347,8 +380,14 @@ mod tests {
                     )
                 };
                 let port = ["NewRemoteHost", "NewExternalPort", "NewProtocol"];
-                let more = ["NewInternalPort", "NewInternalClient", "NewLeaseDuration"];
-                let add = action("AddPortMapping", &[port, more].concat());
+                let more = [
+                    "NewInternalPort",
+                    "NewInternalClient",
+                    "NewLeaseDuration",
+                    "NewEnabled",
+                    "NewPortMappingDescription",
+                ];
+                let add = action("AddPortMapping", &[&port[..], &more[..]].concat());
                 let delete = action("DeletePortMapping", &port);
                 return format!("<scpd><actionList>{add}{delete}</actionList></scpd>");
             }
@@ -360,6 +399,9 @@ mod tests {
                     field(asked, "NewInternalPort"),
                 ),
                 lease: field(asked, "NewLeaseDuration"),
+                remote: field(asked, "NewRemoteHost"),
+                enabled: field(asked, "NewEnabled") == "1",
+                name: field(asked, "NewPortMappingDescription"),
             };
             let same =
                 |one: &Entry| (&one.protocol, &one.outside) == (&wanted.protocol, &wanted.outside);
@@ -378,16 +420,26 @@ mod tests {
                     Some(one) => Ok((
                         "GetGenericPortMappingEntry",
                         format!(
-                            "<NewRemoteHost/><NewExternalPort>{}</NewExternalPort>\
+                            "<NewRemoteHost>{}</NewRemoteHost><NewExternalPort>{}</NewExternalPort>\
                              <NewProtocol>{}</NewProtocol><NewInternalPort>{}</NewInternalPort>\
-                             <NewInternalClient>{}</NewInternalClient><NewEnabled>1</NewEnabled>\
-                             <NewPortMappingDescription/><NewLeaseDuration>{}</NewLeaseDuration>",
-                            one.outside, one.protocol, one.to.1, one.to.0, one.lease
+                             <NewInternalClient>{}</NewInternalClient><NewEnabled>{}</NewEnabled>\
+                             <NewPortMappingDescription>{}</NewPortMappingDescription><NewLeaseDuration>{}</NewLeaseDuration>",
+                            one.remote,
+                            one.outside,
+                            one.protocol,
+                            one.to.1,
+                            one.to.0,
+                            u8::from(one.enabled),
+                            one.name,
+                            one.lease
                         ),
                     )),
                 }
             } else if asked.contains("#AddPortMapping") {
-                if told.permanent_only && wanted.lease != "0" {
+                if told.taken_on_add {
+                    told.entries.push(wanted);
+                    Err(718)
+                } else if told.permanent_only && wanted.lease != "0" {
                     Err(725)
                 } else {
                     // One that overwrites without a word, as some do.
@@ -432,6 +484,95 @@ mod tests {
 
     const OTHER: (&str, u16) = ("192.168.1.9", 443);
     const US: (&str, u16) = ("127.0.0.1", 7443);
+
+    #[tokio::test]
+    async fn fallback_probes_before_asking_for_a_mapping() {
+        // Gateway lookup itself can bind a wildcard socket.
+        if std::env::var_os("PEERDROP_TEST_LOOPBACK").is_some() {
+            return;
+        }
+        // Disable all three protocols so the probe sends no packets.
+        let client = portmapper::Client::new(portmapper::Config {
+            enable_upnp: false,
+            enable_pcp: false,
+            enable_nat_pmp: false,
+            ..Default::default()
+        });
+        let found = tokio::time::timeout(ANSWER, any_port(&client, 7443, true)).await;
+        assert_eq!(found.unwrap(), None);
+        assert_eq!(client.metrics().probes_started.get(), 1);
+        assert_eq!(client.metrics().mapping_attempts.get(), 0);
+    }
+
+    #[tokio::test]
+    async fn both_renewals_share_one_wait() {
+        let fake = Fake::new(vec![]).await;
+        let (tcp, _) = fake.route().open(TCP, 443, 7443).await.unwrap();
+        let (udp, _) = fake.route().open(UDP, 7842, 7842).await.unwrap();
+        fake.told.lock().unwrap().wait_for_both = Some(Arc::new(tokio::sync::Barrier::new(2)));
+        let (mut mapped, mut discovers) = ("lost", "not_mapped");
+        renew_ports(
+            &mut Some(Mapping::Chosen(tcp)),
+            &mut Some(Mapping::Chosen(udp)),
+            &mut mapped,
+            &mut discovers,
+        )
+        .await;
+        assert_eq!((mapped, discovers), ("router", "listening"));
+    }
+
+    #[tokio::test]
+    async fn restricted_entries_are_never_opened_to_everyone() {
+        let mut manual = entry(443, US, LEASE);
+        manual.name = "manual".into();
+        let fake = Fake::new(vec![manual]).await;
+        assert_eq!(
+            fake.route().open(TCP, 443, 7443).await.err(),
+            Some(Why::Taken)
+        );
+        assert!(fake.changes().is_empty());
+        for lease in [0, LEASE] {
+            let mut disabled = entry(443, US, lease);
+            disabled.enabled = false;
+            let mut restricted = entry(443, US, lease);
+            restricted.remote = "192.0.2.1".into();
+            for existing in [disabled, restricted] {
+                let fake = Fake::new(vec![existing.clone()]).await;
+                let asked = fake.route().open(TCP, 443, 7443).await;
+                assert_eq!(asked.err(), Some(Why::Taken));
+                assert_eq!(fake.entries(), [existing]);
+                assert!(fake.changes().is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_replacement_to_the_same_destination_is_not_ours() {
+        let fake = Fake::new(vec![]).await;
+        fake.told.lock().unwrap().taken_on_add = true;
+        let asked = fake.route().open(TCP, 443, 7443).await;
+        assert_eq!(asked.err(), Some(Why::Taken));
+        assert!(fake.changes().is_empty());
+        assert_eq!(fake.entries(), [entry(443, US, LEASE)]);
+
+        let fake = Fake::new(vec![]).await;
+        let (mut opened, _) = fake.route().open(TCP, 443, 7443).await.unwrap();
+        fake.told.lock().unwrap().entries[0].name = "manual".into();
+        assert_eq!(opened.renew().await, Err(Why::Taken));
+        opened.close().await;
+        assert_eq!(fake.changes(), ["add"]);
+    }
+
+    #[tokio::test]
+    async fn a_stale_local_address_is_not_renewed_or_removed() {
+        let fake = Fake::new(vec![]).await;
+        let (mut opened, _) = fake.route().open(TCP, 443, 7443).await.unwrap();
+        opened.here.set_ip(std::net::Ipv6Addr::LOCALHOST.into());
+        fake.told.lock().unwrap().entries[0].to.0 = "::1".into();
+        assert_eq!(opened.renew().await, Err(Why::Closed));
+        opened.close().await;
+        assert_eq!(fake.changes(), ["add"]);
+    }
 
     #[tokio::test]
     async fn the_router_sends_the_chosen_port_until_the_relay_stops() {
@@ -514,11 +655,17 @@ mod tests {
     #[tokio::test]
     async fn an_entry_that_was_there_before_stays_after_it() {
         for lease in [0, 100] {
-            let fake = Fake::new(vec![entry(443, US, lease)]).await;
+            let mut existing = entry(443, US, lease);
+            if lease == 0 {
+                existing.name = "manual".into();
+            }
+            let fake = Fake::new(vec![existing.clone()]).await;
             let (opened, _) = fake.route().open(TCP, 443, 7443).await.unwrap();
             opened.close().await;
-            let after = if lease == 0 { 0 } else { LEASE };
-            assert_eq!(fake.entries(), [entry(443, US, after)]);
+            if lease != 0 {
+                existing.lease = LEASE.to_string();
+            }
+            assert_eq!(fake.entries(), [existing]);
         }
     }
 

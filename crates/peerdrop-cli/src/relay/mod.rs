@@ -592,6 +592,27 @@ async fn keep(
     }
 }
 
+async fn renew_ports(
+    tcp: &mut Option<Mapping>,
+    udp: &mut Option<Mapping>,
+    mapped: &mut &'static str,
+    discovers: &mut &'static str,
+) {
+    // Leave time for cleanup within the wait of `relay stop`.
+    tokio::join!(
+        async {
+            if tcp.is_some() {
+                *mapped = keep(tcp, "router", "lost").await;
+            }
+        },
+        async {
+            if udp.is_some() {
+                *discovers = keep(udp, "listening", "not_mapped").await;
+            }
+        }
+    );
+}
+
 impl Mapping {
     async fn close(self) {
         if let Self::Chosen(opened) = self {
@@ -631,28 +652,31 @@ async fn map_port(
         // gives the number of this device's own.
         config.enable_upnp = false;
     }
-    let found = any_port(config, port).await.ok_or(Why::Closed)?;
-    Ok((Mapping::Any(found.0), found.1))
+    let client = portmapper::Client::new(config);
+    let external = tokio::time::timeout(MAPPING, any_port(&client, port, outside.is_some()))
+        .await
+        .ok()
+        .flatten()
+        .ok_or(Why::Closed)?;
+    Ok((Mapping::Any(client), external))
 }
 
-async fn any_port(
-    config: portmapper::Config,
-    port: u16,
-) -> Option<(portmapper::Client, SocketAddrV4)> {
-    let client = portmapper::Client::new(config);
-    client.update_local_port(std::num::NonZeroU16::new(port)?);
-    client.procure_mapping();
-    let mut seen = client.watch_external_address();
-    let found = async {
-        loop {
-            if let Some(external) = *seen.borrow_and_update() {
-                return Some(external);
-            }
-            seen.changed().await.ok()?;
+async fn any_port(client: &portmapper::Client, port: u16, probe: bool) -> Option<SocketAddrV4> {
+    // Without UPnP, portmapper otherwise tries PCP alone, even on a NAT-PMP router.
+    if probe {
+        let found = client.probe().await.ok()?.ok()?;
+        if !found.pcp && !found.nat_pmp {
+            return None;
         }
-    };
-    let external = tokio::time::timeout(MAPPING, found).await.ok()??;
-    Some((client, external))
+    }
+    client.update_local_port(std::num::NonZeroU16::new(port)?);
+    let mut seen = client.watch_external_address();
+    loop {
+        if let Some(external) = *seen.borrow_and_update() {
+            return Some(external);
+        }
+        seen.changed().await.ok()?;
+    }
 }
 
 /// The UDP port for address discovery. No device asks on another one. Only on
@@ -696,9 +720,8 @@ fn outside_port(
         Err(Why::Taken) => fail(
             "router_port_taken",
             format!(
-                "the router sends its TCP port {public_port} to another device or program, and \
-                 PeerDrop leaves that as it is. It may be an old entry of this machine, from \
-                 when it had another address. If nobody needs it, remove it in the router"
+                "the router already has a rule for TCP port {public_port}. PeerDrop leaves it \
+                 alone. Check the rule's destination and restrictions before changing it"
             ),
         ),
         Err(Why::Closed) => fail(
@@ -752,9 +775,8 @@ fn about_discovery(state: &str) -> Option<&'static str> {
              port by hand, then run again with --no-port-mapping"
         }
         "router_port_taken" => {
-            "the router sends its UDP port 7842 to another device or program, and PeerDrop \
-             leaves that as it is. It may be an old entry of this machine, from when it had \
-             another address. Devices cannot learn their address here. The relay works without it"
+            "the router already has a rule for UDP port 7842. PeerDrop leaves it alone. \
+             Devices cannot learn their address here. The relay works without it"
         }
         _ => return None,
     })
@@ -901,12 +923,7 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
         next_note = now + NOTE_EVERY;
         if now >= next_renewal {
             next_renewal = now + RENEW_EVERY;
-            if tcp.is_some() {
-                mapped = keep(&mut tcp, "router", "lost").await;
-            }
-            if udp.is_some() {
-                discovers = keep(&mut udp, "listening", "not_mapped").await;
-            }
+            renew_ports(&mut tcp, &mut udp, &mut mapped, &mut discovers).await;
             if mapped == "lost" || (udp.is_some() && discovers == "not_mapped") {
                 next_renewal = now + 60;
             }

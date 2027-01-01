@@ -595,7 +595,11 @@ The relay listens on all IPv4 interfaces on port 7443 by default. `--bind` choos
 
 Unless you bind to loopback or pass `--no-port-mapping`, the relay asks the router to open its port (UPnP, NAT-PMP, PCP). If the router does not answer, the command ends with `no_port_mapping` and says which port to forward by hand. Then run it with `--no-port-mapping`. Let's Encrypt needs the outside port 443. Only UPnP lets the command ask for a chosen port, so forward 443 by hand if your router has no UPnP. No real router has been tried with this yet. `--public-port` names the outside port when it differs. `carrier_nat` means that the provider shares one address among customers. Such a line cannot hold a public relay. An IPv6 address without a name is refused with `ipv6_literal`.
 
-A port that the router already sends to another device or program stays as it is, and the command ends with `router_port_taken`. Over UPnP the router lends the port for an hour, and the relay renews that every half hour. When the relay stops, it removes the entry it made. After a crash the entry ends by itself within the hour. Some routers know only entries without an end: there it stays after a crash until you remove it in the router. There it is called "peerdrop relay". After a crash the next run goes on with its old entry. If this machine has another address in your network since, the old entry leads elsewhere and counts as taken: wait an hour, or remove it in the router. `port_mapping` in `relay status` is `lost` while the router does not keep the port, and the relay asks again every minute. It is `router_port_taken` if another device or program got the port meanwhile. Then the relay runs on, but stops asking for the port.
+If a rule already sends the TCP port elsewhere, is disabled or limits who can connect, PeerDrop leaves it alone and reports `router_port_taken`. It also leaves temporary rules from other programs alone. A permanent rule that already forwards the port here for everyone can stay in place.
+
+Over UPnP the router lends the port for an hour, and the relay renews that every half hour. When the relay stops, it removes the entry it made if the address, gateway and rule still match. After a crash the entry ends by itself within the hour. Some routers know only entries without an end. There it stays after a crash until you remove it in the router. Look for "peerdrop relay". After a crash the next run goes on with its old entry. If this machine has a new address, the old entry counts as taken. Wait an hour or remove it in the router.
+
+`port_mapping` in `relay status` is `lost` when the relay cannot renew the rule. It tries again every minute. If the local address or gateway changed, restart the relay. A conflicting rule gives `router_port_taken`. Then the relay runs on but stops asking for the port.
 
 **Fewer transfers through your relay.** The relay also tells each device the address it is seen from (QUIC address discovery), on UDP port 7842. Two devices behind routers can then often connect directly, and their files do not use your line. This is on by default and needs TLS. The relay asks the router for exactly this port too. If you forward ports by hand, forward UDP port 7842 as well. `address_discovery` in the `ready` line and in `relay status` has a `state`:
 
@@ -606,7 +610,7 @@ A port that the router already sends to another device or program stays as it is
 | `port_in_use` | Another program uses UDP port 7842 |
 | `failed` | The system cannot serve the UDP port |
 | `not_mapped` | The router did not open UDP port 7842. Forward it and the TCP port by hand, then add `--no-port-mapping` |
-| `router_port_taken` | The router sends UDP port 7842 to another device or program |
+| `router_port_taken` | An existing router rule conflicts with forwarding UDP port 7842 |
 | `no_tls` | The relay runs with `--insecure-http` |
 | `off` | You turned it off with `--no-address-discovery` |
 

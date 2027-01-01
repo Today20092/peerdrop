@@ -582,7 +582,7 @@ const EXTERNAL: (&str, &str) = (
 );
 const RELAY: &str = "how the relay is set up";
 const MAPPING: &str = "router, by_hand, lost: the router no longer keeps the port, and is asked \
-                       again every minute, or router_port_taken: another device or program got it";
+                       again every minute, or router_port_taken: an existing rule conflicts";
 const DISCOVERY: &str = "state is listening, off, no_tls, port_in_use, failed, not_mapped, router_port_taken \
                          or paused; port is its UDP port. Then status has connections and dropped, and ready a message";
 const LAST: &str = "what went wrong last, if that is not the reason";

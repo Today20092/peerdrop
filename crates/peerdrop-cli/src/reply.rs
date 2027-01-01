@@ -150,7 +150,7 @@ pub const REASONS: [(&str, &str); 47] = [
     ("relay_not_set_up", "this home has no saved relay settings"),
     (
         "router_port_taken",
-        "the router sends the relay's outside port to another device or program",
+        "a rule on the router conflicts with the relay's outside port",
     ),
     (
         "secret_on_command_line",
