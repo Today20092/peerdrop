@@ -13,7 +13,7 @@ use iroh::SecretKey;
 use iroh_relay::tls::{CaTlsConfig, default_provider};
 use n0_future::StreamExt;
 use peerdrop::relay_server::{Access, Config, Limits as Chosen, Period, Relay, Tls};
-use peerdrop::v2::relays::{self, Body, Entry, Limits, Message, Seed};
+use peerdrop::v2::relays::{self, Body, Limits, Message, Seed};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -164,6 +164,12 @@ pub struct Settings {
     /// signing has had no outside review
     #[arg(long)]
     pub announce: bool,
+    /// Hold the hints that lead one stranger's device to another by a spoken
+    /// code, for ten minutes at most and in memory only. Needs --announce. You
+    /// see the numbers of a code and the addresses of both devices, never the
+    /// words. An experiment (x-rendezvous) without an outside review
+    #[arg(long)]
+    pub rendezvous: bool,
     /// The relays and files to ask first, in place of those built in
     #[arg(long, value_name = "FILE")]
     pub seed: Option<PathBuf>,
@@ -223,6 +229,7 @@ impl Settings {
             cap: self.cap.or(saved.cap),
             cap_period: self.cap_period.or(saved.cap_period),
             announce: self.announce || saved.announce,
+            rendezvous: self.rendezvous || saved.rendezvous,
             seed: self.seed.or(saved.seed),
         }
     }
@@ -357,6 +364,11 @@ fn reach(settings: &Settings) -> Result<Reach> {
             "only a relay with a name and a certificate can announce itself (--name)",
         ));
     }
+    if settings.rendezvous && !settings.announce {
+        return Err(usage(
+            "--rendezvous needs --announce: devices find it by the list of relays",
+        ));
+    }
     if matches!(reach, Reach::Acme(_)) && settings.public_port.is_some_and(|port| port != 443) {
         return Err(usage(
             "Let's Encrypt checks the name on port 443. Leave --public-port out, or bring a \
@@ -470,6 +482,8 @@ struct Start {
     world: World,
     /// Whether it lists itself and tells other relays of itself.
     announce: bool,
+    /// Whether it holds hints for spoken codes.
+    rendezvous: bool,
 }
 
 impl Running {
@@ -488,7 +502,7 @@ impl Running {
             cap_left: counter.state().2,
         });
         let listed = start.reach.listable().then(|| url.clone());
-        let book = Book::new(
+        let mut book = Book::new(
             start.key,
             listed,
             claims,
@@ -497,7 +511,9 @@ impl Running {
             dir.join("list.json"),
             start.announce,
         );
+        book.rendezvous = start.rendezvous;
         let book = Arc::new(book);
+        config.rendezvous = start.rendezvous;
         config.directory = Some(book.clone());
         config.address_discovery = start.discovery;
         let relay = config.start(start.listener)?;
@@ -712,6 +728,7 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
         clock: system_clock(),
         world: World::default(),
         announce: settings.announce,
+        rendezvous: settings.rendezvous,
     };
     let running = Running::start(start, &files.0)?;
     if discovers == "listening" && running.relay.address_discovery().is_none() {
@@ -726,6 +743,7 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
         "address_discovery": { "state": discovers, "port": discovery_port },
         "limits": limits_shown(limits),
         "announces": settings.announce,
+        "rendezvous": settings.rendezvous,
     });
     if let Some(message) = about_discovery(discovers) {
         ready["address_discovery"]["message"] = message.into();
@@ -779,6 +797,8 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
             "announces": settings.announce,
             "announced": running.book.announced(),
             "announce_problem": running.book.problem(),
+            "rendezvous": settings.rendezvous,
+            "hints": running.relay.hints(),
         }));
         if settings.announce && now >= next_round {
             let took = running.book.announce(&seed).await;
@@ -919,7 +939,7 @@ async fn check(home: &Home, url: Option<String>, via: Option<String>) -> Result<
         limits: None,
     };
     let sent = Message::Entries {
-        entries: vec![Entry::sign(&key, &body)],
+        entries: vec![list::signed(&key, &body, settings.rendezvous)],
         want: None,
     };
     let mut last = "closed";
@@ -1003,6 +1023,7 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    use peerdrop::v2::relays::Entry;
     use rustls::pki_types::CertificateDer;
 
     use super::*;
@@ -1073,6 +1094,7 @@ mod tests {
             clock: system_clock(),
             world,
             announce: true,
+            rendezvous: false,
         };
         Named {
             running: Running::start(start, place.dir.path()).unwrap(),
@@ -1267,6 +1289,14 @@ mod tests {
             entries: vec![thief.own().unwrap()],
             want: None,
         };
+        // Hosting a relay enrolls nobody: the entry says so only when asked.
+        for holds in [false, true] {
+            let mut volunteer = book(&b, [10; 32]);
+            volunteer.rendezvous = holds;
+            let own = volunteer.own().unwrap();
+            assert!(own.read(now()).is_ok() && own.has_role(relays::ROLE_RELAY));
+            assert_eq!(own.has_role(relays::ROLE_RENDEZVOUS), holds);
+        }
         let a_checks = book(&a, [8; 32]);
         let text = serde_json::to_vec(&stolen).unwrap();
         let Some(Message::Taken { taken, refused }) = a_checks.answer(&text).await else {
@@ -1611,6 +1641,27 @@ mod tests {
                 ..Default::default()
             };
             assert!(options.check().is_err(), "{route_policy:?}");
+        }
+        relay.running.relay.stop().await;
+    }
+
+    /// Its owner may offer to hold hints only.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_peer_takes_no_relay_that_offers_no_traffic() {
+        let place = place("localhost").await;
+        let world = around(&[&place]);
+        let relay = open(place, world.clone()).await;
+        let book = &relay.running.book;
+        let body = book.own().unwrap().read(now()).unwrap();
+        for (role, used) in [(relays::ROLE_RENDEZVOUS, 0), (relays::ROLE_RELAY, 1)] {
+            let entry = Entry::sign_with_roles(book.secret(), &body, &[role]);
+            let dir = tempfile::tempdir().unwrap();
+            let copy = relays::write_copy(&[entry]);
+            std::fs::write(dir.path().join("list.json"), copy).unwrap();
+            let notes = json!({ "fetched": now() }).to_string();
+            std::fs::write(dir.path().join("notes.json"), notes).unwrap();
+            let store = store(dir.path(), &world, &[]);
+            assert_eq!(store.candidates(now()).await.len(), used, "{role}");
         }
         relay.running.relay.stop().await;
     }

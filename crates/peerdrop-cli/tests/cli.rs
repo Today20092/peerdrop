@@ -4205,6 +4205,8 @@ fn a_relay_of_this_program_carries_a_transfer_and_counts_it() {
         "--announce",
     ]);
     assert_eq!((code, &reply["reason"]), (2, &"usage".into()), "{reply}");
+    let (code, reply) = r.run(&["relay", "run", "--name", "relay.example", "--rendezvous"]);
+    assert_eq!((code, &reply["reason"]), (2, &"usage".into()), "{reply}");
 
     let made = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
     std::fs::write(r.path("cert.pem"), made.cert.pem()).unwrap();
@@ -4251,6 +4253,7 @@ fn a_relay_of_this_program_carries_a_transfer_and_counts_it() {
     assert_eq!(discovery["state"], "listening", "{ready}");
     let message = discovery["message"].as_str().unwrap();
     assert!(message.contains("--no-address-discovery"), "{message}");
+    assert_eq!(ready["rendezvous"], false);
     // Its port is taken now.
     let port = ready["port"].to_string();
     let again = [

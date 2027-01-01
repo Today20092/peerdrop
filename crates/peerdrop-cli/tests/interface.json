@@ -881,6 +881,7 @@
         "--no-port-mapping": {},
         "--port PORT": {},
         "--public-port PORT": {},
+        "--rendezvous": {},
         "--save": {},
         "--seed FILE": {},
         "--total-rate RATE": {},
@@ -895,6 +896,7 @@
         "port_mapping",
         "public_port",
         "reached_by",
+        "rendezvous",
         "suggested_limits",
         "url"
       ]
@@ -933,10 +935,12 @@
         "connections",
         "devices",
         "entries",
+        "hints",
         "limits",
         "period_ends_in_s",
         "port_mapping",
         "reached_by",
+        "rendezvous",
         "running",
         "set_up"
       ]

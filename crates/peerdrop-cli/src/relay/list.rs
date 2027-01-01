@@ -95,6 +95,16 @@ impl Heard {
     }
 }
 
+/// This relay's entry. Without `rendezvous` it is what it was before there were
+/// roles.
+pub fn signed(key: &SecretKey, body: &Body, rendezvous: bool) -> Entry {
+    if rendezvous {
+        Entry::sign_with_roles(key, body, &[relays::ROLE_RELAY, relays::ROLE_RENDEZVOUS])
+    } else {
+        Entry::sign(key, body)
+    }
+}
+
 /// What the checks of other relays may reach. A release has one of these: the
 /// system's certificates, public names and public addresses only.
 #[derive(Clone, Default)]
@@ -140,6 +150,8 @@ pub struct Book {
     checks: Semaphore,
     /// Whether this relay tells others of itself, and lists itself.
     pub announces: bool,
+    /// Whether it holds hints for spoken codes (§11.12), which its entry says.
+    pub rendezvous: bool,
     heard: Mutex<Heard>,
     file: PathBuf,
 }
@@ -435,6 +447,7 @@ impl Book {
             reached: Mutex::default(),
             checks: Semaphore::new(CHECKS_AT_ONCE),
             announces,
+            rendezvous: false,
             heard: Mutex::new(Heard::nothing()),
             file,
         }
@@ -484,7 +497,7 @@ impl Book {
                 expires: now + relays::MAX_LIFE,
                 limits: Some((self.claims)()),
             };
-            *own = Some(Entry::sign(&self.key, &body));
+            *own = Some(signed(&self.key, &body, self.rendezvous));
         }
         own.clone()
     }
