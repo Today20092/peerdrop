@@ -534,16 +534,16 @@ impl State {
     /// Whether a grant covers `offer` (G3). If one does, its use is counted and
     /// on disk, and the offer may be accepted.
     pub(crate) fn charge_grant(&self, offer: &Offered) -> Decision {
-        self.charge_at(offer, &Around::now())
+        self.charge_at(offer, Around::now)
     }
 
-    fn charge_at(&self, offer: &Offered, around: &Around) -> Decision {
+    fn charge_at<'a>(&self, offer: &Offered, now: impl FnOnce() -> Around<'a>) -> Decision {
         let (true, Some(paired)) = (offer.by_pairing, offer.paired) else {
             return Decision::Without;
         };
         match self.storage().load(&grant_key(&paired.peer)) {
             Ok(None) => Decision::Without,
-            Ok(Some(_)) => match self.charge(offer, paired, around) {
+            Ok(Some(_)) => match self.charge(offer, paired, now) {
                 Ok(Ok(covered)) => Decision::Cover(Box::new(covered)),
                 Ok(Err(why)) => Decision::Ask(why),
                 Err(_) => Decision::Ask(WhyAsked::Unreadable),
@@ -554,17 +554,19 @@ impl State {
 
     /// One step for every process: what is checked here is still so when the
     /// use is written.
-    fn charge(
+    fn charge<'a>(
         &self,
         offer: &Offered,
         paired: &PairedPeer,
-        around: &Around,
+        now: impl FnOnce() -> Around<'a>,
     ) -> Result<std::result::Result<Covered, WhyAsked>> {
-        let now = around.now_ms;
         let peer = &paired.peer;
         let _peers = self.alone()?;
         let own = self.grant_folder()?;
         let _only = lock_between_processes(&own)?;
+        // Not before: another delivery may have been counted while this one waited.
+        let around = &now();
+        let now = around.now_ms;
         let settings = self.grant_settings()?;
         let (grant, mut uses) = self.read_grant(peer, now)?;
         let still_paired = self.paired(peer)?.map(|now| now.paired_ms);

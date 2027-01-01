@@ -129,7 +129,7 @@ fn offer(
         still_to_write: &|_| 0,
         local: true,
     };
-    state.charge_at(&offered, &around(dir, now_ms))
+    state.charge_at(&offered, || around(dir, now_ms))
 }
 
 fn file(size: u64) -> Item {
@@ -300,7 +300,15 @@ fn decide(case: &Value) -> (Value, u64, u64, bool, bool) {
     };
     let uses = || state.get::<Uses>(&uses_key(&peer)).ok().flatten();
     let before = uses();
-    let mut decision = state.charge_at(&offered, &around);
+    // Read before the lock, it could be older than the last use of a delivery that
+    // got the lock first, and look like a clock that was set back.
+    let mut decision = state.charge_at(&offered, || {
+        assert!(state.peers.try_lock().is_err());
+        Around {
+            homes: around.homes.clone(),
+            ..around
+        }
+    });
     // Just before `accept`.
     if let Some(then) = case.get("then") {
         let first = covered(decision);
