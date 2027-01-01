@@ -207,9 +207,10 @@ mod with_the_experiment {
             assert_eq!(details(&receiver).running, 1);
             let state = &receiver.host.state;
             assert!(state.revoke_receiving(&sender.id()).unwrap());
-            receiver.report().await;
+            assert!(receiver.report().await.cancelled);
         });
         assert!(receiver.files().is_empty());
+        assert!(partials(&inbox).is_empty());
     }
 
     /// Nobody else's offer, and none with a token, has to do with the grant.

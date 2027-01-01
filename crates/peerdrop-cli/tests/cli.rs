@@ -3532,7 +3532,11 @@ fn a_grant_revoked_while_both_are_away_covers_nothing_when_they_are_back() {
     let asked = serve.asked_by(&mut again);
     assert_eq!(asked["not_covered"], "revoked");
     // An agent stops here, for a yes and for a no.
-    for step in asked["next_steps"].as_array().unwrap() {
+    let steps = asked["next_steps"].as_array().unwrap();
+    for action in ["approve", "decline"] {
+        let args = json!(["peerdrop", action, asked["id"]]);
+        let step = steps.iter().find(|step| step["args"] == args).unwrap();
+        assert_eq!(step["ready"], false, "{asked}");
         assert_eq!(step["needs"], json!(["approval"]), "{asked}");
     }
     a.run(&["decline", asked["id"].as_str().unwrap()]);
