@@ -94,6 +94,20 @@ def test_case(case):
     assert case.get("notes_end", False) == (passed and case.get("why") not in ("ended", "unreadable"))
 
 
+@pytest.mark.parametrize("case", TABLE["acts"], ids=[case["name"] for case in TABLE["acts"]])
+def test_act(case):
+    """What G5 says of settings that are lost."""
+    lost = case["grants"] > 0 and case["settings"] in ("missing", "failed")
+    act, kept = case["act"], case["settings"]
+    if act in ("pause", "turn_on"):
+        expected = "done", "paused" if act == "pause" else "on"
+    elif act == "revoke":
+        expected = "done", kept
+    else:
+        expected = ("unreadable", kept) if lost else ("done", "on" if kept == "missing" else kept)
+    assert (case["result"], case["after"]) == expected
+
+
 def test_every_reason_has_a_case_and_the_page_names_it():
     assert set(WORDS) == {case["why"] for case in CASES if case["result"] == "ask"}
     assert all(f"### {case['rule']}. " in RULES for case in CASES)

@@ -1,5 +1,5 @@
 {
-  "about": "Cases for the rules in receive-grants.md. An experiment that is off by default. 'change' is laid over 'base' as a JSON merge patch (RFC 7396): null removes a field, a list is replaced whole. 'result' is accept, ask (as without a grant, and 'why' is the word of G3) or without (the grant is not looked at). 'costs' is what an accepted offer adds to the uses. 'every' is false there, and in a use, if it counted only some items of the delivery (G4). Without the field it counted all. 'store' is ok, failed, no_lock, no_uses or no_settings (that record is missing beside the grant, G5). 'saved' in a record lists the ids of items that arrived. 'notes_end' is true where the end is stored as passed although 'why' is another word (G5). 'folders' lists what G7 refuses, in a tree that the test makes: 'home' is the home folder that the environment names, and 'account_home' the one of the account.",
+  "about": "Cases for the rules in receive-grants.md. An experiment that is off by default. 'change' is laid over 'base' as a JSON merge patch (RFC 7396): null removes a field, a list is replaced whole. 'result' is accept, ask (as without a grant, and 'why' is the word of G3) or without (the grant is not looked at). 'costs' is what an accepted offer adds to the uses. 'every' is false there, and in a use, if it counted only some items of the delivery (G4). Without the field it counted all. 'store' is ok, failed, no_lock, no_uses or no_settings (that record is missing beside the grant, G5). 'saved' in a record lists the ids of items that arrived. 'notes_end' is true where the end is stored as passed although 'why' is another word (G5). 'acts' is what the person does (G5): 'grants' is how many there are before, 'settings' and 'after' are what the record for all grants holds: on, paused, missing or failed (cannot be read). 'result' is done, or unreadable: refused, and nothing is written. 'folders' lists what G7 refuses, in a tree that the test makes: 'home' is the home folder that the environment names, and 'account_home' the one of the account.",
   "version": 1,
   "base": {
     "now_ms": 1798700000000,
@@ -118,6 +118,20 @@
     { "name": "from anywhere, by choice", "rule": "G8", "change": { "local_path": "none", "grant": { "routes": "anywhere" } }, "result": "accept", "costs": { "deliveries": 1, "bytes": 400 } },
 
     { "name": "of several reasons the first row is shown", "rule": "G3", "change": { "paused": true, "grant": { "revoked": true }, "folder": "missing", "local_path": "none" }, "result": "ask", "why": "paused" }
+  ],
+  "acts": [
+    { "name": "the first grant stores the start values", "grants": 0, "settings": "missing", "act": "grant", "result": "done", "after": "on" },
+    { "name": "a setting before the first grant", "grants": 0, "settings": "missing", "act": "set", "result": "done", "after": "on" },
+    { "name": "one more grant while all are paused", "grants": 1, "settings": "paused", "act": "grant", "result": "done", "after": "paused" },
+    { "name": "a grant with lost settings", "grants": 1, "settings": "missing", "act": "grant", "result": "unreadable", "after": "missing" },
+    { "name": "a grant with settings that cannot be read", "grants": 1, "settings": "failed", "act": "grant", "result": "unreadable", "after": "failed" },
+    { "name": "another setting with lost settings", "grants": 1, "settings": "missing", "act": "set", "result": "unreadable", "after": "missing" },
+    { "name": "another setting with settings that cannot be read", "grants": 1, "settings": "failed", "act": "set", "result": "unreadable", "after": "failed" },
+    { "name": "a grant is revoked with lost settings", "grants": 1, "settings": "missing", "act": "revoke", "result": "done", "after": "missing" },
+    { "name": "a grant is revoked with settings that cannot be read", "grants": 1, "settings": "failed", "act": "revoke", "result": "done", "after": "failed" },
+    { "name": "all are paused with lost settings", "grants": 1, "settings": "missing", "act": "pause", "result": "done", "after": "paused" },
+    { "name": "all are turned on with lost settings", "grants": 1, "settings": "missing", "act": "turn_on", "result": "done", "after": "on" },
+    { "name": "all are paused with settings that cannot be read", "grants": 1, "settings": "failed", "act": "pause", "result": "done", "after": "paused" }
   ],
   "folders": {
     "home": "people/me",

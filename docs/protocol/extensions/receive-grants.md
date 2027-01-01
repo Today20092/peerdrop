@@ -178,7 +178,8 @@ own person, and is that of the first row that fits.
   the `size` of every item in this offer. That is also so for a retry, and for an item that was
   saved before or is here in part. A receiver counts all deliveries of its own process on that
   drive, also those of another peer object in it, and those under a grant in other processes. If it
-  does not know how much one has written, it counts its whole size.
+  does not know how much one has written, it counts its whole size. So a retry of a large delivery
+  that is mostly saved can be asked about on a nearly full drive, although it would fit.
 
 ### G4. Counting
 
@@ -223,8 +224,15 @@ one id again and again to pass the daily limits.
   revoked grant back.
 - **A record that is missing beside a grant counts as unreadable, not as empty**: the uses, or the
   settings for all grants. The first grant stores both, so one that is missing was lost, and a limit
-  or a pause may be lost with it. They start anew only when the person makes a grant or changes a
-  setting.
+  or a pause may be lost with it. The uses of a device start anew when the person makes it a new
+  grant.
+- **Lost settings are never repaired on the side.** While there are grants and the settings for all
+  of them are missing or cannot be read, making a grant and changing any other setting are refused as
+  `unreadable`, and nothing is written. The message names the way out: the person pauses all grants or
+  turns them on, and that stores the settings anew. Turning them on MUST first say that a pause from
+  before is lost and that every grant will count. The other settings start with the values of
+  [G1](#g1-what-a-grant-is), and an app names its folders again ([G7](#g7-the-folder)). Revoking works
+  all the time. Without any grant, missing settings are a first start, and nothing is refused.
 - A delivery that runs is held in a way that the system frees after a crash, such as a lock on one
   file for each delivery at once. A list on disk would keep dead ones.
 - Once an end was seen to pass, that is stored. Setting the clock back does not undo it. It is stored

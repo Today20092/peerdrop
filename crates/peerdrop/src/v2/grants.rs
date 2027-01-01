@@ -400,7 +400,7 @@ impl State {
             one.at_ms = one.at_ms.min(now);
         }
         self.put(&uses_key(&new.peer), &uses)?;
-        // From now on one that is missing was lost, and maybe a pause with it.
+        // Before the grant: with one, settings that are missing are lost.
         self.put(SETTINGS, &settings)?;
         let grant = Grant {
             v: 1,
@@ -430,24 +430,42 @@ impl State {
         self.revoke_grant(peer)
     }
 
-    /// What holds for all grants.
+    /// What holds for all grants. Fails if there are grants and this is missing
+    /// or cannot be read: a pause may be lost with it, and only
+    /// [`pause_grants`](Self::pause_grants) stores it anew (G5).
     pub fn grant_settings(&self) -> Result<GrantSettings> {
-        Ok(self.get(SETTINGS)?.unwrap_or_default())
+        let lost = |error: &dyn std::fmt::Display| {
+            StateError::new(format!(
+                "the settings of all grants are lost ({error}). Turn grants on or off to store them anew"
+            ))
+        };
+        match self.get(SETTINGS).map_err(|error| lost(&error))? {
+            Some(settings) => Ok(settings),
+            None if self.storage().list(&grant_key(""))?.is_empty() => Ok(GrantSettings::default()),
+            None => Err(lost(&"they are missing")),
+        }
     }
 
-    /// As [`grant_settings`](Self::grant_settings), but none is no start value:
-    /// the first grant stored them.
-    fn kept_settings(&self) -> Result<GrantSettings> {
-        let missing = || StateError::new("the settings of the grants are missing");
-        self.get(SETTINGS)?.ok_or_else(missing)
-    }
-
-    /// Changes what holds for all grants, such as a pause.
+    /// Changes what holds for all grants, such as the space that stays free.
     pub fn change_grant_settings(&self, change: impl FnOnce(&mut GrantSettings)) -> Result<()> {
         let _peers = self.alone()?;
         let mut settings = self.grant_settings()?;
         change(&mut settings);
         self.put(SETTINGS, &settings)
+    }
+
+    /// Pauses all grants, or turns them on. Only ever in answer to a person who
+    /// chose that. True if the settings were lost: the others start anew, so
+    /// name [`GrantSettings::avoid`] again. Before you turn lost ones on, say
+    /// that a pause from before is lost and that every grant will count.
+    pub fn pause_grants(&self, paused: bool) -> Result<bool> {
+        let _peers = self.alone()?;
+        let (settings, lost) = match self.grant_settings() {
+            Ok(settings) => (settings, false),
+            Err(_) => (GrantSettings::default(), true),
+        };
+        self.put(SETTINGS, &GrantSettings { paused, ..settings })?;
+        Ok(lost)
     }
 
     /// Every grant that was ever made and not replaced, for the person's list.
@@ -459,7 +477,7 @@ impl State {
         let _peers = self.alone()?;
         let own = self.grant_folder()?;
         let _only = lock_between_processes(&own)?;
-        let settings = self.kept_settings();
+        let settings = self.grant_settings();
         let running = self.running(&own)?;
         let mut all = Vec::new();
         for key in self.storage().list(&grant_key(""))? {
@@ -533,7 +551,7 @@ impl State {
         let _peers = self.alone()?;
         let own = self.grant_folder()?;
         let _only = lock_between_processes(&own)?;
-        let settings = self.kept_settings()?;
+        let settings = self.grant_settings()?;
         let (grant, mut uses) = self.read_grant(peer, now)?;
         let still_paired = self.paired(peer)?.map(|now| now.paired_ms);
         let still_paired = still_paired.filter(|ms| *ms == paired.paired_ms);
@@ -664,7 +682,7 @@ impl State {
         let look = || -> Result<_> {
             let _peers = self.alone()?;
             let _only = lock_between_processes(&self.grant_folder()?)?;
-            let paused = self.kept_settings()?.paused;
+            let paused = self.grant_settings()?.paused;
             let (grant, _) = self.read_grant(&covered.peer, now)?;
             let paired = self.paired(&covered.peer)?.map(|peer| peer.paired_ms);
             // Replaced by another one, which this delivery was not checked against.

@@ -405,6 +405,47 @@ fn every_folder_of_the_rules_is_refused_or_not_as_they_say() {
     }
 }
 
+#[test]
+fn every_act_of_the_person_does_what_the_rules_say() {
+    for case in table()["acts"].as_array().unwrap() {
+        let place = Place::new();
+        let (state, store) = (&place.state, place.state.storage());
+        if case["grants"] == 1 {
+            place.grant(ReceiveLimits::default());
+        }
+        match case["settings"].as_str().unwrap() {
+            "missing" => store.remove(SETTINGS).unwrap(),
+            "failed" => store.save(SETTINGS, "{").unwrap(),
+            "paused" => drop(state.pause_grants(true).unwrap()),
+            other => panic!("{other}"),
+        }
+        let all = || -> Vec<_> {
+            let keys = store.list("grant").unwrap().into_iter();
+            keys.map(|key| store.load(&key).unwrap()).collect()
+        };
+        let before = all();
+        let new = place.new_grant("me/inbox", ReceiveLimits::default());
+        let lost = case["settings"] != "paused";
+        let done = match case["act"].as_str().unwrap() {
+            "grant" => state.grant_at(&new, &place.around(NOW)).is_ok(),
+            "set" => state.change_grant_settings(|all| all.stay_free = 1).is_ok(),
+            "revoke" => state.revoke_receiving(&place.peer).unwrap(),
+            "pause" => state.pause_grants(true).unwrap() == lost,
+            "turn_on" => state.pause_grants(false).unwrap() == lost,
+            other => panic!("{other}"),
+        };
+        assert_eq!(done, case["result"] == "done", "{case}");
+        assert_eq!(all() == before, !done, "{case}");
+        let after = match state.get::<GrantSettings>(SETTINGS) {
+            Ok(None) => "missing",
+            Ok(Some(all)) if all.paused => "paused",
+            Ok(Some(_)) => "on",
+            Err(_) => "failed",
+        };
+        assert_eq!(after, case["after"], "{case}");
+    }
+}
+
 // --- What the table does not hold ---
 
 #[test]
