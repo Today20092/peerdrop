@@ -1289,6 +1289,44 @@ def test_full_storage_never_hides_the_saved_files(kind, site, relay, tmp_path):
     asyncio.run(go())
 
 
+# The browser cannot use one file this time: the page's own test file, or what a stopped transfer left.
+BAD_FILE = """for (const [of, call] of [["probe", "createSyncAccessHandle"], ["half", "getFile"]]) {
+  const real = FileSystemFileHandle.prototype[call];
+  FileSystemFileHandle.prototype[call] = function () {
+    return this.name === "%s" && this.name === of
+      ? Promise.reject(new DOMException("cannot read it", "UnknownError")) : real.call(this);
+  };
+}\n"""
+LEAVE_HALF = """async () => {
+  const [folder] = await Array.fromAsync((await navigator.storage.getDirectory()).values());
+  await folder.getFileHandle("half", { create: true });
+}"""
+
+
+@browsers()
+@pytest.mark.parametrize("bad", ("probe", "half"))
+def test_one_file_that_cannot_be_used_never_hides_the_saved_files(kind, bad, site, relay, tmp_path):
+    page = tmp_path / "site"
+    shutil.copytree(site, page)
+
+    async def go():
+        async with opened(kind, page, relay, tmp_path) as (peer, sender):
+            needs_storage(peer)
+            await sender.hello()
+            await sender.asks(file("kept.bin", 40 * GROUP + 5))
+            await sender.play(stream(BIG))
+            await peer.until(lambda e: e["event"] == "received")
+            await peer.page.evaluate(LEAVE_HALF)
+            before = peer.id
+            worker = (page / "worker.js").read_text(encoding="utf-8")
+            (page / "worker.js").write_text(worker.replace("\nlet peer;", f"\n{BAD_FILE % bad}\nlet peer;"), "utf-8")
+            await reload(peer)
+            assert (peer.ready["durable"], peer.id) == (True, before)
+            assert await peer.files() == {"kept.bin": content(BIG)}
+
+    asyncio.run(go())
+
+
 @browsers()
 @pytest.mark.parametrize("storage", ("durable", "downloads"))
 def test_page_and_native_library_exchange_one_file_each_way(kind, storage, site, relay, tmp_path):

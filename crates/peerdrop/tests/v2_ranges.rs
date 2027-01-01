@@ -179,6 +179,28 @@ async fn one_damaged_byte_costs_one_group() {
     assert!(partials(&receiver.host.inbox).is_empty());
 }
 
+/// Every group of the file can be right, and the file still not be the one
+/// that was sent: something else wrote behind its end.
+#[tokio::test]
+async fn bytes_behind_the_end_of_a_part_are_not_saved() {
+    let file = Memory::new(noise(2 * MIB + 100));
+    let mut receiver = Receiver::start(true).await;
+    cut(&mut receiver, node(key()).await, &file, MIB).await;
+    let path = part(&receiver);
+    let mut bytes = file.bytes.clone();
+    bytes.extend_from_slice(b"junk");
+    std::fs::write(&path, bytes).unwrap();
+
+    let link = receiver.link(Mode::Push, None).await;
+    let report = give(&node(key()).await, &link, vec![ranged(&file)]).await;
+    assert!(report.arrived(), "{report:?}");
+    let files = receiver.files();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].1.len(), file.bytes.len());
+    assert!(files[0].1 == file.bytes);
+    assert!(partials(&receiver.host.inbox).is_empty());
+}
+
 /// The bytes of the hash pairs in the stream of a range (§7.5).
 fn proof(file: &Memory, range: (u64, u64)) -> usize {
     let root = blake3::hash(&file.bytes);
