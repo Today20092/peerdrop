@@ -5,6 +5,7 @@ The rules are in docs/agents/delivery-model-rules.md.
 import asyncio
 import itertools
 import os
+import secrets
 import shutil
 import tempfile
 import time
@@ -56,6 +57,8 @@ class ResumeMachine(RuleBasedStateMachine):
         "refuse": 5,
         "cancel_item": 5,
         "check": 3,
+        "send_beside": 5,
+        "send_to_both": 4,
     }
     CHOICES = tuple(name for name, weight in WEIGHTS.items() for _ in range(weight))
 
@@ -104,6 +107,45 @@ class ResumeMachine(RuleBasedStateMachine):
         self.link = rules.Link(
             self.receiver.id, "push", [], loopback(self.receiver.endpoint.addr().direct_addresses()), None
         )
+
+    async def _beside(self, both: bool):
+        """This delivery goes to another process, or the other peer sends there meanwhile. It is a peer
+        of its own on the same store and inbox, with a key that says which of the two a link means.
+
+        shortcut: the same delivery never goes to both at once. Nothing promises that it works."""
+        port = self.recv_home / "port"
+        kept = port.read_text()
+        beside = await Peer.open(self.recv_home, True, throwaway=secrets.token_bytes(32))
+        port.write_text(kept)
+        beside.inbox, beside.ask = self.inbox, self._ask
+        serving = self.loop.create_task(beside.serve())
+        here = self.link
+        there = rules.Link(beside.id, "push", [], loopback(beside.endpoint.addr().direct_addresses()), None)
+        try:
+            if not both:
+                self.link = there
+                await self._push(self.sender, self.src, DELIVERY, self.content)
+                return
+            before, was_saved = self._files(), self.stranger_saved
+            other = send.push(self.stranger, there, [self.stranger_src], delivery=DELIVERY)
+            ours, theirs = await asyncio.gather(self._push(self.sender, self.src, DELIVERY, self.content), other)
+            if [item.get("status") for item in theirs.get("items", ())] != ["saved"]:
+                self._fail("no-inheritance", f"the other peer's own file did not arrive: {theirs}")
+            self.stranger_saved = True
+            new = [data for name, data in self._files().items() if name not in before]
+            if not was_saved and self.stranger_content in new:
+                new.remove(self.stranger_content)
+            elif not was_saved:
+                self._fail("no-inheritance", "the other peer's file is not there")
+            # A receipt that was lost allows a second copy (#382), but not two and nothing else.
+            saved = any(item.get("status") == "saved" for item in ours["items"])
+            if new not in ([], [self.content]) or (saved and self.content not in self._files().values()):
+                self._fail("complete-is-intact", f"beside another process {len(new)} files came in, saved={saved}")
+        finally:
+            self.link = here
+            await beside.endpoint.close()
+            serving.cancel()
+            await asyncio.gather(serving, *beside.serving, return_exceptions=True)
 
     async def _drop_receiver(self, abrupt: bool):
         receiver = self.receiver
@@ -432,6 +474,9 @@ class ResumeMachine(RuleBasedStateMachine):
             await self._cancel_item()
         elif name == "check":
             await self._check()
+        elif name in ("send_beside", "send_to_both"):
+            # A cancelled delivery is compared with all files, so nobody else sends meanwhile.
+            await self._beside(both=name == "send_to_both" and not self.cancelled_delivery)
 
     def step(self, name: str, threshold: int):
         if self.receiver is None and name != "restart_receiver":
@@ -485,6 +530,9 @@ def test_delivery_model(tmp_path):
         "lose_receipt stop_sender_at send",
         "stop_receiver_at restart_receiver send",
         "cancel_item send",
+        "stop_sender_at check send_beside send change_file send_beside check",
+        "send_to_both send send_beside check",
+        "stop_sender_at send_to_both lose_receipt send_to_both",
     ],
 )
 def test_delivery_steps(tmp_path, steps):

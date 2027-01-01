@@ -244,6 +244,16 @@ impl Device {
     }
 
     async fn start_with(name: &str, home: Arc<tempfile::TempDir>, options: NodeOptions) -> Self {
+        let state = State::new(Files::open(home.path().join("state")).unwrap());
+        Self::start_on(state, name, home, options).await
+    }
+
+    async fn start_on(
+        state: State,
+        name: &str,
+        home: Arc<tempfile::TempDir>,
+        options: NodeOptions,
+    ) -> Self {
         let (key, port) = (options.key.unwrap(), options.port);
         let start = async || loop {
             match Node::start(options.clone()).await {
@@ -257,7 +267,7 @@ impl Device {
             visible: AtomicBool::new(false),
             greeted: AtomicUsize::new(0),
             name: name.into(),
-            state: Arc::new(State::new(Files::open(home.path().join("state")).unwrap())),
+            state: Arc::new(state),
             home,
             pairing: Mutex::default(),
             only: Mutex::default(),

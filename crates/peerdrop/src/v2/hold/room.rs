@@ -136,14 +136,19 @@ struct Upload {
     standby: bool,
 }
 
-#[cfg(not(target_family = "wasm"))]
 impl Upload {
+    #[cfg(not(target_family = "wasm"))]
     fn progress(&mut self, offset: u64) {
         self.prefix = offset;
         if offset > self.highest {
             self.highest = offset;
             self.idle_ms = 0;
         }
+    }
+
+    /// Changes with new bytes and with counted idle time, in any process.
+    fn seen(&self) -> (u64, u64) {
+        (self.idle_ms, self.synced_bytes)
     }
 }
 

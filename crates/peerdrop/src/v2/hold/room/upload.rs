@@ -25,13 +25,18 @@ pub(crate) struct Uploads {
     pub(super) writing: HashSet<FileId>,
     /// The files that are on their way to their recipients.
     pub(super) sending: HashMap<FileId, crate::control::Canceller>,
-    counted: HashMap<FileId, Instant>,
+    /// When this process last counted idle time, and what was stored then.
+    counted: HashMap<FileId, (Instant, (u64, u64))>,
     /// When each standby was renewed, or this process first saw it.
     renewed: HashMap<FileId, Instant>,
     running: bool,
     total: Option<crate::control::Pace>,
     rates: HashMap<(String, String), crate::control::Pace>,
 }
+
+/// The most idle time that one look adds: twice the time between two looks. What
+/// is more, this process slept, and nobody could go on with the upload.
+const LOOK_MS: u64 = 60_000;
 
 impl State {
     /// Limit incoming hold bytes per second until changed or restarted. Use
@@ -208,11 +213,18 @@ impl State {
             .filter_map(|p| p.upload.as_mut())
             .filter(|u| u.committed.is_none())
         {
-            let last = uploads.counted.entry(u.file).or_insert(now);
+            let seen = u.seen();
+            let (last, before) = uploads.counted.entry(u.file).or_insert((now, seen));
+            if *before != seen {
+                // New bytes, or another process counted this time.
+                (*last, *before) = (now, seen);
+                continue;
+            }
             let elapsed = now.saturating_duration_since(*last).as_millis() as u64;
+            let elapsed = elapsed.min(LOOK_MS);
             if elapsed >= 30_000 || elapsed.saturating_add(u.idle_ms) >= RESERVE_MS {
                 u.idle_ms = u.idle_ms.saturating_add(elapsed);
-                *last = now;
+                (*last, *before) = (now, u.seen());
                 changed = true;
             }
         }
@@ -461,7 +473,7 @@ impl State {
             file: rand::random(),
             ..Upload::default()
         });
-        let file = u.file;
+        let (file, seen) = (u.file, u.seen());
         let path = self.upload_path(file)?;
         let dir = path.parent().ok_or(Error::Unexpected)?;
         crate::owner_only::create_dir(dir).map_err(StateError::new)?;
@@ -512,7 +524,7 @@ impl State {
         lock(&self.uploads)
             .counted
             .entry(file)
-            .or_insert_with(Instant::now);
+            .or_insert_with(|| (Instant::now(), seen));
         self.save_shelf(&mut shelf)?;
         Ok(stage)
     }
@@ -651,7 +663,7 @@ impl Stage {
             if b.dirty {
                 lock(&self.state.uploads)
                     .counted
-                    .insert(self.file, Instant::now());
+                    .insert(self.file, (Instant::now(), u.seen()));
             }
             Ok(())
         })?;
@@ -1207,6 +1219,57 @@ mod tests {
         assert_eq!(two.answer(&two.b, &two.about(STATUS)), "partial");
         fs::remove_dir(&lock).unwrap();
         assert_eq!(two.answer(&two.b, &two.about(STATUS)), UNKNOWN);
+    }
+
+    /// The idle time on the disk after `state` looked, `seconds` after `start`.
+    fn idle(state: &State, start: Instant, seconds: u64) -> u64 {
+        let mut shelf = state.shelf().unwrap();
+        state.count_idle(&mut shelf, start + std::time::Duration::from_secs(seconds));
+        state.save_shelf(&mut shelf).unwrap();
+        shelf.placed[0].upload.as_ref().unwrap().idle_ms
+    }
+
+    #[test]
+    fn a_process_that_slept_keeps_the_upload_of_another() {
+        let two = Two::new();
+        let stage = two.stage(&two.a).unwrap();
+        stage.start(0, two.now).unwrap();
+        let start = Instant::now();
+        assert_eq!(idle(&two.b, start, 0), 0);
+        for bytes in two.bytes[..50].chunks(5) {
+            stage.append(bytes, two.now).unwrap();
+            stage.sync(two.now, false, None).unwrap();
+        }
+        assert_eq!(idle(&two.b, start, 1000), 0);
+        // Only now it stands still.
+        assert_eq!(idle(&two.b, start, 1030), 30_000);
+    }
+
+    #[test]
+    fn sleep_is_no_idle_time() {
+        let two = Two::new();
+        drop(two.stage(&two.a).unwrap());
+        let start = Instant::now();
+        idle(&two.a, start, 0);
+        assert!(idle(&two.a, start, 100_000) <= 60_000);
+    }
+
+    #[test]
+    fn two_processes_count_idle_time_once() {
+        let two = Two::new();
+        drop(two.stage(&two.a).unwrap());
+        let start = Instant::now();
+        // Each looks every 30 s. Then one of them dies.
+        for at in (0..600).step_by(30) {
+            idle(&two.a, start, at);
+            idle(&two.b, start, at + 10);
+        }
+        let used = idle(&two.b, start, 610);
+        assert!((540_000..=610_000).contains(&used), "{used}");
+        for at in (640..=930).step_by(30) {
+            idle(&two.b, start, at);
+        }
+        assert!(idle(&two.b, start, 960) >= RESERVE_MS);
     }
 
     #[test]
