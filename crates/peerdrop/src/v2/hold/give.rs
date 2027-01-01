@@ -608,8 +608,13 @@ impl State {
         // Never more than `DECLINES` are kept.
         let times = book.declined.get(sender).filter(|t| t.len() == DECLINES);
         Ok(times.is_some_and(|t| {
-            let (first, last) = (t[0], t[DECLINES - 1]);
-            last.saturating_sub(first) < DAY_MS && now_ms.saturating_sub(last) < DAY_MS
+            // The clock can move back between refusals.
+            let (first, latest) = t
+                .iter()
+                .fold((u64::MAX, 0), |(a, b), &at| (a.min(at), b.max(at)));
+            latest.saturating_sub(first) < DAY_MS
+                && latest <= now_ms.saturating_add(MAX_AHEAD_MS)
+                && now_ms.saturating_sub(t[DECLINES - 1]) < DAY_MS
         }))
     }
 
@@ -620,6 +625,7 @@ impl State {
             book.declined
                 .retain(|_, times| times.last().is_some_and(|t| now_ms < t + DAY_MS));
             let times = book.declined.entry(sender.to_owned()).or_default();
+            times.retain(|t| *t <= now_ms.saturating_add(MAX_AHEAD_MS));
             times.push(now_ms);
             let old = times.len().saturating_sub(DECLINES);
             times.drain(..old);
@@ -988,6 +994,29 @@ mod tests {
         // A clock that was set back: a sender would refuse the newest.
         let set_back = hears(&state, S, true, start + DAY);
         assert_eq!(set_back[0].signed_ms, start + DAY);
+    }
+
+    /// Else a clock that was ahead for a moment keeps a sender's held files away
+    /// for as long as it was ahead. The Python peer asks again (#169).
+    #[test]
+    #[cfg(not(target_family = "wasm"))]
+    fn noes_from_a_clock_that_was_ahead_bring_no_quiet_now() {
+        let state = State::new(Memory::default());
+        let (now, ahead) = (now_ms(), 2 * DAY);
+        for n in 0..3 {
+            state.note_declined(&id(S), now + ahead + n).unwrap();
+        }
+        assert!(state.declines_much(&id(S), now + ahead + 3).unwrap());
+        // The clock is right again.
+        assert!(!state.declines_much(&id(S), now).unwrap());
+        // Nor do they count with the next one.
+        state.note_declined(&id(S), now).unwrap();
+        assert!(!state.declines_much(&id(S), now).unwrap());
+        // The clock went back in steps. Only the middle refusal is too far ahead.
+        state.note_declined(&id(S), now + MAX_AHEAD_MS + 1).unwrap();
+        state.note_declined(&id(S), now + 1).unwrap();
+        assert!(state.declines_much(&id(S), now + 1).unwrap());
+        assert!(!state.declines_much(&id(S), now).unwrap());
     }
 
     #[test]
