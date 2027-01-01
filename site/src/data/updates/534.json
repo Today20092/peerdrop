@@ -1,0 +1,10 @@
+{
+  "date": "2027-01-01",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "A continued download keeps the disk space it needs",
+      "detail": "While a file arrived in parts, PeerDrop could count some space twice and start another transfer that did not fit on the disk. It now counts what is really there."
+    }
+  ]
+}
