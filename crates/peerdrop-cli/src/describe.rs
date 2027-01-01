@@ -58,6 +58,10 @@ const FACTS: &[Facts] = &[
             ),
             ("items", ITEMS),
             ("skipped", "how many items the receiver chose not to take"),
+            (
+                "last_problem",
+                "user_declined, no_answer or cancelled: only a person may ask for another try, so there is no retry in `recovery`",
+            ),
         ],
     },
     Facts {
@@ -89,7 +93,7 @@ const FACTS: &[Facts] = &[
         returns: &[
             (
                 "transfers",
-                "newest first: id, kind, outcome, recovery, paths or into",
+                "newest first: id, kind, outcome, recovery, up to five paths or into",
             ),
             ("more", "how many are not shown"),
             (
@@ -440,6 +444,7 @@ const FACTS: &[Facts] = &[
             ("port", RELAY),
             ("public_port", RELAY),
             ("port_mapping", RELAY),
+            ("address_discovery", DISCOVERY),
             ("limits", RELAY),
             (
                 "suggested_limits",
@@ -459,6 +464,11 @@ const FACTS: &[Facts] = &[
             ("from", "here or another_relay"),
             ("key", "its public key"),
             ("limits", "what it says of its limits"),
+            (
+                "address_discovery",
+                "whether it told this device its address on UDP port 7842: answered or silent. \
+                 not_checked without a URL. silent does not stop the relay",
+            ),
         ],
     },
     Facts {
@@ -471,6 +481,7 @@ const FACTS: &[Facts] = &[
             ("set_up", "whether settings are saved"),
             ("reached_by", RELAY),
             ("port_mapping", RELAY),
+            ("address_discovery", DISCOVERY),
             ("limits", RELAY),
             ("announces", RELAY),
             ("announced", "whether another relay has its entry now"),
@@ -574,6 +585,8 @@ const EXTERNAL: (&str, &str) = (
     "name, version and version_from: `negotiated`, both sides agreed on it, or `adapter`, PeerDrop spoke it and the other program may have another version. Only once they were connected",
 );
 const RELAY: &str = "how the relay is set up";
+const DISCOVERY: &str = "state is listening, off, no_tls, port_in_use, failed, not_mapped or paused; \
+                         port is its UDP port. Then status has connections and dropped, and ready a message";
 const LAST: &str = "what went wrong last, if that is not the reason";
 
 const SENT: &[(&str, &str)] = &[

@@ -67,6 +67,14 @@ pub trait Storage: Send + Sync + 'static {
     fn exclusive(&self) -> Result<Box<dyn std::any::Any>> {
         Ok(Box::new(()))
     }
+    /// The folder on a local drive that holds this store. Receive grants keep
+    /// their locks between processes there, and never save a file into it. A
+    /// store with one has to lock in [`exclusive`](Self::exclusive) too.
+    /// Without one there are no grants.
+    #[cfg(all(feature = "unstable-receive-grants", not(target_family = "wasm")))]
+    fn directory(&self) -> Option<std::path::PathBuf> {
+        None
+    }
     /// Every key that starts with `prefix`.
     fn list(&self, prefix: &str) -> Result<Vec<String>>;
 }
@@ -182,6 +190,11 @@ impl Storage for Files {
     #[cfg(feature = "unstable-hold")]
     fn hold_directory(&self) -> Option<std::path::PathBuf> {
         Some(self.0.join("uploads"))
+    }
+
+    #[cfg(feature = "unstable-receive-grants")]
+    fn directory(&self) -> Option<std::path::PathBuf> {
+        Some(self.0.clone())
     }
 
     fn exclusive(&self) -> Result<Box<dyn std::any::Any>> {
@@ -386,14 +399,14 @@ impl State {
 
     /// Holds off every other task and process that changes who is paired or what
     /// depends on that. Never across an `await` or a question to the app.
-    #[cfg(feature = "unstable-hold")]
+    #[cfg(any(feature = "unstable-hold", feature = "unstable-receive-grants"))]
     pub(crate) fn alone(&self) -> Result<(Box<dyn std::any::Any>, MutexGuard<'_, ()>)> {
         let ours = lock(&self.peers);
         Ok((self.storage.exclusive()?, ours))
     }
 
     /// Holds off every other task of this process that changes who is paired.
-    #[cfg(not(feature = "unstable-hold"))]
+    #[cfg(not(any(feature = "unstable-hold", feature = "unstable-receive-grants")))]
     pub(crate) fn alone(&self) -> Result<MutexGuard<'_, ()>> {
         Ok(lock(&self.peers))
     }
@@ -444,14 +457,19 @@ mod tests {
         assert_eq!(files.load("kept").unwrap().as_deref(), Some("1"));
     }
 
-    /// Spoken codes lock the store in every build, pairing only with holding.
+    /// Spoken codes lock the store in every build, pairing only with one of two
+    /// other experiments.
     #[test]
-    fn only_with_holding_do_processes_lock_the_store() {
+    fn only_an_experiment_locks_the_store_between_processes() {
         let dir = tempfile::tempdir().unwrap();
         let state = State::new(Files::open(dir.path()).unwrap());
         drop(state.alone().unwrap());
         let locked = dir.path().join("lock").exists();
-        assert_eq!(locked, cfg!(feature = "unstable-hold"));
+        let wanted = cfg!(any(
+            feature = "unstable-hold",
+            feature = "unstable-receive-grants"
+        ));
+        assert_eq!(locked, wanted);
     }
 
     #[test]

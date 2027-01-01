@@ -80,6 +80,9 @@ pub struct Record {
     /// The last known result.
     #[serde(default)]
     pub outcome: Option<String>,
+    /// A person can stop a send whose delivery is still unconfirmed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_problem: Option<String>,
     /// A receiver's selection is not a request to retry the rest.
     #[serde(default)]
     pub skipped: u64,

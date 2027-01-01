@@ -72,6 +72,10 @@ fn usual(peer: &str) -> std::result::Result<String, Error> {
     Ok(id.to_string())
 }
 
+pub(super) fn grant_key(peer: &str) -> String {
+    format!("grant-{peer}")
+}
+
 fn same_name(one: &str, other: &str) -> bool {
     one.to_lowercase() == other.to_lowercase()
 }
@@ -130,6 +134,8 @@ impl State {
     /// process. Only this side forgets. False if it was not paired.
     /// With experimental holding, also drops this sender's reservations,
     /// partial uploads and held files on this device.
+    /// A receive grant of the peer is revoked too, also in a build without that
+    /// experiment.
     ///
     /// A token that the peer holds still opens its folder after that: revoke it
     /// too, if the peer should get nothing any more.
@@ -144,7 +150,8 @@ impl State {
         #[cfg(feature = "unstable-hold")]
         let held = self.end_holding(peer);
         #[cfg(not(feature = "unstable-hold"))]
-        let held = Ok(());
+        let held: Result<()> = Ok(());
+        let granted = self.revoke_grant(peer);
         let paired = self.paired(peer)?;
         let was_paired = paired.is_some();
         if let Some(mut record) = paired {
@@ -154,7 +161,27 @@ impl State {
             #[cfg(feature = "unstable-hold")]
             self.trim_ended()?;
         }
-        held.map(|()| was_paired)
+        held.and(granted).map(|_| was_paired)
+    }
+
+    /// Marks the receive grant of `peer` as revoked (extensions/receive-grants.md,
+    /// G1). False if none stood. In every build: one without the experiment
+    /// must not leave a grant for a later one to find. It changes the text as
+    /// it is, as a newer program may have written more than this one knows.
+    pub(super) fn revoke_grant(&self, peer: &str) -> Result<bool> {
+        let key = grant_key(peer);
+        let Some(text) = self.storage().load(&key)? else {
+            return Ok(false);
+        };
+        // Anything else is a grant for no program.
+        let Ok(serde_json::Value::Object(mut grant)) = serde_json::from_str(&text) else {
+            return Ok(false);
+        };
+        if grant.insert("revoked".into(), true.into()) == Some(true.into()) {
+            return Ok(false);
+        }
+        self.put(&key, &grant)?;
+        Ok(true)
     }
 
     /// Trusts the peer behind `link`, which calls itself `claims`. A name that
@@ -254,6 +281,24 @@ mod tests {
 
     fn id() -> String {
         iroh::SecretKey::generate().public().to_string()
+    }
+
+    /// In every build, as the next one may have the experiment on.
+    #[test]
+    fn unpairing_revokes_a_grant_and_keeps_what_else_it_says() {
+        let state = State::new(Memory::default());
+        let peer = id();
+        let link = Link::new(peer.clone(), Mode::Push);
+        state.import_paired(link.clone(), "Phone", 1_000).unwrap();
+        let key = grant_key(&peer);
+        let grant = r#"{"v":9,"revoked":false,"new":[1]}"#;
+        state.storage().save(&key, grant).unwrap();
+        assert!(state.unpair(&peer).unwrap());
+        // Back with the pairing time that the grant names.
+        state.import_paired(link, "Phone", 1_000).unwrap();
+        let kept = state.get::<serde_json::Value>(&key).unwrap();
+        let revoked = serde_json::json!({"v": 9, "revoked": true, "new": [1]});
+        assert_eq!(kept, Some(revoked));
     }
 
     #[test]

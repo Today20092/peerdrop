@@ -1,7 +1,8 @@
 # Who may leave a file without another prompt?
 
 **Design for [#181](https://github.com/Today20092/peerdrop/issues/181) · direction accepted by the maintainer on
-2026-12-27, [rules](#the-rules) on 2026-12-31. Nothing is built yet.** A grant is an experiment and
+2026-12-27, [rules](#the-rules) on 2026-12-31. No offer looks at a grant yet:** the Rust library has the store and
+the decision, behind a feature. A grant is an experiment and
 off by default. Nobody has reviewed it. Line numbers below are from
 revision [64df092](https://github.com/Today20092/peerdrop/tree/64df092c).
 
@@ -221,7 +222,7 @@ one id again and again to pass the daily limits.
 
 | Peer | The lock |
 | --- | --- |
-| Rust | `State::alone` is a mutex. It takes the file lock of `Storage::exclusive` as well (`flock` or `LockFileEx` on `lock` in the state folder), **but today only in a build with `unstable-hold`**. A storage without that method, and a drive without locks, say "locked" although nothing is. Slice 2 turns the lock on for grants and closes both gaps |
+| Rust | `State::alone` is a mutex. It takes the file lock of `Storage::exclusive` as well (`flock` or `LockFileEx` on `lock` in the state folder) in a build with `unstable-hold` or `unstable-receive-grants`. That one says "locked" also on a drive without locks, so a grant takes a second lock, `grants.lock`, which fails there. A storage without `Storage::directory` has no grants. A delivery that runs holds `running-PEER-N.lock` |
 | Python | `Records` holds `records.lock` for each step, between threads and processes. It gives up after 10 seconds, and then the person is asked |
 
 ### G6. While it runs
@@ -402,7 +403,9 @@ offer or a blocked read. The application checks exercise refusal and cancellatio
 establish the **current** boundary only. No test covers a grant in a peer, because none exists,
 and none here covers a token across a change of network.
 [`test_receive_grant_cases.py`](../../../interop/python/tests/test_receive_grant_cases.py) checks
-only that the cases agree with the rules.
+only that the cases agree with the rules. The
+[tests of the Rust store](../../../crates/peerdrop/src/v2/grants/tests.rs) run the same cases, and two
+programs on one store.
 
 ### What an existing push token can do
 
@@ -427,15 +430,16 @@ Each is a pull request that can be merged alone.
 | | What | Where |
 | --- | --- | --- |
 | 1 | These rules and the cases | This page |
-| 2 | The Rust library, local network only, behind the feature `unstable-receive-grants` | `state.rs`, `folder.rs`, `v2/trust.rs`, `v2/serve.rs`, one new module |
+| 2a | The Rust library, behind the feature `unstable-receive-grants`: the store, its lock, the folder check and the decision | `v2/grants.rs`, `state.rs`, `dir.rs`, `v2/trust.rs` |
+| 2b | Its use when an offer comes, local network only | `v2/serve.rs`, `serve.rs`, `folder.rs` |
 | 3 | The Python peer, from this page. Then Rust and Python together, both ways | `v2/trust.py`, `v2/receive.py` |
 | 4 | The command, only with an experimental option, and the event for apps | `peerdrop-cli` |
 | 5 | "From anywhere", in both peers and the command. Until then that value is one the program does not know, so such a grant covers nothing, and a peer leaves out the case "from anywhere, by choice" | The same |
-| 6 | The specification: a new §11.12, and a pointer to it in §11.3 | `peerdrop-v2.md` |
+| 6 | The specification: a new section with the next free number in §11, and a pointer to it in §11.3 | `peerdrop-v2.md` |
 
 **Slice 6 comes before a release with slice 4.** §11.3 says today that a paired peer's offers still
 ask the person, and that no unpairing takes a grant back. §9.1 is frozen and stays as it is. So
-§11.12 and the pointer have to be on `main` before any release contains slice 4, and slice 4 adds a
+that section and the pointer have to be on `main` before any release contains slice 4, and slice 4 adds a
 test that fails without them. If no other change of the contract is waiting, slice 6 goes before
 slice 4.
 

@@ -385,6 +385,31 @@ async fn a_renewed_certificate_is_served_without_a_restart() {
 }
 
 #[tokio::test]
+async fn a_socket_that_cannot_be_served_does_not_stop_the_relay() {
+    let (key, _) = certificate();
+    let tls = rustls::ServerConfig::builder_with_provider(default_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(Current(Mutex::new(key))));
+    let tls = Tls::Files(tokio_rustls::TlsAcceptor::from(Arc::new(tls)));
+    let listener = TcpListener::bind(HERE).await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let url = format!("https://{at}/").parse().unwrap();
+    let mut config = Config::new(url, tls, Access::Open, Limits::default());
+    // Neither is a UDP socket, so the system refuses it.
+    #[cfg(unix)]
+    let other = std::os::fd::OwnedFd::from(std::fs::File::open(".").unwrap());
+    #[cfg(windows)]
+    let other = std::os::windows::io::OwnedSocket::from(std::net::TcpListener::bind(HERE).unwrap());
+    config.address_discovery = Some(other.into());
+    let relay = config.start(listener).unwrap();
+    assert_eq!(relay.address_discovery(), None);
+    assert!(tokio::net::TcpStream::connect(at).await.is_ok());
+    relay.stop().await;
+}
+
+#[tokio::test]
 async fn without_tls_it_does_not_start() {
     let listener = TcpListener::bind(HERE).await.unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());

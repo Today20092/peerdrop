@@ -109,8 +109,8 @@ async function probe(folder) {
     if (decoder.decode(back) !== "peerdrop") throw new Error("the browser did not keep a file");
   } finally {
     handle.close();
+    await folder.removeEntry(name);
   }
-  await folder.removeEntry(name);
 }
 
 /** The one folder of this site, or a new one. Chromium never unlocks the files
@@ -286,8 +286,12 @@ export class Opfs {
           logs.push(await lock(await store.#folder.getFileHandle(name, { create: true })));
         }
       });
-      await probe(store.#folder);
       store.#log = new Log(logs);
+      // Full storage refuses this too. What is there from before proves that the browser keeps files,
+      // and only the page that shows them lets the person make room.
+      await probe(store.#folder).catch((error) => {
+        if (error.name !== "QuotaExceededError" || !store.#log.values.size) throw error;
+      });
       store.#lost = lost;
       store.#kept = kept;
       await store.#tidy();

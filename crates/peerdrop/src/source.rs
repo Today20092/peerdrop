@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use crate::dir::Dir;
-use crate::path::{local_parts, numbered};
+use crate::path::{self, local_parts};
 use crate::send::{OnDisk, Outgoing, Source, SourceReader};
 use crate::state::lock;
 use crate::wire::{Item, ItemKind, MAX_INTEGER, MAX_ITEMS, MAX_TEXT};
@@ -153,29 +153,11 @@ pub(crate) fn collect(paths: &[PathBuf], rules: Rules) -> io::Result<Paths> {
     Ok(found)
 }
 
-/// A name of its own for each of `raw`. One that travels unchanged keeps its
-/// name; the others, and repeated ones, get a number.
+/// A name of its own for each of `raw`, as `naming` wants them.
 fn distinct(raw: &[&str], naming: Naming) -> io::Result<Vec<String>> {
     let wished = raw.iter().map(|name| naming(name));
     let wished = wished.collect::<io::Result<Vec<_>>>()?;
-    let wanted: HashSet<_> = wished.iter().collect();
-    let mut order: Vec<_> = (0..raw.len()).collect();
-    order.sort_by_key(|&at| wished[at] != raw[at]);
-    let mut next = HashMap::new();
-    let mut taken = HashSet::new();
-    let mut names = wished.clone();
-    for at in order {
-        let n = next.entry(&wished[at]).or_insert(0);
-        loop {
-            *n += 1;
-            let name = numbered(&wished[at], *n);
-            if (*n == 1 || !wanted.contains(&name)) && taken.insert(name.clone()) {
-                names[at] = name;
-                break;
-            }
-        }
-    }
-    Ok(names)
+    Ok(path::distinct(raw, &wished))
 }
 
 /// A name other systems can hold.

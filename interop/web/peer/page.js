@@ -19,6 +19,8 @@ let durable = false;
 /** The registration of `sw.js`, if this page uses downloads. */
 let downloader;
 const transfers = new Map();
+/** Why the receive that ends with the next event could not start. */
+let refusal;
 
 /** Tells the worker to do something: see `can` there. */
 export function call(what, more = {}) {
@@ -183,6 +185,8 @@ const WHY = {
   not_saved: "this browser could not save it",
 };
 
+const STOPPED = ["paused", "cancelled"];
+
 /** `good`: what to say of the files that arrived. */
 function over(delivery, good, bad, offerRetry = false) {
   const shown = transfers.get(delivery);
@@ -207,6 +211,7 @@ function over(delivery, good, bad, offerRetry = false) {
 function received({ operation, items, cancelled, error }) {
   const good = items.filter((item) => ["saved", "received"].includes(item.status)).length;
   const skipped = items.filter((item) => item.status === "skipped").length;
+  const stopped = items.filter((item) => STOPPED.includes(item.status)).length;
   const fetch = transfers.get(operation)?.retry;
   const bad = items
     .filter((item) => item.status === "failed")
@@ -218,7 +223,11 @@ function received({ operation, items, cancelled, error }) {
     else if (!durable || good) bad.push("Check which files arrived before requesting them again.");
   }
   const handed = `${count(good)} went to your downloads. Check there that they are complete.`;
-  const result = [good && (durable ? `${count(good)} saved.` : handed), skipped && `${count(skipped)} skipped.`];
+  const result = [
+    good && (durable ? `${count(good)} saved.` : handed),
+    skipped && `${count(skipped)} skipped.`,
+    stopped && `${count(stopped)} stopped before the end.`,
+  ];
   over(operation, result.filter(Boolean).join(" "), bad, error && !cancelled);
 }
 
@@ -244,10 +253,13 @@ function ended({ delivery, items, declined, cancelled, error }) {
   else if (cancelled) bad.push("The transfer was cancelled.");
   else if (error) bad.push("The connection failed. Check the link, and that PeerDrop is open on the other device.");
   if (unsure) bad.push(`${count(unsure)} may have arrived. Ask the other person.`);
+  const [skipped, stopped] = [ends("skipped"), ends("paused") + ends("cancelled")];
   const good = [
     saved && `${count(saved)} delivered.`,
     // The other device can't see whether a download was saved (v2 §6.8).
     taken && `${count(taken)} received. The other person should check their downloads.`,
+    skipped && `${count(skipped)} skipped.`,
+    stopped && `${count(stopped)} stopped before the end.`,
   ];
   over(delivery, good.filter(Boolean).join(" "), bad);
 }
@@ -331,6 +343,8 @@ function hear({ data }) {
     return;
   }
   const { port, ...said } = data;
+  const why = refusal;
+  refusal = said.event === "refused" ? said.reason : undefined;
   if (said.event === "asked") ask(said);
   if (said.event === "gone") {
     const card = $(`question-${said.question}`);
@@ -340,7 +354,7 @@ function hear({ data }) {
     if (card) say("The offer ended.");
     else over(said.operation, "", ["The sender withdrew the offer."]);
   }
-  if (said.event === "interrupted") over(said.operation, "", ["The transfer could not start."]);
+  if (said.event === "interrupted") over(said.operation, "", [FETCH_FAILURE[why] ?? "The transfer could not start."]);
   if (said.event === "progress") progress(said);
   if (said.event === "received") received(said);
   if (said.event === "fetch_failed") {

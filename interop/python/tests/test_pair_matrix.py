@@ -227,7 +227,7 @@ def test_interrupted_rerun_names_the_previous_release(monkeypatch):
     monkeypatch.setattr(interrupted, "run_cell", AsyncMock(return_value={"status": "pass"}))
     monkeypatch.setattr(matrix, "rust_version", lambda _: None)
     report = asyncio.run(interrupted.run(Path(__file__), previous=Path(__file__)))
-    assert len(report["cells"]) == 16
+    assert len(report["cells"]) == 18
     assert all(("--previous" in cell["rerun"]) == (cell["build"] == "previous") for cell in report["cells"])
 
 
@@ -250,7 +250,7 @@ def test_interruption_observations_need_every_outer_fact():
         ("cut", {"bytes_match": False}),
     ]:
         assert not interrupted.passed(evidence | change, fault)
-    assert len(interrupted.cells("previous")) == 16
+    assert len(interrupted.cells("previous")) == 18
     assert {cell["build"] for cell in interrupted.cells("previous")} == {"current", "previous"}
 
 
