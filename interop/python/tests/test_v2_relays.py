@@ -64,6 +64,11 @@ def test_the_schema_takes_no_more_than_the_rules(case):
         assert not case["valid"]
 
 
+@pytest.mark.parametrize("case", named(ALL["roles"]))
+def test_roles_never_make_an_entry_invalid(case):
+    assert set(relays.read(case["entry"], case["now"]).roles) == set(case["roles"])
+
+
 def test_a_peer_signs_what_it_reads():
     for held in ALL["keys"]:
         body = {"key": held["key"], "url": "https://relay.example/", "signed": 100, "expires": 200}

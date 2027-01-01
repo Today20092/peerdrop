@@ -485,6 +485,12 @@ def benches() -> bool:
 
 
 def python_unit_tests() -> bool:
+    # test_lexical.py runs a Go program. On a busy runner, the first build of Go's standard library took longer
+    # than a test may, so it comes before them.
+    go = shutil.which("go")
+    lexical = ROOT / "interop" / "lexical"
+    if go and not step("go reader", go, "build", "-o", os.devnull, "frame.go", cwd=lexical, limit=400):
+        return False
     # A test that hangs names itself, writes its stack and fails. A hang outside a test ends at the limit.
     hangs = ("-o", "faulthandler_timeout=240", "-o", "faulthandler_exit_on_timeout=true")
     tests = ("uv", "run", "--frozen", "pytest", "-q", "-rsf", "-n", "8", *hangs)
@@ -507,7 +513,15 @@ def cli_and_live(args, *, wait_for=None) -> bool:
     # They start this build, so they cannot run beside the other Python tests, which run while it is made.
     tests = [
         f"tests/test_{name}.py"
-        for name in ("app_contract", "command_guide", "pair_matrix", "sidecar", "text_intent", "v2_invitations")
+        for name in (
+            "app_contract",
+            "command_guide",
+            "pair_matrix",
+            "rendezvous_relay",
+            "sidecar",
+            "text_intent",
+            "v2_invitations",
+        )
     ]
     ok = step(
         "app and pair tests",

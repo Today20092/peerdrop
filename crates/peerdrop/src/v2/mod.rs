@@ -85,7 +85,7 @@ mod code;
 mod complete;
 mod data;
 mod fetch;
-mod frame;
+pub(crate) mod frame;
 #[cfg(all(feature = "unstable-receive-grants", not(target_family = "wasm")))]
 pub mod grants;
 mod hello;
