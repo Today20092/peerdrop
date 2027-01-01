@@ -761,8 +761,10 @@ async fn two_programs_on_one_store_take_turns_at_an_upload() {
     h.dead.store(true, Ordering::SeqCst);
     let home = h.home;
     let store = home.path().join("state");
-    let mut file = tempfile::tempfile().unwrap();
-    file.write_all(&bytes).unwrap();
+    // Opened twice: clones share the place where they read.
+    let source = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(source.path(), &bytes).unwrap();
+    let (file, same) = (source.reopen().unwrap(), source.reopen().unwrap());
     let placed = place(&s, &file);
     let name = placed.hold_id.clone();
     let received = || {
@@ -793,7 +795,7 @@ async fn two_programs_on_one_store_take_turns_at_an_upload() {
         }
         let again = Device::on(again, S, true, None).await;
         let at_two = again.meet_at(HOLDER, two.at).await;
-        let refused = hand_over(&at_two, &again, &name, &file).await;
+        let refused = hand_over(&at_two, &again, &name, &same).await;
         assert!(
             matches!(refused, Err(Error::Declined(DeclineReason::Busy))),
             "{refused:?}"
@@ -802,7 +804,7 @@ async fn two_programs_on_one_store_take_turns_at_an_upload() {
         assert!((2 << 20..placed.sealed_bytes).contains(&before));
         one.kill();
         // At once: the system let go of the lock.
-        let held = hand_over(&at_two, &again, &name, &file).await;
+        let held = hand_over(&at_two, &again, &name, &same).await;
         assert_eq!(held.unwrap().unwrap().state, HoldState::Held);
     };
     // The first one would wait for a holder that is silent.
