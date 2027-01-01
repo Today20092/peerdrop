@@ -774,7 +774,7 @@ pub async fn cancel(home: &Home, id: &str) -> Result<Reply> {
     if known && home.lock(id).is_ok() {
         return Ok(not_running(reply(false)));
     }
-    let _stopping = known.then(|| home.stopping(id)).transpose()?;
+    let _stopping = my_turn(home, id, known).await?;
     home.say("cancel", id)?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     // Without a record, all there is to see is whether someone took the word.
@@ -792,6 +792,20 @@ pub async fn cancel(home: &Home, id: &str) -> Result<Reply> {
         return Ok(not_running(reply(false)));
     }
     Err(unheard(home, id, known))
+}
+
+/// Waits for another command that stops the same transfer, for as long as that
+/// one waits for its answer.
+async fn my_turn(home: &Home, id: &str, known: bool) -> Result<Option<std::fs::File>> {
+    if !known {
+        return Ok(None);
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let free = wait_for(deadline, || match home.stopping(id) {
+        Err(busy) if busy.reason() == Some("busy") => None,
+        done => Some(done),
+    });
+    free.await.unwrap_or_else(|| home.stopping(id)).map(Some)
 }
 
 fn not_running(reply: Reply) -> Reply {
@@ -827,7 +841,7 @@ pub async fn stop(
     if known && home.lock(id).is_ok() {
         return Ok(not_running(Reply::ok(json!({ "id": id, done: false }))));
     }
-    let _stopping = known.then(|| home.stopping(id)).transpose()?;
+    let _stopping = my_turn(home, id, known).await?;
     // Another command's wish may not be heard yet.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     wait_for(deadline, || (!home.has_word("stop", id)).then_some(())).await;
@@ -2562,7 +2576,7 @@ async fn overlapping_cancels_cannot_acknowledge_each_other() {
         },
     );
     assert_eq!(first.unwrap().get("cancelled"), Some(&json!(false)));
-    assert_eq!(second.unwrap_err().reason(), Some("busy"));
+    assert_eq!(second.unwrap().get("cancelled"), Some(&json!(false)));
     home.claim(id).unwrap();
 }
 
