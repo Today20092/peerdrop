@@ -297,7 +297,7 @@ mod tests {
         let offered: Vec<_> = offer.items.iter().map(Item::from).collect();
         let snapshot = offer.snapshot().map(str::to_owned);
         let mut journal = state
-            .journal_of(&key, "p", "d", &offered, None, snapshot)
+            .journal_of(&key, "p", "d", &offered, (None, snapshot), Some(false))
             .unwrap();
         for n in 0..9 {
             let saved = ItemResult::new(&format!("{n:03}"), Status::Saved);

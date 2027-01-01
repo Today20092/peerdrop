@@ -180,6 +180,12 @@ impl Record {
         }
     }
 
+    /// Whether the delivery has this many items.
+    #[cfg(all(feature = "unstable-receive-grants", not(target_family = "wasm")))]
+    pub(crate) fn holds(&self, items: usize) -> bool {
+        self.items.len() == items
+    }
+
     fn kept(&self, id: &str) -> Option<&Kept> {
         let at = self.items.binary_search_by(|k| k.id.as_str().cmp(id));
         at.ok().map(|at| &self.items[at])
@@ -848,18 +854,20 @@ impl State {
         items: &[Item],
         scope: Option<String>,
     ) -> Result<Journal> {
-        self.journal_of(key, peer, delivery, items, scope, None)
+        self.journal_of(key, peer, delivery, items, (scope, None), Some(false))
     }
 
-    /// [`journal`](Self::journal), with the digest of items that came in pages.
+    /// [`journal`](Self::journal), with the digest of items that came in pages,
+    /// and whether a grant accepted them (`Some(false)`: a person or a token did,
+    /// and no grant ever will again). `None`: nobody was asked.
     pub(crate) fn journal_of(
         self: &Arc<Self>,
         key: &Key,
         peer: &str,
         delivery: &str,
         items: &[Item],
-        scope: Option<String>,
-        snapshot: Option<String>,
+        (scope, snapshot): (Option<String>, Option<String>),
+        by_grant: Option<bool>,
     ) -> Result<Journal> {
         let mut record = match self.record(key)? {
             Some(mut known) => {
@@ -880,6 +888,7 @@ impl State {
                 Record {
                     scope,
                     snapshot,
+                    by_grant: by_grant.unwrap_or(known.by_grant),
                     ..known
                 }
             }
@@ -892,7 +901,7 @@ impl State {
                     scope,
                     answered: false,
                     snapshot,
-                    by_grant: false,
+                    by_grant: by_grant.unwrap_or(false),
                     items: items
                         .iter()
                         .map(|item| Kept {
