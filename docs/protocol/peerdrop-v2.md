@@ -1258,6 +1258,8 @@ Two people let their devices know each other from now on. Each device pins the f
 
 **What it gives.** A paired peer may `probe` and `offer` from any network (§9.1, §10.2), and its offers still ask the person. **It gives access to no folder and no share.** Those have grants of their own, which no pairing makes and no unpairing takes back. A peer MUST keep the two apart.
 
+One more experiment, off by default, differs in two points: with a **receive grant** (§11.13), the receiver's person lets one paired peer leave files in one folder without a question, and unpairing ends that grant. Pairing makes none.
+
 A pairing is alone on its connection: after both `hello`s listed `x-pake-pair`, one of the two ways below, and no `offer`. There is one new message, `x-pair`. It means "my person said yes". Its fields are the four labels of §4.1 (`app`, `app_version`, `device_name`, `device_kind`), each optional and with the same lengths, and an optional `auth` (below).
 
 The [draft TCP binding](extensions/lan-bindings.md#5-where-a-peer-listens) adds an optional `x-lan-tcp` field to `x-pair` for the addresses where that device listens. It grants no access and never goes in a greeting.
@@ -2278,6 +2280,23 @@ The **ranking** of a bucket is the volunteers by score, the greatest first, comp
 **What this does not prevent.** A volunteer that holds a hint sees the locator, the hint, the addresses of both devices and the time. One bad volunteer can stop a meeting, with a false hint or with `taken`. So can a stranger who asks for the locator first. The limits count for one volunteer, not for the ring: at 120 lookups a minute each, 100 volunteers let strangers try 0.012% of the 997,002,999 locators in ten minutes, and 512 let them try 0.06%. That makes a chosen meeting hard to find, and not impossible. **Anybody can also use up the 120 requests a minute of a volunteer**, from 20 networks. It is then `busy` for honest devices too, which treat it as lost. Who does this to all places of a locator stops the meeting. None of them can read a file or take the place of the other device without the three words. [How often two devices meet](../research-dht-rendezvous-2026-12-27.md#how-often-two-devices-meet) when volunteers fail or lists differ is measured apart.
 
 **Schema and vectors.** [`x-rendezvous.schema.json`](schema/x-rendezvous.schema.json) holds the requests and the answers. [`rendezvous-v2.json`](fixtures/rendezvous-v2.json) holds codes, addresses, rankings, buckets, hints and messages to take and to refuse, and rows of requests with what a volunteer answers to each.
+
+### 11.13 Files without a question: receive grants
+
+A person may let one chosen, paired device leave files in one folder without a question each time. That is a **receive grant**: a record that only the receiver keeps. It adds no message, field, capability or reason, so it has no `x-` name, and the sender is told nothing about it.
+
+**Off by default.** A receiver looks at a grant only where its person turned the experiment on. Otherwise every offer is handled as in §9.1 and §11.3. **Nobody outside this project has reviewed it** ([#181](https://github.com/Today20092/peerdrop/issues/181)), and it stands on pairing, which waits for its review too ([#169](https://github.com/Today20092/peerdrop/issues/169)). An implementation MUST keep it behind a switch that a person turns on, and MUST NOT call it reviewed, proven or safe.
+
+[The rules](extensions/receive-grants.md#the-rules) say exactly what a grant covers, and [`receive-grants.json`](extensions/receive-grants.json) holds the same decisions as cases. A receiver that uses grants MUST follow them. In short:
+
+- **Who makes one.** Only the receiver's person, in an action of its own, for the full `peer_id` of a device that is paired now. No offer, pairing, peer or default makes or widens one. It names one folder that exists, limits for files, bytes and deliveries, and an end, which may be "until I turn it off".
+- **When it is looked at.** Only where the receiver would ask its person about an `offer` from that peer, after every other check. Never for an offer that proves a token, comes after a spoken code or comes from a holder, nor for files that the receiver asked for.
+- **What it does.** If it covers the whole offer, the receiver accepts it. If not, or if that cannot be told, the receiver MUST ask its person as without a grant. It MUST NOT decline an offer or take a part of it because of a grant.
+- **Where from.** The local network (§9.1), over a path that is open now. "From anywhere" is a choice that the person makes for one device. A sender SHOULD keep to a local path that is not much slower than one over a VPN. Otherwise the person is asked, although both devices are at home.
+- **How it ends.** The person ends it, or pauses all of them, and its end or the end of the pairing ends it too. What runs under it is then cancelled (§6.7). Pairing again brings no grant back.
+- **What it never does.** It replaces no file, opens or runs nothing, and gives no access to a share.
+
+A receiver counts the use, and stores it durably, before `accept` leaves. So a crash can count one delivery too many, and never one too few.
 
 ## 12. Vectors
 

@@ -470,13 +470,11 @@ Each is a pull request that can be merged alone.
 | 3 | The Python peer, from this page. Then Rust and Python together, both ways | `v2/trust.py`, `v2/receive.py` |
 | 4 | The command, only with an experimental option, and the event for apps | `peerdrop-cli` |
 | 5 | "From anywhere", in both peers and the command. Until then that value is one the program does not know, so such a grant covers nothing, and a peer leaves out the case "from anywhere, by choice" | The same |
-| 6 | The specification: a new section with the next free number in §11, and a pointer to it in §11.3 | `peerdrop-v2.md` |
+| 6 | The specification: [§11.13](../peerdrop-v2.md#1113-files-without-a-question-receive-grants), and a pointer to it in §11.3 | `peerdrop-v2.md` |
 
-**Slice 6 comes before a release with slice 4.** §11.3 says today that a paired peer's offers still
-ask the person, and that no unpairing takes a grant back. §9.1 is frozen and stays as it is. So
-that section and the pointer have to be on `main` before any release contains slice 4, and slice 4 adds a
-test that fails without them. If no other change of the contract is waiting, slice 6 goes before
-slice 4.
+**Slice 6 comes before slice 4.** Without it, §11.3 says that a paired peer's offers still ask the
+person, and that no unpairing takes a grant back. §9.1 is frozen and stays as it is. Slice 4 adds a
+test that fails without that section and the pointer.
 
 **Existing code that a grant cannot use as it is:** `Folder::open` makes a missing folder, follows a
 link and clears old partial files before anybody could look which folder it is.
