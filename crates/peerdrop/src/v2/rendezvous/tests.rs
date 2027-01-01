@@ -729,6 +729,12 @@ async fn a_locator_that_is_taken_gives_way_to_a_new_code_three_times() {
     assert_eq!(locators("register"), locators("release"));
 }
 
+/// The next second starts in 400 ms, so that an answer after 500 ms comes in it
+/// and still has a second before the request gives up.
+fn late_in_second(now: u64) -> Option<(u64, Instant)> {
+    Some((now, Instant::now() - Duration::from_millis(600)))
+}
+
 #[tokio::test]
 async fn a_registration_needs_time_left() {
     let ring = Ring::of(vec![says(&held())]).await;
@@ -739,7 +745,8 @@ async fn a_registration_needs_time_left() {
     let ring = Ring::of(vec![says(&released)]).await;
     assert!(ring.show(&memory(), MINUTE).await.is_err());
 
-    let ring = Ring::of(vec![says_after(1100, &held())]).await;
+    let mut ring = Ring::of(vec![says_after(500, &held())]).await;
+    ring.volunteers.world.test.as_mut().unwrap().clock = late_in_second(NOW);
     assert!(ring.show(&memory(), Duration::from_secs(1)).await.is_err());
     assert_eq!(ring.bodies("release").len(), 1);
 }
@@ -747,9 +754,9 @@ async fn a_registration_needs_time_left() {
 #[tokio::test]
 async fn the_hint_goes_to_the_volunteers_of_the_next_bucket() {
     // The first answers arrive in the next bucket.
-    let mut ring = Ring::of(vec![says_after(1100, &held()); 3]).await;
+    let mut ring = Ring::of(vec![says_after(500, &held()); 3]).await;
     let world = ring.volunteers.world.test.as_mut().unwrap();
-    world.clock = Some((NOW + 299, Instant::now()));
+    world.clock = late_in_second(NOW + 299);
     let shown = ring.show(&memory(), MINUTE).await.unwrap();
     let end = Instant::now() + 3 * ONE;
     while ring.bodies("register").len() < 2 * HOLDERS {
