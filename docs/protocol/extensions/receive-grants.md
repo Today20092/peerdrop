@@ -485,14 +485,15 @@ so the Python peer has to ask the system (`statx`) itself.
 ### What the random tests check
 
 The models of [the permission rules](../../agents/permission-model-rules.md) get these steps: grant,
-replace, revoke, pause all, unpair, pair again, offer, two offers at once, retry, leave the local
-network, swap the folder, move the clock, restart, and a crash between the count and `accept`. Both
-peers check the same rules, and each rule is tried with a mistake planted in each peer.
+replace, revoke, pause all, unpair, pair again, offer, two offers at once, retry, retry with some of
+the items only (also a day later), leave the local network, swap the folder, move the clock, restart,
+and a crash between the count and `accept`. Both peers check the same rules, and each rule is tried
+with a mistake planted in each peer.
 
 | Rule | What it says | Planted mistake |
 | --- | --- | --- |
 | `only-its-device` | A file without a question comes only from that key, under that pairing, into that folder | The pairing time is not compared |
-| `limits-hold` | No order of steps passes a limit in any 24 hours, unless the clock was set forward | A known `delivery_id` is free whatever it brings. Uses are kept with the grant |
+| `limits-hold` | No order of steps passes a limit in any 24 hours, unless the clock was set forward | A known `delivery_id` is free whatever it brings. A use that counted only some items makes a retry free. Uses are kept with the grant |
 | `else-ask` | What is not covered is asked about. It is never refused or cut because of the grant | An offer over a limit is declined |
 | `ended-stays-ended` | Nothing brings back a grant that was revoked, ended or replaced | Counting writes the grant record |
 | `asked-stays-asked` | A grant never finishes a delivery that a person accepted | The note stays when a person accepts the delivery |
