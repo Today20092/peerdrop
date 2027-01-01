@@ -191,7 +191,8 @@ pub trait Host: Send + Sync + 'static {
     /// Whether a paired peer with a receive grant ([`State::grant_receiving`])
     /// may leave files without a question. An experiment that nobody has
     /// reviewed, so only a person turns it on. Without it no offer looks at a
-    /// grant.
+    /// grant. What a grant accepted before this turned false runs on: pause or
+    /// revoke to stop it.
     #[cfg(all(feature = "unstable-receive-grants", not(target_family = "wasm")))]
     fn receive_grants(&self) -> bool {
         false

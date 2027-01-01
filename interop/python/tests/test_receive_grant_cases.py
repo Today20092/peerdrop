@@ -39,7 +39,8 @@ def same(item, known):
 
 
 def plain(item):
-    return item["kind"] == "file" and "size" in item and not any(key.startswith("x-") for key in item)
+    fine = item["kind"] == "file" and "size" in item and ".." not in item["path"].split("/")
+    return fine and not any(key.startswith("x-") for key in item)
 
 
 def decide(s):
@@ -86,7 +87,11 @@ def decide(s):
 @pytest.mark.parametrize("case", CASES, ids=[case["name"] for case in CASES])
 def test_case(case):
     expected = case["result"], case.get("why"), case.get("costs")
-    assert decide(merge(TABLE["base"], case["change"])) == expected
+    state = merge(TABLE["base"], case["change"])
+    assert decide(state) == expected
+    ends = state.get("grant", {}).get("ends", "never")
+    passed = ends != "never" and ends <= state["now_ms"]
+    assert case.get("notes_end", False) == (passed and case.get("why") not in ("ended", "unreadable"))
 
 
 def test_every_reason_has_a_case_and_the_page_names_it():
@@ -108,25 +113,34 @@ def test_a_peer_can_be_sent_every_item():
             Draft202012Validator(item).validate(sent)
 
 
-def refused(folder: Path, home: Path, state: Path) -> bool:
+def refused(folder: Path, homes: list[Path], state: Path) -> bool:
     """What G7 says, by the identity of the folders."""
 
     def above(low: Path, high: Path):
         """Whether `high` is `low` or one of its parents."""
         return any(os.path.samefile(at, high) for at in (low, *low.parents))
 
-    folder, home, state = folder.resolve(), home.resolve(), state.resolve()
+    folder, state = folder.resolve(), state.resolve()
     if folder == folder.parent or folder.stat().st_dev != folder.parent.stat().st_dev:
         return True
-    if above(home, folder) or above(state, folder) or above(folder, state):
+    if above(state, folder) or above(folder, state):
         return True
-    below = folder.relative_to(home).parts if above(folder, home) else ()
     system = {"darwin": "library", "win32": "appdata"}.get(sys.platform)
-    return any(name.startswith(".") for name in below) or [name.lower() for name in below[:1]] == [system]
+    for home in (home.resolve() for home in homes):
+        below = folder.relative_to(home).parts if above(folder, home) else ()
+        settings = any(name.startswith(".") for name in below) or [name.lower() for name in below[:1]] == [system]
+        if above(home, folder) or settings:
+            return True
+    return False
 
 
 def test_refused_folders(tmp_path):
-    for name in [FOLDERS["home"], FOLDERS["state"], *(case["folder"] for case in FOLDERS["cases"])]:
+    for name in [
+        FOLDERS["home"],
+        FOLDERS["account_home"],
+        FOLDERS["state"],
+        *(case["folder"] for case in FOLDERS["cases"]),
+    ]:
         if name != "/" and name not in FOLDERS["links"]:
             (tmp_path / name).mkdir(parents=True, exist_ok=True)
     for link, target in FOLDERS["links"].items():
@@ -134,6 +148,6 @@ def test_refused_folders(tmp_path):
             (tmp_path / link).symlink_to(tmp_path / target, target_is_directory=True)
         except OSError:
             pytest.skip("this account may not make links")
-    home, state = tmp_path / FOLDERS["home"], tmp_path / FOLDERS["state"]
-    said = {case["folder"]: refused(tmp_path / case["folder"], home, state) for case in FOLDERS["cases"]}
+    homes, state = [tmp_path / FOLDERS[key] for key in ("home", "account_home")], tmp_path / FOLDERS["state"]
+    said = {case["folder"]: refused(tmp_path / case["folder"], homes, state) for case in FOLDERS["cases"]}
     assert said == {case["folder"]: case["refused"] for case in FOLDERS["cases"]}

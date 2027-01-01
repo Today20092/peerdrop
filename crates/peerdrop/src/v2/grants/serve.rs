@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use n0_future::time::timeout;
 
+use super::super::limits::Limits;
 use super::super::negotiated::Negotiated;
-use super::super::offer::Offer;
+use super::super::offer::{Item, Offer};
 use super::super::route::{PathKind, reached, runs_on};
 use super::super::serve::{Applies, Asked, Here, Serving, Ways, wire_items};
 use super::{Covered, Decision, Offered, WhyAsked, grant_key};
@@ -17,7 +18,7 @@ use crate::receive::Destination;
 use crate::serve::{Accepted, Incoming, LOCAL_PATH};
 use crate::state::State;
 use crate::v2::PairedPeer;
-use crate::wire::{DeclineReason, Item, ItemKind};
+use crate::wire::{self, DeclineReason, ItemKind};
 
 /// How long a look at the store may take. Another program can hold its lock for
 /// as long as it likes, such as one that is suspended.
@@ -36,14 +37,14 @@ pub struct GrantedOffer {
 pub(in crate::v2) enum Granted {
     /// The person is asked. `Some`: there is a grant, and it does not cover this.
     Ask(Option<WhyAsked>),
-    Cover(Arc<Covered>, Accepted, Vec<Item>),
+    Cover(Arc<Covered>, Accepted, Vec<wire::Item>),
 }
 
 /// What the decision needs, for a thread that may wait for a lock and the disk.
 struct Asking {
     paired: PairedPeer,
     delivery: String,
-    items: Vec<Item>,
+    items: Vec<wire::Item>,
     record: Option<Record>,
 }
 
@@ -85,6 +86,19 @@ async fn look<T: Send + 'static>(
         tokio::task::spawn_blocking(looking).await.ok()
     };
     timeout(PATIENCE, looking).await.ok().flatten()
+}
+
+/// Every item, also what the person would not see: a grant takes all of them or
+/// nothing. One that this peer cannot take is of no kind that a grant covers.
+pub(super) fn whole(offered: &[Item], limits: &Limits, applies: Applies) -> Vec<wire::Item> {
+    let all: Vec<usize> = (0..offered.len()).collect();
+    let mut items = wire_items(offered, &all, applies);
+    for (item, offered) in items.iter_mut().zip(offered) {
+        if !offered.acceptable(limits) {
+            item.kind = ItemKind::Unknown;
+        }
+    }
+    items
 }
 
 /// `Err`: the person is asked, and hears why if there is a grant.
@@ -169,19 +183,10 @@ impl Serving<'_> {
             return as_today;
         }
 
-        // The whole offer, also what the person would not see: a grant takes all
-        // of it or nothing.
-        let all: Vec<usize> = (0..offer.items.len()).collect();
-        let mut items = wire_items(&offer.items, &all, applies);
-        for (item, offered) in items.iter_mut().zip(&offer.items) {
-            if !offered.acceptable(negotiated.limits()) {
-                item.kind = ItemKind::Unknown;
-            }
-        }
         let asking = Arc::new(Asking {
             paired: paired.clone(),
             delivery: offer.delivery().to_owned(),
-            items,
+            items: whole(&offer.items, negotiated.limits(), applies),
             record: known.cloned(),
         });
         let (conn, route, store) = (self.conn.clone(), self.route.clone(), state.clone());

@@ -270,8 +270,8 @@ impl Ways<'_> {
 /// The item fields of experiments that this offer may use (§11.4, §11.10).
 #[derive(Clone, Copy)]
 pub(super) struct Applies {
-    exec: bool,
-    text_intent: bool,
+    pub(super) exec: bool,
+    pub(super) text_intent: bool,
 }
 
 /// Converts the selected items of `offer` into the shared wire form once.
