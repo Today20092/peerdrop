@@ -45,12 +45,17 @@ async fn digest(path: &str) -> Result<Vec<u8>> {
 }
 
 // Only interrupt a live, direct transfer. The trace throttles progress to once per two seconds.
-async fn transferring(child: &mut Child, trace: &str, threshold: u64) -> Result<()> {
+async fn transferring(child: &mut Child, trace: &str, threshold: u64) -> Result<u64> {
     loop {
-        let text = fs::read_to_string(trace).unwrap_or_default();
+        let text = match fs::read_to_string(trace) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e.into()),
+        };
         if child.try_wait()?.is_some() {
             anyhow::bail!("send ended before fault injection\n{text}");
         }
+        let mut trigger = None;
         let mut direct = false;
         for event in text
             .lines()
@@ -58,17 +63,54 @@ async fn transferring(child: &mut Child, trace: &str, threshold: u64) -> Result<
         {
             if event["event"] == "path" {
                 direct = event["way"] == "public";
+                trigger = None;
             }
             if direct
                 && event["event"] == "progress"
                 && event["done"].as_u64().is_some_and(|n| n >= threshold)
             {
-                println!("trigger {event}");
-                return Ok(());
+                trigger = Some(event);
             }
+        }
+        if let Some(event) = trigger {
+            println!("trigger {event}");
+            return event["at_ms"].as_u64().context("trigger time");
         }
         sleep(Duration::from_millis(50)).await;
     }
+}
+
+// Ignore the initial relay connection. A final relay interval stops at the last observation.
+fn longest_relay(paths: &[&Value], end: &Value, after: u64) -> Result<u64> {
+    let mut longest = 0;
+    for (path, next) in paths.iter().zip(paths.iter().copied().skip(1).chain([end])) {
+        let start = path["at_ms"].as_u64().context("start time")?;
+        if start >= after && path["way"] == "relay" {
+            let until = next["at_ms"].as_u64().context("end time")?;
+            longest = longest.max(
+                until
+                    .checked_sub(start)
+                    .context("trace time went backwards")?,
+            );
+        }
+    }
+    Ok(longest)
+}
+
+#[test]
+fn relay_clock_excludes_startup_and_stops_at_recovery_or_end() -> Result<()> {
+    let start = serde_json::json!({"at_ms": 0, "way": "relay"});
+    let direct = serde_json::json!({"at_ms": 100, "way": "public"});
+    let fallback = serde_json::json!({"at_ms": 130, "way": "relay"});
+    let back = serde_json::json!({"at_ms": 150, "way": "public"});
+    let end = serde_json::json!({"at_ms": 160});
+    let mut paths = vec![&start, &direct];
+    assert_eq!(longest_relay(&paths, &end, 110)?, 0);
+    paths.push(&fallback);
+    assert_eq!(longest_relay(&paths, &end, 110)?, 30);
+    paths.push(&back);
+    assert_eq!(longest_relay(&paths, &end, 110)?, 20);
+    Ok(())
 }
 
 async fn disturb(case: &str, tx: &Device, router: &Router, other: &Router) -> Result<()> {
@@ -116,11 +158,11 @@ async fn disturb(case: &str, tx: &Device, router: &Router, other: &Router) -> Re
 async fn run(bin: &Path, case: &str) -> Result<()> {
     println!("case={case}");
     let nat = match case {
-        "home" | "cut" | "burst" | "expire" | "blocked" => Nat::Moderate,
+        "home" | "cut" | "burst" | "expire" | "move" | "blocked" => Nat::Moderate,
         "strict" | "no-relay" => Nat::Strict,
         _ => anyhow::bail!("unknown case"),
     };
-    let retry = matches!(case, "cut" | "burst" | "expire");
+    let retry = matches!(case, "cut" | "burst" | "expire" | "move");
     let lab = Lab::new().await?;
     let dc = lab
         .add_router("dc")
@@ -237,11 +279,30 @@ async fn run(bin: &Path, case: &str) -> Result<()> {
     send.args(["--attempts", "1", "--timeout", deadline, "--max-rate", "1M"])
         .args(["--trace-out", "sender.jsonl"]);
     let mut sender = tx.spawn_command(send)?;
-    if retry {
-        transferring(&mut sender, "sender.jsonl", 2 << 20).await?;
-        disturb(case, &tx, &a, &b).await?;
-        ensure!(sender.try_wait()?.is_none(), "send ended before healing");
-    }
+    let trigger = if retry {
+        let at = transferring(&mut sender, "sender.jsonl", 2 << 20).await?;
+        let started = std::time::Instant::now();
+        if case == "move" {
+            let next = home("next").build().await?;
+            tx.iface("eth0")
+                .context("sender interface")?
+                .replug(next.id())
+                .await?;
+        } else {
+            disturb(case, &tx, &a, &b).await?;
+        }
+        println!(
+            "fault finished {} ms after trigger observed",
+            started.elapsed().as_millis()
+        );
+        ensure!(
+            sender.try_wait()?.is_none(),
+            "send ended before fault finished"
+        );
+        Some(at)
+    } else {
+        None
+    };
     let status = sender.wait().await?;
     let trace = fs::read_to_string("sender.jsonl")?;
     print!("{trace}");
@@ -270,23 +331,17 @@ async fn run(bin: &Path, case: &str) -> Result<()> {
         "SHA-256 mismatch"
     );
     let paths: Vec<_> = events.iter().filter(|e| e["event"] == "path").collect();
-    if retry {
+    if let Some(at) = trigger {
         ensure!(
             end["resumed_bytes"]
                 .as_u64()
                 .is_some_and(|n| n > 0 && n < bytes),
             "no partial retry"
         );
-        let mut relay_ms = 0;
-        let mut direct = false;
-        for (path, next) in paths.iter().zip(paths.iter().copied().skip(1).chain([end])) {
-            direct |= path["way"] == "public";
-            if direct && path["way"] == "relay" {
-                relay_ms += next["at_ms"].as_u64().context("end time")?
-                    - path["at_ms"].as_u64().context("start time")?;
-            }
-        }
-        println!("PASS {case} SHA-256 after retry, relay after direct = {relay_ms} ms");
+        let relay_ms = longest_relay(&paths, end, at)?;
+        println!(
+            "PASS {case} SHA-256 after retry, longest observed relay after trigger = {relay_ms} ms"
+        );
         return Ok(());
     }
     let expected = if case == "home" { "public" } else { "relay" };
