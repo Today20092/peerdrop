@@ -1,5 +1,5 @@
 # Once a week, what a pull request does not run: the page in Firefox and WebKit too, the pair tests
-# against the last release, and the pair reports (#175, #168). check.yml runs the rest each night.
+# against earlier releases, and the pair reports (#175, #168). check.yml runs the rest each night.
 name: weekly
 
 on:
@@ -36,20 +36,34 @@ jobs:
           cargo build --locked -p peerdrop-web --release --target wasm32-unknown-unknown
           cargo build --locked -p peerdrop-web --example web
           target/debug/examples/web bundle target/wasm32-unknown-unknown/release/peerdrop_web.wasm target/web
-      - name: Get the last release
+      # Devices that are not updated still run 0.3.1 and 0.3.2, so these two stay when a newer one is out (#592).
+      - name: Get the last release, 0.3.1 and 0.3.2
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir "$RUNNER_TEMP/previous" && cd "$RUNNER_TEMP/previous"
-          gh release download --repo "$GITHUB_REPOSITORY" --pattern 'peerdrop-*-x86_64-unknown-linux-gnu.tar.gz*'
-          sha256sum --check ./*.sha256
-          tar -xzf ./*.tar.gz
-          echo "PEERDROP_PREVIOUS_CLI=$(find "$PWD" -type f -name peerdrop)" >> "$GITHUB_ENV"
+          last=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          for tag in $(printf '%s\n' v0.3.1 v0.3.2 "$last" | sort -u); do
+            mkdir -p "$RUNNER_TEMP/releases/$tag" && cd "$RUNNER_TEMP/releases/$tag"
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern 'peerdrop-*-x86_64-unknown-linux-gnu.tar.gz*'
+            sha256sum --check ./*.sha256
+            tar -xzf ./*.tar.gz --strip-components=1
+          done
+          echo "PEERDROP_OLDEST_CLI=$RUNNER_TEMP/releases/v0.3.1/peerdrop" >> "$GITHUB_ENV"
+          echo "PEERDROP_PREVIOUS_CLI=$RUNNER_TEMP/releases/$last/peerdrop" >> "$GITHUB_ENV"
       - name: Pair and app tests
         working-directory: interop/python
         run: >-
           PEERDROP_CLI="$GITHUB_WORKSPACE/target/debug/peerdrop" uv run --frozen pytest -q -rs
           tests/test_app_contract.py tests/test_pair_matrix.py tests/test_sidecar.py tests/test_text_intent.py
+      - name: Files to and from each of these releases
+        if: ${{ !cancelled() }}
+        working-directory: interop/python
+        run: |
+          for release in "$RUNNER_TEMP"/releases/*/peerdrop; do
+            echo "$release"
+            PEERDROP_CLI="$GITHUB_WORKSPACE/target/debug/peerdrop" PEERDROP_PREVIOUS_CLI="$release" \
+              uv run --frozen pytest -q -rs tests/test_sidecar.py -k "inspected_selection and (sender or receiver)"
+          done
       - name: Browser checks in Chromium, Firefox and WebKit
         if: ${{ !cancelled() }}
         working-directory: interop/python
