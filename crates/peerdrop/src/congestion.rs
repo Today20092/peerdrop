@@ -1,4 +1,5 @@
-//! Keep BBR from treating idle keep-alives as the capacity of the path.
+//! Keep BBR from treating idle keep-alives, or a standstill of this program, as
+//! the capacity of the path.
 
 use std::any::Any;
 use std::sync::Arc;
@@ -11,17 +12,25 @@ use n0_future::time::Instant;
 use noq_proto::RttEstimator;
 use noq_proto::congestion::{Bbr3Config, Controller, ControllerFactory, ControllerMetrics};
 
+use crate::standstill;
+
 #[derive(Debug)]
 pub(crate) struct IdleAware;
 
 impl ControllerFactory for IdleAware {
     fn build(self: Arc<Self>, now: Instant, current_mtu: u16) -> Box<dyn Controller> {
-        let inner = Arc::new(Bbr3Config::default()).build(now, current_mtu);
         Box::new(IdleBbr {
-            inner,
+            inner: fresh(now, current_mtu),
             pending: None,
+            mtu: current_mtu,
+            last: now,
+            silence: None,
         })
     }
+}
+
+fn fresh(now: Instant, mtu: u16) -> Box<dyn Controller> {
+    Arc::new(Bbr3Config::default()).build(now, mtu)
 }
 
 #[derive(Debug)]
@@ -29,6 +38,31 @@ struct IdleBbr {
     inner: Box<dyn Controller>,
     /// The last app-limited ACK: its time, the bytes still in flight, its packet.
     pending: Option<(Instant, u64, u64)>,
+    mtu: u16,
+    /// When a packet last went out or was acknowledged.
+    last: Instant,
+    /// The last long time without one.
+    silence: Option<(Instant, Instant)>,
+}
+
+impl IdleBbr {
+    /// Begins again like a new connection when this program stood still (#488).
+    /// BBR would measure the round trip after it, with 4 packets on their way,
+    /// and in the first seconds of a connection take that for a full path.
+    fn hear(&mut self, now: Instant) {
+        if standstill::may_be(self.last, now) {
+            self.silence = Some((self.last, now));
+        }
+        self.last = now;
+        // The watch can notice it a little later than the first packet.
+        if let Some((from, until)) = self.silence
+            && standstill::covers(from, until)
+        {
+            self.silence = None;
+            self.pending = None;
+            self.inner = fresh(now, self.mtu);
+        }
+    }
 }
 
 impl Controller for IdleBbr {
@@ -47,6 +81,7 @@ impl Controller for IdleBbr {
     }
 
     fn on_packet_sent(&mut self, now: Instant, bytes: u16, pn: u64) {
+        self.hear(now);
         // Renew only after loss and ECN processing have used the ACK's packet record.
         if let Some((acked, 0, last)) = self.pending.take() {
             self.inner.on_end_acks(acked, 0, true, Some(last));
@@ -71,6 +106,7 @@ impl Controller for IdleBbr {
         app_limited: bool,
         rtt: &RttEstimator,
     ) {
+        self.hear(now);
         self.inner.on_ack(now, sent, bytes, pn, app_limited, rtt);
     }
 
@@ -100,6 +136,7 @@ impl Controller for IdleBbr {
     }
 
     fn on_mtu_update(&mut self, new_mtu: u16) {
+        self.mtu = new_mtu;
         self.inner.on_mtu_update(new_mtu);
     }
 
@@ -119,6 +156,9 @@ impl Controller for IdleBbr {
         Box::new(Self {
             inner: self.inner.clone_box(),
             pending: self.pending,
+            mtu: self.mtu,
+            last: self.last,
+            silence: self.silence,
         })
     }
 
