@@ -226,7 +226,7 @@ function received({ operation, items, cancelled, error }) {
   const result = [
     good && (durable ? `${count(good)} saved.` : handed),
     skipped && `${count(skipped)} skipped.`,
-    !cancelled && stopped && `${count(stopped)} stopped before the end.`,
+    stopped && `${count(stopped)} stopped before the end.`,
   ];
   over(operation, result.filter(Boolean).join(" "), bad, error && !cancelled);
 }
@@ -258,8 +258,8 @@ function ended({ delivery, items, declined, cancelled, error }) {
     saved && `${count(saved)} delivered.`,
     // The other device can't see whether a download was saved (v2 §6.8).
     taken && `${count(taken)} received. The other person should check their downloads.`,
-    skipped && `${count(skipped)} left out by the other person.`,
-    !cancelled && stopped && `${count(stopped)} stopped before the end.`,
+    skipped && `${count(skipped)} skipped.`,
+    stopped && `${count(stopped)} stopped before the end.`,
   ];
   over(delivery, good.filter(Boolean).join(" "), bad);
 }

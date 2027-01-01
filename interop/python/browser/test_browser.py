@@ -193,6 +193,9 @@ def test_peers_sending_the_same_delivery_have_separate_controls(kind, site, rela
             # The newest row is first. Stop only a, then let b finish.
             await buttons.last.click()
             await peer.until(lambda e: e["event"] == "received" and e["cancelled"])
+            await expect(peer.page.locator("#running li").last).to_contain_text(
+                "1 file stopped before the end. The transfer was cancelled."
+            )
             await expect(buttons).to_have_count(1)
             await sender.play(stream(on="b"), hear("complete", on="b", items=[{"id": "1", "status": "saved"}]))
             await expect(buttons).to_have_count(0)
@@ -1217,7 +1220,8 @@ def test_chosen_files_with_one_name_all_arrive_under_their_own(kind, site, relay
 
 
 @browsers()
-def test_the_sender_sees_what_was_left_out(kind, site, relay, tmp_path):
+@pytest.mark.parametrize("stop", ("paused", "cancelled"))
+def test_the_sender_sees_what_was_left_out(kind, stop, site, relay, tmp_path):
     async def go():
         async with opened(kind, site, relay, tmp_path) as (peer, sender):
             chosen = [tmp_path / name for name in ("a.txt", "b.txt", "c.txt")]
@@ -1231,16 +1235,17 @@ def test_the_sender_sees_what_was_left_out(kind, site, relay, tmp_path):
             await sender.play(meet()[1])
             offered = await sender.hear("a")
             t, ids = offered["transfer_id"], [item["id"] for item in offered["items"]]
-            ends = [
-                {"id": one, "status": status} for one, status in zip(ids, ("saved", "skipped", "paused"), strict=True)
-            ]
+            ends = [{"id": one, "status": status} for one, status in zip(ids, ("saved", "skipped", stop), strict=True)]
             await sender.play(
                 say("accept", transfer_id=t, items=[{"id": one} for one in (ids[0], ids[2])]),
                 {"on": "a", "receive": {"transfer_id": t, "item": ids[0], "content": {"text": "hello"}}},
-                say("complete", transfer_id=t, items=ends),
             )
+            said = "1 file delivered. 1 file skipped. 1 file stopped before the end."
+            if stop == "cancelled":
+                await sender.play(say("cancel", transfer_id=t, reason="user_cancelled"))
+                said += " The transfer was cancelled."
+            await sender.play(say("complete", transfer_id=t, items=ends))
             row = peer.page.locator("#running li")
-            said = "1 file delivered. 1 file left out by the other person. 1 file stopped before the end."
             await expect(row).to_contain_text(said)
 
     asyncio.run(go())
