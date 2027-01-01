@@ -159,37 +159,18 @@ async fn disturb(case: &str, tx: &Device, router: &Router, other: &Router) -> Re
 }
 
 async fn run(bin: &Path, case: &str) -> Result<()> {
-    let mode = std::env::args().nth(2).context("base or hint")?;
-    let rate = match case {
-        "control" => "128K",
-        "middle" => "256K",
-        _ => "1M",
-    };
-    println!("case={case} mode={mode} rate={rate}");
-    let threshold = match case {
-        "early" => 192 << 10,
-        "later" => 4 << 20,
-        "fresh" => 19 << 20,
-        _ => 2 << 20,
-    };
-    let fresh = case == "fresh";
-    let case = if matches!(case, "early" | "later" | "fresh") {
-        "cut"
+    let mode = std::env::args().nth(2).context("mode")?;
+    println!("case={case} mode={mode}");
+    let nat = if case == "strict" {
+        Nat::Strict
     } else {
-        case
+        Nat::Moderate
     };
-    let nat = match case {
-        "home" | "control" | "cut" | "never" | "burst" | "expire" | "move" | "blocked" => {
-            Nat::Moderate
-        }
-        "strict" | "no-relay" => Nat::Strict,
-        _ => anyhow::bail!("unknown case"),
-    };
-    let retry = !fresh
-        && matches!(
-            case,
-            "control" | "cut" | "never" | "burst" | "expire" | "move"
-        );
+    let retry = matches!(case, "immediate" | "wait" | "clean" | "cut" | "move");
+    let separate = matches!(case, "another" | "same" | "parallel" | "parallelid");
+    let same = matches!(case, "same" | "parallelid");
+    let parallel = matches!(case, "parallel" | "parallelid");
+    let small = matches!(case, "home" | "strict");
     let lab = Lab::new().await?;
     let dc = lab
         .add_router("dc")
@@ -245,10 +226,7 @@ async fn run(bin: &Path, case: &str) -> Result<()> {
     server
         .args(["relay", "run", "--address", &ip, "--no-port-mapping"])
         .args(["--cert", "ca.pem", "--cert-key", "key.pem"]);
-    if retry || fresh {
-        server.args(["--device-rate", "96K"]);
-    }
-    let mut server = ready(&relay, server, "relay.log").await?;
+    let _server = ready(&relay, server, "relay.log").await?;
     let report: Value = serde_json::from_str(&fs::read_to_string("relay.log")?)?;
     ensure!(
         report["address_discovery"]["state"] == "listening",
@@ -264,7 +242,7 @@ async fn run(bin: &Path, case: &str) -> Result<()> {
         "ca.pem",
     ];
     let mut serve = peer(bin, "rx");
-    serve.arg("serve").args(route);
+    serve.env("LAB_CLOCK", "rxlog").arg("serve").args(route);
     let _receiver = ready(&rx, serve, "serve.log").await?;
     let mut grant = peer(bin, "rx");
     grant
@@ -275,49 +253,98 @@ async fn run(bin: &Path, case: &str) -> Result<()> {
         "token create failed"
     );
 
-    if case == "no-relay" {
-        server.kill().await?;
-    }
-    let bytes = if fresh {
-        32 << 20
-    } else if retry {
-        16 << 20
-    } else {
-        4 << 20
+    let generate = |name: &str, bytes: u64| -> Result<()> {
+        ensure!(
+            io::copy(
+                &mut File::open("/dev/urandom")?.take(bytes),
+                &mut File::create(name)?
+            )? == bytes,
+            "file"
+        );
+        Ok(())
     };
-    let written = io::copy(
-        &mut File::open("/dev/urandom")?.take(bytes),
-        &mut File::create("payload")?,
-    )?;
-    ensure!(written == bytes, "short generated file");
-    let mut send = peer(bin, "tx");
-    send.args(["send", "payload", "--to", "ticket", "--protocol", "2"])
-        .args(route);
-    if retry {
-        send.args([
+    let bytes = if retry {
+        16 << 20
+    } else if small {
+        4 << 20
+    } else {
+        8 << 20
+    };
+    generate("payload", bytes)?;
+    let start = |file: &str| {
+        let mut cmd = peer(bin, "tx");
+        cmd.args(["send", file, "--to", "ticket", "--protocol", "2"])
+            .args(route);
+        if same {
+            cmd.env("LAB_SHARED", "1");
+        }
+        cmd
+    };
+    let mut send = start("payload");
+    let mut concurrent = None;
+    if retry || separate {
+        if separate {
+            generate("previous", 16 << 20)?;
+        }
+        let mut cmd = start(if separate { "previous" } else { "payload" });
+        cmd.args([
             "--id",
             "trial",
             "--max-rate",
-            "2M",
+            if parallel { "512K" } else { "2M" },
             "--trace-out",
             "first.jsonl",
-        ]);
-        let mut first = tx.spawn_command(send)?;
-        transferring(&mut first, "first.jsonl", 7 << 20).await?;
-        first.kill().await?;
-        send = peer(bin, "tx");
-        send.args(["retry", "trial"]);
+        ])
+        .env("LAB_CLOCK", "firstlog");
+        if retry && mode == "reuse" {
+            cmd.env("LAB_PORT", "yes");
+        }
+        let mut first = tx.spawn_command(cmd)?;
+        transferring(
+            &mut first,
+            "first.jsonl",
+            if parallel { 2 << 20 } else { 7 << 20 },
+        )
+        .await?;
+        if parallel {
+            concurrent = Some(first);
+        } else if case == "clean" {
+            let mut pause = peer(bin, "tx");
+            pause.args(["pause", "trial"]);
+            ensure!(tx.spawn_command(pause)?.wait().await?.success(), "pause");
+            first.wait().await?;
+            ensure!(
+                fs::read_to_string("first.jsonl")?.contains("paused"),
+                "no clean pause"
+            );
+        } else {
+            first.kill().await?;
+            if case == "wait" {
+                sleep(Duration::from_secs(38)).await;
+            }
+        }
+        if retry {
+            send = peer(bin, "tx");
+            send.args(["retry", "trial"]);
+            if mode == "reuse" {
+                send.env("LAB_PORT", "yes");
+            }
+        }
     }
-    let deadline = if retry || fresh { "165s" } else { "12s" };
-    send.args(["--attempts", "1", "--timeout", deadline, "--max-rate", rate])
-        .args(["--trace-out", "sender.jsonl"]);
-    send.env("LAB_CLOCK", mode);
+    send.args([
+        "--attempts",
+        "1",
+        "--timeout",
+        "95s",
+        "--max-rate",
+        if small { "1M" } else { "384K" },
+        "--trace-out",
+        "sender.jsonl",
+    ]);
+    send.env("LAB_CLOCK", "txlog");
     let mut sender = tx.spawn_command(send)?;
-    let trigger = if case == "control" {
-        Some(0)
-    } else if retry || fresh {
-        let at = transferring(&mut sender, "sender.jsonl", threshold).await?;
-        let started = std::time::Instant::now();
+    if matches!(case, "cut" | "move") {
+        transferring(&mut sender, "sender.jsonl", 2 << 20).await?;
         if case == "move" {
             let next = home("next").build().await?;
             tx.iface("eth0")
@@ -327,71 +354,55 @@ async fn run(bin: &Path, case: &str) -> Result<()> {
         } else {
             disturb(case, &tx, &a, &b).await?;
         }
-        println!(
-            "fault finished {} ms after trigger observed",
-            started.elapsed().as_millis()
-        );
-        ensure!(
-            sender.try_wait()?.is_none(),
-            "send ended before fault finished"
-        );
-        Some(at)
-    } else {
-        None
-    };
-    let status = sender.wait().await?;
-    let trace = fs::read_to_string("sender.jsonl")?;
-    print!("{trace}");
-    print!("{}", fs::read_to_string("events")?);
-    let events = trace
-        .lines()
-        .map(serde_json::from_str::<Value>)
-        .collect::<Result<Vec<_>, _>>()?;
-    let end = events.last().context("empty trace")?;
-    ensure!(end["event"] == "ended", "no outcome");
-    if case == "no-relay" {
-        ensure!(
-            !status.success()
-                && !Path::new("inbox/payload").exists()
-                && matches!(
-                    end["reason"].as_str(),
-                    Some("no_route" | "timeout" | "unconfirmed")
-                ),
-            "expected a routing failure"
-        );
-        println!("PASS strict send failed without relay");
-        return Ok(());
     }
-    ensure!(status.success(), "send failed");
-    ensure!(
-        digest("payload").await? == digest("inbox/payload").await?,
-        "SHA-256 mismatch"
-    );
-    let paths: Vec<_> = events.iter().filter(|e| e["event"] == "path").collect();
-    if let Some(at) = trigger {
+    let ok = sender.wait().await?.success();
+    let both = if let Some(mut first) = concurrent {
+        first.wait().await?.success()
+    } else {
+        true
+    };
+    let trace = fs::read_to_string("sender.jsonl")?;
+    for file in ["firstlog", "rxlog", "txlog"] {
+        if file == "firstlog" && !retry && !separate {
+            continue;
+        }
+        print!("{}", fs::read_to_string(file)?);
+    }
+    let mut last = None;
+    for row in trace.lines() {
+        let v: Value = serde_json::from_str(row)?;
+        if matches!(v["event"].as_str(), Some("packets" | "path" | "ended")) {
+            println!("{v}");
+        }
+        last = Some(v);
+    }
+    let end = last.context("trace")?;
+    ensure!(ok && both && end["event"] == "ended", "transfer");
+    if retry {
         ensure!(
-            fresh
-                || end["resumed_bytes"]
-                    .as_u64()
-                    .is_some_and(|n| n > 0 && n < bytes),
+            end["resumed_bytes"]
+                .as_u64()
+                .is_some_and(|n| n > 0 && n < bytes),
             "no partial retry"
         );
-        let relay_ms = longest_relay(&paths, end, at)?;
-        println!("PASS {case} SHA-256, longest observed relay after trigger = {relay_ms} ms");
-        return Ok(());
     }
-    let expected = if case == "home" { "public" } else { "relay" };
-    ensure!(
-        paths.iter().any(|e| e["way"] == expected) && end["way"] == expected,
-        "expected {expected}"
-    );
-    if expected == "relay" {
+    if small {
         ensure!(
-            paths.iter().all(|e| e["way"] == "relay"),
-            "unexpected direct path"
+            end["way"] == if case == "home" { "public" } else { "relay" },
+            "route"
         );
     }
-    println!("PASS {case} SHA-256 and path");
+    if parallel {
+        ensure!(
+            digest("previous").await? == digest("inbox/previous").await?,
+            "parallel SHA-256"
+        );
+    }
+    ensure!(
+        digest("payload").await? == digest("inbox/payload").await?,
+        "SHA-256"
+    );
+    println!("PASS {case} SHA-256");
     Ok(())
 }
 

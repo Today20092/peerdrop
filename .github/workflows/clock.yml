@@ -1,4 +1,4 @@
-name: Measure path recovery
+name: Measure idle paths
 on:
   push:
     branches: [test/386-path-clock]
@@ -32,37 +32,40 @@ jobs:
           sed -i '/^mod describe;/i mod clock;
                   /^fn main() -> ExitCode {/a \    clock::start();
           ' crates/peerdrop-cli/src/main.rs
-          sed -i '/^fn progress(wanted:/a \    let hint = crate::clock::hints(peer.node(), \&peer.network);
-                  /current.path(path);/a \                    hint(path);
+          cp interop/patchbay/observe.rs crates/peerdrop/src/observe.rs
+          sed -i '/^mod connection;/a pub mod observe;' crates/peerdrop/src/lib.rs
+          sed -i '/^    fn from(conn: iroh::endpoint::Connection) -> Self {/a \        crate::observe::observe(\&conn);' crates/peerdrop/src/connection.rs
+          sed -i '/^    let key = match paired {/i \    let use_device = std::env::var_os("LAB_SHARED").is_some();
+                  s/^    let key = match paired {/    let key = match paired || use_device {/
+                  /let node = network::start(key, network, None).await?;/c\        let reuse = std::env::var_os("LAB_PORT").is_some();\n        let port = if reuse { std::fs::read_to_string("labport").ok().and_then(|s|s.parse().ok()) } else {None};\n        let node = network::start(key, network, port).await?;\n        if reuse \&\& port.is_none() {let socket=node.endpoint().bound_sockets().into_iter().find(|s|s.is_ipv4()).unwrap(); std::fs::write("labport",socket.port().to_string()).unwrap(); }
           ' crates/peerdrop-cli/src/transfer.rs
           sed -i '/^\[dependencies\]$/a tracing = "=0.1.45"\ntracing-subscriber = "=0.3.24"' crates/peerdrop-cli/Cargo.toml
           sed -i '/^name = "peerdrop-cli"$/,/^]$/ { / "tokio-websockets",/a\ "tracing",\n "tracing-subscriber",
           }' Cargo.lock
           cargo build --locked -p peerdrop-cli --bin peerdrop
           cargo build --locked --manifest-path interop/patchbay/Cargo.toml
-      - name: Measure the clock, then repeat with network hints
+      - name: Observe both peers, then test port reuse only for interrupted deliveries
         run: |
           set -euo pipefail
           measure() {
             local mode=$1 case=$2
-            sudo unshare --net timeout 195 interop/patchbay/target/debug/peerdrop-lab "${case%%[0-9]}" "$mode" > "$mode-$case.log" 2>&1
+            sudo unshare --net timeout 145 interop/patchbay/target/debug/peerdrop-lab "${case%%[0-9]}" "$mode" > "$mode-$case.log" 2>&1
           }
           export -f measure
           failed=0
-          for mode in base hint; do
-            cases=(cut1 early later never control fresh)
-            printf '%s\n' "${cases[@]}" | xargs -P3 -n1 bash -c 'measure "$0" "$1"' "$mode" || failed=1
-            for case in "${cases[@]}"; do
+          batch() {
+            local mode=$1
+            shift
+            printf '%s\n' "$@" | xargs -P3 -n1 bash -c 'measure "$0" "$1"' "$mode" || failed=1
+            for case in "$@"; do
               echo "::group::$mode $case"
               cat "$mode-$case.log"
               echo "::endgroup::"
             done
-            if [ "$mode" = base ]; then
-              grep -q 'path::abandoned' base-cut1.log
-              grep -Eq 'iroh_ms=6[0-9]{4} qnt::init' base-cut1.log
-            else
-              grep -q 'network_change_request' hint-cut1.log
-              grep -q monitor_unchanged hint-cut1.log
-            fi
-          done
+          }
+          batch base wait1 wait2 wait3 immediate1 immediate2 immediate3 clean1 clean2 clean3 fresh1 fresh2 fresh3 another1 another2 another3 same1 same2 same3 parallel parallelid immediate4 cut move home strict
+          batch base immediate5
+          if grep -q 'path::abandoned timeout' base-immediate*.log; then
+            batch reuse immediate1 immediate2 immediate3 immediate4 immediate5 cut move home strict parallel parallelid
+          fi
           exit "$failed"
