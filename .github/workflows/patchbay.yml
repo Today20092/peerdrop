@@ -28,5 +28,8 @@ jobs:
             interop/patchbay
       - run: cargo build --locked -p peerdrop-cli --bin peerdrop
       - run: cargo build --locked --manifest-path interop/patchbay/Cargo.toml
-      - name: Check namespace support
-        run: sudo unshare --net timeout 30 interop/patchbay/target/debug/peerdrop-lab
+      - name: Two homes and a local relay
+        run: |
+          for scenario in home strict home strict no-relay; do
+            sudo unshare --net timeout 150 interop/patchbay/target/debug/peerdrop-lab "$scenario"
+          done
