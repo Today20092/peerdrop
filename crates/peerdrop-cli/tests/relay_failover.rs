@@ -172,7 +172,8 @@ async fn try_send(attempts: &str, mib: u64) -> Option<Sent> {
     {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let late = sending.is_finished() || kept(&host.folder) >= mib * MIB;
+    // Not by size: the unfinished file can have all of it from the start.
+    let late = sending.is_finished() || at("inbox/big").exists();
     let cut = Instant::now();
     if !late {
         first.set(Way::LaterDeaf(before));
