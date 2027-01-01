@@ -62,8 +62,9 @@ pub trait Storage: Send + Sync + 'static {
     /// and written. A store that several processes open has to do this, or one
     /// change can undo another, and a spoken code gets more than its three
     /// guesses (v2 §11.2). By default nothing is locked, and then one process
-    /// must answer for the store. Called again before the first is dropped, it
-    /// may wait for ever.
+    /// must answer for the store. A store that wraps another one has to pass
+    /// this on, or it gets that default. Called again before the first is
+    /// dropped, it may wait for ever.
     fn exclusive(&self) -> Result<Box<dyn std::any::Any>> {
         Ok(Box::new(()))
     }
