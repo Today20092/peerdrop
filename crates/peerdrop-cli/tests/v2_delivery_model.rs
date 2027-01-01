@@ -77,6 +77,10 @@ struct Gate {
     tripped: AtomicBool,
     mode: Mutex<GateMode>,
     dead: Arc<AtomicBool>,
+    /// How often it was armed.
+    round: AtomicU64,
+    /// A stopped sender's bytes come only after the gate is armed again.
+    late: AtomicBool,
 }
 
 impl Gate {
@@ -87,10 +91,13 @@ impl Gate {
             tripped: AtomicBool::new(false),
             mode: Mutex::new(GateMode::Cut),
             dead,
+            round: AtomicU64::new(0),
+            late: AtomicBool::new(false),
         }
     }
 
     fn arm(&self, mode: GateMode, threshold: u64) {
+        self.round.fetch_add(1, SeqCst);
         *self.mode.lock().unwrap() = mode;
         self.threshold.store(threshold, SeqCst);
         self.total.store(0, SeqCst);
@@ -102,11 +109,45 @@ impl Gate {
         self.total.store(0, SeqCst);
         self.tripped.store(false, SeqCst);
     }
+
+    /// Counts `len` bytes of an offer that came in `round`. What a killed sender
+    /// left behind says nothing about the one that runs now.
+    async fn pass(&self, round: u64, len: u64, conn: &Connection) {
+        if round != self.round.load(SeqCst) {
+            return;
+        }
+        let total = self.total.fetch_add(len, SeqCst) + len;
+        let threshold = self.threshold.load(SeqCst);
+        if threshold == 0 || total < threshold || self.tripped.swap(true, SeqCst) {
+            return;
+        }
+        let mode = *self.mode.lock().unwrap();
+        match mode {
+            GateMode::Cut => conn.close(0u32.into(), b""),
+            GateMode::StopReceiver => {
+                self.dead.store(true, SeqCst);
+                conn.close(0u32.into(), b"");
+            }
+            GateMode::StopSender if self.late.load(SeqCst) => {
+                while round == self.round.load(SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                Box::pin(self.pass(round, len, conn)).await;
+            }
+            GateMode::StopSender | GateMode::Watch => {}
+            GateMode::Wait => {
+                while self.threshold.load(SeqCst) > 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+        }
+    }
 }
 
 struct GateDestination {
     inner: FolderDelivery,
     gate: Arc<Gate>,
+    round: u64,
     conn: Connection,
 }
 
@@ -121,6 +162,7 @@ impl Destination for GateDestination {
 
     fn open(&self, item: &Item, offset: u64) -> BoxFuture<Result<Box<dyn ItemWriter>, FailReason>> {
         let gate = self.gate.clone();
+        let round = self.round;
         let conn = self.conn.clone();
         let inner = self.inner.open(item, offset);
         Box::pin(async move {
@@ -128,6 +170,7 @@ impl Destination for GateDestination {
             Ok(Box::new(GateWriter {
                 inner: writer,
                 gate,
+                round,
                 conn,
             }) as Box<dyn ItemWriter>)
         })
@@ -153,6 +196,7 @@ impl Destination for GateDestination {
 struct GateWriter {
     inner: Box<dyn ItemWriter>,
     gate: Arc<Gate>,
+    round: u64,
     conn: Connection,
 }
 
@@ -160,29 +204,13 @@ impl ItemWriter for GateWriter {
     fn write(&mut self, bytes: Bytes) -> BoxFuture<Result<(), FailReason>> {
         let len = bytes.len() as u64;
         let gate = self.gate.clone();
+        let round = self.round;
         let conn = self.conn.clone();
         let write = self.inner.write(bytes);
         Box::pin(async move {
             let result = write.await;
             if result.is_ok() {
-                let total = gate.total.fetch_add(len, SeqCst) + len;
-                let threshold = gate.threshold.load(SeqCst);
-                if threshold > 0 && total >= threshold && !gate.tripped.swap(true, SeqCst) {
-                    let mode = *gate.mode.lock().unwrap();
-                    match mode {
-                        GateMode::Cut => conn.close(0u32.into(), b""),
-                        GateMode::StopReceiver => {
-                            gate.dead.store(true, SeqCst);
-                            conn.close(0u32.into(), b"");
-                        }
-                        GateMode::StopSender | GateMode::Watch => {}
-                        GateMode::Wait => {
-                            while gate.threshold.load(SeqCst) > 0 {
-                                tokio::time::sleep(Duration::from_millis(5)).await;
-                            }
-                        }
-                    }
-                }
+                gate.pass(round, len, &conn).await;
             }
             result
         })
@@ -266,6 +294,7 @@ impl Host for ModelHost {
         let decline = self.decline.load(SeqCst);
         let hold = self.hold.load(SeqCst);
         let gate = self.gate.clone();
+        let round = gate.round.load(SeqCst);
         let inbox = self.inbox.clone();
         let conn = offer.conn.clone();
         let cancel = self.canceller.token();
@@ -283,6 +312,7 @@ impl Host for ModelHost {
             let destination = GateDestination {
                 inner: delivery,
                 gate,
+                round,
                 conn,
             };
             Ok(Accepted::new(Box::new(destination), cancel))
@@ -910,6 +940,12 @@ impl Model {
             return Ok(());
         }
         self.gate.arm(GateMode::Wait, 1);
+        if self.gate.late.load(SeqCst) {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            if self.gate.tripped.load(SeqCst) {
+                return Err(self.fail("one-command", "a stopped sender passed for the next one"));
+            }
+        }
         let before = self.files();
         let before_partial = self.partial_bytes();
         let child = self
@@ -1305,6 +1341,7 @@ fn two_commands_and_one_delivery() {
     let run = async {
         let mut model = Model::new(tempfile::tempdir().unwrap()).await?;
         let result = async {
+            model.gate.late.store(true, SeqCst);
             model.interrupted(GateMode::StopSender, 1).await?;
             model.send_beside(true).await?;
             model.check(false).await
