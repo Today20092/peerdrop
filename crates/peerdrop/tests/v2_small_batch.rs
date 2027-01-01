@@ -713,6 +713,37 @@ elif mode == "push":
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_batch_leaves_its_finished_records_unconfirmed() {
+    let receiver = batching(true).await;
+    let sender = Node::start(NodeOptions {
+        small_batch: true,
+        ..NodeOptions::default()
+    })
+    .await
+    .unwrap();
+    let link = receiver.link(Mode::Push, None).await;
+    let session = sender.connect_v2(&link, SOON, None).await.unwrap();
+    assert!(session.negotiated().has(X_SMALL_BATCH));
+    let first = file_outgoing(0, "first", b"one".to_vec());
+    let mut second = file_outgoing(1, "second", b"two".to_vec());
+    second.source = Some(Source::new(|| Box::pin(std::future::pending())));
+    let sending = session.send(vec![first, second], None, SendOptions::default());
+    let cut = async {
+        until("the first file has its name", || {
+            receiver.host.inbox.join("first").is_file()
+        })
+        .await;
+        receiver.node.close().await;
+    };
+    let (report, ()) = tokio::join!(sending, cut);
+    let report = report.unwrap();
+    assert_eq!(receiver.files(), [("first".into(), b"one".to_vec())]);
+    assert_eq!(report.items[0].end, SendEnd::Unconfirmed);
+    assert_eq!(report.items[1].end, SendEnd::NotDelivered);
+    sender.close().await;
+}
+
 /// Directly inspects the wire streams emitted by the Rust sender when
 /// `x-small-batch` is negotiated: 5 small files collapse into 1 `mode = 2`
 /// batch stream ending with `0x0000` + FIN, while 1 large file travels on a
