@@ -435,7 +435,7 @@ def test_a_third_device_finds_the_meeting_crowded(tmp_path):
             async with rendezvous.showing(a, entries(volunteers), 300, world) as code:
                 for _ in range(2):  # the same caller may ask again
                     await rendezvous.find(b, code, entries(volunteers), world)
-                with pytest.raises(Lost, match="another device"):
+                with pytest.raises(Lost, match="already asked for"):
                     await rendezvous.find(c, code, entries(volunteers), world)
             await c.endpoint.close()
 

@@ -12,6 +12,17 @@ const VERSION: &str = "v2";
 /// The longest link that still makes a QR code phones read with ease.
 pub const QR_BYTES: usize = 250;
 
+/// The volunteer and caller check this form before the caller reads the link (§11.12).
+#[cfg(all(
+    any(feature = "relay-server", feature = "unstable-rendezvous"),
+    not(target_family = "wasm")
+))]
+pub(crate) fn is_hint(text: &str) -> bool {
+    text.len() <= 512
+        && text.starts_with("peerdrop://v2/")
+        && text.bytes().all(|b| b.is_ascii_graphic() && b != b'#')
+}
+
 pub fn parse(text: &str) -> Result<Link, BadLink> {
     let (mut link, query) = Link::without_hints(text, VERSION)?;
     let mut mode = None;
@@ -210,7 +221,7 @@ pub(super) fn address(value: &str) -> Option<SocketAddr> {
     fine.then(|| value.parse().ok())?
 }
 
-fn host(value: &str) -> bool {
+pub(super) fn host(value: &str) -> bool {
     let Some((name, number)) = value.rsplit_once(':') else {
         return false;
     };

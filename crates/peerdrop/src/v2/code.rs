@@ -39,17 +39,40 @@ impl Code {
     /// Reads what a person typed: in capitals, with spaces, or both. A word
     /// that is not in the list costs no guess.
     pub fn parse(typed: &str) -> std::result::Result<Self, BadCode> {
+        Self::read(typed, 1)
+    }
+
+    /// Reads a code of `x-rendezvous` (§11.12), which has three numbers and
+    /// also works across networks. Only where a person turned that on.
+    #[cfg(all(feature = "unstable-rendezvous", not(target_family = "wasm")))]
+    pub fn parse_ring(typed: &str) -> std::result::Result<Self, super::rendezvous::MeetError> {
+        Self::read(typed, 3).map_err(|_| super::rendezvous::MeetError::BadCode)
+    }
+
+    /// The numbers of a code for other networks, which volunteers see: all
+    /// three, as the last one is the [`slot`](Self::slot).
+    #[cfg(all(feature = "unstable-rendezvous", not(target_family = "wasm")))]
+    #[must_use]
+    pub fn locator(&self) -> Option<&str> {
+        let numbers = self.text.rsplitn(4, '-').last()?;
+        numbers.contains('-').then_some(numbers)
+    }
+
+    fn read(typed: &str, numbers: usize) -> std::result::Result<Self, BadCode> {
         let typed = typed.to_ascii_lowercase();
         let parts = typed.split(|c: char| c.is_ascii_whitespace() || c == '-');
         let parts: Vec<_> = parts.filter(|part| !part.is_empty()).collect();
-        let [number, words @ ..] = &parts[..] else {
-            return Err(BadCode);
-        };
-        let slot = number.parse().map_err(|_| BadCode)?;
-        // As it is written, so without zeros in front or a `+`.
-        let written = u16::to_string(&slot) == *number && SLOTS.contains(&slot);
+        let (numbers, words) = parts.split_at_checked(numbers).ok_or(BadCode)?;
+        let mut slot = 0;
+        for number in numbers {
+            slot = number.parse().map_err(|_| BadCode)?;
+            // As it is written, so without zeros in front or a `+`.
+            if u16::to_string(&slot) != *number || !SLOTS.contains(&slot) {
+                return Err(BadCode);
+            }
+        }
         let known = |word: &&str| WORDS.binary_search(word).is_ok();
-        if !written || words.len() != 3 || !words.iter().all(known) {
+        if words.len() != 3 || !words.iter().all(known) {
             return Err(BadCode);
         }
         Ok(Self {

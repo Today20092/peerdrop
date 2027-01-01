@@ -243,7 +243,7 @@ async def find(peer, code: Code, entries, world=None):
             task.cancel()
     if not hints:
         if "crowded" in reasons:
-            raise Lost("another device asked for this code first; make a new code")
+            raise Lost("this code was already asked for; make a new one")
         raise Lost("no volunteer knows this code")
     link = rules.read_hint(hints.pop(), world.public)
     for relay in link.relays:
