@@ -1180,6 +1180,10 @@ fn a_cancel_without_a_receipt_leaves_a_whole_file_unconfirmed() {
     let (code, reply) = ended(&sending.wait_with_output().unwrap());
     assert_eq!((code, &reply["reason"]), (4, &"unconfirmed".into()));
     assert_eq!(reply["last_problem"], "cancelled", "{reply}");
+    assert_eq!(reply["recovery"], "check");
+    let (_, checked) = b.run(&["check", "t"]);
+    assert_eq!(checked["last_problem"], "cancelled");
+    assert_ne!(checked["recovery"], "retry");
     runtime.block_on(node.close());
 }
 
@@ -1513,6 +1517,9 @@ fn a_transfer_is_cancelled_from_another_process_on_either_side() {
             (7, &"cancelled".into()),
             "{reply}"
         );
+        let (_, checked) = b.run(&["check", "c"]);
+        assert_eq!(checked["last_problem"], "cancelled");
+        assert!(checked.get("recovery").is_none());
         assert!(names(&a.path("inbox")).is_empty());
     }
 }
@@ -3230,6 +3237,52 @@ fn pairing_needs_its_flag_the_right_code_and_a_persons_yes() {
     }
 }
 
+/// An agent acts on `recovery` without a person, so no command may offer it to ask somebody again.
+#[test]
+fn nothing_tells_to_retry_what_a_person_ended() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let mut serve = a.serve(&[]);
+    std::fs::write(b.path("a.txt"), "x").unwrap();
+    link(&a, &b, &["--into", "inbox", "--ask"]);
+    for (id, by, word, code, reason) in [
+        ("no", &a, "decline", 3, "user_declined"),
+        ("stop", &b, "cancel", 7, "cancelled"),
+    ] {
+        let send = ["send", "a.txt", "--to", "peer.link", "--local", "--id", id];
+        let sending = b.command(&send).stdout(Stdio::piped()).spawn().unwrap();
+        let asked = serve.until("asked");
+        let named = if word == "decline" {
+            asked["id"].as_str().unwrap()
+        } else {
+            id
+        };
+        assert_eq!(by.run(&[word, named]).0, 0);
+        let (ended_with, sent) = ended(&sending.wait_with_output().unwrap());
+        assert_eq!((ended_with, &sent["reason"]), (code, &reason.into()));
+        let listed = b.run(&["list", "--limit", "1"]).1["transfers"][0].clone();
+        let (code, checked) = b.run(&["check", id]);
+        assert_eq!((code, &checked["state"]), (4, &"unknown".into()));
+        assert_eq!(checked["last_problem"], reason);
+        let (code, preview) = b.run(&[&send[..], &["--dry-run"]].concat());
+        assert_eq!(code, 0);
+        for reply in [&sent, &listed, &checked, &preview] {
+            assert_eq!(reply["id"], id, "{reply}");
+            for field in ["recovery", "next", "next_steps"] {
+                assert!(reply.get(field).is_none(), "{field}: {reply}");
+            }
+        }
+    }
+    // Somebody may change their mind: who asks for it can still retry.
+    let retrying = b
+        .command(&["retry", "no"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let asked = serve.until("asked");
+    assert_eq!(a.run(&["approve", asked["id"].as_str().unwrap()]).0, 0);
+    assert_eq!(ended(&retrying.wait_with_output().unwrap()).0, 0);
+}
+
 #[test]
 fn a_route_is_kept_to_also_when_the_transfer_goes_on_later() {
     let (a, b) = (Machine::new(), Machine::new());
@@ -3251,7 +3304,15 @@ fn a_route_is_kept_to_also_when_the_transfer_goes_on_later() {
     assert!(!String::from_utf8_lossy(&output.stderr).contains("attempt 2 follows"));
     for (code, reply) in [sent, b.run(&["retry", "job"])] {
         assert_eq!((code, &reply["reason"]), (6, &"no_route".into()), "{reply}");
+        assert_eq!(reply["recovery"], "retry", "{reply}");
     }
+    assert_eq!(b.run(&["list"]).1["transfers"][0]["recovery"], "retry");
+    let (code, reply) = b.run(&["check", "job"]);
+    assert_eq!((code, &reply["reason"]), (6, &"no_route".into()), "{reply}");
+    assert_eq!(
+        (&reply["id"], &reply["recovery"]),
+        (&"job".into(), &"check".into())
+    );
     let (_, doctor) = b.run(&["doctor", "--local"]);
     assert_eq!(doctor["connections"]["no_route"], 2);
     assert_eq!(doctor["connections"]["direct_percent"], 0);
@@ -4249,6 +4310,10 @@ fn a_relay_of_this_program_carries_a_transfer_and_counts_it() {
     assert_eq!(ready["suggested_limits"]["total_rate"], 1_250_000);
     assert_eq!(ready["suggested_limits"]["cap_period"], "month");
     assert_eq!(ready["announces"], false);
+    let discovery = &ready["address_discovery"];
+    assert_eq!(discovery["state"], "listening", "{ready}");
+    let message = discovery["message"].as_str().unwrap();
+    assert!(message.contains("--no-address-discovery"), "{message}");
     assert_eq!(ready["rendezvous"], false);
     // Its port is taken now.
     let port = ready["port"].to_string();
@@ -4315,6 +4380,10 @@ fn a_relay_of_this_program_carries_a_transfer_and_counts_it() {
     assert_eq!(status["limits"]["cap_period"], "day");
     assert!(status["cap_left"].as_u64().unwrap() < 1 << 30);
     assert_eq!(status["carries"], true);
+    let discovery = &status["address_discovery"];
+    assert_eq!(discovery["state"], "listening", "{status}");
+    assert_eq!(discovery["dropped"], 0, "{status}");
+    assert_eq!(discovery["message"], Value::Null, "{status}");
     let text = status.to_string();
     assert!(
         !text.contains("127.0.0.1") && !text.contains("://"),
@@ -4330,8 +4399,9 @@ fn a_relay_of_this_program_carries_a_transfer_and_counts_it() {
     // The saved settings are enough to run it again.
     drop(relay);
     drop(serve);
-    let mut relay = r.stream(&["relay", "run", "--port", "0"]);
+    let mut relay = r.stream(&["relay", "run", "--port", "0", "--no-address-discovery"]);
     let ready = relay.until("ready");
+    assert_eq!(ready["address_discovery"]["state"], "off", "{ready}");
     assert_eq!(ready["limits"]["total_rate"], 8 << 20, "{ready}");
     // Asked to stop, it says so and ends well.
     #[cfg(unix)]

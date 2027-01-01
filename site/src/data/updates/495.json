@@ -1,0 +1,11 @@
+{
+  "date": "2027-01-01",
+  "notes": [
+    {
+      "kind": "improved",
+      "title": "Your relay helps devices connect directly",
+      "detail": "A relay you run with peerdrop relay now also tells devices the address they are seen from, so more transfers can go around your line. After an update this is on, and uses UDP port 7842. Turn it off with --no-address-discovery. Not yet tried on real home routers.",
+      "href": "/docs/commands#run-a-relay-for-others"
+    }
+  ]
+}

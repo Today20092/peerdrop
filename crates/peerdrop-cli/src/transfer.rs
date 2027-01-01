@@ -531,6 +531,9 @@ fn previewed(home: &Home, mut record: Record) -> Result<Reply> {
         .unwrap_or_default();
     let reply = Reply::ok(json!({ "state": "previewed", "peer": peer }));
     let reply = reply.with("protocol", u8::from(record.protocol));
+    if record.ended_by_person().is_some() {
+        return Ok(reply.with("id", record.id));
+    }
     Ok(reply.recover(&record.id, record.recovery()))
 }
 
@@ -668,7 +671,16 @@ async fn ask_receiver(home: &Home, record: &Record) -> Result<Answer> {
 /// Asks the receiver what became of a delivery, and sends nothing.
 async fn check_once(home: &Home, id: &str) -> Result<Reply> {
     let mut record = home.find(id)?;
-    let reply = |exit, state: &str| Reply::new(exit, json!({ "id": id, "state": state }));
+    let ended = record.ended_by_person().map(str::to_owned);
+    let explain = |reply: Reply| match &ended {
+        Some(problem) if reply.exit != Exit::Ok => reply.with("last_problem", problem.as_str()),
+        _ => reply,
+    };
+    let reply = |exit, state: &str| explain(Reply::new(exit, json!({ "id": id, "state": state })));
+    let retry = |reply: Reply| match ended {
+        Some(_) => reply,
+        None => reply.recover(id, Recovery::Retry),
+    };
     if record.outcome.as_deref() == Some("arrived") {
         return Ok(reply(Exit::Ok, "arrived"));
     }
@@ -681,9 +693,14 @@ async fn check_once(home: &Home, id: &str) -> Result<Reply> {
         if record.skipped > 0 {
             return Ok(reply(Exit::Partial, "partial").with("skipped", record.skipped));
         }
-        return Ok(reply(Exit::Partial, "not_arrived").recover(id, Recovery::Retry));
+        return Ok(retry(reply(Exit::Partial, "not_arrived")));
     }
-    Ok(match ask_receiver(home, &record).await? {
+    let answer = ask_receiver(home, &record).await.map_err(explain);
+    let answer = answer.map_err(|failed| match failed.exit {
+        Exit::Unreachable => failed.recover(id, Recovery::Check),
+        _ => failed.with("id", id),
+    })?;
+    Ok(match answer {
         Answer::Ended(results) => {
             let (all, unknown) = outcomes(&record, &results);
             if all
@@ -691,6 +708,7 @@ async fn check_once(home: &Home, id: &str) -> Result<Reply> {
                 .all(|(_, status, _)| matches!(*status, "saved" | "received"))
             {
                 record.outcome = Some("arrived".into());
+                record.last_problem = None;
                 record.skipped = 0;
                 home.save(&record)?;
                 home.take_word("sent", id)?;
@@ -723,7 +741,7 @@ async fn check_once(home: &Home, id: &str) -> Result<Reply> {
                 let partial = partial.with("message", FORGOTTEN);
                 partial.recover(id, Recovery::ConfirmCopy)
             } else {
-                partial.recover(id, Recovery::Retry)
+                retry(partial)
             }
         }
         Answer::Active => {
@@ -742,9 +760,10 @@ async fn check_once(home: &Home, id: &str) -> Result<Reply> {
             unknown.recover(id, Recovery::ConfirmCopy)
         }
         // Unknown, or an answer of a later version.
-        _ => reply(Exit::Unconfirmed, "unknown")
-            .with("message", "the receiver cannot confirm what arrived")
-            .recover(id, Recovery::Retry),
+        _ => retry(
+            reply(Exit::Unconfirmed, "unknown")
+                .with("message", "the receiver cannot confirm what arrived"),
+        ),
     })
 }
 
@@ -847,6 +866,7 @@ async fn wait_for<T>(deadline: Instant, mut found: impl FnMut() -> Option<T>) ->
 
 pub fn list(home: &Home, limit: usize) -> Result<Reply> {
     let (all, unreadable) = home.records()?;
+    let mut dropped_paths = 0;
     let transfers: Vec<_> = all
         .iter()
         .take(limit)
@@ -863,8 +883,9 @@ pub fn list(home: &Home, limit: usize) -> Result<Reply> {
             match &record.into {
                 Some(into) => line["into"] = into.display().to_string().into(),
                 None => {
-                    let paths = record.paths.iter().take(5);
-                    line["paths"] = paths.map(|p| p.display().to_string()).collect();
+                    let mut paths = record.paths.iter();
+                    line["paths"] = paths.by_ref().take(5).map(|p| p.display().to_string()).collect();
+                    dropped_paths += paths.len();
                     line["files"] = record.files.len().into();
                     line["bytes"] = record
                         .files
@@ -885,7 +906,8 @@ pub fn list(home: &Home, limit: usize) -> Result<Reply> {
             line
         })
         .collect();
-    let mut reply = Reply::ok(json!({ "transfers": transfers }));
+    let mut reply =
+        Reply::ok(json!({ "transfers": transfers })).dropped("transfers[].paths", dropped_paths);
     if !unreadable.is_empty() {
         reply = reply.with("unreadable", unreadable);
     }
@@ -1159,13 +1181,13 @@ async fn run_send(
     }
     let peer = peer;
     let work = async |late: &AtomicBool| {
-        let stopped = || stop_reason(&canceller, late);
         let broken: fn(&Tried) -> Option<&Error> = |tried| match tried {
             Tried::Sent(report) if report.items.iter().any(|i| i.end == SendEnd::Skipped) => None,
             Tried::Sent(report) => report.error.as_ref(),
             Tried::Forgotten => None,
         };
-        tries(home, attempts, &peer, stopped, broken, async || {
+        let stops = (&canceller, late);
+        tries(home, attempts, &peer, stops, broken, async || {
             if doubt.deferred && !accept_copy {
                 doubt
                     .check
@@ -1180,7 +1202,7 @@ async fn run_send(
                 &mut doubt,
                 options,
                 &mut digests,
-                || stopped().is_some(),
+                || stop_reason(&canceller, late).is_some(),
             )
             .await;
             crate::volunteer::ended(matches!(
@@ -1502,12 +1524,12 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
     let peer = peer;
     let mut odd = Odd::default();
     let work = async |late: &AtomicBool| {
-        let stopped = || stop_reason(&canceller, late);
         let broken: fn(&ReceiveReport) -> Option<&Error> = |report| match report.arrived() {
             true => None,
             false => report.error.as_ref(),
         };
-        tries(home, trying.attempts, &peer, stopped, broken, async || {
+        let stops = (&canceller, late);
+        tries(home, trying.attempts, &peer, stops, broken, async || {
             let options = FetchOptions {
                 delivery_id: record.delivery.clone(),
                 accept_new_delivery: false,
@@ -1615,10 +1637,12 @@ async fn tries<T>(
     home: &Home,
     most: u32,
     peer: &Peer,
-    stopped: impl Fn() -> Option<Error>,
+    (canceller, late): (&Canceller, &AtomicBool),
     broken: fn(&T) -> Option<&Error>,
     mut once: impl AsyncFnMut() -> Result<std::result::Result<T, Error>>,
 ) -> Result<std::result::Result<T, Error>> {
+    let stopped = || stop_reason(canceller, late);
+    let cancel = canceller.token();
     let mut attempt = 1;
     loop {
         *lock(&peer.attempt) = Some(Attempt::default());
@@ -1632,10 +1656,15 @@ async fn tries<T>(
         if stopped().is_some() || attempt == most || !broken.is_some_and(|e| passes(e, begun)) {
             return Ok(tried);
         }
-        pause(&mut attempt, broken, &peer.trace).await;
-        // The deadline or a cancellation can arrive while we wait or change networks.
-        if stopped().is_none() {
-            peer.follow().await;
+        tokio::select! {
+            biased;
+            () = cancel.halted_all() => return Ok(Err(stopped().unwrap_or(Error::Paused))),
+            () = async {
+                pause(&mut attempt, broken, &peer.trace).await;
+                if stopped().is_none() {
+                    peer.follow().await;
+                }
+            } => {}
         }
         if let Some(reason) = stopped() {
             return Ok(Err(reason));
@@ -1720,13 +1749,19 @@ fn finish(
         _ => reply.reason().unwrap_or("failed"),
     };
     record.outcome = Some(outcome.to_owned());
+    record.last_problem = reply
+        .get("last_problem")
+        .and_then(|problem| problem.as_str())
+        .map(str::to_owned);
     record.skipped = reply
         .get("items")
         .and_then(|items| items["counts"]["skipped"].as_u64())
         .unwrap_or(0);
     let reply = match reply.exit {
         Exit::Partial if record.skipped > 0 => reply.with("message", REVIEW_SELECTION),
-        Exit::Unconfirmed | Exit::Unreachable if record.skipped > 0 => {
+        Exit::Unconfirmed | Exit::Unreachable
+            if record.skipped > 0 || record.ended_by_person().is_some() =>
+        {
             reply.recover(id, Recovery::Check)
         }
         Exit::Unconfirmed | Exit::Partial | Exit::Unreachable => {
@@ -2194,6 +2229,7 @@ impl Record {
             saved: Vec::new(),
             delivery: None,
             outcome: None,
+            last_problem: None,
             skipped: 0,
             extra: serde_json::Map::new(),
         }
@@ -2201,6 +2237,14 @@ impl Record {
 
     fn repeatable(&self) -> bool {
         !self.once
+    }
+
+    fn ended_by_person(&self) -> Option<&str> {
+        let problem = match self.outcome.as_deref() {
+            Some("unconfirmed") => self.last_problem.as_deref(),
+            other => other,
+        };
+        problem.filter(|p| matches!(*p, "user_declined" | "no_answer" | "cancelled"))
     }
 
     fn labels(&mut self, omit: bool) -> Result<()> {
@@ -2220,9 +2264,10 @@ impl Record {
         match self.outcome.as_deref() {
             // Its process runs still, or died before it could say.
             None | Some("unconfirmed") => Some(Recovery::Check),
-            Some("connection_lost" | "timeout" | "items_failed" | "paused" | "previewed") => {
-                Some(self.recovery())
-            }
+            Some(
+                "connection_lost" | "timeout" | "no_route" | "items_failed" | "paused"
+                | "previewed",
+            ) => Some(self.recovery()),
             Some(_) => None,
         }
     }
@@ -2252,6 +2297,30 @@ async fn local_sender() -> (Record, Peer) {
     let record = local_record(Protocol::V2);
     let peer = Peer::start(&record).await.unwrap();
     (record, peer)
+}
+
+#[test]
+fn list_counts_paths_left_out_of_the_shown_transfers() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(Some(dir.path().to_owned())).unwrap();
+    for count in [5, 6, 7] {
+        let mut record = local_record(Protocol::V2);
+        record.created_ms = count;
+        record.paths = (0..count).map(|i| PathBuf::from(i.to_string())).collect();
+        home.save(&record).unwrap();
+    }
+    let reply = list(&home, 3).unwrap();
+    assert_eq!(
+        reply.get("transfers").unwrap()[0]["paths"],
+        json!(["0", "1", "2", "3", "4"])
+    );
+    assert_eq!(reply.get("truncated"), Some(&json!(true)));
+    assert_eq!(reply.get("dropped"), Some(&json!({"transfers[].paths": 3})));
+    let reply = list(&home, 1).unwrap();
+    assert_eq!(
+        reply.get("dropped"),
+        Some(&json!({"transfers": 2, "transfers[].paths": 2}))
+    );
 }
 
 #[test]
@@ -2331,6 +2400,45 @@ async fn a_deadline_without_a_report_preserves_acceptance() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn stopping_during_backoff_ends_the_wait_without_another_attempt() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(Some(dir.path().to_owned())).unwrap();
+    let (_, peer) = local_sender().await;
+    let late = AtomicBool::new(false);
+    for pause in [false, true] {
+        let canceller = Canceller::default();
+        let mut attempts = 0;
+        let work = tries(
+            &home,
+            2,
+            &peer,
+            (&canceller, &late),
+            |_: &()| None,
+            async || {
+                attempts += 1;
+                Ok(Err(Error::Timeout))
+            },
+        );
+        let start = tokio::time::Instant::now();
+        let (result, ()) = tokio::join!(work, async {
+            canceller.pause_items(["one".into()], v2::PauseReason::UserPaused);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if pause {
+                canceller.pause(v2::PauseReason::UserPaused);
+            } else {
+                canceller.cancel();
+            }
+        });
+        assert_eq!(attempts, 1);
+        assert_eq!(start.elapsed().as_secs(), 1);
+        assert!(matches!(
+            (pause, result.unwrap()),
+            (true, Err(Error::Paused)) | (false, Err(Error::Cancelled))
+        ));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_deadline_during_backoff_does_not_count_another_attempt() {
     use crate::trace::{Fact, connections};
 
@@ -2343,7 +2451,7 @@ async fn a_deadline_during_backoff_does_not_count_another_attempt() {
             &home,
             3,
             &peer,
-            || stop_reason(&canceller, late),
+            (&canceller, late),
             |_: &()| None,
             async || Ok(Err(Error::Timeout)),
         )

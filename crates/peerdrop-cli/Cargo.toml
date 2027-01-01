@@ -25,6 +25,8 @@ peerdrop = { version = "0.3.2", path = "../peerdrop", features = ["lan-tcp", "re
 peerdrop-localsend = { version = "0.1.0", path = "../peerdrop-localsend" }
 peerdrop-sendme = { version = "0.1.1", path = "../peerdrop-sendme" }
 peerdrop-wormhole = { version = "0.1.1", path = "../peerdrop-wormhole" }
+# Asks a relay for this device's address, as iroh does. The version that iroh uses.
+noq = { version = "1.6", default-features = false, features = ["runtime-tokio", "rustls", "ring"] }
 portmapper = "0.20"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }

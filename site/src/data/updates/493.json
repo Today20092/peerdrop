@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-31",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Large files from Windows keep their speed",
+      "detail": "Over a long distance, a large transfer sent from Windows could suddenly drop to a tenth of its speed or less and stay there. It now keeps going at full speed."
+    }
+  ]
+}
