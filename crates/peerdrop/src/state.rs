@@ -332,6 +332,10 @@ pub struct State {
     /// Held while it changes who is paired (v2 §11.3), or what depends on that
     /// (v2 §11.11). Take it with [`alone`](State::alone).
     pub(crate) peers: Mutex<()>,
+    /// One look at a receive grant at a time. They take turns at the lock anyway,
+    /// and each that waits for it holds a thread.
+    #[cfg(all(feature = "unstable-receive-grants", not(target_family = "wasm")))]
+    pub(crate) grant_looks: Arc<tokio::sync::Semaphore>,
     #[cfg(feature = "unstable-hold")]
     pub(crate) sealing: Mutex<std::collections::HashSet<String>>,
     /// Senders that this holder's person does not know (v2 §11.11).
@@ -382,6 +386,8 @@ impl State {
             most_pages_of_strangers: most_pages_of_strangers(),
             codes: Arc::default(),
             peers: Mutex::default(),
+            #[cfg(all(feature = "unstable-receive-grants", not(target_family = "wasm")))]
+            grant_looks: Arc::new(tokio::sync::Semaphore::new(1)),
             #[cfg(feature = "unstable-hold")]
             sealing: Mutex::default(),
             #[cfg(feature = "unstable-hold")]

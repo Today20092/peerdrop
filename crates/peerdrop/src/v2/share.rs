@@ -138,7 +138,8 @@ impl Serving<'_> {
         // Already now, and not with the `accept`: that may get lost, and the
         // receiver then comes back for this delivery.
         let snapshot = offer.snapshot().map(str::to_owned);
-        let mut journal = state.journal_of(&key, &peer, &delivery, &items, scope, snapshot)?;
+        let mut journal =
+            state.journal_of(&key, &peer, &delivery, &items, (scope, snapshot), None)?;
         if let Some(allowance) = reserved.as_ref().and_then(Reservation::allowance) {
             for one in outgoing.iter_mut().filter(|o| o.item.size.is_none()) {
                 let source = one.source.take();

@@ -66,6 +66,9 @@ pub use delivery::Intent;
 pub use dial::Dialer;
 #[cfg(not(target_family = "wasm"))]
 pub use folder::{Budget, Folder, FolderDelivery, FolderOptions};
+#[cfg(all(debug_assertions, not(target_family = "wasm")))]
+#[doc(hidden)]
+pub use lan::force_loopback;
 #[cfg(not(target_family = "wasm"))]
 pub use node::{Node, NodeOptions};
 pub use parts::{Opened, PartReader, PartWriter, Stored};
