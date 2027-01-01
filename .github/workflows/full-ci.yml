@@ -4,13 +4,14 @@ name: full-ci
 # without cancelling an already-running `check` workflow.
 on:
   pull_request:
-    types: [labeled]
+    # A push only stops the run of the older head: `check` tests the new one on every system.
+    types: [labeled, synchronize]
 
 permissions:
   contents: read
 
 concurrency:
-  group: full-ci-${{ github.ref }}-${{ github.event.label.name }}
+  group: full-ci-${{ github.ref }}-${{ github.event.label.name || 'full-ci' }}
   cancel-in-progress: true
 
 jobs:

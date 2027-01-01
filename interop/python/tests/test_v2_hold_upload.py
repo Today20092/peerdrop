@@ -161,6 +161,56 @@ def test_a_stop_during_the_last_save_loses_nothing(tmp_path, monkeypatch, at):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("paused", [False, True])
+def test_a_save_that_the_disk_refused_is_not_tried_again(tmp_path, monkeypatch, paused):
+    """The disk may say yes the second time, and the bytes are gone all the same."""
+    holder = room.Room(tmp_path / "h")
+    holder.open(room.Totals(2**30, 4, 2**20))
+    now = holding.now_ms()
+
+    async def run():
+        with (tmp_path / "source").open("w+b") as f:
+            f.write(b"x" * 1000)
+            f.flush()
+            _, _, id, ask, _ = setup(tmp_path / "s", f)
+        size = ask["sealed_bytes"]
+        raw = b"s" * size
+        item = {"id": "0", "kind": "file", "path": "0", "size": size}
+        marked = {"delivery_id": ask["upload_id"], "x-peerdrop-hold": id, "items": [item]}
+
+        async def yes(_):
+            return room.Answer("yes")
+
+        def free():
+            return 2**40
+
+        reply, _ = await holder.answer(ask, H, S, "127.0.0.1", yes, free, lambda: now)
+        assert reply and reply["state"] == "reserved"
+        with upload.stage(holder, H, S, ask, marked, free, lambda: now) as writer:
+            loop, fsync, refused = asyncio.get_running_loop(), os.fsync, []
+
+            def refuses(fd):
+                if fd == writer.file.fileno() and not refused:
+                    refused.append(True)
+                    if paused:
+                        loop.call_soon_threadsafe(taking.cancel)
+                        sleep(0.05)
+                    raise OSError("bad disk")
+                fsync(fd)
+
+            monkeypatch.setattr(os, "fsync", refuses)
+            stream = Stream(raw + blake3(raw).digest())
+            taking = asyncio.create_task(writer.receive(Header("t", "0", 0, size), stream, item, None))
+            with pytest.raises((OSError, asyncio.CancelledError)):  # which one depends on when the pause lands
+                await taking
+        [placed] = holder._load()[1]
+        assert refused and placed["offset"] == 0 and "digest" not in placed
+        with upload.stage(holder, H, S, ask, marked, free, lambda: now) as writer:
+            assert writer.path.stat().st_size == 0  # so what was refused is written again, not read back
+
+    asyncio.run(run())
+
+
 def test_upload_and_commit(tmp_path, monkeypatch):
     async def run():
         with (tmp_path / "source").open("w+b") as f:
@@ -227,6 +277,13 @@ def test_upload_and_commit(tmp_path, monkeypatch):
         assert await answer(ask) == "reserved"
         with pytest.raises(Declined), stage(request=None):
             pass
+        # The stop overtakes the first commit of a whole upload.
+        with stage() as writer:
+            await writer.receive(header(), Stream(raw + digest.digest()), item, None)
+        assert await answer(stop) == "stopped"
+        assert await answer(commit) == "unknown"
+        assert not writer.path.exists() and restart().taken(now) == (0, 0)
+        assert await answer(ask) == "reserved"
         half = len(raw) // 2
         for attempt in range(6):
             with stage() as writer, pytest.raises(ItemFailed):
@@ -264,14 +321,15 @@ def test_upload_and_commit(tmp_path, monkeypatch):
             assert await answer(stop) == "pending"
             assert restart().taken(now) == (1, len(raw))
         assert await answer(stop) == "stopped"
-        assert not path.exists()
+        assert await answer(commit) == "stopped"  # the stop overtook a repeat
+        assert not path.exists() and restart().taken(now) == (0, 0)
         assert await answer(stop) == "stopped"
         assert await answer(commit, reply["expires_at_ms"]) == "unknown"
 
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("stop", ["revoke", "cancel", "denied", "lost"])
+@pytest.mark.parametrize("stop", ["revoke", "cancel", "denied", "lost", "overtook"])
 def test_restart_after_commit(tmp_path, stop):
     from peerdrop_py.v2 import hold
 
@@ -304,6 +362,16 @@ def test_restart_after_commit(tmp_path, stop):
         assert reopened.heard(status, reply | {"op": "status"})
         assert reopened.all()[id]["state"] == "unconfirmed"
         assert (reopened.due(id) or {})["op"] == "status"
+        return
+    if stop == "overtook":
+        s.stop(id)
+        assert s.commit(id) is None
+        held = reply | {"op": "commit", "state": "held", "upload_id": ask["upload_id"]}
+        held["sealed_blake3"] = commit["sealed_blake3"]
+        assert s.heard(commit, held) and s.all()[id]["state"] == "stopping"
+        asked = s.due(id)
+        assert s.heard(asked, asked | {"state": "stopped"}) and not s.heard(commit, held)
+        assert s.all()[id]["state"] == "gone"
         return
     if stop == "denied":
         assert reopened.heard(commit, reply | {"op": "commit", "state": "denied"})

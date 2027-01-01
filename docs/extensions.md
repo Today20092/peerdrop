@@ -74,6 +74,7 @@ A stable capability cannot be taken out of version 2. A later version of this do
 | 2026-12-27 | [`rtc`](protocol/extensions/rtc-binding.md) | Built, off by default | A browser reaches the other device without a relay. No outside review and no NAT yet |
 | 2026-12-27 | [`x-peerdrop-hold`](protocol/extensions/x-peerdrop-hold.md) | Experiment, off by default | Try a chosen device when sender and recipient never overlap. Defer providers under [ADR 0003](adr/0003-offline-delivery.md). |
 | 2026-12-27 | Every experiment with cryptography or a new way to get access | AI models do the security review before promotion. No reviewer from outside the project is required | The project cannot pay a reviewer. Anybody may review it ([#169](https://github.com/Today20092/peerdrop/issues/169)) |
+| 2026-12-31 | [Receive grants](protocol/extensions/receive-grants.md): a chosen paired device leaves files without a question | Build it, off by default. A record of the receiver, with no message and no `x-` name | The review of pairing (#169) and a separate review of grants both come before it is on by default or called safe |
 
 None is promoted and none is retired. Add a row with the pull request that decides.
 
@@ -94,6 +95,7 @@ None is promoted and none is retired. Add a row with the pull request that decid
 | `x-webrtc` | Draft RFC: [`extensions/x-webrtc.md`](protocol/extensions/x-webrtc.md) (direct WebRTC DataChannel upgrade signaled over `/peerdrop/2`) | The security review of the DTLS-to-Ed25519 binding, schema and vectors, browser + native implementations, and LAN/WAN/NAT measurements (#34; see [browser transport limits](benchmarks/browser-direct.md)) |
 | [`lan-tcp` and `lan-quic`](protocol/extensions/lan-bindings.md), transports and not capabilities | Both are built in the Python peer, which passes every version 2 scenario over them, and in the Rust library behind Cargo features. The two exchange files over each. `x-lan-tcp` and `x-lan-quic` in a link say where a peer listens. A pairing and mDNS carry `x-lan-tcp` too. With `--experimental-lan-tcp` the command falls back to TCP | The last security review of the identity check |
 | [`rtc`](protocol/extensions/rtc-binding.md), a transport and not a capability | A plain JavaScript peer in the browser and the Python peer connect over WebRTC with two signed codes. The Python peer passes every version 2 scenario over it | A Rust peer, two real devices, NAT, Safari, and the last security review of the codes |
+| [Receive grants](protocol/extensions/receive-grants.md), a record of the receiver and not a capability | The rules and their cases. No peer has it | Both implementations, the command, §11.12 of the specification, the review of pairing and a review of its own |
 | An app's own, such as `x-myapp-presence` | Its messages ride a persistent session ([§11.7](protocol/peerdrop-v2.md#117-an-apps-own-experiments)). The Rust library lists what `Host::experiments` names and sends with `Persistent::extension` | Nothing: an app's experiment stays its own |
 
 Nothing has been promoted yet. An experiment does not hold up version 2.0.

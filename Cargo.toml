@@ -19,7 +19,7 @@ unwrap_used = "deny"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-tokio = { version = "1", default-features = false }
+tokio = { version = "1.47", default-features = false }
 
 [profile.dev]
 debug = "line-tables-only"
@@ -30,5 +30,14 @@ debug = false
 # In a debug build one check of a signature took about 10 ms, and a list of
 # relays has many: they held up its test past the bound. No release changes.
 [profile.dev.package.curve25519-dalek]
+debug = false
+opt-level = 3
+
+# The same for the password of a spoken code: 32 MiB of work for each guess.
+[profile.dev.package.scrypt]
+debug = false
+opt-level = 3
+
+[profile.dev.package.salsa20]
 debug = false
 opt-level = 3

@@ -16,7 +16,7 @@ use n0_future::boxed::BoxFuture;
 use peerdrop::link::Mode;
 use peerdrop::state::{Files, Memory, State};
 use peerdrop::token::{Grant, Policy, Token};
-use peerdrop::v2::Chosen;
+use peerdrop::v2::{Chosen, from_text};
 use peerdrop::wire::{DeclineReason, Profile};
 use peerdrop::{
     Accepted, Canceller, Destination, Error, FetchOptions, Folder, FolderOptions, Host, Incoming,
@@ -158,7 +158,14 @@ impl Host for Issuer {
         token: Option<Token>,
     ) -> BoxFuture<Result<Vec<Outgoing>, DeclineReason>> {
         let items = match token.map(|token| token.grant) {
-            Some(Grant::Pull(share)) => Ok(from_paths(&[self.root.join(share)]).unwrap().items),
+            // Every other one is a text from memory: all of it is ready at the first look.
+            Some(Grant::Pull(share)) => match share.ends_with(['1', '3', '5', '7', '9']) {
+                true => {
+                    let text = std::fs::read_to_string(self.root.join(share)).unwrap();
+                    Ok(vec![from_text(&text)])
+                }
+                false => Ok(from_paths(&[self.root.join(share)]).unwrap().items),
+            },
             _ => Err(DeclineReason::Unauthorized),
         };
         Box::pin(async { items })

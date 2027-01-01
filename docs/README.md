@@ -38,6 +38,7 @@ To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SK
 - [Versions and releases](versioning.md): what may change, and how to publish
 - [Extensions](extensions.md): how an `x-` capability becomes part of PeerDrop
 - Drafts of extensions: [content reuse](protocol/extensions/x-content-reuse.md), [striped transfers](protocol/extensions/x-striped.md), [WebRTC](protocol/extensions/x-webrtc.md), [local connections without iroh](protocol/extensions/lan-bindings.md), [straight from the browser](protocol/extensions/rtc-binding.md)
+- [Receive grants](protocol/extensions/receive-grants.md): rules for a paired device that may leave files without a question. Not built
 
 ## Evidence
 
@@ -45,7 +46,6 @@ To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SK
 - [Text actions, preview costs and the limits of push](protocol/extensions/text-and-previews.md)
 - [External bridge targets](protocol/compatibility/bridges.md) and [independent pairing review index](protocol/pairing-review-index.md)
 - [Magic Wormhole adapter trials and remaining differences from Waft](protocol/compatibility/wormhole.md)
-- [Consent and proposed receive grants](protocol/extensions/receive-grants.md)
 - [Should PeerDrop import files that FreeHole shared over Freenet?](protocol/extensions/freehole-adapter.md)
 - [Should PeerDrop have a standalone browser WebRTC binding?](protocol/extensions/standalone-browser-evaluation.md)
 
@@ -84,6 +84,7 @@ For human contributors and coding agents opening fixes or `repro-only` draft PRs
 - [Hold model rules](agents/hold-model-rules.md): the rules that the Rust and Python model tests of `x-peerdrop-hold` check
 - [Delivery model rules](agents/delivery-model-rules.md): the rules that the Rust and Python resuming-delivery model tests check
 - [Permission model rules](agents/permission-model-rules.md): the rules that the Rust and Python model tests of tokens check
+- [Pairing model rules](agents/pairing-model-rules.md): the rules that the Rust and Python model tests of pairing check
 - [Autopilot and parallel agents](agents/AUTOPILOT.md): isolated homes/ports, who reviews and merges a pull request, and safely finishing external fork PRs
 - [Issue tracker](agents/issue-tracker.md) and [triage labels](agents/triage-labels.md): GitHub conventions and PR triage
 - [Domain docs](agents/domain.md) and [ADRs](adr/README.md): vocabulary rules (`GLOSSARY.md`) and decision index

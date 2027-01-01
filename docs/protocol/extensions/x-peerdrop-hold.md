@@ -284,7 +284,7 @@ choose the next holder: that is the app's.
 
 H gives `denied` no reason, and its app may keep one for its own user. A lost answer
 to `reserve` is harmless: no file bytes went, and the room frees itself. **A lost answer to `commit`
-is not.** H may have the whole file. S asks `status` or sends `stop` until H answers. If the app
+is not.** H may have the whole file. S sends the same `commit` again, asks `status` or sends `stop` until H answers. If the app
 moves on before that, two copies can be out, and the library says so. R saves only one while it
 has its record of the original item, see [below](#sending-again-after-unconfirmed).
 
@@ -396,25 +396,22 @@ Then, with the same HOME on each device:
 
 ```sh
 hold HOME keep 1000000000                        # H: prints its id and link, keeps running
-hold HOME choose S_ID H_ID                       # R: prints its link and waits for S
-hold HOME meet R_LINK                            # S: takes the permission
-hold HOME send FILE H_LINK R_ID                  # S: may go once it prints may_disconnect: true
-hold HOME receive H_LINK                         # R: later, asks before it saves
-hold HOME status H_LINK                          # S: asks how it ended
+hold HOME choose S H                             # R: prints its id and link, waits for S
+hold HOME meet R                                 # S: takes the permission
+hold HOME send FILE H R                          # S: may go once it prints may_disconnect: true
+hold HOME receive H                              # R: later, asks before it saves
+hold HOME status H                               # S: asks how it ended
 ```
 
-`send FILE H_LINK R_LINK --direct` also tries R itself while H has the copy on standby.
+S, H and R stand for the link or the id of that device. A link says where the device is now. An id leads to
+where a lookup on the internet finds it. With `--local` there is no lookup, so use the link that the running
+program printed.
+`send FILE H R --direct` also tries R itself while H has the copy on standby.
 The top of the file explains `placement` and `outcome`.
 
-### Open in the library before promotion
-
-Writing the example showed what an app can't get from the public library:
-
-- **A paired peer with experiments.** `Node::connect_paired` can't list an experiment, and the link of a
-  `PairedPeer` is private. The example takes a link with `connect_v2_with`, and checks that its key is
-  a paired one before it sends anything.
-- **Free space.** `Host::hold_free` wants the free bytes of the disk, but the library's own measure is
-  private. The example gives the size that H's person allowed.
+Writing it showed two things that an app couldn't get from the public library. Both are there now, with the
+feature `unstable-hold`: `Node::connect_paired_with` reaches a paired device with experiments listed, and
+`State::hold_free` measures the disk for `Host::hold_free`.
 
 ## Identity and sealing
 

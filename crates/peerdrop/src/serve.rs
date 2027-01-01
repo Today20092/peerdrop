@@ -271,8 +271,8 @@ pub trait Host: Send + Sync + 'static {
         Box::pin(async { v2::hold::HoldAnswer::Denied })
     }
 
-    /// How many bytes are free now where this peer would hold files. `None`, as
-    /// by default, counts as no room.
+    /// How many bytes are free now where this peer would hold files, as
+    /// `State::hold_free` measures it. `None`, as by default, counts as no room.
     #[cfg(feature = "unstable-hold")]
     fn hold_free(&self) -> Option<u64> {
         None

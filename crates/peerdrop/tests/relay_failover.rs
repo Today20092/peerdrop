@@ -382,8 +382,8 @@ async fn a_receiver_asks_once_for_all_silent_peers() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_silent_peer_casts_no_doubt_on_the_relay() {
     let both = Arc::new(both(false, 6 * MIB).await);
-    // So that an answer takes longer than a look, and the other is far faster.
-    both.first.set(Way::Late(Duration::from_millis(100)));
+    // So that an answer takes longer than 1 s, and the other is far faster.
+    both.first.set(Way::Late(Duration::from_millis(150)));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -414,10 +414,12 @@ async fn a_second_silent_peer_casts_no_doubt_on_the_relay() {
     until("each file began", || parts() == 2).await;
     for computer in computers {
         computer.spawn(async { std::thread::sleep(Duration::from_secs(5)) });
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        // The question for the first is answered by then, so the second has its own.
+        tokio::time::sleep(Duration::from_secs(2)).await;
     }
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert_eq!(both.home(), both.first.url);
+    both.first.set(Way::Open);
     for sent in sending {
         assert!(sent.await.unwrap().unwrap().arrived());
     }

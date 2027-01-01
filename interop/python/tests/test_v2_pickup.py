@@ -11,6 +11,7 @@ from io import BytesIO
 from pathlib import Path
 
 import pytest
+from test_peer import refuse_a_sync
 from test_v2_hold_room import yes
 from test_v2_holding import DAY, GIB, OTHER, SEED, H, R, S, device, meet, pair
 
@@ -390,6 +391,33 @@ def test_it_goes_on_after_a_cut_also_inside_a_tag(tmp_path, monkeypatch, cut):
             assert await t.deliver(id) == "saved"
             assert seen == [0, 1, 2][cut // STRIDE :]
             assert t.saved() == [data] and [q.accepted_before for q in t.asked] == [False, True]
+
+    run(go())
+
+
+def test_a_lost_holder_hides_no_refused_save(tmp_path, monkeypatch):
+    """The disk may say yes the second time, and the bytes are gone all the same."""
+    real, takings = pickup.Taking._take, []
+
+    async def take(self, offset, held):
+        takings.append((self, offset))
+        return await real(self, offset, held)
+
+    monkeypatch.setattr(pickup.Taking, "_take", take)
+
+    async def go():
+        async with trio(tmp_path) as t:
+            data = os.urandom(3 * B)
+            id = await t.hand_off(t.source(data))
+            inbox = tmp_path / "inbox"
+            refused = refuse_a_sync(monkeypatch, inbox, lambda: takings[0][0].serving.conn.close(0, b""))
+            assert await t.deliver(id) is None
+            while t.r[0]._room_held:  # the recipient still waits for its disk
+                await asyncio.sleep(0.01)
+            # Windows removes no open file, so there an empty one stays.
+            assert refused and not any(p.stat().st_size for p in inbox.rglob("*.part"))
+            assert await t.deliver(id) == "saved"
+            assert [offset for _, offset in takings] == [0, 0] and t.saved() == [data]
 
     run(go())
 

@@ -694,9 +694,35 @@ impl Node {
         within: Duration,
         profile: Option<&Profile>,
     ) -> Result<v2::Session, Error> {
+        self.reach_paired(state, peer, within, profile, &[]).await
+    }
+
+    /// Like [`Self::connect_paired_with_profile`], listing experiments as
+    /// [`Self::connect_v2_with`] does.
+    #[cfg(feature = "unstable-hold")]
+    pub async fn connect_paired_with(
+        &self,
+        state: &Arc<State>,
+        peer: &str,
+        within: Duration,
+        profile: Option<&Profile>,
+        experiments: &[&str],
+    ) -> Result<v2::Session, Error> {
+        self.reach_paired(state, peer, within, profile, experiments)
+            .await
+    }
+
+    async fn reach_paired(
+        &self,
+        state: &Arc<State>,
+        peer: &str,
+        within: Duration,
+        profile: Option<&Profile>,
+        experiments: &[&str],
+    ) -> Result<v2::Session, Error> {
         let (paired, link) = trusted(state, peer)?;
-        let session = self.connect_v2(&link, within, profile).await?;
-        Ok(session.with_trust(state, paired))
+        let session = self.connect_v2_with(&link, within, profile, experiments);
+        Ok(session.await?.with_trust(state, paired))
     }
 
     /// The session that [`keep_warm`](Self::keep_warm) left open to `peer`, for
