@@ -5,12 +5,14 @@
 //!
 //! ```text
 //! cargo run --features unstable-rendezvous --example meet -- ENTRIES show HOME
-//! cargo run --features unstable-rendezvous --example meet -- ENTRIES look CODE
-//! cargo run --features unstable-rendezvous --example meet -- ENTRIES send CODE FILE
+//! cargo run --features unstable-rendezvous --example meet -- ENTRIES look
+//! cargo run --features unstable-rendezvous --example meet -- ENTRIES send FILE
 //! ```
 //!
-//! `ENTRIES` is a file with a JSON list of entries (§11.8). `show` reads lines:
-//! `new` makes a code, `end` says why it ended, and anything else stops it.
+//! `ENTRIES` is a file with a JSON list of entries (§11.8). `look` and `send`
+//! read the code from standard input. Run `show` with its own home for one
+//! meeting. `new` replaces the code, `end` says why it ended, and anything
+//! else stops it.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,6 +20,7 @@ use std::time::Duration;
 
 use n0_future::boxed::BoxFuture;
 use peerdrop::state::{Files, Memory, State};
+use peerdrop::v2::capability::X_SHORT_CODE;
 use peerdrop::v2::rendezvous::Volunteers;
 use peerdrop::v2::{self, Code, RoutePolicy};
 use peerdrop::wire::{DeclineReason, Profile};
@@ -83,8 +86,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let said = match (*verb, rest) {
         ("show", [home]) => show(&node, &volunteers, Path::new(home)).await?,
         // Twice, as after an answer that was lost.
-        ("look", [code]) => {
-            let code = Code::parse_ring(code)?;
+        ("look", []) => {
+            let code = read_code()?;
             let first = node.find_code(&code, &volunteers).await;
             let again = node.find_code(&code, &volunteers).await;
             json!([first, again].map(|found| match found {
@@ -92,7 +95,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Err(error) => json!({ "error": error.to_string() }),
             }))
         }
-        ("send", [code, file]) => match send(&node, &volunteers, code, file).await {
+        ("send", [file]) => match send(&node, &volunteers, file).await {
             Ok(arrived) => json!({ "arrived": arrived }),
             Err(error) => json!({ "error": error.to_string() }),
         },
@@ -103,12 +106,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn read_code() -> Result<Code, Box<dyn std::error::Error>> {
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(Code::parse_ring(&line)?)
+}
+
 async fn show(
     node: &Node,
     volunteers: &Volunteers,
     home: &Path,
 ) -> Result<Value, Box<dyn std::error::Error>> {
     let state = Arc::new(State::new(Files::open(home.join("state"))?));
+    state.close_codes(X_SHORT_CODE)?;
     let app = App {
         state: state.clone(),
         inbox: home.join("in"),
@@ -121,6 +131,7 @@ async fn show(
         let said = match (line.trim(), &shown) {
             ("new", _) => {
                 if let Some(old) = shown.take() {
+                    state.close_codes(X_SHORT_CODE)?;
                     v2::rendezvous::Shown::close(old).await;
                 }
                 let new = node
@@ -139,6 +150,7 @@ async fn show(
         println!("{said}");
     }
     if let Some(shown) = shown {
+        state.close_codes(X_SHORT_CODE)?;
         shown.close().await;
     }
     Ok(json!({ "closed": true }))
@@ -147,10 +159,9 @@ async fn show(
 async fn send(
     node: &Node,
     volunteers: &Volunteers,
-    code: &str,
     file: &str,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    let code = Code::parse_ring(code)?;
+    let code = read_code()?;
     let link = node.find_code(&code, volunteers).await?;
     let state = State::new(Memory::default());
     let within = Duration::from_secs(20);

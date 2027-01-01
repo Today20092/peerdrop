@@ -555,6 +555,8 @@ async fn a_node_refuses_before_it_asks() {
         let node = Node::start(options).await.unwrap();
         let found = node.find_code(&code, &ring.volunteers).await;
         assert_eq!(found.unwrap_err(), wanted);
+        let shown = node.show_code(&memory(), &ring.volunteers, MINUTE).await;
+        assert_eq!(shown.unwrap_err(), wanted);
         node.close().await;
     }
     assert_eq!(ring.asked(), [] as [usize; 0]);
@@ -728,12 +730,28 @@ async fn a_locator_that_is_taken_gives_way_to_a_new_code_three_times() {
 }
 
 #[tokio::test]
+async fn a_registration_needs_time_left() {
+    let ring = Ring::of(vec![says(&held())]).await;
+    assert!(ring.show(&memory(), Duration::ZERO).await.is_err());
+    assert!(ring.asked().is_empty());
+
+    let released = json!({ "type": "x-rendezvous_held", "seconds": 0 });
+    let ring = Ring::of(vec![says(&released)]).await;
+    assert!(ring.show(&memory(), MINUTE).await.is_err());
+
+    let ring = Ring::of(vec![says_after(1100, &held())]).await;
+    assert!(ring.show(&memory(), Duration::from_secs(1)).await.is_err());
+    assert_eq!(ring.bodies("release").len(), 1);
+}
+
+#[tokio::test]
 async fn the_hint_goes_to_the_volunteers_of_the_next_bucket() {
-    let mut ring = Ring::of(vec![says(&held()); 3]).await;
+    // The first answers arrive in the next bucket.
+    let mut ring = Ring::of(vec![says_after(1100, &held()); 3]).await;
     let world = ring.volunteers.world.test.as_mut().unwrap();
     world.clock = Some((NOW + 299, Instant::now()));
     let shown = ring.show(&memory(), MINUTE).await.unwrap();
-    let end = Instant::now() + 20 * ONE;
+    let end = Instant::now() + 3 * ONE;
     while ring.bodies("register").len() < 2 * HOLDERS {
         assert!(Instant::now() < end, "never registered again");
         tokio::time::sleep(Duration::from_millis(50)).await;

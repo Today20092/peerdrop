@@ -136,14 +136,17 @@ class _Shown:
         self.asked, self.taken = {}, False
 
     async def _hold(self, key, addresses) -> bool:
+        seconds = self._left()
+        if seconds < 1:
+            return False
         self.asked[key] = addresses  # also without an answer it may hold the hint
         locator = self.code.locator
         answer = await self.volunteers.ask(key, addresses, {
             "type": "x-rendezvous_register", "locator": locator, "hint": self.hint,
-            "owner": self.volunteers.secret(key, locator), "seconds": self._left(),
+            "owner": self.volunteers.secret(key, locator), "seconds": seconds,
         })  # fmt: skip
         self.taken |= answer.get("reason") == "taken"
-        return answer["type"] == "x-rendezvous_held"
+        return answer["type"] == "x-rendezvous_held" and answer["seconds"] > 0
 
     def _left(self) -> int:
         return min(rules.BUCKET, int(self.ends - self.volunteers.world.now()))
@@ -157,18 +160,18 @@ class _Shown:
 
         with suppress(TimeoutError):
             async with asyncio.timeout(WITHIN):
-                bucket = int(self.volunteers.world.now()) // rules.BUCKET
-                places = list((await self.volunteers.places(self.code.locator, bucket, {})).items())
+                self.bucket = int(self.volunteers.world.now()) // rules.BUCKET
+                places = list((await self.volunteers.places(self.code.locator, self.bucket, {})).items())
                 await asyncio.gather(*(hold(*place) for place in places[:HOLDERS]))
                 await asyncio.gather(*(hold(*place) for place in places[HOLDERS:][: held.count(False)]))
-        return not self.taken and held.count(True) >= (2 if len(places) >= HOLDERS else 1)
+        return self._left() > 0 and not self.taken and held.count(True) >= (2 if len(places) >= HOLDERS else 1)
 
     async def renew(self):
         """Registers at the volunteers of each new bucket, while the code works."""
         world = self.volunteers.world
         while True:
-            # A second more: the clock that sleeps may be ahead of this one.
-            await world.sleep(rules.BUCKET + 1 - world.now() % rules.BUCKET)
+            # The first answers may already have crossed into the next bucket.
+            await world.sleep(max(0, (self.bucket + 1) * rules.BUCKET + 1 - world.now()))
             if self._left() < 1:
                 return
             await self.register()

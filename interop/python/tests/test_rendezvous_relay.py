@@ -150,19 +150,19 @@ def test_rust_finds_python_and_sends(tmp_path, built_cli, meet):
         async def go():
             async with two_peers(tmp_path) as (a, _):
                 async with rendezvous.showing(a, [entry], 300, world) as code:
-                    sent = await asyncio.to_thread(says, meet(entry, "send", code.text, tmp_path / "f.bin"))
+                    sent = await asyncio.to_thread(says, meet(entry, "send", tmp_path / "f.bin"), code.text)
                     assert sent == {"arrived": True}
                     assert (tmp_path / "in/f.bin").read_bytes() == (tmp_path / "f.bin").read_bytes()
                 async with rendezvous.showing(a, [entry], 300, world) as code:
-                    twice = await asyncio.to_thread(says, meet(entry, "look", code.text))
+                    twice = await asyncio.to_thread(says, meet(entry, "look"), code.text)
                     assert twice == [{"peer": a.id}] * 2
-                    restarted = await asyncio.to_thread(says, meet(entry, "look", code.text))
+                    restarted = await asyncio.to_thread(says, meet(entry, "look"), code.text)
                     assert restarted == [{"error": ASKED}] * 2
                 # The hint leads here, but the words are not those of this device. One guess, and no more.
                 async with rendezvous.showing(a, [entry], 300, world) as code:
                     wrong = f"{code.locator}-able-able-able"
-                    asked = meet(entry, "send", wrong, tmp_path / "f.bin")
-                    assert "error" in await asyncio.to_thread(says, asked)
+                    asked = meet(entry, "send", tmp_path / "f.bin")
+                    assert "error" in await asyncio.to_thread(says, asked, wrong)
                     kept = a.codes._read(f"slot-{code.slot}")
                     assert kept["guesses"] == 1
 
@@ -178,14 +178,18 @@ def test_python_finds_rust_after_a_stranger_took_the_first_code(tmp_path, built_
             async with two_peers(tmp_path) as (stranger, caller):
                 first = parse(says(rust, "new")["code"], ring=True)
                 # It guessed the numbers, and has no words.
-                await rendezvous.find(stranger, first, [entry], world)
+                old = await rendezvous.find(stranger, first, [entry], world)
                 with pytest.raises(Lost, match=ASKED):
                     await rendezvous.find(caller, first, [entry], world)
-                refused = await asyncio.to_thread(says, meet(entry, "send", first.text, tmp_path / "f.bin"))
+                refused = await asyncio.to_thread(says, meet(entry, "send", tmp_path / "f.bin"), first.text)
                 assert refused == {"error": ASKED}
                 assert says(rust, "end") == {"end": None}  # no guess was spent
                 # The same two devices meet by a new code.
                 code = parse(says(rust, "new")["code"], ring=True)
+                # Even with the old address and words, the first invitation is over.
+                rejected = await push(stranger, old, [tmp_path / "f.bin"], code=first)
+                assert not rejected.get("number")
+                assert not (tmp_path / "rust/in/f.bin").exists()
                 link = await rendezvous.find(caller, code, [entry], world)
                 out = await push(caller, link, [tmp_path / "f.bin"], code=code)
                 assert out["items"][0]["status"] == "saved"

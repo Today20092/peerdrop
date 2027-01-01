@@ -7,6 +7,7 @@ import json
 import secrets
 import time
 from contextlib import AsyncExitStack, asynccontextmanager
+from types import SimpleNamespace
 
 import pytest
 from blake3 import blake3
@@ -349,6 +350,56 @@ def test_names_that_never_answer_do_not_cost_the_volunteers_that_were_found(tmp_
                 assert link.peer == a.id
                 # Two buckets share one lookup of each name.
                 assert [world.asked.count(v.name) for v in volunteers] == [1] * len(volunteers)
+
+    run(go())
+
+
+def test_registration_across_a_deadline(tmp_path):
+    async def go():
+        # No transfer here. Only the volunteer needs a socket.
+        addr = SimpleNamespace(direct_addresses=lambda: ["127.0.0.1:4000"])
+        peer = SimpleNamespace(
+            endpoint=SimpleNamespace(addr=lambda: addr),
+            codes=Codes(tmp_path),
+            id="ab" * 32,
+            throwaway=secrets.token_bytes(32),
+            route_policy="auto",
+        )
+        volunteers = ring(1)
+        volunteer = volunteers[0]
+        async with World(volunteers).running() as world:
+
+            def show(lifetime):
+                return rendezvous.showing(peer, entries(volunteers), lifetime, world)
+
+            with pytest.raises(Lost):
+                async with show(0):
+                    pytest.fail("showed a code with no time left")
+            assert not volunteer.heard
+            volunteer.wrong = {"type": "x-rendezvous_held", "seconds": 0}
+            with pytest.raises(Lost):
+                async with show(60):
+                    pytest.fail("counted a release as a registration")
+            volunteer.wrong = None
+            answer = volunteer.answer
+
+            def slow(message):
+                reply = answer(message)
+                if message["type"].endswith("register"):
+                    world.time += 1
+                return reply
+
+            volunteer.answer = slow
+            with pytest.raises(Lost):
+                async with show(1):
+                    pytest.fail("the reply came after expiry")
+            world.time = NOW + 299
+            volunteer.heard.clear()
+            async with show(60):
+                async with asyncio.timeout(3):
+                    while len(volunteer.heard) < 2:
+                        await asyncio.sleep(0.01)
+                assert [m["seconds"] for m in volunteer.heard] == [60, 59]
 
     run(go())
 

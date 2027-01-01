@@ -265,9 +265,10 @@ impl Volunteers {
                 asked: Mutex::default(),
                 taken: AtomicBool::new(false),
             });
-            if held.register().await {
+            let bucket = self.world.now() / BUCKET;
+            if held.register(bucket).await {
                 let renewing = held.clone();
-                let renewing = n0_future::task::spawn(async move { renewing.renew().await });
+                let renewing = n0_future::task::spawn(async move { renewing.renew(bucket).await });
                 return Ok(Shown {
                     code,
                     expires_ms,
@@ -343,16 +344,20 @@ impl Held {
     }
 
     async fn hold(&self, key: &[u8; 32], addresses: &[IpAddr], held: &AtomicUsize) {
+        let seconds = self.left();
+        if seconds == 0 {
+            return;
+        }
         // Also without an answer it may hold the hint.
         lock(&self.asked).insert(*key, addresses.to_vec());
         let request = Request::Register {
             locator: &self.locator,
             hint: &self.hint,
             owner: secret(&self.own, key, &self.locator),
-            seconds: self.left(),
+            seconds,
         };
         match self.volunteers.ask(key, addresses, &request).await {
-            Some(Answer::Held { .. }) => {
+            Some(Answer::Held { seconds }) if seconds > 0 => {
                 held.fetch_add(1, Ordering::Relaxed);
             }
             Some(Answer::Refused { reason }) if reason == "taken" => {
@@ -364,10 +369,9 @@ impl Held {
 
     /// Whether enough volunteers of the bucket of now hold the hint. Each
     /// counts at once, also if the time ends before the others answered.
-    async fn register(&self) -> bool {
+    async fn register(&self, bucket: u64) -> bool {
         let (held, count) = (AtomicUsize::new(0), AtomicUsize::new(0));
         let round = async {
-            let bucket = self.volunteers.world.now() / BUCKET;
             let places = self.volunteers.places(&self.locator, bucket).await;
             count.store(places.len(), Ordering::Relaxed);
             let (first, more) = places.split_at(places.len().min(HOLDERS));
@@ -381,19 +385,23 @@ impl Held {
             0..HOLDERS => 1,
             _ => 2,
         };
-        !self.taken.load(Ordering::Relaxed) && held.into_inner() >= enough
+        self.left() > 0 && !self.taken.load(Ordering::Relaxed) && held.into_inner() >= enough
     }
 
     /// Registers at the volunteers of each new bucket, while the code lasts.
-    async fn renew(&self) {
+    async fn renew(&self, mut bucket: u64) {
         loop {
-            // A second more: the clock that sleeps may be ahead of this one.
-            let next = BUCKET + 1 - self.volunteers.world.now() % BUCKET;
-            tokio::time::sleep(Duration::from_secs(next)).await;
+            // The first answers may already have crossed into the next bucket.
+            let next = (bucket + 1) * BUCKET + 1;
+            tokio::time::sleep(Duration::from_secs(
+                next.saturating_sub(self.volunteers.world.now()),
+            ))
+            .await;
             if self.left() < 1 {
                 return;
             }
-            self.register().await;
+            bucket = self.volunteers.world.now() / BUCKET;
+            self.register(bucket).await;
         }
     }
 
