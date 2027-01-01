@@ -72,7 +72,8 @@ uv run --frozen --project interop/python python interop/python/interruption_matr
 ```
 
 The [weekly job](../../../.github/workflows/weekly.yml) runs this matrix with the current build and
-the last release and keeps its report as `interrupted.json`. It also runs
+the last release and keeps its report as `interrupted.json`. It also sends files between the current
+build and each of 0.3.1, 0.3.2 and the last release, in both directions, and runs
 [`scripts/network-change.sh`](../../../scripts/network-change.sh) on Linux, which changes the network
 in the middle of a transfer between two real command processes inside network namespaces and checks
 that the transfer is refused or resumed as its route policy says.
