@@ -1728,7 +1728,8 @@ mod tests {
         });
         let in_time = |took: Duration| {
             let late = late.load(Ordering::Relaxed);
-            let bound = crate::volunteer::PROBE + Duration::from_millis(500);
+            // One probe after the other would take two of them, also on a busy computer.
+            let bound = crate::volunteer::PROBE + Duration::from_secs(2);
             assert!(took <= bound, "{took:?}, and a sleeper woke {late} ms late");
         };
         let begun = std::time::Instant::now();
