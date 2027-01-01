@@ -1,0 +1,35 @@
+name: AlterSend trial
+on:
+  push:
+    branches: [feat/altersend-trial-561]
+    paths: ['interop/altersend/**', '.github/workflows/altersend-trial.yml']
+permissions:
+  contents: read
+concurrency:
+  group: altersend-trial-561
+  cancel-in-progress: true
+jobs:
+  trial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: interop/altersend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Measure the standalone release build
+        run: |
+          cargo fmt --check
+          cargo build --locked --release
+          stat -c 'binary bytes %s' target/release/altersend-trial
+          du -sb target
+          cargo tree --locked -e normal,build --prefix none --format '{p}' | sed 's/ (\*)$//' | sort -u | wc -l
+      - run: bash run.sh
+      - if: always()
+        run: rm -rf -- target
