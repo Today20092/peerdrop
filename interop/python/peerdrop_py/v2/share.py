@@ -6,7 +6,7 @@ import secrets
 from .. import peer as shared
 from .. import rules
 from ..rules import Declined, Lost, Malformed
-from . import capability, frames, route
+from . import capability, frames, messages, route
 from .offer import contradicts_itself
 
 TURN = 40  # seconds that an attempt waits for an earlier one
@@ -31,8 +31,10 @@ async def answer(serving, fetch) -> bool:
     if not await route.reached(serving.conn, route.CONTROL_PATH, routes.payload_on):
         raise Declined("route_policy")
     target, text = (record["target"], record["text"]) if record else (str(peer.shared), None)
+    left_out = []
+    keep = capability.metadata(peer.metadata)
     try:
-        items, sources = await asyncio.to_thread(send.gather, [target], text, None)
+        items, sources = await asyncio.to_thread(send.gather, [target], text, None, keep, left_out)
     except (OSError, ValueError):
         raise Declined("internal") from None
     if contradicts_itself(items):
@@ -55,6 +57,11 @@ async def answer(serving, fetch) -> bool:
     sending = send.Sending(peer, offer, sources, retry=bool(known))
     sending.conn, sending.control = serving.conn, serving.control
     sending.negotiated, sending.paired, sending.token = serving.negotiated, paired, token
+    sending.left_out = [str(path) for path in left_out]
+    sending.leave_out()
+    # Never sent to a peer that would read it as malformed (§4.4).
+    if not all(serving.negotiated.has(name) for name in messages.needs(offer)):
+        raise Declined("unsupported")
     # Both said so, and its own person turned it on (§11.5).
     if serving.negotiated.has(capability.X_PREVIEW) and peer.previews:
         sending.previews = serving.previews

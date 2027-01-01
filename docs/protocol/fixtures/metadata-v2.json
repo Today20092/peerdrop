@@ -266,6 +266,63 @@
    }
   },
   {
+   "name": "x-exec that is text",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "a",
+    "x-exec": "true"
+   }
+  },
+  {
+   "name": "x-exec that is a list",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "a",
+    "x-exec": [
+     true
+    ]
+   }
+  },
+  {
+   "name": "x-exec that is an object",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "a",
+    "x-exec": {}
+   }
+  },
+  {
+   "name": "x-exec false on a folder",
+   "item": {
+    "id": "1",
+    "kind": "dir",
+    "path": "a",
+    "x-exec": false
+   }
+  },
+  {
+   "name": "x-exec on a link",
+   "item": {
+    "id": "1",
+    "kind": "x-symlink",
+    "path": "a/l",
+    "x-target": "b",
+    "x-exec": true
+   }
+  },
+  {
+   "name": "x-exec on a kind of a later version",
+   "item": {
+    "id": "1",
+    "kind": "later",
+    "path": "a",
+    "x-exec": true
+   }
+  },
+  {
    "name": "a link without x-target",
    "item": {
     "id": "1",
@@ -327,6 +384,15 @@
     "kind": "dir",
     "path": "a",
     "x-exec": null
+   }
+  },
+  {
+   "name": "x-exec false on a file",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "a",
+    "x-exec": false
    }
   },
   {
@@ -422,6 +488,10 @@
   ],
   [
    "755",
+   "755"
+  ],
+  [
+   "6644",
    "755"
   ]
  ]

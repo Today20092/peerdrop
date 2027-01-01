@@ -147,12 +147,18 @@ impl Offer {
         }
     }
 
-    /// Without the hints of §11.10 if the other peer does not list them: the
-    /// files are the same.
-    pub(crate) fn keep_hints(&mut self, negotiated: &super::Negotiated) {
+    /// Without the hints of §11.10 and the execute bits of §11.4 if the other
+    /// peer does not list them: the files are the same. Says how many files
+    /// lost an execute bit, for the person here.
+    pub(crate) fn leave_out(&mut self, negotiated: &super::Negotiated) -> usize {
         if !negotiated.has(super::capability::X_TEXT_INTENT) {
             self.items.iter_mut().for_each(|i| i.text_intent = None);
         }
+        if negotiated.has(super::capability::X_EXEC_MODE) {
+            return 0;
+        }
+        let bits = self.items.iter_mut().map(|i| i.exec.take());
+        bits.filter(|bit| *bit == Some(true)).count()
     }
 
     /// The delivery this attempt is for: its own id when it names none.

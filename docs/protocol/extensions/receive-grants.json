@@ -74,6 +74,7 @@
     { "name": "a text hint that would be applied", "rule": "G3", "change": { "offer": { "items": [{ "id": "1", "kind": "file", "path": "note.txt", "size": 5, "mime": "text/plain", "x-text-intent": "text" }] } }, "result": "ask", "why": "content" },
     { "name": "a link beside a file is asked about whole", "rule": "G3", "change": { "offer": { "items": [{ "id": "1", "kind": "file", "path": "a.jpg", "size": 400 }, { "id": "2", "kind": "x-symlink", "path": "b", "x-target": "a.jpg" }] } }, "result": "ask", "why": "content" },
     { "name": "an execute bit that would be applied", "rule": "G3", "change": { "offer": { "items": [{ "id": "1", "kind": "file", "path": "run.sh", "size": 400, "x-exec": true }] } }, "result": "ask", "why": "content" },
+    { "name": "an execute bit that is false, as if left out", "rule": "G3", "change": { "offer": { "items": [{ "id": "1", "kind": "file", "path": "a.jpg", "size": 400, "x-exec": false }] } }, "result": "accept", "costs": { "deliveries": 1, "bytes": 400 } },
     { "name": "unknown length", "rule": "G3", "change": { "offer": { "items": [{ "id": "1", "kind": "file", "path": "live.log" }] } }, "result": "ask", "why": "content" },
     { "name": "a path that the receiver cannot take, beside a file", "rule": "G3", "change": { "offer": { "items": [{ "id": "1", "kind": "file", "path": "a.jpg", "size": 400 }, { "id": "2", "kind": "file", "path": "../b.jpg", "size": 400 }] } }, "result": "ask", "why": "content" },
 

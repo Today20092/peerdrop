@@ -1,14 +1,15 @@
 """Execute bits and links (§11.4): off unless both people turn them on, and a token names them."""
 
 import os
+import stat
 from types import SimpleNamespace
 
 import pytest
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer
-from peerdrop_py.v2 import capability
+from peerdrop_py.v2 import capability, pull
 from peerdrop_py.v2.receive import Serving
-from peerdrop_py.v2.send import push
+from peerdrop_py.v2.send import Sending, push
 from test_peer import run
 from test_v2_code import Meeting, on_the_lan
 
@@ -42,9 +43,13 @@ def test_links_and_execute_bits_between_two_peers(tmp_path):
             p.a.short_code, p.b.metadata = False, set(BOTH)
 
             out = await push(p.b, p.link, [src])
-            # Stopped before its offer (§4.4).
-            assert "does not support x-" in out["error"] and not out.get("declined")
+            # The link stopped it before its offer (§4.4).
+            assert "does not support x-symlink" in out["error"] and not out.get("declined")
             assert not (p.home / "in").exists() or not list((p.home / "in").iterdir())
+            # An execute bit alone does not: the file goes without it, and the person hears so.
+            out = await push(p.b, p.link, [src / "run"])
+            assert out["exec_not_sent"] == 1 and [i["status"] for i in out["items"]] == ["saved"]
+            assert not (p.home / "in/run").stat().st_mode & 0o111
 
             p.a.metadata = set(BOTH)
             for name, experiments in ("plain", ()), ("granted", BOTH):
@@ -64,6 +69,62 @@ def test_links_and_execute_bits_between_two_peers(tmp_path):
                     assert not (got / "run").stat().st_mode & 0o111
 
     run(go())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows lists neither: no execute bits, links by path")
+def test_a_share_offers_only_what_the_fetcher_lists(tmp_path):
+    """The bit of a fetched file follows the switch of the one who fetches (§11.4)."""
+
+    async def go():
+        async with Meeting(tmp_path) as p:
+            src = p.home / "src"
+            src.mkdir()
+            (src / "run").write_text("x")
+            (src / "run").chmod(0o755)
+            p.a.short_code, p.a.metadata = False, set(BOTH)
+            told = []
+            p.a.report = told.append
+
+            async def get(name):
+                issued = p.a.issue("pull", src)
+                link = rules.Link(issued.peer, "pull", [], on_the_lan(p.a.endpoint), issued.token)
+                return await pull.fetch(p.b, link, p.home / name)
+
+            out = await get("off")
+            assert [i["status"] for i in out["items"]] == ["saved"]
+            assert not (p.home / "off/src/run").stat().st_mode & 0o111
+            assert [e["exec_not_sent"] for e in told if e["event"] == "shared"] == [1]
+
+            p.b.metadata = {capability.X_EXEC_MODE}
+            out = await get("on")
+            mode = (p.home / "on/src/run").stat().st_mode
+            assert mode & 0o111 == (mode & 0o444) >> 2 != 0
+
+            # What nobody else may read, nobody else may run, and no other bit of the mode travels.
+            (src / "run").chmod(0o6755)
+            before = os.umask(0o077)
+            try:
+                await get("private")
+            finally:
+                os.umask(before)
+            assert stat.S_IMODE((p.home / "private/src/run").stat().st_mode) == 0o700
+
+            os.symlink("run", src / "l")
+            assert (await get("links"))["declined"] == "unsupported"
+
+    run(go())
+
+
+def test_a_sender_leaves_out_what_the_other_peer_does_not_list():
+    def left(listed, *items):
+        sending = SimpleNamespace(negotiated=SimpleNamespace(has=lambda name: name in listed), exec_not_sent=0)
+        sending.offer = {"items": [dict(i) for i in items]}
+        Sending.leave_out(sending)  # ty: ignore[invalid-argument-type]
+        return sending.offer["items"], sending.exec_not_sent
+
+    plain = {k: v for k, v in RUNS.items() if k != "x-exec"}
+    assert left(set(), LINK, RUNS, {**RUNS, "x-exec": False}) == ([LINK, plain, plain], 1)
+    assert left({capability.X_EXEC_MODE}, RUNS) == ([RUNS], 0)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX modes")

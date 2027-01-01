@@ -1095,6 +1095,7 @@ impl Run<'_> {
             // The read may fail before `lost` hears of the close.
             error: error.map(|error| why_closed(self.conn, self.ours, error)),
             path: None,
+            exec_not_sent: 0,
         }
     }
 }

@@ -350,6 +350,12 @@ def vectors():
         yield Check(
             f"experiment.text_intent.{slug(case['name'])}", None, "§11.10", vector=wanted, experiment="x-text-intent"
         )
+    metadata = load("metadata")
+    for valid, cases in (False, metadata["malformed_items"]), (True, metadata["well_formed_items"]):
+        for case in cases:
+            wanted = {"kind": "metadata_item", "input": {"item": case["item"]}, "expected": {"valid": valid}}
+            name = "x-exec-mode" if "x-exec" in case["item"] else "x-symlink"
+            yield Check(f"experiment.metadata.{slug(case['name'])}", None, "§11.4", vector=wanted, experiment=name)
     relays = load("relay-list")
 
     def relay(kind, case, input, expected):
