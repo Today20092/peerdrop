@@ -6,7 +6,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use patchbay::{Device, IpSupport, Lab, Nat, RouterPreset};
+use patchbay::{Device, IpSupport, Lab, LinkCondition, LinkDirection, Nat, Router, RouterPreset};
 use serde_json::Value;
 use tokio::process::{Child, Command};
 use tokio::time::{sleep, timeout};
@@ -44,13 +44,83 @@ async fn digest(path: &str) -> Result<Vec<u8>> {
     Ok(out.stdout[..64].to_vec())
 }
 
+// Only interrupt a live, direct transfer. The trace throttles progress to once per two seconds.
+async fn transferring(child: &mut Child, trace: &str, threshold: u64) -> Result<()> {
+    loop {
+        let text = fs::read_to_string(trace).unwrap_or_default();
+        if child.try_wait()?.is_some() {
+            anyhow::bail!("send ended before fault injection\n{text}");
+        }
+        let mut direct = false;
+        for event in text
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        {
+            if event["event"] == "path" {
+                direct = event["way"] == "public";
+            }
+            if direct
+                && event["event"] == "progress"
+                && event["done"].as_u64().is_some_and(|n| n >= threshold)
+            {
+                println!("trigger {event}");
+                return Ok(());
+            }
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn disturb(case: &str, tx: &Device, router: &Router, other: &Router) -> Result<()> {
+    let target = other.uplink_ip().context("receiver router IPv4")?;
+    let execute = async |program: &str, args: &[&str]| -> Result<()> {
+        let mut cmd = Command::new(program);
+        cmd.args(args).stdout(Stdio::null());
+        ensure!(
+            router.spawn_command(cmd)?.wait().await?.success(),
+            "{program} failed"
+        );
+        Ok(())
+    };
+    match case {
+        "cut" => {
+            // Only peer UDP. The relay and its address discovery stay reachable.
+            let rules = format!(
+                "add table ip trial; add chain ip trial cut {{ type filter hook forward priority -10; }}; \
+                add rule ip trial cut ip daddr {target} meta l4proto udp drop; \
+                add rule ip trial cut ip saddr {target} meta l4proto udp drop"
+            );
+            execute("nft", &[&rules]).await?;
+            sleep(Duration::from_secs(17)).await;
+            execute("nft", &["delete table ip trial"]).await?;
+        }
+        "burst" => {
+            let link = tx.iface("eth0").context("sender interface")?;
+            link.set_condition(
+                LinkCondition::new().bursty_loss(10.0),
+                LinkDirection::Egress,
+            )
+            .await?;
+            sleep(Duration::from_secs(3)).await;
+            link.clear_condition(LinkDirection::Egress).await?;
+        }
+        "expire" => {
+            // Expire just the direct UDP mapping. A new mapping may reuse its port.
+            execute("conntrack", &["-D", "-p", "udp", "-d", &target.to_string()]).await?;
+        }
+        _ => unreachable!(),
+    }
+    Ok(())
+}
+
 async fn run(bin: &Path, case: &str) -> Result<()> {
     println!("case={case}");
     let nat = match case {
-        "home" => Nat::Moderate,
+        "home" | "cut" | "burst" | "expire" | "blocked" => Nat::Moderate,
         "strict" | "no-relay" => Nat::Strict,
         _ => anyhow::bail!("unknown case"),
     };
+    let retry = matches!(case, "cut" | "burst" | "expire");
     let lab = Lab::new().await?;
     let dc = lab
         .add_router("dc")
@@ -69,7 +139,11 @@ async fn run(bin: &Path, case: &str) -> Result<()> {
             .ip_support(IpSupport::V4Only)
             .nat(nat)
     };
-    let a = home("left").build().await?;
+    let mut left = home("left");
+    if case == "blocked" {
+        left = left.firewall_custom(|fw| fw.block_inbound().block_udp());
+    }
+    let a = left.build().await?;
     let b = home("right").build().await?;
     let tx = lab
         .add_device("sender")
@@ -90,36 +164,27 @@ async fn run(bin: &Path, case: &str) -> Result<()> {
             "ec",
             "-pkeyopt",
             "ec_paramgen_curve:P-256",
-            "-nodes",
-            "-days",
-            "1",
-            "-subj",
-            "/CN=relay",
-            "-addext",
-            &format!("subjectAltName=IP:{ip}"),
-            "-addext",
-            "basicConstraints=CA:FALSE",
-            "-keyout",
-            "key.pem",
-            "-out",
-            "ca.pem",
         ])
+        .args(["-nodes", "-days", "1", "-subj", "/CN=relay"])
+        .args(["-addext", &format!("subjectAltName=IP:{ip}")])
+        .args(["-addext", "basicConstraints=CA:FALSE"])
+        .args(["-keyout", "key.pem", "-out", "ca.pem"])
         .status()
         .await?;
     ensure!(cert.success(), "certificate generation failed");
     let mut server = peer(bin, "relay-home");
-    server.args([
-        "relay",
-        "run",
-        "--address",
-        &ip,
-        "--no-port-mapping",
-        "--cert",
-        "ca.pem",
-        "--cert-key",
-        "key.pem",
-    ]);
+    server
+        .args(["relay", "run", "--address", &ip, "--no-port-mapping"])
+        .args(["--cert", "ca.pem", "--cert-key", "key.pem"]);
+    if retry {
+        server.args(["--device-rate", "96K"]);
+    }
     let mut server = ready(&relay, server, "relay.log").await?;
+    let report: Value = serde_json::from_str(&fs::read_to_string("relay.log")?)?;
+    ensure!(
+        report["address_discovery"]["state"] == "listening",
+        "relay did not start UDP address discovery"
+    );
 
     let route = [
         "--route-policy",
@@ -133,14 +198,9 @@ async fn run(bin: &Path, case: &str) -> Result<()> {
     serve.arg("serve").args(route);
     let _receiver = ready(&rx, serve, "serve.log").await?;
     let mut grant = peer(bin, "rx");
-    grant.args([
-        "token",
-        "create",
-        "--into",
-        "inbox",
-        "--link-file",
-        "ticket",
-    ]);
+    grant
+        .args(["token", "create", "--into", "inbox"])
+        .args(["--link-file", "ticket"]);
     ensure!(
         rx.spawn_command(grant)?.wait().await?.success(),
         "token create failed"
@@ -149,30 +209,40 @@ async fn run(bin: &Path, case: &str) -> Result<()> {
     if case == "no-relay" {
         server.kill().await?;
     }
-    let bytes = 4 << 20;
-    io::copy(
+    let bytes = if retry { 16 << 20 } else { 4 << 20 };
+    let written = io::copy(
         &mut File::open("/dev/urandom")?.take(bytes),
         &mut File::create("payload")?,
     )?;
+    ensure!(written == bytes, "short generated file");
     let mut send = peer(bin, "tx");
-    send.args([
-        "send",
-        "payload",
-        "--to",
-        "ticket",
-        "--protocol",
-        "2",
-        "--attempts",
-        "1",
-        "--timeout",
-        "30s",
-        "--max-rate",
-        "1M",
-        "--trace-out",
-        "sender.jsonl",
-    ])
-    .args(route);
-    let status = tx.spawn_command(send)?.wait().await?;
+    send.args(["send", "payload", "--to", "ticket", "--protocol", "2"])
+        .args(route);
+    if retry {
+        send.args([
+            "--id",
+            "trial",
+            "--max-rate",
+            "2M",
+            "--trace-out",
+            "first.jsonl",
+        ]);
+        let mut first = tx.spawn_command(send)?;
+        transferring(&mut first, "first.jsonl", 7 << 20).await?;
+        first.kill().await?;
+        send = peer(bin, "tx");
+        send.args(["retry", "trial"]);
+    }
+    let deadline = if retry { "120s" } else { "12s" };
+    send.args(["--attempts", "1", "--timeout", deadline, "--max-rate", "1M"])
+        .args(["--trace-out", "sender.jsonl"]);
+    let mut sender = tx.spawn_command(send)?;
+    if retry {
+        transferring(&mut sender, "sender.jsonl", 2 << 20).await?;
+        disturb(case, &tx, &a, &b).await?;
+        ensure!(sender.try_wait()?.is_none(), "send ended before healing");
+    }
+    let status = sender.wait().await?;
     let trace = fs::read_to_string("sender.jsonl")?;
     print!("{trace}");
     let events = trace
@@ -199,16 +269,35 @@ async fn run(bin: &Path, case: &str) -> Result<()> {
         digest("payload").await? == digest("inbox/payload").await?,
         "SHA-256 mismatch"
     );
-    let expected = if case == "home" { "public" } else { "relay" };
     let paths: Vec<_> = events.iter().filter(|e| e["event"] == "path").collect();
+    if retry {
+        ensure!(
+            end["resumed_bytes"]
+                .as_u64()
+                .is_some_and(|n| n > 0 && n < bytes),
+            "no partial retry"
+        );
+        let mut relay_ms = 0;
+        let mut direct = false;
+        for (path, next) in paths.iter().zip(paths.iter().copied().skip(1).chain([end])) {
+            direct |= path["way"] == "public";
+            if direct && path["way"] == "relay" {
+                relay_ms += next["at_ms"].as_u64().context("end time")?
+                    - path["at_ms"].as_u64().context("start time")?;
+            }
+        }
+        println!("PASS {case} SHA-256 after retry, relay after direct = {relay_ms} ms");
+        return Ok(());
+    }
+    let expected = if case == "home" { "public" } else { "relay" };
     ensure!(
         paths.iter().any(|e| e["way"] == expected) && end["way"] == expected,
         "expected {expected}"
     );
-    if case == "strict" {
+    if expected == "relay" {
         ensure!(
             paths.iter().all(|e| e["way"] == "relay"),
-            "strict routers went direct"
+            "unexpected direct path"
         );
     }
     println!("PASS {case} SHA-256 and path");

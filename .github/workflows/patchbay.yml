@@ -33,3 +33,10 @@ jobs:
           for scenario in home strict home strict no-relay; do
             sudo unshare --net timeout 150 interop/patchbay/target/debug/peerdrop-lab "$scenario"
           done
+      - name: Retry under disruption and block UDP
+        run: |
+          failed=0
+          for scenario in cut burst expire blocked; do
+            sudo unshare --net timeout 150 interop/patchbay/target/debug/peerdrop-lab "$scenario" || failed=1
+          done
+          exit "$failed"
