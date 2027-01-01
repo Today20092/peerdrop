@@ -610,12 +610,20 @@ fn relocate(dir: &Path, store: &Store, to: Place, entry: String) -> Result<Moved
     let known = marker.as_ref().map(|m| (&m.entry, &m.folder));
     let known = known.or(before.as_ref().map(|m| (&m.entry, &m.folder)));
     let (entry, folder) = match known {
-        Some((entry, folder)) if to == Place::Files || *folder == here || marker.is_some() => {
+        Some((entry, folder)) if to == Place::Files || marker.is_some() => {
             (entry.clone(), folder.clone())
         }
-        // A new one: that of `before` belongs to the home this is a copy of.
+        // A new one: that of `before` belongs to the home this is a copy of, or
+        // the store may still delete it, if it did not answer in time.
         _ => (entry, here.clone()),
     };
+    let mut kept = None;
+    if let (None, Some(old), Place::System) = (&marker, &before, to)
+        && old.folder == here
+        && store.delete(&old.entry).is_err()
+    {
+        kept = Some(old.entry.clone());
+    }
     let note = Moving {
         to,
         entry: entry.clone(),
@@ -623,8 +631,7 @@ fn relocate(dir: &Path, store: &Store, to: Place, entry: String) -> Result<Moved
     };
     swap(&dir.join(MOVING), &json_bytes(&note)?)?;
 
-    let done = || -> Result<Moved> {
-        let mut kept = None;
+    let mut done = || -> Result<Moved> {
         if to == Place::System && marker.is_none() {
             if let Err((error, left)) = put(store, &entry, &held.key) {
                 // Nothing was moved, so this home goes on as it was. Not after
@@ -679,7 +686,7 @@ fn relocate(dir: &Path, store: &Store, to: Place, entry: String) -> Result<Moved
             step()?;
         }
         std::fs::remove_file(dir.join(MOVING))?;
-        let files = changed;
+        let (files, kept) = (changed, kept.take());
         Ok(Moved { files, kept })
     };
     done().map_err(|error| match dir.join(MOVING).exists() {
