@@ -670,6 +670,36 @@ impl Node {
         code: &v2::Code,
         volunteers: &v2::rendezvous::Volunteers,
     ) -> Result<Link, v2::rendezvous::MeetError> {
+        volunteers.find(code, &self.may_meet()?).await
+    }
+
+    /// Makes a code that works for `lifetime`, at most an hour, and has
+    /// volunteers hold where this node is, for
+    /// [`find_code`](Self::find_code) on another network (v2 §11.12). They see
+    /// the public addresses and the relays of this node.
+    ///
+    /// The node must [serve](Self::serve) a host with the same `state` and with
+    /// [`Host::short_code`](crate::Host::short_code). Keep what this gives
+    /// while the code is shown, and then [close](v2::rendezvous::Shown::close)
+    /// it.
+    ///
+    /// Experimental, and without an outside review. Use it only where a person
+    /// turned it on.
+    #[cfg(feature = "unstable-rendezvous")]
+    pub async fn show_code(
+        &self,
+        state: &State,
+        volunteers: &v2::rendezvous::Volunteers,
+        lifetime: Duration,
+    ) -> Result<v2::rendezvous::Shown, v2::rendezvous::MeetError> {
+        let own = self.may_meet()?;
+        let link = self.link(Mode::Push, None).await;
+        volunteers.show(&link, state, &own, lifetime).await
+    }
+
+    /// The key of this node, if it may ask volunteers.
+    #[cfg(feature = "unstable-rendezvous")]
+    fn may_meet(&self) -> Result<[u8; 32], v2::rendezvous::MeetError> {
         use v2::rendezvous::MeetError;
 
         if self.routes().public_lookup != v2::Services::All {
@@ -678,8 +708,7 @@ impl Node {
         if !self.new_key {
             return Err(MeetError::LastingKey);
         }
-        let own = self.endpoint.secret_key().to_bytes();
-        volunteers.find(code, &own).await
+        Ok(self.endpoint.secret_key().to_bytes())
     }
 
     /// Asks who is behind `link`, over PeerDrop v2, without starting anything

@@ -516,6 +516,17 @@ def cli_and_live(args, *, wait_for=None) -> bool:
             "--features",
             "unstable-receive-grants",
         )
+        and cargo(
+            "build meeting",
+            "build",
+            "--locked",
+            "-p",
+            "peerdrop",
+            "--features",
+            "unstable-rendezvous",
+            "--example",
+            "meet",
+        )
     ):
         return False
     if wait_for is not None:

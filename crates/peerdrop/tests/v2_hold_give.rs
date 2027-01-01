@@ -62,6 +62,8 @@ struct App {
     /// How this app answers an offer that the sender brings itself.
     direct: Mutex<Result<(), DeclineReason>>,
     gate: Arc<Gate>,
+    /// What fits on the disk, for a holder.
+    free: AtomicU64,
     reports: Mutex<Vec<ReceiveReport>>,
 }
 
@@ -71,6 +73,8 @@ struct Gate {
     seen: AtomicU64,
     /// Instead, once the file has its name.
     named: AtomicBool,
+    /// Instead, no more bytes fit on the disk.
+    full: AtomicBool,
     open: watch::Sender<bool>,
 }
 
@@ -80,6 +84,7 @@ impl Gate {
             most: AtomicU64::new(u64::MAX),
             seen: AtomicU64::new(0),
             named: AtomicBool::new(false),
+            full: AtomicBool::new(false),
             open: watch::channel(false).0,
         })
     }
@@ -124,11 +129,15 @@ impl Destination for Gated<Box<dyn Destination>> {
 impl ItemWriter for Gated<Box<dyn ItemWriter>> {
     fn write(&mut self, bytes: Bytes) -> BoxFuture<Result<(), FailReason>> {
         let (len, gate) = (bytes.len() as u64, self.1.clone());
+        let most = gate.most.load(Ordering::SeqCst);
+        if gate.full.load(Ordering::SeqCst) && gate.seen.load(Ordering::SeqCst) >= most {
+            return Box::pin(async { Err(FailReason::StorageFull) });
+        }
         let writing = self.0.write(bytes);
         Box::pin(async move {
             writing.await?;
             let seen = gate.seen.fetch_add(len, Ordering::SeqCst) + len;
-            if seen >= gate.most.load(Ordering::SeqCst) {
+            if seen >= most && !gate.full.load(Ordering::SeqCst) {
                 let _ = gate.open.subscribe().wait_for(|open| *open).await;
             }
             Ok(())
@@ -222,7 +231,7 @@ impl Host for App {
     }
 
     fn hold_free(&self) -> Option<u64> {
-        Some(1 << 40)
+        Some(self.free.load(Ordering::SeqCst))
     }
 }
 
@@ -270,6 +279,7 @@ impl Device {
             refuses: Mutex::default(),
             direct: Mutex::new(Err(DeclineReason::Unauthorized)),
             gate: Gate::new(),
+            free: AtomicU64::new(1 << 40),
             reports: Mutex::default(),
         });
         let serving = tokio::spawn({
@@ -787,6 +797,7 @@ async fn a_sender_asks_for_room_looks_and_stops_also_after_restarts() {
 
     assert!(s.state().stop_hold(&hold_id).unwrap());
     s = s.restart(None).await;
+    assert_eq!(s.placement(&hold_id).state, HoldState::Stopping);
     let (at_s, _at_h) = s.meet(&h).await;
     let said = at_s.settle_hold(s.state(), &hold_id).await.unwrap();
     assert_eq!(said.unwrap().state, HoldState::Gone);
@@ -1273,6 +1284,56 @@ async fn a_pick_up_that_is_ended_in_the_middle_leaves_nothing() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disk_that_fills_up_during_a_pick_up_leaves_the_file_to_the_holder() {
+    let bytes = content(4 << 20);
+    let (r, s, h, hold_id) = a_held_file(&bytes).await;
+    r.app.gate.most.store(2 << 20, Ordering::SeqCst);
+    r.app.gate.full.store(true, Ordering::SeqCst);
+    assert_eq!(h.deliver(&r, &hold_id).await.unwrap(), None);
+    assert!(r.app.gate.seen.load(Ordering::SeqCst) >= 2 << 20);
+    assert!(r.inbox().is_empty());
+    assert_eq!(h.held(), 1);
+    assert_eq!(s.settle(&h, &hold_id).await, HoldState::Held);
+    r.app.gate.most.store(u64::MAX, Ordering::SeqCst);
+    assert_eq!(h.deliver(&r, &hold_id).await.unwrap(), Some(Outcome::Saved));
+    assert!(r.inbox() == [("private.txt".into(), bytes)]);
+}
+
+/// By its limits when it is asked for room, and by its disk when the upload starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_holder_says_so_before_the_source_is_read() {
+    let (s, h) = sender_and_holder().await;
+    let source = tempfile::NamedTempFile::new().unwrap();
+    source.as_file().write_all(&[7; 6000]).unwrap();
+    let no_reader = std::fs::File::options();
+    let no_reader = { no_reader }.write(true).open(source.path()).unwrap();
+    let [first, second] = [(); 2].map(|()| place(&s, source.as_file()).hold_id);
+    let (at_s, _at_h) = s.meet(&h).await;
+    let said = at_s.settle_hold(s.state(), &first).await.unwrap();
+    assert!(is_reserved(&said.unwrap()));
+    let said = hand_over(&at_s, &s, &second, &no_reader).await;
+    assert_eq!(said.unwrap().unwrap().state, HoldState::Full);
+
+    h.app.free.store(0, Ordering::SeqCst);
+    let said = hand_over(&at_s, &s, &first, &no_reader).await;
+    let full = matches!(said, Err(Error::Declined(DeclineReason::StorageFull)));
+    assert!(full, "{said:?}");
+    assert!(is_reserved(&s.placement(&first)));
+    h.app.free.store(1 << 40, Ordering::SeqCst);
+    let said = hand_over(&at_s, &s, &first, source.as_file()).await;
+    assert_eq!(said.unwrap().unwrap().state, HoldState::Held);
+
+    // And a source that can't be read ends the placement, so nothing is mixed.
+    assert!(s.state().stop_hold(&first).unwrap());
+    assert_eq!(s.settle(&h, &first).await, HoldState::Gone);
+    let said = hand_over(&at_s, &s, &second, &no_reader).await;
+    assert!(!matches!(said, Ok(Some(_))), "{said:?}");
+    assert_eq!(s.placement(&second).state, HoldState::Stopping);
+    assert_eq!(s.settle(&h, &second).await, HoldState::Gone);
+    assert_eq!(h.private_files(), 0);
+}
+
 /// The sender stops it when the recipient already has the file.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_result_wins_over_a_stop() {
@@ -1372,29 +1433,33 @@ async fn die_in_a_pick_up(seed: u8, fault: Fault) {
     assert_eq!(s.settle(&h, &hold_id).await, HoldState::Saved, "{what}");
 }
 
+async fn send_over(at_s: &Persistent, bytes: &[u8]) -> SendReport {
+    let (bytes, named) = (Bytes::copy_from_slice(bytes), upload_item());
+    let item = Item {
+        id: named.item_id,
+        path: Some(named.name),
+        kind: ItemKind::File,
+        size: Some(bytes.len() as u64),
+        ..Default::default()
+    };
+    let source = Source::new(move || {
+        let reader = std::io::Cursor::new(bytes.clone());
+        Box::pin(async { Ok(Box::pin(reader) as SourceReader) })
+    });
+    let source = Some(source);
+    let options = SendOptions {
+        delivery_id: Some(named.delivery_id),
+        ..Default::default()
+    };
+    let sent = at_s.send(vec![Outgoing { item, source }], None, options);
+    sent.await.unwrap()
+}
+
 /// Direct first (§11.11): S offers the file to R itself while H has its copy on standby.
 impl Device {
     async fn send_direct(&self, r: &Self, bytes: &[u8]) -> SendReport {
         let (at_s, _at_r) = self.meet(r).await;
-        let (bytes, named) = (Bytes::copy_from_slice(bytes), upload_item());
-        let item = Item {
-            id: named.item_id,
-            path: Some(named.name),
-            kind: ItemKind::File,
-            size: Some(bytes.len() as u64),
-            ..Default::default()
-        };
-        let source = Source::new(move || {
-            let reader = std::io::Cursor::new(bytes.clone());
-            Box::pin(async { Ok(Box::pin(reader) as SourceReader) })
-        });
-        let source = Some(source);
-        let options = SendOptions {
-            delivery_id: Some(named.delivery_id),
-            ..Default::default()
-        };
-        let sent = at_s.send(vec![Outgoing { item, source }], None, options);
-        sent.await.unwrap()
+        send_over(&at_s, bytes).await
     }
 
     fn answers_direct(&self, answer: Result<(), DeclineReason>) {
@@ -1655,6 +1720,10 @@ async fn die_in_a_hand_off(at: usize, fault: Fault) -> bool {
 
 /// S places this file at H for R, and has not asked yet.
 fn place(s: &Device, file: &std::fs::File) -> HoldPlacement {
+    place_at(s, &id(HOLDER), file)
+}
+
+fn place_at(s: &Device, holder: &str, file: &std::fs::File) -> HoldPlacement {
     let snapshot = v2::hold::Snapshot {
         file: &mut file.try_clone().unwrap(),
         version: "v1",
@@ -1662,8 +1731,25 @@ fn place(s: &Device, file: &std::fs::File) -> HoldPlacement {
     };
     let ends = now_ms() + 86_400_000;
     let state = s.state();
-    let placed = state.place_hold_file(&id(S), &id(HOLDER), &id(R), &snapshot, ends);
+    let placed = state.place_hold_file(&id(S), holder, &id(R), &snapshot, ends);
     placed.unwrap().unwrap()
+}
+
+/// One attempt to bring the whole file of a placement to its holder.
+async fn hand_over(
+    at_s: &Persistent,
+    s: &Device,
+    hold_id: &str,
+    file: &std::fs::File,
+) -> Result<Option<HoldPlacement>, Error> {
+    let snapshot = v2::hold::Snapshot {
+        file: &mut file.try_clone().unwrap(),
+        version: "v1",
+        item: &upload_item(),
+    };
+    let (key, never) = (key(S), Cancel::never());
+    let upload = at_s.upload_hold(s.state(), &key, hold_id, &snapshot, false, never);
+    upload.await
 }
 
 /// How many bytes are in the files below `path`.
@@ -1690,16 +1776,69 @@ sys.path.insert(0, str(Path.cwd()))
 from iroh import iroh_ffi as iroh
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer
-from peerdrop_py.v2 import persistent, seal
+from peerdrop_py.v2 import persistent, pickup, seal, upload
 from peerdrop_py.v2.holding import Choice
 from peerdrop_py.v2.room import Answer, Totals
 
 options = iroh.EndpointOptions
 iroh.EndpointOptions = lambda **given: options(**given | {"bind_addr": "127.0.0.1:0"})
 
+HOLD = "x-peerdrop-hold"
+# What goes wrong next, each once: the connection ends, or the bytes stand still, after so many
+# bytes of a file, and the reply with this state gets lost.
+faults = {"cut": None, "still": None, "lose": None}
+still, going = asyncio.Event(), asyncio.Event()
+
 async def main():
     peer = await Peer.open(Path(sys.argv[1]), True)
     peer.holding, met = True, asyncio.Queue()
+    says, asked, offered, opened = "yes", [], [], [0]
+
+    def hang_up():
+        session.conn.close(0, b"")
+        raise rules.Lost
+
+    def faulty(body):
+        async def taking(read, *args):
+            async def some(most):
+                for fault in ("cut", "still"):
+                    if faults[fault] == 0:
+                        faults[fault] = None
+                        if fault == "cut":
+                            hang_up()
+                        still.set()
+                        await going.wait()
+                    elif faults[fault]:
+                        data = await read(min(most, faults[fault]))
+                        faults[fault] -= len(data)
+                        return data
+                return await read(most)
+            return await body(some, *args)
+        return taking
+
+    def loses(reply):
+        lost = reply and reply.get("type") == HOLD and reply.get("state") == faults["lose"] is not None
+        if lost:
+            faults["lose"] = None
+        return lost
+
+    say, ask_hold, open_segment = persistent.Control.say, persistent.Session._ask_hold, seal.open_segment
+
+    async def saying(self, message):
+        if loses(message):
+            hang_up()
+        await say(self, message)
+
+    async def asking(self, request):
+        reply = await ask_hold(self, request)
+        return None if loses(reply) else reply
+
+    def opening(secret, verified, i, sealed):
+        opened[0] += len(sealed)
+        return open_segment(secret, verified, i, sealed)
+
+    persistent.Control.say, persistent.Session._ask_hold, seal.open_segment = saying, asking, opening
+    upload.read_file_body = pickup.rules.read_file_body = faulty(rules.read_file_body)
 
     async def connected(session, first):
         met.put_nowait(session)
@@ -1708,7 +1847,7 @@ async def main():
     async def ask(message):
         """The reply to one message, or how the stream ended without one."""
         async with session._operation() as control:
-            await control.say({"type": "x-peerdrop-hold", **message})
+            await control.say({"type": HOLD, **message})
             try:
                 return await control.hear(10)
             except rules.Lost as end:
@@ -1732,8 +1871,9 @@ async def main():
         elif order == "pair":
             peer.trust.pin(args[0], [], args[0][:16])
         elif order == "choose":
-            sender, holders = args
-            peer.holds.choose(peer.id, sender, Choice(tuple(holders), False, 2**30) if holders else None)
+            sender, holders, any = args
+            choice = Choice(tuple(holders), any, 2**30) if holders or any else None
+            peer.holds.choose(peer.id, sender, choice)
         elif order == "settle":
             said = await session.settle_holding()
         elif order == "usable":
@@ -1747,14 +1887,22 @@ async def main():
             said = peer.room.taken()
         elif order == "held":
             said = peer.room.held()
-        elif order == "upload":
-            holder, recipient, ends, standby = args
-            snapshot = seal.Snapshot("v1", seal.Item("delivery", "item", "private.txt", None))
-            with (Path(sys.argv[1]) / "generated").open("w+b") as source:
-                source.write(b"x" * 2048)
-                source.flush()
-                name = peer.placements.place_file(peer.id, holder, recipient, snapshot, source, ends)
-                said = await session.upload_hold(name, snapshot, source, standby=standby)
+        elif order == "received":  # with what came twice
+            [said] = [p["received"] for p in peer.room._load()[1]]
+        elif order in ("place_file", "upload", "push"):
+            file = Path(sys.argv[1]) / "private.txt"
+            if order == "place_file":
+                file.write_bytes(b"x" * args.pop())
+            made = file.stat().st_mtime_ns // 1_000_000
+            snapshot = seal.Snapshot("v1", seal.Item("delivery", "1", file.name, made))
+            with file.open("rb") as source:
+                if order == "place_file":
+                    holder, recipient, ends = args
+                    said = peer.placements.place_file(peer.id, holder, recipient, snapshot, source, ends)
+                elif order == "upload":
+                    said = await session.upload_hold(args[0], snapshot, source, standby=args[1])
+                else:
+                    said = await session.push([file], delivery="delivery")
         elif order == "commit":
             said = await session.commit_hold(args[0], standby=args[1])
         elif order == "place":
@@ -1769,8 +1917,26 @@ async def main():
             said = await session.hold_result(args[0])
         elif order == "take":
             async def take(offer):
-                return "yes"
+                asked.append(offer)
+                return says
             peer.held, peer.inbox = take, Path(args[0])
+        elif order == "says":
+            says = args[0]
+        elif order == "take_direct":
+            async def take_direct(offer):
+                offered.append(offer)
+                return True
+            peer.ask = take_direct
+        elif order == "asked":
+            said = [len(offered), len(asked)]
+        elif order == "opened":
+            said, opened[0] = opened[0], 0
+        elif order == "fault":
+            faults[args[0]] = args[1]
+        elif order == "stands_still":
+            await still.wait()
+        elif order == "goes_on":
+            going.set()
         elif order == "settle_hold":
             said = await session.settle_hold(args[0])
         elif order == "ask":
@@ -1907,14 +2073,14 @@ async fn rust_and_python_give_a_permission_and_take_it_back() {
                     let all = rust.state().hold_permissions(&there).unwrap();
                     all.into_iter().map(|(_, p)| p.holder).collect::<Vec<_>>()
                 };
-                python.order(&json!(["choose", id(R), [id(HOLDER)]]));
+                python.order(&json!(["choose", id(R), [id(HOLDER)], false]));
                 assert_eq!(python.order(&json!(["settle"])), json!(false), "{what}");
                 assert_eq!(usable(), [], "{what}");
                 let link = Link::new(there.clone(), Mode::Push);
                 rust.state().import_paired(link, "Phone", 1).unwrap();
                 assert_eq!(python.order(&json!(["settle"])), json!(true), "{what}");
                 assert_eq!(usable(), [Holder::Named(id(HOLDER))], "{what}");
-                python.order(&json!(["choose", id(R), []]));
+                python.order(&json!(["choose", id(R), [], false]));
                 assert_eq!(python.order(&json!(["settle"])), json!(true), "{what}");
                 assert_eq!(usable(), [], "{what}");
                 // `Ended` is a finished stream, and `Lost` one that was reset.
@@ -1981,10 +2147,9 @@ async fn rust_and_python_ask_each_other_for_room() {
                 assert_eq!(python.order(&json!(["settle_hold", about])), json!(wanted));
             }
             assert_eq!(rust.state().hold_usage().unwrap().placements, 1);
-            assert_eq!(
-                python.order(&json!(["upload", id(HOLDER), id(R), ends, false])),
-                json!("held")
-            );
+            let placed = python.order(&json!(["place_file", id(HOLDER), id(R), ends, 2048]));
+            let upload = json!(["upload", placed, false]);
+            assert_eq!(python.order(&upload), json!("held"));
             assert_eq!(rust.state().hold_usage().unwrap().held, 1);
         } else {
             rust.pair(R);
@@ -2052,11 +2217,17 @@ async fn rust_and_python_ask_each_other_for_room() {
 #[tokio::test(flavor = "multi_thread")]
 async fn rust_and_python_bring_each_other_a_held_file() {
     let mut roles = tokio::task::JoinSet::new();
-    roles.spawn(python_picks_up());
-    roles.spawn(python_holds());
-    roles.spawn(python_sends());
-    while let Some(role) = roles.join_next().await {
-        role.unwrap();
+    for any in [false, true] {
+        roles.spawn(python_picks_up(any));
+        roles.spawn(python_holds(any));
+        roles.spawn(python_sends(any));
+    }
+    all_end(roles).await;
+}
+
+async fn all_end(mut cases: tokio::task::JoinSet<()>) {
+    while let Some(case) = cases.join_next().await {
+        case.unwrap();
     }
 }
 
@@ -2080,17 +2251,56 @@ impl Python {
     }
 }
 
-async fn python_picks_up() {
+/// The Python peer in this role, and the other two, in the order R, S, H. All
+/// three know what they need to, and R permits this holder by its name or `any`.
+async fn with_python(role: u8, any: bool) -> (tempfile::TempDir, Python, Device, Device) {
     let home = tempfile::tempdir().unwrap();
-    let (s, h) = (Device::new(S).await, Device::new(HOLDER).await);
     let mut python = tokio::task::block_in_place(|| Python::start(home.path()));
-    python.is_paired_with(&s);
-    h.pair(S);
-    h.state().open_hold_room(Some(room(1 << 30))).unwrap();
-    python.order(&json!(["choose", id(S), [id(HOLDER)]]));
-    python.meets(&s).await;
-    assert_eq!(python.order(&json!(["settle"])), json!(true));
+    let there = python.id.clone();
+    let others = [R, S, HOLDER].into_iter().filter(|seed| *seed != role);
+    let [a, b] = others.collect::<Vec<_>>()[..] else {
+        unreachable!()
+    };
+    let (a, b) = (Device::new(a).await, Device::new(b).await);
+    let given = |holder: &str| HolderChoice {
+        holders: if any { vec![] } else { vec![holder.into()] },
+        ..choice(any)
+    };
+    match role {
+        R => {
+            python.is_paired_with(&a);
+            b.pair(S);
+            let holders = if any { json!([]) } else { json!([id(HOLDER)]) };
+            python.order(&json!(["choose", id(S), holders, any]));
+            python.meets(&a).await;
+            assert_eq!(python.order(&json!(["settle"])), json!(true));
+        }
+        HOLDER => {
+            b.pair(R);
+            a.pair(S);
+            a.choose(S, Some(given(&there)));
+            let (at_r, _at_s) = a.meet(&b).await;
+            assert!(at_r.settle_holding(a.state(), &key(R)).await.unwrap());
+            python.order(&json!(["pair", id(S)]));
+            python.order(&json!(["open", 1 << 30]));
+        }
+        _ => {
+            python.is_paired_with(&a);
+            python.is_paired_with(&b);
+            let chosen = Some(given(&id(HOLDER)));
+            a.state().choose_holders(&id(R), &there, chosen).unwrap();
+            let at_r = python.meets(&a).await;
+            assert!(at_r.settle_holding(a.state(), &key(R)).await.unwrap());
+        }
+    }
+    if role != HOLDER {
+        b.state().open_hold_room(Some(room(1 << 30))).unwrap();
+    }
+    (home, python, a, b)
+}
 
+async fn python_picks_up(any: bool) {
+    let (home, mut python, s, h) = with_python(R, any).await;
     let bytes = content((1 << 20) + 5);
     let (at_s, _at_h) = s.meet(&h).await;
     let hold_id = place_over(&at_s, &s, &id(HOLDER), &python.id, &bytes, false).await;
@@ -2099,29 +2309,17 @@ async fn python_picks_up() {
     let deliver = || at_h.deliver_hold(h.state(), &sender, &hold_id);
     // Its app takes nothing yet.
     assert_eq!(deliver().await.unwrap(), None);
-    python.order(&json!(["take", home.path().join("inbox")]));
+    python.takes(&home);
     assert_eq!(deliver().await.unwrap(), Some(Outcome::Saved));
-    let saved = std::fs::read(home.path().join("inbox/private.txt"));
-    assert!(saved.unwrap() == bytes);
+    assert!(saved(&home) == [bytes]);
     assert_eq!(s.settle(&h, &hold_id).await, HoldState::Saved);
     let at_s = python.meets(&s).await;
     let said = at_s.hold_result(s.state(), &hold_id).await.unwrap();
     assert_eq!(said.unwrap().state, HoldState::Saved);
 }
 
-async fn python_holds() {
-    let home = tempfile::tempdir().unwrap();
-    let (r, s) = (Device::new(R).await, Device::new(S).await);
-    let mut python = tokio::task::block_in_place(|| Python::start(home.path()));
-    s.pair(R);
-    let mut given = choice(false);
-    given.holders = vec![python.id.clone()];
-    r.choose(S, Some(given));
-    let (at_r, _at_s) = r.meet(&s).await;
-    assert!(at_r.settle_holding(r.state(), &key(R)).await.unwrap());
-    python.order(&json!(["pair", id(S)]));
-    python.order(&json!(["open", 1 << 30]));
-
+async fn python_holds(any: bool) {
+    let (_home, mut python, r, s) = with_python(HOLDER, any).await;
     let bytes = content((1 << 20) + 5);
     let at_s = python.meets(&s).await;
     let hold_id = place_over(&at_s, &s, &python.id, &id(R), &bytes, true).await;
@@ -2135,34 +2333,17 @@ async fn python_holds() {
     assert_eq!(python.order(&deliver), json!("saved"));
     assert!(r.inbox() == [("private.txt".into(), bytes)]);
     assert_eq!(python.order(&json!(["held"])), json!(0));
-    let at_s = python.meets(&s).await;
-    let said = at_s.settle_hold(s.state(), &hold_id).await.unwrap();
-    assert_eq!(said.unwrap().state, HoldState::Saved);
+    assert_eq!(python.hears(&s, &hold_id).await, Some(HoldState::Saved));
 }
 
-async fn python_sends() {
-    let home = tempfile::tempdir().unwrap();
-    let (r, h) = (Device::new(R).await, Device::new(HOLDER).await);
-    let mut python = tokio::task::block_in_place(|| Python::start(home.path()));
-    let there = python.id.clone();
-    python.is_paired_with(&r);
-    python.is_paired_with(&h);
-    let given = r
-        .state()
-        .choose_holders(&id(R), &there, Some(choice(false)));
-    given.unwrap();
-    h.state().open_hold_room(Some(room(1 << 30))).unwrap();
-    let at_r = python.meets(&r).await;
-    assert!(at_r.settle_holding(r.state(), &key(R)).await.unwrap());
+async fn python_sends(any: bool) {
+    let (_home, mut python, r, h) = with_python(S, any).await;
+    let hold_id = python.places(2048);
     python.meets(&h).await;
-    let ends = now_ms() + 3_600_000;
-    let upload = json!(["upload", id(HOLDER), id(R), ends, true]);
+    let upload = json!(["upload", hold_id, true]);
     assert_eq!(python.order(&upload), json!("standby"));
-    let hold_id = python.order(&json!(["placed"]))[0]
-        .as_str()
-        .unwrap()
-        .to_owned();
 
+    let there = python.id.clone();
     let (at_h, _at_r) = h.meet(&r).await;
     let deliver = || at_h.deliver_hold(h.state(), &there, &hold_id);
     assert_eq!(deliver().await.unwrap(), None);
@@ -2177,6 +2358,510 @@ async fn python_sends() {
     python.meets(&r).await;
     let result = json!(["result", hold_id]);
     assert_eq!(python.order(&result), json!("saved"));
+}
+
+// The same three roles, when something else happens on the way.
+
+impl Python {
+    /// As R: its app takes what a holder brings.
+    fn takes(&mut self, home: &tempfile::TempDir) {
+        self.order(&json!(["take", home.path().join("inbox")]));
+    }
+
+    /// As S: a new file of this many bytes for R, with no word to H yet.
+    fn places(&mut self, size: usize) -> String {
+        let ends = now_ms() + 3_600_000;
+        let placed = self.order(&json!(["place_file", id(HOLDER), id(R), ends, size]));
+        placed.as_str().unwrap().to_owned()
+    }
+
+    /// What S hears from this holder, over a new session.
+    async fn hears(&mut self, s: &Device, hold_id: &str) -> Option<HoldState> {
+        let at_s = self.meets(s).await;
+        let said = at_s.settle_hold(s.state(), hold_id).await.unwrap();
+        said.map(|placement| placement.state)
+    }
+}
+
+/// The files that the Python peer saved.
+fn saved(home: &tempfile::TempDir) -> Vec<Vec<u8>> {
+    let Ok(files) = std::fs::read_dir(home.path().join("inbox")) else {
+        return vec![];
+    };
+    let files = files.map(|file| file.unwrap().path());
+    let files = files.filter(|path| path.is_file());
+    files.map(|path| std::fs::read(path).unwrap()).collect()
+}
+
+/// R takes the file from S itself while H has a copy, which then brings nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn rust_and_python_save_a_file_once_that_came_straight() {
+    let mut roles = tokio::task::JoinSet::new();
+    for stops in [true, false] {
+        roles.spawn(python_gets_it_straight(stops));
+        roles.spawn(python_holds_what_came_straight(stops));
+        roles.spawn(python_sends_it_straight(stops));
+    }
+    all_end(roles).await;
+}
+
+async fn python_gets_it_straight(stops: bool) {
+    let (home, mut python, s, h) = with_python(R, false).await;
+    python.takes(&home);
+    let (at_s, _at_h) = s.meet(&h).await;
+    let hold_id = place_over(&at_s, &s, &id(HOLDER), &python.id, b"secret", stops).await;
+    let at_s = python.meets(&s).await;
+    // Nobody lets it in yet.
+    assert!(send_over(&at_s, b"secret").await.declined.is_some());
+    python.order(&json!(["take_direct"]));
+    assert!(send_over(&at_s, b"secret").await.arrived());
+    if stops {
+        assert!(s.state().stop_hold(&hold_id).unwrap());
+        assert_eq!(s.settle(&h, &hold_id).await, HoldState::Gone);
+    } else {
+        let at_h = python.meets(&h).await;
+        python.order(&json!(["opened"]));
+        let said = at_h.deliver_hold(h.state(), &id(S), &hold_id).await;
+        assert_eq!(said.unwrap(), Some(Outcome::Saved));
+        assert_eq!(python.order(&json!(["opened"])), json!(0));
+        assert_eq!(s.settle(&h, &hold_id).await, HoldState::Saved);
+    }
+    assert_eq!((h.held(), h.private_files()), (0, 0));
+    assert_eq!(python.order(&json!(["asked"])), json!([1, 0]));
+    assert_eq!(saved(&home), [b"secret"]);
+}
+
+async fn python_holds_what_came_straight(stops: bool) {
+    let (_home, mut python, r, s) = with_python(HOLDER, false).await;
+    let at_s = python.meets(&s).await;
+    let hold_id = place_over(&at_s, &s, &python.id, &id(R), b"secret", stops).await;
+    r.answers_direct(Ok(()));
+    assert!(s.send_direct(&r, b"secret").await.arrived());
+    if stops {
+        assert!(s.state().stop_hold(&hold_id).unwrap());
+        assert_eq!(python.hears(&s, &hold_id).await, Some(HoldState::Gone));
+    } else {
+        let came = r.app.gate.seen.load(Ordering::SeqCst);
+        python.meets(&r).await;
+        let deliver = json!(["deliver", id(S), hold_id]);
+        assert_eq!(python.order(&deliver), json!("saved"));
+        assert_eq!(r.app.gate.seen.load(Ordering::SeqCst), came);
+        assert_eq!(python.hears(&s, &hold_id).await, Some(HoldState::Saved));
+    }
+    assert_eq!(python.order(&json!(["taken"])), json!([0, 0]));
+    assert!(r.app.brought.lock().unwrap().is_empty(), "asked twice");
+    assert_eq!(r.inbox(), [("private.txt".into(), b"secret".to_vec())]);
+}
+
+async fn python_sends_it_straight(stops: bool) {
+    let (_home, mut python, r, h) = with_python(S, false).await;
+    let hold_id = python.places(2048);
+    python.meets(&h).await;
+    let word = if stops { "standby" } else { "held" };
+    let upload = json!(["upload", hold_id, stops]);
+    assert_eq!(python.order(&upload), json!(word));
+    r.answers_direct(Ok(()));
+    python.meets(&r).await;
+    let report = python.order(&json!(["push"]));
+    assert_eq!(report["items"][0]["status"], "saved", "{report}");
+    if stops {
+        python.order(&json!(["stop", hold_id]));
+    } else {
+        let came = r.app.gate.seen.load(Ordering::SeqCst);
+        let (at_h, _at_r) = h.meet(&r).await;
+        let said = at_h.deliver_hold(h.state(), &python.id, &hold_id).await;
+        assert_eq!(said.unwrap(), Some(Outcome::Saved));
+        assert_eq!(r.app.gate.seen.load(Ordering::SeqCst), came);
+    }
+    python.meets(&h).await;
+    let settled = python.order(&json!(["settle_hold", hold_id]));
+    assert_eq!(settled, json!(if stops { "gone" } else { "saved" }));
+    assert_eq!((h.held(), h.private_files()), (0, 0));
+    assert!(r.app.brought.lock().unwrap().is_empty(), "asked twice");
+    assert_eq!(r.inbox(), [("private.txt".into(), vec![b'x'; 2048])]);
+}
+/// S takes its file back once H has it, and in the middle of its way to R.
+#[tokio::test(flavor = "multi_thread")]
+async fn rust_and_python_stop_a_held_file() {
+    let mut roles = tokio::task::JoinSet::new();
+    roles.spawn(python_loses_a_stopped_file());
+    roles.spawn(python_holds_a_stopped_file());
+    roles.spawn(python_stops_its_file());
+    all_end(roles).await;
+}
+
+async fn python_loses_a_stopped_file() {
+    let (home, mut python, s, h) = with_python(R, false).await;
+    python.takes(&home);
+    let (at_s, _at_h) = s.meet(&h).await;
+    let bytes = content(4 << 20);
+    let hold_id = place_over(&at_s, &s, &id(HOLDER), &python.id, &bytes, false).await;
+    let at_h = python.meets(&h).await;
+    python.order(&json!(["fault", "still", 2 << 20]));
+    let (state, name) = (h.state().clone(), hold_id.clone());
+    let act = tokio::spawn(async move { at_h.deliver_hold(&state, &id(S), &name).await });
+    python.order(&json!(["stands_still"]));
+    assert!(s.state().stop_hold(&hold_id).unwrap());
+    // R has the last word, so H can't confirm it yet.
+    let said = at_s.settle_hold(s.state(), &hold_id).await.unwrap();
+    assert_eq!(said, None);
+    assert_eq!(s.placement(&hold_id).state, HoldState::Stopping);
+    python.order(&json!(["goes_on"]));
+    assert_eq!(act.await.unwrap().unwrap(), None);
+    assert_eq!(walk(&home.path().join("inbox")), 0);
+    assert_eq!(s.settle(&h, &hold_id).await, HoldState::Gone);
+    assert_eq!((h.held(), h.private_files()), (0, 0));
+}
+
+async fn python_holds_a_stopped_file() {
+    let (_home, mut python, r, s) = with_python(HOLDER, false).await;
+    let bytes = content(4 << 20);
+    for on_its_way in [false, true] {
+        let at_s = python.meets(&s).await;
+        let hold_id = place_over(&at_s, &s, &python.id, &id(R), &bytes, false).await;
+        assert_eq!(python.order(&json!(["held"])), json!(1));
+        if on_its_way {
+            r.app.gate.most.store(2 << 20, Ordering::SeqCst);
+            python.meets(&r).await;
+            let (gate, state) = (r.app.gate.clone(), s.state().clone());
+            let name = hold_id.clone();
+            let stop = tokio::spawn(async move {
+                gate.reached().await;
+                assert!(state.stop_hold(&name).unwrap());
+                let said = at_s.settle_hold(&state, &name).await.unwrap();
+                assert_eq!(said, None);
+                gate.open.send_replace(true);
+            });
+            let said = python.order(&json!(["deliver", id(S), hold_id]));
+            assert_eq!(said, json!("later"));
+            stop.await.unwrap();
+            assert_eq!(s.placement(&hold_id).state, HoldState::Stopping);
+        } else {
+            assert!(s.state().stop_hold(&hold_id).unwrap());
+        }
+        assert_eq!(python.hears(&s, &hold_id).await, Some(HoldState::Gone));
+        assert_eq!(python.order(&json!(["taken"])), json!([0, 0]));
+        assert!(r.inbox().is_empty());
+        assert_eq!(walk(&r.partials()), 0);
+    }
+}
+
+async fn python_stops_its_file() {
+    let (_home, mut python, r, h) = with_python(S, false).await;
+    for on_its_way in [false, true] {
+        let hold_id = python.places(4 << 20);
+        python.meets(&h).await;
+        let upload = json!(["upload", hold_id, false]);
+        assert_eq!(python.order(&upload), json!("held"));
+        let (stop, settle) = (json!(["stop", hold_id]), json!(["settle_hold", hold_id]));
+        if on_its_way {
+            r.app.gate.most.store(2 << 20, Ordering::SeqCst);
+            let (at_h, _at_r) = h.meet(&r).await;
+            let (state, there, name) = (h.state().clone(), python.id.clone(), hold_id.clone());
+            let act = tokio::spawn(async move { at_h.deliver_hold(&state, &there, &name).await });
+            r.app.gate.reached().await;
+            python.order(&stop);
+            assert_eq!(python.order(&settle), json!(null));
+            r.app.gate.open.send_replace(true);
+            assert_eq!(act.await.unwrap().unwrap(), None);
+        } else {
+            python.order(&stop);
+        }
+        assert_eq!(python.order(&settle), json!("gone"));
+        assert_eq!((h.held(), h.private_files()), (0, 0));
+        assert!(r.inbox().is_empty());
+        assert_eq!(walk(&r.partials()), 0);
+    }
+}
+
+/// The connection ends in the middle of a file, on each of its two ways. The
+/// next attempt brings only the rest.
+#[tokio::test(flavor = "multi_thread")]
+async fn rust_and_python_go_on_after_a_cut() {
+    let mut roles = tokio::task::JoinSet::new();
+    roles.spawn(python_picks_up_the_rest());
+    roles.spawn(python_holds_and_brings_the_rest());
+    roles.spawn(python_sends_the_rest());
+    all_end(roles).await;
+}
+
+/// Of these, 5 MiB arrive before the cut.
+const LONG: usize = (9 << 20) + 77;
+
+async fn python_picks_up_the_rest() {
+    let (home, mut python, s, h) = with_python(R, false).await;
+    python.takes(&home);
+    let bytes = content(LONG);
+    let (at_s, _at_h) = s.meet(&h).await;
+    let hold_id = place_over(&at_s, &s, &id(HOLDER), &python.id, &bytes, false).await;
+    python.order(&json!(["fault", "cut", 5 << 20]));
+    let sealed = s.placement(&hold_id).sealed_bytes;
+    let mut before = 0;
+    for whole in [false, true] {
+        let at_h = python.meets(&h).await;
+        let said = at_h.deliver_hold(h.state(), &id(S), &hold_id).await;
+        let came = python.order(&json!(["opened"])).as_u64().unwrap();
+        if whole {
+            assert_eq!(said.unwrap(), Some(Outcome::Saved));
+            assert_eq!(before + came, sealed, "it opened a part twice");
+        } else {
+            assert!(!matches!(said, Ok(Some(_))), "{said:?}");
+            assert!((4 << 20..5 << 20).contains(&came), "{came}");
+            before = came;
+            assert!(saved(&home).is_empty());
+        }
+    }
+    assert!(saved(&home) == [bytes]);
+    assert_eq!(python.order(&json!(["asked"])), json!([0, 2]));
+}
+
+async fn python_holds_and_brings_the_rest() {
+    let (_home, mut python, r, s) = with_python(HOLDER, false).await;
+    let bytes = content(LONG);
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(&bytes).unwrap();
+    let placed = place_at(&s, &python.id, &file);
+    python.order(&json!(["fault", "cut", 5 << 20]));
+    let at_s = python.meets(&s).await;
+    let first = hand_over(&at_s, &s, &placed.hold_id, &file).await;
+    assert!(!matches!(first, Ok(Some(_))), "{first:?}");
+    // It counts what it lets come, and after the cut only what came.
+    until("the last save of the Python holder", || {
+        python.order(&json!(["received"])) == json!(5 << 20)
+    })
+    .await;
+    let at_s = python.meets(&s).await;
+    let second = hand_over(&at_s, &s, &placed.hold_id, &file).await;
+    assert_eq!(second.unwrap().unwrap().state, HoldState::Held);
+    let came = python.order(&json!(["received"]));
+    assert_eq!(came, json!(placed.sealed_bytes), "it began again");
+
+    r.app.gate.most.store(5 << 20, Ordering::SeqCst);
+    python.meets(&r).await;
+    let (gate, endpoint) = (r.app.gate.clone(), r.endpoint.clone());
+    let cut = tokio::spawn(async move {
+        gate.reached().await;
+        endpoint.close().await;
+        gate.open.send_replace(true);
+    });
+    let deliver = json!(["deliver", id(S), placed.hold_id]);
+    assert_eq!(python.order(&deliver), json!(null));
+    cut.await.unwrap();
+    until("the end of the first attempt", || {
+        r.app.reports.lock().unwrap().len() == 1 && Arc::strong_count(r.state()) == 1
+    })
+    .await;
+    let r = r.restart(None).await;
+    python.meets(&r).await;
+    assert_eq!(python.order(&deliver), json!("saved"));
+    assert!(r.inbox() == [("private.txt".into(), bytes)]);
+    let came = r.app.gate.seen.load(Ordering::SeqCst);
+    assert!(came <= LONG as u64 - (4 << 20), "{came}");
+}
+
+async fn python_sends_the_rest() {
+    let (_home, mut python, r, h) = with_python(S, false).await;
+    let hold_id = python.places(LONG);
+    h.state().set_hold_rate(None, Some(4 << 20)).unwrap();
+    python.meets(&h).await;
+    let (state, endpoint) = (h.state().clone(), h.endpoint.clone());
+    let (there, name) = (python.id.clone(), hold_id.clone());
+    let cut = tokio::spawn(async move {
+        until("half of the upload", || {
+            let came = state.hold_received(&there, &name).unwrap();
+            came.is_some_and(|came| came >= 4 << 20)
+        })
+        .await;
+        endpoint.close().await;
+    });
+    let upload = json!(["upload", hold_id, false]);
+    assert_eq!(python.order(&upload), json!(null));
+    cut.await.unwrap();
+    // A dead process writes nothing, but here the first attempt works on until it sees the end.
+    until("the end of the first attempt", || {
+        Arc::strong_count(h.state()) == 1
+    })
+    .await;
+    let h = h.restart(None).await;
+    python.meets(&h).await;
+    assert_eq!(python.order(&upload), json!("held"));
+    let came = h.state().hold_received(&python.id, &hold_id).unwrap();
+    assert!(came.unwrap() < 10 << 20, "it began again: {came:?}");
+    let (at_h, _at_r) = h.meet(&r).await;
+    let said = at_h.deliver_hold(h.state(), &python.id, &hold_id).await;
+    assert_eq!(said.unwrap(), Some(Outcome::Saved));
+    assert!(r.inbox() == [("private.txt".into(), vec![b'x'; LONG])]);
+}
+
+/// The answer to `commit`, or the result of R, gets lost after the other side
+/// wrote it down. Whoever asked hears it the next time, and nothing happens twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn rust_and_python_ask_again_after_a_lost_answer() {
+    let mut roles = tokio::task::JoinSet::new();
+    roles.spawn(python_says_again_that_it_saved());
+    roles.spawn(python_says_again_that_it_holds());
+    roles.spawn(python_asks_again_what_is_held());
+    all_end(roles).await;
+}
+
+async fn python_says_again_that_it_saved() {
+    let (home, mut python, s, h) = with_python(R, false).await;
+    python.takes(&home);
+    let (at_s, _at_h) = s.meet(&h).await;
+    let hold_id = place_over(&at_s, &s, &id(HOLDER), &python.id, b"secret", false).await;
+    python.order(&json!(["fault", "lose", "ended"]));
+    let at_h = python.meets(&h).await;
+    let lost = at_h.deliver_hold(h.state(), &id(S), &hold_id).await;
+    assert!(!matches!(lost, Ok(Some(_))), "{lost:?}");
+    assert_eq!((h.held(), saved(&home)), (1, vec![b"secret".to_vec()]));
+    python.order(&json!(["opened"]));
+    let at_h = python.meets(&h).await;
+    let said = at_h.deliver_hold(h.state(), &id(S), &hold_id).await;
+    assert_eq!(said.unwrap(), Some(Outcome::Saved));
+    assert_eq!(python.order(&json!(["opened"])), json!(0));
+    assert_eq!(python.order(&json!(["asked"])), json!([0, 1]));
+    assert_eq!(saved(&home), [b"secret"]);
+    assert_eq!(s.settle(&h, &hold_id).await, HoldState::Saved);
+}
+
+async fn python_says_again_that_it_holds() {
+    let (_home, mut python, r, s) = with_python(HOLDER, false).await;
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(b"secret").unwrap();
+    let placed = place_at(&s, &python.id, &file);
+    python.order(&json!(["fault", "lose", "held"]));
+    let at_s = python.meets(&s).await;
+    let lost = hand_over(&at_s, &s, &placed.hold_id, &file).await;
+    assert!(!matches!(lost, Ok(Some(_))), "{lost:?}");
+    assert_eq!(python.order(&json!(["held"])), json!(1));
+    assert_ne!(s.placement(&placed.hold_id).state, HoldState::Held);
+    let at_s = python.meets(&s).await;
+    let said = hand_over(&at_s, &s, &placed.hold_id, &file).await;
+    assert_eq!(said.unwrap().unwrap().state, HoldState::Held);
+    let came = python.order(&json!(["received"]));
+    assert_eq!(came, json!(placed.sealed_bytes), "it came again");
+
+    // As H it asks R again.
+    python.order(&json!(["fault", "lose", "ended"]));
+    let deliver = json!(["deliver", id(S), placed.hold_id]);
+    python.meets(&r).await;
+    assert_eq!(python.order(&deliver), json!(null));
+    assert_eq!(python.order(&json!(["held"])), json!(1));
+    let came = r.app.gate.seen.load(Ordering::SeqCst);
+    assert_eq!(python.order(&deliver), json!("saved"));
+    assert_eq!(r.app.gate.seen.load(Ordering::SeqCst), came);
+    assert_eq!(r.app.brought.lock().unwrap().len(), 1);
+    assert_eq!(r.inbox(), [("private.txt".into(), b"secret".to_vec())]);
+    assert_eq!(
+        python.hears(&s, &placed.hold_id).await,
+        Some(HoldState::Saved)
+    );
+}
+
+async fn python_asks_again_what_is_held() {
+    let (_home, mut python, r, h) = with_python(S, false).await;
+    let hold_id = python.places(2048);
+    python.meets(&h).await;
+    python.order(&json!(["fault", "lose", "held"]));
+    let upload = json!(["upload", hold_id, false]);
+    assert_eq!(python.order(&upload), json!(null));
+    assert_eq!(h.held(), 1);
+    let came = h.state().hold_received(&python.id, &hold_id).unwrap();
+    assert_eq!(python.order(&upload), json!("held"));
+    let after = h.state().hold_received(&python.id, &hold_id).unwrap();
+    assert_eq!(after, came);
+    let (at_h, _at_r) = h.meet(&r).await;
+    let said = at_h.deliver_hold(h.state(), &python.id, &hold_id).await;
+    assert_eq!(said.unwrap(), Some(Outcome::Saved));
+    // H lost the file, so only the signed result can say this. It gets lost once.
+    python.order(&json!(["fault", "lose", "ended"]));
+    let settle = json!(["settle_hold", hold_id]);
+    assert_eq!(python.order(&settle), json!(null));
+    assert_eq!(python.order(&settle), json!("saved"));
+}
+
+/// R says no, and later takes its permission back. S hears each from H, signed by R.
+#[tokio::test(flavor = "multi_thread")]
+async fn rust_and_python_pass_on_a_signed_no() {
+    let mut roles = tokio::task::JoinSet::new();
+    roles.spawn(python_says_no());
+    roles.spawn(python_passes_on_a_no());
+    roles.spawn(python_hears_a_no());
+    all_end(roles).await;
+}
+
+async fn python_says_no() {
+    let (home, mut python, s, h) = with_python(R, false).await;
+    python.takes(&home);
+    // It tells only a holder that it knows why.
+    python.is_paired_with(&h);
+    python.order(&json!(["says", "no"]));
+    let (at_s, _at_h) = s.meet(&h).await;
+    for (outcome, state) in [
+        (Outcome::Declined, HoldState::Declined),
+        (Outcome::Withdrawn, HoldState::Withdrawn),
+    ] {
+        let hold_id = place_over(&at_s, &s, &id(HOLDER), &python.id, b"secret", false).await;
+        if outcome == Outcome::Withdrawn {
+            python.order(&json!(["choose", id(S), [], false]));
+        }
+        let at_h = python.meets(&h).await;
+        let said = at_h.deliver_hold(h.state(), &id(S), &hold_id).await;
+        assert_eq!(said.unwrap(), Some(outcome));
+        assert_eq!(s.settle(&h, &hold_id).await, state);
+        assert!(s.placement(&hold_id).result.is_some());
+        assert_eq!((h.held(), h.private_files()), (0, 0));
+    }
+    assert!(saved(&home).is_empty());
+    assert_eq!(python.order(&json!(["asked"])), json!([0, 1]));
+}
+
+async fn python_passes_on_a_no() {
+    let (_home, mut python, r, s) = with_python(HOLDER, false).await;
+    let link = Link::new(python.id.clone(), Mode::Push);
+    r.state().import_paired(link, "Phone", 1).unwrap();
+    *r.app.refuses.lock().unwrap() = Some(DeclineReason::UserDeclined);
+    for (word, state) in [
+        ("declined", HoldState::Declined),
+        ("withdrawn", HoldState::Withdrawn),
+    ] {
+        let at_s = python.meets(&s).await;
+        let hold_id = place_over(&at_s, &s, &python.id, &id(R), b"secret", false).await;
+        if word == "withdrawn" {
+            r.choose(S, None);
+        }
+        python.meets(&r).await;
+        let deliver = json!(["deliver", id(S), hold_id]);
+        assert_eq!(python.order(&deliver), json!(word));
+        assert_eq!(python.hears(&s, &hold_id).await, Some(state));
+        assert!(s.placement(&hold_id).result.is_some());
+        assert_eq!(python.order(&json!(["held"])), json!(0));
+    }
+    assert!(r.inbox().is_empty());
+}
+
+async fn python_hears_a_no() {
+    let (_home, mut python, r, h) = with_python(S, false).await;
+    r.pair(HOLDER);
+    *r.app.refuses.lock().unwrap() = Some(DeclineReason::UserDeclined);
+    for (outcome, word) in [
+        (Outcome::Declined, "declined"),
+        (Outcome::Withdrawn, "withdrawn"),
+    ] {
+        let hold_id = python.places(2048);
+        python.meets(&h).await;
+        let upload = json!(["upload", hold_id, false]);
+        assert_eq!(python.order(&upload), json!("held"));
+        if outcome == Outcome::Withdrawn {
+            r.state().choose_holders(&id(R), &python.id, None).unwrap();
+        }
+        let (at_h, _at_r) = h.meet(&r).await;
+        let said = at_h.deliver_hold(h.state(), &python.id, &hold_id).await;
+        assert_eq!(said.unwrap(), Some(outcome));
+        let settle = json!(["settle_hold", hold_id]);
+        assert_eq!(python.order(&settle), json!(word));
+    }
+    assert!(r.inbox().is_empty());
 }
 
 /// Over a `Node`, which every network can reach.

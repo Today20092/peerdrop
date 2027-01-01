@@ -133,12 +133,20 @@ name = "relay_server"
 required-features = ["relay-server"]
 
 [[test]]
+name = "rendezvous"
+required-features = ["relay-server", "unstable-rendezvous"]
+
+[[test]]
 name = "v2_hold"
 required-features = ["unstable-hold"]
 
 [[test]]
 name = "v2_hold_give"
 required-features = ["unstable-hold"]
+
+[[example]]
+name = "meet"
+required-features = ["unstable-rendezvous"]
 
 [[example]]
 name = "hold"

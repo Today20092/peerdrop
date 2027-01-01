@@ -21,6 +21,7 @@ from .v2.code import LONGEST, Code
 
 WITHIN = 10  # seconds for a whole lookup, and for a round of registrations
 ONE = 4  # seconds for one request
+NAME = 2  # seconds for one name: one without an answer in each of the three groups leaves time to ask
 AFTER_A_HINT = 2  # seconds that other volunteers have to say something else
 HOLDERS = 3  # volunteers that shall hold a hint
 CODES = 3  # that a listener makes before it gives up
@@ -42,10 +43,13 @@ class World:
 
     async def resolve(self, name: str, port: int) -> list[str]:
         try:
-            async with asyncio.timeout(ONE):
-                found = await asyncio.get_running_loop().getaddrinfo(name, port, type=socket.SOCK_STREAM)
+            async with asyncio.timeout(NAME):
+                return await self.look_up(name, port)
         except OSError:  # also a timeout
             return []
+
+    async def look_up(self, name: str, port: int) -> list[str]:
+        found = await asyncio.get_running_loop().getaddrinfo(name, port, type=socket.SOCK_STREAM)
         return list(dict.fromkeys(str(address[0]) for *_, address in found))
 
     async def connect(self, address: str, port: int, name: str):
@@ -70,13 +74,17 @@ class _Volunteers:
         """Another one at each volunteer, and the same again at the same one."""
         return blake3(f"{key} {locator}".encode(), key=self._key).hexdigest()
 
-    async def places(self, locator: str, bucket: int) -> dict[str, list[str]]:
-        """The volunteers for this bucket, the first first, with their addresses."""
+    async def places(self, locator: str, bucket: int, names: dict[str, asyncio.Task]) -> dict[str, list[str]]:
+        """The volunteers for this bucket, the first first, with their addresses. The buckets of one search
+        share `names`, the lookups by key: one that hangs keeps a thread, so each name gets one only."""
         order = rules.ranking(self.urls, locator, bucket)[: rules.NAMES]
         places, networks = {}, set()
         for at in range(0, len(order), rules.PLACES):
             some = order[at : at + rules.PLACES]
-            found = await asyncio.gather(*(self.world.resolve(*_place(self.urls[key])) for key in some))
+            for key in some:
+                if key not in names:
+                    names[key] = asyncio.create_task(self.world.resolve(*_place(self.urls[key])))
+            found = await asyncio.gather(*(names[key] for key in some))
             for key, addresses in zip(some, found):
                 if len(places) < rules.PLACES and rules.takes_place(addresses, networks, self.world.public):
                     places[key] = addresses
@@ -128,14 +136,17 @@ class _Shown:
         self.asked, self.taken = {}, False
 
     async def _hold(self, key, addresses) -> bool:
+        seconds = self._left()
+        if seconds < 1:
+            return False
         self.asked[key] = addresses  # also without an answer it may hold the hint
         locator = self.code.locator
         answer = await self.volunteers.ask(key, addresses, {
             "type": "x-rendezvous_register", "locator": locator, "hint": self.hint,
-            "owner": self.volunteers.secret(key, locator), "seconds": self._left(),
+            "owner": self.volunteers.secret(key, locator), "seconds": seconds,
         })  # fmt: skip
         self.taken |= answer.get("reason") == "taken"
-        return answer["type"] == "x-rendezvous_held"
+        return answer["type"] == "x-rendezvous_held" and answer["seconds"] > 0
 
     def _left(self) -> int:
         return min(rules.BUCKET, int(self.ends - self.volunteers.world.now()))
@@ -149,18 +160,18 @@ class _Shown:
 
         with suppress(TimeoutError):
             async with asyncio.timeout(WITHIN):
-                bucket = int(self.volunteers.world.now()) // rules.BUCKET
-                places = list((await self.volunteers.places(self.code.locator, bucket)).items())
+                self.bucket = int(self.volunteers.world.now()) // rules.BUCKET
+                places = list((await self.volunteers.places(self.code.locator, self.bucket, {})).items())
                 await asyncio.gather(*(hold(*place) for place in places[:HOLDERS]))
                 await asyncio.gather(*(hold(*place) for place in places[HOLDERS:][: held.count(False)]))
-        return not self.taken and held.count(True) >= (2 if len(places) >= HOLDERS else 1)
+        return self._left() > 0 and not self.taken and held.count(True) >= (2 if len(places) >= HOLDERS else 1)
 
     async def renew(self):
         """Registers at the volunteers of each new bucket, while the code works."""
         world = self.volunteers.world
         while True:
-            # A second more: the clock that sleeps may be ahead of this one.
-            await world.sleep(rules.BUCKET + 1 - world.now() % rules.BUCKET)
+            # The first answers may already have crossed into the next bucket.
+            await world.sleep(max(0, (self.bucket + 1) * rules.BUCKET + 1 - world.now()))
             if self._left() < 1:
                 return
             await self.register()
@@ -222,7 +233,8 @@ async def find(peer, code: Code, entries, world=None):
     try:
         async with asyncio.timeout(WITHIN) as limit:
             every = rules.buckets(world.now())
-            found = await asyncio.gather(*(volunteers.places(locator, bucket) for bucket in every))
+            names = {}
+            found = await asyncio.gather(*(volunteers.places(locator, bucket, names) for bucket in every))
             once = {key: addresses for places in found for key, addresses in places.items()}
             asking = [asyncio.create_task(ask(*place)) for place in once.items()]
             for answered in asyncio.as_completed(asking):
