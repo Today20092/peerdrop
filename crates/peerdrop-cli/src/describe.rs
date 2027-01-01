@@ -27,6 +27,14 @@ const SAVED_UNLISTED: (&str, &str) = (
     "saved_unlisted",
     "how many saved items have no path in this reply's saved list, if any",
 );
+const KEY_STORE: (&str, &str) = (
+    "store",
+    "where the identity key is: files (in this home) or system",
+);
+const KEY_ENTRY: (&str, &str) = (
+    "entry",
+    "with system: the name of the entry, after `PeerDrop/`",
+);
 const STOP_HEARD: &str = "whether the transfer accepted the request, including between attempts. Its final reply says how it ended";
 const STOP_ITEMS: &str =
     "the items requested with --item. Check the transfer's final reply for each result";
@@ -530,6 +538,31 @@ const FACTS: &[Facts] = &[
         careful: &[],
         undo: "peerdrop relay run",
         returns: &[("stopped", "true")],
+    },
+    Facts {
+        command: "peerdrop keys status",
+        effect: "read",
+        careful: &[],
+        undo: NOTHING,
+        returns: &[KEY_STORE, KEY_ENTRY],
+    },
+    Facts {
+        command: "peerdrop keys move",
+        effect: "write",
+        careful: &["--accept-no-backup"],
+        undo: "peerdrop keys move --to files",
+        returns: &[
+            KEY_STORE,
+            KEY_ENTRY,
+            ("moved", "how many files were sealed or opened"),
+        ],
+    },
+    Facts {
+        command: "peerdrop keys unlock",
+        effect: "write",
+        careful: &[],
+        undo: "lock the store in the system's own app",
+        returns: &[KEY_STORE, KEY_ENTRY],
     },
     Facts {
         command: "peerdrop id",

@@ -1,6 +1,6 @@
 # Security
 
-See the [threat model](docs/threat-model.md) for who can see a transfer, which files to keep private and the proposal for OS key storage.
+See the [threat model](docs/threat-model.md) for who can see a transfer, which files to keep private and what the optional OS key storage does.
 
 ## Report a vulnerability
 
