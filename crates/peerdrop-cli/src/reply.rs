@@ -229,6 +229,10 @@ pub const WARNINGS: &[(&str, &str)] = &[
         "the settings of all grants could not be read. A pause from before may be lost, and the other settings start anew",
     ),
     (
+        "grant_unreadable",
+        "the grant of this device could not be read, so it was not marked as revoked. It covers nothing, as the device is not paired any more",
+    ),
+    (
         "grants_off",
         "no `peerdrop serve --experimental-grants` runs here, so every offer is asked about, or none is taken",
     ),

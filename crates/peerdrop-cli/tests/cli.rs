@@ -3622,6 +3622,29 @@ fn a_lock_that_another_program_keeps_loses_no_file_of_a_running_serve() {
     assert!(std::fs::read(a.path("from laptop/granted")).unwrap() == granted);
 }
 
+/// A lost phone has to go, also if its grant is damaged or cannot be read.
+#[cfg(debug_assertions)]
+#[test]
+fn a_damaged_grant_keeps_no_device_paired() {
+    for unreadable in [false, true] {
+        let (a, _b, _, b_id) = with_a_laptop();
+        assert_eq!(a.run(&[&ADD[..], &["--approved"]].concat()).0, 0);
+        let grant = a.path(&format!("home/state/grant-{b_id}.json"));
+        if unreadable {
+            std::fs::remove_file(&grant).unwrap();
+            std::fs::create_dir(&grant).unwrap();
+        } else {
+            std::fs::write(&grant, "{").unwrap();
+        }
+        let (code, reply) = a.run(&["unpair", "laptop"]);
+        assert_eq!((code, &reply["unpaired"]), (0, &true.into()), "{reply}");
+        assert!(reply.get("grant_revoked").is_none(), "{reply}");
+        let warned = reply["warnings"][0]["reason"] == "grant_unreadable";
+        assert_eq!(warned, unreadable, "{reply}");
+        assert_eq!(a.run(&["pair", "list"]).1["peers"][0]["paired"], false);
+    }
+}
+
 /// Both people said yes, and one device cannot store it. The one that shows the
 /// code stores first, so only the other can be left alone. Pairing again helps.
 #[test]

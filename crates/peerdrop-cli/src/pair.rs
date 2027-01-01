@@ -381,8 +381,17 @@ pub fn unpair(home: &Home, peer: &str, revoke_tokens: bool) -> Result<Reply> {
     let peers = state.peers()?;
     let found = find(&peers, peer)?;
     // `unpair` ends it too, and does not say so.
-    let granted = state.revoke_receiving(&found.peer)?;
-    let unpaired = state.unpair(&found.peer)?;
+    let granted = match state.revoke_receiving(&found.peer) {
+        Err(error) if error.is_locked() => return Err(error.into()),
+        granted => granted,
+    };
+    // A grant that cannot be read keeps no lost device paired.
+    let unpaired = match state.unpair(&found.peer) {
+        Err(_) if granted.is_err() && state.paired(&found.peer)?.is_none() => {
+            found.trust == Trust::Paired
+        }
+        unpaired => unpaired?,
+    };
     let (mut its, mut open) = (Vec::new(), Vec::new());
     for token in state.tokens()? {
         if token.expires_ms.is_some_and(|at| at <= now_ms()) {
@@ -395,8 +404,10 @@ pub fn unpair(home: &Home, peer: &str, revoke_tokens: bool) -> Result<Reply> {
         }
     }
     let mut reply = Reply::ok(json!({ "peer": found.peer, "unpaired": unpaired }));
-    if granted {
-        reply = reply.with("grant_revoked", true);
+    match granted {
+        Ok(true) => reply = reply.with("grant_revoked", true),
+        Ok(false) => {}
+        Err(_) => reply = reply.warn("grant_unreadable", json!({})),
     }
     if revoke_tokens {
         for id in &its {
