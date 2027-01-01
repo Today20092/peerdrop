@@ -185,6 +185,14 @@ export const extensions: Capability[] = [
     },
   },
   {
+    name: "Spoken codes across networks",
+    code: "x-rendezvous",
+    state: "experiment",
+    summary:
+      "Volunteers hold a short hint, so that a spoken code can find a device on another network. A relay does this only with its own switch. The Python peer can use it, and the command cannot yet. Nobody outside the project has reviewed it.",
+    spec: "1112-meeting-by-code-across-networks-x-rendezvous",
+  },
+  {
     name: "Small files in batches",
     code: "x-small-batch",
     state: "experiment",

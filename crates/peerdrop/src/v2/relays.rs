@@ -33,6 +33,10 @@ pub const SEED_RELAYS_FOR: u64 = 15_552_000;
 pub const LIST_PATH: &str = "/.well-known/peerdrop/relays";
 /// Where a relay serves its own entry.
 pub const ENTRY_PATH: &str = "/.well-known/peerdrop/relay";
+/// The role of an entry whose relay carries traffic.
+pub const ROLE_RELAY: &str = "relay";
+/// The role of an entry whose relay holds hints for spoken codes (§11.12).
+pub const ROLE_RENDEZVOUS: &str = "rendezvous";
 
 const MAX_INT: u64 = (1 << 53) - 1;
 
@@ -198,12 +202,42 @@ impl Entry {
 
     /// An entry over `body`, signed by `secret`. `body` names that key itself.
     pub fn sign(secret: &SecretKey, body: &Body) -> Self {
-        let raw = serde_json::to_vec(body).unwrap_or_default();
-        let sig = secret.sign(&[PREFIX, &raw].concat());
+        Self::over(secret, &serde_json::to_vec(body).unwrap_or_default())
+    }
+
+    /// As [`Entry::sign`], and says what the relay offers, such as
+    /// [`ROLE_RELAY`]. An entry without roles is one of a relay.
+    pub fn sign_with_roles(secret: &SecretKey, body: &Body, roles: &[&str]) -> Self {
+        #[derive(Serialize)]
+        struct WithRoles<'a> {
+            #[serde(flatten)]
+            body: &'a Body,
+            roles: &'a [&'a str],
+        }
+        let raw = serde_json::to_vec(&WithRoles { body, roles });
+        Self::over(secret, &raw.unwrap_or_default())
+    }
+
+    fn over(secret: &SecretKey, raw: &[u8]) -> Self {
+        let sig = secret.sign(&[PREFIX, raw].concat());
         Self {
-            body: BASE64URL_NOPAD.encode(&raw),
+            body: BASE64URL_NOPAD.encode(raw),
             sig: HEXLOWER.encode(&sig.to_bytes()),
         }
+    }
+
+    /// Whether a valid entry offers `role`. `roles` that break their rule mean
+    /// a relay, and never make the entry invalid.
+    pub fn has_role(&self, role: &str) -> bool {
+        #[derive(Deserialize)]
+        struct Roles {
+            roles: Option<Vec<String>>,
+        }
+        let read = self.raw().ok();
+        let roles = read
+            .and_then(|raw| serde_json::from_slice::<Roles>(&raw).ok()?.roles)
+            .filter(|roles| (1..=8).contains(&roles.len()) && roles.iter().all(|role| code(role)));
+        roles.map_or(role == ROLE_RELAY, |roles| roles.iter().any(|r| r == role))
     }
 }
 
@@ -376,6 +410,12 @@ fn keys<'a>(mut all: impl Iterator<Item = &'a String>) -> bool {
     all.all(|key| hex::<32>(key).is_some())
 }
 
+/// Whether `text` has the form of a code (§3.2).
+fn code(text: &str) -> bool {
+    let part = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-';
+    (1..=64).contains(&text.len()) && text.bytes().all(part)
+}
+
 fn once(all: &[String]) -> bool {
     let mut seen = std::collections::BTreeSet::new();
     all.iter().all(|key| seen.insert(key))
@@ -410,18 +450,12 @@ impl Message {
             }
             Self::Taken { taken, refused } => {
                 let taken = taken.as_deref().unwrap_or_default();
-                let code = |code: &String| {
-                    (1..=64).contains(&code.len())
-                        && code.bytes().all(|b| {
-                            b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-'
-                        })
-                };
                 let refused = refused.as_ref();
                 taken.len() <= MAX_LIST
                     && keys(taken.iter())
                     && once(taken)
                     && refused.is_none_or(|r| {
-                        r.len() <= MAX_LIST && keys(r.keys()) && r.values().all(code)
+                        r.len() <= MAX_LIST && keys(r.keys()) && r.values().all(|why| code(why))
                     })
             }
         };

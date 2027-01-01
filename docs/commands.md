@@ -629,6 +629,16 @@ Probes and failed connections count toward the total rate and data cap. Anyone w
 - `busy`: a relay answered and had no time to check.
 - Any other word is a reason of `relay check`: that relay could not reach this one. This relay then leaves its own list until another one reaches it. A relay that was reached before leaves only after three refused rounds in a row, which takes at least 20 minutes.
 
+**Helping two devices meet (experiment).** With `--rendezvous` beside `--announce`, the relay also holds hints for spoken codes, so that two strangers' devices can find each other across networks ([specification, §11.12](protocol/peerdrop-v2.md#1112-meeting-by-code-across-networks-x-rendezvous)):
+
+```sh
+peerdrop relay run --name relay.example.org --announce --rendezvous --save
+```
+
+It is off by default, and `--announce` alone never turns it on. Nobody outside the project has reviewed it. The relay sees the three numbers of a code, the hint with the addresses of one device, and the address of whoever asks. It never sees the words. It keeps this in memory for ten minutes at most and writes none of it down. It takes no hint in the first ten minutes after a start.
+
+It holds at most 1,024 hints and answers at most 120 requests a minute, 6 of them from one network (IPv4 `/24` or IPv6 `/48`). Behind a proxy or tunnel on the same computer, only the limit of 120 works, because all requests come from there. `relay status` shows `rendezvous`, and `hints` with how many it holds now. The command itself cannot look for a code at volunteers yet.
+
 **Using such relays (experiment).** A device that sends, fetches or serves with `--experimental-volunteer-relays` takes its relays from the list in place of the public ones:
 
 ```sh
@@ -663,6 +673,8 @@ peerdrop cancel ID --item photos/large.mov
 `pause` keeps what arrived. `peerdrop retry ID`, on the device that started the transfer, goes on from there. `cancel` is final. Both stop the whole transfer, or only the files you name with `--item`. A transfer over version 1 can only be cancelled as a whole.
 
 A reply of `"cancelled": true` or `"paused": true` means the running transfer accepted the request. With `--item`, the `items` list repeats the names you gave. **Check the transfer's final reply** to see what stopped. A file that already has its final name or is getting it stays saved.
+
+If a send or fetch is waiting to reconnect, pausing or cancelling the whole transfer ends the wait. Stopping one item still lets the others retry.
 
 If you share a file and the other side cancels after you sent all the bytes, it may already have saved a copy. Without a final receipt, the `shared` event and `peerdrop list --served` say `unconfirmed`. In this case `peerdrop serve --once` exits with code 4. Check with the receiver before sending another copy.
 

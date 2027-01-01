@@ -84,7 +84,7 @@ mod code;
 mod complete;
 mod data;
 mod fetch;
-mod frame;
+pub(crate) mod frame;
 mod hello;
 #[cfg(feature = "unstable-hold")]
 pub mod hold;

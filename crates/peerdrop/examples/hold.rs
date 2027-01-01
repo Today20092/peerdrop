@@ -66,7 +66,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify};
 
-type Res<T> = Result<T, Box<dyn StdError>>;
+type Res<T> = Result<T, Box<dyn StdError + Send + Sync>>;
 
 const SOON: Duration = Duration::from_secs(20);
 /// How often a sender renews a copy on standby. The holder waits for 60 s.
@@ -632,7 +632,8 @@ fn key(home: &Path) -> Res<SecretKey> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    match run().await {
+    // Not on the main thread, whose stack is too small for a debug build on Windows.
+    match tokio::spawn(run()).await.expect("no panic") {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");

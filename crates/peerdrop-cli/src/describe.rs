@@ -35,8 +35,7 @@ const KEY_ENTRY: (&str, &str) = (
     "entry",
     "with system: the name of the entry, after `PeerDrop/`",
 );
-const STOP_HEARD: &str =
-    "whether the transfer accepted the request. Its final reply says how it ended";
+const STOP_HEARD: &str = "whether the transfer accepted the request, including between attempts. Its final reply says how it ended";
 const STOP_ITEMS: &str =
     "the items requested with --item. Check the transfer's final reply for each result";
 
@@ -455,6 +454,7 @@ const FACTS: &[Facts] = &[
                 "ready, with --upload-mbit: limits that fit this line. None of them is set",
             ),
             ("announces", RELAY),
+            ("rendezvous", RELAY),
         ],
     },
     Facts {
@@ -494,6 +494,11 @@ const FACTS: &[Facts] = &[
             ("devices", "how many are connected"),
             ("connections", "how many are open"),
             ("entries", "how many relays it knows"),
+            ("rendezvous", RELAY),
+            (
+                "hints",
+                "how many hints for spoken codes it holds now. null without --rendezvous",
+            ),
         ],
     },
     Facts {

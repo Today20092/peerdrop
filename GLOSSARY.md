@@ -42,6 +42,10 @@ _Avoid_: upload request, push manifest (use `offer` for the message and manifest
 A public integer (`1`–`999`, no leading zeros) paired with three secret words in the experimental spoken-code rendezvous (`x-short-code` / `x-pake-pair`), advertised in mDNS TXT (`slot=<n>`) so nearby peers locate the code without a central server. Off by default pending a last review by several AI models (#169). See [peerdrop-v2.md §11.2](docs/protocol/peerdrop-v2.md#112-meeting-by-code-x-short-code-and-x-pake-pair).
 _Avoid_: room number, channel
 
+**Locator**:
+The three public numbers that start a code of the experimental `x-rendezvous`, such as `417-829-361`: the last one is the **Slot**. Both devices work out from it which volunteers hold the **hint**, a link without a token that says where the listening device is. See [peerdrop-v2.md §11.12](docs/protocol/peerdrop-v2.md#1112-meeting-by-code-across-networks-x-rendezvous).
+_Avoid_: room code, mailbox
+
 **Control vs Data Stream**:
 The two stream kinds on a session: bidirectional length-prefixed JSON **control streams** carry negotiation and receipts (`hello`, `offer`, `accept`, `complete`, etc.), while unidirectional binary `PDD2` **data streams** carry file bytes (`mode=0` whole/prefix-resumed with BLAKE3 trailer, `mode=1` Bao-verified ranges). See [peerdrop-v2.md §3](docs/protocol/peerdrop-v2.md#3-control-messages) and [§7](docs/protocol/peerdrop-v2.md#7-data-streams).
 _Avoid_: signaling socket, payload channel
