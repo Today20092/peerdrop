@@ -158,7 +158,7 @@ def test_no_resurrection(tmp_path, reason):
             if reason == "content":  # with the same size and time
                 f.seek(0)
                 f.write(b"behind")
-            else:
+            else:  # two checks refuse this: `_begin`, and `_finish` after the last byte
                 made += 10**9
             os.utime(f.name, ns=(made, made))
         version = VERSION._replace(version="v2") if reason == "changed" else VERSION
