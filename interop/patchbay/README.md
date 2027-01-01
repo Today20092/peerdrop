@@ -17,7 +17,7 @@ cargo build --locked --manifest-path interop/patchbay/Cargo.toml
 sudo unshare --net timeout 150 interop/patchbay/target/debug/peerdrop-lab home
 ```
 
-| Case | What the sender must report |
+| Case | Setup and expected path |
 | --- | --- |
 | `home` | Both routers keep the same mapping across destinations and filter by address and port. The final path must be direct (`public` in the trace). |
 | `strict` | Both routers randomize ports by destination and filter by address and port. Only the relay may appear. |
@@ -39,3 +39,24 @@ the fault. Cap the local relay at 96 KiB/s per device so the file cannot
 immediately finish there. Measure from each subsequent relay selection
 to the next path change or the end of the trace. Report the longest
 interval. If the trace ends on relay, recovery time is unknown.
+
+## Trial results, 1 January 2027
+
+Across the [baseline](https://github.com/Today20092/peerdrop/actions/runs/53154847173),
+[first disruption run](https://github.com/Today20092/peerdrop/actions/runs/53155413934)
+and [full repeat](https://github.com/Today20092/peerdrop/actions/runs/53155922016),
+all six home sends went direct and all six strict sends stayed on relay.
+Stopping the relay caused three timeouts and no delivery. Both UDP-blocked
+sends used the relay. Every delivered file matched its SHA-256.
+
+The [#386 trace](https://github.com/Today20092/peerdrop/issues/386#issuecomment-8284000329)
+shows the symptom under a deliberate cut. The two relay stays lasted
+44.776 and 44.780 seconds. Direct returned about 36.6 seconds after healing.
+Neither bursty loss nor mapping expiry caused a fallback in two tries each.
+Moving the sender once produced a 0.597-second relay stay. The cause of the
+original Windows incident remains unknown.
+
+**Keep it nightly.** The full repeat took 3 min 22 s on one Linux runner
+with cached dependencies, excluding queue time. The forced cut alone took
+about 65 s including setup. The existing route scripts miss this pair of
+routers. The workflow stays manual for the trial.
