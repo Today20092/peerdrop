@@ -368,7 +368,8 @@ pub trait Host: Send + Sync + 'static {
         let _ = peer;
     }
 
-    /// An offer the host took could not start: its destination had no room.
+    /// What the host took could not start: the destination of an offer had no
+    /// room, or a pairing could not be stored (`Internal`).
     fn refused(&self, reason: DeclineReason) {
         let _ = reason;
     }

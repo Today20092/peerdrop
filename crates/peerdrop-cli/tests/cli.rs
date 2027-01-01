@@ -3622,6 +3622,56 @@ fn a_lock_that_another_program_keeps_loses_no_file_of_a_running_serve() {
     assert!(std::fs::read(a.path("from laptop/granted")).unwrap() == granted);
 }
 
+/// Both people said yes, and one device cannot store it. The one that shows the
+/// code stores first, so only the other can be left alone. Pairing again helps.
+#[test]
+fn a_pairing_that_one_side_cannot_store_is_repaired_by_another() {
+    let case = |showing: bool| {
+        let (a, b) = (Machine::new(), Machine::new());
+        let mut open = a.stream(&["pair", "open", "--experimental-code", "--local"]);
+        let there = open.until("ready")["link"].clone();
+        std::fs::write(b.path("there.link"), there.as_str().unwrap()).unwrap();
+        let code = open.until("code")["code"].clone();
+        std::fs::write(b.path("code"), code.as_str().unwrap()).unwrap();
+        let join = ["pair", "join", "--experimental-code", "code", "--local"];
+        let mut join = b.stream(&[&join[..], &["--to", "there.link", "--name", "laptop"]].concat());
+        let asked = join.until("asked");
+        assert_eq!(b.run(&["approve", asked["id"].as_str().unwrap()]).0, 0);
+        let asked = open.until("asked");
+        let stuck = if showing { &a } else { &b };
+        let lock = stuck.path("home/state/lock");
+        let lock = std::fs::File::options().write(true).open(lock).unwrap();
+        lock.lock().unwrap();
+        assert_eq!(a.run(&["approve", asked["id"].as_str().unwrap()]).0, 0);
+        let (theirs, ours) = (open.until("ended"), join.until("ended"));
+        drop(lock);
+        let peers = |of: &Machine| of.run(&["pair", "list"]).1["peers"].clone();
+        assert_eq!(peers(&b), json!([]));
+        if showing {
+            assert_eq!(theirs["reason"], "home_in_use", "{theirs}");
+            assert_eq!(ours["reason"], "connection_lost", "{ours}");
+            assert_eq!(peers(&a), json!([]));
+        } else {
+            assert_eq!(theirs["ok"], true, "{theirs}");
+            assert_eq!(ours["reason"], "home_in_use", "{ours}");
+            let message = ours["message"].as_str().unwrap();
+            assert!(message.contains("pair again"), "{ours}");
+        }
+        for mut side in [open, join] {
+            side.child.wait().unwrap();
+        }
+        pair(&a, &b);
+        for side in [&a, &b] {
+            assert_eq!(peers(side).as_array().unwrap().len(), 1);
+            assert_eq!(peers(side)[0]["paired"], true);
+        }
+    };
+    std::thread::scope(|both| {
+        both.spawn(|| case(true));
+        both.spawn(|| case(false));
+    });
+}
+
 /// `b` starts to pair with `a`, with these flags on each side, and says yes.
 /// Gives both, and what `a` printed next: its question, or how it ended.
 fn pair_with_flags(a: &Machine, b: &Machine, open: &[&str], join: &[&str]) -> [Value; 3] {

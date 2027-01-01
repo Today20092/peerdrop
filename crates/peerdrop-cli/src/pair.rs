@@ -10,7 +10,7 @@ use peerdrop::link::Mode;
 use peerdrop::state::State;
 use peerdrop::token::new_id;
 use peerdrop::v2::capability::X_PAKE_PAIR;
-use peerdrop::v2::{self, PairAs, PairBy, PairRequest, PairedPeer, Trust};
+use peerdrop::v2::{self, CodeError, PairAs, PairBy, PairRequest, PairedPeer, Trust};
 use peerdrop::wire::{DeclineReason, Profile};
 use peerdrop::{Accepted, Error, Host, Incoming, ReceiveReport};
 use serde_json::{Value, json};
@@ -144,7 +144,10 @@ async fn open(home: &Home, how: How) -> Result<Reply> {
     // One of a run that crashed is over, though its time is not.
     state.close_codes(X_PAKE_PAIR)?;
     let code = state.open_code(X_PAKE_PAIR, CODE, &taken);
-    let code = code.map_err(|e| Reply::fail(Exit::Failed, "io", e.to_string()))?;
+    let code = code.map_err(|error| match error {
+        CodeError::State(error) => error.into(),
+        error => Reply::fail(Exit::Failed, "io", error.to_string()),
+    })?;
     nearby.show_slot(Some(code.slot()));
     let (tell, mut heard) = mpsc::unbounded_channel();
     let within = how.timeout;
@@ -179,8 +182,12 @@ async fn open(home: &Home, how: How) -> Result<Reply> {
         () = tokio::time::sleep(within) => Error::Timeout.into(),
         _ = tokio::signal::ctrl_c() => Error::Cancelled.into(),
     };
-    state.close_codes(X_PAKE_PAIR)?;
+    let closed = state.close_codes(X_PAKE_PAIR);
     let _ = tokio::time::timeout(Duration::from_secs(5), node.close()).await;
+    // A pairing that is done is no failure, and used the code up.
+    if last.reason().is_some() {
+        closed?;
+    }
     Ok(last)
 }
 
@@ -265,6 +272,12 @@ impl Host for Opener {
         })
     }
 
+    fn refused(&self, _: DeclineReason) {
+        let message = "the pairing could not be stored, so this device did not pair";
+        let failed = Reply::fail(Exit::Failed, "io", message);
+        let _ = self.tell.send(("ended", failed));
+    }
+
     fn paired(&self, peer: PairedPeer) {
         let _ = self.tell.send(("ended", paired(&peer)));
     }
@@ -307,7 +320,7 @@ async fn join(home: &Home, code: &str, to: Option<&str>, how: How) -> Result<Rep
         Ok(()) => {
             let ours = profile(&how.name);
             let confirmed = pairing.confirm(&state, &ours, pair_as).await;
-            confirmed.map_or_else(Reply::from, |peer| paired(&peer))
+            confirmed.map_or_else(not_stored, |peer| paired(&peer))
         }
         Err(reason) => {
             // Only a person's no is said. Otherwise the connection just ends.
@@ -319,6 +332,17 @@ async fn join(home: &Home, code: &str, to: Option<&str>, how: How) -> Result<Rep
     };
     let _ = tokio::time::timeout(Duration::from_secs(3), node.close()).await;
     Ok(ended)
+}
+
+/// The other device stores the pairing first.
+fn not_stored(error: Error) -> Reply {
+    let again = matches!(error, Error::State(_))
+        .then(|| format!("{error}. The other device may be paired already, so pair again"));
+    let reply = Reply::from(error);
+    match again {
+        Some(again) => reply.with("message", again),
+        None => reply,
+    }
 }
 
 fn nobody_agreed(reason: DeclineReason) -> Reply {

@@ -412,7 +412,10 @@ pub(super) async fn answer(
         Err(Error::KeyChanged(_)) => {
             return control.say(&decline(DeclineReason::Unauthorized)).await;
         }
-        Err(error) => return Err(error),
+        Err(error) => {
+            host.refused(DeclineReason::Internal);
+            return Err(error);
+        }
     };
     host.paired(paired);
     control.say(&Pair::ours(&profile, None, route)).await
