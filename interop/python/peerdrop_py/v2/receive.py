@@ -14,7 +14,7 @@ from iroh import iroh_ffi as iroh
 from .. import peer as shared
 from .. import rules
 from ..rules import UNKNOWN_LENGTH, Declined, ItemFailed, Lost, Malformed
-from . import batch, capability, frames, hello, meet, packed, pair, preview, route, share
+from . import bao, batch, capability, frames, hello, meet, packed, pair, preview, route, share
 from . import token as proofs
 from .fetch import Fetch, outboard_of
 from .manifest import Intake, Invalid, answer
@@ -467,7 +467,8 @@ class Serving:
         if over_a_cap(offer["items"], self.limits):
             return "too_large"
         into = Path(record["target"]) if record else self.into or peer.inbox
-        into.mkdir(parents=True, exist_ok=True)
+        if not self._may_be_granted(token):  # the inbox may itself be a missing grant folder
+            into.mkdir(parents=True, exist_ok=True)
         root = into.resolve()
         take = [
             i
@@ -577,7 +578,10 @@ class Serving:
             if isinstance(grant, Running):
                 running, covered = grant, replace(answering, root=grant.folder.root, grant=grant)
                 try:
-                    return await self._receive(covered, take, first)
+                    reason = await self._receive(covered, take, first)
+                    if reason != "storage_full":
+                        return reason
+                    grant = "free_space"
                 except NotCovered as e:
                     grant = e.why
                 finally:
@@ -613,6 +617,8 @@ class Serving:
             take = [i for i in take if i["id"] in selected]
             if not take:
                 return "user_declined"
+        if not root.exists():
+            root.mkdir(parents=True, exist_ok=True)
         peer._by_person(self.from_id, delivery, known)
         return await self._receive(answering, take, first)
 
@@ -621,16 +627,21 @@ class Serving:
         on = self.peer.receive_grants and self.paired
         return bool(on and not (token or self.number or self.into))
 
+    def _ranges(self, item) -> bool:
+        return self.negotiated.has("bao_ranges") and Fetch.can_take(item)
+
     async def _granted(self, offer, delivery, wanted, take, known) -> tuple:
         """What ended this: "cancelled" by the sender, or else with the answer of `Grants.take`."""
         peer = self.peer
+        needed = sum(i.get("size", 0) for i in take)
+        needed += sum(bao.outboard_len(i["size"]) for i in take if self._ranges(i))
 
         def decide():
             by = known.get("by", "person") if known else "nobody"
             whole = len(wanted) == len(offer["items"])
             every = not known or len(known["items"]) == len(offer["items"])
             local = route.local_now(self.conn)
-            asked = Asked(delivery, wanted, take, whole, every, by, local, peer.free, peer._still_to_write)
+            asked = Asked(delivery, wanted, needed, whole, every, by, local, peer.free, peer._still_to_write)
             return peer.trust.grants.take(self.from_id, asked)
 
         if (grant := decide()) != "not_local":
@@ -689,12 +700,13 @@ class Serving:
         limit = 2**64 - 1 if peer.max_bytes is None else peer.max_bytes
         if total > limit:
             return "too_large"
-        peer._prune_partials(root)
+        if files:
+            peer._prune_partials(root)
         partials = {id: peer._partial(root, self.from_id, delivery, i) for id, i in files.items()}
         starts, parts, fetches = {}, {}, {}
         held = {id: i.get("size", 0) for id, i in files.items()}  # what each file still needs
         for id, item in files.items():
-            if self.negotiated.has("bao_ranges") and Fetch.can_take(item):
+            if self._ranges(item):
                 fetches[id] = fetch = Fetch(item, partials[id])
                 await asyncio.to_thread(fetch.look, not first)
                 held[id] += fetch.outboard_len - fetch.here
@@ -780,12 +792,15 @@ class Serving:
             return frames.HASHING if mute else frames.DATA
 
         key, who, tasks = object(), "done", []
-        peer._room_held[key] = root.stat().st_dev, held
+        if files:  # a proof alone may have no inbox
+            peer._room_held[key] = root.stat().st_dev, held
         try:
             if grant:
                 grant.counted = True
                 if why := grant.gone():
                     raise NotCovered(why)
+                if not route.local_now(self.conn):
+                    raise NotCovered("not_local")
                 grant.sent = True  # nothing waits from here to `accept`
             if first:  # on disk before `accept` leaves, so that a retry matches after a crash
                 peer._remember(self.from_id, delivery, *first, by="grant" if grant else "person")
@@ -876,15 +891,16 @@ class Serving:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             await end_jobs(list(jobs))
-            del peer._room_held[key]
+            peer._room_held.pop(key, None)
             for id, partial in partials.items():
                 # What is left of a pipe can't be used again.
                 if "size" not in files[id] or stops.halt_of(id) == "cancel":
                     partial.unlink(missing_ok=True)
                 if not partial.exists():
                     outboard_of(partial).unlink(missing_ok=True)
-            with suppress(OSError):  # others are in there, or it is gone
-                (root / rules.PARTIALS).rmdir()
+            if files:
+                with suppress(OSError):  # others are in there, or it is gone
+                    (root / rules.PARTIALS).rmdir()
         for id in files.keys() | prove.keys():
             # A cancel wins over a pause (§6.7, rule 1), and a cancel by name is final (§6.7, rule 8).
             paused = results.get(id, {}).get("status") == "paused"

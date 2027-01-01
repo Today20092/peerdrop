@@ -56,7 +56,9 @@ class Played:
         self.grants._write("settings", settings)
         self.grants._write(f"uses-{PEER}", {"v": 1, "last_use_ms": s["last_use_ms"], "uses": uses})
         if "grant" in s:
-            self.grants._write(f"grant-{PEER}", s["grant"] | {"id": "g1", "folder": kept.kept})
+            grant = s["grant"] | {"id": "g1", "folder": kept.kept}
+            grant["paired"] = grant.pop("paired_ms") / 1000
+            self.grants._write(f"grant-{PEER}", grant)
         self.others = trust.Grants(self.home, self.trust)  # as another process
         for delivery in s["running"]:
             trust.Running(self.others, PEER, {}, trust.Folder(self.inbox.resolve()), self.asked(delivery, [], "nobody"))
@@ -83,8 +85,9 @@ class Played:
         s, here = self.s, {item["id"] for item in self.s["record"]["items"]}
         every = not here or here == {item["id"] for item in items}
         free = s.get("free_bytes", trust.UNKNOWN_ROOM)
+        needed = sum(item.get("size", 0) for item in items)
         return trust.Asked(
-            delivery, items, items, True, every, by, s["local_path"] == "now",
+            delivery, items, needed, True, every, by, s["local_path"] == "now",
             lambda root: free, lambda drive: s["still_to_write"],
         )  # fmt: skip
 

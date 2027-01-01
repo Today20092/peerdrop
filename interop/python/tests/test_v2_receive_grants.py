@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 from peerdrop_py import peer as peer_module
-from peerdrop_py.v2 import receive, route, trust
+from peerdrop_py.v2 import bao, receive, route, trust
 from peerdrop_py.v2.pull import fetch
 from peerdrop_py.v2.send import push
 from test_peer import run, statuses
@@ -103,19 +103,34 @@ def not_local(monkeypatch):
     monkeypatch.setattr(route, "kind", lambda address, is_ip: "other_direct")
 
 
-def test_covered_and_not_asked(tmp_path):
+def test_covered_and_not_asked(tmp_path, monkeypatch):
+    marked, mark = [], peer_module.mark
+
+    def record(file):
+        marked.append(file.read_bytes())
+        return mark(file)
+
+    monkeypatch.setattr(peer_module, "mark", record)
+
     async def go():
         async with granted(tmp_path) as (host, guest):
             folder = source(tmp_path, "trip/a.txt").parent
             source(tmp_path, "trip/in/b.txt", b"deep")
             assert statuses(await push(guest.peer, host.link, [folder])) == {"saved"}
             assert dropped(host) == {"trip/a.txt": b"hello", "trip/in/b.txt": b"deep"}
+            assert sorted(marked) == [b"deep", b"hello"]
+            if os.name != "nt":
+                assert all(not f.stat().st_mode & 0o111 for f in host.drop.rglob("*.txt"))
             assert not host.asked and not host.files() and not runs(host)
             [told] = [e for e in host.events if e["event"] == "accepted_by_grant"]
             [end] = [e for e in host.events if e["event"] == "received"]
             assert told["from"] == guest.peer.id and told["into"] == end["into"] == str(host.drop.resolve())
             [use] = uses(host, guest)
             assert use["bytes"] == 9
+            # A proof-only retry needs no ordinary inbox either.
+            again = await push(guest.peer, host.link, [folder], delivery=use["delivery"])
+            assert statuses(again) == {"saved"} and not host.peer.inbox.exists()
+            assert not host.asked and uses(host, guest) == [use]
 
     run(go())
 
@@ -159,7 +174,7 @@ def test_not_covered_asks_and_says_why(tmp_path, what):
                 host.peer.free = lambda root: 2**64  # the system does not say
             elif what == "at_once":
                 other = trust.Grants(host.peer.store.home, host.peer.trust)
-                asked = trust.Asked("d1", [], [], True, True, "nobody", True, lambda _: 1, lambda _: 0)
+                asked = trust.Asked("d1", [], 0, True, True, "nobody", True, lambda _: 1, lambda _: 0)
                 held = trust.Running(other, guest.peer.id, {}, trust.Folder(host.drop.resolve()), asked)
             elif what == "unreadable":
                 (host.grants.folder / f"uses-{guest.peer.id}.json").unlink()
@@ -283,7 +298,7 @@ def test_it_stops_what_runs(tmp_path, monkeypatch, how):
     run(go())
 
 
-@pytest.mark.parametrize("how", ["revoked", "unpaired"])
+@pytest.mark.parametrize("how", ["revoked", "unpaired", "not_local", "free_space"])
 def test_it_ends_just_before_accept(tmp_path, monkeypatch, how):
     """The use is given back, and the person is asked about this same offer. Nobody is, if the pairing
     ended."""
@@ -295,8 +310,13 @@ def test_it_ends_just_before_accept(tmp_path, monkeypatch, how):
             def ends(root, held):
                 if not counted:
                     counted.extend(uses(host, guest))
-                    end = host.grants.revoke if how == "revoked" else host.peer.trust.unpair
-                    end(guest.peer.id)
+                    if how == "not_local":
+                        not_local(monkeypatch)
+                    elif how == "free_space":
+                        host.peer.free = lambda path: 0 if path.samefile(host.drop) else 100
+                    else:
+                        end = host.grants.revoke if how == "revoked" else host.peer.trust.unpair
+                        end(guest.peer.id)
                 return fits(root, held)
 
             host.peer._fits = ends
@@ -305,7 +325,47 @@ def test_it_ends_just_before_accept(tmp_path, monkeypatch, how):
             if how == "unpaired":
                 assert out["declined"] == "unauthorized" and not host.asked and not host.files()
             else:
-                assert statuses(out) == {"saved"} and why(host) == ["revoked"] and len(host.files()) == 1
+                assert statuses(out) == {"saved"} and why(host) == [how] and len(host.files()) == 1
+
+    run(go())
+
+
+@pytest.mark.parametrize("short", [0, 1])
+def test_ranges_leave_room_for_the_verification_file(tmp_path, short):
+    async def go():
+        async with granted(tmp_path) as (host, guest):
+            size = bao.GROUP + 1
+            host.grants.set(must_stay_free=100)
+            host.peer.free = lambda _: 100 + size + bao.outboard_len(size) - short
+            out = await push(guest.peer, host.link, [source(tmp_path, data=b"a" * size)], digests=True)
+            assert statuses(out) == {"saved"}
+            assert why(host) == (["free_space"] if short else [])
+            assert [use["bytes"] for use in uses(host, guest)] == ([] if short else [size])
+
+    run(go())
+
+
+def test_space_drops_below_the_floor_before_accept(tmp_path):
+    async def go():
+        async with granted(tmp_path) as (host, guest):
+            host.grants.set(must_stay_free=100)
+            free = iter([105])
+            host.peer.free = lambda _: next(free, 104)
+            out = await push(guest.peer, host.link, [source(tmp_path)])
+            assert statuses(out) == {"saved"} and why(host) == ["free_space"]
+            assert not uses(host, guest) and not dropped(host)
+
+    run(go())
+
+
+def test_a_missing_grant_folder_is_not_created_to_ask(tmp_path):
+    async def go():
+        async with granted(tmp_path) as (host, guest):
+            host.peer.inbox, host.to_offers = host.drop, "no"
+            host.drop.rmdir()
+            out = await push(guest.peer, host.link, [source(tmp_path)])
+            assert out["declined"] == "user_declined" and why(host) == ["folder"]
+            assert not host.drop.exists()
 
     run(go())
 
@@ -467,7 +527,7 @@ def test_pairing_again_gives_no_grant_back(tmp_path):
 
 def asks(grants, peer, delivery="d1", local=True, **change):
     items = [{"id": "1", "kind": "file", "path": "a", "size": 1}]
-    given: dict = {"new": items, "whole": True, "every": True, "by": "nobody"} | change
+    given: dict = {"needed": 1, "whole": True, "every": True, "by": "nobody"} | change
     return grants.take(
         peer, trust.Asked(delivery, items, local=local, free=lambda _: 100, writing=lambda _: 0, **given)
     )
@@ -489,7 +549,7 @@ import sys
 from pathlib import Path
 from peerdrop_py.v2 import trust
 items = [{"id": "1", "kind": "file", "path": "a", "size": 1}]
-asked = trust.Asked(sys.argv[3], items, items, True, True, "nobody", True, lambda _: 100, lambda _: 0)
+asked = trust.Asked(sys.argv[3], items, 1, True, True, "nobody", True, lambda _: 100, lambda _: 0)
 said = trust.Trust(Path(sys.argv[1])).grants.take(sys.argv[2], asked)
 if isinstance(said, trust.Running):
     said.sent = True
@@ -497,6 +557,27 @@ if isinstance(said, trust.Running):
 print(said, flush=True)
 sys.stdin.read()
 """
+
+
+@pytest.mark.parametrize(
+    "record, change",
+    [("uses", {"uses": {}}), ("uses", {"v": True}), ("settings", {"v": True}), ("grant", {"id": None})],
+)
+def test_unknown_record_values_ask(store, record, change):
+    grants, peer = store
+    name = record if record == "settings" else f"{record}-{peer}"
+    grants._write(name, grants._read(name) | change)
+    assert asks(grants, peer) == "unreadable"
+
+
+def test_pairings_in_the_same_millisecond_are_distinct(store, monkeypatch):
+    grants, peer = store
+    monkeypatch.setattr(trust.time, "time", lambda: 1000.0001)
+    grants.trust.pin(peer, [], "phone")
+    grants.make(peer, grants._read(f"grant-{peer}")["folder"]["path"], "never")
+    monkeypatch.setattr(trust.time, "time", lambda: 1000.0002)
+    grants.trust.pin(peer, [], "phone")
+    assert asks(grants, peer) == "pairing_ended"
 
 
 def test_two_processes_on_one_store_and_a_crash(store):
@@ -524,10 +605,10 @@ def test_two_processes_on_one_store_and_a_crash(store):
 def test_other_processes_hold_their_room(store):
     grants, peer = store
     grants.make(peer, grants._read(f"grant-{peer}")["folder"]["path"], "never")
-    running = asks(trust.Grants(grants.folder.parent, grants.trust), peer, "x1", new=[{"size": 60}])
+    running = asks(trust.Grants(grants.folder.parent, grants.trust), peer, "x1", needed=60)
     assert isinstance(running, trust.Running)
-    assert asks(grants, peer, new=[{"size": 41}]) == "free_space"
-    fits = asks(grants, peer, new=[{"size": 40}])
+    assert asks(grants, peer, needed=41) == "free_space"
+    fits = asks(grants, peer, needed=40)
     assert isinstance(fits, trust.Running)
     fits.release()
     running.release()

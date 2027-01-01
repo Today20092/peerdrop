@@ -132,8 +132,7 @@ DAY = 24 * 60 * 60 * 1000
 GB = 1_000_000_000
 LIMITS = {"files": 500, "file_size": 10 * GB, "daily_deliveries": 20, "daily_bytes": 20 * GB, "at_once": 4}
 SETTINGS = {"v": 1, "paused": False, "must_stay_free": 10 * GB}
-NUMBERS = {"v", "paired_ms", "made_ms", *LIMITS}
-FIELDS = NUMBERS | {"id", "ends", "ended", "revoked", "routes", "folder"}
+FIELDS = {"v", "paired", "made_ms", *LIMITS, "id", "ends", "ended", "revoked", "routes", "folder"}
 UNKNOWN_ROOM = 2**64  # what `peer.free_space` says when the system does not tell
 FAR = 1 << 30  # where a run is locked: Windows lets nobody read a byte that is locked
 UNREADABLE = OSError, ValueError, KeyError, TypeError, AttributeError
@@ -143,10 +142,6 @@ def _now() -> int:
     return time.time_ns() // 1_000_000
 
 
-def _paired_ms(pairing: dict) -> int:
-    return round(pairing["paired"] * 1000)
-
-
 def _check(ok):
     if not ok:
         raise ValueError("not a record that this program knows")
@@ -154,6 +149,11 @@ def _check(ok):
 
 def _count(value) -> bool:
     return type(value) is int and value >= 0
+
+
+def _record(found, fields) -> dict:
+    _check(isinstance(found, dict) and found.keys() == fields and _count(found["v"]) and found["v"] == 1)
+    return found
 
 
 def _born(fd: int) -> int | float | None:
@@ -255,8 +255,8 @@ def refused(folder: Path, states) -> bool:
 
 @dataclass
 class Asked:
-    """An offer as a grant looks at it. `items`: all of it, as they would be applied. `new`: those
-    that may still be written. `whole`: whether the receiver can take every item. `every`:
+    """An offer as a grant looks at it. `items`: all of it, as they would be applied. `needed`: bytes
+    still to write, including temporary files. `whole`: whether the receiver can take every item. `every`:
     whether it names every item of its delivery. `by`: who accepted
     this delivery before, "nobody", "grant" or "person". `local`: whether a local path is open now.
     `free` tells the room on the drive of a folder, and `writing` what this process may still write
@@ -264,7 +264,7 @@ class Asked:
 
     delivery: str
     items: list[dict]
-    new: list[dict]
+    needed: int
     whole: bool
     every: bool
     by: str
@@ -279,12 +279,11 @@ class Running:
 
     def __init__(self, grants: "Grants", peer: str, grant: dict, folder: Folder, asked: Asked):
         self.grants, self.peer, self.grant, self.folder = grants, peer, grant, folder
-        self.delivery, self.use = asked.delivery, None
+        self.asked, self.use = asked, None
         self.sent = False  # whether `accept` may have left: then the use stays
         self.counted = False  # whether `Asked.writing` knows of it
         self.file = grants.folder / f"run-{secrets.token_hex(8)}"
-        size = sum(item["size"] for item in asked.new)
-        about = {"peer": peer, "delivery": self.delivery, "bytes": size, "drive": folder.drive}
+        about = {"peer": peer, "delivery": asked.delivery, "bytes": asked.needed, "drive": folder.drive}
         self.fd = os.open(self.file, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
         try:
             os.write(self.fd, json.dumps(about).encode())
@@ -297,7 +296,7 @@ class Running:
 
     def gone(self) -> str | None:
         """Why the grant does not stand any more (G6), in a word of G3."""
-        return self.grants.gone(self.peer, self.grant)
+        return self.grants.gone(self)
 
     def release(self):
         """It is over. If no `accept` was sent, its use is given back."""
@@ -357,7 +356,7 @@ class Grants(Records):
         if self._read("settings") is None:
             self._write("settings", SETTINGS)
         grant = {
-            "v": 1, "id": secrets.token_hex(8), "paired_ms": _paired_ms(pairing), "made_ms": now,
+            "v": 1, "id": secrets.token_hex(8), "paired": pairing["paired"], "made_ms": now,
             "ends": ends, "ended": False, "revoked": False, "routes": "local", "folder": opened.kept,
             **LIMITS, **limits,
         }  # fmt: skip
@@ -382,7 +381,7 @@ class Grants(Records):
 
     @staticmethod
     def _known_settings(found) -> dict:
-        _check(isinstance(found, dict) and found.keys() == SETTINGS.keys() and found["v"] == 1)
+        _record(found, SETTINGS.keys())
         _check(type(found["paused"]) is bool and _count(found["must_stay_free"]))
         return found
 
@@ -390,12 +389,11 @@ class Grants(Records):
         return self._known_settings(self._read("settings"))
 
     def _uses(self, peer) -> dict:
-        found = self._read(f"uses-{peer}")
-        _check(isinstance(found, dict) and found.keys() == {"v", "last_use_ms", "uses"} and found["v"] == 1)
-        assert found
-        _check(_count(found["last_use_ms"]))
+        found = _record(self._read(f"uses-{peer}"), {"v", "last_use_ms", "uses"})
+        _check(_count(found["last_use_ms"]) and isinstance(found["uses"], list))
         for use in found["uses"]:
             _check(use.keys() == {"delivery", "at_ms", "bytes", "every"})
+            _check(isinstance(use["delivery"], str) and use["delivery"])
             _check(_count(use["at_ms"]) and _count(use["bytes"]) and type(use["every"]) is bool)
         return found
 
@@ -404,11 +402,15 @@ class Grants(Records):
         found = self._read(f"grant-{peer}")
         if found is None:
             return None
-        _check(isinstance(found, dict) and found.keys() == FIELDS and found["v"] == 1)
-        _check(all(_count(found[name]) for name in NUMBERS) and found["routes"] == "local")
+        found = _record(found, FIELDS)
+        _check(isinstance(found["id"], str) and found["id"] and found["routes"] == "local")
+        _check(type(found["paired"]) in (int, float) and _count(found["made_ms"]))
+        _check(all(_count(found[name]) and found[name] for name in LIMITS))
         _check(type(found["ended"]) is bool and type(found["revoked"]) is bool)
         _check(found["ends"] == "never" or _count(found["ends"]))
-        _check(found["folder"].keys() == {"path", "number", "born"})
+        folder = found["folder"]
+        _check(folder.keys() == {"path", "number", "born"} and Path(folder["path"]).is_absolute())
+        _check(_count(folder["number"]) and type(folder["born"]) in (int, float))
         if not found["ended"] and found["ends"] != "never" and found["ends"] <= now:
             found["ended"] = True
             self._write(f"grant-{peer}", found)
@@ -457,24 +459,40 @@ class Grants(Records):
 
     # What a grant decides.
 
-    def _stands(self, peer, grant) -> str | None:
+    def _stands(self, peer, grant, settings) -> str | None:
         """The first word of G3 that holds also for what runs."""
-        if self._settings()["paused"]:
+        if settings["paused"]:
             return "paused"
         if grant["revoked"]:
             return "revoked"
         pairing = self.trust.paired(peer)
-        if not pairing or _paired_ms(pairing) != grant["paired_ms"]:
+        if not pairing or pairing["paired"] != grant["paired"]:
             return "pairing_ended"
         return "ended" if grant["ended"] else None
 
-    def gone(self, peer: str, grant: dict) -> str | None:
+    def _room(self, asked, folder, running, settings, needed) -> bool:
+        room = asked.free(folder.root)
+        still = asked.writing(folder.drive) + sum(
+            run["bytes"] for name, run in running.items()
+            if run["drive"] == folder.drive and not (name in self.own and self.own[name].counted)
+        )  # fmt: skip
+        return room < UNKNOWN_ROOM and room - still - needed >= settings["must_stay_free"]
+
+    def gone(self, run: Running) -> str | None:
         try:
             with self.lock:
-                now = self._grant(peer, _now())
+                now = self._grant(run.peer, _now())
                 _check(now)
                 assert now
-                return self._stands(peer, now) or ("revoked" if now["id"] != grant["id"] else None)
+                settings = self._settings()
+                if why := self._stands(run.peer, now, settings):
+                    return why
+                if now["id"] != run.grant["id"]:
+                    return "revoked"
+                # Just before accept this delivery is already in the receiver's reservations.
+                if not run.sent and not self._room(run.asked, run.folder, self._running(), settings, 0):
+                    return "free_space"
+                return None
         except UNREADABLE:
             return "unreadable"
 
@@ -494,7 +512,7 @@ class Grants(Records):
             return None
         self._locks_out()
         settings, uses, running = self._settings(), self._uses(peer), self._running()
-        if why := self._stands(peer, grant):
+        if why := self._stands(peer, grant, settings):
             return why
         if now < max(grant["made_ms"], uses["last_use_ms"]):
             return "clock"
@@ -523,13 +541,7 @@ class Grants(Records):
             return "folder"
         run = None
         try:
-            room = asked.free(folder.root)
-            new = sum(item["size"] for item in asked.new)
-            still = asked.writing(folder.drive) + sum(
-                run["bytes"] for name, run in running.items()
-                if run["drive"] == folder.drive and not (name in self.own and self.own[name].counted)
-            )  # fmt: skip
-            if room >= UNKNOWN_ROOM or room - still - new < settings["must_stay_free"]:
+            if not self._room(asked, folder, running, settings, asked.needed):
                 return "free_space"
             if not asked.local:
                 return "not_local"
@@ -538,12 +550,13 @@ class Grants(Records):
                 use = {"delivery": asked.delivery, "at_ms": now, "bytes": size, "every": asked.every}
                 self._write(f"uses-{peer}", uses | {"last_use_ms": now, "uses": [*counting, use]})
                 run.use = use
-            taken, run, folder = run, None, None
-            return taken
-        finally:
+            return run
+        except BaseException:
             if run:
                 run.release()
-            elif folder:
+            raise
+        finally:
+            if not run:
                 folder.close()
 
     def _folder(self, kept, items) -> Folder | None:
