@@ -1,0 +1,14 @@
+[workspace]
+
+[package]
+name = "kdeconnect-trial"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+openssl = "0.10"
+serde_json = "1"
+
+[profile.release]
+strip = true

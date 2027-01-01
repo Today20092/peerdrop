@@ -1,10 +1,10 @@
 # Apps that could get an adapter
 
-Try these two next:
+Next trials:
 
-1. **KDE Connect.** It has a [written protocol](https://invent.kde.org/network/kdeconnect-meta/-/blob/master/protocol.md)
-   with a version number, and there is an MIT Rust library to try. It is on Linux desktops
-   and Android. Moderate work: an adapter has to pair before it sends.
+1. **KDE Connect.** [The Linux trial](../../interop/kdeconnect/README.md) found gaps in
+   the written protocol and the MIT Rust library. [Check the pairing digits and file
+   transfers on Android](../../interop/kdeconnect/README.md#android-test-plan-not-run).
 2. **Quick Share.** It reaches the most people, as Android has it built in. Google publishes
    [message definitions](https://github.com/google/nearby/blob/main/sharing/proto/wire_format.proto).
    It is second because the trial still relies on reverse-engineered behaviour and needs a real phone.
@@ -22,6 +22,7 @@ of users. The rule for adding an app is in [adapter crates](adapter-crates.md#fi
 | [sendme](https://github.com/n0-computer/sendme) | iroh blobs, ticket | Not checked | Apache-2.0 OR MIT | [iroh-blobs](https://github.com/n0-computer/iroh-blobs) | 1.3k, v0.37.3, 2026-12-11 | `peerdrop-sendme` | Built |
 | [Magic Wormhole](https://github.com/magic-wormhole/magic-wormhole) | Code, mailbox server, direct or relayed TCP | [Yes](https://github.com/magic-wormhole/magic-wormhole-protocols) | MIT | [magic-wormhole.rs](https://github.com/magic-wormhole/magic-wormhole.rs) (EUPL-1.2) | 23.2k, release not checked | `peerdrop-wormhole` | Built |
 | [AlterSend](https://github.com/denislupookov/altersend) | Hyperswarm (Pear stack) | No | Apache-2.0 | [peeroxide](https://github.com/Rightbracket/peeroxide) for the connection only | 3.0k, v2.2.0, 2027-01-01 | None | Trial, [#561](https://github.com/Today20092/peerdrop/issues/561) |
+| [KDE Connect](https://invent.kde.org/network/kdeconnect-kde) ([Android](https://github.com/KDE/kdeconnect-android), [GSConnect](https://github.com/GSConnect/gnome-shell-extension-gsconnect)) | UDP discovery, TLS over TCP, pairing | [Yes, version 8](https://invent.kde.org/network/kdeconnect-meta/-/blob/master/protocol.md) | GPL (Android: GPL-2.0) | [kdeconnect-proto](https://codeberg.org/nifou/kdeconnect-rs) 0.2.1, MIT, drops file size and port | Desktop mirror 4.3k, tag v26.12.0 | None | Wait for Android. [Linux trial](../../interop/kdeconnect/README.md) ([#564](https://github.com/Today20092/peerdrop/issues/564)) |
 
 ## Apps that may already work with an adapter
 
@@ -40,7 +41,6 @@ Only a test with the real program proves this.
 
 | App | Speaks | Protocol document | Licence | Rust library | Stars, last release | Next, and why |
 | --- | --- | --- | --- | --- | --- | --- |
-| [KDE Connect](https://invent.kde.org/network/kdeconnect-kde) ([Android](https://github.com/KDE/kdeconnect-android), [GSConnect](https://github.com/GSConnect/gnome-shell-extension-gsconnect)) | UDP discovery, TLS over TCP, pairing | [Yes, version 8](https://invent.kde.org/network/kdeconnect-meta/-/blob/master/protocol.md) | GPL (Android: GPL-2.0) | [kdeconnect-proto](https://codeberg.org/nifou/kdeconnect-rs) 0.2.1, MIT; not tried | Desktop mirror 4.3k, tag v26.12.0 | Trial: written protocol |
 | Quick Share: [NearDrop](https://github.com/grishka/NearDrop), [rquickshare](https://github.com/Martichou/rquickshare), [Packet](https://github.com/nozwock/packet) and Android itself | On a shared network, mDNS and TCP with Bluetooth for discovery | Google's message definitions above and [NearDrop's reverse-engineered notes](https://github.com/grishka/NearDrop/blob/master/PROTOCOL.md) | NearDrop Unlicense; rquickshare and Packet GPL-3.0 | rquickshare's `rqs_lib` is [in its repository](https://github.com/Martichou/rquickshare/tree/master/core_lib); its GPL rules it out for our crates | NearDrop 6.4k, v2.2.2, 2026-09-19; rquickshare 3.7k, v0.11.5, 2025-02-23; Packet 1.2k, 0.7.3, 2026-10-02 | Trial: most people reached |
 | [Warpinator](https://github.com/linuxmint/warpinator) ([Android, unofficial](https://github.com/slowscript/warpinator-android)) | gRPC on the local network, group code | No prose; the [`.proto` file](https://github.com/linuxmint/warpinator/blob/master/src/warp.proto) only adds to itself | GPL-3.0 | None found | 1.6k, master.mint27, 2026-12-14 | Trial later: steady, fewer people |
 | [croc](https://github.com/schollz/croc) | Code, relay, direct WireGuard (Tailscale) streams | None found for live transfers | MIT | None found | 41.3k, v11.7.5, 2026-12-21 | Wait: no document, and it changes fast. A Rust app cannot bundle its Go code as a crate; a [helper program](local-adapters.md) can run it |
