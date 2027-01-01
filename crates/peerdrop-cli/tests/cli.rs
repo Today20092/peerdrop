@@ -2614,7 +2614,7 @@ fn doctor_says_what_to_do_about_a_damaged_key_and_not_where_it_is() {
     let (code, reply) = a.run(&["doctor", "--local"]);
     assert_eq!((code, &reply["reason"]), (1, &"io".into()), "{reply}");
     let message = reply["message"].as_str().unwrap();
-    for part in ["`key`", "backup", "pair"] {
+    for part in ["`key`", "has not moved", "full backup", "new home", "pair"] {
         assert!(message.contains(part), "{reply}");
     }
     let home = a.path("home").display().to_string();

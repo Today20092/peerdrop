@@ -457,11 +457,11 @@ fn read_key(dir: &Path) -> Result<Option<KeyFile>> {
 
 /// `doctor` shows this too, so it does not say where the home is.
 fn damaged() -> Reply {
-    let message = "the file `key` in the PeerDrop home is damaged. It held the identity of this \
-                   home, or said where the system's store has it. Put the file back from a \
-                   backup to get the identity back. Without it, only a person should decide to \
-                   remove the file: that makes a new identity, and paired devices have to pair \
-                   again";
+    let message = "the file `key` in the PeerDrop home is damaged. It held the identity key or \
+                   pointed to it in the system's store. Restore it from a backup of this home \
+                   only if the key has not moved since that backup. Otherwise keep this home intact \
+                   and restore a full backup in a separate folder, or start in a new home and \
+                   pair again";
     Reply::fail(Exit::Failed, "io", message)
 }
 
