@@ -487,7 +487,7 @@ def benches() -> bool:
 def python_unit_tests() -> bool:
     # A test that hangs names itself, writes its stack and fails. A hang outside a test ends at the limit.
     hangs = ("-o", "faulthandler_timeout=240", "-o", "faulthandler_exit_on_timeout=true")
-    tests = ("uv", "run", "--frozen", "pytest", "-q", "-rs", "-n", "8", *hangs)
+    tests = ("uv", "run", "--frozen", "pytest", "-q", "-rsf", "-n", "8", *hangs)
     return step("python tests", *tests, cwd=PYTHON, env={"PEERDROP_CLI": ""}, shown=30, limit=15 * 60)
 
 

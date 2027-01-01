@@ -161,6 +161,56 @@ def test_a_stop_during_the_last_save_loses_nothing(tmp_path, monkeypatch, at):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("paused", [False, True])
+def test_a_save_that_the_disk_refused_is_not_tried_again(tmp_path, monkeypatch, paused):
+    """The disk may say yes the second time, and the bytes are gone all the same."""
+    holder = room.Room(tmp_path / "h")
+    holder.open(room.Totals(2**30, 4, 2**20))
+    now = holding.now_ms()
+
+    async def run():
+        with (tmp_path / "source").open("w+b") as f:
+            f.write(b"x" * 1000)
+            f.flush()
+            _, _, id, ask, _ = setup(tmp_path / "s", f)
+        size = ask["sealed_bytes"]
+        raw = b"s" * size
+        item = {"id": "0", "kind": "file", "path": "0", "size": size}
+        marked = {"delivery_id": ask["upload_id"], "x-peerdrop-hold": id, "items": [item]}
+
+        async def yes(_):
+            return room.Answer("yes")
+
+        def free():
+            return 2**40
+
+        reply, _ = await holder.answer(ask, H, S, "127.0.0.1", yes, free, lambda: now)
+        assert reply and reply["state"] == "reserved"
+        with upload.stage(holder, H, S, ask, marked, free, lambda: now) as writer:
+            loop, fsync, refused = asyncio.get_running_loop(), os.fsync, []
+
+            def refuses(fd):
+                if fd == writer.file.fileno() and not refused:
+                    refused.append(True)
+                    if paused:
+                        loop.call_soon_threadsafe(taking.cancel)
+                        sleep(0.05)
+                    raise OSError("bad disk")
+                fsync(fd)
+
+            monkeypatch.setattr(os, "fsync", refuses)
+            stream = Stream(raw + blake3(raw).digest())
+            taking = asyncio.create_task(writer.receive(Header("t", "0", 0, size), stream, item, None))
+            with pytest.raises((OSError, asyncio.CancelledError)):  # which one depends on when the pause lands
+                await taking
+        [placed] = holder._load()[1]
+        assert refused and placed["offset"] == 0 and "digest" not in placed
+        with upload.stage(holder, H, S, ask, marked, free, lambda: now) as writer:
+            assert writer.path.stat().st_size == 0  # so what was refused is written again, not read back
+
+    asyncio.run(run())
+
+
 def test_upload_and_commit(tmp_path, monkeypatch):
     async def run():
         with (tmp_path / "source").open("w+b") as f:
