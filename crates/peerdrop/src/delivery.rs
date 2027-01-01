@@ -128,6 +128,10 @@ pub(crate) struct Record {
     /// The digest of the items, of a delivery that came in pages (v2 §6.5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) snapshot: Option<String>,
+    /// A receive grant accepted it, and no person did. A program that does not
+    /// know this drops it, and then it counts as a person's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) by_grant: bool,
     /// In the order of their ids, so that each one is found at once.
     items: Vec<Kept>,
 }
@@ -888,6 +892,7 @@ impl State {
                     scope,
                     answered: false,
                     snapshot,
+                    by_grant: false,
                     items: items
                         .iter()
                         .map(|item| Kept {
