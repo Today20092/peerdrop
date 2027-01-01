@@ -597,7 +597,9 @@ Unless you bind to loopback or pass `--no-port-mapping`, the relay asks the rout
 
 If a rule already sends the TCP port elsewhere, is disabled or limits who can connect, PeerDrop leaves it alone and reports `router_port_taken`. It also leaves temporary rules from other programs alone. A permanent rule that already forwards the port here for everyone can stay in place.
 
-Over UPnP the router lends the port for an hour, and the relay renews that every half hour. When the relay stops, it removes the entry it made if the address, gateway and rule still match. After a crash the entry ends by itself within the hour. Some routers know only entries without an end. There it stays after a crash until you remove it in the router. Look for "peerdrop relay". After a crash the next run goes on with its old entry. If this machine has a new address, the old entry counts as taken. Wait an hour or remove it in the router.
+Over UPnP the router lends the port for an hour, and the relay renews it every half hour. When the relay stops, it removes the entry it made if the address, gateway and rule still match.
+
+After a crash, the relay can reuse a temporary rule that still points here and has the full name "peerdrop relay". If the router shortened or dropped that name, or this machine changed address, the port counts as taken. Wait up to an hour for the rule to expire or check its ports and destination in the router before removing it. Some routers support only permanent rules. These stay after a crash until you remove them.
 
 `port_mapping` in `relay status` is `lost` when the relay cannot renew the rule. It tries again every minute. If the local address or gateway changed, restart the relay. A conflicting rule gives `router_port_taken`. Then the relay runs on but stops asking for the port.
 

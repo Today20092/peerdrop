@@ -173,6 +173,10 @@ impl Opened {
                     return Ok(Holder::Other);
                 }
                 let shown = entry.port_mapping_description;
+                // A replacement may arrive before the first successful read.
+                if self.name.is_none() && !NAME.starts_with(&shown) {
+                    return Ok(Holder::Other);
+                }
                 let same = *self.name.get_or_insert_with(|| shown.clone()) == shown;
                 return Ok(if same || (!self.made && entry.lease_duration == 0) {
                     Holder::Us(entry.lease_duration)
@@ -640,6 +644,20 @@ mod tests {
             assert_eq!(asked.err(), Some(Why::Closed));
             assert_eq!(fake.changes(), ["add", "delete"], "no orphan stays");
         }
+        // A replacement can arrive before we get to read the new entry.
+        let fake = Fake::new(vec![]).await;
+        let (mut opened, _) = fake.route().open(TCP, 443, 7443).await.unwrap();
+        assert_eq!(fake.changes(), ["add"]);
+        {
+            let mut told = fake.told.lock().unwrap();
+            told.entries.clear();
+            told.loses_read = true;
+        }
+        assert_eq!(opened.renew().await, Err(Why::Closed));
+        fake.told.lock().unwrap().entries[0].name = "manual".into();
+        opened.close().await;
+        assert_eq!(fake.changes(), ["add"]);
+
         let fake = Fake::new(vec![]).await;
         fake.told.lock().unwrap().leads_to = Some(OTHER.0);
         let asked = fake.route().open(TCP, 443, 7443).await;
