@@ -149,6 +149,10 @@ class Lock:
 _locks: dict[str, Lock] = {}  # by home: those of one process have to know of each other
 
 
+def lock_of(home: Path) -> Lock:
+    return _locks.setdefault(os.path.realpath(home), Lock(home))
+
+
 def whole(step):
     """Makes `step`, a method of `Records`, one step for every task, thread and process. Nothing in it
     may wait for another task or call the app."""
@@ -169,7 +173,7 @@ class Records:
 
     def __init__(self, home: Path):
         self.folder = home / self.kind
-        self.lock = _locks.setdefault(os.path.realpath(home), Lock(home))
+        self.lock = lock_of(home)
 
     def _read(self, name) -> dict | None:
         if not self.folder.is_dir():

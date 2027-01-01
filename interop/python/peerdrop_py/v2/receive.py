@@ -523,7 +523,7 @@ class Serving:
         if not self.negotiated.has("token"):
             raise Declined("token_invalid")  # never read as a request without it (§4.3)
         # shortcut: the store goes by the v1 id, so this reads every token.
-        records = [lines[0] for lines in peer.store.all("tokens") if lines]
+        records = [lines[0] for lines in peer.store.all("tokens") if lines and "token" in lines[0]]
         known = {proofs.token_id(rules.token_secret(r["token"])): r for r in records}
         record = known.get(auth["token_id"])
         if not record:
@@ -533,17 +533,19 @@ class Serving:
         mac = proofs.of_message(secret, challenge, peer.id, self.from_id, *of)
         if not rules.same_mac(mac, auth["mac"]):
             raise Declined("token_invalid")
-        holder = record.get("peer")
-        if record.get("first_peer"):
-            key = rules.token_id(secret)
+        holder, key = record.get("peer"), rules.token_id(secret)
+        if not record.get("first_peer"):
+            peer._admit(record, message["type"], theirs=holder in (None, self.from_id))
+            return key, record
+        with peer.store.lock:  # of two first peers one wins, in all processes
             lines = peer.store.read("tokens", key)
             if not lines:
                 raise Declined("token_invalid")
             holder = next((line["holder"] for line in lines[1:] if "holder" in line), None)
-        peer._admit(record, message["type"], theirs=holder in (None, self.from_id))
-        if record.get("first_peer") and holder is None:
-            peer.store.append("tokens", rules.token_id(secret), {"holder": self.from_id})
-        return rules.token_id(secret), record
+            peer._admit(record, message["type"], theirs=holder in (None, self.from_id))
+            if holder is None:
+                peer.store.append("tokens", key, {"holder": self.from_id})
+        return key, record
 
     async def _answer(self, offer, take, root, token, delivery, spend) -> str | None:
         """Answers an offer whose turn has come. `spend` spends a use of `token`."""

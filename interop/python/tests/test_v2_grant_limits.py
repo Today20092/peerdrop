@@ -2,11 +2,14 @@
 
 import asyncio
 import io
+import threading
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from peerdrop_py import peer, rules
+from peerdrop_py.v2.code import Lock
 from peerdrop_py.v2.send import push
 from test_peer import run
 from test_v2_pair import Device
@@ -248,3 +251,63 @@ def test_bytes_of_a_pipe_are_counted_before_they_are_kept(tmp_path, monkeypatch)
             assert counted and min(counted) >= 4
 
     run(go())
+
+
+def elsewhere(store, token, monkeypatch, write):
+    """Another process revokes `token` once this one is about to `write`. It may have to wait.
+    Gives what waits for its end."""
+    other = peer.Store(store.home)
+    other.lock = Lock(store.home)  # its own, as in another process
+    there = SimpleNamespace(store=other, _stop=lambda _: asyncio.Event())
+    revoking = threading.Thread(target=peer.Peer.revoke, args=(there, token))
+    real = getattr(store, write)
+
+    def slow(kind, *args):
+        if kind == "tokens" and revoking.ident is None:
+            revoking.start()
+            revoking.join(0.3)
+        real(kind, *args)
+
+    monkeypatch.setattr(store, write, slow)
+
+    def done():
+        assert revoking.ident, f"nothing was written with {write}"
+        revoking.join()
+
+    return done
+
+
+@pytest.mark.parametrize(
+    "limits, write", [({"max_uses": 9}, "append"), ({"max_uses": 9}, "rewrite"), ({"first_peer": True}, "append")]
+)
+def test_a_token_that_another_process_revokes_stays_revoked(tmp_path, monkeypatch, limits, write):
+    async def go():
+        async with paired(tmp_path) as (host, guest):
+            monkeypatch.setattr(peer, "KEPT_USES", 0)  # so that one use rewrites the file
+            store = host.peer.store
+            grant, other = invitation(host, **limits), invitation(host, max_uses=8)
+            token = rules.token_id(rules.token_secret(grant.token))
+            done = elsewhere(store, token, monkeypatch, write)
+            await push(guest.peer, grant, text="first")
+            done()
+            assert not store.file("tokens", token).exists()
+            assert (await push(guest.peer, grant, text="second")).get("declined") == "token_invalid"
+            store.append("tokens", "left by an older version", {"use": ["p", "d"], "sizes": {}})
+            result = await push(guest.peer, other, text="third")
+            assert [item["status"] for item in result["items"]] == ["saved"]
+
+    run(go())
+
+
+def test_bytes_counted_on_arrival_do_not_bring_a_revoked_token_back(tmp_path, monkeypatch):
+    store = peer.Store(tmp_path)
+    store.append("tokens", "t", {"max_total_bytes": 9})
+    one = peer.Peer.__new__(peer.Peer)  # its store alone, with no endpoint
+    one.store, one._uses_held, one._bytes_held = store, {}, {}
+    done = elsewhere(store, "t", monkeypatch, "append")
+    with one._counting("t", "p", "d", "a") as count:
+        count(1)
+        done()
+        with pytest.raises(rules.ItemFailed, match="not_saved"):
+            count(9)
+    assert not store.file("tokens", "t").exists()

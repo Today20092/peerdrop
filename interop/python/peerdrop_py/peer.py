@@ -17,7 +17,7 @@ import traceback
 import warnings
 import weakref
 from collections import Counter
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -29,7 +29,7 @@ from . import rules
 from .rules import Declined, ItemFailed, Lost, Malformed
 from .v2 import frames as v2
 from .v2 import route
-from .v2.code import Codes
+from .v2.code import Codes, lock_of
 from .v2.holding import Holding
 from .v2.room import Answer, Placements
 from .v2.session import race
@@ -492,6 +492,8 @@ class Store:
         self.home = home
         # Also on Windows this keeps other users out, with all that is made in it.
         home.mkdir(0o700, parents=True, exist_ok=True)
+        # Held around each step that changes a token's file, by every process on this home.
+        self.lock = lock_of(home)
 
     def file(self, kind, key) -> Path:
         return self.home / kind / f"{short_hash(key)}.jsonl"
@@ -503,7 +505,12 @@ class Store:
             f.write("\n" + json.dumps(value))
 
     def read(self, kind, key) -> list:
-        return self._lines(self.file(kind, key))
+        with self._reading(kind):
+            return self._lines(self.file(kind, key))
+
+    def _reading(self, kind):
+        """Windows deletes no file that another process has open, and a revoked token has to go."""
+        return self.lock if kind == "tokens" else nullcontext()
 
     def rewrite(self, kind, key, values):
         """Replaces the record whole: a crash leaves the old one or the new one."""
@@ -517,7 +524,8 @@ class Store:
         self.file(kind, key).unlink(missing_ok=True)
 
     def all(self, kind) -> list[list]:
-        return [self._lines(f) for f in (self.home / kind).glob("*.jsonl")]
+        with self._reading(kind):
+            return [self._lines(f) for f in (self.home / kind).glob("*.jsonl")]
 
     def prune(self, kind, keep: int, spared=frozenset()):
         files = [f for f in (self.home / kind).glob("*.jsonl") if f not in spared]
@@ -861,7 +869,8 @@ class Peer:
 
     def revoke(self, token: str):
         """Ends a token at once, with what runs on it."""
-        self.store.file("tokens", token).unlink(missing_ok=True)
+        with self.store.lock:
+            self.store.file("tokens", token).unlink(missing_ok=True)
         self._stop(token).set()
 
     async def serve(self):
@@ -971,7 +980,7 @@ class Peer:
             raise Declined("unauthorized")
         auth = message["auth"]
         lines = self.store.read("tokens", auth["token_id"])
-        if challenge is None or not lines:
+        if challenge is None or not lines or "token" not in lines[0]:
             raise Declined("token_invalid")
         record = lines[0]
         secret = rules.token_secret(record["token"])
@@ -1017,25 +1026,27 @@ class Peer:
         def count(n):
             nonlocal booked, came
             if came + n > booked:
-                if not self.store.read("tokens", token):
-                    raise ItemFailed("not_saved")  # revoked meanwhile
-                folded, uses = self._spent(token)
-                spent = folded["bytes"] + sum(sum(paid.values()) for paid in uses.values())
-                left, more = budget - spent - self._bytes_held.get(token, 0), came + n - booked
-                if more > left:
-                    raise ItemFailed("too_large")
-                booked += max(more, min(STEP, left))
-                self.store.append("tokens", token, {"use": key, "sizes": {id: booked}})
-                self._fold(token)
+                with self.store.lock:
+                    folded, uses = self._spent(token)
+                    spent = folded["bytes"] + sum(sum(paid.values()) for paid in uses.values())
+                    left, more = budget - spent - self._bytes_held.get(token, 0), came + n - booked
+                    booking = booked + max(more, min(STEP, left))
+                    # A revoked token has no lines left, so it says so before anything is too large.
+                    if not self.store.read("tokens", token):
+                        raise ItemFailed("not_saved")
+                    if more > left:
+                        raise ItemFailed("too_large")
+                    self._note_use(token, key, {id: booking})
+                booked = booking
             came += n
 
         try:
             yield count
         finally:
             # What was booked ahead comes back. After a crash it stays counted, never too little.
-            if booked > max(before, came) and self.store.read("tokens", token):
+            if booked > max(before, came):
                 with suppress(OSError):
-                    self.store.append("tokens", token, {"use": key, "sizes": {id: max(before, came)}})
+                    self._note_use(token, key, {id: max(before, came)})
 
     @contextmanager
     def _use(self, token, record, peer, delivery, items=()):
@@ -1073,12 +1084,12 @@ class Peer:
 
         def spend(accepted=None):
             nonlocal reserved
-            if not self.store.read("tokens", token):
-                raise Declined("token_invalid")  # revoked meanwhile
             selected = sizes if accepted is None else {i: sizes[i] for i in accepted if i in sizes}
-            if key not in self._spent(token)[1] or selected:
-                self.store.append("tokens", token, {"use": key, "sizes": selected})
-                self._fold(token)
+            with self.store.lock:
+                if not self.store.read("tokens", token):
+                    raise Declined("token_invalid")  # revoked meanwhile
+                if key not in self._spent(token)[1] or selected:
+                    self._note_use(token, key, selected)
             self._bytes_held[token] -= reserved
             reserved = 0
 
@@ -1093,9 +1104,16 @@ class Peer:
             if not held:
                 del self._bytes_held[token]
 
+    def _note_use(self, token, key, sizes):
+        """Writes a use down, unless the token is gone: a line would bring its file back."""
+        with self.store.lock:
+            if self.store.read("tokens", token):
+                self.store.append("tokens", token, {"use": key, "sizes": sizes})
+                self._fold(token)
+
     def _fold(self, token):
         """Keeps the token's file small (§8): past KEPT_USES lines, the oldest uses become counts.
-        A retry of a folded use is charged again, which errs on the safe side."""
+        A retry of a folded use is charged again, which errs on the safe side. Under the store's lock."""
         lines = self.store.read("tokens", token)
         if sum("use" in line for line in lines) <= 2 * KEPT_USES:
             return
