@@ -1,29 +1,11 @@
-use std::sync::{Arc, Mutex};
-
 use iroh::SecretKey;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use super::*;
 use crate::v2::relays::{Body, ROLE_RELAY};
-
-/// Names that lead nowhere real. Each volunteer listens on 127.0.0.1.
-pub(super) struct Elsewhere {
-    pub(super) now: u64,
-    pub(super) names: HashMap<String, Vec<IpAddr>>,
-    pub(super) root: CertificateDer<'static>,
-    /// Every name that was looked up.
-    looked_up: Mutex<Vec<String>>,
-}
-
-impl Elsewhere {
-    pub(super) fn resolve(&self, name: &str) -> Vec<IpAddr> {
-        self.looked_up.lock().unwrap().push(name.to_owned());
-        self.names.get(name).cloned().unwrap_or_default()
-    }
-}
 
 const NOW: u64 = 1_766_102_400 + 300;
 const OWN: [u8; 32] = [7; 32];
@@ -274,10 +256,10 @@ impl Ring {
             });
         }
         let test = Some(Elsewhere {
-            now: NOW,
-            names,
+            clock: Some((NOW, Instant::now())),
+            names: Some(names),
             root,
-            looked_up: Mutex::default(),
+            looked_up: Arc::default(),
         });
         let volunteers = Volunteers::within(&entries, World { test });
         assert_eq!(volunteers.entries.len(), entries.len());
@@ -309,9 +291,9 @@ impl Ring {
 #[tokio::test]
 async fn expired_entries_are_skipped_when_reusing_a_list() {
     let mut ring = Ring::of(vec![says(&hints("a=1.2.3.4:4000"))]).await;
-    ring.volunteers.world.test.as_mut().unwrap().now = NOW + 7199;
+    ring.volunteers.world.test.as_mut().unwrap().clock = Some((NOW + 7199, Instant::now()));
     assert!(ring.find().await.is_ok());
-    ring.volunteers.world.test.as_mut().unwrap().now += 1;
+    ring.volunteers.world.test.as_mut().unwrap().clock = Some((NOW + 7200, Instant::now()));
     assert_eq!(ring.find().await.unwrap_err(), MeetError::NotFound);
     assert_eq!(ring.asked(), [0]);
 }
@@ -425,11 +407,20 @@ async fn crowded_without_a_hint_asks_for_a_new_code() {
 
 #[test]
 fn nothing_that_is_shown_holds_a_part_of_a_code() {
-    use MeetError::*;
+    use MeetError as E;
     let code = Code::parse_ring("417-829-361-abandon-zebra-useful").unwrap();
     assert_eq!(format!("{code:?}"), "Code(361-***)");
     for error in [
-        BadCode, Crowded, NotFound, TwoDevices, BadHint, OneNetwork, NotAllowed, LastingKey,
+        E::BadCode,
+        E::Crowded,
+        E::NotFound,
+        E::TwoDevices,
+        E::BadHint,
+        E::OneNetwork,
+        E::NotAllowed,
+        E::LastingKey,
+        E::NoWay,
+        E::TooFewVolunteers,
     ] {
         let shown = format!("{error:?} {error}");
         assert!(!shown.contains(|c: char| c.is_ascii_digit()), "{shown}");
@@ -474,13 +465,21 @@ async fn a_hint_that_leads_home_is_refused() {
         let mut ring = Ring::of(vec![says(&hints(way))]).await;
         let leads = leads.iter().map(|ip| ip.parse().unwrap()).collect();
         let world = ring.volunteers.world.test.as_mut().unwrap();
-        world.names.insert("relay.example".into(), leads);
+        world
+            .names
+            .as_mut()
+            .unwrap()
+            .insert("relay.example".into(), leads);
         assert_eq!(ring.find().await.unwrap_err(), MeetError::BadHint, "{way}");
     }
     let mut ring = Ring::of(vec![says(&hints("r=https://relay.example/"))]).await;
     let world = ring.volunteers.world.test.as_mut().unwrap();
     let leads = vec!["1.2.3.4".parse().unwrap()];
-    world.names.insert("relay.example".into(), leads);
+    world
+        .names
+        .as_mut()
+        .unwrap()
+        .insert("relay.example".into(), leads);
     assert!(ring.find().await.is_ok());
 }
 
@@ -489,7 +488,11 @@ async fn a_volunteer_at_an_address_that_is_not_public_is_never_reached() {
     let mut ring = Ring::of(vec![says(&hints("a=1.2.3.4:4000"))]).await;
     let world = ring.volunteers.world.test.as_mut().unwrap();
     let leads = vec!["5.6.7.8".parse().unwrap(), "10.0.0.1".parse().unwrap()];
-    world.names.insert("v0.example".into(), leads);
+    world
+        .names
+        .as_mut()
+        .unwrap()
+        .insert("v0.example".into(), leads);
     assert_eq!(ring.find().await.unwrap_err(), MeetError::NotFound);
     assert_eq!(ring.asked(), [] as [usize; 0]);
 }
@@ -555,4 +558,212 @@ async fn a_node_refuses_before_it_asks() {
         node.close().await;
     }
     assert_eq!(ring.asked(), [] as [usize; 0]);
+}
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+fn held() -> Value {
+    json!({ "type": "x-rendezvous_held", "seconds": 60 })
+}
+
+fn home() -> Link {
+    let mut link = Link::new(PEER.to_owned(), Mode::Push);
+    link.addrs = ["192.168.1.4:1", "1.2.3.4:1"]
+        .map(|at| at.parse().unwrap())
+        .into();
+    link
+}
+
+impl Ring {
+    async fn show(&self, state: &State, lifetime: Duration) -> Result<Shown, MeetError> {
+        self.volunteers.show(&home(), state, &OWN, lifetime).await
+    }
+
+    /// Every body that arrived with this type, in order.
+    fn bodies(&self, kind: &str) -> Vec<Value> {
+        let heard = self.heard.lock().unwrap();
+        let bodies = heard.iter().map(|(_, request)| {
+            let (_, body) = request.split_once("\r\n\r\n").unwrap();
+            serde_json::from_str::<Value>(body).unwrap()
+        });
+        let kind = format!("x-rendezvous_{kind}");
+        bodies
+            .filter(|body| body["type"] == kind.as_str())
+            .collect()
+    }
+}
+
+fn memory() -> State {
+    State::new(crate::state::Memory::default())
+}
+
+#[test]
+fn a_hint_holds_only_what_others_may_see() {
+    let mut link = home();
+    link.relays = [
+        "https://a.example/",
+        "https://10.0.0.1/",
+        "https://b.example./",
+        "https://c.example/",
+    ]
+    .map(str::to_owned)
+    .into();
+    link.lan_tcp = vec!["1.2.3.4:5".parse().unwrap()];
+    link.hosts = vec!["nas.example:4000".into()];
+    let text = write_hint(&link, public).unwrap();
+    let hint = read_hint(&text, public).unwrap();
+    assert_eq!(hint.relays, ["https://a.example/", "https://b.example./"]);
+    assert_eq!(hint.addrs, ["1.2.3.4:1".parse().unwrap()]);
+    link.addrs = vec!["1.2.3.4:4000".parse().unwrap(); 99];
+    assert!(super::link::is_hint(&write_hint(&link, public).unwrap()));
+    link.relays.clear();
+    link.addrs = vec!["192.168.1.4:1".parse().unwrap()];
+    assert_eq!(write_hint(&link, public), None);
+}
+
+/// An owner may put a password for the relay into its address.
+#[tokio::test]
+async fn no_volunteer_hears_a_secret_in_the_address_of_a_relay() {
+    let ring = Ring::of(vec![says(&held()); 5]).await;
+    let mut link = home();
+    link.relays = [
+        "https://a.example/?token=made-up",
+        "https://a.example?token=made-up",
+        "https://made-up:made-up@a.example/",
+        "https://a.example/#made-up",
+        "https://a.example/made-up",
+        "https://b.example/",
+    ]
+    .map(str::to_owned)
+    .into();
+    let shown = ring.volunteers.show(&link, &memory(), &OWN, MINUTE).await;
+    shown.unwrap().close().await;
+    let registered = ring.bodies("register");
+    assert_eq!(registered.len(), HOLDERS);
+    for body in &registered {
+        let hint = read_hint(text(&body["hint"]), public).unwrap();
+        assert_eq!(hint.relays, ["https://b.example/"]);
+    }
+    let heard = ring.heard.lock().unwrap();
+    assert!(heard.iter().all(|(_, all)| !all.contains("made-up")));
+}
+
+#[tokio::test]
+async fn three_volunteers_hold_the_hint_until_it_is_closed() {
+    let ring = Ring::of(vec![says(&held()); 5]).await;
+    let state = memory();
+    let shown = ring.show(&state, MINUTE).await.unwrap();
+    let code = shown.code();
+    let registered = ring.bodies("register");
+    assert_eq!(registered.len(), HOLDERS);
+    let mut owners = HashSet::new();
+    for body in &registered {
+        assert_eq!(body["locator"].as_str(), code.locator());
+        assert_eq!(text(&body["hint"]), write_hint(&home(), public).unwrap());
+        assert!((1..=60).contains(&body["seconds"].as_u64().unwrap()));
+        assert!(owners.insert(text(&body["owner"]).to_owned()));
+    }
+    // It reads as a person types it, and no volunteer or trace has the words.
+    assert_eq!(&Code::parse_ring(code.expose()).unwrap(), code);
+    let words = code.expose().splitn(4, '-').last().unwrap();
+    assert!(!format!("{:?}", ring.heard).contains(words));
+    assert_eq!(
+        format!("{shown:?}"),
+        format!("Shown(Code({}-***))", code.slot())
+    );
+    assert_eq!(shown.end(&state).unwrap(), None);
+    shown.close().await;
+    let released = ring.bodies("release");
+    let again: HashSet<_> = released
+        .iter()
+        .map(|b| text(&b["owner"]).to_owned())
+        .collect();
+    assert_eq!(again, owners);
+}
+
+/// Two are enough, and the other two places are asked for each that is lost.
+#[tokio::test]
+async fn others_stand_in_for_volunteers_that_do_not_hold_it() {
+    let busy = || says(&refuses("busy"));
+    for (bad, works) in [(3, true), (4, false)] {
+        let mut all = vec![busy(); bad];
+        all.resize(5, says(&held()));
+        let ring = Ring::of(all).await;
+        let shown = ring.show(&memory(), MINUTE).await;
+        match works {
+            true => shown.unwrap().close().await,
+            false => assert_eq!(shown.unwrap_err(), MeetError::TooFewVolunteers),
+        }
+        let asked = ring.bodies("register").len();
+        assert!((HOLDERS..=PLACES).contains(&asked));
+        assert_eq!(ring.bodies("release").len(), asked);
+    }
+}
+
+/// Each answer counts at once, and a code gets no more volunteers than that.
+#[tokio::test]
+async fn a_silent_volunteer_does_not_undo_what_two_hold() {
+    let ring = Ring::of(vec![says(&held()), says(&held()), Does::Nothing]).await;
+    let since = Instant::now();
+    ring.show(&memory(), MINUTE).await.unwrap();
+    assert!(since.elapsed() < WITHIN + ONE);
+    let ring = Ring::of(vec![says(&held())]).await;
+    ring.show(&memory(), MINUTE).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_locator_that_is_taken_gives_way_to_a_new_code_three_times() {
+    let ring = Ring::of(vec![says(&held()), says(&held()), says(&refuses("taken"))]).await;
+    let error = ring.show(&memory(), MINUTE).await.unwrap_err();
+    assert_eq!(error, MeetError::TooFewVolunteers);
+    let locators = |kind| -> HashSet<String> {
+        let bodies = ring.bodies(kind);
+        bodies
+            .iter()
+            .map(|b| text(&b["locator"]).to_owned())
+            .collect()
+    };
+    assert_eq!(locators("register").len(), CODES);
+    assert_eq!(locators("register"), locators("release"));
+}
+
+#[tokio::test]
+async fn the_hint_goes_to_the_volunteers_of_the_next_bucket() {
+    let mut ring = Ring::of(vec![says(&held()); 3]).await;
+    let world = ring.volunteers.world.test.as_mut().unwrap();
+    world.clock = Some((NOW + 299, Instant::now()));
+    let shown = ring.show(&memory(), MINUTE).await.unwrap();
+    let end = Instant::now() + 20 * ONE;
+    while ring.bodies("register").len() < 2 * HOLDERS {
+        assert!(Instant::now() < end, "never registered again");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Never beyond the end of the code.
+    let last = ring.bodies("register").pop().unwrap();
+    assert!(last["seconds"].as_u64().unwrap() < 60);
+    shown.close().await;
+}
+
+#[tokio::test]
+async fn a_listener_hears_why_its_code_ended() {
+    let ring = Ring::of(vec![says(&held()); 3]).await;
+    let state = memory();
+    let shown = ring.show(&state, MINUTE).await.unwrap();
+    let slot = shown.code().slot();
+    for _ in 0..3 {
+        assert_eq!(shown.end(&state).unwrap(), None);
+        assert!(state.admit(slot).unwrap().is_some());
+    }
+    let end = shown.end(&state).unwrap().unwrap();
+    assert_eq!(end, CodeEnd::Guessed);
+    assert!(end.to_string().contains("make a new one"));
+
+    let shown = ring.show(&state, MINUTE).await.unwrap();
+    let admitted = state.admit(shown.code().slot()).unwrap().unwrap();
+    assert!(state.redeem(&admitted).unwrap());
+    assert_eq!(shown.end(&state).unwrap(), Some(CodeEnd::Used));
+
+    let shown = ring.show(&state, Duration::from_secs(1)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert_eq!(shown.end(&state).unwrap(), Some(CodeEnd::RanOut));
 }
