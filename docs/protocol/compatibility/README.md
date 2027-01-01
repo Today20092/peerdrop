@@ -2,8 +2,8 @@
 
 For a small Rust and Python exchange in each direction, see [pair evidence](pairs.md).
 
-See the [interoperability dashboard](dashboard.md) or [search the implementation directory](directory.md)
-for role reports, measured pairs and capability status.
+See the [interoperability dashboard](dashboard.md) for the build and platform tested in each report,
+or [search the implementation directory](directory.md) for role reports, measured pairs and capability status.
 
 These reports show what three version 2 peers of this repository do when the [verification kit](../conformance.md#check-a-version-2-peer) tests them. [Version 2 is frozen at 2.0](../../versioning.md#the-protocol). Each report names the contract and commit it tested. Earlier reports describe drafts.
 
@@ -13,7 +13,7 @@ These reports show what three version 2 peers of this repository do when the [ve
 | `peerdrop-py` | The [Python peer](../../../interop/python/README.md), written from the specification |
 | `clean-room-sender`, `clean-room-receiver` | The [client that a fresh agent built](../../../interop/clean-room/README.md) from the documents. It claims the two smallest roles, so it has two reports. Nobody maintains it |
 
-The [web page](../../../interop/web/README.md) has two **partial** reports from Chromium 161.0.8219.4 on Windows.
+The [web page](../../../interop/web/README.md) has two **partial** Chromium reports.
 All 12 selected [durable storage checks](browser-durable.json) and all 8 [download checks](browser-handed_off.json) passed.
 Only the durable run covers recovery after a crash. Neither run establishes full browser conformance.
 The selected checks are `BROWSER` in [compatibility.py](../../../interop/python/compatibility.py). The [browser tests](../../../interop/python/browser/test_browser.py) also check that a receiver with durable storage can pause and cancel a transfer.
