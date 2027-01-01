@@ -595,6 +595,24 @@ impl Home {
         Ok(std::fs::write(self.word(word, id), "")?)
     }
 
+    /// The file's presence still means that bytes may have arrived, even if
+    /// the optional port was never written or an older sender left it empty.
+    pub fn mark_sent(&self, id: &str, port: Option<u16>) -> Result<()> {
+        if let Some(port) = port
+            && self.say_this("sent", id, &port).is_ok()
+        {
+            return Ok(());
+        }
+        self.say("sent", id)
+    }
+
+    pub fn sent_port(&self, id: &str) -> Option<u16> {
+        self.said_this::<u16>("sent", id)
+            .ok()
+            .flatten()
+            .filter(|p| *p >= 1024)
+    }
+
     /// Whether that word was there. It is gone then.
     pub fn take_word(&self, word: &str, id: &str) -> Result<bool> {
         match std::fs::remove_file(self.word(word, id)) {
@@ -772,7 +790,7 @@ impl Home {
 }
 
 /// A router may show another port in a link.
-fn bound_port(node: &Node) -> Option<u16> {
+pub fn bound_port(node: &Node) -> Option<u16> {
     let sockets = node.endpoint().bound_sockets();
     sockets.iter().find(|s| s.is_ipv4()).map(|s| s.port())
 }

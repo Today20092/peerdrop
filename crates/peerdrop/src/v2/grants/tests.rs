@@ -646,7 +646,7 @@ fn what_ended_stays_ended_and_counting_brings_nothing_back() {
     };
     let clock = |time| {
         assert!(place.state.peers.try_lock().is_err());
-        let lock = lock_file(&place.at("state"), "grants.lock").unwrap();
+        let lock = lock_file_in(&place.at("state"), "grants.lock").unwrap();
         assert!(matches!(
             lock.try_lock(),
             Err(std::fs::TryLockError::WouldBlock)

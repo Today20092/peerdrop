@@ -177,6 +177,12 @@ three that go away after the listener registered. Shares are rounded to whole vo
 run. It takes each volunteer to be in a network of its own, to answer in time and to be honest. It
 opens no connection, so it says nothing about speed or about DNS answers that differ between the devices.
 
+**Known limit, accepted for the experiment on 2027-01-01 (#187).** With lists that differ by a quarter,
+94 to 96% of meetings work after one volunteer was lost, and 74 to 75% after two. In the others the
+caller finds nobody, and nothing is sent. Its person reads "no volunteer knows this code; check it, or
+make a new one", and both people start again with a new code. This is enough while the experiment is off
+by default. An AI coordinator decided this, not the owner, and the outside review (#169) can open it again.
+
 **Fetch the list again shortly before a meeting.** Devices with the same list met every time, also
 after two of the three volunteers were lost.
 

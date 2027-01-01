@@ -4,11 +4,12 @@
 
 Both directions: files, text, pipes, a no, a cancel from either side, a peer that can do more,
 a token that opens its folder, streams that break the rules, a killed process, results in pages,
-spoken codes, and pairing and shares with the `pair` and `share` examples. The own side
+spoken codes, and pairing, receive grants and shares with the `pair` and `share` examples. The own side
 runs in this process, the other one as separate processes. `live.py` has the checks of version 1.
 """
 
 import asyncio
+import io
 import os
 import secrets
 import socket
@@ -17,16 +18,17 @@ import sys
 import time
 from contextlib import suppress
 from dataclasses import replace
+from unittest import mock
 
 import live
 from blake3 import blake3
 from iroh import iroh_ffi as iroh
 from live import check, digests, exe, exe_serves, exe_token, same, until
-from peerdrop_kit.script import on_the_lan
+from peerdrop_kit.script import loopback, on_the_lan
 from peerdrop_py import nearby, rules
 from peerdrop_py.bindings import lan_tcp
 from peerdrop_py.peer import Peer, Store
-from peerdrop_py.v2 import capability, code, frames, hello, route
+from peerdrop_py.v2 import capability, code, frames, hello, route, send, trust
 from peerdrop_py.v2 import link as links
 from peerdrop_py.v2.data import Header
 from peerdrop_py.v2.persistent import connect
@@ -515,10 +517,10 @@ async def the_peer_reports_results_in_pages():
     check("v2: the peer reports results in pages", run.returncode == 0, run.stdout)
 
 
-def example(home, *args, name="pair"):
+def example(home, *args, name="pair", **kw):
     """An example of the Rust crate, which says yes to everything."""
     folder = live.EXE.parent / "examples"
-    return live.Run(live.WORK / home, folder / f"{name}{live.EXE.suffix}", live.WORK / home, *args)
+    return live.Run(live.WORK / home, folder / f"{name}{live.EXE.suffix}", live.WORK / home, *args, **kw)
 
 
 async def own_fetches_from_the_peer(how):
@@ -576,8 +578,8 @@ async def the_peer_fetches_from_own(how):
     await own.endpoint.close()
 
 
-async def says(home, *args):
-    run = await asyncio.to_thread(example(home, *args).wait)
+async def says(home, *args, **kw):
+    run = await asyncio.to_thread(example(home, *args, **kw).wait)
     return run.lines()[-1] if run.code == 0 else (run.log / "err").read_text("utf-8")
 
 
@@ -651,6 +653,140 @@ async def the_peer_pairs_with_own(by):
     await own.endpoint.close()
 
 
+# Loopback is a local path there, and a temporary folder may get a grant on Windows too.
+ALONE = {"env": live.ENV | {"PEERDROP_TEST_LOOPBACK": "1"}}
+
+
+class Slow(io.FileIO):
+    def read(self, size=-1):
+        time.sleep(0.05)
+        return super().read(size)
+
+
+def small_files(what):
+    folder = live.WORK / what
+    folder.mkdir()
+    for name in "one.txt", "two.txt":
+        (folder / name).write_text(name)
+    return folder / "one.txt", folder / "two.txt"
+
+
+def files_in(folder):
+    return sorted(f.relative_to(folder).as_posix() for f in folder.rglob("*") if f.is_file())
+
+
+async def grant_peer(home, listen=False):
+    with mock.patch.object(iroh, "EndpointOptions", live.loopback_options):
+        peer = await Peer.open(live.WORK / home, listen)
+    sockets = peer.endpoint.bound_sockets()
+    assert sockets and set(sockets) == set(loopback(sockets))
+    return peer
+
+
+async def in_progress(sending, drop):
+    await asyncio.to_thread(until, lambda: partial_bytes(drop) > 1_000_000 or sending.done(), "some bytes")
+    return not sending.done()
+
+
+async def the_peer_gives_own_a_grant():
+    """An experiment that is off by default (extensions/receive-grants.md)."""
+    home, what, drop = "v2-grant-exe", "v2: the peer gives own a grant", live.WORK / "v2-grant-exe-drop"
+    drop.mkdir()
+    one, two = small_files("v2-grant-own-src")
+    serve = example(home, "listen", "qr", **ALONE)
+    link = links.parse((await asyncio.to_thread(until, serve.lines, "a link"))[0]["link"])
+    me = await grant_peer("v2-grant-own")
+
+    async def yes(number, _):
+        return {}
+
+    await pair(me, link, yes)
+    kept = me.trust.link(link.peer)
+
+    def said():
+        """Who decided on each offer: the grant, or the person and why."""
+        lines = [e for e in serve.lines() if "delivery" in e]
+        return ["granted" if "granted" in e else e["not_covered"] for e in lines]
+
+    out = await push(me, kept, paths=[one])
+    check(f"{what}: none yet", said() == [None] and set(ends(out).values()) == {"saved"}, out)
+    made = await says(home, "grant", me.id, drop, "files=1", **ALONE)
+    out = await push(me, kept, paths=[one])
+    good = made == {"made": me.id} and said()[1:] == ["granted"] and set(ends(out).values()) == {"saved"}
+    check(f"{what}: covered", good and files_in(drop) == ["one.txt"], out)
+    out = await push(me, kept, paths=[one, two])
+    good = said()[2:] == ["files"] and set(ends(out).values()) == {"saved"}
+    check(f"{what}: not covered", good and files_in(drop) == ["one.txt"], out)
+
+    with mock.patch.object(send, "open", lambda file, _: Slow(file), create=True):
+        sending = asyncio.create_task(push(me, kept, paths=[live.LARGE]))
+        moving = await in_progress(sending, drop)
+        gone = await says(home, "revoke", me.id, **ALONE)
+        out = await sending
+    good = said()[3:] == ["granted"] and gone == {"revoked": True} and ends(out) == {"hundred.bin": "cancelled"}
+    check(f"{what}: revoked while it runs", moving and good and files_in(drop) == ["one.txt"], out)
+    out = await push(me, kept, paths=[one])
+    good = said()[4:] == ["revoked"] and set(ends(out).values()) == {"saved"}
+    check(f"{what}: asked again", good and files_in(drop) == ["one.txt"], out)
+    await me.endpoint.close()
+    serve.stop()
+
+
+async def own_gives_the_peer_a_grant():
+    home, what, drop = "v2-grant-exe-to", "v2: own gives the peer a grant", live.WORK / "v2-grant-own-drop"
+    drop.mkdir()
+    one, two = small_files("v2-grant-exe-src")
+    own, said, received = await grant_peer("v2-grant-own-r", True), [], []
+
+    async def ask(offer):
+        said.append(offer.get("not_covered"))
+        return True
+
+    async def confirm(request):
+        return {}
+
+    def report(event):
+        if event.get("event") == "accepted_by_grant":
+            said.append("granted")
+        if event.get("event") == "received":
+            received.append([item["status"] for item in event["items"]])
+
+    own.contacts_only = True
+    own.inbox, own.ask, own.report, own.receive_grants = live.WORK / "v2-grant-own-in", ask, report, True
+    own.pairing, own.confirm = "qr", confirm
+    serving = asyncio.create_task(own.serve())
+    saved = {"arrived": True, "declined": None}
+    await says(home, "with", links.write(without_a_token(own)), **ALONE)
+    (peer,) = [record["peer"] for record in own.trust.peers()]
+    out = await says(home, "send", own.id, one, **ALONE)
+    check(f"{what}: none yet", said == [None] and out == saved, out)
+    grants = own.trust.grants
+    # The folders of this test are temporary ones, which on Windows are below the settings of the home.
+    with mock.patch.object(trust, "_homes", lambda: [live.WORK / "v2-grant-own-r"]):
+        grants.set(must_stay_free=0)
+        grants.make(peer, drop, "never", files=1)
+        out = await says(home, "send", own.id, one, **ALONE)
+        good = said[1:] == ["granted"] and out == saved
+        check(f"{what}: covered", good and files_in(drop) == ["one.txt"], out)
+        out = await says(home, "send", own.id, one, two, **ALONE)
+        good = said[2:] == ["files"] and out == saved
+        check(f"{what}: not covered", good and files_in(drop) == ["one.txt"], out)
+
+        sending = asyncio.create_task(says(home, "send", own.id, "rate=2000000", live.LARGE, **ALONE))
+        moving = await in_progress(sending, drop)
+        grants.revoke(peer)
+        out = await sending
+        good = said[3:] == ["granted"] and out == {"arrived": False, "declined": None}
+        good = good and moving and received[-1:] == [["cancelled"]]
+        check(f"{what}: revoked while it runs", good and files_in(drop) == ["one.txt"], out)
+        out = await says(home, "send", own.id, one, **ALONE)
+        good = said[4:] == ["revoked"] and out == saved
+        check(f"{what}: asked again", good and files_in(drop) == ["one.txt"], out)
+    serving.cancel()
+    await asyncio.gather(serving, *own.serving, return_exceptions=True)
+    await own.endpoint.close()
+
+
 def both_ways():
     async def one_by_one():
         await own_dials_the_peer()
@@ -667,6 +803,8 @@ def both_ways():
         for by in ("code", "qr"):
             await own_pairs_with_the_peer(by)
             await the_peer_pairs_with_own(by)
+        await the_peer_gives_own_a_grant()
+        await own_gives_the_peer_a_grant()
 
     asyncio.run(one_by_one())
 

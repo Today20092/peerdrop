@@ -251,6 +251,17 @@ impl Device {
     }
 
     async fn on(home: tempfile::TempDir, seed: u8, holding: bool, fault: Option<Fault>) -> Self {
+        let store = home.path().join("state");
+        Self::with_store(home, &store, seed, holding, fault).await
+    }
+
+    async fn with_store(
+        home: tempfile::TempDir,
+        store: &Path,
+        seed: u8,
+        holding: bool,
+        fault: Option<Fault>,
+    ) -> Self {
         let endpoint = Endpoint::builder(presets::Minimal)
             .relay_mode(RelayMode::Disabled)
             .portmapper_config(PortmapperConfig::Disabled)
@@ -262,7 +273,7 @@ impl Device {
             .bind()
             .await
             .unwrap();
-        let (state, dead, _) = mortal_state_in(&home.path().join("state"), fault, Arc::default());
+        let (state, dead, _) = mortal_state_in(store, fault, Arc::default());
         let app = Arc::new(App {
             state: Arc::new(state),
             experiments: holding
@@ -312,18 +323,22 @@ impl Device {
     /// Both sessions of one connection that this device makes.
     async fn meet(&self, there: &Self) -> (Persistent, Persistent) {
         let at = there.endpoint.bound_sockets()[0];
-        let addr = EndpointAddr::new(there.endpoint.id()).with_ip_addr(at);
-        let conn = self.endpoint.connect(addr, v2::ALPN).await.unwrap();
-        let listed: Vec<_> = self.app.experiments.iter().map(String::as_str).collect();
-        let me = profile();
-        let session = Session::open_with(conn, id(self.seed), Some(&me), &listed);
-        let ours = session.await.unwrap().keep(self.app.clone()).unwrap();
+        let ours = self.meet_at(there.seed, at).await;
         until("the session on the other side", || {
             !there.app.sessions.lock().unwrap().is_empty()
         })
         .await;
         let theirs = there.app.sessions.lock().unwrap().pop().unwrap();
         (ours, theirs)
+    }
+
+    async fn meet_at(&self, seed: u8, at: std::net::SocketAddr) -> Persistent {
+        let addr = EndpointAddr::new(key(seed).public()).with_ip_addr(at);
+        let conn = self.endpoint.connect(addr, v2::ALPN).await.unwrap();
+        let listed: Vec<_> = self.app.experiments.iter().map(String::as_str).collect();
+        let me = profile();
+        let session = Session::open_with(conn, id(self.seed), Some(&me), &listed);
+        session.await.unwrap().keep(self.app.clone()).unwrap()
     }
 
     fn pair(&self, with: u8) {
@@ -684,6 +699,124 @@ async fn a_held_file_survives_restart_until_the_sender_stops_it() {
     let result = session.settle_hold(s.state(), name).await.unwrap().unwrap();
     assert_eq!(result.state, HoldState::Gone);
     assert_eq!(h.state().hold_usage().unwrap().bytes, 0);
+}
+
+const STORE: &str = "PEERDROP_TEST_HOLDER_STORE";
+
+/// A holder that runs as a program of its own, on a store that others have too.
+struct Program {
+    child: Child,
+    at: std::net::SocketAddr,
+}
+
+impl Program {
+    fn start(store: &Path) -> Self {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "another_holder", "--nocapture"])
+            .env(STORE, store)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let at = lines.find_map(|line| Some(line.unwrap().split_once("holder at ")?.1.parse()));
+        let at = at.expect("it says where it is").unwrap();
+        Self { child, at }
+    }
+
+    fn kill(&mut self) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+    }
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// What [`Program`] runs, until it is killed. Alone it does nothing.
+#[tokio::test]
+async fn another_holder() {
+    let Ok(store) = std::env::var(STORE) else {
+        return;
+    };
+    // The parent cleans up even when this process is killed.
+    let home = tempfile::tempdir_in(&store).unwrap();
+    let h = Device::with_store(home, store.as_ref(), HOLDER, true, None).await;
+    h.state().set_hold_rate(None, Some(2 << 20)).unwrap();
+    println!("holder at {}", h.endpoint.bound_sockets()[0]);
+    // If the test that started it is gone, so is this one soon.
+    tokio::time::sleep(Duration::from_secs(120)).await;
+}
+
+/// Two programs share the store of one holder (#557). While one receives an
+/// upload, the other refuses it. When the first is killed, the other goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_programs_on_one_store_take_turns_at_an_upload() {
+    let bytes = content(8 << 20);
+    let (r, s, h) = three().await;
+    h.serving.abort();
+    h.endpoint.close().await;
+    h.dead.store(true, Ordering::SeqCst);
+    let home = h.home;
+    let store = home.path().join("state");
+    // Opened twice: clones share the place where they read.
+    let source = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(source.path(), &bytes).unwrap();
+    let (file, same) = (source.reopen().unwrap(), source.reopen().unwrap());
+    let placed = place(&s, &file);
+    let name = placed.hold_id.clone();
+    let received = || {
+        let state = State::new(Files::open(&store).unwrap());
+        state.hold_received(&id(S), &name).unwrap().unwrap_or(0)
+    };
+    let (mut one, two) = tokio::task::block_in_place(|| {
+        let start = || Program::start(&store);
+        (start(), start())
+    });
+
+    let at_one = s.meet_at(HOLDER, one.at).await;
+    let first = async {
+        let end = hand_over(&at_one, &s, &name, &file).await;
+        panic!("it noticed the kill too soon, or none came: {end:?}")
+    };
+    let second = async {
+        until("a part of the upload", || received() >= 2 << 20).await;
+        // The sender starts again with what it has on disk, and reaches the other one.
+        let again = tempfile::tempdir().unwrap();
+        std::fs::create_dir(again.path().join("state")).unwrap();
+        for file in std::fs::read_dir(s.home.path().join("state")).unwrap() {
+            let file = file.unwrap();
+            if file.file_type().unwrap().is_file() {
+                let to = again.path().join("state").join(file.file_name());
+                std::fs::copy(file.path(), to).unwrap();
+            }
+        }
+        let again = Device::on(again, S, true, None).await;
+        let at_two = again.meet_at(HOLDER, two.at).await;
+        let refused = hand_over(&at_two, &again, &name, &same).await;
+        assert!(
+            matches!(refused, Err(Error::Declined(DeclineReason::Busy))),
+            "{refused:?}"
+        );
+        let before = received();
+        assert!((2 << 20..placed.sealed_bytes).contains(&before));
+        one.kill();
+        // At once: the system let go of the lock.
+        let held = hand_over(&at_two, &again, &name, &same).await;
+        assert_eq!(held.unwrap().unwrap().state, HoldState::Held);
+    };
+    // The first one would wait for a holder that is silent.
+    tokio::select!(() = first => {}, () = second => {});
+    assert_eq!(received(), placed.sealed_bytes, "it began again");
+    drop(two);
+
+    let h = Device::on(home, HOLDER, true, None).await;
+    assert_eq!(h.deliver(&r, &name).await.unwrap(), Some(Outcome::Saved));
+    assert_eq!(r.inbox(), [("private.txt".into(), bytes)]);
+    assert_eq!(h.private_files(), 0);
 }
 
 /// By its id a paired device is found with experiments too, and an unpaired one

@@ -214,6 +214,8 @@ jobs:
             rust: -p peerdrop --test v2_permission_model permission_model_long
           - model: pairing
             rust: -p peerdrop --test v2_pair model::pairing_model_long
+          - model: grant
+            rust: -p peerdrop --features unstable-receive-grants --test v2_grant_model grant_model_long
     env:
       CARGO_INCREMENTAL: "0"
       PEERDROP_TEST_LOOPBACK: "1"

@@ -145,6 +145,24 @@ PAIRING_MODEL_SEED=123456 PAIRING_MODEL_SECONDS=540 PEERDROP_TEST_LOOPBACK=1 car
 PAIRING_MODEL_SEED=123456 PAIRING_MODEL_SECONDS=540 uv run --frozen --project interop/python pytest interop/python/tests/test_v2_pairing_model.py::test_pairing_model_long -q -s
 ```
 
+## Receive grant model tests
+
+These work the same way, with `GRANT_MODEL_SEED`, `GRANT_MODEL_SECONDS` and the
+nightly job `model-nightly`. Their rules are in
+[receive-grants.md](../protocol/extensions/receive-grants.md#what-the-random-tests-check).
+Each was written without reading the other. Lost settings are not in the Python
+model: the shared cases cover them.
+
+```sh
+# Short fixed runs (part of normal checks; Python about 20 s)
+PEERDROP_TEST_LOOPBACK=1 cargo test --locked -p peerdrop --features unstable-receive-grants --test v2_grant_model
+uv run --frozen --project interop/python pytest interop/python/tests/test_v2_grant_model.py -q
+
+# Long random runs
+GRANT_MODEL_SEED=123456 GRANT_MODEL_SECONDS=540 PEERDROP_TEST_LOOPBACK=1 cargo test --locked -p peerdrop --features unstable-receive-grants --test v2_grant_model grant_model_long -- --ignored --exact --nocapture
+GRANT_MODEL_SEED=123456 GRANT_MODEL_SECONDS=540 uv run --frozen --project interop/python pytest interop/python/tests/test_v2_grant_model.py::test_grant_model_long -q -s
+```
+
 ## Change kind -> proof -> CI -> minimum `repro-only` PR bar
 
 | Change kind | Exact local proof command(s) | CI coverage | Minimum `repro-only` PR bar |

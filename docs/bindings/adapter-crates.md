@@ -24,6 +24,14 @@ An offer, its report and its errors are the adapter's own types, with `SendEnd` 
 each item: PeerDrop's own reports describe a native delivery. For a `Folder`, an app names each
 receive with a fresh `token::new_id()`, as nothing resumes.
 
+## Find a new app
+
+When somebody finds an open-source app that sends files directly with its own protocol, check the
+[candidate list](adapter-candidates.md), add the app, and file a ticket for a trial under
+[#164](https://github.com/Today20092/peerdrop/issues/164). Try the unmodified app first, and build the
+crate only if the trial works. An adapter stays a separate optional crate and claims only what the
+foreign protocol proves.
+
 ## Rules
 
 1. **Claim only what the protocol proves.** Report each file, also when only some arrived. A send ends at most as `SendEnd::Received`: no foreign
