@@ -10,15 +10,23 @@ USER ubuntu
 WORKDIR /home/ubuntu
 EOF
 )
-  trap 'docker image rm "$image" >/dev/null' EXIT
+  results=$(mktemp -d)
+  trap 'docker image rm "$image" >/dev/null; rm -rf -- "$results"' EXIT
   docker run --rm --network none "$image" dpkg-query -W kdeconnect
   pids=()
-  for case in deny-pair send receive deny-file cut code reconnect batch large-send large-receive; do
-    bash run.sh "$case" "$image" 2>&1 | sed "s/^/[$case] /" &
+  codes=(code-{1..6} code-ec code-long)
+  for case in deny-pair send receive deny-file cut "${codes[@]}" reconnect batch large-send large-receive; do
+    bash run.sh "$case" "$image" 2>&1 | tee "$results/$case" | sed "s/^/[$case] /" &
     pids+=("$!")
   done
   status=0
   for pid in "${pids[@]}"; do wait "$pid" || status=$?; done
+  matches=$(grep -h '^Unique match ' "$results"/code-* || true)
+  test "$(grep -c '^Unique match ' <<< "$matches")" = "${#codes[@]}"
+  test "$(cut -d' ' -f3,4 <<< "$matches" | sort -u | wc -l)" = 1
+  grep -q 'local-smaller$' <<< "$matches"
+  grep -q 'local-larger$' <<< "$matches"
+  echo 'All fresh pairs agreed on one rule with both relative key orders'
   exit "$status"
 fi
 
@@ -68,7 +76,12 @@ esac
 
 export QT_QPA_PLATFORM=offscreen
 export TRIAL_ID=$(openssl rand -hex 16)
-openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/O=KDE/OU=KDE Connect/CN=$TRIAL_ID" \
+key=(rsa:2048)
+case $CASE in
+  code-ec) key=(ec -pkeyopt ec_paramgen_curve:prime256v1) ;;
+  code-long) key=(rsa:4096) ;;
+esac
+openssl req -x509 -newkey "${key[@]}" -nodes -days 1 -subj "/O=KDE/OU=KDE Connect/CN=$TRIAL_ID" \
   -keyout key.pem -out cert.pem 2>/dev/null
 if [[ $CASE == reconnect ]]; then
   openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/O=KDE/OU=KDE Connect/CN=$TRIAL_ID" \
@@ -80,7 +93,7 @@ for name in "${files[@]}"; do head -c "$size" /dev/urandom > "$name"; done
 sha256sum "${files[@]}" > /bus/expected
 touch kde.bin
 sleep 2
-/trial/target/release/kdeconnect-trial "$1"
+/trial/target/release/kdeconnect-trial "${1/code-*/code}"
 if [[ $1 == *receive ]]; then
   test "$(sha256sum < received)" = "$(cat /bus/kde.sha)"
   echo "SHA-256 matched for $size bytes"

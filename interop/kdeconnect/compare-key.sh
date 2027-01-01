@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Read the public device interface during a pending request. Keep both values private.
+# The private caller captures the return value. Never send it to the job log.
 set -euo pipefail
 device=/modules/kdeconnect/devices/$TRIAL_ID
 bus=(dbus-send --session --print-reply --reply-timeout=2000 --dest=org.kde.kdeconnect "$device")
@@ -12,12 +12,10 @@ for name in verificationKey pairingKey verificationCode; do
     else
       "${bus[@]}" "$api.$name" > reported
     fi
-    if grep -Eiq '"[0-9a-f]{8}"' reported; then
-      grep -Fqi "\"$(cat expected-key)\"" reported || { echo "Pairing digits differ"; exit 1; }
-      echo "Eight pairing digits agree via $name"
-      exit
-    fi
+    # Accept a single string, including an empty value before a request.
+    awk -F'"' '/string "/ {n++; value=$2} END {if (n != 1) exit 1; printf "%s", value}' reported > "$1"
+    exit
   fi
 done
-echo 'No eight-digit pairing value exposed on the device interface'
+echo 'No verification value exposed on the device interface'
 exit 1

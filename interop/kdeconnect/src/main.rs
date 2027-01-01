@@ -152,7 +152,16 @@ fn connect(id: &str, pin: Option<&[u8]>) -> Result<Link> {
     Ok(link)
 }
 
-fn verification_key(link: &Link, timestamp: u64) -> Result<String> {
+fn pairing_digits(first: &[u8], second: &[u8], timestamp: &str) -> String {
+    let mut digest = openssl::sha::Sha256::new();
+    digest.update(first);
+    digest.update(second);
+    digest.update(timestamp.as_bytes());
+    let [a, b, c, d, ..] = digest.finish();
+    format!("{a:02X}{b:02X}{c:02X}{d:02X}")
+}
+
+fn verification_key(link: &Link, timestamp: &str) -> Result<String> {
     let session = link.get_ref().ssl();
     let mut keys = [
         session
@@ -167,13 +176,85 @@ fn verification_key(link: &Link, timestamp: u64) -> Result<String> {
             .public_key_to_der()?,
     ];
     keys.sort();
-    let mut digest = openssl::sha::Sha256::new();
-    for key in keys {
-        digest.update(&key);
+    Ok(pairing_digits(&keys[1], &keys[0], timestamp))
+}
+
+fn encodings(
+    key: openssl::pkey::PKey<openssl::pkey::Public>,
+) -> Result<Vec<(&'static str, Vec<u8>)>> {
+    let der = key.public_key_to_der()?;
+    let pem = key.public_key_to_pem()?;
+    let base64 = openssl::base64::encode_block(&der);
+    let hex: String = der.iter().map(|byte| format!("{byte:02x}")).collect();
+    let bits = if let Ok(rsa) = key.rsa() {
+        rsa.public_key_to_der_pkcs1()?
+    } else {
+        let ec = key.ec_key()?;
+        let mut ctx = openssl::bn::BigNumContext::new()?;
+        ec.public_key().to_bytes(
+            ec.group(),
+            openssl::ec::PointConversionForm::UNCOMPRESSED,
+            &mut ctx,
+        )?
+    };
+    Ok(vec![
+        ("SPKI-DER", der),
+        (
+            "PEM-no-LF",
+            pem.strip_suffix(b"\n")
+                .ok_or("missing PEM newline")?
+                .to_vec(),
+        ),
+        ("PEM", pem),
+        ("base64", base64.into_bytes()),
+        ("hex-upper", hex.to_ascii_uppercase().into_bytes()),
+        ("hex-lower", hex.into_bytes()),
+        ("key-bits", bits),
+    ])
+}
+
+fn desktop_value(phase: &str) -> Result<String> {
+    let status = Command::new("bash")
+        .args(["/trial/compare-key.sh", phase])
+        .status()?;
+    if !status.success() {
+        return Err("D-Bus verification value unavailable".into());
     }
-    digest.update(timestamp.to_string().as_bytes());
-    let [a, b, c, d, ..] = digest.finish();
-    Ok(format!("{a:02X}{b:02X}{c:02X}{d:02X}"))
+    Ok(fs::read_to_string(phase)?.to_ascii_uppercase())
+}
+
+fn check_pairing(link: &Link, timestamp: &str, before: &str) -> Result<()> {
+    let during = desktop_value("during")?;
+    assert!(
+        during.len() == 8 && during.bytes().all(|b| b.is_ascii_hexdigit()),
+        "expected eight hex digits"
+    );
+    assert!(during != before, "stale D-Bus value");
+    let session = link.get_ref().ssl();
+    let ours = encodings(session.certificate().unwrap().public_key()?)?;
+    let theirs = encodings(session.peer_certificate().unwrap().public_key()?)?;
+    let mut matches = Vec::new();
+    for ((label, a), (_, b)) in ours.into_iter().zip(theirs) {
+        let (low, high, order) = if a < b {
+            (&a, &b, "local-smaller")
+        } else {
+            (&b, &a, "local-larger")
+        };
+        for (direction, first, second) in [("descending", high, low), ("ascending", low, high)] {
+            if pairing_digits(first, second, timestamp) == during {
+                matches.push((label, direction, order));
+            }
+        }
+    }
+    let [(label, direction, order)] = matches.as_slice() else {
+        return Err("expected exactly one matching representation and order".into());
+    };
+    println!("Unique match {label} {direction} {order}");
+    assert!(
+        verification_key(link, timestamp)? == during,
+        "fixed pairing rule differs from KDE"
+    );
+    Ok(())
 }
 
 fn main() -> Result<()> {
@@ -187,6 +268,7 @@ fn main() -> Result<()> {
         SIZE
     };
     let emulator = local().is_loopback();
+    let mut before = None;
     let request = if emulator {
         fs::write("ready", [])?;
         link.get_ref()
@@ -196,6 +278,9 @@ fn main() -> Result<()> {
     } else {
         wait_for(&id, "-l")?;
         println!("Listed by KDE");
+        if case == "code" {
+            before = Some(desktop_value("before")?);
+        }
         Some(
             Command::new("kdeconnect-cli")
                 .args(["-d", &id, "--pair"])
@@ -216,6 +301,8 @@ fn main() -> Result<()> {
             .abs_diff(timestamp)
             <= 1800
     );
+    let decimal = timestamp.to_string();
+    let timestamp = pair["body"]["timestamp"].as_str().unwrap_or(&decimal);
     if emulator {
         fs::write("expected-key", verification_key(&link, timestamp)?)?;
         for _ in 0..120 {
@@ -225,10 +312,8 @@ fn main() -> Result<()> {
             thread::sleep(Duration::from_millis(100));
         }
         assert!(fs::exists("verified")?, "No Android code match");
-    } else if case == "code" {
-        fs::write("expected-key", verification_key(&link, timestamp)?)?;
-        let status = Command::new("bash").arg("/trial/compare-key.sh").status()?;
-        assert!(status.success(), "verification key comparison failed");
+    } else if let Some(previous) = before {
+        check_pairing(&link, timestamp, &previous)?;
     }
     let accept = case != "deny-pair" && case != "code";
     let reply = json!({"id":0,"type":"kdeconnect.pair","body":{"pair":accept}});

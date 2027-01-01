@@ -57,8 +57,24 @@ accepting, then pin the certificate. The [v8 reference](https://invent.kde.org/n
 uses the beginning of SHA-256 over both alphabetically sorted TLS public keys followed
 by the request timestamp in decimal. Reject requests over 30 minutes off the local clock.
 The first run scripted consent and checked the payload certificate against the control
-certificate. The follow-up computes eight digits from sorted DER public keys and reads
-the desktop device's D-Bus interface during pairing. Neither value goes into logs.
+certificate. [Smallest key first disagreed with the desktop](https://github.com/Today20092/peerdrop/actions/runs/53169382585/job/164647783193).
+
+### Pairing observation on KDE Connect 25.12.3
+
+The [Linux comparison in #572](https://github.com/Today20092/peerdrop/pull/572) checks
+this exact rule against the desktop D-Bus value, independently of the Android display.
+
+1. Encode each TLS public key as DER SubjectPublicKeyInfo. Compare the two byte strings
+   lexicographically as unsigned bytes and put the **larger one first**.
+2. Concatenate the larger key, the smaller key and the request's decimal Unix timestamp
+   in seconds, with no separators or trailing newline.
+3. Take the first four bytes of SHA-256 and display them as eight hexadecimal digits.
+
+The comparison requires a fresh value after the request, exactly eight hex digits,
+case-insensitive equality and one unique match per pair. It tries both orders for DER,
+PEM with and without the final newline, base64, both hex cases and the bare key bits.
+The run requires eight fresh pairs to agree, with the Rust key sorting on each side
+of the desktop key. No keys or digits go into logs. Each comparison ends in refusal.
 
 A file share has no receipt for the complete bytes or a committed file. A successful write
 is `Unconfirmed`. A digest checked by the harness is separate evidence, unavailable to a
@@ -88,9 +104,10 @@ in the Linux build including transitive and build dependencies. No new PeerDrop 
 ## Extended trial
 
 [PR #572](https://github.com/Today20092/peerdrop/pull/572) records the results by commit.
-The follow-up adds a 50 MiB file each way, three files in one Rust offer group, the code
-comparison and a reconnect with the same certificate. It then tries another certificate
-for the same name and ID, restores the original certificate and checks a file again.
+The follow-up matched SHA-256 for a 50 MiB file each way and three files in one Rust
+offer group. Reconnecting with the same certificate worked. When another certificate
+used the same name and ID, KDE closed before the encrypted identity arrived. Restoring
+the original certificate worked and the next file matched.
 
 For an adapter, first reuse the LocalSend crate's TLS choices (rustls 0.23, tokio-rustls
 0.26, ring and rcgen). Verify both TLS roles with self-signed certificates, proof of key
