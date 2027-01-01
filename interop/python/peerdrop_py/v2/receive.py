@@ -796,12 +796,14 @@ class Serving:
         if grant:  # before its bytes are held, as the check counts them itself
             if why := grant.grants.again(grant, route.local_now(self.conn)):
                 raise NotCovered(why)
-            grant.sent = grant.counted = True  # nothing waits from here to `accept`
+            grant.counted = True  # nothing waits from here to `accept`
         if files:  # a proof alone may have no inbox
             peer._room_held[key] = root.stat().st_dev, held
         try:
             if first:  # on disk before `accept` leaves, so that a retry matches after a crash
                 peer._remember(self.from_id, delivery, *first, by="grant" if grant else "person")
+            if grant:
+                grant.sent = True  # not before the record: if that fails, the use is given back
             spend(i["id"] for i in take)
             wants = [{"id": i["id"]} for i in take]
             for want in wants:

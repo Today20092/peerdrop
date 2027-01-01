@@ -388,6 +388,28 @@ def test_a_decline_before_accept_gives_the_use_back(tmp_path):
     run(go())
 
 
+def test_a_record_that_cannot_be_written_costs_no_use(tmp_path, monkeypatch):
+    async def go():
+        async with granted(tmp_path) as (host, guest):
+            guest.peer.attempts, append = 1, host.peer.store.append
+
+            def full(kind, *rest):
+                if kind == "deliveries":
+                    raise OSError("the disk is full")
+                return append(kind, *rest)
+
+            with monkeypatch.context() as m:
+                m.setattr(host.peer.store, "append", full)
+                out = await push(guest.peer, host.link, [source(tmp_path)], delivery="d1")
+            assert statuses(out) != {"saved"} and not dropped(host) and not host.asked
+            assert not uses(host, guest) and not runs(host)
+            assert "accepted_by_grant" not in [event.get("event") for event in host.events]
+            out = await push(guest.peer, host.link, [source(tmp_path)], delivery="d1")
+            assert statuses(out) == {"saved"} and len(uses(host, guest)) == 1
+
+    run(go())
+
+
 def test_a_persons_yes_ends_the_grant_for_that_delivery(tmp_path, monkeypatch):
     async def go():
         async with granted(tmp_path) as (host, guest):
