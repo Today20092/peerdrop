@@ -830,6 +830,52 @@ def test_stop_while_waiting_for_the_upload_header(tmp_path):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("case", ["one slept", "all slept", "both awake"])
+def test_idle_time_counts_once_and_only_while_somebody_looks(tmp_path, monkeypatch, case):
+    from types import SimpleNamespace
+
+    clock = SimpleNamespace(seconds=0)
+    clock.monotonic = lambda: clock.seconds
+    monkeypatch.setattr(room, "time", clock)
+    monkeypatch.setattr(upload, "time", clock)
+
+    async def run():
+        two = Two(tmp_path)
+        assert await two.say(two.a, two.ask) == "reserved"
+
+        def idle(where, seconds):
+            clock.seconds = seconds
+            _, placed = where._load(two.now)
+            return placed[0]["idle"] if placed else room.LASTS
+
+        class Slow(Stream):
+            async def read(self, n):
+                clock.seconds += 100
+                return await super().read(min(n, 50))
+
+        with two.stage(two.a) as writer:
+            if case == "one slept":
+                assert idle(two.b, 0) == 0
+                stream = Slow(two.raw + blake3(two.raw).digest())
+                await writer.receive(Header("t", "0", 0, two.size), stream, two.item, None)
+                used = two.a._load()[1][0]["idle"]  # of the process that received
+                assert clock.seconds > 1000 and idle(two.b, clock.seconds) == used
+                assert idle(two.b, clock.seconds + 30) == used + 30_000  # only now it stands still
+                return
+        if case == "all slept":
+            assert idle(two.a, 0) == 0 and idle(two.a, 100_000) <= 60_000
+            return
+        for at in range(0, 600, 30):  # each looks every 30 s, then one of them dies
+            idle(two.a, at)
+            idle(two.b, at + 10)
+        assert 540_000 <= idle(two.b, 610) <= 610_000
+        for at in range(640, 960, 30):
+            idle(two.b, at)
+        assert idle(two.b, 960) == room.LASTS and not two.files()
+
+    asyncio.run(run())
+
+
 def test_a_cut_that_fails_closes_the_file(tmp_path, monkeypatch):
     opened, normal = [], type(tmp_path).open
 

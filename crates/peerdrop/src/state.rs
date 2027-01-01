@@ -69,11 +69,11 @@ pub trait Storage: Send + Sync + 'static {
     /// Keeps every other process that uses this store out, until what it
     /// returns is dropped. Held for a moment, while a record is read, changed
     /// and written. A store that several processes open has to do this, or one
-    /// change can undo another, and a spoken code gets more than its three
-    /// guesses (v2 §11.2). By default nothing is locked, and then one process
-    /// must answer for the store. A store that wraps another one has to pass
-    /// this on, or it gets that default. Called again before the first is
-    /// dropped, it may wait for ever.
+    /// change can undo another, a spoken code gets more than its three guesses
+    /// (v2 §11.2), and two devices get paired under one name (v2 §11.3).
+    /// By default nothing is locked, so use just one [`State`] for that store.
+    /// A store that wraps another one has to pass this on, or it gets that
+    /// default. Called again before the first is dropped, it may wait for ever.
     fn exclusive(&self) -> Result<Box<dyn std::any::Any>> {
         Ok(Box::new(()))
     }
@@ -387,6 +387,19 @@ impl Storage for Files {
 }
 
 /// A peer's memory, shared by all its connections.
+///
+/// Other processes may open the same [`Files`], for example to pair or revoke a
+/// token. Use one `State` to accept offers and fetches with limited tokens or
+/// tokens bound to their first peer. Two can exceed a limit or admit different
+/// first peers if they accept at the same time.
+///
+/// [`unpair`](Self::unpair), [`import_paired`](Self::import_paired),
+/// [`open_code`](Self::open_code) and [`close_codes`](Self::close_codes) take
+/// the store lock ([`Storage::exclusive`]). [`Node::pair`](crate::Node::pair)
+/// takes it when using a code. [`Pairing::confirm`](crate::v2::Pairing::confirm)
+/// and the answering [`Server`](crate::Server) take it when saving a pairing.
+/// Keep these calls off the user interface thread. Without [`Files::wait_at_most`]
+/// they can block until the other process releases the lock.
 pub struct State {
     storage: Arc<dyn Storage>,
     /// The deliveries an attempt is running for (§3.7).
@@ -491,16 +504,9 @@ impl State {
 
     /// Holds off every other task and process that changes who is paired or what
     /// depends on that. Never across an `await` or a question to the app.
-    #[cfg(any(feature = "unstable-hold", feature = "unstable-receive-grants"))]
     pub(crate) fn alone(&self) -> Result<(Box<dyn std::any::Any>, MutexGuard<'_, ()>)> {
         let ours = lock(&self.peers);
         Ok((self.storage.exclusive()?, ours))
-    }
-
-    /// Holds off every other task of this process that changes who is paired.
-    #[cfg(not(any(feature = "unstable-hold", feature = "unstable-receive-grants")))]
-    pub(crate) fn alone(&self) -> Result<MutexGuard<'_, ()>> {
-        Ok(lock(&self.peers))
     }
 
     /// The same store, for work that outlives a borrow of this state.
@@ -561,21 +567,6 @@ mod tests {
         let files = Files::open(dir.path()).unwrap();
         assert!(!old.exists() && new.exists());
         assert_eq!(files.load("kept").unwrap().as_deref(), Some("1"));
-    }
-
-    /// Spoken codes lock the store in every build, pairing only with one of two
-    /// other experiments.
-    #[test]
-    fn only_an_experiment_locks_the_store_between_processes() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = State::new(Files::open(dir.path()).unwrap());
-        drop(state.alone().unwrap());
-        let locked = dir.path().join("lock").exists();
-        let wanted = cfg!(any(
-            feature = "unstable-hold",
-            feature = "unstable-receive-grants"
-        ));
-        assert_eq!(locked, wanted);
     }
 
     #[test]

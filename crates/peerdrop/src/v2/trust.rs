@@ -291,6 +291,60 @@ mod tests {
         iroh::SecretKey::generate().public().to_string()
     }
 
+    /// The other process tries the same name after the check, just before the write.
+    #[cfg(not(target_family = "wasm"))]
+    struct Contended {
+        files: crate::state::Files,
+        other: std::sync::Arc<State>,
+        rival: Link,
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    impl crate::state::Storage for Contended {
+        fn exclusive(&self) -> Result<Box<dyn std::any::Any>> {
+            self.files.exclusive()
+        }
+
+        fn load(&self, key: &str) -> Result<Option<String>> {
+            self.files.load(key)
+        }
+
+        fn save(&self, key: &str, value: &str) -> Result<()> {
+            let attempt = self
+                .other
+                .pin(self.rival.clone(), "Phone", &PairAs::default());
+            assert!(matches!(attempt, Err(Error::State(e)) if e.is_locked()));
+            self.files.save(key, value)
+        }
+
+        fn remove(&self, key: &str) -> Result<()> {
+            self.files.remove(key)
+        }
+
+        fn list(&self, prefix: &str) -> Result<Vec<String>> {
+            self.files.list(prefix)
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn two_processes_that_pair_at_once_give_a_name_to_one_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || crate::state::Files::open(dir.path()).unwrap();
+        let other = std::sync::Arc::new(State::new(open().wait_at_most(Duration::ZERO)));
+        let rival = Link::new(id(), Mode::Push);
+        let one = State::new(Contended {
+            files: open(),
+            other: other.clone(),
+            rival: rival.clone(),
+        });
+        let link = Link::new(id(), Mode::Push);
+        let paired = one.pin(link, "Phone", &PairAs::default()).unwrap();
+        let retry = other.pin(rival, "Phone", &PairAs::default());
+        assert!(matches!(retry, Err(Error::KeyChanged(name)) if name == "Phone"));
+        assert_eq!(other.peers().unwrap(), [paired]);
+    }
+
     /// In every build, as the next one may have the experiment on.
     #[test]
     fn unpairing_revokes_a_grant_and_keeps_what_else_it_says() {

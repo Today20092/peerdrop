@@ -726,10 +726,13 @@ impl HolderModel {
     }
 
     fn idle_tick(&mut self, seconds: u64) {
-        let mut shelf = self.shelf();
-        self.state
-            .count_idle(&mut shelf, Instant::now() + Duration::from_secs(seconds));
-        self.state.save_shelf(&mut shelf).unwrap();
+        let now = Instant::now();
+        for at in (0..=seconds).step_by(50) {
+            let mut shelf = self.shelf();
+            self.state
+                .count_idle(&mut shelf, now + Duration::from_secs(at));
+            self.state.save_shelf(&mut shelf).unwrap();
+        }
     }
 
     fn slow_upload(&mut self, index: usize) -> R {
