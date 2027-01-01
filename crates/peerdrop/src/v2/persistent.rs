@@ -215,7 +215,8 @@ impl Hub {
             negotiated,
             ours,
             number: None,
-            invited: AtomicBool::new(true),
+            // A code invites who typed it, and never who showed it (§11.2).
+            invited: AtomicBool::new(!initiator),
             trust: None,
             initiator,
             slot: Slot::alone(),

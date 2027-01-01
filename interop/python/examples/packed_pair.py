@@ -46,9 +46,6 @@ async def exchange(command, home):
             return False
         answer = plan[len(answers)] if len(answers) < len(plan) else "unexpected"
         answers.append(answer)
-        if answer == "cancel":
-            # Answer yes so the pending stop cancels an accepted offer (§6.7, rule 7).
-            peer.cancel()
         return answer in ("accept", "cancel")
 
     async def swap(operation, path, mode):
@@ -82,7 +79,16 @@ async def exchange(command, home):
             return "cancelled"
         raise RuntimeError(f"the {operation} example did not report a result")
 
-    peer.ask = decide
+    hears = peer.hears
+
+    def accepted(stops):
+        # A stop before the answer is a decline (§6.7, rule 7). A transfer that hears of stops is past it.
+        heard = hears(stops)
+        if answers[-1:] == ["cancel"]:
+            asyncio.get_running_loop().call_soon(peer.cancel)
+        return heard
+
+    peer.ask, peer.hears = decide, accepted
     serving = asyncio.create_task(peer.serve())
     try:
         await swap("send", original, "pull")

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -145,6 +145,9 @@ pub struct Serving {
     pub addrs: Vec<std::net::SocketAddr>,
     #[serde(default)]
     pub lan_tcp: Vec<std::net::SocketAddr>,
+    /// Links lack a relay, as its address holds a secret.
+    #[serde(default)]
+    pub relay_left_out: bool,
 }
 
 /// An offer that waits for `approve` or `decline`.
@@ -308,39 +311,60 @@ impl Home {
             let made = Identity::generate()?;
             let both = [made.certificate(), made.private_key()].map(|der| HEXLOWER.encode(der));
             let text = serde_json::to_vec(&both).map_err(io::Error::from)?;
-            match write_new(&path, &text) {
-                // Another process made it first.
-                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e.into()),
-                _ => {}
+            // Publish only a complete identity, without replacing another command's.
+            let mut file = tempfile::Builder::new().make_in(&self.0, owner_only::create_file)?;
+            file.write_all(&text)?;
+            file.as_file().sync_all()?;
+            if let Err(e) = file.persist_noclobber(&path)
+                && e.error.kind() != io::ErrorKind::AlreadyExists
+            {
+                return Err(e.error.into());
             }
         }
-        let damaged = || {
-            Reply::fail(
-                Exit::Failed,
-                "io",
-                "localsend.json in the PeerDrop home is damaged",
-            )
-        };
-        let both: Option<[String; 2]> = read(&path).map_err(|_| damaged())?;
-        let der = |hex: &String| HEXLOWER.decode(hex.as_bytes()).map_err(|_| damaged());
-        let [certificate, secret] = both.ok_or_else(damaged)?;
-        Identity::from_der(der(&certificate)?, der(&secret)?).map_err(|_| damaged())
+        // An older command may still be writing directly to the final path.
+        let begun = std::time::Instant::now();
+        loop {
+            match read_localsend(&path) {
+                Err(_) if begun.elapsed() < Duration::from_millis(500) => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                done => return done,
+            }
+        }
     }
 
     /// Starts the peer that others know this machine as, on its own port if that
     /// is free: links and pairings made before hold it. Only a `port` that was
     /// asked for has to be free.
     pub async fn start_as_me(&self, network: &Network, port: Option<u16>) -> Result<Node> {
-        let key = self.key()?;
-        let node = match port.or(self.last_port()) {
-            Some(wanted) => match start(key, network, Some(wanted)).await {
-                Err(error) if port.is_some() => return Err(error),
-                Err(_) => start(key, network, None).await?,
-                Ok(node) => node,
-            },
-            None => start(key, network, None).await?,
-        };
+        let node = self.bind_as_me(network, port).await?;
         self.remember_port(&node)?;
+        Ok(node)
+    }
+
+    async fn bind_as_me(&self, network: &Network, port: Option<u16>) -> Result<Node> {
+        let key = self.key()?;
+        match port.or_else(|| self.last_port()) {
+            Some(wanted) => match start(key, network, Some(wanted)).await {
+                Err(_) if port.is_none() => start(key, network, None).await,
+                result => result,
+            },
+            None => start(key, network, None).await,
+        }
+    }
+
+    /// A first pairing can choose a port. Never overwrite one saved by `serve`.
+    pub async fn start_beside(&self, network: &Network) -> Result<Node> {
+        let node = self.bind_as_me(network, None).await?;
+        let lock = File::create(self.0.join("serve.lock"))?;
+        // An exclusive lock would make status readers see a running receiver.
+        if lock.try_lock_shared().is_ok()
+            && let Some(port) = bound_port(&node)
+            && let Err(error) = write_new(&self.0.join("port"), port.to_string().as_bytes())
+            && error.kind() != io::ErrorKind::AlreadyExists
+        {
+            return Err(error.into());
+        }
         Ok(node)
     }
 
@@ -357,10 +381,8 @@ impl Home {
     }
 
     fn remember_port(&self, node: &Node) -> Result<()> {
-        // Not an address from a link: a router may show another port there.
-        let sockets = node.endpoint().bound_sockets();
-        if let Some(port) = sockets.iter().find(|s| s.is_ipv4()).map(|s| s.port()) {
-            self.keep_port(port)?;
+        if let Some(port) = bound_port(node) {
+            std::fs::write(self.0.join("port"), port.to_string())?;
         }
         Ok(())
     }
@@ -415,15 +437,35 @@ impl Home {
 
     /// Holds a transfer for this process; `busy` if another one runs it.
     pub fn claim(&self, id: &str) -> Result<File> {
+        let file = self.lock(id)?;
+        // Word left over from an earlier run is not for this one.
+        let _stopping = self.stopping(id)?;
+        self.forget_words(id)?;
+        Ok(file)
+    }
+
+    /// Only one command can use or clear the stop messages for a transfer.
+    pub fn stopping(&self, id: &str) -> Result<File> {
+        check_id(id)?;
+        let file = File::create(self.0.join("transfers").join(format!("stop-{id}.lock")))?;
+        file.try_lock().map_err(|_| {
+            Reply::fail(
+                Exit::Failed,
+                "busy",
+                "another command is stopping this transfer",
+            )
+            .recover(id, Recovery::Check)
+        })?;
+        Ok(file)
+    }
+
+    /// Like [`claim`](Self::claim), but leaves the words, to tell whether the
+    /// process that ran it heard them.
+    pub fn lock(&self, id: &str) -> Result<File> {
         check_id(id)?;
         let path = self.0.join("transfers").join(format!("t-{id}.lock"));
         let file = File::create(path)?;
-        file.try_lock().map_err(|_| {
-            let busy = "another process runs this transfer now";
-            Reply::fail(Exit::Failed, "busy", busy).recover(id, Recovery::Check)
-        })?;
-        // Word left over from an earlier run is not for this one.
-        self.forget_words(id)?;
+        file.try_lock().map_err(|_| busy(id))?;
         Ok(file)
     }
 
@@ -463,7 +505,17 @@ impl Home {
         if !self.claimed()? {
             return Ok(None);
         }
-        Ok(read(&self.0.join("serving.json"))?)
+        let mut serving = read::<Serving>(&self.0.join("serving.json"))?;
+        // A receiver started before an upgrade may have saved the full address.
+        if let Some(info) = &mut serving {
+            let count = info.relays.len();
+            info.relays.retain(|text| {
+                text.parse()
+                    .is_ok_and(|url| peerdrop::link::may_share(&url))
+            });
+            info.relay_left_out |= info.relays.len() != count;
+        }
+        Ok(serving)
     }
 
     /// Whether a command that asks about offers runs: `serve`, `pair open` or
@@ -481,16 +533,24 @@ impl Home {
         if !path.exists() {
             write_new(&path, b"")?;
         }
-        let mut file = File::options().append(true).open(&path)?;
-        file.write_all(format!("{line}\n").as_bytes())?;
+        let mut file = File::options().read(true).append(true).open(&path)?;
+        // A crash can cut a line short: the next one starts on its own.
+        let mut last = *b"\n";
+        if file.metadata()?.len() != 0 {
+            file.seek(io::SeekFrom::End(-1))?;
+            file.read_exact(&mut last)?;
+        }
+        let start = if last == *b"\n" { "" } else { "\n" };
+        file.write_all(format!("{start}{line}\n").as_bytes())?;
         if file.metadata()?.len() > MOST_SERVED {
             // The older half goes.
-            let all = std::fs::read_to_string(&path)?;
-            let half = all.lines().skip(all.lines().count() / 2);
-            let half: String = half.flat_map(|line| [line, "\n"]).collect();
+            let all = std::fs::read(&path)?;
+            let lines = all.split_inclusive(|&byte| byte == b'\n');
+            let skip = lines.clone().count() / 2;
+            let start: usize = lines.take(skip).map(<[u8]>::len).sum();
             let shorter = path.with_extension("tmp");
             let _ = std::fs::remove_file(&shorter);
-            write_new(&shorter, half.as_bytes())?;
+            write_new(&shorter, &all[start..])?;
             drop(file);
             std::fs::rename(&shorter, &path)?;
         }
@@ -499,14 +559,15 @@ impl Home {
 
     /// What was noted, newest first.
     pub fn served(&self) -> Result<Vec<Value>> {
-        let all = match std::fs::read_to_string(self.0.join("served.jsonl")) {
+        let all = match std::fs::read(self.0.join("served.jsonl")) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             all => all?,
         };
-        // A line that a crash cut short is left out.
-        let lines = all.lines().rev();
-        Ok(lines
-            .filter_map(|line| serde_json::from_str(line).ok())
+        // A line that a crash cut short, maybe inside a letter, is left out.
+        Ok(all
+            .split(|&byte| byte == b'\n')
+            .rev()
+            .filter_map(|line| serde_json::from_slice(line).ok())
             .collect())
     }
 
@@ -514,10 +575,6 @@ impl Home {
     pub fn last_port(&self) -> Option<u16> {
         let last = std::fs::read_to_string(self.0.join("port")).ok()?;
         last.trim().parse().ok()
-    }
-
-    pub fn keep_port(&self, port: u16) -> Result<()> {
-        Ok(std::fs::write(self.0.join("port"), port.to_string())?)
     }
 
     /// Leaves a word about `id` for the process that runs it.
@@ -702,6 +759,12 @@ impl Home {
     }
 }
 
+/// A router may show another port in a link.
+fn bound_port(node: &Node) -> Option<u16> {
+    let sockets = node.endpoint().bound_sockets();
+    sockets.iter().find(|s| s.is_ipv4()).map(|s| s.port())
+}
+
 /// A key in the form the files hold it.
 pub fn new_key() -> String {
     let mut key = [0; 32];
@@ -719,6 +782,26 @@ pub fn parse_key(text: &str) -> Result<[u8; 32]> {
         let damaged = "a key file in the PeerDrop home is damaged";
         Reply::fail(Exit::Failed, "io", damaged)
     })
+}
+
+fn read_localsend(path: &Path) -> Result<Identity> {
+    let damaged = || {
+        Reply::fail(
+            Exit::Failed,
+            "io",
+            "localsend.json in the PeerDrop home is damaged",
+        )
+    };
+    let both: Option<[String; 2]> = read(path).map_err(|_| damaged())?;
+    let der = |hex: &String| HEXLOWER.decode(hex.as_bytes()).map_err(|_| damaged());
+    let [certificate, secret] = both.ok_or_else(damaged)?;
+    Identity::from_der(der(&certificate)?, der(&secret)?).map_err(|_| damaged())
+}
+
+/// Another process holds transfer `id`.
+pub fn busy(id: &str) -> Reply {
+    let busy = "another process runs this transfer now";
+    Reply::fail(Exit::Failed, "busy", busy).recover(id, Recovery::Check)
 }
 
 /// Writes a new file only this user can read. Never replaces one.
@@ -768,8 +851,8 @@ fn replace(path: &Path, value: &impl Serialize) -> Result<()> {
 
 fn replace_with(path: &Path, bytes: &[u8]) -> Result<()> {
     let temporary = path.with_extension(format!("{}.tmp", peerdrop::token::new_id()));
-    write_new(&temporary, bytes)?;
-    Ok(std::fs::rename(&temporary, path).inspect_err(|_| {
+    let written = write_new(&temporary, bytes).and_then(|()| std::fs::rename(&temporary, path));
+    Ok(written.inspect_err(|_| {
         let _ = std::fs::remove_file(&temporary);
     })?)
 }
@@ -784,6 +867,44 @@ pub fn now_ms() -> u64 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_failed_replacement_leaves_only_the_previous_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("serving.json");
+        replace(&path, &true).unwrap();
+        // JSON cannot encode a pair as a map key.
+        let invalid = HashMap::from([((1, 2), true)]);
+        assert!(replace(&path, &invalid).is_err());
+        assert_eq!(read::<bool>(&path).unwrap(), Some(true));
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_failed_rename_removes_the_temporary_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("serving.json");
+        // A file cannot replace a directory, even after a successful write.
+        std::fs::create_dir(&path).unwrap();
+        assert!(replace(&path, &true).is_err());
+        assert!(path.is_dir());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_private_relay_saved_by_an_older_receiver_stays_out_of_links() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(Some(root.path().to_owned())).unwrap();
+        let _running = home.claim_serving().await.unwrap().unwrap();
+        let old = serde_json::json!({
+            "peer": "previous", "addrs": [],
+            "relays": ["https://relay.example/?made-up", "https://relay.example/"]
+        });
+        replace(&root.path().join("serving.json"), &old).unwrap();
+        let serving = home.serving().unwrap().unwrap();
+        assert!(serving.relay_left_out);
+        assert_eq!(serving.relays, ["https://relay.example/"]);
+    }
+
     #[tokio::test]
     async fn a_pairing_claim_does_not_advertise_a_previous_receiver() {
         let root = tempfile::tempdir().unwrap();
@@ -794,6 +915,7 @@ mod tests {
             relays: vec![],
             addrs: vec![],
             lan_tcp: vec![],
+            relay_left_out: false,
         })
         .unwrap();
         assert!(home.serving().unwrap().is_some());
@@ -834,5 +956,103 @@ mod tests {
         assert!(home.answering("job").unwrap().is_none());
         assert!(!home.has_word("request", "job"));
         assert!(!home.has_word("answering", "job"));
+    }
+
+    #[test]
+    fn a_line_cut_short_does_not_take_the_next_one_with_it() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(Some(root.path().to_owned())).unwrap();
+        home.note_served(&serde_json::json!({ "n": 1 })).unwrap();
+        let log = root.path().join("served.jsonl");
+        let mut file = File::options().append(true).open(log).unwrap();
+        file.write_all(b"{\"n\":2,\"\xc3").unwrap();
+        home.note_served(&serde_json::json!({ "n": 3 })).unwrap();
+        let all = home.served().unwrap();
+        assert_eq!(
+            all,
+            [serde_json::json!({ "n": 3 }), serde_json::json!({ "n": 1 })]
+        );
+    }
+
+    #[test]
+    fn a_damaged_path_is_skipped_before_and_after_trimming() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(Some(root.path().to_owned())).unwrap();
+        let mut log = vec![b' '; MOST_SERVED as usize];
+        log.extend_from_slice(b"{}\n{\"saved\":[\"bad\xff\"]}\n");
+        std::fs::write(root.path().join("served.jsonl"), log).unwrap();
+        assert_eq!(home.served().unwrap(), [serde_json::json!({})]);
+        let newest = serde_json::json!({ "n": 3 });
+        home.note_served(&newest).unwrap();
+        assert_eq!(home.served().unwrap(), [newest]);
+    }
+
+    #[test]
+    fn first_localsend_commands_share_one_private_certificate() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(Some(root.path().to_owned())).unwrap();
+        let together = std::sync::Barrier::new(2);
+        let first = || {
+            together.wait();
+            home.localsend().unwrap()
+        };
+        std::thread::scope(|scope| {
+            let other = scope.spawn(first);
+            assert_eq!(first().certificate(), other.join().unwrap().certificate());
+        });
+        assert!(owner_only::is_private(&root.path().join("localsend.json")).unwrap());
+    }
+
+    #[test]
+    fn a_certificate_that_another_command_still_writes_is_waited_for() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(Some(root.path().to_owned())).unwrap();
+        let made = home.localsend().unwrap();
+        let path = root.path().join("localsend.json");
+        let all = std::fs::read(&path).unwrap();
+        std::fs::write(&path, b"").unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                std::fs::write(&path, &all).unwrap();
+            });
+            let read = home.localsend().unwrap_or_else(|e| panic!("{}", e.line()));
+            assert_eq!(read.certificate(), made.certificate());
+        });
+    }
+
+    #[tokio::test]
+    async fn a_first_pairing_saves_its_port_during_a_status_check() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(Some(root.path().to_owned())).unwrap();
+        let reader = File::create(root.path().join("serve.lock")).unwrap();
+        reader.try_lock_shared().unwrap();
+        let network = Network {
+            local: true,
+            ..Network::default()
+        };
+        let joining = home.start_beside(&network).await.unwrap();
+        assert!(home.last_port().is_some());
+        assert!(owner_only::is_private(&root.path().join("port")).unwrap());
+        joining.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_second_node_leaves_the_port_of_the_first() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(Some(root.path().to_owned())).unwrap();
+        let network = Network {
+            local: true,
+            ..Network::default()
+        };
+        let serving = home.start_as_me(&network, None).await.unwrap();
+        let file = root.path().join("port");
+        // Even writing the same number back would leave a window for a restart.
+        let saved = format!("{}\n", home.last_port().unwrap());
+        std::fs::write(&file, &saved).unwrap();
+        let joining = home.start_beside(&network).await.unwrap();
+        assert_eq!(std::fs::read_to_string(file).unwrap(), saved);
+        joining.close().await;
+        serving.close().await;
     }
 }

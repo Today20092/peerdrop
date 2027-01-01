@@ -9,6 +9,23 @@ use tokio::io::AsyncReadExt;
 
 use super::*;
 
+#[test]
+fn a_ticket_holds_no_secret_in_the_address_of_a_relay() {
+    let at = |url: &str| TransportAddr::Relay(url.parse().unwrap());
+    let fine = [
+        at("https://relay.example/"),
+        TransportAddr::Ip(([192, 0, 2, 7], 4000).into()),
+    ];
+    let secret = [
+        at("https://me:made-up@relay.example/"),
+        at("https://relay.example/?token=made-up"),
+    ];
+    let id = iroh::SecretKey::generate().public();
+    let addr = EndpointAddr::from_parts(id, secret.into_iter().chain(fine.clone()));
+    let told = EndpointAddr::from_parts(id, fine);
+    assert_eq!(crate::send::on_ticket(addr), told);
+}
+
 fn builder() -> Builder {
     let builder = Endpoint::builder(presets::Minimal).clear_ip_transports();
     builder.bind_addr("127.0.0.1:0").unwrap()

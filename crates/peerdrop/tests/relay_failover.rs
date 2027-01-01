@@ -449,6 +449,11 @@ async fn stays(apart: bool, goes_on: impl AsyncFnOnce(&Both)) {
         both.receiver.files(),
         [("in/big".into(), both.content.clone())]
     );
+    if apart {
+        // A relay that only the link names never becomes one of the sender's own.
+        let own = both.sender.link(Mode::Push, None).await.relays;
+        assert!(!own.is_empty() && !own.contains(&both.first.url), "{own:?}");
+    }
 }
 
 const LOSSY: Way = Way::Lossy(Duration::from_millis(500));

@@ -280,6 +280,19 @@ public volunteer ring, each rendezvous node enforces a **2-party crowded-room ca
 limits count per node, not for the ring: [§11.12](../peerdrop-v2.md#1112-meeting-by-code-across-networks-x-rendezvous)
 says how much of the locators a whole ring gives away, and how strangers can make a node `busy`.
 The cap does not stop one who asks before the real caller: that one can burn all 3 guesses.
+
+**Nobody tells the listener that its code was asked for.** No answer of a volunteer says so. The caller
+hears `crowded` and asks the other person for a new code; the listener learns it from that person, or when
+its code ends. A volunteer also cannot tell a stranger from the right caller after a restart, whose secret
+is new. So a program says "this code was already asked for", and not that somebody else did it.
+
+**A relay in a hint is looked up twice:** once for the check that its addresses are public, and again when
+the transport dials it. A name that changes in between still leads the caller to another address. The
+transport then asks that address for a certificate of the relay's name. So a stranger can gain one TLS
+handshake towards an inner address of the caller's network, with no byte of a file, and reads nothing back.
+It takes a person who typed a code, and only the relays of the one hint that is used are looked up. They
+never become relays of the device itself, and go with the key of the meeting. **Open before this may be on by
+default or promoted:** the transport connects to the address that was checked.
 On a private service, the group access token restricts lookups to group members.
 
 A bad node can also refuse, delay, or return a wrong hint. A wrong hint cannot pass the words

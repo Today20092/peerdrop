@@ -135,6 +135,21 @@ def test_occupied_slots(tmp_path):
         codes.open(FOR, 60, others)
 
 
+def test_a_code_that_ran_out_unused_keeps_no_password(tmp_path, monkeypatch):
+    """Review for #169: `w` goes once no further exchange may start (§11.2, rule 5)."""
+    now = 1000.0
+    monkeypatch.setattr("peerdrop_py.v2.code.time", SimpleNamespace(time=lambda: now))
+    code = Codes(tmp_path).open(FOR, 60)
+    untried = Codes(tmp_path).open(FOR, 60)
+    now += 61
+    assert Codes(tmp_path).admit(code.slot) is None
+    Codes(tmp_path).open(FOR, 60, {code.slot, untried.slot})  # which meets the record that nobody tried
+    for slot in (code.slot, untried.slot):
+        kept = json.loads((tmp_path / "codes" / f"slot-{slot}.json").read_text())
+        still_there = kept["password"] is not None  # never in a failure message
+        assert not still_there, "w outlives its code"
+
+
 def test_a_joiner_stops(tmp_path):
     one, other = bytes(32), bytes(31) + b"\1"
     assert [Codes(tmp_path).may_try(one) for _ in range(4)] == [True, True, True, False]

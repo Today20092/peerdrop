@@ -224,6 +224,7 @@ pub const WARNINGS: &[(&str, &str)] = &[
         "not_serving",
         "nobody can use the token until `peerdrop serve` runs",
     ),
+    ("relay_left_out", crate::links::RELAY_LEFT_OUT),
     (
         "renamed",
         "a file was saved under another name, as its own was taken or does not fit here",
@@ -469,6 +470,14 @@ impl Reply {
         }
         self.push("warnings", warning);
         self
+    }
+
+    pub fn with_relay_warning(self, left_out: bool) -> Self {
+        if left_out {
+            self.warn("relay_left_out", json!({}))
+        } else {
+            self
+        }
     }
 
     /// The first `most` of `all` as `key`. It says how many are left out.

@@ -244,6 +244,9 @@ def test_a_hint_holds_what_is_public_and_fits():
     assert len(rules.write_hint(peer, [], [f"1.2.3.{n}:4000" for n in range(99)])) <= 512
     with pytest.raises(ValueError, match="no public address"):
         rules.write_hint(peer, [], ["192.168.1.4:1", "127.0.0.1:1"])
+    # Volunteers are strangers: no password or token of a relay gets to them.
+    secret = ["https://me:made-up@relay.example/", "https://relay.example/?made-up", "https://relay.example/made-up"]
+    assert "made-up" not in rules.write_hint(peer, secret, ["1.2.3.4:1"])
 
 
 def test_a_meeting_with_a_volunteer_lost_and_one_that_only_one_side_knows(tmp_path):
@@ -435,7 +438,7 @@ def test_a_third_device_finds_the_meeting_crowded(tmp_path):
             async with rendezvous.showing(a, entries(volunteers), 300, world) as code:
                 for _ in range(2):  # the same caller may ask again
                     await rendezvous.find(b, code, entries(volunteers), world)
-                with pytest.raises(Lost, match="another device"):
+                with pytest.raises(Lost, match="already asked for"):
                     await rendezvous.find(c, code, entries(volunteers), world)
             await c.endpoint.close()
 

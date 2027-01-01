@@ -1,0 +1,15 @@
+{
+  "date": "2027-01-01",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "A continued file is saved with exactly the bytes that were sent",
+      "detail": "If another program or a damaged disk had made an unfinished file too long, the extra bytes could stay in the saved file. PeerDrop now receives such a file again from the start."
+    },
+    {
+      "kind": "fixed",
+      "title": "The web page keeps showing your saved files",
+      "detail": "If the browser could not read or write a single file while the page started, the list of saved files was empty and the page had another link. Now both stay."
+    }
+  ]
+}

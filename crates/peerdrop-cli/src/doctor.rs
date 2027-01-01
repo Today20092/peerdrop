@@ -141,8 +141,10 @@ pub async fn doctor(home: &Home, network: &Network) -> Result<Reply> {
                 _ => false,
             };
             net.insert("relay_wanted", relays.into());
-            net.insert("relay_answers", (!link.relays.is_empty()).into());
-            find(relays && link.relays.is_empty(), NO_RELAY);
+            // Not by the link, which leaves out an address with a secret.
+            let answers = node.endpoint().addr().relay_urls().next().is_some();
+            net.insert("relay_answers", answers.into());
+            find(relays && !answers, NO_RELAY);
             let nearby = node.nearby(false).is_ok();
             net.insert("multicast", nearby.into());
             find(!nearby, NO_MULTICAST);

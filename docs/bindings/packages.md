@@ -101,9 +101,9 @@ It checks that both examples reject the wrong kind of link, accepts a generated 
 declines a second send and lets the Rust program fetch the saved file. It compares
 the bytes at both destinations. Only the test directory receives files.
 
-On the third send, the Python receiver calls `Peer.cancel()` while answering
-yes. This makes it accept the offer and then cancel the transfer. Stopping
-before consent would count as a decline (§6.7, rule 7). The sender must print
+On the third send, the Python receiver answers yes and calls `Peer.cancel()`
+as soon as the transfer starts. A stop before that, even together with the
+yes, counts as a decline (§6.7, rule 7). The sender must print
 `cancelled` and return a failure status. The receiver must report a saved
 item and a cancelled item. The first file must be unchanged and alone in
 the inbox. This covers cancellation by the receiver at the start of a transfer.

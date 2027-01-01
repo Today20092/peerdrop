@@ -365,7 +365,7 @@ pub enum Event {
 pub enum ActivePath {
     /// Straight to this address of the other peer, or of its router.
     Direct(std::net::SocketAddr),
-    /// Over the relay with this URL.
+    /// Over the relay with this URL, without a password or the like in it.
     Relay(String),
 }
 
@@ -375,7 +375,7 @@ impl ActivePath {
         let paths = conn.paths();
         match &paths.iter().find(|path| path.selected)?.remote {
             TransportAddr::Ip(addr) => Some(Self::Direct(*addr)),
-            TransportAddr::Relay(url) => Some(Self::Relay(url.to_string())),
+            TransportAddr::Relay(url) => Some(Self::Relay(crate::link::without_secret(url))),
             _ => None,
         }
     }

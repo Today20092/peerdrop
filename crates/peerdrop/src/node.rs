@@ -21,7 +21,7 @@ use crate::control::Error;
 use crate::dial::{Dialer, incompatible, unanswered};
 use crate::failover;
 use crate::lan::Lan;
-use crate::link::{Link, Mode};
+use crate::link::{Link, Mode, may_share};
 use crate::nearby::Nearby;
 use crate::private::Private;
 use crate::proxy::{self, Proxy};
@@ -154,12 +154,8 @@ impl NodeOptions {
     }
 
     fn volunteers(&self) -> Result<Vec<iroh::RelayUrl>, Error> {
-        let parse = |text: &String| {
-            let url = text.parse::<iroh::RelayUrl>().ok();
-            let url = url.filter(|url| url.scheme() == "https" && url.host().is_some());
-            url.ok_or_else(|| Error::Invalid(format!("{text} is not the https address of a relay")))
-        };
-        self.volunteers.iter().map(parse).collect()
+        let all = self.volunteers.iter();
+        all.map(|text| crate::private::relay(text)).collect()
     }
 }
 
@@ -168,6 +164,9 @@ pub struct Node {
     endpoint: Endpoint,
     proxy_warning: Option<&'static str>,
     internet: bool,
+    /// Whether the key was made for this node, and nobody knows it elsewhere.
+    #[cfg(feature = "unstable-rendezvous")]
+    new_key: bool,
     route: Ours,
     volunteers: Arc<[iroh::RelayUrl]>,
     pub(crate) dialer: Dialer,
@@ -214,7 +213,7 @@ impl Node {
         options: NodeOptions,
         proxy: Option<&str>,
     ) -> Result<Self, Error> {
-        let node = Self::start_udp(&options, proxy).await?;
+        let node = Self::start_udp(&options, proxy, None).await?;
         #[cfg(feature = "lan-tcp")]
         if options.lan_tcp {
             let fixed = options.port.filter(|port| *port != 0);
@@ -236,11 +235,10 @@ impl Node {
                     }
                     drop(node);
                     let mut options = options;
-                    options.key = Some(key);
                     let mut pair = async |port| {
                         let tcp = listen(port)?;
                         options.port = Some(tcp.addr()?.port());
-                        let node = Self::start_udp(&options, proxy).await?;
+                        let node = Self::start_udp(&options, proxy, Some(key)).await?;
                         Ok::<_, Error>((node, tcp))
                     };
                     let mut bound = pair(0).await;
@@ -268,8 +266,16 @@ impl Node {
         Ok(node)
     }
 
-    async fn start_udp(options: &NodeOptions, private_proxy: Option<&str>) -> Result<Self, Error> {
-        let key = options.key.map(|key| SecretKey::from_bytes(&key));
+    async fn start_udp(
+        options: &NodeOptions,
+        private_proxy: Option<&str>,
+        retry_key: Option<[u8; 32]>,
+    ) -> Result<Self, Error> {
+        // A key generated for the first port still belongs to this meeting.
+        let key = options
+            .key
+            .or(retry_key)
+            .map(|key| SecretKey::from_bytes(&key));
         let policy = options.route_policy;
         let proxy = options.validate(private_proxy)?;
         let private = &options.private;
@@ -342,6 +348,7 @@ impl Node {
         };
         builder = builder
             .secret_key(key.unwrap_or_else(SecretKey::generate))
+            .addr_filter(crate::private::no_secrets())
             .transport_config(v2::transport())
             .alpns(vec![v2::ALPN.to_vec(), ALPN.to_vec()]);
         let lan = (policy == RoutePolicy::LocalOnly).then(|| Lan::now().bindable());
@@ -376,6 +383,8 @@ impl Node {
             endpoint,
             proxy_warning,
             internet: options.internet,
+            #[cfg(feature = "unstable-rendezvous")]
+            new_key: options.key.is_none(),
             volunteers: volunteers.into(),
             route: Ours {
                 policy,
@@ -483,7 +492,7 @@ impl Node {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }
-        let next = Self::start_udp(&options, None).await;
+        let next = Self::start_udp(&options, None, None).await;
         if let Some(tcp) = &tcp {
             if next.is_err() {
                 // A handshake may still hold a clone when the caller retries.
@@ -526,12 +535,14 @@ impl Node {
         }
         // The first hint is the current home. A retry can use the original
         // invitation if the peer has since moved to the other volunteer.
-        let mut relays: Vec<_> = addr.relay_urls().map(ToString::to_string).collect();
-        if let [home] = relays.as_slice()
-            && let Some(other) = self.volunteers.iter().find(|url| url.as_str() != home)
+        let mut relays: Vec<_> = addr.relay_urls().collect();
+        if let [home] = relays[..]
+            && let Some(other) = self.volunteers.iter().find(|url| *url != home)
         {
-            relays.push(other.to_string());
+            relays.push(other);
         }
+        relays.retain(|url| may_share(url));
+        let relays = relays.into_iter().map(ToString::to_string).collect();
         let mut addrs: Vec<SocketAddr> = addr.ip_addrs().copied().collect();
         // Only good on this device, so it goes if there is another.
         if addrs.iter().any(|addr| !addr.ip().is_loopback()) {
@@ -631,6 +642,35 @@ impl Node {
     ) -> Result<v2::Session, Error> {
         let conn = self.dial_v2(link, within).await?;
         v2::Session::open_by_code_on(conn, &self.id(), state, code, self.route.clone()).await
+    }
+
+    /// Asks volunteers once where the peer is that shows `code` on another
+    /// network (v2 §11.12), for [`connect_by_code`](Self::connect_by_code).
+    /// That one has the words prove who answers there. If they do not, or if
+    /// this gives an error, ask for a new code and try nothing else.
+    ///
+    /// A second call for the same code, such as after a lost answer, needs this
+    /// node or a clone: to volunteers, a new node is a stranger. Close the node
+    /// after the meeting, which forgets its key and where the other one was.
+    ///
+    /// Experimental, and without an outside review. Use it only where a person
+    /// turned it on.
+    #[cfg(feature = "unstable-rendezvous")]
+    pub async fn find_code(
+        &self,
+        code: &v2::Code,
+        volunteers: &v2::rendezvous::Volunteers,
+    ) -> Result<Link, v2::rendezvous::MeetError> {
+        use v2::rendezvous::MeetError;
+
+        if self.routes().public_lookup != v2::Services::All {
+            return Err(MeetError::NotAllowed);
+        }
+        if !self.new_key {
+            return Err(MeetError::LastingKey);
+        }
+        let own = self.endpoint.secret_key().to_bytes();
+        volunteers.find(code, &own).await
     }
 
     /// Asks who is behind `link`, over PeerDrop v2, without starting anything
@@ -1420,6 +1460,27 @@ mod tests {
             .map(|n| handshakes.begin(key(n as u8)))
             .collect();
         assert!(after.iter_mut().all(waits), "none of them had to make room");
+    }
+
+    #[cfg(all(feature = "unstable-rendezvous", feature = "lan-tcp"))]
+    #[tokio::test]
+    async fn rendezvous_keeps_the_meeting_key_on_a_port_retry() {
+        let options = NodeOptions {
+            internet: true,
+            route_policy: RoutePolicy::DirectOnly,
+            lan_tcp: true,
+            ..NodeOptions::default()
+        };
+        let first = Node::start_udp(&options, None, None).await.unwrap();
+        let key = first.endpoint.secret_key().to_bytes();
+        first.close().await;
+        let retry = Node::start_udp(&options, None, Some(key)).await.unwrap();
+        assert_eq!(first.id(), retry.id());
+        let volunteers = v2::rendezvous::Volunteers::new(&[]);
+        let code = v2::Code::parse_ring("1-2-3-able-able-able").unwrap();
+        let error = retry.find_code(&code, &volunteers).await.unwrap_err();
+        assert_eq!(error, v2::rendezvous::MeetError::NotFound);
+        retry.close().await;
     }
 
     #[tokio::test]

@@ -3,6 +3,8 @@
 
 use std::net::SocketAddr;
 
+use iroh::RelayUrl;
+
 use crate::token::Secret;
 
 /// The binding version a link names (§4.3).
@@ -131,6 +133,23 @@ impl Link {
     }
 }
 
+/// Whether others may read the address of this relay, as everyone with a link
+/// does: it holds no user name, password, query or fragment. A secret in its
+/// path cannot be told from an ordinary path.
+#[must_use]
+pub fn may_share(relay: &RelayUrl) -> bool {
+    without_secret(relay) == relay.as_str()
+}
+
+/// The address of `relay` without what [`may_share`] looks for.
+#[must_use]
+pub fn without_secret(relay: &RelayUrl) -> String {
+    let host = relay.host_str().unwrap_or_default();
+    let port = relay.port().map(|port| format!(":{port}"));
+    let port = port.unwrap_or_default();
+    format!("{}://{host}{port}{}", relay.scheme(), relay.path())
+}
+
 fn encode(text: &str) -> String {
     encode_but(text, b"")
 }
@@ -160,4 +179,39 @@ pub(crate) fn decode(text: &str) -> Option<String> {
         }
     }
     String::from_utf8(out).ok()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_address_of_a_relay_is_shared_without_a_secret_alone() {
+        for (text, left) in [
+            ("https://relay.example/", None),
+            ("https://[2001:db8::1]:8443/behind/", None),
+            ("https://me@relay.example/", Some("https://relay.example/")),
+            (
+                "https://me:made-up@relay.example:8443/behind/",
+                Some("https://relay.example:8443/behind/"),
+            ),
+            (
+                "https://:made-up@relay.example/",
+                Some("https://relay.example/"),
+            ),
+            (
+                "https://relay.example/?token=made-up",
+                Some("https://relay.example/"),
+            ),
+            (
+                "https://relay.example/#made-up",
+                Some("https://relay.example/"),
+            ),
+        ] {
+            let relay: RelayUrl = text.parse().unwrap();
+            assert_eq!(may_share(&relay), left.is_none(), "{text}");
+            assert_eq!(without_secret(&relay), left.unwrap_or(text));
+        }
+    }
 }

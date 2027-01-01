@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-31",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "A spoken code keeps its three tries when several programs share it",
+      "detail": "Spoken codes are an experiment, off by default. Programs that use the same PeerDrop folder now count the three tries and the one use of a code together. A code also lets only the device that typed it send.",
+      "href": "/docs/spec"
+    }
+  ]
+}

@@ -116,6 +116,8 @@ mod pull;
 pub mod ranges;
 mod receive;
 pub mod relays;
+#[cfg(all(feature = "unstable-rendezvous", not(target_family = "wasm")))]
+pub mod rendezvous;
 pub(crate) mod route;
 mod send;
 pub(crate) mod serve;
@@ -220,10 +222,9 @@ mod grants {
 
     use super::negotiated::Negotiated;
     use super::offer::Offer;
-    use super::serve::{Applies, Asked, Here, Serving, Ways};
+    use super::serve::{Applies, Asked, ConfirmGrant, Here, Serving, Ways};
     use crate::control::Error;
     use crate::delivery::Record;
-    use crate::serve::Accepted;
     use crate::wire::Item;
 
     /// Never made.
@@ -234,7 +235,7 @@ mod grants {
     pub(super) enum Granted {
         Ask(Option<WhyAsked>),
         #[allow(dead_code)]
-        Cover(Arc<Covered>, Accepted, Vec<Item>),
+        Cover(ConfirmGrant, Vec<Item>),
     }
 
     pub(super) async fn over(_: &Arc<crate::state::State>, _: Option<&Arc<Covered>>) {

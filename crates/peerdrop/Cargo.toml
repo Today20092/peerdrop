@@ -26,6 +26,8 @@ lan-tcp = ["lan-quic", "dep:tokio-rustls"]
 # An experiment without an outside review, and outside the promise of a stable API (docs/versioning.md):
 # The statements, reservations and local sealing of x-peerdrop-hold (§11.11).
 unstable-hold = ["dep:aes-gcm-siv", "dep:hpke"]
+# The same: meeting by code across networks, x-rendezvous (§11.12).
+unstable-rendezvous = ["dep:reqwest"]
 # Another one: a chosen paired device leaves files without a question (extensions/receive-grants.md).
 unstable-receive-grants = []
 
@@ -73,6 +75,8 @@ tracing = "0.1.44"
 # The version netwatch uses, so nothing is built twice.
 netdev = { version = "0.48.1", default-features = false }
 rustls-pki-types = "1"
+# The version and features that iroh uses, so nothing is built twice.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"], optional = true }
 tokio = { workspace = true, features = ["rt", "time", "fs", "net"] }
 # The experimental bindings `lan-quic` and `lan-tcp`, and the relay's address discovery. The versions that iroh uses, so nothing is built twice.
 noq = { version = "1.6", default-features = false, features = ["runtime-tokio", "rustls", "ring"], optional = true }
@@ -113,6 +117,7 @@ proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 rcgen = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 tempfile = "3"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time"] }
 
 [target.'cfg(windows)'.dev-dependencies]

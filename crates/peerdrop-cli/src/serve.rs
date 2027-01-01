@@ -1,7 +1,7 @@
 //! `serve`: answers other peers, and prints one line for each thing that
 //! happens.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::home::{Home, Items, POLL, Pending, Serving, now_ms};
-use crate::links::write_link;
+use crate::links::{RELAY_LEFT_OUT, write_link};
 use crate::network::{self, Network};
 use crate::reply::{APPROVAL, Exit, Reply, Result};
 use crate::trace::Trace;
@@ -131,6 +131,10 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
     let trace = Trace::open(args.trace_out.as_deref(), &args.network)?;
     let mut node = home.start_as_me(&args.network, args.port).await?;
     trace.proxy(&node);
+    let relay_left_out = args.network.has_secret_relay();
+    if relay_left_out {
+        eprintln!("{RELAY_LEFT_OUT}");
+    }
     let (mut nearby, mut link) = announce(home, &args, &node).await?;
     let (tell, mut heard) = mpsc::unbounded_channel();
     let host = Arc::new(CliHost {
@@ -153,7 +157,7 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
         reporting: Arc::default(),
     });
     let stopping = crate::service::asked_to_stop();
-    ready(&link, &host)?;
+    ready(&link, &host, relay_left_out)?;
     trace.note("ready", []);
     let mut slot = None;
     if let Some(nearby) = nearby.as_ref().filter(|_| args.experimental_code) {
@@ -191,6 +195,8 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
         }
     };
     let mut serving = answering(&node, &host);
+    // Transfer events must not restart the wait for a new address.
+    let mut refresh = Box::pin(changed_link(&node, &link));
     let last = loop {
         tokio::select! {
             () = &mut serving => break if args.no_events {
@@ -205,21 +211,28 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
                 Reply::ok(json!({}))
             },
             () = moved(home, &node, &host) => {
-                drop((serving, nearby));
+                drop((refresh, serving, nearby));
                 node = home.reopen(node, &args.network, args.port).await?;
                 (nearby, link) = announce(home, &args, &node).await?;
                 if let Some(nearby) = nearby.as_ref().filter(|_| slot.is_some()) {
                     nearby.show_slot(slot);
                 }
                 serving = answering(&node, &host);
-                ready(&link, &host)?;
+                ready(&link, &host, relay_left_out)?;
                 trace.note("network_changed", []);
             }
-            fresh = changed_link(&node, &link), if args.network.experimental_lan_tcp => {
-                link = fresh;
-                save_link(home, &link)?;
-                ready(&link, &host)?;
-                trace.note("network_changed", []);
+            fresh = &mut refresh => {
+                drop(refresh);
+                // Direct addresses come and go too often to tell each time.
+                let tell = needs_ready(&fresh, &link);
+                // A full disk ends no transfer: the next look tries again.
+                if save_link(home, &args.network, &fresh).is_ok() {
+                    link = fresh;
+                    if tell {
+                        ready(&link, &host, relay_left_out)?;
+                        trace.note("network_changed", []);
+                    }
+                }
             }
             () = &mut stopping => break Reply::ok(json!({})),
             Some((event, reply)) = heard.recv() => {
@@ -236,8 +249,10 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
                     let _ = tokio::time::timeout(Duration::from_secs(10), over).await;
                     break reply.last();
                 }
+                continue;
             }
         }
+        refresh = Box::pin(changed_link(&node, &link));
     };
     if args.experimental_code {
         host.state.close_codes(X_SHORT_CODE)?;
@@ -326,16 +341,17 @@ async fn announce(home: &Home, args: &ServeArgs, node: &Node) -> Result<(Option<
         None => None,
     };
     let link = node.link(Mode::Push, None).await;
-    save_link(home, &link)?;
+    save_link(home, &args.network, &link)?;
     Ok((nearby, link))
 }
 
-fn save_link(home: &Home, link: &Link) -> Result<()> {
+fn save_link(home: &Home, network: &Network, link: &Link) -> Result<()> {
     home.set_serving(&Serving {
         peer: link.peer.clone(),
         relays: link.relays.clone(),
         addrs: link.addrs.clone(),
         lan_tcp: link.lan_tcp.clone(),
+        relay_left_out: network.has_secret_relay(),
     })
 }
 
@@ -344,19 +360,38 @@ fn answering(node: &Node, host: &Arc<CliHost>) -> BoxFuture<()> {
     Box::pin(async move { node.serve(host).await })
 }
 
-/// A late TCP bind can change a link without requiring new sockets. Reopening
-/// the node could lose the port in earlier links. Let `moved` handle changes
-/// that do need a new node, and keep serving while the link is prepared.
+/// A relay, a network or a late TCP bind can change a link without requiring
+/// new sockets. Reopening the node could lose the port in earlier links. Let
+/// `moved` handle changes that do need a new node, and keep serving while the
+/// link is prepared.
 async fn changed_link(node: &Node, published: &Link) -> Link {
+    let mut seen = None;
     loop {
-        if node.lan_tcp_addresses() != published.lan_tcp && !node.has_moved() {
-            let fresh = node.link(Mode::Push, None).await;
-            if fresh.lan_tcp != published.lan_tcp && !node.has_moved() {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let now = (node.endpoint().addr(), node.lan_tcp_addresses());
+        if seen.as_ref() != Some(&now) && !node.has_moved() {
+            let mut fresh = node.link(Mode::Push, None).await;
+            // A relay that is away for a moment still leads here later.
+            if fresh.relays.is_empty() {
+                fresh.relays.clone_from(&published.relays);
+            }
+            let changed = needs_ready(&fresh, published) || !same(&fresh.addrs, &published.addrs);
+            if changed && !node.has_moved() {
                 return fresh;
             }
+            seen = Some(now);
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
     }
+}
+
+fn needs_ready(fresh: &Link, published: &Link) -> bool {
+    // The first relay is the current one, and may be the only one a QR code holds.
+    fresh.relays != published.relays || fresh.lan_tcp != published.lan_tcp
+}
+
+/// Whether both hold the same, in any order.
+fn same<T: Ord>(one: &[T], other: &[T]) -> bool {
+    one.iter().collect::<BTreeSet<_>>() == other.iter().collect()
 }
 
 /// Resolves once `node` has to start again to be on this device's networks, and
@@ -371,7 +406,7 @@ async fn moved(home: &Home, node: &Node, host: &CliHost) {
     }
 }
 
-fn ready(link: &Link, host: &CliHost) -> Result<()> {
+fn ready(link: &Link, host: &CliHost, relay_left_out: bool) -> Result<()> {
     if host.no_events {
         return Ok(());
     }
@@ -380,7 +415,10 @@ fn ready(link: &Link, host: &CliHost) -> Result<()> {
         "link": write_link(link, Protocol::V2),
         "tokens": host.state.tokens()?.len(),
     });
-    say("ready", &Reply::ok(ready));
+    say(
+        "ready",
+        &Reply::ok(ready).with_relay_warning(relay_left_out),
+    );
     Ok(())
 }
 
@@ -971,6 +1009,15 @@ pub fn pending(home: &Home) -> Result<Reply> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_the_home_relay_needs_a_new_ready_link() {
+        let mut link = Link::new("peer".into(), Mode::Push);
+        link.relays = vec!["https://a.example/".into(), "https://b.example/".into()];
+        let mut fresh = link.clone();
+        fresh.relays.reverse();
+        assert!(needs_ready(&fresh, &link));
+    }
 
     #[test]
     fn selecting_by_path_never_guesses_or_uses_an_id_instead() {

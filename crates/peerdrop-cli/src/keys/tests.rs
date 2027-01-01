@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use peerdrop::token::{Grant, Policy, Token};
+use peerdrop::v2::capability::X_SHORT_CODE;
 
 use super::*;
 use crate::home::{Home, Record};
@@ -515,6 +516,18 @@ fn commands_share_a_home_and_a_move_has_it_alone() {
     assert!(a.file(LOCK).exists());
     a.move_to(Place::System).unwrap();
     a.whole(Place::System);
+}
+
+#[test]
+fn a_sealed_home_requires_the_state_lock_for_spoken_codes() {
+    let a = setup();
+    a.move_to(Place::System).unwrap();
+    let home = a.open().unwrap();
+    let state = home.state().unwrap();
+    std::fs::create_dir(a.file("state/lock")).unwrap();
+    assert!(state.close_codes(X_SHORT_CODE).is_err());
+    std::fs::remove_dir(a.file("state/lock")).unwrap();
+    state.close_codes(X_SHORT_CODE).unwrap();
 }
 
 #[test]

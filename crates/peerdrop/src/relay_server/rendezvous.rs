@@ -10,6 +10,7 @@ use blake3::Hash;
 use serde::{Deserialize, Serialize};
 
 use crate::v2::frame::object;
+use crate::v2::link::is_hint;
 
 pub(super) const PATH: &str = "/.well-known/peerdrop/rendezvous";
 /// The most bytes of a request.
@@ -17,7 +18,6 @@ pub(super) const MAX_BYTES: usize = 1024;
 /// The most seconds that a hint is held. For as long after a start none is
 /// taken: this relay may have forgotten a locator that is still in use.
 const LONGEST: u64 = 600;
-const MAX_HINT: usize = 512;
 const MAX_HELD: usize = 1024;
 const A_MINUTE: u32 = 120;
 const A_MINUTE_FROM_ONE_NETWORK: u32 = 6;
@@ -68,13 +68,6 @@ fn is_secret(text: &str) -> bool {
         && text
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-/// The caller checks what the link says. This keeps out a token and other texts.
-fn is_hint(text: &str) -> bool {
-    text.len() <= MAX_HINT
-        && text.starts_with("peerdrop://v2/")
-        && text.bytes().all(|b| b.is_ascii_graphic() && b != b'#')
 }
 
 impl Request {

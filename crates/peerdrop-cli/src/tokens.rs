@@ -8,7 +8,7 @@ use peerdrop::token::{Grant, Policy, Token};
 use serde_json::{Value, json};
 
 use crate::home::{Home, now_ms, write_secret};
-use crate::links::write_link;
+use crate::links::{RELAY_LEFT_OUT, write_link};
 use crate::reply::{Exit, Reply, Result, unreadable};
 
 #[derive(Debug, clap::Subcommand)]
@@ -178,9 +178,13 @@ fn create(home: &Home, args: CreateArgs) -> Result<Reply> {
     let mut link = Link::new(crate::peer_id(&home.key()?), mode);
     link.token = Some(token.secret.clone());
     let running = serving.is_some();
+    let relay_left_out = serving.as_ref().is_some_and(|info| info.relay_left_out);
     if let Some(serving) = serving {
         (link.relays, link.addrs) = (serving.relays, serving.addrs);
         link.lan_tcp = serving.lan_tcp;
+        if relay_left_out {
+            eprintln!("{RELAY_LEFT_OUT}");
+        }
     }
     // First the file: a token whose link nobody has is of no use.
     let written = write_link(&link, args.protocol);
@@ -200,7 +204,7 @@ fn create(home: &Home, args: CreateArgs) -> Result<Reply> {
     let reply =
         Reply::new(Exit::Ok, describe(&token)).with("link_file", file.display().to_string());
     if running {
-        return Ok(reply);
+        return Ok(reply.with_relay_warning(relay_left_out));
     }
     let message = "nobody can use the token until `peerdrop serve` runs; a link made while it \
                    runs also holds this machine's addresses, which peers need without internet";
