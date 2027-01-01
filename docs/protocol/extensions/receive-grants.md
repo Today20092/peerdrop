@@ -222,7 +222,7 @@ one id again and again to pass the daily limits.
 
 | Peer | The lock |
 | --- | --- |
-| Rust | `State::alone` is a mutex. It takes the file lock of `Storage::exclusive` as well (`flock` or `LockFileEx` on `lock` in the state folder) in a build with `unstable-hold` or `unstable-receive-grants`. That one says "locked" also on a drive without locks, so a grant takes a second lock, `grants.lock`, which fails there. A storage without `Storage::directory` has no grants. A delivery that runs holds `running-PEER-N.lock` |
+| Rust | `State::alone` is a mutex. It takes the file lock of `Storage::exclusive` as well (`flock` or `LockFileEx` on `lock` in the state folder) in a build with `unstable-hold` or `unstable-receive-grants`. That one says "locked" also on a drive without locks, so a grant takes a second lock, `grants.lock`, which fails there. A storage without `Storage::directory` has no grants. A delivery that runs holds `running-PEER-N.lock`. An offer or a running delivery waits 10 seconds for both locks. Then the person is asked, or the delivery stops. A person's own change, such as a revoke, still waits for as long as another program holds the lock |
 | Python | `Records` holds `records.lock` for each step, between threads and processes. It gives up after 10 seconds, and then the person is asked |
 
 ### G6. While it runs
@@ -434,7 +434,7 @@ Each is a pull request that can be merged alone.
 | 1 | These rules and the cases | This page |
 | 2a | The Rust library, behind the feature `unstable-receive-grants`: the store, its lock, the folder check and the decision | `v2/grants.rs`, `state.rs`, `dir.rs`, `v2/trust.rs` |
 | 2b | Its use when an offer comes, local network only. An app says yes in `Host::receive_grants`, hears of each one in `Host::granted`, and finds the word of G3 in `Incoming::not_covered` | `v2/grants/serve.rs`, `v2/serve.rs`, `serve.rs`, `folder.rs` |
-| 2c | The [random tests](#what-the-random-tests-check) of the Rust library | `tests/v2_permission_model.rs` |
+| 2c | The [random tests](#what-the-random-tests-check) of the Rust library | `tests/v2_grant_model.rs`, which is new |
 | 3 | The Python peer, from this page. Then Rust and Python together, both ways | `v2/trust.py`, `v2/receive.py` |
 | 4 | The command, only with an experimental option, and the event for apps | `peerdrop-cli` |
 | 5 | "From anywhere", in both peers and the command. Until then that value is one the program does not know, so such a grant covers nothing, and a peer leaves out the case "from anywhere, by choice" | The same |

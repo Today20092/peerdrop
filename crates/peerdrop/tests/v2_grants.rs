@@ -323,6 +323,40 @@ mod with_the_experiment {
         assert_eq!((asked(&receiver), details(&receiver).deliveries), (0, 1));
     }
 
+    /// Another program holds the lock of the store and does not go on (G5).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_lock_that_is_never_free_asks_the_person() {
+        let (receiver, sender, link) = allowed().await;
+        let store = Files::open(receiver.home().join("state")).unwrap();
+        let held = store.exclusive().unwrap();
+        saved(send(&sender, &link, "d", ("a", b"hi"), false).await);
+        assert_eq!(whys(&receiver), [Some(WhyAsked::Unreadable)]);
+        drop(held);
+        // The look that came too late took nothing in the end.
+        let back = || {
+            let used = details(&receiver);
+            (used.deliveries, used.running) == (0, 0)
+        };
+        until("the use is given back", back).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_lock_that_is_never_free_stops_what_runs() {
+        let (mut receiver, sender, link) = allowed().await;
+        let big = noise(3 * PART);
+        let inbox = receiver.host.inbox.clone();
+        let store = Files::open(receiver.home().join("state")).unwrap();
+        let stuck = send(&sender, &link, "d", ("a", &big), true);
+        let (_, held) = tokio::join!(stuck, async {
+            until("a part arrived", || part_arrived(&inbox)).await;
+            let held = store.exclusive().unwrap();
+            receiver.report().await;
+            held
+        });
+        assert!(receiver.files().is_empty());
+        drop(held);
+    }
+
     /// File bytes leave the local network neither at the start nor later (G8).
     #[tokio::test(flavor = "multi_thread")]
     async fn it_covers_the_local_network_alone() {

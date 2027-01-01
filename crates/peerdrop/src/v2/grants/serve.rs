@@ -3,6 +3,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use n0_future::time::timeout;
+
 use super::super::negotiated::Negotiated;
 use super::super::offer::Offer;
 use super::super::route::{PathKind, reached, runs_on};
@@ -16,6 +18,10 @@ use crate::serve::{Accepted, Incoming, LOCAL_PATH};
 use crate::state::State;
 use crate::v2::PairedPeer;
 use crate::wire::{DeclineReason, Item, ItemKind};
+
+/// How long a look at the store may take. Another program can hold its lock for
+/// as long as it likes, such as one that is suspended.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 /// An offer that a grant covers. It is accepted already.
 #[non_exhaustive]
@@ -89,15 +95,21 @@ async fn decide(
             }),
         }
     });
-    let failed = |_| Err(Some(WhyAsked::Unreadable));
-    deciding.await.unwrap_or_else(failed)
+    // One that comes too late gives its use back, as nobody takes it.
+    match timeout(PATIENCE, deciding).await {
+        Ok(Ok(decision)) => decision,
+        _ => Err(Some(WhyAsked::Unreadable)),
+    }
 }
 
 /// Why the grant behind `covered` does not stand any more.
 async fn gone(state: &Arc<State>, covered: &Arc<Covered>) -> Option<WhyAsked> {
     let (state, covered) = (state.clone(), covered.clone());
     let looking = tokio::task::spawn_blocking(move || state.grant_gone(&covered));
-    looking.await.unwrap_or(Some(WhyAsked::Unreadable))
+    match timeout(PATIENCE, looking).await {
+        Ok(Ok(why)) => why,
+        _ => Some(WhyAsked::Unreadable),
+    }
 }
 
 /// Resolves once the grant that a running transfer stands on is gone (G6);
