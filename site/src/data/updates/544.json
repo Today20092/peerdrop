@@ -3,8 +3,13 @@
   "notes": [
     {
       "kind": "fixed",
-      "title": "The list of received files survives a crash",
-      "detail": "After a crash or power cut, \"peerdrop list --served\" could lose the next transfer too, or show nothing at all. Now it leaves out only the line that was cut. Two LocalSend commands that start together for the first time no longer fail."
+      "title": "A crash no longer hides the next transfer",
+      "detail": "If a crash cuts a record short, \"peerdrop list --served\" skips that record and still shows the files received or shared afterward."
+    },
+    {
+      "kind": "fixed",
+      "title": "LocalSend commands share one certificate on first use",
+      "detail": "PeerDrop finishes saving the new certificate before other commands can read it. They used to report a half-written certificate as damaged."
     }
   ]
 }

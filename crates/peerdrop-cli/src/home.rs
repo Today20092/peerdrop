@@ -308,13 +308,17 @@ impl Home {
             let made = Identity::generate()?;
             let both = [made.certificate(), made.private_key()].map(|der| HEXLOWER.encode(der));
             let text = serde_json::to_vec(&both).map_err(io::Error::from)?;
-            match write_new(&path, &text) {
-                // Another process made it first.
-                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e.into()),
-                _ => {}
+            // Publish only a complete identity, without replacing another command's.
+            let mut file = tempfile::Builder::new().make_in(&self.0, owner_only::create_file)?;
+            file.write_all(&text)?;
+            file.as_file().sync_all()?;
+            if let Err(e) = file.persist_noclobber(&path)
+                && e.error.kind() != io::ErrorKind::AlreadyExists
+            {
+                return Err(e.error.into());
             }
         }
-        // The process that makes it may not have written all of it yet.
+        // An older command may still be writing directly to the final path.
         let begun = std::time::Instant::now();
         loop {
             match read_localsend(&path) {
@@ -483,7 +487,8 @@ impl Home {
         let mut file = File::options().read(true).append(true).open(&path)?;
         // A crash can cut a line short: the next one starts on its own.
         let mut last = *b"\n";
-        if file.seek(io::SeekFrom::End(-1)).is_ok() {
+        if file.metadata()?.len() != 0 {
+            file.seek(io::SeekFrom::End(-1))?;
             file.read_exact(&mut last)?;
         }
         let start = if last == *b"\n" { "" } else { "\n" };
@@ -491,12 +496,12 @@ impl Home {
         if file.metadata()?.len() > MOST_SERVED {
             // The older half goes.
             let all = std::fs::read(&path)?;
-            let all = String::from_utf8_lossy(&all);
-            let half = all.lines().skip(all.lines().count() / 2);
-            let half: String = half.flat_map(|line| [line, "\n"]).collect();
+            let lines = all.split_inclusive(|&byte| byte == b'\n');
+            let skip = lines.clone().count() / 2;
+            let start: usize = lines.take(skip).map(<[u8]>::len).sum();
             let shorter = path.with_extension("tmp");
             let _ = std::fs::remove_file(&shorter);
-            write_new(&shorter, half.as_bytes())?;
+            write_new(&shorter, &all[start..])?;
             drop(file);
             std::fs::rename(&shorter, &path)?;
         }
@@ -510,10 +515,10 @@ impl Home {
             all => all?,
         };
         // A line that a crash cut short, maybe inside a letter, is left out.
-        let all = String::from_utf8_lossy(&all);
-        let lines = all.lines().rev();
-        Ok(lines
-            .filter_map(|line| serde_json::from_str(line).ok())
+        Ok(all
+            .split(|&byte| byte == b'\n')
+            .rev()
+            .filter_map(|line| serde_json::from_slice(line).ok())
             .collect())
     }
 
@@ -871,6 +876,35 @@ mod tests {
             all,
             [serde_json::json!({ "n": 3 }), serde_json::json!({ "n": 1 })]
         );
+    }
+
+    #[test]
+    fn a_damaged_path_is_skipped_before_and_after_trimming() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(Some(root.path().to_owned())).unwrap();
+        let mut log = vec![b' '; MOST_SERVED as usize];
+        log.extend_from_slice(b"{}\n{\"saved\":[\"bad\xff\"]}\n");
+        std::fs::write(root.path().join("served.jsonl"), log).unwrap();
+        assert_eq!(home.served().unwrap(), [serde_json::json!({})]);
+        let newest = serde_json::json!({ "n": 3 });
+        home.note_served(&newest).unwrap();
+        assert_eq!(home.served().unwrap(), [newest]);
+    }
+
+    #[test]
+    fn first_localsend_commands_share_one_private_certificate() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(Some(root.path().to_owned())).unwrap();
+        let together = std::sync::Barrier::new(2);
+        let first = || {
+            together.wait();
+            home.localsend().unwrap()
+        };
+        std::thread::scope(|scope| {
+            let other = scope.spawn(first);
+            assert_eq!(first().certificate(), other.join().unwrap().certificate());
+        });
+        assert!(owner_only::is_private(&root.path().join("localsend.json")).unwrap());
     }
 
     #[test]
