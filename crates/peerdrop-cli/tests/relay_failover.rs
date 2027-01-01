@@ -13,7 +13,7 @@ mod servers;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use door::{Relay, Way};
@@ -36,8 +36,7 @@ const SOON: Duration = Duration::from_secs(60);
 struct Inbox {
     state: Arc<State>,
     folder: PathBuf,
-    /// Why each attempt ended.
-    ends: Mutex<Vec<String>>,
+    first: OnceLock<ReceiveReport>,
 }
 
 impl Host for Inbox {
@@ -56,8 +55,7 @@ impl Host for Inbox {
     }
 
     fn received(&self, report: ReceiveReport) {
-        let end = format!("{:?}", report.error);
-        self.ends.lock().unwrap().push(end);
+        let _ = self.first.set(report);
     }
 }
 
@@ -116,7 +114,7 @@ async fn try_send(attempts: &str, mib: u64) -> Option<Sent> {
     let host = Arc::new(Inbox {
         state: Arc::new(State::new(Files::open(at("state")).unwrap())),
         folder: at("inbox"),
-        ends: Mutex::default(),
+        first: OnceLock::new(),
     });
     // A stranger without a token would wait 6 s for a local path (§9.1).
     let token = Token::new(Grant::Push(".".into()), Policy::AutoAccept);
@@ -180,11 +178,17 @@ async fn try_send(attempts: &str, mib: u64) -> Option<Sent> {
     }
     let output = sending.await.unwrap();
     let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
-    if late {
+    // The last bytes can be on disk before the file gets its final name.
+    let report = host.first.get();
+    if late || report.is_some_and(ReceiveReport::arrived) {
         serving.abort();
-        assert_eq!(reply["ok"], true, "{reply}");
-        assert_eq!(reply["state"], "arrived", "{reply}");
-        println!("{mib} MiB arrived before the cut");
+        if !late && attempts == "1" && reply["ok"] == false {
+            assert_eq!(reply["reason"], "unconfirmed", "{reply}");
+        } else {
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert_eq!(reply["state"], "arrived", "{reply}");
+        }
+        println!("{mib} MiB arrived on the first attempt");
         return None;
     }
     println!("ended {:?} after the cut", cut.elapsed());
@@ -194,11 +198,10 @@ async fn try_send(attempts: &str, mib: u64) -> Option<Sent> {
         assert_eq!(reply["path"]["relay"], other.url, "{reply}");
         assert!(std::fs::read(at("inbox/big")).unwrap() == content);
     }
-    let first_end = host.ends.lock().unwrap().first().cloned();
     Some(Sent {
         reply,
         said: String::from_utf8(output.stderr).unwrap(),
-        first_end: first_end.unwrap_or_default(),
+        first_end: report.map(|r| format!("{:?}", r.error)).unwrap_or_default(),
         kept: kept(&host.folder),
     })
 }
