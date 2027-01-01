@@ -123,6 +123,7 @@
     { "name": "the folder goes just before accept", "rule": "G6", "change": {}, "then": { "folder": "missing" }, "result": "ask", "why": "folder" },
     { "name": "the grant is revoked just before accept, and the local path goes too", "rule": "G6", "change": {}, "then": { "grant": { "revoked": true }, "local_path": "none" }, "result": "ask", "why": "revoked" },
     { "name": "nothing changed just before accept: its own use and size are not counted twice", "rule": "G6", "change": { "free_bytes": 10400, "grant": { "daily_deliveries": 1, "at_once": 1 } }, "then": {}, "result": "accept", "costs": { "deliveries": 1, "bytes": 400 } },
+    { "name": "the 24 hours of a free retry run out just before accept", "rule": "G6", "change": { "last_use_ms": 1798690000000, "uses": [{ "delivery": "d1", "at_ms": 1798613600001, "bytes": 400 }, { "delivery": "x2", "at_ms": 1798690000000, "bytes": 1601 }], "record": { "by": "grant", "items": [{ "id": "1", "kind": "file", "path": "a.jpg", "size": 400, "modified_ms": 5 }] } }, "then": { "now_ms": 1798700000001 }, "result": "accept", "costs": { "deliveries": 0, "bytes": 0 } },
 
     { "name": "of several reasons the first row is shown", "rule": "G3", "change": { "paused": true, "grant": { "revoked": true }, "folder": "missing", "local_path": "none" }, "result": "ask", "why": "paused" }
   ],

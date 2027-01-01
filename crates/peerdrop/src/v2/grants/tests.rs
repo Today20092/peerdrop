@@ -317,9 +317,9 @@ fn decide(case: &Value) -> (Value, u64, u64, bool, bool) {
         }
         let free = later["free_bytes"].as_u64();
         let around = Around {
+            now_ms: later["now_ms"].as_u64().unwrap(),
             homes: around.homes.clone(),
             free: &|_| free,
-            ..around
         };
         let still = later["still_to_write"].as_u64().unwrap();
         let why = state.again_at(&first, &|_| still, later["local_path"] == "now", &around);

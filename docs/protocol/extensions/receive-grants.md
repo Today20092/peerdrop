@@ -256,7 +256,7 @@ one id again and again to pass the daily limits.
 
 - **Just before `accept`** the receiver repeats the whole check of [G3](#g3-covered-or-asked), with
   the same words in the same order. What this offer counted and holds itself does not speak against
-  it. So it asks as `not_local` if no local path is open any more, as `free_space` if the room went,
+  it, and a retry that was free stays free, also if its 24 hours run out in between. So it asks as `not_local` if no local path is open any more, as `free_space` if the room went,
   and as `folder`, `paused`, `ended`, `unreadable` or `revoked`, which is also the word for a grant
   that was replaced. The use is given back and **the person is asked about this same offer**. `"busy"` would not do: the Python peer tries again after it, but the `peerdrop` command
   does not. If the pairing has ended, nobody is asked: the answer is `"unauthorized"`, as without a

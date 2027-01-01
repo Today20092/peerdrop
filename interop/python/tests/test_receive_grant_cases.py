@@ -43,8 +43,9 @@ def plain(item):
     return fine and not any(key.startswith("x-") for key in item)
 
 
-def decide(s):
-    """What G2 to G4 say: the result, the word for the person, and what it costs."""
+def decide(s, counted_ms=None):
+    """What G2 to G4 say: the result, the word for the person, and what it costs. `counted_ms`: it was
+    counted then, and this is the look just before `accept` (G6)."""
     grant, offer, items = s.get("grant"), s["offer"], s["offer"]["items"]
     if not s["on"] or not grant or "paired_ms" not in s or offer["by"] != "pairing":
         return "without", None, None
@@ -52,7 +53,7 @@ def decide(s):
     if s["store"] != "ok" or not known:
         return "ask", "unreadable", None
     now, record = s["now_ms"], s["record"]
-    uses = [use for use in s["uses"] if use["at_ms"] > now - DAY]
+    uses = [use for use in s["uses"] if use["at_ms"] > (counted_ms or now) - DAY]
     free = record["by"] == "grant" and any(
         use["delivery"] == offer["delivery"] and use.get("every", True) for use in uses
     )
@@ -88,10 +89,12 @@ def decide(s):
 def test_case(case):
     expected = case["result"], case.get("why"), case.get("costs")
     state = merge(TABLE["base"], case["change"])
+    counted_ms = None
     if "then" in case:
         assert decide(state)[0] == "accept"
+        counted_ms = state["now_ms"]
         state = merge(state, case["then"])
-    assert decide(state) == expected
+    assert decide(state, counted_ms) == expected
     ends = state.get("grant", {}).get("ends", "never")
     passed = ends != "never" and ends <= state["now_ms"]
     assert case.get("notes_end", False) == (passed and case.get("why") not in ("ended", "unreadable"))
