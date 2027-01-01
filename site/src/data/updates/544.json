@@ -1,0 +1,10 @@
+{
+  "date": "2027-01-01",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "The list of received files survives a crash",
+      "detail": "After a crash or power cut, \"peerdrop list --served\" could lose the next transfer too, or show nothing at all. Now it leaves out only the line that was cut. Two LocalSend commands that start together for the first time no longer fail."
+    }
+  ]
+}
