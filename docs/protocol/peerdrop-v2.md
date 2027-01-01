@@ -1,6 +1,6 @@
 # PeerDrop v2: peer-to-peer file transfer protocol
 
-- **Status:** Frozen at 2.0 for `/peerdrop/2`. This covers the baseline and seven capabilities (§4.3), including their [schema](schema/peerdrop-v2.schema.json) and [test vectors](fixtures). The `x-` experiments (§4.4 and §11) and their vectors may change.
+- **Status:** Stable, not frozen, for `/peerdrop/2`. Peers that are released go on working. This covers the baseline and seven capabilities (§4.3), including their [schema](schema/peerdrop-v2.schema.json) and [test vectors](fixtures). [Revisions](../versioning.md#revise-version-2) of this text are listed by date. The `x-` experiments (§4.4 and §11) and their vectors may change.
 - **Wire name (ALPN):** `/peerdrop/2`. **Link:** `peerdrop://v2/...`. **`protocol`:** `2`.
 - **Licence:** CC0-1.0, or MIT OR Apache-2.0, at your option.
 
@@ -965,7 +965,7 @@ The Rust SDK keeps 64 handshakes, 64 connections (8 for one peer), 8 prompts, 16
 
 Before it sends `accept`, a receiver stores enough to recognise each offered item later. For each item the order is: store the intention to publish, give the file its final name, store the result, then report it. After a crash it compares the intentions with the disk. If that does not prove the save, the result is `"unknown"`.
 
-It stores no names or paths it does not need; a digest of the fields is enough. It MAY forget old deliveries (recommended: keep 500, for 30 days).
+It stores no names or paths it does not need; a digest of the fields is enough. It MAY forget old deliveries (recommended: keep 500, for 30 days), but never one while an attempt at it runs in any process that shares this store.
 
 ### 9.4 Deliveries and retries
 
@@ -993,7 +993,7 @@ The sender answers a request for proof like any other (§7.2). If its file is un
 **How the receiver answers a retry:**
 
 1. It checks it like any offer, with its token.
-2. One attempt per delivery runs at a time. Another waits, or is declined with `"busy"`.
+2. One attempt per delivery runs at a time, over all processes that share the receiver's store. Another waits, or is declined with `"busy"`. Where the store has no lock between processes, one process answers for it, and no other may receive with that store.
 3. If nothing is left that it can take, and nothing to prove, it answers `offer` with `complete` at once, and asks nobody. Every sender MUST take `complete` as an answer to `offer`.
 4. Otherwise it goes on with the rest. `accept` leaves out what it has and needs no proof of, and `complete` reports those items with their stored result. `"saved"` and `"received"` are final, and so is `"cancelled"` for an item that was cancelled by its `item_ids` (§6.7). If only proofs are missing, it asks nobody.
 5. An item that is `"unknown"` after a crash (§9.3) belongs to that rest. The receiver takes it like one that never came. If its file was saved after all, there are then two, under different names (§9.2). So the sender's person decides first, as below.
@@ -1120,7 +1120,7 @@ Optional. A peer that shows itself advertises with DNS-SD over mDNS:
 - **TXT:** `user-data=v=2 rev=<r>`: the major version, and up to 8 characters that change when the labels or capabilities change. `relay=<url>` is optional and follows the route policy. `slot=<n>` belongs to the experiment of §11.2. Readers ignore parts they do not know.
 - **No names in the clear:** no label of a person or device is in these records.
 
-A peer that speaks version 1 too has the same one record, with the newest version that it speaks. A link-local IPv6 address comes without a zone, so a reader tries it on each of its local networks.
+A peer that speaks version 1 too has the same one record, with the newest version that it speaks. So a reader that meets a higher version than it knows SHOULD still show that peer, and dial it with the versions that it speaks itself. The ALPN decides whether both have one in common (§2.2). A link-local IPv6 address comes without a zone, so a reader tries it on each of its local networks.
 
 One peer is one `EndpointId`, however many addresses and interfaces announce it. Dial its local addresses first: those on a network that this device is attached to (§9.1).
 
@@ -2265,7 +2265,7 @@ The **ranking** of a bucket is the volunteers by score, the greatest first, comp
 
 **The relay in another network.** A volunteer that holds the hint and also carries the files learns more than either job needs. So the listener puts those of its five places last that are a relay of its hint, or that have an address in the same IPv4 `/24` or IPv6 `/48` as such a relay. One shared network is enough. The others keep their order. So a volunteer near the relay gets the hint only if fewer than three others hold it, and a meeting does not fail for this.
 
-- The listener looks up the name of each relay of its hint once for this (recommended: for 2 s at most). If that gives no address, or if it uses a proxy for relays or its policy forbids the lookup, it asks nobody else and goes on without the rule.
+- The listener looks up the name of each relay of its hint once for this (recommended: for 2 s at most). If the address of any of them is not found, or if it uses a proxy for relays or its policy forbids the lookup, it asks nobody else and goes on without the rule, for all of them.
 - It can then tell its person whether the relay is **known to be in another network** than every volunteer that may have the hint. If it does not know, it MUST NOT say so. The caller is told nothing.
 - **Another network is not another operator.** One party with servers in two networks passes, and nobody can prove that two volunteers are independent.
 - **Whoever controls the DNS name of that relay decides which volunteers look near it.** They can have chosen ones put last, or hide that one is near. They cannot add a volunteer or bring one in from outside the five places, and the listener chose that relay itself.

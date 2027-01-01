@@ -804,6 +804,7 @@ mod tests {
         let version = |text: &str| protocol(Some(&text.parse().unwrap()));
         assert_eq!(version(&text), 2);
         assert_eq!(version("v=1 rev=x"), 1);
+        assert_eq!(version("v=3 rev=x"), 3); // still dialled with version 2 (§10.2)
         assert_eq!(protocol(None), 1);
     }
 }

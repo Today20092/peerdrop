@@ -16,10 +16,10 @@ Three groups say what an older peer sees:
 
 | | What is weak | What a user gains | Group | Advice |
 | --- | --- | --- | --- | --- |
-| 1 | The policy reads as if the text can't change | Fixes arrive sooner | 🟢 | **Do** |
-| 2 | `"skipped"` never says why (§6.8) | The sender sees "too large" or "a name that can't be used", not only "left out" | 🟢 | **Do** |
-| 3 | §11.2 and §11.11 say what holds when several processes share one store, and §8.4 does so since [#595](https://github.com/Today20092/peerdrop/pull/595). §9.4 doesn't | No file is saved twice because a retry reached another process | 🟢 | **Do**, with the code in [#587](https://github.com/Today20092/peerdrop/issues/587) |
-| 4 | §10.2 puts the newest version of a device in its mDNS record. It doesn't say what a reader does with a higher one | After a version 3, other apps still find newer devices nearby | 🟢 | **Do** |
+| 1 | The policy reads as if the text can't change | Fixes arrive sooner | 🟢 | **Done** in [#602](https://github.com/Today20092/peerdrop/pull/602) |
+| 2 | `"skipped"` never says why (§6.8) | Almost nothing, see below | 🟢 | **Dropped** |
+| 3 | §8.4, §11.2 and §11.11 say what holds when several processes share one store. §9.4 didn't | No file is saved twice because a retry reached another process | 🟢 | **Done**, with the code in [#607](https://github.com/Today20092/peerdrop/pull/607) |
+| 4 | §10.2 puts the newest version of a device in its mDNS record. It didn't say what a reader does with a higher one | After a version 3, other apps still find newer devices nearby | 🟢 | **Done** |
 | 5 | The tests used an unknown field in an `offer` only, and the [weekly job](../../.github/workflows/weekly.yml) tested only the last release | An update doesn't stop a transfer with an older device | 🟢 | **Done** in [#596](https://github.com/Today20092/peerdrop/pull/596) |
 | 6 | Some values are closed: an unknown one ends the transfer or the whole connection | None today | 🔵 | **Leave them closed.** Opening them helps nobody now: 0.3.1 and 0.3.2 would still refuse. [Each has a way around it](../extensions.md#add-to-a-value-that-is-closed) |
 | 7 | The execute bit of a file is lost, unless both sides turn on an experiment (§11.4) | A script sent between Linux and macOS still runs | 🔵 | **Do next**, in [#594](https://github.com/Today20092/peerdrop/issues/594) |
@@ -29,7 +29,11 @@ Three groups say what an older peer sees:
 | 11 | `"busy"` doesn't say when to try again | A retry that starts a little sooner | 🟢 | Leave. Growing waits work, and a busy peer can't know when a person will finish |
 | 12 | The first `offer` waits for the other `hello` | One round trip less. A person's answer takes far longer | 🔴 | Leave. It isn't worth a new version |
 
-**For row 2**, the existing field `reason` can stand beside `"skipped"`. Both peers read it there and then drop it, also in 0.3.1 and 0.3.2. It must stay optional. A receiver must never tell that a file exists already (§6.8), and a missing reason could tell it. So a reason may only say what follows from the offer and the receiver's own limits. An offer with a token gets none, because no person leaves files out there. If that can't be written clearly, nothing changes.
+**Why row 2 was dropped.** The first idea was to let a receiver add a `reason`, such as `"too_large"`. Three facts speak against it:
+
+- Both peers refuse the whole offer with `"too_large"`. They never leave out one item for its size.
+- A name that only this receiver can't hold can already be reported as `"not_saved"` (§6.3).
+- Where nobody is asked, as with a token or a [receive grant](../protocol/extensions/receive-grants.md), a missing reason could tell that a file exists. §6.8 forbids that.
 
 ## What other protocols do
 
