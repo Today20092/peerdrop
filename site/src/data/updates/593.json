@@ -1,0 +1,10 @@
+{
+  "date": "2027-01-01",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Only one device gets the name when two pair at once",
+      "detail": "Two apps using the Rust library could pair different devices under the same name at the same time. When they share a folder that supports file locks, the second app now reports a name conflict. Pairing is experimental and off by default."
+    }
+  ]
+}

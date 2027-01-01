@@ -935,12 +935,31 @@ fn fixed_steps() {
     }
 }
 
+/// A second process cannot change either peer while the first claims a name.
+#[test]
+fn a_pairing_keeps_the_name_until_it_is_saved() {
+    use peerdrop::state::Storage;
+
+    let dir = tempfile::tempdir().unwrap();
+    let open = || Files::open(dir.path()).unwrap();
+    let state = State::new(open().wait_at_most(Duration::ZERO));
+    let link = || Link::new(SecretKey::generate().public().to_string(), Mode::Push);
+    let phone = state.import_paired(link(), "Phone", 1).unwrap();
+    let _held = open().exclusive().unwrap();
+    assert!(state.unpair(&phone.peer).unwrap_err().is_locked());
+    let attempt = state.import_paired(link(), "phone", 2);
+    assert!(matches!(attempt, Err(Error::State(e)) if e.is_locked()));
+    assert_eq!(state.peers().unwrap(), [phone]);
+}
+
 /// Rounds with the seeds from `PAIRING_MODEL_SEED` up, for
 /// `PAIRING_MODEL_SECONDS` (one round without it). It ends by itself, so that a
 /// timeout is a failure.
 #[test]
 #[ignore = "nightly long random search"]
 fn pairing_model_long() {
+    // The nightly model runs without the hold and receive grant features.
+    a_pairing_keeps_the_name_until_it_is_saved();
     let number = |name| std::env::var(name).map_or(0, |v| v.parse::<u64>().expect(name));
     let end = std::time::Instant::now() + Duration::from_secs(number("PAIRING_MODEL_SECONDS"));
     for seed in number("PAIRING_MODEL_SEED").. {
