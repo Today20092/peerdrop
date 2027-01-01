@@ -1,10 +1,12 @@
 """The current push token and a human decision are separate, even for known devices."""
 
 import asyncio
+import io
 from contextlib import asynccontextmanager
 from dataclasses import replace
 
 import pytest
+from peerdrop_py import peer, rules
 from peerdrop_py.v2.send import push
 from test_peer import run
 from test_v2_pair import Device
@@ -142,5 +144,107 @@ def test_only_selected_items_spend_the_byte_budget(tmp_path):
             extra = await push(guest.peer, after, text="x")
             assert extra.get("declined") == "token_used_up" and len(host.asked) == 2
             assert {p: p.read_bytes() for p in stored(host)} == {folder / "left": b"ab", folder / "right": b"cde"}
+
+    run(go())
+
+
+def test_a_pipe_holds_the_last_byte_while_the_person_decides(tmp_path):
+    async def go():
+        async with paired(tmp_path) as (host, guest):
+            grant = invitation(host, max_total_bytes=1)
+            pending = []
+
+            async def prompt(offer):
+                if offer["items"][0]["id"] == "pipe":
+                    pending.append(await push(guest.peer, grant, text="x"))
+                return True
+
+            host.peer.ask = prompt
+            result = await push(guest.peer, grant, pipe=("log", io.BytesIO(b"y")))
+            assert pending[0].get("declined") == "busy"
+            assert result["items"][0]["status"] == "saved"
+
+    run(go())
+
+
+def test_folding_uses_does_not_charge_a_running_pipe_twice(tmp_path, monkeypatch):
+    async def go():
+        async with paired(tmp_path) as (host, guest):
+            grant = invitation(host, max_total_bytes=2)
+            sync, other = peer.to_disk, []
+
+            async def meanwhile(save, *partials):
+                if partials[0].suffix == ".pipe":
+                    other.append(await push(guest.peer, grant, text=""))
+                await sync(save, *partials)
+
+            monkeypatch.setattr(peer, "KEPT_USES", 1)
+            monkeypatch.setattr(peer, "to_disk", meanwhile)
+            result = await push(guest.peer, grant, pipe=("log", io.BytesIO(b"x")))
+            assert result["items"][0]["status"] == other[0]["items"][0]["status"] == "saved"
+            assert (await push(guest.peer, grant, text="y"))["items"][0]["status"] == "saved"
+
+    run(go())
+
+
+def test_a_revoked_token_cannot_start_an_unlimited_pipe(tmp_path, monkeypatch):
+    async def go():
+        async with paired(tmp_path) as (host, guest):
+            grant = invitation(host, max_total_bytes=1)
+            token = rules.token_id(rules.token_secret(grant.token))
+            prepare, writes = peer.partials_in, []
+
+            def revoke(root):
+                host.peer.revoke(token)
+                return prepare(root)
+
+            monkeypatch.setattr(peer, "partials_in", revoke)
+            monkeypatch.setattr(rules, "write_all", lambda file, data: writes.append(data))
+            await push(guest.peer, grant, pipe=("log", io.BytesIO(b"xx")))
+            assert not host.peer.store.file("tokens", token).exists()
+            assert not writes and not stored(host)
+
+    run(go())
+
+
+def test_a_pipe_spends_the_byte_budget_as_it_arrives(tmp_path):
+    """An unknown length needs one byte to start, and counts what came (v2 §8.4)."""
+
+    async def go():
+        async with paired(tmp_path) as (host, guest):
+            grant = invitation(host, peer=guest.peer.id, max_total_bytes=10)
+
+            async def pipe(data):
+                result = await push(guest.peer, grant, pipe=("log", io.BytesIO(data)))
+                end = result["items"][0]
+                return result.get("declined") or end.get("reason") or end["status"]
+
+            assert await pipe(b"1234") == "saved"
+            # What was booked ahead came back: six bytes are left, and seven are one too many.
+            assert await pipe(b"1234567") == "too_large"
+            assert await pipe(b"123456") == "saved"
+            assert await pipe(b"1") == "token_used_up"
+            assert sorted(f.read_bytes() for f in stored(host)) == [b"1234", b"123456"]
+
+    run(go())
+
+
+def test_bytes_of_a_pipe_are_counted_before_they_are_kept(tmp_path, monkeypatch):
+    """After a crash the token has never counted too little (v2 §8.4)."""
+
+    async def go():
+        async with paired(tmp_path) as (host, guest):
+            grant = invitation(host, peer=guest.peer.id, max_total_bytes=10)
+            counted, real = [], rules.write_all
+            token = rules.token_id(rules.token_secret(grant.token))
+
+            def write_all(file, data):
+                _, uses = host.peer._spent(token)
+                counted.append(sum(sum(paid.values()) for paid in uses.values()))
+                real(file, data)
+
+            monkeypatch.setattr(rules, "write_all", write_all)
+            await push(guest.peer, grant, pipe=("log", io.BytesIO(b"1234")))
+            assert counted and min(counted) >= 4
 
     run(go())
