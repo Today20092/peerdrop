@@ -230,7 +230,7 @@ impl World {
     async fn resolve(&self, (name, port): (&str, u16)) -> Vec<IpAddr> {
         #[cfg(test)]
         if let Some(test) = &self.test {
-            return test.names.get(name).cloned().unwrap_or_default();
+            return test.resolve(name);
         }
         match timeout(ONE, tokio::net::lookup_host((name, port))).await {
             Ok(Ok(found)) => found.map(|at| at.ip()).collect(),

@@ -14,6 +14,15 @@ pub(super) struct Elsewhere {
     pub(super) now: u64,
     pub(super) names: HashMap<String, Vec<IpAddr>>,
     pub(super) root: CertificateDer<'static>,
+    /// Every name that was looked up.
+    looked_up: Mutex<Vec<String>>,
+}
+
+impl Elsewhere {
+    pub(super) fn resolve(&self, name: &str) -> Vec<IpAddr> {
+        self.looked_up.lock().unwrap().push(name.to_owned());
+        self.names.get(name).cloned().unwrap_or_default()
+    }
 }
 
 const NOW: u64 = 1_766_102_400 + 300;
@@ -268,6 +277,7 @@ impl Ring {
             now: NOW,
             names,
             root,
+            looked_up: Mutex::default(),
         });
         let volunteers = Volunteers::within(&entries, World { test });
         assert_eq!(volunteers.entries.len(), entries.len());
@@ -277,6 +287,14 @@ impl Ring {
     async fn find(&self) -> Result<Link, MeetError> {
         let code = Code::parse_ring("417-829-361-abandon-zebra-useful").unwrap();
         self.volunteers.find(&code, &OWN).await
+    }
+
+    /// The relays of hints that were looked up.
+    fn relays_looked_up(&self) -> Vec<String> {
+        let test = self.volunteers.world.test.as_ref().unwrap();
+        let mut all = test.looked_up.lock().unwrap().clone();
+        all.retain(|name| !name.starts_with('v'));
+        all
     }
 
     /// How often each volunteer was asked.
@@ -429,15 +447,18 @@ async fn two_hints_stop_the_meeting() {
     assert_eq!(error, MeetError::TwoDevices);
 }
 
-/// Nobody looks up, or connects to, a relay that only some hint names: here
-/// both would lead to an error of their own. One hint gives one link.
+/// Only a search for a code looks up the relay of a hint, and only that of the
+/// one hint that it uses.
 #[tokio::test]
 async fn the_relays_of_hints_that_are_not_used_are_never_looked_up() {
     let relay = |name: &str| says(&hints(&format!("r=https://{name}.example/")));
     let ring = Ring::of(vec![relay("one"), relay("two")]).await;
     assert_eq!(ring.find().await.unwrap_err(), MeetError::TwoDevices);
+    assert_eq!(ring.relays_looked_up(), [] as [&str; 0]);
     let ring = Ring::of(vec![relay("one"), relay("one")]).await;
+    assert_eq!(ring.relays_looked_up(), [] as [&str; 0]);
     assert_eq!(ring.find().await.unwrap_err(), MeetError::BadHint);
+    assert_eq!(ring.relays_looked_up(), ["one.example"]);
 }
 
 /// A relay's name may lead into a network at home, also beside a public address.
