@@ -537,6 +537,34 @@ fn a_grant_is_made_only_where_the_rules_allow_one() {
 }
 
 #[test]
+fn a_grant_is_found_by_either_spelling_of_the_id() {
+    let place = Place::new();
+    let state = &place.state;
+    let id: iroh::EndpointId = place.peer.parse().unwrap();
+    let base32 = data_encoding::BASE32_NOPAD.encode(id.as_bytes());
+    let spelled = |peer: &str| NewGrant {
+        peer: peer.to_owned(),
+        ..place.new_grant("me/inbox", ReceiveLimits::default())
+    };
+    for (made, revoked) in [(&base32, &place.peer), (&place.peer, &base32)] {
+        state.grant_at(&spelled(made), &place.around(NOW)).unwrap();
+        let listed = state.receive_grants().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].peer, place.peer);
+        covered(place.offer(NOW, made, &[file(1)]));
+        assert!(state.revoke_receiving(revoked).unwrap());
+        assert_eq!(
+            why(&place.offer(NOW, "later", &[file(1)])),
+            Some(WhyAsked::Revoked)
+        );
+        assert!(!state.revoke_receiving(made).unwrap());
+    }
+    let no_id = state.grant_at(&spelled("x"), &place.around(NOW));
+    assert!(matches!(no_id, Err(GrantError::NotPaired)));
+    assert!(!state.revoke_receiving("x").unwrap());
+}
+
+#[test]
 fn uses_stay_with_the_device_and_a_clock_that_was_ahead_is_cured() {
     let place = Place::new();
     let limits = ReceiveLimits {

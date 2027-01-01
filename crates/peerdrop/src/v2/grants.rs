@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::trust::{PairedPeer, grant_key};
+use super::trust::{PairedPeer, grant_key, usual};
 use crate::delivery::Record;
 use crate::dir::{Dir, Identity};
 use crate::state::{Result, State, StateError};
@@ -86,7 +86,7 @@ pub enum Never {
 /// What a person allows.
 #[derive(Debug, Clone)]
 pub struct NewGrant {
-    /// The whole id of a peer that is paired now.
+    /// The whole id of a peer that is paired now, in hex or base32.
     pub peer: String,
     /// A folder that exists.
     pub folder: PathBuf,
@@ -393,7 +393,9 @@ impl State {
         let _peers = self.alone()?;
         let own = self.grant_folder()?;
         let _only = lock_between_processes(&own)?;
-        let paired = self.paired(&new.peer)?.ok_or(GrantError::NotPaired)?;
+        // What is no id is no paired peer either.
+        let peer = &usual(&new.peer).map_err(|_| GrantError::NotPaired)?;
+        let paired = self.paired(peer)?.ok_or(GrantError::NotPaired)?;
         if new.until.is_over(now) {
             return Err(GrantError::Over);
         }
@@ -408,12 +410,12 @@ impl State {
             return Err(GrantError::Refused(why));
         }
         // A clock that was ahead once would hold everything up until then.
-        let mut uses: Uses = self.get(&uses_key(&new.peer))?.unwrap_or_default();
+        let mut uses: Uses = self.get(&uses_key(peer))?.unwrap_or_default();
         uses.last_ms = uses.last_ms.min(now);
         for one in &mut uses.uses {
             one.at_ms = one.at_ms.min(now);
         }
-        self.put(&uses_key(&new.peer), &uses)?;
+        self.put(&uses_key(peer), &uses)?;
         // Before the grant: with one, settings that are missing are lost.
         self.put(SETTINGS, &settings)?;
         let grant = Grant {
@@ -434,14 +436,15 @@ impl State {
             folder_number: is.number,
             folder_made_ns: made_ns,
         };
-        Ok(self.put(&grant_key(&new.peer), &grant)?)
+        Ok(self.put(&grant_key(peer), &grant)?)
     }
 
-    /// Ends the grant of `peer`. What runs under it stops within a second.
+    /// Ends the grant of `peer`, its id in hex or base32. What runs under it stops within a second.
     /// False if none stood.
     pub fn revoke_receiving(&self, peer: &str) -> Result<bool> {
         let _peers = self.alone()?;
-        self.revoke_grant(peer)
+        // Grants are stored under the usual spelling only. What is no id has none.
+        self.revoke_grant(usual(peer).as_deref().unwrap_or(peer))
     }
 
     /// What holds for all grants. Fails if there are grants and this is missing
