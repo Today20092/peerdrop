@@ -248,6 +248,9 @@ fn holder_key(id: &str) -> String {
 
 /// The issuer's side of tokens.
 impl State {
+    /// Makes `token` work from now on. One [`State`] has to answer for a store
+    /// with tokens that have a limit or belong to their first peer: two at once
+    /// do not see what the other one is about to accept.
     pub fn issue(&self, token: &Token) -> Result<()> {
         self.put(&key(&token.id()), token)
     }

@@ -291,6 +291,56 @@ mod tests {
         iroh::SecretKey::generate().public().to_string()
     }
 
+    /// A store on a slow drive, so that two processes meet between the look and
+    /// the write.
+    #[cfg(not(target_family = "wasm"))]
+    struct Slow(crate::state::Files);
+
+    #[cfg(not(target_family = "wasm"))]
+    impl crate::state::Storage for Slow {
+        fn exclusive(&self) -> Result<Box<dyn std::any::Any>> {
+            self.0.exclusive()
+        }
+
+        fn load(&self, key: &str) -> Result<Option<String>> {
+            self.0.load(key)
+        }
+
+        fn save(&self, key: &str, value: &str) -> Result<()> {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            self.0.save(key, value)
+        }
+
+        fn remove(&self, key: &str) -> Result<()> {
+            self.0.remove(key)
+        }
+
+        fn list(&self, prefix: &str) -> Result<Vec<String>> {
+            self.0.list(prefix)
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn two_processes_that_pair_at_once_give_a_name_to_one_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || State::new(Slow(crate::state::Files::open(dir.path()).unwrap()));
+        let start = std::sync::Barrier::new(2);
+        let pair = |state: State| {
+            start.wait();
+            let link = Link::new(id(), Mode::Push);
+            state.pin(link, "Phone", &PairAs::default())
+        };
+        let (one, other) = (open(), open());
+        let ends = std::thread::scope(|scope| {
+            let ends = [scope.spawn(|| pair(one)), scope.spawn(|| pair(other))];
+            ends.map(|end| end.join().unwrap())
+        });
+        let refused = |end: &&_| matches!(end, Err(Error::KeyChanged(name)) if name == "Phone");
+        assert_eq!(ends.iter().filter(refused).count(), 1, "{ends:?}");
+        assert_eq!(open().peers().unwrap().len(), 1);
+    }
+
     /// In every build, as the next one may have the experiment on.
     #[test]
     fn unpairing_revokes_a_grant_and_keeps_what_else_it_says() {
