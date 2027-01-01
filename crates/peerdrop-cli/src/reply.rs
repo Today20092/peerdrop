@@ -58,7 +58,11 @@ pub const EXITS: [(Exit, &str); 9] = [
 
 /// The reasons this program gives itself. Those a peer gives when it declines
 /// come on top, named as in the protocol.
-pub const REASONS: [(&str, &str); 53] = [
+pub const REASONS: [(&str, &str); 57] = [
+    (
+        "approval_first",
+        "only the user may allow this: show them the reply, and run the command in `next_steps` if they say yes",
+    ),
     (
         "already_serving",
         "a `serve`, `pair open` or `localsend receive` runs in this home",
@@ -90,8 +94,16 @@ pub const REASONS: [(&str, &str); 53] = [
     ),
     ("failed", "something failed that has no reason of its own"),
     (
+        "folder_refused",
+        "no grant may reach this folder; `why` is root, home, no_home, state (PeerDrop's own), settings or no_identity",
+    ),
+    (
+        "grant_settings_lost",
+        "the settings of all grants cannot be read, so none counts until the user pauses them or turns them on",
+    ),
+    (
         "home_in_use",
-        "a `keys move` runs in this home, or cannot start as another command does",
+        "another program holds the lock of this home, or a `keys move` runs in it or cannot start as another command does",
     ),
     ("id_in_use", "that id belongs to another transfer"),
     ("io", "a file or folder could not be read or written"),
@@ -141,6 +153,10 @@ pub const REASONS: [(&str, &str); 53] = [
     (
         "not_encrypted",
         "the LocalSend app there has its encryption turned off",
+    ),
+    (
+        "not_paired",
+        "the device is not paired now, so it can get no grant",
     ),
     (
         "not_pausable",
@@ -213,6 +229,22 @@ pub const WARNINGS: &[(&str, &str)] = &[
         "only an address named the device, so nothing shows that it is the one you meant. Next time give `to` from this reply",
     ),
     (
+        "grant_receiver_unknown",
+        "could not check whether a receiver is using grants. The grants may be in effect",
+    ),
+    (
+        "grant_settings_lost",
+        "the settings of all grants could not be read. A pause from before may be lost, and the other settings start anew",
+    ),
+    (
+        "grant_unreadable",
+        "the grant of this device could not be read, so it was not marked as revoked. It covers nothing, as the device is not paired any more",
+    ),
+    (
+        "grants_off",
+        "no `peerdrop serve --experimental-grants` runs here, so every offer is asked about, or none is taken",
+    ),
+    (
         "left_out",
         "some of what was named is not sent; `left_out` says what",
     ),
@@ -250,7 +282,7 @@ pub const ENVELOPE: &[(&str, &str)] = &[
     ("recovery", "how to go on with a transfer"),
     (
         "next",
-        "commands that go on from here, as text for a person",
+        "commands that go on from here, as text for a person. A program runs `args` of `next_steps`. A command with a name that a shell could read as more than a name is only there",
     ),
     (
         "next_steps",
@@ -318,9 +350,20 @@ pub fn command(command: String) -> String {
     }
 }
 
+/// Whether every shell reads `arg` as it is, with quotes only for a space. A
+/// backslash is a separator on Windows alone, and would escape a quote after it.
+fn is_plain(arg: &str) -> bool {
+    let plain =
+        |c: char| c.is_alphanumeric() || " ._-/:".contains(c) || (cfg!(windows) && c == '\\');
+    arg.chars().all(plain) && !arg.ends_with('\\')
+}
+
 /// The arguments of a command in `next`, for a program that starts it itself.
 fn arguments(command: &str) -> Vec<&str> {
-    let mut args: Vec<_> = command.split_whitespace().collect();
+    at_home(command.split_whitespace().collect())
+}
+
+fn at_home(mut args: Vec<&str>) -> Vec<&str> {
     if let Some(home) = HOME_FLAG.get() {
         args.splice(1..1, ["--home", home]);
     }
@@ -450,6 +493,26 @@ impl Reply {
         }
         self.push("next_steps", step);
         self.push("next", self::command(command).into());
+        self
+    }
+
+    /// The same, for arguments that may hold anything, such as a folder. One that
+    /// a shell could read as more than a name leaves no text to paste.
+    pub fn next_args(mut self, args: &[String], needs: &[&str]) -> Self {
+        let step = json!({
+            "args": at_home(args.iter().map(String::as_str).collect()),
+            "ready": needs.is_empty(), "needs": needs,
+        });
+        self.push("next_steps", step);
+        let home = HOME_FLAG.get().into_iter();
+        if args.iter().chain(home).all(|arg| is_plain(arg)) {
+            let quoted = args.iter().map(|arg| match arg.contains(' ') {
+                true => format!("\"{arg}\""),
+                false => arg.clone(),
+            });
+            let text = quoted.collect::<Vec<_>>().join(" ");
+            self.push("next", self::command(text).into());
+        }
         self
     }
 
@@ -597,7 +660,11 @@ impl From<std::io::Error> for Reply {
 
 impl From<peerdrop::state::StateError> for Reply {
     fn from(error: peerdrop::state::StateError) -> Self {
-        Self::fail(Exit::Failed, "io", error.to_string())
+        let reason = match error.is_locked() {
+            true => "home_in_use",
+            false => "io",
+        };
+        Self::fail(Exit::Failed, reason, error.to_string())
     }
 }
 
@@ -781,6 +848,27 @@ mod tests {
         assert_eq!(steps[2]["ready"], false);
         assert_eq!(steps[2]["needs"], json!(["approval"]));
         assert_eq!(line["next"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_name_that_a_shell_could_run_is_in_no_text() {
+        let reply = |folder: &str| {
+            let args = ["peerdrop", "grant", "add", "--into", folder].map(str::to_owned);
+            let reply = Reply::ok(json!({})).next_args(&args, &[APPROVAL]);
+            let line: Value = serde_json::from_str(&reply.line()).unwrap();
+            assert_eq!(line["next_steps"][0]["args"], json!(args));
+            line.get("next").map(|next| next[0].clone())
+        };
+        let text = |folder: &str| Some(json!(format!("peerdrop grant add --into {folder}")));
+        assert_eq!(reply("/a/from laptop"), text("\"/a/from laptop\""));
+        assert_eq!(reply("/a/Téléphone-数_1.x"), text("/a/Téléphone-数_1.x"));
+        for folder in [
+            "$(x)", "a\"b", "`x`", "a;b", "a'b", "a&b", "a|b", "a>b", "~x", "a*", "%x%", "a!b",
+            "a\nb", "a\tb", "a\u{a0}b", "a b\\", "#a", "a=b",
+        ] {
+            assert_eq!(reply(&format!("/a/{folder}")), None, "{folder}");
+        }
+        assert_eq!(reply(r"C:\a b\c").is_some(), cfg!(windows));
     }
 
     #[test]

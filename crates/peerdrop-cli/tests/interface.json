@@ -255,6 +255,7 @@
         "ready",
         "code",
         "asked",
+        "accepted_by_grant",
         "receiving",
         "received",
         "shared",
@@ -264,6 +265,7 @@
         "--ca FILE": {},
         "--experimental-code": {},
         "--experimental-compress": {},
+        "--experimental-grants": {},
         "--experimental-lan-tcp": {},
         "--experimental-ranges": {},
         "--experimental-reuse": {},
@@ -293,16 +295,21 @@
         "--trace-out FILE": {}
       },
       "returns": [
+        "by_grant",
         "bytes",
         "can_select",
         "claims",
         "code",
         "expires_in_s",
+        "grants",
         "into",
         "items",
         "key_changed",
+        "label",
         "link",
+        "message",
         "names",
+        "not_covered",
         "number",
         "paired",
         "path",
@@ -591,6 +598,95 @@
     },
     {
       "careful_with": [
+        "--approved"
+      ],
+      "command": "peerdrop grant add",
+      "effect": "write",
+      "events": null,
+      "options": {
+        "--approved": {},
+        "--at-once COUNT": {},
+        "--daily-bytes BYTES": {},
+        "--daily-deliveries COUNT": {},
+        "--experimental-grants": {
+          "required": true
+        },
+        "--expires TIME": {
+          "required": true
+        },
+        "--file-bytes BYTES": {},
+        "--files COUNT": {},
+        "--into FOLDER": {
+          "required": true
+        },
+        "DEVICE": {
+          "required": true
+        }
+      },
+      "returns": [
+        "expires_ms",
+        "fingerprint",
+        "into",
+        "label",
+        "limits",
+        "paused",
+        "replaces",
+        "routes",
+        "why"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop grant list",
+      "effect": "read",
+      "events": null,
+      "options": {},
+      "returns": [
+        "grants",
+        "paused"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop grant revoke",
+      "effect": "destructive",
+      "events": null,
+      "options": {
+        "DEVICE": {
+          "required": true
+        }
+      },
+      "returns": [
+        "revoked"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop grant pause",
+      "effect": "write",
+      "events": null,
+      "options": {},
+      "returns": [
+        "paused"
+      ]
+    },
+    {
+      "careful_with": [
+        "--approved"
+      ],
+      "command": "peerdrop grant resume",
+      "effect": "write",
+      "events": null,
+      "options": {
+        "--approved": {}
+      },
+      "returns": [
+        "grants",
+        "paused"
+      ]
+    },
+    {
+      "careful_with": [
         "--revoke-tokens"
       ],
       "command": "peerdrop unpair",
@@ -603,6 +699,7 @@
         }
       },
       "returns": [
+        "grant_revoked",
         "its_tokens",
         "open_tokens",
         "revoked",
@@ -1107,6 +1204,7 @@
     8
   ],
   "reasons": [
+    "approval_first",
     "already_serving",
     "backup_first",
     "busy",
@@ -1119,6 +1217,8 @@
     "connection_lost",
     "delivery_gone",
     "failed",
+    "folder_refused",
+    "grant_settings_lost",
     "home_in_use",
     "id_in_use",
     "io",
@@ -1136,6 +1236,7 @@
     "no_route",
     "not_found",
     "not_encrypted",
+    "not_paired",
     "not_pausable",
     "not_relay",
     "not_repeatable",
@@ -1185,6 +1286,10 @@
     "earlier_unfinished",
     "entry_kept",
     "first_contact",
+    "grant_receiver_unknown",
+    "grant_settings_lost",
+    "grant_unreadable",
+    "grants_off",
     "left_out",
     "not_running",
     "not_serving",

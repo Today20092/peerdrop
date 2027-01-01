@@ -1,0 +1,21 @@
+{
+  "date": "2027-01-01",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Let your own laptop leave files without asking each time",
+      "detail": "Choose one paired device and one folder. Its files then arrive there without a question, on your local network only. You set when it ends, and you can pause or end it at any time. This is an experiment in the command: it is off by default, and nobody outside the project has reviewed it.",
+      "href": "/docs/commands#let-a-paired-device-leave-files-without-a-question-experiment"
+    },
+    {
+      "kind": "improved",
+      "title": "At home, transfers stay on your home network",
+      "detail": "When two devices also share a VPN such as Tailscale, the command keeps sending over the home network if the VPN is about as fast."
+    },
+    {
+      "kind": "fixed",
+      "title": "A pairing that cannot be saved says why",
+      "detail": "If another program kept PeerDrop's folder locked or the disk was full, \"peerdrop pair open\" could end without a clear reason. Now both devices hear that it failed, and what to do next."
+    }
+  ]
+}

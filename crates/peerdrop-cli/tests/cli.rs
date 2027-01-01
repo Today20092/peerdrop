@@ -47,6 +47,13 @@ impl Machine {
             .args(args)
             .current_dir(self.0.path())
             .env("PEERDROP_HOME", self.path("home"));
+        // For grants: the home folder of its user, and a path that stays local
+        // also where this computer has a VPN.
+        if self.path("user").exists() {
+            command
+                .env("PEERDROP_TEST_USER_HOME", self.path("user"))
+                .env("PEERDROP_TEST_LOOPBACK", "1");
+        }
         command
     }
 
@@ -3247,6 +3254,533 @@ fn unpairing_stops_what_is_sent_over_a_link() {
     assert_eq!(sending.wait().unwrap().code(), Some(7));
 }
 
+/// `a` with the folder `from laptop`, paired with `b`: both, and their ids.
+#[cfg(debug_assertions)]
+fn with_a_laptop() -> (Machine, Machine, String, String) {
+    let (a, b) = (Machine::new(), Machine::new());
+    for folder in [a.path("user"), b.path("user"), a.path("from laptop")] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    let (a_id, b_id) = pair(&a, &b);
+    (a, b, a_id, b_id)
+}
+
+#[cfg(debug_assertions)]
+const ADD: [&str; 8] = [
+    "grant",
+    "add",
+    "laptop",
+    "--into",
+    "from laptop",
+    "--expires",
+    "never",
+    "--experimental-grants",
+];
+
+/// `b` sends these files to the paired `to`.
+#[cfg(debug_assertions)]
+fn sends(b: &Machine, to: &str, args: &[&str]) -> Child {
+    let all = [&["send", "--to", to, "--local", "--attempts", "1"], args].concat();
+    b.command(&all).stdout(Stdio::piped()).spawn().unwrap()
+}
+
+#[cfg(debug_assertions)]
+fn of_grants(a: &Machine) -> Value {
+    a.run(&["grant", "list"]).1["grants"].clone()
+}
+
+#[cfg(debug_assertions)]
+fn paired_as(label: &str) -> (Machine, String) {
+    let a = Machine::new();
+    for folder in ["user", "from laptop", "home"] {
+        std::fs::create_dir(a.path(folder)).unwrap();
+    }
+    let state = State::new(Files::open(a.path("home/state")).unwrap());
+    let peer = iroh::SecretKey::generate().public().to_string();
+    let link = peerdrop::link::Link::new(peer.clone(), Mode::Push);
+    state.import_paired(link, label, 1).unwrap();
+    (a, peer)
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn grant_changes_stay_visible_when_receiver_status_is_unavailable() {
+    let (a, _) = paired_as("laptop");
+    std::fs::create_dir(a.path("home/serve.lock")).unwrap();
+    let (code, made) = a.run(&[&ADD[..], &["--approved"]].concat());
+    assert_eq!(code, 0, "{made}");
+    assert_eq!(made["warnings"][0]["reason"], "grant_receiver_unknown");
+    assert_eq!(a.run(&["grant", "pause"]).0, 0);
+    let (code, resumed) = a.run(&["grant", "resume", "--approved"]);
+    assert_eq!(code, 0, "{resumed}");
+    assert_eq!(resumed["warnings"][0]["reason"], "grant_receiver_unknown");
+    assert_eq!(of_grants(&a)[0]["state"], "active");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn grant_resume_shows_a_device_whose_folder_can_return() {
+    let (a, _) = paired_as("laptop");
+    assert_eq!(a.run(&[&ADD[..], &["--approved"]].concat()).0, 0);
+    assert_eq!(a.run(&["grant", "pause"]).0, 0);
+    std::fs::rename(a.path("from laptop"), a.path("away")).unwrap();
+    let (_, preview) = a.run(&["grant", "resume"]);
+    assert_eq!(preview["grants"][0]["state"], "folder", "{preview}");
+    assert_eq!(a.run(&["grant", "resume", "--approved"]).0, 0);
+    std::fs::rename(a.path("away"), a.path("from laptop")).unwrap();
+    assert_eq!(of_grants(&a)[0]["state"], "active");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn grant_revoke_recognizes_the_same_name_as_add_even_when_it_looks_like_an_id() {
+    let label = iroh::SecretKey::generate().public().to_string();
+    let (a, peer) = paired_as(&label);
+    let add = [&ADD[..2], &[label.as_str()], &ADD[3..], &["--approved"]].concat();
+    assert_eq!(a.run(&add).0, 0);
+    let (_, reply) = a.run(&["grant", "revoke", &label]);
+    assert_eq!(reply["revoked"], true, "{reply}");
+    assert_eq!(reply["peer"], peer);
+    assert_eq!(a.run(&add).0, 0);
+    std::fs::write(a.path(&format!("home/state/paired-{peer}.json")), "{").unwrap();
+    assert_eq!(a.run(&["grant", "revoke", &peer]).1["revoked"], true);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_grant_needs_its_flag_and_a_persons_yes_and_then_takes_files_unasked() {
+    let (a, b, a_id, b_id) = with_a_laptop();
+    std::fs::write(b.path("one.txt"), "1").unwrap();
+    std::fs::write(b.path("two.txt"), "2").unwrap();
+    assert_eq!(a.run(&ADD[..7]).0, 2);
+    let (code, asked) = a.run(&ADD);
+    assert_eq!((code, &asked["reason"]), (1, &"approval_first".into()));
+    assert_eq!(asked["label"], "laptop");
+    assert_eq!(asked["untrusted"][0], "label");
+    assert_eq!(
+        (&asked["expires_ms"], &asked["replaces"]),
+        (&Value::Null, &Value::Null)
+    );
+    assert_eq!(asked["limits"]["files"], 500);
+    assert_eq!(of_grants(&a), json!([]));
+
+    // What the reply says to run next does it, with a space in the folder.
+    let step = &asked["next_steps"][0];
+    assert_eq!(
+        (&step["ready"], &step["needs"]),
+        (&false.into(), &json!(["approval"]))
+    );
+    let args = step["args"].as_array().unwrap().iter().skip(1);
+    let args: Vec<_> = args.map(|arg| arg.as_str().unwrap()).collect();
+    let (code, made) = a.run(&args);
+    assert_eq!(code, 0, "{made}");
+    assert_eq!(made["peer"], b_id.as_str());
+    assert_eq!(made["warnings"][0]["reason"], "grants_off");
+
+    // Without its flag, `serve` asks as always.
+    let mut serve = a.serve(&["--inbox", "inbox"]);
+    assert!(serve.ready.get("grants").is_none());
+    let (_, listed) = a.run(&["grant", "list"]);
+    assert_eq!(listed["warnings"][0]["reason"], "grants_off");
+    assert_eq!(listed["warnings"][0]["serving"], true);
+    let mut sending = sends(&b, &a_id, &["one.txt"]);
+    let asked = serve.asked_by(&mut sending);
+    assert!(asked.get("not_covered").is_none());
+    a.run(&["decline", asked["id"].as_str().unwrap()]);
+    assert_eq!(ended(&sending.wait_with_output().unwrap()).0, 3);
+    drop(serve);
+
+    // With it, nobody is asked, also without an inbox.
+    let mut serve = a.serve(&["--experimental-grants"]);
+    let reminder = &serve.ready["grants"][0];
+    assert_eq!(
+        (&reminder["label"], &reminder["state"]),
+        (&"laptop".into(), &"active".into())
+    );
+    assert_eq!(reminder["unused_90_days"], false);
+    let sending = sends(&b, &a_id, &["one.txt", "--id", "g1"]);
+    let taken = serve.until("accepted_by_grant");
+    assert_eq!(
+        (&taken["id"], &taken["label"]),
+        (&"g1".into(), &"laptop".into())
+    );
+    assert_eq!((&taken["items"], &taken["bytes"]), (&1.into(), &1.into()));
+    assert_eq!(taken["names"][0], "one.txt");
+    assert_eq!(taken["untrusted"], json!(["label", "names"]));
+    assert_eq!(taken["into"], made["into"]);
+    assert_eq!(serve.until("receiving")["id"], "g1");
+    let received = serve.until("received");
+    assert_eq!(
+        (&received["ok"], &received["by_grant"]),
+        (&true.into(), &true.into())
+    );
+    assert_eq!(ended(&sending.wait_with_output().unwrap()).0, 0);
+    assert_eq!(names(&a.path("from laptop")), ["one.txt"]);
+    let (_, served) = a.run(&["list", "--served"]);
+    assert_eq!(served["served"][0]["by_grant"], true, "{served}");
+    let (_, listed) = a.run(&["grant", "list"]);
+    assert!(listed.get("warnings").is_none(), "{listed}");
+    assert_eq!(
+        listed["grants"][0]["used"],
+        json!({ "deliveries": 1, "bytes": 1 })
+    );
+
+    // A narrower one takes its place. What it does not cover is asked about.
+    let narrow = [&ADD[..], &["--files", "1", "--approved"]].concat();
+    let (code, made) = a.run(&narrow);
+    assert_eq!(
+        (code, &made["replaces"]["limits"]["files"]),
+        (0, &500.into()),
+        "{made}"
+    );
+    drop(serve);
+    let mut serve = a.serve(&["--experimental-grants", "--inbox", "inbox"]);
+    let mut sending = sends(&b, &a_id, &["one.txt", "two.txt"]);
+    let asked = serve.asked_by(&mut sending);
+    assert_eq!(asked["not_covered"], "files");
+    let (_, pending) = a.run(&["pending"]);
+    assert_eq!(pending["pending"][0]["not_covered"], "files");
+    a.run(&["decline", asked["id"].as_str().unwrap()]);
+    assert_eq!(ended(&sending.wait_with_output().unwrap()).0, 3);
+
+    // Unpairing ends it, and says so.
+    let (_, reply) = a.run(&["unpair", "laptop"]);
+    assert_eq!(reply["grant_revoked"], true, "{reply}");
+    assert_eq!(of_grants(&a)[0]["state"], "revoked");
+    assert_eq!(
+        a.run(&[&ADD[..2], &[&b_id], &ADD[3..]].concat()).1["reason"],
+        "not_paired"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_person_stops_what_runs_under_a_grant_and_a_pause_outlives_a_restart() {
+    let (a, b, a_id, b_id) = with_a_laptop();
+    std::fs::write(b.path("big"), noise(8 << 20)).unwrap();
+    std::fs::write(b.path("one.txt"), "1").unwrap();
+    let add = [&ADD[..], &["--approved"]].concat();
+    assert_eq!(a.run(&add).0, 0);
+    let mut serve = a.serve(&["--experimental-grants", "--inbox", "inbox"]);
+    for (id, stop, exit) in [
+        ("g1", &["grant", "pause"][..], 7),
+        ("g2", &["cancel", "g2"], 7),
+        ("g3", &["grant", "revoke", &b_id], 7),
+    ] {
+        let sending = sends(&b, &a_id, &["big", "--max-rate", "1M", "--id", id]);
+        assert_eq!(serve.until("accepted_by_grant")["id"], id);
+        assert_eq!(of_grants(&a)[0]["running"], 1);
+        let (code, reply) = a.run(stop);
+        assert_eq!(code, 0, "{reply}");
+        let (code, reply) = ended(&sending.wait_with_output().unwrap());
+        assert_eq!(code, exit, "{id}: {reply}");
+        assert_eq!(serve.until("received")["ok"], false);
+        assert!(!names(&a.path("from laptop")).contains(&"big".to_owned()));
+        if id != "g1" {
+            continue;
+        }
+        drop(serve);
+        serve = a.serve(&["--experimental-grants", "--inbox", "inbox"]);
+        assert_eq!(serve.ready["grants"][0]["state"], "paused");
+        let mut sending = sends(&b, &a_id, &["one.txt"]);
+        let asked = serve.asked_by(&mut sending);
+        assert_eq!(asked["not_covered"], "paused");
+        a.run(&["decline", asked["id"].as_str().unwrap()]);
+        sending.wait().unwrap();
+        // Only with the user's yes does it count again.
+        let (code, reply) = a.run(&["grant", "resume"]);
+        assert_eq!((code, &reply["reason"]), (1, &"approval_first".into()));
+        assert_eq!(reply["grants"][0]["label"], "laptop");
+        assert_eq!(a.run(&["grant", "list"]).1["paused"], true);
+        let (code, reply) = a.run(&["grant", "resume", "--approved"]);
+        assert_eq!((code, &reply["paused"]), (0, &false.into()), "{reply}");
+        assert_eq!(a.run(&["grant", "resume"]).0, 0);
+    }
+    assert_eq!(a.run(&["grant", "revoke", "laptop"]).1["revoked"], false);
+    assert_eq!(
+        a.run(&["grant", "revoke", "nobody"]).1["reason"],
+        "not_found"
+    );
+    let mut sending = sends(&b, &a_id, &["one.txt"]);
+    assert_eq!(serve.asked_by(&mut sending)["not_covered"], "revoked");
+    sending.kill().unwrap();
+    sending.wait().unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn no_grant_reaches_the_home_also_after_its_settings_were_lost() {
+    let (a, _b, _, _) = with_a_laptop();
+    let to = |folder: &str| {
+        let args = [&ADD[..4], &[folder], &ADD[5..], &["--approved"]].concat();
+        a.run(&args)
+    };
+    // A folder can come from another device. Its name runs nothing.
+    let trap = a.path("$(x)");
+    std::fs::create_dir(&trap).unwrap();
+    let (_, asked) = a.run(&[&ADD[..4], &["$(x)"], &ADD[5..]].concat());
+    assert_eq!(asked["reason"], "approval_first");
+    assert!(asked.get("next").is_none(), "{asked}");
+    let args = asked["next_steps"][0]["args"].as_array().unwrap();
+    assert!(args.contains(&asked["into"]), "{asked}");
+    assert!(asked["into"].as_str().unwrap().ends_with("$(x)"));
+    let inside = a.path("home/inbox");
+    std::fs::create_dir(&inside).unwrap();
+    let mut refused = vec![("home/inbox", "state"), ("home", "state"), (".", "home")];
+    refused.push(("user", "home"));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&inside, a.path("way-in")).unwrap();
+        refused.push(("way-in", "state"));
+    }
+    for (folder, why) in &refused {
+        let (code, reply) = to(folder);
+        assert_eq!(
+            (code, &reply["reason"]),
+            (1, &"folder_refused".into()),
+            "{folder}: {reply}"
+        );
+        assert_eq!(reply["why"], *why, "{folder}");
+    }
+    let (code, reply) = to("from laptp");
+    assert_eq!(
+        (code, &reply["closest"]),
+        (2, &"from laptop".into()),
+        "{reply}"
+    );
+    assert!(!a.path("from laptp").exists());
+    assert_eq!(to("from laptop").0, 0);
+    let (code, reply) = a.run(&["serve", "--experimental-grants", "--max-bytes", "5"]);
+    assert_eq!(code, 2);
+    assert!(reply["message"].as_str().unwrap().contains("--daily-bytes"));
+
+    for pause_first in [false, true] {
+        std::fs::write(a.path("home/state/grants-settings.json"), "{").unwrap();
+        let (_, listed) = a.run(&["grant", "list"]);
+        assert_eq!(listed["paused"], Value::Null);
+        assert_eq!(listed["warnings"][0]["reason"], "grant_settings_lost");
+        assert_eq!(listed["grants"][0]["state"], "unreadable");
+        let (code, reply) = to("from laptop");
+        assert_eq!(
+            (code, &reply["reason"]),
+            (1, &"grant_settings_lost".into()),
+            "{reply}"
+        );
+        if pause_first {
+            let (_, reply) = a.run(&["grant", "pause"]);
+            assert_eq!(reply["warnings"][0]["reason"], "grant_settings_lost");
+            assert_eq!(to("home/inbox").1["why"], "state");
+        }
+        let (_, reply) = a.run(&["grant", "resume"]);
+        assert_eq!(reply["grants"][0]["label"], "laptop", "{reply}");
+        assert_eq!(a.run(&["grant", "resume", "--approved"]).0, 0);
+        assert_eq!(of_grants(&a)[0]["state"], "active");
+        for (folder, why) in &refused {
+            assert_eq!(to(folder).1["why"], *why, "{folder}");
+        }
+    }
+}
+
+/// Another program can keep the lock for as long as it likes.
+#[cfg(debug_assertions)]
+#[test]
+fn a_grant_that_cannot_be_stopped_now_says_that_it_stands() {
+    let (a, _b, _, _) = with_a_laptop();
+    assert_eq!(a.run(&[&ADD[..], &["--approved"]].concat()).0, 0);
+    let lock = std::fs::File::options()
+        .write(true)
+        .open(a.path("home/state/lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    std::thread::scope(|all| {
+        for (args, still) in [
+            (&["grant", "revoke", "laptop"][..], "still stands"),
+            (&["grant", "pause"], "still count"),
+            (&["unpair", "laptop"], "holds the lock"),
+        ] {
+            let a = &a;
+            all.spawn(move || {
+                let (code, reply) = a.run(args);
+                assert_eq!(
+                    (code, &reply["reason"]),
+                    (1, &"home_in_use".into()),
+                    "{reply}"
+                );
+                assert!(
+                    reply["message"].as_str().unwrap().contains(still),
+                    "{reply}"
+                );
+            });
+        }
+    });
+    drop(lock);
+    assert_eq!(of_grants(&a)[0]["state"], "active");
+    assert_eq!(a.run(&["pair", "list"]).1["peers"][0]["paired"], true);
+}
+
+/// Nobody is there to answer about what a grant does not cover now: the sender
+/// hears that it is no refusal, and the same transfer goes through later.
+#[cfg(debug_assertions)]
+#[test]
+fn what_no_grant_covers_and_nobody_answers_can_be_sent_again() {
+    let (a, b, a_id, _) = with_a_laptop();
+    std::fs::write(b.path("one.txt"), "1").unwrap();
+    let hears = |from: &Machine, to: &str, id: &str| {
+        let sending = sends(from, to, &["one.txt", "--id", id]);
+        let (code, reply) = ended(&sending.wait_with_output().unwrap());
+        assert_eq!(code, 3, "{reply}");
+        assert!(names(&a.path("from laptop")).is_empty());
+        (reply["reason"].clone(), reply["message"].clone())
+    };
+    let add = [&ADD[..], &["--approved"]].concat();
+    let mut serve = a.serve(&["--experimental-grants"]);
+
+    // The same in each case, so the sender cannot tell if it has a grant (G3).
+    let never = hears(&b, &a_id, "never");
+    assert_eq!(never.0, "no_answer");
+    assert_eq!(a.run(&add).0, 0);
+    assert_eq!(a.run(&["grant", "revoke", "laptop"]).0, 0);
+    assert_eq!(hears(&b, &a_id, "revoked"), never);
+    assert_eq!(a.run(&add).0, 0);
+    assert_eq!(a.run(&["grant", "pause"]).0, 0);
+    assert_eq!(hears(&b, &a_id, "g"), never);
+
+    let stranger = Machine::new();
+    std::fs::write(stranger.path("one.txt"), "1").unwrap();
+    let link = serve.ready["link"].as_str().unwrap();
+    std::fs::write(stranger.path("there.link"), link).unwrap();
+    assert_eq!(hears(&stranger, "there.link", "s").0, "unauthorized");
+    drop(serve);
+    serve = a.serve(&[]);
+    assert_eq!(hears(&b, &a_id, "off").0, "unauthorized");
+    drop(serve);
+
+    serve = a.serve(&["--experimental-grants"]);
+    assert_eq!(a.run(&["grant", "resume", "--approved"]).0, 0);
+    let (code, reply) = b.run(&["retry", "g"]);
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(serve.until("accepted_by_grant")["id"], "g");
+    assert_eq!(names(&a.path("from laptop")), ["one.txt"]);
+}
+
+/// What runs in `serve` meanwhile: a transfer that a person allowed needs no
+/// lock. One under a grant stops, as nobody can tell whether the grant stands
+/// (G6), and a retry brings it whole.
+#[cfg(debug_assertions)]
+#[test]
+fn a_lock_that_another_program_keeps_loses_no_file_of_a_running_serve() {
+    let (a, b, a_id, _) = with_a_laptop();
+    let (granted, asked) = (noise(16 << 20), noise(15 << 20));
+    std::fs::write(b.path("granted"), &granted).unwrap();
+    std::fs::write(b.path("asked"), &asked).unwrap();
+    std::fs::write(b.path("one.txt"), "1").unwrap();
+    let add = [&ADD[..], &["--files", "1", "--approved"]].concat();
+    assert_eq!(a.run(&add).0, 0);
+    let mut serve = a.serve(&["--experimental-grants", "--inbox", "inbox"]);
+    let slow = ["--max-rate", "1M", "--id"];
+    let mut by_person = sends(
+        &b,
+        &a_id,
+        &[&["asked", "one.txt"], &slow[..], &["p"]].concat(),
+    );
+    let question = serve.asked_by(&mut by_person);
+    assert_eq!(a.run(&["approve", question["id"].as_str().unwrap()]).0, 0);
+    let by_grant = sends(&b, &a_id, &[&["granted"], &slow[..], &["g"]].concat());
+    assert_eq!(serve.until("accepted_by_grant")["id"], "g");
+
+    let lock = std::fs::File::options()
+        .write(true)
+        .open(a.path("home/state/lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let first = serve.until("received");
+    assert_eq!((&first["id"], &first["ok"]), (&"g".into(), &false.into()));
+    let second = serve.until("received");
+    assert_eq!((&second["id"], &second["ok"]), (&"p".into(), &true.into()));
+    let (code, stopped) = ended(&by_grant.wait_with_output().unwrap());
+    assert_eq!(code, 7, "{stopped}");
+    assert_eq!(ended(&by_person.wait_with_output().unwrap()).0, 0);
+    assert!(std::fs::read(a.path("inbox/asked")).unwrap() == asked);
+    drop(lock);
+
+    let (code, reply) = b.run(&["retry", "g"]);
+    assert_eq!(code, 0, "{reply}");
+    assert!(std::fs::read(a.path("from laptop/granted")).unwrap() == granted);
+}
+
+/// A lost phone has to go, also if its grant is damaged or cannot be read.
+#[cfg(debug_assertions)]
+#[test]
+fn a_damaged_grant_keeps_no_device_paired() {
+    for unreadable in [false, true] {
+        let (a, _b, _, b_id) = with_a_laptop();
+        assert_eq!(a.run(&[&ADD[..], &["--approved"]].concat()).0, 0);
+        let grant = a.path(&format!("home/state/grant-{b_id}.json"));
+        if unreadable {
+            std::fs::remove_file(&grant).unwrap();
+            std::fs::create_dir(&grant).unwrap();
+        } else {
+            std::fs::write(&grant, "{").unwrap();
+        }
+        let (code, reply) = a.run(&["unpair", "laptop"]);
+        assert_eq!((code, &reply["unpaired"]), (0, &true.into()), "{reply}");
+        assert!(reply.get("grant_revoked").is_none(), "{reply}");
+        let warned = reply["warnings"][0]["reason"] == "grant_unreadable";
+        assert_eq!(warned, unreadable, "{reply}");
+        assert_eq!(a.run(&["pair", "list"]).1["peers"][0]["paired"], false);
+    }
+}
+
+/// Both people said yes, and one device cannot store it. The one that shows the
+/// code stores first, so only the other can be left alone. Pairing again helps.
+#[test]
+fn a_pairing_that_one_side_cannot_store_is_repaired_by_another() {
+    let case = |showing: bool| {
+        let (a, b) = (Machine::new(), Machine::new());
+        let mut open = a.stream(&["pair", "open", "--experimental-code", "--local"]);
+        let there = open.until("ready")["link"].clone();
+        std::fs::write(b.path("there.link"), there.as_str().unwrap()).unwrap();
+        let code = open.until("code")["code"].clone();
+        std::fs::write(b.path("code"), code.as_str().unwrap()).unwrap();
+        let join = ["pair", "join", "--experimental-code", "code", "--local"];
+        let mut join = b.stream(&[&join[..], &["--to", "there.link", "--name", "laptop"]].concat());
+        let asked = join.until("asked");
+        assert_eq!(b.run(&["approve", asked["id"].as_str().unwrap()]).0, 0);
+        let asked = open.until("asked");
+        let stuck = if showing { &a } else { &b };
+        let lock = stuck.path("home/state/lock");
+        let lock = std::fs::File::options().write(true).open(lock).unwrap();
+        lock.lock().unwrap();
+        assert_eq!(a.run(&["approve", asked["id"].as_str().unwrap()]).0, 0);
+        let (theirs, ours) = (open.until("ended"), join.until("ended"));
+        drop(lock);
+        let peers = |of: &Machine| of.run(&["pair", "list"]).1["peers"].clone();
+        assert_eq!(peers(&b), json!([]));
+        if showing {
+            assert_eq!(theirs["reason"], "home_in_use", "{theirs}");
+            assert_eq!(ours["reason"], "connection_lost", "{ours}");
+            assert_eq!(peers(&a), json!([]));
+        } else {
+            assert_eq!(theirs["ok"], true, "{theirs}");
+            assert_eq!(ours["reason"], "home_in_use", "{ours}");
+            let message = ours["message"].as_str().unwrap();
+            assert!(message.contains("pair again"), "{ours}");
+        }
+        for mut side in [open, join] {
+            side.child.wait().unwrap();
+        }
+        pair(&a, &b);
+        for side in [&a, &b] {
+            assert_eq!(peers(side).as_array().unwrap().len(), 1);
+            assert_eq!(peers(side)[0]["paired"], true);
+        }
+    };
+    std::thread::scope(|both| {
+        both.spawn(|| case(true));
+        both.spawn(|| case(false));
+    });
+}
+
 /// `b` starts to pair with `a`, with these flags on each side, and says yes.
 /// Gives both, and what `a` printed next: its question, or how it ended.
 fn pair_with_flags(a: &Machine, b: &Machine, open: &[&str], join: &[&str]) -> [Value; 3] {
@@ -4336,7 +4870,7 @@ fn a_wrong_command_line_says_in_fields_what_is_wrong() {
     let (_, reply) = a.run(&["describe", "send"]);
     assert_eq!(reply["commands"].as_array().unwrap().len(), 1);
     let (_, brief) = a.run(&["describe", "--brief"]);
-    assert!(brief.to_string().len() < 5_500, "{brief}");
+    assert!(brief.to_string().len() < 6_000, "{brief}");
     assert_eq!(brief["commands"][0]["effect"], "write");
     let (code, reply) = a.run(&["describe", "--reason", "token_expired"]);
     assert_eq!(code, 0, "{reply}");

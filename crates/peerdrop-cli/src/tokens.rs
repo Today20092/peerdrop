@@ -84,9 +84,9 @@ pub struct CreateArgs {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct Expiry(Option<Duration>);
+pub struct Expiry(pub Option<Duration>);
 
-fn expiry(text: &str) -> std::result::Result<Expiry, String> {
+pub fn expiry(text: &str) -> std::result::Result<Expiry, String> {
     if text == "never" {
         return Ok(Expiry(None));
     }

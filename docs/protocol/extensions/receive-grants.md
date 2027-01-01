@@ -1,9 +1,10 @@
 # Who may leave a file without another prompt?
 
 **Design for [#181](https://github.com/Today20092/peerdrop/issues/181) · direction accepted by the maintainer on
-2026-12-27, [rules](#the-rules) on 2026-12-31. The Rust library and the Python peer use a grant, on
-the local network only:** in an app that turns it on, and in Rust behind a feature. The command has
-none yet. A grant is an experiment and off by default.
+2026-12-27, [rules](#the-rules) on 2026-12-31. The Rust library, the Python peer and the command use
+a grant, on the local network only:** the library behind a feature, the peer in an app that turns it
+on, and [the command](../../commands.md#let-a-paired-device-leave-files-without-a-question-experiment)
+with `--experimental-grants`. A grant is an experiment and off by default.
 Nobody has reviewed it. Line numbers below are from revision [64df092](https://github.com/Today20092/peerdrop/tree/64df092c).
 
 | You want | Read |
@@ -249,7 +250,7 @@ one id again and again to pass the daily limits.
 
 | Peer | The lock |
 | --- | --- |
-| Rust | `State::alone` is a mutex. It takes the file lock of `Storage::exclusive` as well (`flock` or `LockFileEx` on `lock` in the state folder) in a build with `unstable-hold` or `unstable-receive-grants`. That one says "locked" also on a drive without locks, so a grant takes a second lock, `grants.lock`, which fails there. A storage without `Storage::directory` has no grants. A delivery that runs holds `running-PEER-N.lock`. An offer or a running delivery waits 10 seconds for both locks. Then the person is asked, or the delivery stops. One look at a time waits there, so offers that were given up do not use up the threads for files. A person's own change, such as a revoke, still waits for as long as another program holds the lock |
+| Rust | `State::alone` is a mutex. It takes the file lock of `Storage::exclusive` as well (`flock` or `LockFileEx` on `lock` in the state folder) in a build with `unstable-hold` or `unstable-receive-grants`. That one says "locked" also on a drive without locks, so a grant takes a second lock, `grants.lock`, which fails there. A storage without `Storage::directory` has no grants. A delivery that runs holds `running-PEER-N.lock`. An offer or a running delivery waits 10 seconds for both locks. Then the person is asked, or the delivery stops. One look at a time waits there, so offers that were given up do not use up the threads for files. A person's own change, such as a revoke, waits for as long as another program holds the lock, unless the app set a limit with `Files::wait_at_most`. The command gives up after 10 seconds, and then nothing was changed |
 | Python | `Records` holds `records.lock` for each step, between threads and processes. It gives up after 10 seconds, and then the person is asked |
 
 ### G6. While it runs
@@ -338,7 +339,8 @@ earlier files (§9.6) is off.
 ### G10. What the person sees
 
 - **A list of grants.** Each has its device, folder, routes, end and state: `active`, `paused`,
-  `revoked`, `pairing_ended`, `ended`, `clock`, `folder` or `unreadable`. It shows the last use, the
+  `revoked`, `pairing_ended`, `ended`, `clock`, `folder` or `unreadable`. While all are paused, one that
+  covers nothing anyway still shows its own word, so that nobody turns on more than they see. It shows the last use, the
   deliveries and bytes used of the last 24 hours beside their limits, and what runs now.
 - **A notice** for each delivery that a grant accepted, with the device and the folder.
 - **A question** that a grant did not cover says why, with the word of G3.
@@ -349,8 +351,8 @@ earlier files (§9.6) is off.
 
 **For apps.** `offered` means that a person must answer, so a grant sends none. The
 [draft application contract](../../bindings/application.md) gets one more event,
-`accepted_by_grant`, with the grant and the items. It comes in place of `offered` and `accepted`,
-and nothing that exists changes. Slice 4 adds it, with a trace. What of it becomes stable is the
+`accepted_by_grant`, with the items. It comes in place of `offered` and `accepted`,
+and nothing that exists changes. What of it becomes stable is the
 owner's decision.
 
 ## Who can do what
@@ -479,13 +481,11 @@ Each is a pull request that can be merged alone.
 | 3 | The Python peer, from this page. Then Rust and Python together, both ways | `v2/trust.py`, `v2/receive.py` |
 | 4 | The command, only with an experimental option, and the event for apps | `peerdrop-cli` |
 | 5 | "From anywhere", in both peers and the command. Until then that value is one the program does not know, so such a grant covers nothing, and a peer leaves out the case "from anywhere, by choice" | The same |
-| 6 | The specification: a new section with the next free number in §11, and a pointer to it in §11.3 | `peerdrop-v2.md` |
+| 6 | The specification: [§11.13](../peerdrop-v2.md#1113-files-without-a-question-receive-grants), and a pointer to it in §11.3 | `peerdrop-v2.md` |
 
-**Slice 6 comes before a release with slice 4.** §11.3 says today that a paired peer's offers still
-ask the person, and that no unpairing takes a grant back. §9.1 is frozen and stays as it is. So
-that section and the pointer have to be on `main` before any release contains slice 4, and slice 4 adds a
-test that fails without them. If no other change of the contract is waiting, slice 6 goes before
-slice 4.
+**Slice 6 comes before slice 4.** Without it, §11.3 says that a paired peer's offers still ask the
+person, and that no unpairing takes a grant back. §9.1 is frozen and stays as it is. Slice 4 adds a
+test that fails without that section and the pointer.
 
 **Existing code that a grant cannot use as it is:** `Folder::open` makes a missing folder, follows a
 link and clears old partial files before anybody could look which folder it is.

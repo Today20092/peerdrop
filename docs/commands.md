@@ -337,7 +337,45 @@ Both show the same six-digit `number`. Compare it, then answer with `peerdrop ap
 
 A device that was set up anew has another key. If a paired device has its name, `pair open` ends with `key_changed` and names that device in `device`, and `pair join` ends with `key_changed` once both said yes, with the name in its `message`. Ask the user whether it is the same device. If so, pair again with `--replace DEVICE`, by its id or name from `pair list`: the question shows it in `replaces`, and only that one is unpaired. `--label` gives the new one another name instead.
 
-`peerdrop unpair ID` ends it on this device. A link that you gave the device is a permission of its own and still works. The reply names those links, and `--revoke-tokens` ends them too.
+`peerdrop unpair ID` ends it on this device, with the device's [grant](#let-a-paired-device-leave-files-without-a-question-experiment) if it has one. A link that you gave the device is a permission of its own and still works. The reply names those links, and `--revoke-tokens` ends them too.
+
+## Let a paired device leave files without a question (experiment)
+
+Nobody has reviewed this, and it builds on pairing, which waits for its last review too. It is off unless you turn it on. One paired device may then leave files in one folder without asking each time. It works on the same local network only.
+
+Make the folder first, and choose one that nothing runs files from:
+
+```sh
+peerdrop grant add laptop --into ./from-laptop --expires 30d --experimental-grants
+```
+
+This changes nothing yet. It ends with `approval_first` and shows the device, its `fingerprint`, the folder, the end and the `limits`. If that is what the user wants, run the command in `next_steps`, which has `--approved` at the end. An agent asks the user first, each time. `--expires never` means until you revoke it. A device has one grant, and a new one takes its place.
+
+Then start the receiver with its own switch:
+
+```sh
+peerdrop serve --experimental-grants
+```
+
+A delivery that the grant covers comes as `accepted_by_grant` in place of `asked`, and its `received` has `"by_grant": true`. Everything else is asked about as always, and `not_covered` says why, such as `daily_bytes` or `not_local`. Add `--inbox ./inbox` to be asked, and answer with `peerdrop approve ID`. `ready` lists the grants at each start, so that none is forgotten.
+
+| To | Run |
+| --- | --- |
+| See who may leave files, and how much they did in the last 24 hours | `peerdrop grant list` |
+| Stop one device, and what it sends now | `peerdrop grant revoke laptop` |
+| Stop all of them for a while, also after a restart | `peerdrop grant pause` |
+| Turn them on again, with the user's yes | `peerdrop grant resume` |
+
+- **Limits.** At the start: 500 items in one delivery, 10 GB for one file, 20 deliveries and 20 GB in any 24 hours, and 4 deliveries at once. 10 GB stay free on the drive. `grant add --help` names the options. `serve --max-bytes` does not reach a grant, so the two can't go together: use `--daily-bytes`.
+- **Folders.** No grant reaches a whole drive, your home folder, a folder with settings, or PeerDrop's own. The reply is then `folder_refused`, and `why` says which.
+- **The sender** has to use its own identity: `peerdrop send ./report.pdf --to PEER_ID`, with the id from its `pair list`. A send with a link is another identity each time.
+- **`not_local` at home.** Both devices are at home, but the connection went over a VPN such as Tailscale, which is not the local network. Sending again usually helps.
+- **When nobody is there to answer**, nothing is saved and the sender gets `no_answer`, with exit code 3: at once if `serve` has no `--inbox`, like every paired device then, and after 9.5 minutes if it has one. Nothing is lost. `peerdrop retry ID` on the sender sends it again, and the grant takes it if it covers it then.
+- `peerdrop serve install` starts a receiver without options, so grants are off there.
+- `peerdrop unpair laptop` ends the grant too.
+- Before you approve `grant resume`, check every device it lists. A grant marked `folder` or `clock` can take effect again when the folder returns or the clock catches up.
+- The warning `grant_receiver_unknown` means the command could not check the running receiver. A successful add or resume still took effect. Use `grant pause` to stop all grants.
+- If another program holds the lock of this home for 10 seconds, the command ends with `home_in_use`, and the grant still stands. Try again. A running `serve` goes on: it asks you about new files, and what arrives under a grant stops and has to be sent again. Transfers that you approved are not touched.
 
 ## Share files for a program to fetch
 
@@ -822,7 +860,8 @@ For an existing delivery, a reply or a row of `list` can include a
 `recovery` field beside `id`. `peerdrop describe` lists the values in
 `recovery_actions`. Keep the original home, executable and delivery ID.
 Pass arguments separately. Never run the text of `next` through a shell.
-`next_steps` holds the same commands as `args`, for a program to start.
+`next_steps` holds the same commands as `args`, for a program to start. A command
+with a folder name that a shell could run, such as `$(x)`, is in `next_steps` only.
 
 | Field | What it says |
 | --- | --- |
@@ -883,6 +922,7 @@ On GitHub, the `package` workflow runs this on Windows (x86_64), Linux (x86_64, 
 - **Waft in a browser:** opens a program's link to send or receive. It has no App access and can't find programs on the network. Large files are slow, because a browser always goes through a relay.
 - **iPhone and iPad:** not supported. Nobody has tried them.
 - **Two Android phones with each other:** not tested.
+- **Files without a question:** off by default, and nobody has reviewed it. `grant add` and `peerdrop serve --experimental-grants` turn it on for one paired device.
 - **Spoken codes and pairing:** off by default, because nobody outside the project has reviewed their cryptography. `--experimental-code` turns them on. Use a link for anything that matters.
 
 [What version 2.0 supports](support.md) lists each system with its proof. No person outside the project has [reviewed the security](../SECURITY.md) yet.

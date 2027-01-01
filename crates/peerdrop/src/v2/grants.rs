@@ -179,7 +179,8 @@ pub enum Refusal {
 #[non_exhaustive]
 pub struct GrantStatus {
     pub peer: String,
-    /// `None` while it stands. Otherwise why it covers nothing now.
+    /// `None` while it stands. Otherwise why it covers nothing now. `Paused`
+    /// only for one that stands apart from that.
     pub not_now: Option<WhyAsked>,
     /// `None` if it is [`WhyAsked::Unreadable`].
     pub details: Option<GrantDetails>,
@@ -513,11 +514,13 @@ impl State {
                 (Ok(settings), Ok((grant, uses)), Ok(paired)) => {
                     let paired = paired.map(|peer| peer.paired_ms);
                     let now = around.now_ms;
-                    let why = grant.stands(settings.paused, paired, uses.last_ms, now);
+                    // A pause last: it must not hide that a grant is revoked.
+                    let why = grant.stands(false, paired, uses.last_ms, now);
                     let folder = || open_granted(&grant, &around, &own, &settings.avoid).err();
+                    let paused = || settings.paused.then_some(WhyAsked::Paused);
                     GrantStatus {
                         peer: peer.to_owned(),
-                        not_now: why.or_else(folder),
+                        not_now: why.or_else(folder).or_else(paused),
                         details: Some(GrantDetails {
                             limits: grant.limits(),
                             folder: grant.folder.into(),

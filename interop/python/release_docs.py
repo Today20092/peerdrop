@@ -31,7 +31,9 @@ def pages():
     version = library["package"]["version"]
     if not re.fullmatch(r"0\.[0-9]+\.[0-9]+", version):
         raise ValueError("1.0.0 needs the owner's decision in docs/versioning.md")
-    if not version == cli["package"]["version"] == cli["dependencies"]["peerdrop"]["version"]:
+    # The command uses unstable features of the library, so it takes exactly this one.
+    needs = cli["dependencies"]["peerdrop"]["version"]
+    if version != cli["package"]["version"] or needs != f"={version}":
         raise ValueError("the command, library and dependency must have the same version")
 
     result = {}

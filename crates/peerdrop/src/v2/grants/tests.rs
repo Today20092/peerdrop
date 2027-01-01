@@ -684,6 +684,12 @@ fn the_list_shows_what_was_used_and_what_runs() {
     drop(running);
     assert_eq!(look().1.running, 0);
 
+    // A pause does not hide that one is revoked.
+    place.state.pause_grants(true).unwrap();
+    assert_eq!(look().0, Some(WhyAsked::Paused));
+    place.state.revoke_receiving(&place.peer).unwrap();
+    assert_eq!(look().0, Some(WhyAsked::Revoked));
+
     // One pairing that cannot be read does not hide the list.
     let key = format!("paired-{}", place.peer);
     place.state.storage().save(&key, "{}").unwrap();

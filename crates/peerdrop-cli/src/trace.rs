@@ -124,6 +124,26 @@ fn way(path: &ActivePath) -> &'static str {
     }
 }
 
+/// Why a receive grant did not cover an offer.
+const NOT_COVERED: [&str; 16] = [
+    "unreadable",
+    "paused",
+    "revoked",
+    "pairing_ended",
+    "ended",
+    "clock",
+    "asked_before",
+    "content",
+    "files",
+    "file_size",
+    "daily_deliveries",
+    "daily_bytes",
+    "at_once",
+    "folder",
+    "free_space",
+    "not_local",
+];
+
 /// File order is permanent. Only these numbers survive an attempt.
 const OUTCOMES: [&str; 11] = [
     "loopback",
@@ -442,6 +462,13 @@ impl Trace {
         let text = |key| reply.get(key).and_then(Value::as_str);
         facts.extend(reply.reason().map(|r| ("reason", reason(r).into())));
         facts.extend(text("last_problem").map(|r| ("last_problem", reason(r).into())));
+        if let Some(why) = text("not_covered") {
+            let known = NOT_COVERED.into_iter().find(|word| *word == why);
+            facts.insert("not_covered", known.unwrap_or("other").into());
+        }
+        if reply.get("by_grant").is_some() {
+            facts.insert("by_grant", true.into());
+        }
         for key in [
             "protocol",
             "bytes",
@@ -482,6 +509,30 @@ mod tests {
     use super::*;
     use crate::reply::wire_name;
     use serde_json::json;
+
+    #[test]
+    fn the_words_for_what_no_grant_covers_are_those_of_the_library() {
+        use peerdrop::v2::grants::WhyAsked::*;
+        let all = [
+            Unreadable,
+            Paused,
+            Revoked,
+            PairingEnded,
+            Ended,
+            Clock,
+            AskedBefore,
+            Content,
+            Files,
+            FileSize,
+            DailyDeliveries,
+            DailyBytes,
+            AtOnce,
+            Folder,
+            FreeSpace,
+            NotLocal,
+        ];
+        assert_eq!(all.map(wire_name), NOT_COVERED);
+    }
 
     #[test]
     fn a_busy_counter_does_not_hold_up_the_command() {

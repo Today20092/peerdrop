@@ -27,19 +27,26 @@ def validate(trace):
         assert event in API["events"]
         assert all(body.get(k, value) == value for k, value in TRACES["scope"].items())
         assert set(API["events"][event]) <= (TRACES["scope"] | body).keys()
+        if event in {"offered", "accepted_by_grant"}:
+            assert prompt is None and not selected
+            assert isinstance(body["items"], list) and body["items"]
+            assert all(isinstance(i, str) and i for i in body["items"])
         match event:
             case "started":
                 assert index == 0 and type(body["attempt"]) is int and body["attempt"] > 0
             case "offered":
-                assert prompt is None and isinstance(body["prompt"], str) and body["prompt"]
-                assert isinstance(body["items"], list) and body["items"]
+                assert isinstance(body["prompt"], str) and body["prompt"]
                 prompt, offered = body["prompt"], set(body["items"])
-                assert len(offered) == len(body["items"]) and all(isinstance(i, str) and i for i in offered)
+                assert len(offered) == len(body["items"])
             case "accepted":
                 assert not selected and prompt and prompt == body["prompt"]
                 assert isinstance(body["selected"], list) and len(body["selected"]) == 1
                 selected = set(body["selected"])
                 assert selected and selected <= offered
+            case "accepted_by_grant":
+                # Nobody was asked, and a grant takes the whole offer.
+                assert "prompt" not in body and len(body["items"]) == 1
+                selected = set(body["items"])
             case "progress" | "committed":
                 assert body["item"] in selected - committed
                 if event == "committed":
@@ -72,7 +79,11 @@ def test_host_examples(trace):
 
 def test_reject_impossible_or_unsafe_results():
     saved, refused = EXAMPLES["cancel-lost-to-commit"], EXAMPLES["refused"]
+    grant = EXAMPLES["taken-by-grant"]
     for invalid in (
+        grant[:2] + [saved[1]] + grant[2:],
+        saved[:2] + grant[1:],
+        [grant[0], dict(grant[1], items=[""]), dict(grant[2], item=""), grant[3]],
         saved + [saved[-1]],
         saved[:-1],
         saved[:-1] + [{"event": "ended", "outcome": "cancelled"}],
