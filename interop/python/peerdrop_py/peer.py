@@ -515,7 +515,14 @@ class Store:
 
     def prune(self, kind, keep: int, spared=frozenset()):
         files = [f for f in (self.home / kind).glob("*.jsonl") if f not in spared]
-        for file in sorted(files, key=lambda f: -f.stat().st_mtime)[keep:]:
+        now = time.time()
+
+        def when(file):
+            """A time still to come is from before the clock was set back: older than all others."""
+            at = file.stat().st_mtime
+            return at <= now, at
+
+        for file in sorted(files, key=when, reverse=True)[keep:]:
             file.unlink(missing_ok=True)
 
     @staticmethod
