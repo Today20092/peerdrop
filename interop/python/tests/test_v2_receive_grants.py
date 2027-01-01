@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import pytest
 from peerdrop_py import peer as peer_module
@@ -503,7 +504,8 @@ def test_two_processes_on_one_store_and_a_crash(store):
 
     def other(delivery):
         args = [sys.executable, "-c", TAKES, str(grants.folder.parent), peer, delivery]
-        return subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        here = Path(__file__).parents[1]
+        return subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=here)
 
     with other("x1") as first:
         assert first.stdout and first.stdout.readline() == "accept\n"
