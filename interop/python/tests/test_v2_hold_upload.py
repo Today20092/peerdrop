@@ -5,7 +5,7 @@ import json
 import os
 import threading
 from time import perf_counter, sleep
-from io import BytesIO
+from io import BytesIO, FileIO
 
 import pytest
 from blake3 import blake3
@@ -792,6 +792,33 @@ def test_an_upload_ends_when_another_process_ends_its_placement(tmp_path, end, s
                 assert again.path != writer.path and two.is_busy(two.a)
                 await two.send(again)
             assert await two.say(two.a, two.commit) == "held" and again.path.read_bytes() == two.raw
+
+    asyncio.run(run())
+
+
+def test_a_cut_that_fails_closes_the_file(tmp_path, monkeypatch):
+    opened, normal = [], type(tmp_path).open
+
+    class Uncut(FileIO):
+        def truncate(self, size=None):
+            raise OSError("no cut")
+
+    def uncut(path, mode="r", *args, **kwargs):
+        if mode != "r+b":
+            return normal(path, mode, *args, **kwargs)
+        opened.append(Uncut(path, mode))
+        return opened[-1]
+
+    async def run():
+        two = Two(tmp_path)
+        assert await two.say(two.a, two.ask) == "reserved"
+        with monkeypatch.context() as m, pytest.raises(OSError, match="no cut"):
+            m.setattr(type(tmp_path), "open", uncut)
+            with two.stage(two.a):
+                pass
+        assert [f.closed for f in opened] == [True]
+        with two.stage(two.b) as writer:
+            await two.send(writer)
 
     asyncio.run(run())
 

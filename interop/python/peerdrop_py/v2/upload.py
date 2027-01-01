@@ -25,7 +25,11 @@ def stage(room, me, sender, request, offer, free, clock=now_ms):
         with room.lock:
             p = _stage(room, me, sender, request, offer, space, now, claimed)
             file = room.path(p).open("r+b", buffering=0)
-            file.truncate(p["offset"])
+            try:
+                file.truncate(p["offset"])
+            except BaseException:
+                file.close()  # Windows does not remove a file that is open
+                raise
             room._writing.add(p["file"])
         room._idle.setdefault(p["file"], time.monotonic())
         try:
