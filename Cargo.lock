@@ -3028,6 +3028,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "peerdrop-altersend"
+version = "0.0.0"
+dependencies = [
+ "hex",
+]
+
+[[package]]
 name = "peerdrop-cli"
 version = "0.3.2"
 dependencies = [
