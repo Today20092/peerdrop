@@ -856,12 +856,16 @@ def test_a_restart_keeps_the_idle_time(tmp_path, monkeypatch):
     m = HolderMachine()
     m.action("reserve_a")
     m.action("upload_partial")
-    proxy.advance(600_000)
+    for _ in range(10):
+        proxy.advance(60_000)
+        m.holder.taken(proxy.wall())
     assert m.holder.taken(proxy.wall())[0] == 1
     m.action("restart")
     del m.trace[1:]  # its length says how many bytes come
     m.action("upload_partial")  # the same bytes again are no progress
-    proxy.advance(600_000)
+    for _ in range(10):
+        proxy.advance(60_000)
+        m.holder.taken(proxy.wall())
     assert m.holder.taken(proxy.wall())[0] == 0, "budget-kept: a restart gave back idle time"
 
 

@@ -145,6 +145,11 @@ impl Upload {
             self.idle_ms = 0;
         }
     }
+
+    /// Changes with new bytes and with counted idle time, in any process.
+    fn seen(&self) -> (u64, u64) {
+        (self.idle_ms, self.synced_bytes)
+    }
 }
 
 impl Placed {
