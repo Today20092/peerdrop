@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 from peerdrop_py import peer as peer_module
-from peerdrop_py.v2 import bao, receive, route, trust
+from peerdrop_py.v2 import bao, code, receive, route, trust
 from peerdrop_py.v2.pull import fetch
 from peerdrop_py.v2.send import push
 from test_peer import run, statuses
@@ -466,6 +466,85 @@ def test_restart_and_a_free_retry(tmp_path, monkeypatch):
             assert statuses(await push(guest.peer, host.link, [files[0]], delivery="d2")) == {"saved"}
             assert why(host) == ["daily_deliveries"]
 
+    run(go())
+
+
+def test_switched_off_what_runs_goes_on(tmp_path, monkeypatch):
+    """The switch is for new offers (G1)."""
+
+    async def go():
+        async with granted(tmp_path) as (host, guest):
+            reached, more = sticks(monkeypatch)
+            file = source(tmp_path, "big.bin", os.urandom(2_000_000))
+            sending = asyncio.create_task(push(guest.peer, host.link, [file], delivery="d1"))
+            await asyncio.wait_for(reached.wait(), 20)
+            host.peer.receive_grants = False
+            await asyncio.sleep(1.5)  # it looks twice a second
+            assert runs(host) and not sending.done()
+            more.set()
+            assert statuses(await asyncio.wait_for(sending, 20)) == {"saved"}
+            assert dropped(host) == {"big.bin": file.read_bytes()} and not host.asked
+
+    run(go())
+
+
+@pytest.mark.parametrize("how", ["revoked", "paused"])
+def test_it_ends_while_both_are_away(tmp_path, monkeypatch, how):
+    """The next start reads what was changed meanwhile, and the sender hears nothing of it. Only a state
+    folder from before brings the grant back (G6)."""
+
+    async def go():
+        async with granted(tmp_path) as (host, guest):
+            reached, more = sticks(monkeypatch)
+            files = [source(tmp_path), source(tmp_path, "big.bin", os.urandom(2_000_000))]
+            guest.peer.attempts = 1
+            sending = asyncio.create_task(push(guest.peer, host.link, files, delivery="d1"))
+            await asyncio.wait_for(reached.wait(), 20)
+            await until(lambda: (host.drop / "a.txt").exists())
+            sending.cancel()
+            await asyncio.gather(sending, return_exceptions=True)
+            await host.stop()
+            more.set()
+            grant = host.grants.folder / f"grant-{guest.peer.id}.json"
+            before = grant.read_bytes()
+            meanwhile = trust.Trust(host.peer.store.home).grants
+            meanwhile.revoke(guest.peer.id) if how == "revoked" else meanwhile.pause()
+
+            guest.peer.attempts, host.to_offers = 6, "no"
+            await host.start()
+            host.peer.receive_grants, host.grants = True, host.peer.trust.grants
+            out = await push(guest.peer, host.link, files, delivery="d1")
+            assert out["declined"] == "user_declined" and why(host) == [how]
+            assert "big.bin" not in dropped(host)
+
+            grant.write_bytes(before) if how == "revoked" else host.grants.pause(False)
+            assert statuses(await push(guest.peer, host.link, files, delivery="d1")) == {"saved"}
+            assert why(host) == [how]
+
+    run(go())
+
+
+def test_a_lock_that_is_never_free_stops_what_runs(tmp_path, monkeypatch):
+    """Another program keeps the lock of the store (G5), so nobody can tell whether the grant stands."""
+
+    async def go():
+        async with granted(tmp_path) as (host, guest):
+            reached, _ = sticks(monkeypatch)
+            monkeypatch.setattr(code, "PATIENCE", 0.2)
+            file = source(tmp_path, "big.bin", os.urandom(2_000_000))
+            sending = asyncio.create_task(push(guest.peer, host.link, [file], delivery="d1"))
+            await asyncio.wait_for(reached.wait(), 20)
+            await until(lambda: (held := code.claim(host.grants.lock.file)) and locks.append(held) is None)
+            try:
+                assert statuses(await asyncio.wait_for(sending, 20)) == {"cancelled"}
+                with pytest.raises(OSError):  # the person hears that nothing was changed
+                    host.grants.revoke(guest.peer.id)
+            finally:
+                code.release(locks.pop())
+            assert not dropped(host) and not host.asked
+            assert not host.grants._read(f"grant-{guest.peer.id}")["revoked"]
+
+    locks: list[int] = []
     run(go())
 
 

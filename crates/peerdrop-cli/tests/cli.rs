@@ -3507,6 +3507,46 @@ fn a_person_stops_what_runs_under_a_grant_and_a_pause_outlives_a_restart() {
     sending.wait().unwrap();
 }
 
+/// The next start reads what the person changed meanwhile, and the sender hears
+/// nothing of it. Only a state folder from before brings the grant back (G6).
+#[cfg(debug_assertions)]
+#[test]
+fn a_grant_revoked_while_both_are_away_covers_nothing_when_they_are_back() {
+    let (a, b, a_id, b_id) = with_a_laptop();
+    let big = noise(8 << 20);
+    std::fs::write(b.path("big"), &big).unwrap();
+    assert_eq!(a.run(&[&ADD[..], &["--approved"]].concat()).0, 0);
+    let mut serve = a.serve(&["--experimental-grants"]);
+    let mut sending = sends(&b, &a_id, &["big", "--max-rate", "1M", "--id", "g"]);
+    assert_eq!(serve.until("accepted_by_grant")["id"], "g");
+    sending.kill().unwrap();
+    sending.wait().unwrap();
+    drop(serve);
+    let grant = a.path(&format!("home/state/grant-{b_id}.json"));
+    let before = std::fs::read(&grant).unwrap();
+    assert_eq!(a.run(&["grant", "revoke", "laptop"]).1["revoked"], true);
+
+    let mut serve = a.serve(&["--experimental-grants", "--inbox", "inbox"]);
+    let retry = ["retry", "g", "--attempts", "1"];
+    let mut again = b.command(&retry).stdout(Stdio::piped()).spawn().unwrap();
+    let asked = serve.asked_by(&mut again);
+    assert_eq!(asked["not_covered"], "revoked");
+    // An agent stops here, for a yes and for a no.
+    for step in asked["next_steps"].as_array().unwrap() {
+        assert_eq!(step["needs"], json!(["approval"]), "{asked}");
+    }
+    a.run(&["decline", asked["id"].as_str().unwrap()]);
+    let (code, reply) = ended(&again.wait_with_output().unwrap());
+    assert_eq!((code, &reply["reason"]), (3, &"user_declined".into()));
+    assert!(!names(&a.path("from laptop")).contains(&"big".to_owned()));
+
+    std::fs::write(&grant, before).unwrap();
+    assert_eq!(of_grants(&a)[0]["state"], "active");
+    let (code, reply) = ended(&b.command(&retry).output().unwrap());
+    assert_eq!(code, 0, "{reply}");
+    assert!(std::fs::read(a.path("from laptop/big")).unwrap() == big);
+}
+
 #[cfg(debug_assertions)]
 #[test]
 fn no_grant_reaches_the_home_also_after_its_settings_were_lost() {
