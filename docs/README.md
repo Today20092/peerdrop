@@ -46,6 +46,7 @@ To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SK
 - [Text actions, preview costs and the limits of push](protocol/extensions/text-and-previews.md)
 - [External bridge targets](protocol/compatibility/bridges.md) and [independent pairing review index](protocol/pairing-review-index.md)
 - [Magic Wormhole adapter trials and remaining differences from Waft](protocol/compatibility/wormhole.md)
+- [Which other file-sending apps could get an adapter?](bindings/adapter-candidates.md)
 - [Should PeerDrop import files that FreeHole shared over Freenet?](protocol/extensions/freehole-adapter.md)
 - [Should PeerDrop have a standalone browser WebRTC binding?](protocol/extensions/standalone-browser-evaluation.md)
 
