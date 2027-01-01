@@ -173,9 +173,10 @@ impl Opened {
                     return Ok(Holder::Other);
                 }
                 let shown = entry.port_mapping_description;
-                // Some routers write a name of their own, but after a missed
-                // read that could be the entry of another program.
-                if !just_made && self.name.is_none() && !NAME.starts_with(&shown) {
+                // A router may wrap our name. An unrelated name could be a
+                // replacement even before the first read.
+                let wrapped = just_made && shown.contains(NAME);
+                if self.name.is_none() && !wrapped && !NAME.starts_with(&shown) {
                     return Ok(Holder::Other);
                 }
                 let same = *self.name.get_or_insert_with(|| shown.clone()) == shown;
@@ -591,6 +592,13 @@ mod tests {
         assert_eq!(asked.err(), Some(Why::Taken));
         assert!(fake.changes().is_empty());
         assert_eq!(fake.entries(), [entry(443, US, LEASE)]);
+
+        // The add succeeds, but a replacement is already there at the first read.
+        let fake = Fake::new(vec![]).await;
+        fake.told.lock().unwrap().renames = |_| "manual".into();
+        let asked = fake.route().open(TCP, 443, 7443).await;
+        assert_eq!(asked.err(), Some(Why::Taken));
+        assert_eq!(fake.changes(), ["add"]);
 
         let fake = Fake::new(vec![]).await;
         let (mut opened, _) = fake.route().open(TCP, 443, 7443).await.unwrap();
