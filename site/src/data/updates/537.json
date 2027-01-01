@@ -1,0 +1,10 @@
+{
+  "date": "2027-01-01",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "The Python peer tells how every file ended",
+      "detail": "After a broken connection, a check now says which files did not arrive. A full disk no longer makes a saved file look failed. A link with a limit on its total size now also takes a stream whose length nobody knows yet."
+    }
+  ]
+}
