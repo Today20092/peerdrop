@@ -173,30 +173,43 @@ fn grants(
     // A test has its folders among the temporary ones, which on Windows are among
     // the settings below the real home folder.
     #[cfg(debug_assertions)]
-    if std::env::var_os("PEERDROP_TEST_LOOPBACK").is_some() {
+    if cfg!(test) || std::env::var_os("PEERDROP_TEST_LOOPBACK").is_some() {
         v2::grants::see_home_as(home.to_owned());
     }
     let _ = home;
     Ok(match (verb, rest) {
         ("grant", [peer, folder, files @ ..]) => {
+            if files.len() > 1 {
+                return Err("expected at most one files=N".into());
+            }
             let mut limits = ReceiveLimits::default();
             if let Some(files) = files.first() {
                 let files = files.strip_prefix("files=").ok_or("expected files=N")?;
                 limits.files = files.parse()?;
             }
-            // So that it can be tried on a drive that is nearly full.
-            state.change_grant_settings(|all| all.stay_free = 0)?;
             state.grant_receiving(&NewGrant {
                 peer: peer.clone(),
                 folder: folder.into(),
                 until: Until::TURNED_OFF,
                 limits,
             })?;
+            // Only a successful grant lowers the reserve for tests on nearly full drives.
+            state
+                .change_grant_settings(|all| all.stay_free = 0)
+                .map_err(|e| format!("grant made, but could not lower the reserve: {e}"))?;
             Some(json!({ "made": peer }))
         }
         ("revoke", [peer]) => Some(json!({ "revoked": state.revoke_receiving(peer)? })),
         _ => None,
     })
+}
+
+fn file_items(files: &[PathBuf]) -> std::io::Result<Vec<peerdrop::Outgoing>> {
+    let found = v2::from_paths(files)?;
+    if let Some(skipped) = found.skipped.first() {
+        return Err(std::io::Error::other(format!("cannot send {skipped}")));
+    }
+    Ok(found.items)
 }
 
 #[tokio::main]
@@ -288,7 +301,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let files = files.iter().skip(usize::from(rate.is_some()));
             let files: Vec<PathBuf> = files.map(PathBuf::from).collect();
-            let items = peerdrop::from_paths(&files)?.items;
+            let items = file_items(&files)?;
             let session = node.connect_paired(&state, peer, SOON, &profile()).await?;
             match session.send(items, None, options).await {
                 Ok(report) => {
@@ -316,5 +329,56 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     println!("{said}");
     node.close().await;
+    Ok(())
+}
+
+#[test]
+fn sends_v2_names_without_silently_skipping_entries() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let name = "a\u{200b}b"; // v1 replaces the zero-width space with an underscore.
+    let file = dir.path().join(name);
+    std::fs::write(&file, b"test")?;
+    assert_eq!(file_items(&[file])?[0].item.path.as_deref(), Some(name));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(name, dir.path().join("link"))?;
+        assert!(file_items(&[dir.path().into()]).is_err());
+    }
+    Ok(())
+}
+
+#[cfg(feature = "unstable-receive-grants")]
+#[test]
+fn only_valid_grants_change_the_store() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let state = State::new(Files::open(home.join("state"))?);
+    let peer = iroh::SecretKey::generate().public().to_string();
+    let inbox = home.join("in");
+    std::fs::create_dir(&inbox)?;
+    let args = [
+        peer.clone(),
+        inbox.display().to_string(),
+        "files=10".into(),
+        "files=1".into(),
+    ];
+    let before = state.grant_settings()?;
+    assert!(grants(&state, home, "grant", &args[..2]).is_err());
+    assert_eq!(state.grant_settings()?, before);
+    state.import_paired(peerdrop::link::Link::new(peer, Mode::Push), "phone", 1)?;
+    assert!(grants(&state, home, "grant", &args).is_err());
+    assert!(state.receive_grants()?.is_empty());
+    assert_eq!(state.grant_settings()?, before);
+    assert!(grants(&state, home, "grant", &args[..3])?.is_some());
+    assert_eq!(state.grant_settings()?.stay_free, 0);
+    let granted = state.receive_grants()?;
+    assert_eq!(
+        granted[0].details.as_ref().map(|d| d.limits.files),
+        Some(10)
+    );
+    assert_eq!(
+        grants(&state, home, "revoke", &args[..1])?,
+        Some(json!({"revoked": true}))
+    );
     Ok(())
 }

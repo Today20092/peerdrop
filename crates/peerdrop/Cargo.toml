@@ -138,6 +138,10 @@ required-features = ["unstable-hold"]
 name = "hold"
 required-features = ["unstable-hold"]
 
+[[example]]
+name = "pair"
+test = true
+
 [[test]]
 name = "hold_example"
 required-features = ["unstable-hold"]
