@@ -4,6 +4,7 @@
 import asyncio
 import errno
 import os
+import threading
 from contextlib import suppress
 from types import SimpleNamespace
 
@@ -442,13 +443,57 @@ class Stuck:
         self.file.close()
 
 
+def test_a_retry_at_a_second_process_is_busy_while_the_first_receives(tmp_path, monkeypatch):
+    """§9.4: one attempt at a delivery runs at a time, also if two processes serve one store."""
+    part, size, go_on = 1 << 20, 3 << 20, threading.Event()
+    offering, stuck = send.offering, []
+    monkeypatch.setattr(receive, "TURN", 0.3)
+
+    async def first_is_stuck(*args, **kw):
+        sending = await offering(*args, **kw)
+        if not stuck:
+            stuck.append(True)
+            for id, opener in list(sending.sources.items()):
+                sending.sources[id] = lambda opener=opener: Stuck(opener(), part, go_on)
+        return sending
+
+    async def go():
+        content = os.urandom(size)
+        async with Devices(tmp_path) as both:
+            (tmp_path / "src" / "big").write_bytes(content)
+            monkeypatch.setattr(send, "offering", first_is_stuck)
+            # As another process would: its own `Peer`, with a key that tells the two apart.
+            other = await Peer.open(tmp_path / "other", True)
+            other.store, other.inbox, other.ask = Store(both.a.store.home), both.a.inbox, yes
+            serving = asyncio.create_task(other.serve())
+            link = rules.Link(other.id, "push", [], without_a_token(other).addrs, None)
+            try:
+                first = asyncio.create_task(both.push("big"))
+                files = (tmp_path / "in").rglob
+                await until(lambda: any(f.stat().st_size >= part for f in files("*") if f.is_file()))
+                assert (await send.check(both.b, link, "d"))["state"] == "active"
+                with pytest.raises(rules.Declined, match="busy"):
+                    await send.push(both.b, link, [tmp_path / "src" / "big"], delivery="d")
+                go_on.set()
+                assert await first == {"big": "saved"}
+                # Now it is free, and the second process knows how the first one ended.
+                again = await send.push(both.b, link, [tmp_path / "src" / "big"], delivery="d")
+                assert [i["status"] for i in again["items"]] == ["saved"]
+            finally:
+                go_on.set()
+                serving.cancel()
+                await asyncio.gather(serving, *other.serving, return_exceptions=True)
+                await other.endpoint.close()
+        assert tree(tmp_path / "in") == {"big": content}
+
+    run(go())
+
+
 @pytest.mark.parametrize("policy, ends", [("direct_only", "paused"), ("private_only", "not_delivered")])
 def test_a_lost_path_pauses_or_closes_and_the_file_goes_on(tmp_path, monkeypatch, policy, ends):
     """§5.2 step 3. The sender sees its paths as relays. Under `direct_only` control may stay
     there, so it pauses with `route_policy`; under `private_only` it may not, so it closes. Both
     have `pause`. The partial file stays, and a retry on a path that both allow finishes it."""
-    import threading
-
     part, size = 1 << 20, 3 << 20
     lost_to, release = [None], threading.Event()  # the receiver, once its paths look lost
     kinds, offering = route._kinds, send.offering

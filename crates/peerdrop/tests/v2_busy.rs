@@ -590,6 +590,46 @@ async fn a_live_sender_that_says_nothing_keeps_its_turn() {
     assert!(receiver.files() == [("big".to_owned(), whole)]);
 }
 
+/// The retry reaches another process that serves the same store: it waits for its
+/// turn there too, and the first attempt goes on (§9.4).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_at_a_second_process_waits_for_the_first() {
+    let (first, second) = (node(Some([27; 32])).await, node(Some([27; 32])).await);
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("big");
+    let whole = noise(1_000_000);
+    std::fs::write(&path, &whole).unwrap();
+    let receiver = Receiver::start(true).await;
+    let other = receiver.beside().await;
+    let (link, other_link) = (
+        receiver.link(Mode::Push, None).await,
+        other.link(Mode::Push, None).await,
+    );
+    let (mut more, rest) = tokio::io::duplex(1024);
+    let start = std::io::Cursor::new(whole[..PART].to_vec());
+    let reader = Mutex::new(Some(start.chain(rest)));
+    let slow = Source::new(move || {
+        let reader: SourceReader = Box::pin(reader.lock().unwrap().take().unwrap());
+        Box::pin(async move { Ok(reader) })
+    });
+    let dial = async |from: &Node, link: &Link| {
+        from.connect_v2(link, SOON, Some(&profile())).await.unwrap()
+    };
+    let retry = async {
+        started(&receiver.host.inbox).await;
+        let mut sending = Box::pin(deliver(dial(&second, &other_link).await, &path, None));
+        let early = tokio::time::timeout(Duration::from_secs(5), &mut sending).await;
+        assert!(early.is_err(), "it ran beside the first: {early:?}");
+        more.write_all(&whole[PART..]).await.unwrap();
+        drop(more);
+        sending.await
+    };
+    let first = deliver(dial(&first, &link).await, &path, Some(slow));
+    let ((sent, _), (retried, _)) = tokio::join!(first, retry);
+    assert!(sent.arrived() && retried.arrived(), "{sent:?} {retried:?}");
+    assert!(receiver.files() == [("big".to_owned(), whole)]);
+}
+
 /// Who dies in the tests below, and comes back.
 const MORTAL: [u8; 32] = [26; 32];
 /// Set for a process that is started to be killed: what it does, the link and
