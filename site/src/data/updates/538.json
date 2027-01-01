@@ -6,6 +6,12 @@
       "title": "A relay with its own name can open its port",
       "detail": "peerdrop relay run --name now asks a home router with UPnP for exactly port 443, which it needs for its certificate. If another device already uses that port, the relay leaves it alone and says so. Not yet tried on real home routers.",
       "href": "/docs/commands#run-a-relay-for-others"
+    },
+    {
+      "kind": "improved",
+      "title": "Apps that run the command need room for longer lines",
+      "detail": "The reply of peerdrop describe is now longer than 64 KiB. If your app copied our older Python example, it stops at that line. Let it read lines of up to 1 MiB.",
+      "href": "/docs/versioning#an-app-that-runs-the-command"
     }
   ]
 }

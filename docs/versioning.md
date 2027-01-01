@@ -136,7 +136,7 @@ These are for people, and may change at any time: the text in `message`, what go
 
 ### An app that runs the command
 
-An app may run `peerdrop` as a separate process, also called a sidecar. Prefer the version tested with the app. To use a different build, check `--version` and `describe` before the first transfer. Require JSON `v: 1` and the commands, options and recovery actions the app uses. Stop before changing a saved delivery if the program is outside the range tested by the app or it lacks a required operation.
+An app may run `peerdrop` as a separate process, also called a sidecar. Prefer the version tested with the app. To use a different build, check `--version` and `describe` before the first transfer. Allow lines of up to 1 MiB: a reply is one line, and `describe` is longer than the 64 KiB that some libraries read by default. Require JSON `v: 1` and the commands, options and recovery actions the app uses. Stop before changing a saved delivery if the program is outside the range tested by the app or it lacks a required operation.
 
 For the private Node.js and Bun example, test stable 0.2.x and 0.3.x commands. Treat 0.1.0, prereleases and a new minor line as unsupported until tested. A program that speaks protocol v2 might still give your app unfamiliar command replies. See [package checks](bindings/packages.md).
 

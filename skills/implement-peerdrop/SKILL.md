@@ -28,7 +28,7 @@ The baseline and seven capabilities of version 2.0 are frozen, including their t
 
 Take the first that fits:
 
-1. **A command is enough.** The app may start a program: run `peerdrop` and read its JSON. Use the skill in `crates/peerdrop-cli/skill/SKILL.md` in place of the steps below, and finish with a real transfer.
+1. **A command is enough.** The app may start a program: run `peerdrop` and read its JSON, with room for lines of up to 1 MiB. Use the skill in `crates/peerdrop-cli/skill/SKILL.md` in place of the steps below, and finish with a real transfer.
 2. **The app is in Rust.** Use the library in `crates/peerdrop`. `Node::connect_v2` sends and `serve` answers; `crates/peerdrop/examples/swap.rs` shows a whole program. Run the transfers in `tokio::spawn`, not straight in `main`: on Windows the main thread has a stack of 1 MB, which several calls at once can overflow in a debug build. Go to step 5.
 3. **Any other language.** Write a peer, from step 2 on. `interop/python/peerdrop_py/v2/` is one to read, written from the specification. To bind the Rust library instead, read `docs/bindings.md`.
 
