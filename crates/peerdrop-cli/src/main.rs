@@ -35,6 +35,7 @@ mod transfer;
 mod volunteer;
 mod wormhole;
 
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -307,7 +308,7 @@ async fn command() -> ExitCode {
                 codes.fold(reply::redact(text), |text, code| text.replace(code, "***"))
             };
             let message = clean(&error.to_string());
-            eprint!("{message}");
+            let _ = std::io::stderr().write_all(message.as_bytes());
             // Up to the empty line before the usage, so with the missing options.
             let lines = message.lines().take_while(|line| !line.is_empty());
             let message = lines.map(str::trim).collect::<Vec<_>>().join(" ");

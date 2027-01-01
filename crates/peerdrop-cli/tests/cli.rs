@@ -4183,6 +4183,7 @@ fn a_wrong_command_line_says_in_fields_what_is_wrong() {
     assert_eq!(brief["commands"][0]["effect"], "write");
     let (code, reply) = a.run(&["describe", "--reason", "token_expired"]);
     assert_eq!(code, 0, "{reply}");
+    assert_eq!(reply["explained"]["exit"], 3);
     let what = reply["explained"]["do"].as_str().unwrap();
     assert!(what.contains("new link"), "{reply}");
     let (_, reply) = a.run(&["describe", "--reason", "token_expird"]);
@@ -4190,12 +4191,34 @@ fn a_wrong_command_line_says_in_fields_what_is_wrong() {
     // Both this program and the other peer can be busy.
     let (_, reply) = a.run(&["describe", "--reason", "busy"]);
     let when = reply["explained"]["when"].as_str().unwrap();
-    assert!(when.contains("running already") && when.contains("the peer is busy"));
-    for elsewhere in ["no_relay", "renamed"] {
+    for meaning in ["running already", "the peer is busy", "answering", "relay"] {
+        assert!(when.contains(meaning), "{when}");
+    }
+    for elsewhere in [
+        "no_relay",
+        "renamed",
+        "not_received",
+        "hash_mismatch",
+        "not_saved",
+    ] {
         let (code, reply) = a.run(&["describe", "--reason", elsewhere]);
         assert_eq!(code, 0, "{reply}");
         assert_eq!(reply["explained"]["reason"], elsewhere);
     }
+}
+
+#[test]
+fn a_usage_error_still_answers_when_stderr_is_closed() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = Machine::new()
+        .command(&["sned"])
+        .stderr(writer)
+        .output()
+        .unwrap();
+    let (code, reply) = ended(&output);
+    assert_eq!(code, 2);
+    assert_eq!(reply["reason"], "usage");
 }
 
 #[test]

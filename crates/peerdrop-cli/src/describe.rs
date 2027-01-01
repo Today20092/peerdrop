@@ -685,10 +685,26 @@ pub fn example(command: &Command) -> Option<String> {
 pub fn explain(reason: &str) -> Result<Reply> {
     let more = WARNINGS.iter().copied();
     let more = more.chain(crate::doctor::PROBLEMS.map(|(reason, when, _)| (reason, when)));
+    let more = more.chain([
+        ("not_received", "the file did not arrive in full"),
+        (
+            "hash_mismatch",
+            "the received bytes did not match the file's digest",
+        ),
+        ("not_saved", "the receiver could not save the file"),
+        (
+            "storage_full",
+            "the receiver ran out of space while saving an item",
+        ),
+        ("too_large", "an item exceeded the receiver's limit"),
+        ("busy", "another command is answering the same question"),
+        ("busy", "the relay asked to check an address is busy"),
+        ("busy", "the LocalSend device is busy with another transfer"),
+    ]);
     let mut all = reasons();
     all.extend(more.map(|(reason, when)| json!({ "reason": reason, "when": when })));
     let found: Vec<_> = all.iter().filter(|line| line["reason"] == reason).collect();
-    let Some(first) = found.first() else {
+    let Some(&first) = found.first() else {
         let known = all.iter().filter_map(|line| line["reason"].as_str());
         let near = closest(reason, known.map(str::to_owned));
         let none = Reply::fail(Exit::Usage, "usage", format!("there is no reason {reason}"));
@@ -700,7 +716,8 @@ pub fn explain(reason: &str) -> Result<Reply> {
     };
     // This program and the other peer can give the same reason.
     let whens: Vec<_> = found.iter().filter_map(|f| f["when"].as_str()).collect();
-    let mut found = json!({ "reason": first["reason"], "when": whens.join("; or ") });
+    let mut found = first.clone();
+    found["when"] = whens.join("; or ").into();
     let word = format!("`{reason}`");
     let mut rows = crate::SKILL
         .lines()
