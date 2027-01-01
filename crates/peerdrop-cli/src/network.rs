@@ -215,11 +215,9 @@ impl Network {
     }
 }
 
-/// In one form, to compare with a saved one. A wrong one is refused later, as
-/// clap would repeat it, and it can hold a password.
-fn lookup(text: &str) -> std::result::Result<String, std::convert::Infallible> {
-    let read = text.parse::<Lookup>();
-    Ok(read.map_or_else(|_| text.to_owned(), |read| read.to_string()))
+fn lookup(text: &str) -> std::result::Result<String, String> {
+    let read = text.parse::<Lookup>().map_err(|e| e.to_string())?;
+    Ok(read.to_string())
 }
 
 /// Whole, as a retry may run in another folder.

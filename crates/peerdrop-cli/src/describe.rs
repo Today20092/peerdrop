@@ -407,7 +407,10 @@ const FACTS: &[Facts] = &[
             ("saved", "where the files are"),
             ("unmarked", "a file has no mark as a download"),
             ("path", WAY),
-            ("relay", "the relay in the ticket that nobody allowed"),
+            (
+                "relay",
+                "the unapproved relay without login, query or fragment",
+            ),
             EXTERNAL,
         ],
     },

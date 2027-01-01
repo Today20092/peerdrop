@@ -472,7 +472,7 @@ peerdrop sendme receive --ticket ticket.txt --into ./inbox
 
 Nobody is asked again: the ticket is the yes. `--max-bytes` refuses more than that. `"state":"arrived"` means that every file is checked and in the folder. The sender does not hear that. There is no `check` or `retry`, and a transfer that broke starts again from the beginning.
 
-The two devices connect directly if they can. If not, the encrypted bytes go over the relay that the ticket names. The public relays that `fetch` uses are allowed. A ticket that names another one ends with `relay_not_allowed` before anybody is contacted. `relay` in the reply is its address, written by whoever made the ticket. Allow it with `--relay`, or use none with `--direct`.
+The two devices connect directly if they can. If not, the encrypted bytes go over the relay that the ticket names. The public relays that `fetch` uses are allowed. A ticket that names another one ends with `relay_not_allowed` before anybody is contacted. Check the `relay` in the reply before allowing it with `--relay`. If the reply says it hid private details, the displayed address cannot authorize the original. Ask for a new ticket or use no relay with `--direct`.
 
 ## Stay on this network
 

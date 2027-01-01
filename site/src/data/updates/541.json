@@ -3,8 +3,8 @@
   "notes": [
     {
       "kind": "fixed",
-      "title": "The password of your own relay stays with you",
-      "detail": "If you gave PeerDrop a relay address with a password or token in it, a link, a nearby announcement or a lookup record could show it. Now such an address is never shared, and the command tells you. If you used one, change that password.",
+      "title": "Links leave out relays with login details",
+      "detail": "Links, nearby announcements and lookup records now omit relay addresses with a username, password or a part after ? or #. Paths are still visible, so keep secrets out of them. If you used a password or token in a relay address, change it and restart PeerDrop.",
       "href": "/docs/commands#use-only-your-own-servers"
     }
   ]

@@ -4043,6 +4043,33 @@ fn the_interface_is_the_one_on_record() {
 }
 
 #[test]
+fn invalid_network_options_are_refused_without_repeating_private_values() {
+    let a = Machine::new();
+    for args in [
+        &["doctor", "--lookup", "ftp://me:made-up@dns.example"][..],
+        &[
+            "sendme",
+            "send",
+            "a",
+            "--ticket-out",
+            "out",
+            "--relay=https://relay.example:bad/?made-up",
+        ],
+    ] {
+        let output = a.command(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["reason"], "usage");
+        assert!(reply["argument"].is_array());
+        assert!(
+            !String::from_utf8([output.stdout, output.stderr].concat())
+                .unwrap()
+                .contains("made-up")
+        );
+    }
+}
+
+#[test]
 fn a_wrong_command_line_says_in_fields_what_is_wrong() {
     let a = Machine::new();
     let (code, reply) = a.run(&["sned"]);

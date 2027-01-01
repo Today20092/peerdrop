@@ -155,7 +155,7 @@ For a person who has the sendme program and no PeerDrop. Use it when the user na
 
 Done when `state` is `sent` or `arrived` (received). `sent` is no proof that anything was saved: never delete the originals because of it. After `unconfirmed`, first ask the user whether the files are there.
 
-After `relay_not_allowed`, show the user the `relay` that the ticket names and ask before you allow it with `--relay`. It would see this device's address, but no file. `--direct` uses no relay.
+After `relay_not_allowed`, if the reply suggests `--direct`, the relay address has private parts hidden. Ask for a new ticket or try `--direct` without a relay. Otherwise show the user the `relay` and ask before you allow it with `--relay`. It would see this device's address, but no file.
 
 ## Run a relay for other people
 

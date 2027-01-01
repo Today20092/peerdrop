@@ -441,7 +441,17 @@ impl Home {
         if !self.claimed()? {
             return Ok(None);
         }
-        Ok(read(&self.0.join("serving.json"))?)
+        let mut serving = read::<Serving>(&self.0.join("serving.json"))?;
+        // A receiver started before an upgrade may have saved the full address.
+        if let Some(info) = &mut serving {
+            let count = info.relays.len();
+            info.relays.retain(|text| {
+                text.parse()
+                    .is_ok_and(|url| peerdrop::link::may_share(&url))
+            });
+            info.relay_left_out |= info.relays.len() != count;
+        }
+        Ok(serving)
     }
 
     /// Whether a command that asks about offers runs: `serve`, `pair open` or
@@ -760,6 +770,21 @@ pub fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_private_relay_saved_by_an_older_receiver_stays_out_of_links() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(Some(root.path().to_owned())).unwrap();
+        let _running = home.claim_serving().await.unwrap().unwrap();
+        let old = serde_json::json!({
+            "peer": "previous", "addrs": [],
+            "relays": ["https://relay.example/?made-up", "https://relay.example/"]
+        });
+        replace(&root.path().join("serving.json"), &old).unwrap();
+        let serving = home.serving().unwrap().unwrap();
+        assert!(serving.relay_left_out);
+        assert_eq!(serving.relays, ["https://relay.example/"]);
+    }
 
     #[tokio::test]
     async fn a_pairing_claim_does_not_advertise_a_previous_receiver() {

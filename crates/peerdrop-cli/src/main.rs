@@ -25,6 +25,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use clap::error::{ContextKind, ContextValue};
 use clap::{CommandFactory, Parser, Subcommand};
 use peerdrop::v2::{Code, PauseReason};
 use serde_json::json;
@@ -278,7 +279,18 @@ async fn command() -> ExitCode {
             let _ = error.print();
             return ExitCode::SUCCESS;
         }
-        Err(error) => {
+        Err(mut error) => {
+            // clap repeats the rejected value before the parser's own message.
+            if let Some(ContextValue::String(arg)) = error.get(ContextKind::InvalidArg)
+                && (arg.starts_with("--relay ") || arg.starts_with("--lookup "))
+                && let Some(ContextValue::String(value)) = error.get(ContextKind::InvalidValue)
+                && value.contains(['@', '?', '#'])
+            {
+                error.insert(
+                    ContextKind::InvalidValue,
+                    ContextValue::String("***".into()),
+                );
+            }
             // A secret can be in what was typed.
             let clean = |text: &str| {
                 let wormhole = std::env::args().any(|arg| arg == "wormhole");
@@ -309,7 +321,6 @@ async fn command() -> ExitCode {
 
 /// A wrong command line, with what is wrong in fields of their own.
 fn usage(error: &clap::Error, message: String, clean: impl Fn(&str) -> String) -> Reply {
-    use clap::error::{ContextKind, ContextValue};
     // A value such as `--inbox install` is not a subcommand.
     let mut about = "peerdrop describe".to_owned();
     if let Ok(parsed) = Cli::command().ignore_errors(true).try_get_matches() {
