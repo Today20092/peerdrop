@@ -9,7 +9,7 @@ import tempfile
 import time
 import traceback
 
-import pyatspi as at
+import pyatspi as at  # ty: ignore[import-not-found]  # Ubuntu's python3-pyatspi
 
 root = Path(tempfile.mkdtemp())
 downloads = Path.home() / "Downloads"
@@ -20,9 +20,13 @@ src = root / "input"
 (src / "set" / "one.txt").write_bytes(b"Generated for PeerDrop 563\n")
 (src / "set" / "nested" / "two.bin").write_bytes(bytes(range(251)) * 109)
 (src / "interrupt.bin").write_bytes(os.urandom(4 * 1024 * 1024))
-silent = dict(stdout=sp.DEVNULL, stderr=sp.DEVNULL)
-wm = sp.Popen(["openbox"], **silent)
-sp.run(["gsettings", "set", "org.gnome.desktop.interface", "toolkit-accessibility", "true"], **silent)
+
+wm = sp.Popen(["openbox"], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+sp.run(
+    ["gsettings", "set", "org.gnome.desktop.interface", "toolkit-accessibility", "true"],
+    stdout=sp.DEVNULL,
+    stderr=sp.DEVNULL,
+)
 desktop = at.Registry.getDesktop(0)
 labels = [
     "Send",
@@ -49,11 +53,18 @@ labels = [
     "Browse Folder",
     "Send Again",
     "Invalid ticket",
+    "Sharing Failed",
+    "Starting Share...",
+    "Listening for connection",
+    "Waiting for someone to use your link",
+    "Sharing in progress",
 ]
 
 
 def tree(node):
     try:
+        if hasattr(node, "clear_cache_single"):
+            node.clear_cache_single()
         role = node.getRoleName()
         name = node.name or ""
         if name in labels or role in ("entry", "text", "password text", "push button", "page tab"):
@@ -69,36 +80,41 @@ def snap():
     print("UI", [(role, name if name in labels else "-") for _, role, name in tree(desktop)][:45])
 
 
-def wait_for(fn, seconds=12):
+def wait_for(fn, seconds=12, interval=0.15):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         value = fn()
         if value:
             return value
-        time.sleep(0.15)
+        time.sleep(interval)
+    snap()
     raise TimeoutError
 
 
 def find(label):
     for node, role, name in tree(desktop):
-        if name == label or (label == "field" and role in ("entry", "text")):
+        if name == label:
             return node
 
 
 def key(keyname):
-    sp.run(["xdotool", "key", "--clearmodifiers", keyname], check=True, **silent)
+    sp.run(["xdotool", "key", "--clearmodifiers", keyname], check=True, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
 
 
-def click(label):
+def click(label, mouse=False):
     print("click", label)
     node = wait_for(lambda: find(label))
     try:
         action = node.queryAction()
-        if action.nActions and action.doAction(0):
+        if not mouse and action.nActions and action.doAction(0):
             time.sleep(0.45)
             return
     except Exception:
         pass
+    mouse_click(node)
+
+
+def mouse_click(node):
     x, y, w, h = node.queryComponent().getExtents(at.DESKTOP_COORDS)
     assert w > 0 and h > 0
     sp.run(["xdotool", "mousemove", str(x + w // 2), str(y + h // 2), "click", "1"], check=True)
@@ -113,19 +129,24 @@ def mask(path):
 
 def offer(path):
     click("Start Sharing")
-    wait_for(lambda: find("Stop Sharing") or find("One time share ticket"), 20)
-    time.sleep(0.5)
+    time.sleep(3)
     snap()
-    for node, role, _ in tree(desktop):
-        if role in ("entry", "text"):
-            text = node.queryText().getText(0, -1).strip()
-            if text.lower().startswith("blob"):
-                path.write_text(text)
-                break
-    else:
-        click("Copy to clipboard")
-        with path.open("wb") as file:
-            sp.run(["xclip", "-selection", "clipboard", "-o"], stdout=file, stderr=sp.DEVNULL, timeout=4, check=True)
+    if find("Start Sharing"):
+        click("Start Sharing", mouse=True)
+
+    def read_field():
+        for node, role, _ in tree(desktop):
+            if role in ("entry", "text"):
+                text = node.queryText().getText(0, -1).strip()
+                if text.lower().startswith("blob"):
+                    return text
+        if find("Copy to clipboard"):
+            click("Copy to clipboard")
+            text = sp.check_output(["xclip", "-selection", "clipboard", "-o"], stderr=sp.DEVNULL, timeout=4)
+            if text.lower().startswith(b"blob"):
+                return text.decode().strip()
+
+    path.write_text(wait_for(read_field, 35))
     mask(path)
 
 
@@ -151,7 +172,8 @@ def result(p):
     reply = json.loads(stdout.splitlines()[-1])
     state = reply.get("state") or reply.get("reason")
     assert re.fullmatch("[a-z_]{1,45}", state)
-    print("CLI", p.returncode, state, "direct", b"connected directly" in stderr, "relay", b"connected over" in stderr)
+    route = reply.get("path") or {}
+    print("CLI", p.returncode, state, "direct", "direct" in route, "relay", "relay" in route)
     return state
 
 
@@ -169,7 +191,11 @@ def run(case):
     inbox.mkdir()
     ticket = folder / "ticket"
     app = sp.Popen(
-        [os.environ["DASHBEAM"], *([] if to_app else [source])], cwd=folder, **silent, start_new_session=True
+        [os.environ["DASHBEAM"], *([] if to_app else [source])],
+        cwd=folder,
+        stdout=sp.DEVNULL,
+        stderr=sp.DEVNULL,
+        start_new_session=True,
     )
     p = None
     try:
@@ -182,13 +208,29 @@ def run(case):
             p = start("send", source, "--ticket-out", ticket, "--direct")
             wait_for(lambda: ticket.exists() and ticket.stat().st_size)
             mask(ticket)
-            click("field")
+            field = wait_for(lambda: find("Paste the ticket here:"))
+            field.queryComponent().grabFocus()
             with ticket.open("rb") as file:
-                sp.run(["xclip", "-selection", "clipboard", "-i"], stdin=file, **silent, check=True)
-            key("ctrl+v")
-            time.sleep(2)
-            snap()
-            key("Return")
+                sp.run(
+                    ["xclip", "-selection", "clipboard", "-i"],
+                    stdin=file,
+                    stdout=sp.DEVNULL,
+                    stderr=sp.DEVNULL,
+                    check=True,
+                )
+            for attempt in range(2):
+                if attempt:
+                    mouse_click(field)
+                key("ctrl+a")
+                key("ctrl+v")
+                time.sleep(0.6)
+                if field.queryText().getText(0, -1).strip() == ticket.read_text().strip():
+                    print("ticket verified in input")
+                    break
+            else:
+                raise AssertionError
+            time.sleep(1)
+            click("Download")
             time.sleep(2)
             snap()
             state = result(p)
@@ -209,7 +251,7 @@ def run(case):
                             return f.stat().st_size
                     return p.poll() is not None and -1
 
-                count = wait_for(partial, 35)
+                count = wait_for(partial, 35, 0.001)
                 if case == "cancel":
                     p.send_signal(signal.SIGINT)
                 else:
@@ -224,8 +266,12 @@ def run(case):
                 left = sum(f.is_file() for f in inbox.rglob("*"))
                 print("inbox files left", left)
                 assert left == 0 and p.returncode != 0
-                if case == "cancel":
-                    assert state == "cancelled"
+                assert (
+                    state
+                    in {"cancel": ["cancelled"], "cut": ["connection_lost", "timeout"], "wrong": ["ticket_damaged"]}[
+                        case
+                    ]
+                )
         print("PASS", case)
     finally:
         if p is not None and p.poll() is None:
