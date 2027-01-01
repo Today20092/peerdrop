@@ -4,7 +4,7 @@
     {
       "kind": "fixed",
       "title": "With two relays of your own, links survive when one stops",
-      "detail": "If you give a receiver two or more relays with --relay, a link now names the one in use and the next on your list. When one stops, the receiver moves within seconds and older links still work. Anyone with the link can read both addresses.",
+      "detail": "A full link now names up to two of your relays. Anyone with the link can read both addresses. If the receiver switches to the other relay in the link, the same link still works. A QR code holds at most one relay.",
       "href": "/docs/commands#use-only-your-own-servers"
     },
     {
@@ -15,7 +15,7 @@
     {
       "kind": "fixed",
       "title": "Moving your key again after a failed move is safe",
-      "detail": "If the key store of your system stopped answering during \"peerdrop keys move\", a second try could lose the key later. The second try now uses a new entry."
+      "detail": "Using the system key store is an experiment that is off by default. If the store stopped answering during \"peerdrop keys move\", a late deletion could remove the key after a successful retry. The retry now uses a new entry."
     }
   ]
 }

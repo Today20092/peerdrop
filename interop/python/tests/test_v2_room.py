@@ -250,9 +250,12 @@ def test_a_clock_set_back_does_not_take_the_newest_part(tmp_path):
     parts[0].parent.mkdir()
     for n, part in enumerate(parts):
         part.write_bytes(b"x")
-        if n:
-            os.utime(part, (time.time() + 3600 + n, time.time() + 3600 + n))
+        os.utime(part, (time.time() + 3600 + n, time.time() + 3600 + n))
+    # Only one file of the first delivery made progress after the clock changed.
+    resumed = Peer._partial(root, "p", "0", {"id": "b", "size": 9})
+    resumed.write_bytes(b"x")
     Peer._prune_partials(root)
+    assert resumed.exists()
     assert [n for n, part in enumerate(parts) if not part.exists()] == [1], "of the early ones, the oldest goes"
 
 

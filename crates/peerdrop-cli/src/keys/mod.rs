@@ -617,12 +617,11 @@ fn relocate(dir: &Path, store: &Store, to: Place, entry: String) -> Result<Moved
         // the store may still delete it, if it did not answer in time.
         _ => (entry, here.clone()),
     };
-    let mut kept = None;
     if let (None, Some(old), Place::System) = (&marker, &before, to)
         && old.folder == here
-        && store.delete(&old.entry).is_err()
     {
-        kept = Some(old.entry.clone());
+        // Keep the old entry in the recovery note until its deletion succeeds.
+        store.delete(&old.entry)?;
     }
     let note = Moving {
         to,
@@ -631,7 +630,8 @@ fn relocate(dir: &Path, store: &Store, to: Place, entry: String) -> Result<Moved
     };
     swap(&dir.join(MOVING), &json_bytes(&note)?)?;
 
-    let mut done = || -> Result<Moved> {
+    let done = || -> Result<Moved> {
+        let mut kept = None;
         if to == Place::System && marker.is_none() {
             if let Err((error, left)) = put(store, &entry, &held.key) {
                 // Nothing was moved, so this home goes on as it was. Not after
@@ -686,7 +686,7 @@ fn relocate(dir: &Path, store: &Store, to: Place, entry: String) -> Result<Moved
             step()?;
         }
         std::fs::remove_file(dir.join(MOVING))?;
-        let (files, kept) = (changed, kept.take());
+        let files = changed;
         Ok(Moved { files, kept })
     };
     done().map_err(|error| match dir.join(MOVING).exists() {
