@@ -320,6 +320,7 @@ impl World {
     }
 
     /// [`reach_at`](Self::reach_at), for the entry alone.
+    #[cfg(test)]
     pub async fn reach(
         &self,
         url: &str,
@@ -329,32 +330,35 @@ impl World {
         Ok(self.reach_at(url, key, now).await?.0)
     }
 
-    /// Whether the relay at `url` tells a device its address, asked on this
-    /// UDP `port` as iroh does.
-    pub async fn tells_address(&self, url: &str, port: u16) -> bool {
+    /// Whether the relay at `url` tells a device its address, asked as iroh
+    /// does, at the UDP address `at`.
+    pub async fn tells_address(&self, url: &str, at: SocketAddr) -> bool {
+        let Some((name, _)) = host_of(url) else {
+            return false;
+        };
+        let tls = CaTlsConfig::default().with_extra_roots(self.roots.clone());
+        let Ok(tls) = tls.client_config(default_provider()) else {
+            return false;
+        };
+        let from: IpAddr = match at.ip() {
+            ip if ip.is_loopback() => ip,
+            IpAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
+            IpAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
+        };
+        let Ok(endpoint) = noq::Endpoint::client((from, 0).into()) else {
+            return false;
+        };
+        let client = QuicClient::new(endpoint.clone(), tls);
         let ask = async {
-            let (name, _) = host_of(url)?;
-            let at = self.at(name, port).await.ok()?;
-            let tls = CaTlsConfig::default().with_extra_roots(self.roots.clone());
-            let tls = tls.client_config(default_provider()).ok()?;
-            let from: IpAddr = match at.ip() {
-                ip if ip.is_loopback() => ip,
-                IpAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
-                IpAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
-            };
-            let endpoint = noq::Endpoint::client((from, 0).into()).ok()?;
-            let client = QuicClient::new(endpoint.clone(), tls);
             let connection = client.create_conn(at, name).await.ok()?;
-            let told = connection.observed_external_addr().next().await;
-            connection.close(QUIC_ADDR_DISC_CLOSE_CODE, QUIC_ADDR_DISC_CLOSE_REASON);
-            endpoint.wait_idle().await;
-            told
+            connection.observed_external_addr().next().await
         };
         // As long as iroh waits.
-        matches!(
-            tokio::time::timeout(Duration::from_secs(3), ask).await,
-            Ok(Some(_))
-        )
+        let told = tokio::time::timeout(Duration::from_secs(3), ask).await;
+        endpoint.close(QUIC_ADDR_DISC_CLOSE_CODE, QUIC_ADDR_DISC_CLOSE_REASON);
+        // Time for the goodbye to leave. The answer does not depend on it.
+        let _ = tokio::time::timeout(Duration::from_millis(500), endpoint.wait_idle()).await;
+        matches!(told, Ok(Some(_)))
     }
 
     /// Sends a message of §11.8 to the relay at `url` and reads its answer.

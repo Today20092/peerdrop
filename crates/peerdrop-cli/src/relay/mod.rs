@@ -568,6 +568,16 @@ async fn map_port(
     Some((client, external))
 }
 
+/// The UDP port for address discovery. No device asks on another one. Only on
+/// loopback, for tests side by side, may it be any free one like the TCP port.
+fn discovery_port(settings: &Settings, bind: IpAddr) -> u16 {
+    if settings.port == Some(0) && bind.is_loopback() {
+        0
+    } else {
+        DISCOVERY
+    }
+}
+
 /// The socket for address discovery, or a word for why there is none.
 fn discovery_socket(
     settings: &Settings,
@@ -580,9 +590,7 @@ fn discovery_socket(
     if matches!(reach, Reach::Plain(_)) {
         return Err("no_tls");
     }
-    // Who takes any free port for the relay wants no fixed one here either.
-    let port = settings.port.filter(|port| *port == 0).unwrap_or(DISCOVERY);
-    UdpSocket::bind((bind, port)).map_err(|_| "port_in_use")
+    UdpSocket::bind((bind, discovery_port(settings, bind))).map_err(|_| "port_in_use")
 }
 
 /// What an owner who never asked for address discovery should know of it.
@@ -595,6 +603,10 @@ fn about_discovery(state: &str) -> Option<&'static str> {
         }
         "port_in_use" => {
             "another program uses the UDP port, so devices cannot learn their address here. \
+             The relay works without it. --no-address-discovery turns it off"
+        }
+        "failed" => {
+            "the system cannot serve the UDP port, so devices cannot learn their address here. \
              The relay works without it. --no-address-discovery turns it off"
         }
         "not_mapped" => {
@@ -687,7 +699,7 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
         }
         _mappings = Some((client, udp));
     }
-    let discovers = discovery.as_ref().map_or_else(|why| *why, |_| "listening");
+    let mut discovers = discovery.as_ref().map_or_else(|why| *why, |_| "listening");
     let limits = settings.limits();
     let start = Start {
         reach: reach.clone(),
@@ -702,6 +714,9 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
         announce: settings.announce,
     };
     let running = Running::start(start, &files.0)?;
+    if discovers == "listening" && running.relay.address_discovery().is_none() {
+        discovers = "failed";
+    }
     let mut ready = json!({
         "url": running.url,
         "key": running.book.key(),
@@ -827,13 +842,12 @@ async fn check(home: &Home, url: Option<String>, via: Option<String>) -> Result<
     };
     if let Some(url) = url {
         let url = form(url)?;
-        let (reached, discovers) = tokio::join!(
-            world.reach(&url, None, now),
-            world.tells_address(&url, DISCOVERY)
-        );
-        return match reached {
-            Ok(entry) => {
+        return match world.reach_at(&url, None, now).await {
+            Ok((entry, at)) => {
                 let body = entry.read(now).map_err(|_| unreached("wrong_key"))?;
+                // The server that answered: the name may lead to several.
+                let at = SocketAddr::new(at.ip(), DISCOVERY);
+                let discovers = world.tells_address(&url, at).await;
                 Ok(Reply::ok(json!({
                     "reached": true,
                     "from": "here",
@@ -1117,20 +1131,52 @@ mod tests {
         a.running.relay.stop().await;
     }
 
+    /// An address that leads one device to `to`, with each datagram `late`.
+    async fn far(to: SocketAddr, late: Duration) -> SocketAddr {
+        let bind = || tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0));
+        let (near, away) = (Arc::new(bind().await.unwrap()), bind().await.unwrap());
+        away.connect(to).await.unwrap();
+        let (away, at) = (Arc::new(away), near.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut out, mut back, mut device) = ([0; 2048], [0; 2048], None);
+            loop {
+                let (data, socket, to) = tokio::select! {
+                    Ok((n, from)) = near.recv_from(&mut out) => {
+                        device = Some(from);
+                        (out[..n].to_vec(), away.clone(), None)
+                    }
+                    Ok(n) = away.recv(&mut back) => (back[..n].to_vec(), near.clone(), device),
+                    else => return,
+                };
+                tokio::spawn(async move {
+                    tokio::time::sleep(late).await;
+                    let _ = match to {
+                        Some(to) => socket.send_to(&data, to).await,
+                        None => socket.send(&data).await,
+                    };
+                });
+            }
+        });
+        at
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_check_says_whether_a_relay_tells_a_device_its_address() {
         let place = place("a.test").await;
         let world = around(&[&place]);
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = socket.local_addr().unwrap().port();
+        let at = socket.local_addr().unwrap();
         let a = open_with(place, World::default(), Some(socket)).await;
-        assert!(world.tells_address(&a.running.url, port).await);
+        assert!(world.tells_address(&a.running.url, at).await);
+        // Far away, where the answer comes in time but the goodbye after it does not.
+        let far = far(at, Duration::from_millis(125)).await;
+        assert!(world.tells_address(&a.running.url, far).await);
         let mut strange = world.clone();
         strange.roots.clear();
-        assert!(!strange.tells_address(&a.running.url, port).await);
+        assert!(!strange.tells_address(&a.running.url, at).await);
         a.running.relay.stop().await;
         let b = named("a.test", World::default()).await;
-        assert!(!world.tells_address(&b.running.url, port).await);
+        assert!(!world.tells_address(&b.running.url, at).await);
         b.running.relay.stop().await;
     }
 
@@ -1143,6 +1189,11 @@ mod tests {
             ..Settings::default()
         };
         assert!(discovery_socket(&settings, &named, here).is_ok());
+        // Devices elsewhere ask on the one port only, whatever the TCP port is.
+        assert_eq!(
+            discovery_port(&settings, Ipv4Addr::UNSPECIFIED.into()),
+            DISCOVERY
+        );
         let plain = Reach::Plain("a.test".into());
         let none = |settings: &Settings, reach| discovery_socket(settings, reach, here).err();
         assert_eq!(none(&settings, &plain), Some("no_tls"));
@@ -1154,7 +1205,7 @@ mod tests {
         let _taken = UdpSocket::bind((here, DISCOVERY));
         let taken = none(&Settings::default(), &named);
         assert_eq!(taken, Some("port_in_use"));
-        for state in ["listening", "port_in_use", "not_mapped"] {
+        for state in ["listening", "port_in_use", "failed", "not_mapped"] {
             assert!(about_discovery(state).is_some(), "{state}");
         }
         assert!(about_discovery("off").is_none());

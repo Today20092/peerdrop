@@ -576,8 +576,8 @@ const EXTERNAL: (&str, &str) = (
     "name, version and version_from: `negotiated`, both sides agreed on it, or `adapter`, PeerDrop spoke it and the other program may have another version. Only once they were connected",
 );
 const RELAY: &str = "how the relay is set up";
-const DISCOVERY: &str = "state is listening, off, no_tls, port_in_use, not_mapped or paused; port is \
-                         its UDP port. Then status has connections and dropped, and ready a message";
+const DISCOVERY: &str = "state is listening, off, no_tls, port_in_use, failed, not_mapped or paused; \
+                         port is its UDP port. Then status has connections and dropped, and ready a message";
 const LAST: &str = "what went wrong last, if that is not the reason";
 
 const SENT: &[(&str, &str)] = &[

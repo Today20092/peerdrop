@@ -602,6 +602,7 @@ Unless you bind to loopback or pass `--no-port-mapping`, the relay asks the rout
 | `listening` | It waits for questions. That does not show that the outside can reach it |
 | `paused` | The part for this day is used up, or the data cap is reached. It goes on at midnight UTC or with the next period |
 | `port_in_use` | Another program uses UDP port 7842 |
+| `failed` | The system cannot serve the UDP port |
 | `not_mapped` | The router did not open UDP port 7842. Forward it and the TCP port by hand, then add `--no-port-mapping` |
 | `no_tls` | The relay runs with `--insecure-http` |
 | `off` | You turned it off with `--no-address-discovery` |
