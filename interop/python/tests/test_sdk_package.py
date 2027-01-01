@@ -53,14 +53,19 @@ def test_release_pages_require_matching_pre_1_0_versions(tmp_path, monkeypatch):
     library = tmp_path / "crates/peerdrop/Cargo.toml"
     cli = tmp_path / "crates/peerdrop-cli/Cargo.toml"
 
-    def propose(version, dependency):
+    def propose(version, dependency, for_tests=None):
         library.write_text(f'package.version = "{version}"')
-        cli.write_text(f'package.version = "{version}"\ndependencies.peerdrop.version = "{dependency}"')
+        cli.write_text(
+            f'package.version = "{version}"\ndependencies.peerdrop.version = "{dependency}"\n'
+            f'dev-dependencies.peerdrop.version = "{for_tests or dependency}"'
+        )
         return release_docs.pages()
 
     for other in ["=0.99.0", "0.99.1"]:
         with pytest.raises(ValueError, match="same version"):
             propose("0.99.1", other)
+        with pytest.raises(ValueError, match="same version"):
+            propose("0.99.1", "=0.99.1", for_tests=other)
     pages = propose("0.99.1", "=0.99.1")
     assert all("0.99.1" in page for page in pages.values())
     assert "tag `v0.99.1`" in pages[tmp_path / "docs/versioning.md"]

@@ -33,7 +33,7 @@ pub struct Receiver {
     pub node: Node,
     pub host: Arc<TestHost>,
     pub reports: mpsc::UnboundedReceiver<ReceiveReport>,
-    home: tempfile::TempDir,
+    home: Arc<tempfile::TempDir>,
     peer: NodeOptions,
     task: tokio::task::JoinHandle<()>,
 }
@@ -97,6 +97,9 @@ pub struct TestHost {
     pub granted: Mutex<Vec<String>>,
     /// What happens right after the next write to a key that starts so.
     pub then: Arc<Mutex<Option<Then>>>,
+    /// Waits this long before each write to a key that starts so: another
+    /// process may use the time between a look at the store and the write.
+    pub slow: Arc<Mutex<Option<(&'static str, Duration)>>>,
     reports: mpsc::UnboundedSender<ReceiveReport>,
 }
 
@@ -302,10 +305,15 @@ struct Dying {
     dead: Arc<AtomicBool>,
     pages_peak: Arc<AtomicUsize>,
     then: Arc<Mutex<Option<Then>>>,
+    slow: Arc<Mutex<Option<(&'static str, Duration)>>>,
 }
 
 impl Dying {
     fn write(&self, key: &str, write: impl FnOnce() -> state::Result<()>) -> state::Result<()> {
+        let slow = *self.slow.lock().unwrap();
+        if let Some((_, time)) = slow.filter(|(at, _)| key.starts_with(at)) {
+            std::thread::sleep(time);
+        }
         self.write_or_die(key, write)?;
         let then = self
             .then
@@ -396,7 +404,7 @@ impl Storage for Dying {
 
 /// What a process finds in `dir`, until it dies at `fault`.
 pub fn state_in(dir: &Path, fault: Option<Fault>) -> State {
-    mortal_state_in(dir, fault, Arc::default()).0
+    mortal_state_in(dir, fault, Arc::default(), Arc::default()).0
 }
 
 /// [`state_in`], and the switch that kills it.
@@ -404,6 +412,7 @@ pub fn mortal_state_in(
     dir: &Path,
     fault: Option<Fault>,
     then: Arc<Mutex<Option<Then>>>,
+    slow: Arc<Mutex<Option<(&'static str, Duration)>>>,
 ) -> (State, Arc<AtomicBool>, Arc<AtomicUsize>) {
     let (dead, pages_peak) = (Arc::default(), Arc::default());
     let state = State::new(Dying {
@@ -413,6 +422,7 @@ pub fn mortal_state_in(
         dead: Arc::clone(&dead),
         pages_peak: Arc::clone(&pages_peak),
         then,
+        slow,
     });
     (state, dead, pages_peak)
 }
@@ -435,19 +445,28 @@ impl Receiver {
     }
 
     pub async fn as_peer(mut peer: NodeOptions, open: bool, options: FolderOptions) -> Self {
-        let home = tempfile::tempdir().unwrap();
+        let home = Arc::new(tempfile::tempdir().unwrap());
         peer.key = Some(*blake3::hash(Secret::generate().expose().as_bytes()).as_bytes());
         Self::on(home, peer, open, options, Vec::new(), None).await
     }
 
     /// With a key that the node makes for itself, as a meeting needs (§11.12).
     pub async fn for_a_meeting(peer: NodeOptions) -> Self {
-        let home = tempfile::tempdir().unwrap();
+        let home = Arc::new(tempfile::tempdir().unwrap());
         Self::on(home, peer, true, FolderOptions::default(), Vec::new(), None).await
     }
 
+    /// As if another process served the same store and inbox, with a key of its
+    /// own, so that a link says which one it means.
+    pub async fn beside(&self) -> Self {
+        let mut peer = self.peer.clone();
+        peer.key = Some(*blake3::hash(Secret::generate().expose().as_bytes()).as_bytes());
+        let (home, options) = (Arc::clone(&self.home), self.host.options.clone());
+        Self::on(home, peer, self.host.open, options, Vec::new(), None).await
+    }
+
     async fn on(
-        home: tempfile::TempDir,
+        home: Arc<tempfile::TempDir>,
         peer: NodeOptions,
         open: bool,
         options: FolderOptions,
@@ -455,9 +474,10 @@ impl Receiver {
         fault: Option<Fault>,
     ) -> Self {
         let (tx, reports) = mpsc::unbounded_channel();
-        let then = Arc::default();
+        let (then, slow) = (Arc::default(), Arc::default());
+        let at = home.path().join("state");
         let (state, dead, pages_peak) =
-            mortal_state_in(&home.path().join("state"), fault, Arc::clone(&then));
+            mortal_state_in(&at, fault, Arc::clone(&then), Arc::clone(&slow));
         let host = Arc::new(TestHost {
             state: Arc::new(state),
             dead,
@@ -491,6 +511,7 @@ impl Receiver {
             grants: AtomicBool::default(),
             granted: Mutex::default(),
             then,
+            slow,
             reports: tx,
         });
         let node = Node::start(peer.clone()).await.unwrap();

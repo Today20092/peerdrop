@@ -52,7 +52,7 @@ If a release is broken, withdraw the affected archives and follow the registry c
 ## Registry release checklist
 
 1. From the reviewed commit, run `uv run --frozen --project interop/python scripts/check.py --force` and
-   `cargo package --locked -p peerdrop -p peerdrop-localsend -p peerdrop-cli`. Check the packaged
+   `cargo package --locked -p peerdrop -p peerdrop-localsend -p peerdrop-sendme -p peerdrop-cli`. Check the packaged
    discovery test on Windows, Linux and macOS and the archive exchange in
    the package workflow. Keep the release checksums with the support matrix.
 2. After owner approval, publish `peerdrop` first. Wait for its version to
@@ -95,7 +95,7 @@ The [package workflow](https://github.com/Today20092/peerdrop/blob/main/.github/
 
 The minimum supported Rust version (MSRV) is 1.92, set by `rust-version` in the root `Cargo.toml`. A higher minimum breaks builds on the oldest supported compiler, so mark that pull request with `!` and name the new minimum in the release notes.
 
-CI runs `cargo semver-checks --package peerdrop` against the latest published library. Each checker reads a limited set of rustdoc JSON formats. When updating the checker, check the Rust toolchain beside it in `check.yml`. The release bot skips this check, because it builds dependencies and the bot holds a token that can write to the repository. The other tests follow stable Rust.
+CI runs `cargo semver-checks --package peerdrop --package peerdrop-sendme` against their latest published versions. Each checker reads a limited set of rustdoc JSON formats. When updating the checker, check the Rust toolchain beside it in `check.yml`. The release bot skips this check, because it builds dependencies and the bot holds a token that can write to the repository. The other tests follow stable Rust.
 
 A `!` in the title alone cannot pass that check. For a breaking Rust API change before 1.0, open a release pull request from your own branch for the owner to review. Include the code, both new versions, the updated lockfile and the [refreshed pages](#publish-a-release). The bot can replace changes on its `release-plz-*` branch when it updates a proposal.
 

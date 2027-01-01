@@ -16,7 +16,7 @@ use peerdrop::state::{Files, Storage};
 use peerdrop::v2::grants::{NewGrant, ReceiveLimits, Until, WhyAsked};
 use peerdrop::v2::{PathKind, see_paths_as};
 use peerdrop::wire::DeclineReason;
-use peerdrop::{Canceller, Node, SendOptions, from_paths};
+use peerdrop::{Canceller, Node, SendOptions, Source, SourceReader, from_paths};
 use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 use serde_json::Value;
@@ -69,6 +69,11 @@ enum Op {
     Late,
     /// The process dies between the count and `accept`.
     Crash,
+    /// Two offers at the same time, one to each process.
+    Both,
+    /// Another offer comes while a delivery runs in the other process, and the
+    /// grant lets one run at once. Half the time that process is killed then.
+    Busy,
     /// The records of deliveries are too old and dropped.
     Forget,
     Swap,
@@ -76,7 +81,7 @@ enum Op {
     Restart,
 }
 
-const WEIGHTS: [(Op, u32); 21] = [
+const WEIGHTS: [(Op, u32); 23] = [
     (Op::Grant, 9),
     (Op::Revoke, 2),
     (Op::Pause, 2),
@@ -94,6 +99,8 @@ const WEIGHTS: [(Op, u32); 21] = [
     (Op::Away, 1),
     (Op::Late, 3),
     (Op::Crash, 2),
+    (Op::Both, 6),
+    (Op::Busy, 3),
     (Op::Forget, 2),
     (Op::Swap, 2),
     (Op::Clock, 5),
@@ -150,7 +157,10 @@ enum Expected {
 type R = Result<(), String>;
 
 struct Model {
-    receiver: Option<Receiver>,
+    /// Two processes on one store.
+    receivers: [Option<Receiver>; 2],
+    /// The process that does this step, for the person and for a sender.
+    at: usize,
     senders: Vec<Node>,
     devices: [Device; 2],
     known: HashMap<(usize, usize), Known>,
@@ -190,6 +200,19 @@ fn content(device: usize, delivery: usize, file: u64) -> String {
     what.chars().cycle().take(SIZE as usize / 2).collect()
 }
 
+/// A file that never gives a byte.
+struct Never;
+
+impl tokio::io::AsyncRead for Never {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        _: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Pending
+    }
+}
+
 /// Whether it arrived, and what the receiver said if it refused.
 async fn send(
     sender: Node,
@@ -197,6 +220,7 @@ async fn send(
     device: usize,
     delivery: usize,
     files: u64,
+    stuck: bool,
 ) -> (bool, Option<DeclineReason>) {
     let dir = tempfile::tempdir().unwrap();
     let paths = (0..files).map(|file| {
@@ -208,6 +232,14 @@ async fn send(
     // The same files each time, as far as a receiver can tell.
     for one in &mut items {
         one.item.modified_ms = Some(1_000);
+        if stuck {
+            one.source = Some(Source::new(|| {
+                Box::pin(async {
+                    let reader: SourceReader = Box::pin(Never);
+                    Ok(reader)
+                })
+            }));
+        }
     }
     let options = SendOptions {
         delivery_id: Some(format!("d{delivery}")),
@@ -229,8 +261,11 @@ impl Model {
         let roomy = |all: &mut peerdrop::v2::grants::GrantSettings| all.stay_free = 0;
         receiver.host.state.change_grant_settings(roomy).unwrap();
         receiver.host.grants.store(true, SeqCst);
+        let second = receiver.beside().await;
+        second.host.grants.store(true, SeqCst);
         let mut model = Self {
-            receiver: Some(receiver),
+            receivers: [Some(receiver), Some(second)],
+            at: 0,
             senders: open_senders().await,
             devices: Default::default(),
             known: HashMap::new(),
@@ -252,7 +287,7 @@ impl Model {
     }
 
     fn receiver(&self) -> &Receiver {
-        self.receiver.as_ref().unwrap()
+        self.receivers[self.at].as_ref().unwrap()
     }
 
     fn store(&self) -> Files {
@@ -276,6 +311,10 @@ impl Model {
     }
 
     fn grant(&mut self, device: usize, kind: usize) {
+        self.grant_with(device, kind, ReceiveLimits::default().at_once);
+    }
+
+    fn grant_with(&mut self, device: usize, kind: usize, at_once: u64) {
         let (daily_deliveries, daily_bytes, file_size, hours) = KINDS[kind];
         let now = std::time::SystemTime::now();
         let now = now.duration_since(std::time::UNIX_EPOCH).unwrap();
@@ -288,6 +327,7 @@ impl Model {
                 file_size,
                 daily_deliveries,
                 daily_bytes,
+                at_once,
                 ..ReceiveLimits::default()
             },
         };
@@ -418,9 +458,15 @@ impl Model {
 
     /// Offers these at the same time, and compares who was asked.
     async fn offer(&mut self, device: usize, deliveries: &[usize], op: Op) -> R {
-        let host = self.receiver().host.clone();
-        host.offers.lock().unwrap().clear();
-        host.granted.lock().unwrap().clear();
+        let hosts = self.receivers.iter().flatten();
+        let hosts: Vec<_> = hosts.map(|one| one.host.clone()).collect();
+        for host in &hosts {
+            host.offers.lock().unwrap().clear();
+            host.granted.lock().unwrap().clear();
+            // Time for the other one between the look and the count.
+            let slow = (op == Op::Both).then_some(("granted-", Duration::from_millis(150)));
+            *host.slow.lock().unwrap() = slow;
+        }
         let files = if op == Op::Part { 1 } else { 2 };
         let breaks = matches!(op, Op::Break | Op::Part);
         let mut expected = Vec::new();
@@ -428,6 +474,9 @@ impl Model {
             let mut one = self.expected(device, *delivery, files);
             if op == Op::Away && matches!(one, Expected::Covered { .. }) {
                 one = Expected::Asked(Some(WhyAsked::NotLocal));
+            }
+            if op == Op::Busy && matches!(one, Expected::Covered { .. }) {
+                one = Expected::Asked(Some(WhyAsked::AtOnce));
             }
             if op == Op::Late && one == (Expected::Covered { free: false }) {
                 one = Expected::Asked(Some(WhyAsked::Revoked));
@@ -443,28 +492,46 @@ impl Model {
         let answer = no
             .then_some(DeclineReason::UserDeclined)
             .map_or(Ok(()), Err);
-        host.answer.send_replace(Some(answer));
-        *host.canceller.lock().unwrap() = Canceller::default();
-        if breaks {
-            host.canceller.lock().unwrap().cancel();
+        let host = &self.receiver().host;
+        for host in if op == Op::Both {
+            &hosts[..]
+        } else {
+            std::slice::from_ref(host)
+        } {
+            host.answer.send_replace(Some(answer));
+            *host.canceller.lock().unwrap() = Canceller::default();
+            if breaks {
+                host.canceller.lock().unwrap().cancel();
+            }
         }
         let id: iroh::EndpointId = self.senders[device].id().parse().unwrap();
         see_paths_as(id, (op == Op::Away).then_some(PathKind::OtherDirect));
-        let link = on_the_lan(self.receiver().link(Mode::Push, None).await);
-        let sending = deliveries.iter().map(|delivery| {
-            let (sender, link) = (self.senders[device].clone(), link.clone());
-            tokio::spawn(send(sender, link, device, *delivery, files))
-        });
-        let sending: Vec<_> = sending.collect();
+        let mut sending = Vec::new();
+        for (n, delivery) in deliveries.iter().enumerate() {
+            let to = if op == Op::Both { n } else { self.at };
+            let link = self.receivers[to].as_ref().unwrap().link(Mode::Push, None);
+            let (sender, link) = (self.senders[device].clone(), on_the_lan(link.await));
+            sending.push((sender, link, *delivery));
+        }
+        let sending: Vec<_> = sending
+            .into_iter()
+            .map(|(sender, link, delivery)| {
+                tokio::spawn(send(sender, link, device, delivery, files, false))
+            })
+            .collect();
         let mut got = Vec::new();
         for one in sending {
             got.push(one.await.unwrap());
         }
         see_paths_as(id, None);
 
-        let offers = host.offers.lock().unwrap().clone();
-        let mut asked: Vec<_> = offers.iter().map(|offer| offer.not_covered).collect();
-        let granted = host.granted.lock().unwrap().len();
+        let (mut asked, mut granted) = (Vec::new(), 0);
+        for host in &hosts {
+            let offers = host.offers.lock().unwrap();
+            asked.extend(offers.iter().map(|offer| offer.not_covered));
+            granted += host.granted.lock().unwrap().len();
+            *host.slow.lock().unwrap() = None;
+        }
         let mut owed = Vec::new();
         for one in &expected {
             if let Expected::Asked(why) = one {
@@ -530,7 +597,15 @@ impl Model {
         *host.then.lock().unwrap() = Some(("granted-", Box::new(die)));
         let link = on_the_lan(self.receiver().link(Mode::Push, None).await);
         drop(host);
-        let (arrived, _) = send(self.senders[device].clone(), link, device, delivery, 2).await;
+        let (arrived, _) = send(
+            self.senders[device].clone(),
+            link,
+            device,
+            delivery,
+            2,
+            false,
+        )
+        .await;
         if arrived {
             return Err(self.fail("limits-hold", "a file came in that was not counted"));
         }
@@ -539,14 +614,57 @@ impl Model {
         Ok(())
     }
 
+    /// A delivery runs in one process, and the other one must see that.
+    async fn busy(&mut self, device: usize, delivery: usize, kill: bool) -> R {
+        let grant = self.devices[device].grant.as_ref();
+        let kind = grant.map_or(0, |grant| grant.kind);
+        self.grant_with(device, kind, 1);
+        if self.expected(device, delivery, 2) != (Expected::Covered { free: false }) {
+            self.grant(device, kind);
+            return Ok(());
+        }
+        let host = self.receiver().host.clone();
+        host.granted.lock().unwrap().clear();
+        let canceller = Canceller::default();
+        *host.canceller.lock().unwrap() = canceller.clone();
+        let link = on_the_lan(self.receiver().link(Mode::Push, None).await);
+        let sender = self.senders[device].clone();
+        let running = tokio::spawn(send(sender, link, device, delivery, 2, true));
+        until("it runs", || !host.granted.lock().unwrap().is_empty()).await;
+        drop(host);
+        self.note(
+            (device, delivery),
+            2,
+            Expected::Covered { free: false },
+            false,
+        );
+        self.at = 1 - self.at;
+        self.fresh += 1;
+        self.offer(device, &[self.fresh], Op::Busy).await?;
+        self.at = 1 - self.at;
+        if kill {
+            self.restart().await;
+        } else {
+            canceller.cancel();
+        }
+        running.await.unwrap();
+        self.check().await?;
+        self.at = 1 - self.at;
+        self.fresh += 1;
+        self.offer(device, &[self.fresh], Op::Offer).await?;
+        self.check().await?;
+        self.grant(device, kind); // or no two of the other steps run at once
+        Ok(())
+    }
+
     async fn restart(&mut self) {
         // They would dial the old port too.
         for sender in &self.senders {
             sender.close().await;
         }
-        let receiver = self.receiver.take().unwrap().restart().await;
+        let receiver = self.receivers[self.at].take().unwrap().restart().await;
         receiver.host.grants.store(true, SeqCst);
-        self.receiver = Some(receiver);
+        self.receivers[self.at] = Some(receiver);
         self.senders = open_senders().await;
     }
 
@@ -646,6 +764,7 @@ impl Model {
     }
 
     async fn apply(&mut self, pick: Pick) -> R {
+        self.at = pick.at;
         let (op, device) = (pick.op, pick.device);
         let mut delivery = pick.delivery;
         while self.retired.contains(&(device, delivery)) {
@@ -657,7 +776,7 @@ impl Model {
         if here
             || matches!(
                 op,
-                Op::Late | Op::Away | Op::Crash | Op::TakenOver | Op::NextDay
+                Op::Late | Op::Away | Op::Crash | Op::Busy | Op::TakenOver | Op::NextDay
             )
         {
             self.fresh += 1;
@@ -718,7 +837,17 @@ impl Model {
                 self.offer(device, &[delivery], Op::Part).await?;
                 self.offer(device, &[delivery], Op::Offer).await?;
             }
-            Op::Two => {
+            Op::Busy => {
+                drop(state);
+                self.busy(device, delivery, pick.kind % 2 == 0).await?;
+            }
+            Op::Two | Op::Both => {
+                if op == Op::Both && pick.kind > 2 {
+                    // One use is left, so that the two meet there.
+                    self.pause(false);
+                    self.grant(device, 1);
+                    self.move_clock(25);
+                }
                 self.fresh += 2;
                 let two = [self.fresh - 1, self.fresh];
                 self.offer(device, &two, op).await?;
@@ -759,8 +888,8 @@ impl Model {
 
     async fn step(&mut self, pick: Pick) -> R {
         self.trace.push(format!(
-            "{:?} device={} delivery={} kind={}",
-            pick.op, pick.device, pick.delivery, pick.kind
+            "{:?} device={} delivery={} kind={} at={}",
+            pick.op, pick.device, pick.delivery, pick.kind, pick.at
         ));
         match tokio::time::timeout(Duration::from_secs(40), self.apply(pick)).await {
             Ok(done) => done,
@@ -775,6 +904,7 @@ struct Pick {
     device: usize,
     delivery: usize,
     kind: usize,
+    at: usize,
 }
 
 /// `long`: also the steps that wait 6 s each. `v2_grants.rs` has one too.
@@ -786,12 +916,13 @@ fn picks(steps: usize, long: bool) -> impl Strategy<Value = Vec<Pick>> {
     let op = proptest::strategy::Union::new_weighted(ops.collect());
     // The first device more often, so that its steps meet.
     let device = prop_oneof![3 => Just(0usize), 1 => Just(1usize)];
-    let pick = (op, device, 0..2usize, 0..KINDS.len());
-    let pick = pick.prop_map(|(op, device, delivery, kind)| Pick {
+    let pick = (op, device, 0..2usize, 0..KINDS.len(), 0..2usize);
+    let pick = pick.prop_map(|(op, device, delivery, kind, at)| Pick {
         op,
         device,
         delivery,
         kind,
+        at,
     });
     prop::collection::vec(pick, 1..steps)
 }
@@ -808,7 +939,9 @@ async fn run_case(picks: Vec<Pick>) -> R {
     for sender in &model.senders {
         sender.close().await;
     }
-    model.receiver().node.close().await;
+    for receiver in model.receivers.iter().flatten() {
+        receiver.node.close().await;
+    }
     result
 }
 
@@ -829,6 +962,23 @@ fn search(seed: u64, cases: u32, steps: usize, long: bool) {
                 .map_err(TestCaseError::fail)
         })
         .unwrap_or_else(|error| panic!("GRANT_MODEL_SEED={seed}: {error}"));
+}
+
+#[test]
+fn skipped_busy_restores_the_limit() {
+    runtime().block_on(async {
+        let mut model = Model::new().await;
+        model.pause(true);
+        model.busy(0, 0, false).await.unwrap();
+        let grants = model.receiver().host.state.receive_grants().unwrap();
+        assert_eq!(grants.len(), 2);
+        for grant in grants {
+            assert_eq!(
+                grant.details.unwrap().limits.at_once,
+                ReceiveLimits::default().at_once
+            );
+        }
+    });
 }
 
 #[test]

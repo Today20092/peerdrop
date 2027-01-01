@@ -191,6 +191,28 @@ mod with_the_experiment {
         assert_eq!(details(&receiver).deliveries, 0);
     }
 
+    /// The switch is for new offers. What runs ends with the grant, as before (G1).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn switched_off_what_runs_goes_on_until_the_grant_ends() {
+        let (mut receiver, sender, link) = allowed().await;
+        let big = noise(3 * PART);
+        let inbox = receiver.host.inbox.clone();
+        let stuck = send(&sender, &link, "d", ("a", &big), true);
+        let (_, ()) = tokio::join!(stuck, async {
+            until("a part arrived", || part_arrived(&inbox)).await;
+            receiver.host.grants.store(false, Relaxed);
+            // It looks once a second.
+            let ended = tokio::time::timeout(Duration::from_secs(3), receiver.reports.recv());
+            assert!(ended.await.is_err(), "it stopped");
+            assert_eq!(details(&receiver).running, 1);
+            let state = &receiver.host.state;
+            assert!(state.revoke_receiving(&sender.id()).unwrap());
+            assert!(receiver.report().await.cancelled);
+        });
+        assert!(receiver.files().is_empty());
+        assert!(partials(&inbox).is_empty());
+    }
+
     /// Nobody else's offer, and none with a token, has to do with the grant.
     #[tokio::test(flavor = "multi_thread")]
     async fn only_the_device_itself_is_covered() {

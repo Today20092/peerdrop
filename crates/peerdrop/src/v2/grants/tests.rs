@@ -607,6 +607,34 @@ fn a_write_that_leaves_the_budget_still_takes_space_on_disk() {
 }
 
 #[test]
+fn what_runs_keeps_its_room_from_the_next_delivery() {
+    let place = Place::new();
+    place.grant(ReceiveLimits::default());
+    let next = |over: u64| {
+        let room = |_: &Path| Some(GrantSettings::default().stay_free + over);
+        let paired = place.state.peer(&place.peer).unwrap();
+        let offered = Offered {
+            by_pairing: true,
+            paired: paired.as_ref(),
+            delivery: "d2",
+            items: &[file(40)],
+            record: None,
+            still_to_write: &|_| 0,
+            local: true,
+        };
+        place.state.charge_at(&offered, || Around {
+            free: &room,
+            ..place.around(NOW)
+        })
+    };
+    let running = covered(place.offer(NOW, "d1", &[file(60)]));
+    assert_eq!(why(&next(99)), Some(WhyAsked::FreeSpace));
+    drop(covered(next(100)));
+    drop(running);
+    covered(next(40));
+}
+
+#[test]
 fn what_ended_stays_ended_and_counting_brings_nothing_back() {
     let place = Place::new();
     place.grant(ReceiveLimits::default());

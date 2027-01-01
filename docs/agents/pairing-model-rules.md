@@ -34,3 +34,8 @@ model expects, with the right labels.
 The Python model replaces the slow password function of a code by a quick one.
 `spake2-v2.json` checks the real one. The Python peer has no function that closes
 its codes, so only the Rust model checks that part of rule 2.
+
+Both models have a second process on the same store. In both it unpairs, and it
+guesses at a code at the same moment as the first process: together they have the
+three guesses of one. In Rust it also closes codes. In Python it also stores another
+key under the same label while the first one pairs.

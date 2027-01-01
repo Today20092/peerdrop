@@ -66,6 +66,9 @@ struct Pick {
     older: bool,
     /// For an offer or a fetch: who unpairs the other just before the yes.
     unpairs: Option<By>,
+    /// Another process does what its person wants, and hears the guesses: a
+    /// command beside the app, on the same store.
+    there: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +95,7 @@ struct Known {
     trusts: BTreeMap<String, String>,
     /// Unpaired, or replaced.
     out: BTreeSet<String>,
+    there: bool,
 }
 
 type R = Result<(), String>;
@@ -107,6 +111,18 @@ impl Known {
             tried: HashMap::new(),
             trusts: BTreeMap::new(),
             out: BTreeSet::new(),
+            there: false,
+        }
+    }
+
+    /// The store, in the process that does this step. A command opens it anew.
+    fn by_person(&self) -> Arc<State> {
+        let person = &self.device.person;
+        match self.there {
+            true => Arc::new(State::new(
+                Files::open(person.home.path().join("state")).unwrap(),
+            )),
+            false => person.state.clone(),
         }
     }
 
@@ -179,7 +195,10 @@ impl Known {
     /// What it keeps of its newest code, once that is made. A try of a code that
     /// `Op::Expire` ended clears its password, so nothing more comes of that one.
     async fn kept_code(&self) -> Option<(std::path::PathBuf, Value)> {
-        let slot = self.shown.last()?.code.slot();
+        self.kept_slot(self.shown.last()?.code.slot()).await
+    }
+
+    async fn kept_slot(&self, slot: u16) -> Option<(std::path::PathBuf, Value)> {
         let file = self.device.person.home.path().join("state");
         let file = std::fs::read_dir(file).unwrap().flatten().find(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -429,6 +448,70 @@ impl Model {
         Ok(())
     }
 
+    /// Wrong guesses at the same moment, in this process and in another one on
+    /// the same store. Together they have the guesses of one.
+    async fn two_guesses(&mut self, pair: (usize, usize), codes: Vec<Code>) -> R {
+        let (one, to) = self.both(pair);
+        let slot = codes[0].slot();
+        // Only the process that made the code can wait for its background write.
+        to.kept_slot(slot).await;
+        let (name, home) = (to.name().to_owned(), to.device.person.home.clone());
+        // It waits between the look at the count and the write.
+        let slow = Arc::new(Mutex::new(Some(("code-", Duration::from_millis(50)))));
+        let at = home.path().join("state");
+        let (state, ..) = common::mortal_state_in(&at, None, Arc::default(), slow);
+        let options = NodeOptions {
+            key: Some(fresh_key()),
+            ..NodeOptions::default()
+        };
+        let other = Device::start_on(state, &name, home, options).await;
+        *other.person.pairing.lock().unwrap() = Some(PairBy::Code);
+        to.open(Some(PairBy::Code));
+        let links = [to.device.link().await, other.link().await];
+        let guesses = codes.into_iter().enumerate().map(|(n, code)| {
+            let owed = met(one, to, &code).unwrap();
+            let (node, state) = (one.device.node.clone(), one.device.state().clone());
+            let link = links[n % 2].clone();
+            tokio::spawn(async move {
+                let got = node.pair(&link, SOON, &state, Some(&code)).await;
+                (ending(got.map(|_| ()), "paired"), owed)
+            })
+        });
+        // Two of them are the same code, and either may be the one too many.
+        let (mut got, mut owed) = (Vec::new(), Vec::new());
+        for guess in join_all(guesses.collect::<Vec<_>>()).await {
+            let (one, other) = guess.unwrap();
+            got.push(one);
+            owed.push(other);
+        }
+        got.sort();
+        owed.sort_unstable();
+        if got != owed {
+            let what = format!("guesses beside another process ended with {got:?}, not {owed:?}");
+            return Err(self.fail("code-opens-once", &what));
+        }
+        other.task.abort();
+        other.node.close().await;
+        let (_, to) = self.both(pair);
+        let shown = to
+            .shown
+            .iter()
+            .rev()
+            .find(|s| s.code.slot() == slot)
+            .unwrap();
+        if !shown.over {
+            let Some((_, record)) = to.kept_slot(slot).await else {
+                return Err(self.fail("code-opens-once", "the guessed code disappeared"));
+            };
+            let guesses = shown.guesses;
+            if record["guesses"] != guesses {
+                let what = format!("{} guesses are counted, not {guesses}", record["guesses"]);
+                return Err(self.fail("code-opens-once", &what));
+            }
+        }
+        Ok(())
+    }
+
     /// What happens before the yes, and whether it ends the transfer.
     fn unpairs(&mut self, pair: (usize, usize), by: By) -> (Box<dyn FnOnce() + Send>, bool) {
         let (one, to) = self.both(pair);
@@ -436,7 +519,7 @@ impl Model {
             By::Starter => (one, to),
             By::Other => (to, one),
         };
-        let (state, id) = (at.device.state().clone(), whom.id());
+        let (state, id) = (at.by_person(), whom.id());
         let was = at.unpaired(&id);
         let unpair = move || assert_eq!(state.unpair(&id).unwrap(), was);
         (Box::new(unpair), was)
@@ -579,13 +662,17 @@ impl Model {
                     _ if pick.opens => [0, 1, 0].map(|n| wrong(code, n)).into(),
                     _ => vec![wrong(code, 0)],
                 };
-                for code in codes {
-                    self.pair(pair, Some(code), people).await?;
+                if op == Op::WrongCode && pick.there && pick.opens {
+                    self.two_guesses(pair, codes).await?;
+                } else {
+                    for code in codes {
+                        self.pair(pair, Some(code), people).await?;
+                    }
                 }
             }
             Op::OpenCode => to.open_code(),
             Op::CloseCodes => {
-                to.device.state().close_codes(X_PAKE_PAIR).unwrap();
+                to.by_person().close_codes(X_PAKE_PAIR).unwrap();
                 to.shown.iter_mut().for_each(|shown| shown.over = true);
             }
             // As if the clock had moved.
@@ -624,7 +711,7 @@ impl Model {
             Op::Unpair => {
                 let id = one.id();
                 let was = to.unpaired(&id);
-                if to.device.state().unpair(&id).unwrap() != was {
+                if to.by_person().unpair(&id).unwrap() != was {
                     let what = "unpairing says the wrong thing";
                     return Err(self.fail("unpaired-stays-out", what));
                 }
@@ -655,6 +742,9 @@ impl Model {
 
     async fn step(&mut self, pick: Pick) -> R {
         self.trace.push(format!("{pick:?}"));
+        for known in &mut self.known {
+            known.there = pick.there;
+        }
         match tokio::time::timeout(Duration::from_secs(20), self.apply(pick)).await {
             Ok(done) => done,
             Err(_) => Err(self.fail("both-say-yes", "this step never ended")),
@@ -687,14 +777,15 @@ fn picks(steps: usize) -> impl Strategy<Value = Vec<Pick>> {
     );
     let pair = prop::sample::select(PAIRS.to_vec());
     let unpairs = prop::sample::select(vec![None, None, Some(By::Starter), Some(By::Other)]);
-    let pick = (op, pair, people, opens, older, unpairs).prop_map(
-        |(op, pair, people, opens, older, unpairs)| Pick {
+    let pick = (op, pair, people, opens, older, unpairs, any::<bool>()).prop_map(
+        |(op, pair, people, opens, older, unpairs, there)| Pick {
             op,
             pair,
             people,
             opens,
             older,
             unpairs,
+            there,
         },
     );
     prop::collection::vec(pick, 1..steps)
@@ -811,9 +902,21 @@ fn fixed_steps() {
             opens: true,
             older: false,
             unpairs: None,
+            there: false,
         });
         runtime.block_on(run_case(picks.collect())).unwrap();
     }
+    // Guess at the older of two open codes in both processes.
+    let picks = [OpenCode, OpenCode, WrongCode].map(|op| Pick {
+        op,
+        pair: (1, 0),
+        people: yes,
+        opens: true,
+        older: true,
+        unpairs: None,
+        there: true,
+    });
+    runtime.block_on(run_case(picks.into())).unwrap();
     // Unpaired while the person thinks.
     for op in [Offer, Fetch] {
         for by in [By::Starter, By::Other] {
@@ -825,6 +928,7 @@ fn fixed_steps() {
                 opens: true,
                 older: false,
                 unpairs,
+                there: by == By::Other,
             });
             runtime.block_on(run_case(picks.into())).unwrap();
         }

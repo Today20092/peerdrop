@@ -28,3 +28,8 @@ is ready to be sent at once.
 5. `revoked-stays-revoked`: After a withdrawal every attempt is
    `token_invalid`, also a retry and also after a restart. An offer that still
    waited for a person saves nothing, however soon the yes comes (#455).
+
+Both models have a second process on the issuer's store, like a command beside
+the app. It withdraws permission, also while an offer waits for its person. What
+an offer reserves while it waits is known only to the process that serves it, so
+one process answers for a store, and the models do not split offers between two.

@@ -21,6 +21,7 @@ from peerdrop_py import rules
 from peerdrop_py.peer import Peer
 from peerdrop_py.v2.pull import fetch
 from peerdrop_py.v2.send import push
+from second import Second
 
 SIZE = 1000
 # What a token is given with. "named" and "first" bind it to one peer.
@@ -69,6 +70,7 @@ class Waiting:
 
 class PermissionMachine(RuleBasedStateMachine):
     base_dir: Path
+    second: Second | None = None  # one for all rounds
     # The list never changes, and `step` fits a choice to the state: see test_v2_delivery_model.py.
     WEIGHTS = {
         "issue": 4,
@@ -273,7 +275,7 @@ class PermissionMachine(RuleBasedStateMachine):
         # It was let in before anything that came after: only its own person counts now.
         self._check(waiting.token, waiting.slot, out, None, "given-back", says, self.asked)
 
-    async def _act(self, name: str, token: Token, slot: tuple):
+    async def _act(self, name: str, token: Token, slot: tuple, there: bool):
         operation = token.grant
         if name == "use":
             await self._use(token, slot, operation, True)
@@ -291,7 +293,11 @@ class PermissionMachine(RuleBasedStateMachine):
         elif name == "wrong_operation":
             await self._use(token, slot, "pull" if operation == "push" else "push", True)
         elif name == "revoke":
-            self.issuer.revoke(token.id)
+            if there:
+                PermissionMachine.second = self.second or Second()
+                PermissionMachine.second.does(self.root / "issuer", 0, "revoke_token", token.id)
+            else:
+                self.issuer.revoke(token.id)
             token.revoked = True
             for waiting in [w for w in self.waiting if w.token is token]:
                 self.waiting.remove(waiting)
@@ -311,7 +317,7 @@ class PermissionMachine(RuleBasedStateMachine):
             await self._open()
         self._check_files()
 
-    def step(self, name: str, token: int, holder: int, delivery: int, kind: int):
+    def step(self, name: str, token: int, holder: int, delivery: int, kind: int, there=False):
         if name == "issue" or not self.tokens:
             self.trace.append(f"issue {'push' if delivery else 'pull'} {KINDS[kind]}")
             return self._issue(kind, "push" if delivery else "pull")
@@ -323,8 +329,8 @@ class PermissionMachine(RuleBasedStateMachine):
         slot = (holder, delivery)
         while any(w.token is on and w.slot == slot for w in self.waiting):
             slot = (holder, slot[1] + 3)  # one attempt at a delivery runs at a time
-        self.trace.append(f"{name} token={on.number} slot={slot}")
-        self.loop.run_until_complete(self._in_time(self._act(name, on, slot)))
+        self.trace.append(f"{name} token={on.number} slot={slot} there={there}")
+        self.loop.run_until_complete(self._in_time(self._act(name, on, slot, there)))
 
     async def _in_time(self, act):
         try:
@@ -339,9 +345,10 @@ class PermissionMachine(RuleBasedStateMachine):
         holder=st.integers(0, 1),
         delivery=st.integers(0, 2),
         kind=st.integers(0, len(KINDS) - 1),
+        there=st.booleans(),
     )
-    def act(self, name, token, holder, delivery, kind):
-        self.step(name, token, holder, delivery, kind)
+    def act(self, name, token, holder, delivery, kind, there):
+        self.step(name, token, holder, delivery, kind, there)
 
 
 TRIALS = settings(
@@ -370,6 +377,22 @@ def test_a_refusal_gives_back_what_it_held(tmp_path, kind, push):
         machine.step("issue", 0, 0, push, kind)
         machine.step("refuse", 0, 0, 0, 0)
         machine.step("use", 0, 0, 1, 0)
+    finally:
+        machine.teardown()
+
+
+@pytest.mark.parametrize("push", [0, 1])
+def test_another_process_revokes(tmp_path, push):
+    """Before an attempt, and while a person still thinks."""
+    PermissionMachine.base_dir = tmp_path
+    machine = PermissionMachine()
+    try:
+        machine.step("issue", 0, 0, push, 8)
+        machine.step("use", 0, 0, 0, 0)
+        machine.step("wait", 0, 0, 1, 0)
+        machine.step("revoke", 0, 0, 0, 0, there=True)
+        machine.step("use", 0, 0, 0, 0)
+        machine.step("use", 0, 0, 2, 0)
     finally:
         machine.teardown()
 
