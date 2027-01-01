@@ -651,3 +651,97 @@ def test_compare_ordinary_and_held_gib(tmp_path):
             await ours.end()
 
     asyncio.run(compare())
+
+
+@pytest.mark.parametrize("second", ["dies at once", "sends other bytes", "breaks off"])
+def test_a_second_process_never_spoils_a_held_file(tmp_path, second):
+    """Two processes have one store open. What a process knows beside the store is in its `Room`."""
+    one, two = (room.Room(tmp_path / "h") for _ in range(2))
+    one.open(room.Totals(2**30, 4, 2**20))
+    now = holding.now_ms()
+
+    async def run():
+        with (tmp_path / "source").open("w+b") as f:
+            f.write(b"x" * 1000)
+            f.flush()
+            s, _, id, ask, reserved = setup(tmp_path / "s", f)
+            out = BytesIO()
+            evidence = s.seal_file(id, SENDER, VERSION, f, out)
+        raw = out.getvalue()
+        size, t = len(raw), blake3(raw).hexdigest()
+        item = {"id": "0", "kind": "file", "path": "0", "size": size}
+        marked = {"delivery_id": ask["upload_id"], "x-peerdrop-hold": id, "items": [item]}
+        about = {"sender": S, "hold_id": id}
+        commit = {"type": "x-hold", "op": "commit", **about, "upload_id": ask["upload_id"]}
+        commit |= {"sealed_blake3": t, "standby": False, **evidence}
+
+        async def yes(_):
+            return room.Answer("yes", reserved["expires_at_ms"])
+
+        def free():
+            return 2**40
+
+        async def say(where, request):
+            reply, _ = await where.answer(request, H, S, "127.0.0.1", yes, free, lambda: now)
+            return reply and reply["state"]
+
+        def stage(where):
+            return upload.stage(where, H, S, ask, marked, free, lambda: now)
+
+        class Halfway(Stream):
+            """Does `then` once half of the bytes are here."""
+
+            def __init__(self, data, then):
+                super().__init__(data)
+                self.then = then
+
+            async def read(self, n):
+                if self.then and self.read_from.tell() >= size // 2:
+                    then, self.then = self.then, None
+                    await then()
+                return await super().read(min(n, 16))
+
+        async def send(where, data, then=None):
+            with stage(where) as writer:
+                stream = Halfway(data + blake3(data).digest(), then)
+                await writer.receive(Header("t", "0", 0, size), stream, item, None)
+
+        assert await say(one, ask) == "reserved" and await say(two, ask) == "reserved"
+        assert one.taken(now)[0] == 1
+        said = None
+
+        async def begins():
+            try:
+                with stage(two):
+                    pass
+            except Declined as e:
+                assert str(e) == "busy"
+
+        async def is_overtaken():
+            nonlocal said
+            try:
+                await send(one, raw)
+                said = await say(one, commit)
+            except Declined as e:
+                assert str(e) == "busy"
+            if second == "breaks off":
+                raise OSError("reset")
+
+        if second == "dies at once":
+            await send(one, raw, begins)
+            said = await say(one, commit)
+        else:
+            data = raw if second == "breaks off" else bytes(255 - b for b in raw)
+            try:
+                await send(two, data, is_overtaken)
+            except (ItemFailed, OSError):
+                pass
+        copies = [p.read_bytes() == raw for p in (tmp_path / "h").rglob("*.sealed")]
+        try:
+            later = await say(one, {"type": "x-hold", "op": "status", **about})
+        except KeyError as e:
+            later = repr(e)
+        assert said in (None, "held", "partial")
+        assert said != "held" or (later == "held" and copies == [True])
+
+    asyncio.run(run())

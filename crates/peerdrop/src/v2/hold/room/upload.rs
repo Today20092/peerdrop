@@ -895,4 +895,191 @@ mod tests {
         assert!(reopen().shelf().unwrap().placed.is_empty());
         assert_eq!(answer(&reopen(), &commit, ctx.expires_at_ms), UNKNOWN);
     }
+
+    /// One holder store that two processes have open. All that a process knows
+    /// of an upload beside the store is in its `State`.
+    struct Two {
+        a: Arc<State>,
+        b: Arc<State>,
+        h: String,
+        sender: String,
+        reserve: HoldMessage,
+        commit: HoldMessage,
+        bytes: Vec<u8>,
+        t: blake3::Hash,
+        now: u64,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Two {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let open = || Arc::new(State::new(crate::state::Files::open(dir.path()).unwrap()));
+            let (a, b) = (open(), open());
+            let now = 1_800_000_000_000;
+            let s = SecretKey::generate();
+            let r = SecretKey::generate();
+            let h = SecretKey::generate().public().to_string();
+            let sender = s.public().to_string();
+            let p = Permission {
+                sender: sender.clone(),
+                recipient: r.public().to_string(),
+                holder: Holder::Named(h.clone()),
+                signed_ms: now,
+                expires_at_ms: now + 86_400_000,
+                permission_id: "permission".into(),
+                max_sealed_bytes: 1000,
+                seal_key: Some(seal::new_key().1),
+            };
+            let ctx = Context {
+                holder: h.clone(),
+                hold_id: "a".into(),
+                upload_id: "up".into(),
+                sealed_bytes: 100,
+                expires_at_ms: p.expires_at_ms,
+                permission: p.sign(&r).unwrap(),
+            };
+            let item = Item {
+                delivery_id: "d".into(),
+                item_id: "i".into(),
+                name: "test".into(),
+                modified_ms: None,
+            };
+            let mut bytes = Vec::new();
+            let ev = Sealer {
+                ctx: &ctx,
+                permission: &p,
+                secret: rand::random(),
+                item: &item,
+                previous: None,
+            }
+            .write(&s, &mut Cursor::new([42u8; 84]), &mut bytes, None)
+            .unwrap()
+            .unwrap();
+            let t = blake3::hash(&bytes);
+            let msg = |op| HoldMessage::ask(op, "a", &sender);
+            let reserve = HoldMessage {
+                permission: Some(ctx.permission),
+                recipient: Some(p.recipient),
+                upload_id: Some(ctx.upload_id.clone()),
+                sealed_bytes: Some(100),
+                expires_at_ms: Some(ctx.expires_at_ms),
+                ..msg(RESERVE)
+            };
+            let commit = HoldMessage {
+                upload_id: Some(ctx.upload_id),
+                sealed_blake3: Some(t.to_hex().to_string()),
+                envelope: Some(ev.envelope),
+                proof: Some(ev.proof),
+                standby: Some(false),
+                ..msg("commit")
+            };
+            a.open_hold_room(Some(HoldRoom {
+                max_bytes: 1000,
+                max_placements: 4,
+                strangers_max_bytes: Some(500),
+            }))
+            .unwrap();
+            let two = Self {
+                a,
+                b,
+                h,
+                sender,
+                reserve,
+                commit,
+                bytes,
+                t,
+                now,
+                _dir: dir,
+            };
+            assert_eq!(two.answer(&two.a, &two.reserve), RESERVED);
+            assert_eq!(two.answer(&two.b, &two.reserve), RESERVED);
+            let shelf = two.b.shelf().unwrap();
+            assert_eq!(usage(shelf.charged()).bytes, 100, "one place, not two");
+            two
+        }
+        fn answer(&self, state: &State, m: &HoldMessage) -> String {
+            let yes = HoldAnswer::Allow {
+                expires_at_ms: None,
+            };
+            let reply = state.answer_hold_at(m, &self.h, &self.sender, (yes, Some(1000)), self.now);
+            reply.unwrap().unwrap().state.unwrap()
+        }
+        fn stage(&self, state: &Arc<State>) -> std::result::Result<Stage, Error> {
+            state.stage_upload(&self.reserve, &self.h, &self.sender, Some(1000), || {
+                self.now
+            })
+        }
+        /// `held` lets the sender delete its file, so then the copy has to be right.
+        fn is_right(&self, state: &State, path: &std::path::Path, said: &str) {
+            let now = self.answer(state, &HoldMessage::ask(STATUS, "a", &self.sender));
+            let right = fs::read(path).is_ok_and(|b| b == self.bytes);
+            assert!(
+                said != "held" || right,
+                "commit said {said}, now {now}, and the copy is wrong"
+            );
+        }
+    }
+
+    #[test]
+    fn a_second_process_that_begins_and_dies_leaves_no_hole() {
+        let two = Two::new();
+        let first = two.stage(&two.a).unwrap();
+        first.start(0, two.now).unwrap();
+        first.append(&two.bytes[..50], two.now).unwrap();
+        let path = first.path().unwrap();
+        // The sender reconnects and reaches the other process, which dies at once.
+        let second = two.stage(&two.b);
+        drop(second);
+        // It may fail now, and then no `held` follows.
+        let _ = first
+            .append(&two.bytes[50..], two.now)
+            .and_then(|()| first.sync(two.now, true, Some(two.t)));
+        drop(first);
+        two.is_right(&two.a, &path, &two.answer(&two.a, &two.commit));
+    }
+
+    #[test]
+    fn a_second_process_changes_no_byte_of_a_held_file() {
+        let two = Two::new();
+        let first = two.stage(&two.a).unwrap();
+        first.start(0, two.now).unwrap();
+        let path = first.path().unwrap();
+        let second = two.stage(&two.b);
+        if let Ok(second) = &second {
+            second.start(0, two.now).unwrap();
+            second.append(&[7], two.now).unwrap();
+        }
+        first.append(&two.bytes, two.now).unwrap();
+        first.sync(two.now, true, Some(two.t)).unwrap();
+        drop(first);
+        let said = two.answer(&two.a, &two.commit);
+        if let Ok(second) = second {
+            // Its window was charged before, so it asks nobody.
+            let _ = second.append(&[7; 60], two.now);
+        }
+        two.is_right(&two.a, &path, &said);
+    }
+
+    #[test]
+    fn a_slower_process_counts_right_after_the_faster_one_is_done() {
+        let two = Two::new();
+        let first = two.stage(&two.a).unwrap();
+        first.start(0, two.now).unwrap();
+        let Ok(second) = two.stage(&two.b) else {
+            return;
+        };
+        second.start(0, two.now).unwrap();
+        second.append(&two.bytes[..50], two.now).unwrap();
+        first.append(&two.bytes, two.now).unwrap();
+        first.sync(two.now, true, Some(two.t)).unwrap();
+        let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            second.sync(two.now, true, None)
+        }));
+        assert!(end.is_ok(), "the slower process panicked");
+        drop((first, second));
+        let u = two.a.shelf().unwrap().placed[0].upload.clone().unwrap();
+        let said = two.answer(&two.a, &two.commit);
+        two.is_right(&two.a, &two.a.upload_path(u.file).unwrap(), &said);
+    }
 }
