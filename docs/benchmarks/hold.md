@@ -63,7 +63,8 @@ The phone is S. H is a computer on the same Wi-Fi, and R a second process on it 
 
 **For the owner**
 
-1. Phone: 12 GB free, 50 % battery or on a charger, USB debugging on, on the same Wi-Fi as the computer.
+1. Phone: 12 GB free, 50 % battery or on a charger, USB debugging on. For a Wi-Fi-only run, put all devices on the
+   same Wi-Fi without internet access and turn off mobile data, VPNs and other network connections.
 2. Computer: 25 GB free, or 15 GB if R is another device.
 3. Connect the phone by USB and allow the computer on the phone's screen.
 4. The computer may ask once each whether `pair` and `hold` may use the network. Allow them for private networks only.
@@ -78,7 +79,8 @@ The phone is S. H is a computer on the same Wi-Fi, and R a second process on it 
 2. Use one folder on the phone, `/data/local/tmp/peerdrop-hold`: push both programs there, keep HOME there, and make the
    file there with `head -c 10000000000 /dev/urandom`. Install no app and touch nothing else. Note its `sha256sum`.
 3. Pair each two devices, then `keep`, `choose` and `meet`, as in [Try it](../protocol/extensions/x-peerdrop-hold.md#try-it).
-   Use `--local` with every `hold` command, so that nothing leaves the Wi-Fi. `pair` has no such option and uses no internet.
+   Use `--local` with every `hold` command. `pair` has no such option. Both skip relays and public address lookup,
+   but can still try public or VPN addresses in a link.
 4. Start `send` on the phone. When H's `state/uploads` has 5 GB, kill it and restart H with `keep`. Run the same `send`
    with H's new link until it prints `"may_disconnect":true`. Note the time from the first start.
 5. While it runs, note `VmHWM` in `/proc/PID/status` and `du -s` of HOME on the phone. Both should stay small, as above.
