@@ -179,9 +179,15 @@ async fn iroh_reaches_a_relay_only_at_its_checked_address_and_by_its_name() {
             }
         });
         assert_eq!(came.await.is_ok(), fine, "{of}");
-        assert_eq!(relay.devices(), u64::from(fine));
 
         if fine {
+            // The relay counts a client in a task of its own, maybe after the client knows.
+            let counted = tokio::time::timeout(Duration::from_secs(10), async {
+                while relay.devices() != 1 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            });
+            counted.await.expect("the relay counts the client");
             let accepts = there.clone();
             let accepting = tokio::spawn(async move {
                 while let Some(incoming) = accepts.accept().await {
@@ -217,6 +223,11 @@ async fn iroh_reaches_a_relay_only_at_its_checked_address_and_by_its_name() {
             accepting.abort();
         }
         there.close().await;
+        if !fine {
+            // This waits for the task of every client, so the count is final.
+            relay.stop().await;
+            assert_eq!(relay.accepts(), 0, "{of}");
+        }
         assert!(lock(&home.0).is_empty());
     }
 }
