@@ -213,8 +213,6 @@ async fn nobody_reads_the_password_in_the_address_of_a_relay() {
     use std::io::{BufRead, BufReader, Read};
     use std::process::Stdio;
 
-    // SAFETY: each test here sets the same value, before it starts anything.
-    unsafe { std::env::set_var("PEERDROP_TEST_LOOPBACK", "relays") };
     let relay = Relay::start(Way::Open).await;
     let url = relay.url.replace("https://", "https://me:made-up@");
     let dir = tempfile::tempdir().unwrap();
@@ -226,19 +224,19 @@ async fn nobody_reads_the_password_in_the_address_of_a_relay() {
         command
             .args(args)
             .current_dir(dir.path())
+            .env("PEERDROP_TEST_LOOPBACK", "relays")
             .env("PEERDROP_HOME", at("home"));
         command
     };
     let own = ["--route-policy", "private_only", "--ca", "ca.pem"];
     let own = [&own[..], &["--relay", &url]].concat();
-    let mut serve = peerdrop(&[&["serve"], &own[..]].concat())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut serve = peerdrop(&[&["serve"], &own[..]].concat());
+    serve.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut serve = Serving(serve.spawn().unwrap());
     let mut ready = String::new();
-    let mut lines = BufReader::new(serve.stdout.take().unwrap());
+    let mut lines = BufReader::new(serve.0.stdout.take().unwrap());
     lines.read_line(&mut ready).unwrap();
+    assert!(ready.contains("\"ready\""), "serve did not report ready");
     let text = |output: std::process::Output| {
         let out = String::from_utf8(output.stdout).unwrap();
         (out, String::from_utf8(output.stderr).unwrap())
@@ -254,23 +252,29 @@ async fn nobody_reads_the_password_in_the_address_of_a_relay() {
             .output()
             .unwrap(),
     );
-    serve.kill().unwrap();
-    serve.wait().unwrap();
+    let mut errors = serve.0.stderr.take().unwrap();
+    drop(serve);
     let mut said = String::new();
-    let mut errors = serve.stderr.take().unwrap();
     errors.read_to_string(&mut said).unwrap();
 
-    assert!(ready.contains("\"ready\""), "{ready}");
     assert!(relay.calls.load(Ordering::Relaxed) > 0, "it is in use");
-    assert!(doctor.contains("\"relay_answers\":true"), "{doctor}");
+    assert!(doctor.contains("\"relay_answers\":true"));
     let why = "a relay was left out of the link";
     for notes in [&said, &made[0].1, &made[1].1] {
-        assert_eq!(notes.matches(why).count(), 1, "{notes}");
+        assert_eq!(notes.matches(why).count(), 1);
+        assert!(notes.contains("another relay or a direct connection"));
     }
-    let links = ["1.link", "2.link"].map(|name| std::fs::read_to_string(at(name)).unwrap());
-    let shown = [&ready, &said, &doctor, &noted].into_iter().chain(&links);
+    for line in [&ready, &made[0].0, &made[1].0] {
+        let reply: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(reply["warnings"][0]["reason"], "relay_left_out");
+    }
+    for name in ["1.link", "2.link"] {
+        let link = std::fs::read_to_string(at(name)).unwrap();
+        assert!(!link.contains("made-up"), "private relay in {name}");
+    }
+    let shown = [&ready, &said, &doctor, &noted].into_iter();
     for text in shown.chain(made.iter().flat_map(|(out, err)| [out, err])) {
-        assert!(!text.contains("made-up"), "{text}");
+        assert!(!text.contains("made-up"), "private relay in command output");
     }
 }
 

@@ -134,7 +134,8 @@ async fn open(home: &Home, how: How) -> Result<Reply> {
     let state = home.state()?;
     let (pair_as, _) = how.pair_as(&state)?;
     let node = home.start_as_me(&how.network, None).await?;
-    if how.network.has_secret_relay() {
+    let relay_left_out = how.network.has_secret_relay();
+    if relay_left_out {
         eprintln!("{RELAY_LEFT_OUT}");
     }
     let nearby = node.nearby(true)?;
@@ -155,7 +156,10 @@ async fn open(home: &Home, how: How) -> Result<Reply> {
         tell,
     });
     let ready = json!({ "peer": link.peer, "link": write_link(&link, Protocol::V2) });
-    say("ready", &Reply::ok(ready));
+    say(
+        "ready",
+        &Reply::ok(ready).with_relay_warning(relay_left_out),
+    );
     let shown = json!({ "code": code.expose(), "expires_in_s": CODE.as_secs() });
     say("code", &Reply::ok(shown));
     let waiting = async {

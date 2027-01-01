@@ -538,11 +538,13 @@ peerdrop serve --route-policy private_only --relay https://relay.example --looku
 peerdrop send ./report.pdf --to inbox.secret --route-policy private_only --relay https://relay.example --lookup https://dns.example/pkarr
 ```
 
-- `--relay`: an [iroh relay](https://github.com/n0-computer/iroh/tree/main/iroh-relay). Encrypted bytes pass through it when there is no direct way. A link, nearby discovery and the lookup services show its address, and a secret in the path with it. An address with a name, a password or a part after `?` or `#` stays out of all of them, so the other device gets no relay from the link. PeerDrop does not log in with these parts: give the address without them.
+- `--relay`: an [iroh relay](https://github.com/n0-computer/iroh/tree/main/iroh-relay). Encrypted bytes pass through it when there is no direct way. A link, nearby discovery and the lookup services show its address, including any secret in the path. They omit addresses with a username, a password or a part after `?` or `#`. PeerDrop does not use these parts to log in, so give the address without them.
 - `--lookup`: where devices publish and find addresses. It takes a pkarr server (such as [iroh-dns-server](https://github.com/n0-computer/iroh/tree/main/iroh-dns-server)), `dns://IP:PORT/DOMAIN`, `dns://IP` for names only, or `dht`. The DHT is public: strangers can look up the relay of a device whose id they know.
 - `--ca FILE`: the certificate of your own authority, if your servers use one.
 
 All three are optional, and the first two can be given more than once. Without any, only the addresses in the link are tried. If your servers don't answer, the transfer stops with `no_route` and uses no others. The names of your servers are looked up in the system's DNS, unless you give a `dns://` server.
+
+When PeerDrop leaves out a relay to keep its address private, the link or ticket needs another relay or a direct connection. Look for `relay_left_out` in `warnings` on the `ready` event of `serve`, `pair open` or `sendme send`, or in the reply to `token create`.
 
 If your private servers require a proxy, give `--private-proxy-file FILE`
 with `--route-policy private_only`. Put one HTTP or HTTPS proxy URL in the

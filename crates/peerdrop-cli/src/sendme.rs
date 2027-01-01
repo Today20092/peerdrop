@@ -135,14 +135,16 @@ async fn send(
     let file = std::path::absolute(ticket_out)?;
     file.parent().map(Path::metadata).transpose()?;
     let (files, left_out) = files_alone(paths)?;
-    if !relays.iter().all(peerdrop::link::may_share) {
+    let relay_left_out = !relays.iter().all(peerdrop::link::may_share);
+    if relay_left_out {
         eprintln!("{RELAY_LEFT_OUT}");
     }
     let endpoint = Endpoint::builder(presets::Minimal);
     let offer = peerdrop_sendme::offer(files, endpoint, relays, stop).await?;
     write_secret(ticket_out, offer.ticket().expose().as_bytes())?;
     let file = file.display().to_string();
-    say("ready", &Reply::ok(json!({ "ticket_file": file })));
+    let ready = Reply::ok(json!({ "ticket_file": file }));
+    say("ready", &ready.with_relay_warning(relay_left_out));
     // Its text says that a confirmation comes, and sendme has none.
     let shown = bounds.events();
     let began = Arc::new(AtomicBool::new(false));

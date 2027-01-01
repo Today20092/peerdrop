@@ -360,12 +360,10 @@ impl Home {
         // An exclusive lock would make status readers see a running receiver.
         if lock.try_lock_shared().is_ok()
             && let Some(port) = bound_port(&node)
+            && let Err(error) = write_new(&self.0.join("port"), port.to_string().as_bytes())
+            && error.kind() != io::ErrorKind::AlreadyExists
         {
-            match File::create_new(self.0.join("port")) {
-                Ok(mut file) => write!(file, "{port}")?,
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(e.into()),
-            }
+            return Err(error.into());
         }
         Ok(node)
     }
@@ -1035,6 +1033,7 @@ mod tests {
         };
         let joining = home.start_beside(&network).await.unwrap();
         assert!(home.last_port().is_some());
+        assert!(owner_only::is_private(&root.path().join("port")).unwrap());
         joining.close().await;
     }
 

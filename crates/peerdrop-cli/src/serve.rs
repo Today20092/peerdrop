@@ -131,7 +131,8 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
     let trace = Trace::open(args.trace_out.as_deref(), &args.network)?;
     let mut node = home.start_as_me(&args.network, args.port).await?;
     trace.proxy(&node);
-    if args.network.has_secret_relay() {
+    let relay_left_out = args.network.has_secret_relay();
+    if relay_left_out {
         eprintln!("{RELAY_LEFT_OUT}");
     }
     let (mut nearby, mut link) = announce(home, &args, &node).await?;
@@ -156,7 +157,7 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
         reporting: Arc::default(),
     });
     let stopping = crate::service::asked_to_stop();
-    ready(&link, &host)?;
+    ready(&link, &host, relay_left_out)?;
     trace.note("ready", []);
     let mut slot = None;
     if let Some(nearby) = nearby.as_ref().filter(|_| args.experimental_code) {
@@ -217,7 +218,7 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
                     nearby.show_slot(slot);
                 }
                 serving = answering(&node, &host);
-                ready(&link, &host)?;
+                ready(&link, &host, relay_left_out)?;
                 trace.note("network_changed", []);
             }
             fresh = &mut refresh => {
@@ -228,7 +229,7 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
                 if save_link(home, &args.network, &fresh).is_ok() {
                     link = fresh;
                     if tell {
-                        ready(&link, &host)?;
+                        ready(&link, &host, relay_left_out)?;
                         trace.note("network_changed", []);
                     }
                 }
@@ -406,7 +407,7 @@ async fn moved(home: &Home, node: &Node, host: &CliHost) {
     }
 }
 
-fn ready(link: &Link, host: &CliHost) -> Result<()> {
+fn ready(link: &Link, host: &CliHost, relay_left_out: bool) -> Result<()> {
     if host.no_events {
         return Ok(());
     }
@@ -415,7 +416,10 @@ fn ready(link: &Link, host: &CliHost) -> Result<()> {
         "link": write_link(link, Protocol::V2),
         "tokens": host.state.tokens()?.len(),
     });
-    say("ready", &Reply::ok(ready));
+    say(
+        "ready",
+        &Reply::ok(ready).with_relay_warning(relay_left_out),
+    );
     Ok(())
 }
 
