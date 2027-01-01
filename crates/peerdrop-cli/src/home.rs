@@ -17,6 +17,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::keys::{Keys, SealedState, Store};
 use crate::network::{Network, start};
 use crate::reply::{Exit, Recovery, Reply, Result};
 use crate::transfer::{Protocol, SAVED, lock};
@@ -28,7 +29,7 @@ pub const POLL: Duration = Duration::from_millis(300);
 const MOST_SERVED: u64 = 1 << 20;
 
 #[derive(Debug, Clone)]
-pub struct Home(PathBuf);
+pub struct Home(PathBuf, Arc<Keys>);
 
 /// What `send` and `fetch` keep, so that a later process can check, retry or
 /// cancel it. It holds the link's secret and the transfer's own key.
@@ -80,6 +81,9 @@ pub struct Record {
     /// The last known result.
     #[serde(default)]
     pub outcome: Option<String>,
+    /// A person can stop a send whose delivery is still unconfirmed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_problem: Option<String>,
     /// A receiver's selection is not a request to retry the rest.
     #[serde(default)]
     pub skipped: u64,
@@ -92,8 +96,10 @@ pub struct Record {
 }
 
 impl Record {
-    fn read(path: &Path) -> io::Result<Option<Self>> {
-        let record = read::<Self>(path)?;
+    fn read(keys: &Keys, path: &Path) -> io::Result<Option<Self>> {
+        let record = keys.read(path)?;
+        let record = record.map(|bytes| serde_json::from_slice::<Self>(&bytes));
+        let record = record.transpose()?;
         // Reject unknown requirements and a required proxy with no saved path.
         if let Some(r) = &record
             && r.needs != r.network.requirements()
@@ -190,8 +196,19 @@ pub struct Stopped {
 pub type Items = Mutex<Option<HashMap<String, String>>>;
 
 impl Home {
-    /// `$PEERDROP_HOME`, or `.peerdrop` in the user's folder.
     pub fn open(dir: Option<PathBuf>) -> Result<Self> {
+        Self::with(Self::prepare(dir)?, &Store::System)
+    }
+
+    /// The home in `dir`, whose key is in `store` if it is in none of its files.
+    pub fn with(dir: PathBuf, store: &Store) -> Result<Self> {
+        let keys = Arc::new(Keys::open(&dir, store)?);
+        Ok(Self(dir, keys))
+    }
+
+    /// `$PEERDROP_HOME`, or `.peerdrop` in the user's folder. Makes it, and
+    /// makes it private, but reads no secret.
+    pub fn prepare(dir: Option<PathBuf>) -> Result<PathBuf> {
         let default = || std::env::home_dir().map(|home| home.join(".peerdrop"));
         let dir = dir.or_else(default).ok_or_else(|| {
             let none = "this user has no home folder; set PEERDROP_HOME";
@@ -209,7 +226,7 @@ impl Home {
         if key.exists() {
             owner_only::protect(&key)?;
         }
-        Ok(Self(dir))
+        Ok(dir)
     }
 
     /// The files and folders that hold secrets.
@@ -229,6 +246,11 @@ impl Home {
         ];
         let all = all.iter().map(|name| self.0.join(name));
         all.filter(|path| path.exists()).collect()
+    }
+
+    /// Whether the identity key is in the system's store.
+    pub fn key_in_store(&self) -> bool {
+        self.1.in_store()
     }
 
     /// Where this home is.
@@ -255,7 +277,16 @@ impl Home {
     }
 
     pub fn state(&self) -> Result<Arc<State>> {
-        Ok(Arc::new(State::new(Files::open(self.0.join("state"))?)))
+        let folder = self.0.join("state");
+        let files = Files::open(&folder)?;
+        Ok(Arc::new(match self.key_in_store() {
+            false => State::new(files),
+            true => State::new(SealedState {
+                files,
+                folder,
+                keys: self.1.clone(),
+            }),
+        }))
     }
 
     /// Range indexes for sent files. Each new offer checks the file again.
@@ -266,15 +297,7 @@ impl Home {
 
     /// This machine's lasting identity, made on first use.
     pub fn key(&self) -> Result<[u8; 32]> {
-        let path = self.0.join("key");
-        if !path.exists() {
-            match write_new(&path, new_key().as_bytes()) {
-                // Another process made it first.
-                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e.into()),
-                _ => {}
-            }
-        }
-        parse_key(&std::fs::read_to_string(&path)?)
+        self.1.identity()
     }
 
     /// The certificate that LocalSend devices know this machine by, made on
@@ -343,12 +366,14 @@ impl Home {
     }
 
     pub fn save(&self, record: &Record) -> Result<()> {
-        replace(&self.record(&record.id), record)
+        let path = self.record(&record.id);
+        let bytes = serde_json::to_vec(record).map_err(io::Error::from)?;
+        replace_with(&path, &self.1.sealed(&path, bytes))
     }
 
     pub fn load(&self, id: &str) -> Result<Option<Record>> {
         check_id(id)?;
-        Record::read(&self.record(id)).map_err(|error| unreadable(id, &error.kind()))
+        Record::read(&self.1, &self.record(id)).map_err(|error| unreadable(id, &error.kind()))
     }
 
     pub fn find(&self, id: &str) -> Result<Record> {
@@ -370,7 +395,7 @@ impl Home {
         for entry in std::fs::read_dir(self.0.join("transfers"))? {
             let path = entry?.path();
             if path.extension().is_some_and(|e| e == "json") {
-                match Record::read(&path) {
+                match Record::read(&self.1, &path) {
                     Ok(record) => all.extend(record),
                     Err(_) => {
                         let name = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -738,11 +763,12 @@ fn read<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
 
 /// Replaces a file in one step, so a reader never sees half of it.
 fn replace(path: &Path, value: &impl Serialize) -> Result<()> {
+    replace_with(path, &serde_json::to_vec(value).map_err(io::Error::from)?)
+}
+
+fn replace_with(path: &Path, bytes: &[u8]) -> Result<()> {
     let temporary = path.with_extension(format!("{}.tmp", peerdrop::token::new_id()));
-    write_new(
-        &temporary,
-        &serde_json::to_vec(value).map_err(io::Error::from)?,
-    )?;
+    write_new(&temporary, bytes)?;
     Ok(std::fs::rename(&temporary, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&temporary);
     })?)

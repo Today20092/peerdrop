@@ -1,0 +1,11 @@
+{
+  "date": "2027-01-01",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "A no stays a no for your agent",
+      "detail": "After somebody declined or cancelled a transfer, peerdrop check no longer tells a program to try again. If the other device is off for a moment, check now says how to go on.",
+      "href": "/docs/commands#when-it-did-not-arrive"
+    }
+  ]
+}
