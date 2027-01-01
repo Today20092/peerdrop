@@ -49,7 +49,7 @@ On Windows. The file, H's copy and R's copy need 30 GB together, so have 60 GB f
 ```sh
 CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true \
   cargo build --locked --release -p peerdrop --features unstable-hold --example hold --example pair --example share
-python scripts/hold_trial.py target/release/examples WORK_FOLDER 1000000          # seconds, checks that it stays on loopback
+python scripts/hold_trial.py target/release/examples WORK_FOLDER 60000000         # a minute, checks that it stays on loopback
 python scripts/hold_trial.py target/release/examples WORK_FOLDER 10000000000 out.json   # 10 minutes
 ```
 

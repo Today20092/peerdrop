@@ -245,6 +245,7 @@ class Trial:
             self.reaches(inbox, 0.5, receiving)
             receiving.kill()
             told["cut_pickup_at"] = size(inbox)
+            assert told["cut_pickup_at"] < self.length, "the file was there before the cut: use 60 MB or more"
             self.count("R", receiving)
             self.restarts_holder()
             receiving = Run("hold", self.homes["R"], "receive", self.to_h, "--local", "--yes")
