@@ -103,8 +103,10 @@ pub struct NodeOptions {
 /// Without the key, which is a secret.
 impl std::fmt::Debug for NodeOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("NodeOptions")
-            .field("internet", &self.internet)
+        let mut all = f.debug_struct("NodeOptions");
+        #[cfg(feature = "unstable-rendezvous")]
+        all.field("meeting", &self.meeting);
+        all.field("internet", &self.internet)
             .field("route_policy", &self.route_policy)
             .field("private", &self.private)
             .field("volunteers", &self.volunteers.len())
