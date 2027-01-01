@@ -1086,7 +1086,7 @@ class Serving:
                 return
             # A range that ends beside this one leaves the file alone: Windows renames none that is open.
             fetch.saving = True
-            await asyncio.to_thread(fetch.sync)
+            await shared.to_disk(fetch.sync, fetch.partial, fetch.outboard_file)
             if fetch.over:
                 return  # stopped meanwhile
             # Nothing from here on waits, so a cancel cannot come in between.
@@ -1098,9 +1098,11 @@ class Serving:
             reason = e.reason
         except OSError as e:
             reason = "storage_full" if e.errno == errno.ENOSPC else "not_saved"
+            if fetch.saving:  # also a sync on the way to its name
+                shared.remove_partials(fetch.partial, fetch.outboard_file)
         else:
             return
-        # What was checked stays for the next attempt.
+        # What was checked stays for the next attempt, unless the disk refused to save it.
         if not fetch.over:
             fetch.over = True
             inc.settle(id, "failed", reason)
@@ -1158,7 +1160,7 @@ class Serving:
 
                 length = UNKNOWN_LENGTH if header.body_len is None else header.body_len
                 await rules.read_file_body(stream.read, length, item, offset, hasher, write, unpacks(header))
-                await asyncio.to_thread(os.fsync, f.fileno())
+                await shared.to_disk(lambda: os.fsync(f.fileno()), partial)
                 rules.may_run(f.fileno(), item)
             # Nothing from here to the return waits, so a cancel cannot come in between.
             digest = hasher.hexdigest()
