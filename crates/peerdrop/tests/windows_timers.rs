@@ -30,7 +30,8 @@ async fn windows_wakes_a_sender_on_time_and_only_while_it_sends() {
         .connect_v2(&link, SOON, Some(&profile()))
         .await
         .unwrap();
-    assert!(late().await > coarse, "fine before it sends");
+    // GitHub's Windows Server is on time already, so only Windows 11 shows the difference.
+    let late_before = late().await > coarse;
     let (canceller, flow) = (Canceller::default(), Arc::<Flow>::default());
     let options = SendOptions {
         max_rate: NonZeroU64::new(64 << 10),
@@ -45,7 +46,9 @@ async fn windows_wakes_a_sender_on_time_and_only_while_it_sends() {
         during
     });
     assert!(during < coarse, "{during:?}");
-    assert!(late().await > coarse, "fine after it sent");
+    if late_before {
+        assert!(late().await > coarse, "fine after it sent");
+    }
     sender.close().await;
     receiver.node.close().await;
 }
