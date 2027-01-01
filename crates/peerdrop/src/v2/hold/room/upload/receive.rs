@@ -111,7 +111,7 @@ impl Hub {
                 tokio::select! {
                     outcome=&mut work=>break outcome,
                     _=tick.tick()=>{
-                        stage.on_disk(|s|s.sync(crate::now_ms(),false,None)).await.map_err(|_|Error::Cancelled)?;
+                        stage.on_disk(|s|s.tick(crate::now_ms())).await.map_err(|_|Error::Cancelled)?;
                     }
                 }
             }

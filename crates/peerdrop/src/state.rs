@@ -186,6 +186,52 @@ fn lock_file(file: &std::fs::File) -> std::io::Result<()> {
     }
 }
 
+#[cfg(all(
+    any(feature = "unstable-hold", feature = "unstable-receive-grants"),
+    not(target_family = "wasm")
+))]
+pub(crate) fn lock_file_in(dir: &std::path::Path, name: &str) -> Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    let file = options.write(true).create(true).truncate(false);
+    file.open(dir.join(name)).map_err(StateError::new)
+}
+
+/// The lock of one thing that runs, in any process, or `None` if somebody holds
+/// it. An error on a drive without locks. The system lets go of it after a
+/// crash. Its file may go only once nobody opens that name again: one that is
+/// removed and made anew locks nobody out.
+#[cfg(all(
+    any(feature = "unstable-hold", feature = "unstable-receive-grants"),
+    not(target_family = "wasm")
+))]
+pub(crate) fn slot(dir: &std::path::Path, key: &str) -> Result<Option<std::fs::File>> {
+    let file = lock_file_in(dir, &format!("{key}.lock"))?;
+    #[cfg(windows)]
+    let locked = match file.try_lock() {
+        Ok(()) => true,
+        Err(std::fs::TryLockError::WouldBlock) => false,
+        Err(std::fs::TryLockError::Error(error)) => return Err(StateError::new(error)),
+    };
+    // `File::try_lock` is this, but does not know every Unix, such as Android.
+    #[cfg(unix)]
+    let locked = {
+        use std::os::fd::AsRawFd;
+        loop {
+            // SAFETY: the descriptor stays open for the call.
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                break true;
+            }
+            let error = std::io::Error::last_os_error();
+            match error.kind() {
+                std::io::ErrorKind::Interrupted => {}
+                std::io::ErrorKind::WouldBlock => break false,
+                _ => return Err(StateError::new(error)),
+            }
+        }
+    };
+    Ok(locked.then_some(file))
+}
+
 #[cfg(not(target_family = "wasm"))]
 impl Storage for Files {
     #[cfg(feature = "unstable-hold")]

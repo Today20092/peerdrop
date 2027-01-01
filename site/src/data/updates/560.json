@@ -1,0 +1,10 @@
+{
+  "date": "2027-01-01",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Two programs can no longer damage a file that is being left for somebody",
+      "detail": "Leaving a file on another device while you go offline is an experiment for apps, off by default. If two programs on that device received the same file at once, it could confirm a damaged copy. Now one receives it and the other waits its turn. Every program that shares the store needs the update."
+    }
+  ]
+}

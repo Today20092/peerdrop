@@ -426,7 +426,7 @@ class Serving:
                 await self._say_all({"type": "accept", "transfer_id": transfer}, [want], offer)
 
                 async def take():
-                    header, stream = await self.streams.next()
+                    header, stream = await upload.header(self.streams)
                     try:
                         await upload.receive(header, stream, offer["items"][0], prefix)
                     finally:
