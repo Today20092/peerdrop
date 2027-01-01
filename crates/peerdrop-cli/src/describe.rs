@@ -58,6 +58,10 @@ const FACTS: &[Facts] = &[
             ),
             ("items", ITEMS),
             ("skipped", "how many items the receiver chose not to take"),
+            (
+                "last_problem",
+                "user_declined, no_answer or cancelled: only a person may ask for another try, so there is no retry in `recovery`",
+            ),
         ],
     },
     Facts {
