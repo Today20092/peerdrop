@@ -465,6 +465,42 @@ impl State {
 }
 
 #[cfg(not(target_family = "wasm"))]
+impl State {
+    /// What one offer leaves at `now_ms`, with the `free` bytes of the disk given:
+    /// the offset that it starts from, and the bytes on disk once those that
+    /// `arrive` from there are, or `None` if it is declined. For test vectors.
+    #[doc(hidden)]
+    pub fn upload_hold_at(
+        self: &Arc<Self>,
+        offer: &crate::v2::Offer,
+        reservation: &HoldMessage,
+        (me, from): (&str, &str),
+        free: Option<u64>,
+        arrive: impl FnOnce(u64) -> Vec<u8>,
+        now_ms: u64,
+    ) -> std::result::Result<Option<(u64, u64)>, Error> {
+        if !receive::is_reserved(offer, reservation) {
+            return Ok(None);
+        }
+        let stage = match self.stage_upload(reservation, me, from, free, || now_ms) {
+            Err(Error::Declined(_)) => return Ok(None),
+            other => other?,
+        };
+        let path = stage.path()?;
+        let mut whole = fs::read(&path).map_err(StateError::new)?;
+        let at = whole.len() as u64;
+        let bytes = arrive(at);
+        whole.extend(&bytes);
+        stage.start(at, now_ms)?;
+        stage.append(&bytes, now_ms)?;
+        let ended = reservation.sealed_bytes == Some(whole.len() as u64);
+        stage.sync(now_ms, true, ended.then(|| blake3::hash(&whole)))?;
+        let kept = fs::metadata(path).map_err(StateError::new)?.len();
+        Ok(Some((at, kept)))
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
 impl Stage {
     fn path(&self) -> Result<PathBuf> {
         self.state.upload_path(self.file)
