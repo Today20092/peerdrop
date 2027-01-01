@@ -463,6 +463,45 @@ def connected_room(home, sender, holder):
     assert sender.holds.answer(allow, sender.id, R, True)["state"] == "stored"
 
 
+def test_a_full_holder_says_so_before_the_source_is_read(tmp_path):
+    """By its limits when it is asked for room, and by its disk when the upload starts."""
+    from test_v2_holding import R, device, meet, run
+
+    class Source:
+        def __init__(self, file):
+            self.file, self.reads = file, 0
+
+        def __getattr__(self, name):
+            return getattr(self.file, name)
+
+        def read(self, n):
+            self.reads += 1
+            return self.file.read(n)
+
+    async def go():
+        async with device(tmp_path / "s") as s, device(tmp_path / "h") as h:
+            sender, holder = s[0], h[0]
+            connected_room(tmp_path, sender, holder)
+            with (tmp_path / "source").open("w+b") as file:
+                file.write(b"x" * 1000)
+                file.flush()
+                source, ends = Source(file), holding.now_ms() + DAY
+                id = sender.placements.place_file(sender.id, holder.id, R, VERSION, source, ends)
+                ours, _ = await meet(s, h)
+                holder.room.open(room.Totals(1000, 10))
+                assert await ours.upload_hold(id, VERSION, source) == "full"
+                holder.room.open(room.Totals(4 << 30, 10))
+                assert await ours.settle_hold(id) == "reserved"
+                free, holder.hold_free = holder.hold_free, lambda: 0
+                assert await ours.upload_hold(id, VERSION, source) is None
+                assert not source.reads and sender.placements.all()[id]["state"] == "reserved"
+                holder.hold_free = free
+                assert await ours.upload_hold(id, VERSION, source) == "held" and source.reads
+                await ours.end()
+
+    run(go())
+
+
 def test_resume_after_disconnect_and_missing_commit_response(tmp_path, monkeypatch):
     from test_v2_holding import R, device, meet, run
     from test_v2_hold_room import yes

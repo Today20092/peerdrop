@@ -2,6 +2,7 @@
 
 import base64
 import json
+import os
 import secrets
 import sys
 from pathlib import Path
@@ -122,9 +123,13 @@ def test_deadline_passes_while_deciding(tmp_path):
     assert r.stored_result(R, H, id, S, ask["permission"], evidence, admitted=lambda _: True) is None
 
 
-@pytest.mark.parametrize("reason", ["restore", "expired", "changed", "confirmed", "lost", "empty-evidence"])
+@pytest.mark.parametrize(
+    "reason",
+    ["restore", "expired", "changed", "content", "touched", "unreadable", "confirmed", "lost", "empty-evidence"],
+)
 def test_no_resurrection(tmp_path, reason):
-    with (tmp_path / "source").open("w+b") as f:
+    with (tmp_path / "source").open("w+b", buffering=0) as f:
+        f.write(b"before")
         s, r, id, ask, reply = setup(tmp_path, f)
         evidence = s.seal_file(id, SENDER, VERSION, f, BytesIO())
         if reason == "restore":
@@ -148,9 +153,18 @@ def test_no_resurrection(tmp_path, reason):
             return
         elif reason == "confirmed":
             s.finish_sealing(id, "held")
+        elif reason in ("content", "touched"):
+            made = os.fstat(f.fileno()).st_mtime_ns
+            if reason == "content":  # with the same size and time
+                f.seek(0)
+                f.write(b"behind")
+            else:  # two checks refuse this: `_begin`, and `_finish` after the last byte
+                made += 10**9
+            os.utime(f.name, ns=(made, made))
         version = VERSION._replace(version="v2") if reason == "changed" else VERSION
-        with pytest.raises(hold.Invalid):
-            s.seal_file(id, SENDER, version, f, BytesIO())
+        with open(f.name, "r+b" if reason != "unreadable" else "ab") as again:
+            with pytest.raises((hold.Invalid, OSError)):
+                s.seal_file(id, SENDER, version, again, BytesIO())
         assert "secret" not in s._read("sent")["placements"][id]
         assert s.all()[id]["state"] == {"confirmed": "reserved", "expired": "expired"}.get(reason, "stopping")
 

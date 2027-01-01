@@ -428,6 +428,13 @@ def vectors():
         input |= {"totals": case["totals"], "steps": steps}
         expected = {"replies": [step["reply"] for step in case["steps"]]}
         yield hold("hold_room", input, "holder", "known", "totals", "steps", expected=expected)
+    for case in holds["uploads"]:
+        steps = [{k: v for k, v in step.items() if k != "reply"} for step in case["steps"]]
+        input = case | {"holder": holds["keys"]["holder"]["peer_id"], "known": sender, "steps": steps}
+        input |= {"sealed_hex": holds["upload_sealed_hex"]}
+        keys = ("holder", "known", "totals", "sealed_hex", "steps", *(["needs"] if "needs" in case else []))
+        expected = {"replies": [step["reply"] for step in case["steps"]]}
+        yield hold("hold_upload", input, *keys, expected=expected)
     for case in holds["pickups"]:
         steps = [{k: v for k, v in step.items() if k != "reply"} for step in case["steps"]]
         input = case | {"seed": holds["keys"]["recipient"]["secret_seed"], "steps": steps}

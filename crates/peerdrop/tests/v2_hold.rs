@@ -175,6 +175,28 @@ fn a_holder_replies_to_each_request() {
     }
 }
 
+/// As the kit asks it, so that both read a case in the same way.
+#[allow(dead_code)]
+#[path = "../../peerdrop-cli/examples/kit_vectors.rs"]
+mod kit_vectors;
+
+#[test]
+fn a_holder_takes_an_upload() {
+    let all = all();
+    for case in all["uploads"].as_array().unwrap() {
+        let mut asked = case.clone();
+        asked["holder"] = all["keys"]["holder"]["peer_id"].clone();
+        asked["known"] = all["keys"]["sender"]["peer_id"].clone();
+        asked["sealed_hex"] = all["upload_sealed_hex"].clone();
+        let answer = kit_vectors::answer("hold_upload", &asked).unwrap();
+        let steps = case["steps"].as_array().unwrap();
+        assert_eq!(answer["replies"].as_array().unwrap().len(), steps.len());
+        for (step, reply) in steps.iter().zip(answer["replies"].as_array().unwrap()) {
+            assert_eq!(*reply, step["reply"], "{}: {step}", case["name"]);
+        }
+    }
+}
+
 /// Before any offer: whether the file may come, and what is signed instead.
 #[tokio::test]
 async fn a_recipient_replies_to_each_holder() {

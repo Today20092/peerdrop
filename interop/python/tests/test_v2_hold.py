@@ -131,6 +131,17 @@ def test_a_holder_replies_to_each_request(case, tmp_path):
             REPLY.validate(step["reply"])
 
 
+@pytest.mark.parametrize("case", named(ALL["uploads"]))
+def test_a_holder_takes_an_upload(case, tmp_path):
+    given = {k: ALL["keys"][name]["peer_id"] for k, name in (("holder", "holder"), ("known", "sender"))}
+    replies = asyncio.run(hold_room(tmp_path, case | given | {"sealed_hex": ALL["upload_sealed_hex"]}))
+    assert replies == [step["reply"] for step in case["steps"]]
+    for step in case["steps"]:
+        if "message" in step:
+            REQUEST.validate(step["message"])
+            REPLY.validate(step["reply"])
+
+
 @pytest.mark.parametrize("case", named(ALL["pickups"]))
 def test_a_recipient_replies_to_each_request(case, tmp_path):
     replies = asyncio.run(hold_pickup(tmp_path, case | {"seed": ALL["keys"]["recipient"]["secret_seed"]}))

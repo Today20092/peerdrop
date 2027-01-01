@@ -19,7 +19,7 @@ const SLOTS: std::ops::RangeInclusive<u16> = 1..=999;
 /// How often one code can be tried, whoever does it.
 const GUESSES: u8 = 3;
 /// The longest that a code works.
-const LONGEST: Duration = Duration::from_secs(60 * 60);
+pub(super) const LONGEST: Duration = Duration::from_secs(60 * 60);
 /// How long a joiner remembers what it tried: longer than any code works.
 const REMEMBER_MS: u64 = 24 * 60 * 60 * 1000;
 
@@ -81,12 +81,17 @@ impl Code {
         })
     }
 
-    fn generate(slot: u16) -> Self {
+    fn generate(slot: u16, ring: bool) -> Self {
         // 65536 is a whole number of rounds of 2048, so every word is as likely.
         let word = || WORDS[usize::from(u16::from_le_bytes(random())) % WORDS.len()];
+        let number = || u32::from_le_bytes(random()) % u32::from(*SLOTS.end()) + 1;
+        let before = match ring {
+            true => format!("{}-{}-", number(), number()),
+            false => String::new(),
+        };
         Self {
             slot,
-            text: format!("{slot}-{}-{}-{}", word(), word(), word()),
+            text: format!("{before}{slot}-{}-{}-{}", word(), word(), word()),
         }
     }
 
@@ -248,6 +253,19 @@ impl State {
         lifetime: Duration,
         taken: &HashSet<u16>,
     ) -> std::result::Result<Code, CodeError> {
+        let (code, _) = self.open(extension, lifetime, taken, false)?;
+        Ok(code)
+    }
+
+    /// Also gives the time when the code ends. With `ring` it has the numbers
+    /// of §11.12.
+    pub(crate) fn open(
+        &self,
+        extension: &str,
+        lifetime: Duration,
+        taken: &HashSet<u16>,
+        ring: bool,
+    ) -> std::result::Result<(Code, u64), CodeError> {
         let (mut codes, alone) = self.counting()?;
         // Only the slots that hold something are read: there are 999.
         let mut held: HashSet<u16> = HashSet::new();
@@ -267,7 +285,7 @@ impl State {
             return Err(CodeError::NoSlot);
         }
         let pick = u32::from_le_bytes(random()) as usize % free.len();
-        let code = Code::generate(free[pick]);
+        let code = Code::generate(free[pick], ring);
         let slot = Slot {
             extension: extension.to_owned(),
             // Until it is made. A crash meanwhile leaves a code that is over.
@@ -301,7 +319,25 @@ impl State {
             // As slow as it once was, and as good.
             make(self.storage(), &self.codes, slot, &pending);
         }
-        Ok(code)
+        Ok((code, pending.expires_ms))
+    }
+
+    /// Why the code in `slot` that ends at `expires_ms` no longer works.
+    #[cfg(all(feature = "unstable-rendezvous", not(target_family = "wasm")))]
+    pub(crate) fn code_end(
+        &self,
+        slot: u16,
+        expires_ms: u64,
+    ) -> Result<Option<super::rendezvous::CodeEnd>> {
+        use super::rendezvous::CodeEnd;
+
+        let kept: Option<Slot> = self.get(&slot_key(slot))?;
+        Ok(match kept.filter(|kept| kept.expires_ms == expires_ms) {
+            Some(kept) if kept.redeemed => Some(CodeEnd::Used),
+            Some(kept) if kept.guesses >= GUESSES => Some(CodeEnd::Guessed),
+            Some(kept) if kept.expires_ms > now_ms() => None,
+            _ => Some(CodeEnd::RanOut),
+        })
     }
 
     /// Ends every code of `extension` that still works.
@@ -519,7 +555,7 @@ mod tests {
             let typed = typed.as_str().unwrap();
             assert_eq!(Code::parse(typed), Err(BadCode), "{typed:?}");
         }
-        let code = Code::generate(5);
+        let code = Code::generate(5, false);
         assert_eq!(Code::parse(code.expose()), Ok(code.clone()));
         assert_eq!(format!("{code:?}"), "Code(5-***)");
     }
