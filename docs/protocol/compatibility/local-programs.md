@@ -68,7 +68,7 @@ Rules for every app interface major (`peerdrop-app/N`):
 
 ## Three-release window on 0.3.0, 0.3.1 and 0.3.2
 
-On 31 December 2026, the unchanged editor (`interop/local/app.py`, SHA-256
+On 1 January 2027 UTC, the unchanged editor (`interop/local/app.py`, SHA-256
 `654ea948afb7c179ed0590a4615326955f4a6de9d8d50358cddaad09e0b6abd5`) ran in a
 loopback-only Linux namespace against the published x86-64 archives for
 [0.3.0](https://github.com/Today20092/peerdrop/releases/tag/v0.3.0) (oldest
@@ -76,7 +76,7 @@ supported), [0.3.1](https://github.com/Today20092/peerdrop/releases/tag/v0.3.1)
 (previous) and [0.3.2](https://github.com/Today20092/peerdrop/releases/tag/v0.3.2)
 (current). Every download matched both its published `.sha256` file and its
 GitHub release asset digest. The machine-readable record
-[local-programs-2026-12-31.json](trials/local-programs-2026-12-31.json) feeds
+[local-programs-2027-01-01.json](trials/local-programs-2027-01-01.json) feeds
 the [interoperability dashboard](dashboard.md) and directory builder
 (`interop/python/registry.py`) under `local_programs`.
 
@@ -86,7 +86,7 @@ the [interoperability dashboard](dashboard.md) and directory builder
 | Previous | `0.3.1` | `46ed56372b9f` | `fb944c893abb` | 29 |
 | Current | `0.3.2` | `5f48833216c8` | `7797afdff1e9` | 38 |
 
-Summary on contract `737f4b97255a`, wire `/peerdrop/2`, draft `peerdrop-app/1`
+Summary on contract `1642fcb394c6`, wire `/peerdrop/2`, draft `peerdrop-app/1`
 (unsupported, skipped and failed stay separate):
 
 - **15 passed:** `accept`, `decline` and `cancel` on each of `0.3.0`, `0.3.1`
@@ -101,12 +101,18 @@ Summary on contract `737f4b97255a`, wire `/peerdrop/2`, draft `peerdrop-app/1`
   `peerdrop-app/2`, an unknown `required` entry and CLI JSON `v: 2` stopped
   before any offer (`0` prompts); POSIX descriptor passing on Windows and
   browsers remains `unsupported`.
-- **2 skipped:** a stable `peerdrop-app/1` major (awaits the owner's stability
-  decision) and re-running the third-party installed helpers (`localsend` and
-  `sendme`) across the `0.3.x` window (external archives were not fetched in
-  this run; earlier `0.1.0` / `0.2.0` helper runs are in
-  [helpers-upgrade-2026-12-28.json](trials/helpers-upgrade-2026-12-28.json)).
+- **12 passed with installed helpers:** LocalSend 1.19.1 and sendme 0.37.3, each
+  across all six directions between the three releases. The approved helper still
+  worked after the command changed, and its replaced package needed new consent.
+  After its removal, a native send prompted once and saved the file.
+  `acknowledged` from LocalSend is its HTTP answer, never a saved receipt
+  ([runs](trials/helpers-upgrade-2027-01-01.json)).
+- **1 skipped:** a stable `peerdrop-app/1` major (awaits the owner's stability
+  decision).
 - **0 failed.**
+
+The [first run](trials/local-programs-2026-12-31.json), on contract `737f4b97255a`, had the same
+19 driver results. It skipped the helpers.
 
 The unchanged [stdio host tests](../../../interop/python/tests/test_sidecar.py)
 also passed all 6 cross-version lost-receipt swaps across `0.3.0`, `0.3.1` and
@@ -274,8 +280,10 @@ The upgrade command with two builds prints eight outcomes and the build identifi
 With three builds it prints 19 outcomes, then a report on its last line. Save that line
 as `window.json` and read it with
 `uv run --frozen --project interop/python python interop/python/registry.py --local-program window.json --table`.
-The published record adds the archive details and the three cases that the driver cannot
-run: one unsupported binding and two skipped cases. Keep only
+The published record adds the archive details, the helper runs, one unsupported binding
+and one skipped case. `installed` accepts only the pinned command in
+[targets.json](bridges/targets.json) as `CLI`. To use two later releases, change `release` and
+`binary_sha256` under `native` in a temporary copy of the repository and run that copy. Keep only
 complete successful runs. Mark a failed assertion or process exit as failed,
 a missing artifact as skipped and an unavailable binding as unsupported. A partial
 run earns no badge. Compare the recorded `contract_blake3` with the checkout before
