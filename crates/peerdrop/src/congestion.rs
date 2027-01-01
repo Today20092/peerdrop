@@ -55,12 +55,15 @@ impl IdleBbr {
         }
         self.last = now;
         // The watch can notice it a little later than the first packet.
-        if let Some((from, until)) = self.silence
-            && standstill::covers(from, until)
-        {
-            self.silence = None;
-            self.pending = None;
-            self.inner = fresh(now, self.mtu);
+        if let Some((from, until)) = self.silence {
+            if standstill::covers(from, until) {
+                self.silence = None;
+                self.pending = None;
+                self.inner = fresh(now, self.mtu);
+            } else if standstill::may_be(until, now) {
+                // Only the network was silent. Stop asking for each packet.
+                self.silence = None;
+            }
         }
     }
 }

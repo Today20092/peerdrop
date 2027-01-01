@@ -163,10 +163,11 @@ fn wrap(inner: Box<dyn Controller>, now: Instant) -> IdleBbr {
     }
 }
 
-/// One test, as there is one last standstill for the process.
+/// One test, as there is one last standstill for the process. Its time is far
+/// ahead, so that no other test lives through it.
 #[test]
 fn a_standstill_begins_again_and_a_silent_network_does_not() {
-    let start = Instant::now();
+    let start = Instant::now() + Duration::from_secs(3600);
     let rtt = initial_rtt(start);
     let woke = start + RTT + Duration::from_secs(5);
     let window = |cc: &mut dyn Controller| {
@@ -186,6 +187,8 @@ fn a_standstill_begins_again_and_a_silent_network_does_not() {
     assert_eq!(window(&mut *ours), went_on, "only the network was silent");
 
     crate::standstill::note(start + RTT, woke);
+    ours.on_packet_sent(woke, MTU, 11);
+    assert_eq!(ours.window(), ours.initial_window(), "noticed late");
     let mut ours = crate::v2::congestion().build(start, MTU);
     assert_eq!(window(&mut *ours), ours.initial_window());
 }
