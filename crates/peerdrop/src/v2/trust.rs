@@ -67,7 +67,7 @@ fn key(peer: &str) -> String {
 
 /// `peer` as every record and connection spells it. An app may have it in
 /// base32, which iroh reads too.
-fn usual(peer: &str) -> std::result::Result<String, Error> {
+pub(super) fn usual(peer: &str) -> std::result::Result<String, Error> {
     let id: iroh::EndpointId = peer.parse().map_err(|_| Error::Unexpected)?;
     Ok(id.to_string())
 }

@@ -486,15 +486,24 @@ so the Python peer has to ask the system (`statx`) itself.
 
 ### What the random tests check
 
-The models of [the permission rules](../../agents/permission-model-rules.md) get these steps: grant,
-replace, revoke, pause all, unpair, pair again, offer, two offers at once, retry, leave the local
-network, swap the folder, move the clock, restart, and a crash between the count and `accept`. Both
-peers check the same rules, and each rule is tried with a mistake planted in each peer.
+The Rust model makes, replaces, revokes and pauses grants in random order. It unpairs devices
+and pairs them again, sends two offers at once and retries with some or all of the items, even
+a day later. It also swaps the folder, moves the clock, restarts the receiver and simulates a
+crash between the count and `accept`. The Python model is still to come.
+
+The short run uses a fixed seed. The long run also tries leaving the local network. Run it by
+hand with the seed from a failure to replay that round. The nightly workflow separately checks
+that a build without the feature still asks.
+
+```sh
+cargo test --locked -p peerdrop --features unstable-receive-grants --test v2_grant_model
+GRANT_MODEL_SEED=181 cargo test --locked -p peerdrop --features unstable-receive-grants --test v2_grant_model grant_model_long -- --ignored --exact --nocapture
+```
 
 | Rule | What it says | Planted mistake |
 | --- | --- | --- |
 | `only-its-device` | A file without a question comes only from that key, under that pairing, into that folder | The pairing time is not compared |
-| `limits-hold` | No order of steps passes a limit in any 24 hours, unless the clock was set forward | A known `delivery_id` is free whatever it brings. Uses are kept with the grant |
+| `limits-hold` | No order of steps passes a limit in any 24 hours, unless the clock was set forward | A known `delivery_id` is free whatever it brings. A use that counted only some items makes a retry free. Uses are kept with the grant |
 | `else-ask` | What is not covered is asked about. It is never refused or cut because of the grant | An offer over a limit is declined |
 | `ended-stays-ended` | Nothing brings back a grant that was revoked, ended or replaced | Counting writes the grant record |
 | `asked-stays-asked` | A grant never finishes a delivery that a person accepted | The note stays when a person accepts the delivery |
