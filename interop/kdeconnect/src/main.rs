@@ -1,6 +1,7 @@
 //! One disposable peer per network namespace. Never point this at a real network.
 use std::env;
 use std::fs;
+use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
 use std::process::{Command, Stdio};
@@ -10,9 +11,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use openssl::ssl::{Ssl, SslContext, SslFiletype, SslMethod, SslStream, SslVerifyMode};
 use serde_json::{Value, json};
 
-const LOCAL: Ipv4Addr = Ipv4Addr::UNSPECIFIED;
+fn local() -> Ipv4Addr {
+    if env::var_os("TRIAL_EMULATOR").is_some() {
+        Ipv4Addr::LOCALHOST
+    } else {
+        Ipv4Addr::UNSPECIFIED
+    }
+}
 const SHARE: &str = "kdeconnect.share.request";
 const SIZE: usize = 65553;
+const LARGE: usize = 50 * 1024 * 1024;
+type Link = BufReader<SslStream<TcpStream>>;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn packet(input: &mut impl BufRead) -> Result<Value> {
@@ -79,26 +88,29 @@ fn size(p: &Value) -> Option<usize> {
         .or_else(|| value.as_str()?.parse().ok())
 }
 
-fn share_port(p: &Value) -> Option<u16> {
-    if p["type"] != SHARE || p["body"]["filename"] != "kde.bin" || size(p) != Some(SIZE) {
+fn share_port(p: &Value, expected: usize) -> Option<u16> {
+    if p["type"] != SHARE || p["body"]["filename"] != "kde.bin" || size(p) != Some(expected) {
         return None;
     }
     let port = u16::try_from(p["payloadTransferInfo"]["port"].as_u64()?).ok()?;
     (1716..=1764).contains(&port).then_some(port)
 }
 
-fn main() -> Result<()> {
-    let case = env::args().nth(1).unwrap();
-    let id = env::var("TRIAL_ID")?;
-    let listener = TcpListener::bind((LOCAL, 1727))?;
+fn connect(id: &str, pin: Option<&[u8]>) -> Result<Link> {
+    let listener = TcpListener::bind((local(), 1727))?;
     listener.set_nonblocking(true)?;
-    let udp = UdpSocket::bind((LOCAL, 1716))?;
+    let udp = UdpSocket::bind((local(), 1716))?;
+    let target = if local().is_loopback() {
+        ("127.0.0.1", 21716)
+    } else {
+        ("kde", 1716)
+    };
     let identity = json!({"id":0,"type":"kdeconnect.identity","body":{
         "deviceId":id,"deviceName":"Rust Trial","deviceType":"desktop","protocolVersion":8,
         "tcpPort":1727,"incomingCapabilities":[SHARE],"outgoingCapabilities":[SHARE]}});
     println!("Announcing full UDP identity");
     let socket = loop {
-        udp.send_to(format!("{identity}\n").as_bytes(), ("kde", 1716))?;
+        udp.send_to(format!("{identity}\n").as_bytes(), target)?;
         thread::sleep(Duration::from_millis(500));
         match listener.accept() {
             Ok((s, _)) => break s,
@@ -119,9 +131,9 @@ fn main() -> Result<()> {
     } else {
         assert!(body["targetDeviceId"] == id && body["targetProtocolVersion"] == 8);
     }
-    let mut link = BufReader::new(tls(socket, false, None)?);
+    let mut link = BufReader::new(tls(socket, false, pin)?);
     let cert = link.get_ref().ssl().peer_certificate().unwrap();
-    let pin = cert.to_der()?;
+
     let peer = body["deviceId"].as_str().ok_or("missing device ID")?;
     assert!(
         cert.subject_name()
@@ -136,13 +148,61 @@ fn main() -> Result<()> {
             && remote["body"]["deviceId"] == peer
             && remote["body"]["protocolVersion"] == 8
     );
-    println!("TLS identity matched, asking KDE to pair");
-    wait_for(&id, "-l")?;
-    println!("Listed by KDE");
-    let mut request = Command::new("kdeconnect-cli")
-        .args(["-d", &id, "--pair"])
-        .stdout(Stdio::null())
-        .spawn()?;
+    println!("TLS identity matched");
+    Ok(link)
+}
+
+fn verification_key(link: &Link, timestamp: u64) -> Result<String> {
+    let session = link.get_ref().ssl();
+    let mut keys = [
+        session
+            .certificate()
+            .unwrap()
+            .public_key()?
+            .public_key_to_der()?,
+        session
+            .peer_certificate()
+            .unwrap()
+            .public_key()?
+            .public_key_to_der()?,
+    ];
+    keys.sort();
+    let mut digest = openssl::sha::Sha256::new();
+    for key in keys {
+        digest.update(&key);
+    }
+    digest.update(timestamp.to_string().as_bytes());
+    let [a, b, c, d, ..] = digest.finish();
+    Ok(format!("{a:02X}{b:02X}{c:02X}{d:02X}"))
+}
+
+fn main() -> Result<()> {
+    let case = env::args().nth(1).unwrap();
+    let id = env::var("TRIAL_ID")?;
+    let mut link = connect(&id, None)?;
+    let pin = link.get_ref().ssl().peer_certificate().unwrap().to_der()?;
+    let expected = if case.starts_with("large-") {
+        LARGE
+    } else {
+        SIZE
+    };
+    let emulator = local().is_loopback();
+    let request = if emulator {
+        fs::write("ready", [])?;
+        link.get_ref()
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_secs(90)))?;
+        None
+    } else {
+        wait_for(&id, "-l")?;
+        println!("Listed by KDE");
+        Some(
+            Command::new("kdeconnect-cli")
+                .args(["-d", &id, "--pair"])
+                .stdout(Stdio::null())
+                .spawn()?,
+        )
+    };
     let pair = packet(&mut link)?;
     assert!(pair["type"] == "kdeconnect.pair" && pair["body"]["pair"] == true);
     let timestamp = pair["body"]["timestamp"]
@@ -156,18 +216,42 @@ fn main() -> Result<()> {
             .abs_diff(timestamp)
             <= 1800
     );
-    let accept = case != "deny-pair";
+    if emulator {
+        fs::write("expected-key", verification_key(&link, timestamp)?)?;
+        for _ in 0..120 {
+            if fs::exists("verified")? {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        assert!(fs::exists("verified")?, "No Android code match");
+    } else if case == "code" {
+        fs::write("expected-key", verification_key(&link, timestamp)?)?;
+        let status = Command::new("bash").arg("/trial/compare-key.sh").status()?;
+        assert!(status.success(), "verification key comparison failed");
+    }
+    let accept = case != "deny-pair" && case != "code";
     let reply = json!({"id":0,"type":"kdeconnect.pair","body":{"pair":accept}});
     writeln!(link.get_mut(), "{reply}")?;
     println!("Answered pairing request");
-    request.wait()?;
+    if let Some(mut request) = request {
+        request.wait()?;
+    }
     if !accept {
         thread::sleep(Duration::from_secs(1));
+        if emulator {
+            return Ok(());
+        }
         assert!(listed(&id, "-l")? && !listed(&id, "-a")?);
         println!("Pair rejected, still listed but unavailable");
         return Ok(());
     }
-    wait_for(&id, "-a")?;
+    if emulator {
+        fs::write("accepted", [])?;
+        thread::sleep(Duration::from_secs(2));
+    } else {
+        wait_for(&id, "-a")?;
+    }
     println!("Paired");
     for kind in [
         "clipboard",
@@ -177,44 +261,91 @@ fn main() -> Result<()> {
     ] {
         let request = json!({"type":format!("kdeconnect.{kind}"),"body":{"filename":"kde.bin"},
             "payloadSize":SIZE,"payloadTransferInfo":{"port":1741}});
-        assert!(share_port(&request).is_none());
+        assert!(share_port(&request, SIZE).is_none());
     }
     println!("Ignored four synthetic non-share requests");
-    if case == "send" || case == "cut" {
-        let listener = TcpListener::bind((LOCAL, 1741))?;
-        let offer = json!({"id":0,"type":SHARE,"body":{"filename":"rust.bin",
-            "numberOfFiles":1,"totalPayloadSize":SIZE},"payloadSize":SIZE,
-            "payloadTransferInfo":{"port":1741}});
-        writeln!(link.get_mut(), "{offer}")?;
-        println!("Offered file");
-        let socket = listener.accept()?.0;
-        println!("KDE connected to payload listener");
-        let mut data = tls(socket, true, Some(&pin))?;
-        let bytes = fs::read("source")?;
-        assert_eq!(bytes.len(), SIZE);
-        if case == "cut" {
-            data.write_all(&bytes[..4096])?;
-            drop(data);
-            println!("Dropped payload after 4096 bytes");
+    if case == "reconnect" {
+        drop(link);
+        thread::sleep(Duration::from_secs(2));
+        assert!(!listed(&id, "-a")?);
+        link = connect(&id, Some(&pin))?;
+        wait_for(&id, "-a")?;
+        println!("Reconnected with pinned certificate without pairing again");
+        drop(link);
+        thread::sleep(Duration::from_secs(2));
+        assert!(!listed(&id, "-a")?);
+        for file in ["key.pem", "cert.pem"] {
+            fs::rename(file, format!("original-{file}"))?;
+            fs::rename(format!("other-{file}"), file)?;
+        }
+        match connect(&id, Some(&pin)) {
+            Ok(_) => return Err("changed certificate reached encrypted identity".into()),
+            Err(e) if e.is::<openssl::ssl::Error>() => {
+                println!("TLS refused the changed certificate")
+            }
+            Err(e) if e.to_string() == "incomplete control packet" => {
+                println!("Peer closed before encrypted identity with changed certificate")
+            }
+            Err(e) => return Err(e),
+        }
+        assert!(!listed(&id, "-a")?);
+        for file in ["key.pem", "cert.pem"] {
+            fs::rename(format!("original-{file}"), file)?;
+        }
+        thread::sleep(Duration::from_secs(1));
+        link = connect(&id, Some(&pin))?;
+        wait_for(&id, "-a")?;
+        println!("Original certificate still accepted");
+    }
+    if matches!(
+        case.as_str(),
+        "send" | "large-send" | "batch" | "cut" | "reconnect"
+    ) {
+        let listener = TcpListener::bind((local(), 1741))?;
+        let files = if case == "batch" {
+            &["rust.bin", "two.bin", "three.bin"][..]
         } else {
-            data.write_all(&bytes)?;
-            data.shutdown()?;
-            println!("Sent all bytes");
+            &["rust.bin"][..]
+        };
+        for name in files {
+            let offer = json!({"id":0,"type":SHARE,"body":{"filename":name,
+                "numberOfFiles":files.len(),"totalPayloadSize":expected*files.len()},"payloadSize":expected,
+                "payloadTransferInfo":{"port":1741}});
+            writeln!(link.get_mut(), "{offer}")?;
+            println!("Offered file");
+            let mut data = tls(listener.accept()?.0, true, Some(&pin))?;
+            let mut source = File::open(name)?;
+            assert_eq!(source.metadata()?.len(), expected as u64);
+            if case == "cut" {
+                std::io::copy(&mut source.take(4096), &mut data)?;
+                println!("Dropped payload after 4096 bytes");
+            } else {
+                let sent = std::io::copy(&mut source, &mut data)?;
+                assert_eq!(sent, expected as u64);
+                data.shutdown()?;
+                println!("Sent {sent} bytes");
+            }
         }
         thread::sleep(Duration::from_secs(3));
     } else {
-        let path = env::current_dir()?.join("kde.bin");
-        let mut upload = Command::new("kdeconnect-cli")
-            .args(["-d", &id, "--share"])
-            .arg(path)
-            .stdout(Stdio::null())
-            .spawn()?;
+        let upload = if emulator {
+            None
+        } else {
+            let path = env::current_dir()?.join("kde.bin");
+            Some(
+                Command::new("kdeconnect-cli")
+                    .args(["-d", &id, "--share"])
+                    .arg(path)
+                    .stdout(Stdio::null())
+                    .spawn()?,
+            )
+        };
         let port = loop {
             let p = packet(&mut link)?;
             if p["type"] == "kdeconnect.pair" {
                 return Err("pair changed".into());
             }
-            if let Some(port) = share_port(&p) {
+            if let Some(port) = share_port(&p, expected) {
                 break port;
             }
             if p["type"] == SHARE {
@@ -231,14 +362,29 @@ fn main() -> Result<()> {
             thread::sleep(Duration::from_secs(2));
         } else {
             println!("Fetching payload");
-            let mut data = tls(TcpStream::connect(("kde", port))?, false, Some(&pin))?;
-            let mut bytes = [0; SIZE];
-            data.read_exact(&mut bytes)?;
-            fs::write("received", bytes)?;
-            println!("Received all bytes");
+            let target = if emulator {
+                let forward = Command::new("adb")
+                    .args(["forward", "tcp:0", &format!("tcp:{port}")])
+                    .output()?;
+                assert!(forward.status.success());
+                (
+                    "127.0.0.1",
+                    std::str::from_utf8(&forward.stdout)?.trim().parse()?,
+                )
+            } else {
+                ("kde", port)
+            };
+            let data = tls(TcpStream::connect(target)?, false, Some(&pin))?;
+            let mut out = File::create("partial")?;
+            let n = std::io::copy(&mut data.take(expected as u64), &mut out)?;
+            assert_eq!(n, expected as u64);
+            fs::rename("partial", "received")?;
+            println!("Received {n} bytes");
         }
-        let _ = upload.kill();
-        upload.wait()?;
+        if let Some(mut upload) = upload {
+            let _ = upload.kill();
+            upload.wait()?;
+        }
     }
     Ok(())
 }

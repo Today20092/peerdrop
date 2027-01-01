@@ -13,7 +13,7 @@ EOF
   trap 'docker image rm "$image" >/dev/null' EXIT
   docker run --rm --network none "$image" dpkg-query -W kdeconnect
   pids=()
-  for case in deny-pair send receive deny-file cut; do
+  for case in deny-pair send receive deny-file cut code reconnect batch large-send large-receive; do
     bash run.sh "$case" "$image" 2>&1 | sed "s/^/[$case] /" &
     pids+=("$!")
   done
@@ -27,11 +27,11 @@ if [[ $# == 2 ]]; then
   docker network create --internal "$name" >/dev/null
   trap 'docker rm -f "$name" >/dev/null; docker volume rm "$name" >/dev/null; docker network rm "$name" >/dev/null' EXIT
   # Share the private session bus for kdeconnect-cli. File transfers go over TCP.
-  opts=(--network "$name" --env DBUS_SESSION_BUS_ADDRESS=unix:path=/bus/session
+  opts=(--env "CASE=$1" --network "$name" --env DBUS_SESSION_BUS_ADDRESS=unix:path=/bus/session
         -v "$name:/bus" -v "$PWD:/trial:ro")
   docker run -d --name "$name" --network-alias kde "${opts[@]}" "$2" \
-    timeout 70 xvfb-run -a bash /trial/run.sh daemon >/dev/null
-  docker run --rm "${opts[@]}" "$2" timeout 45 bash /trial/run.sh "$1" || {
+    timeout 105 xvfb-run -a bash /trial/run.sh daemon >/dev/null
+  docker run --rm "${opts[@]}" "$2" timeout 85 bash /trial/run.sh "$1" || {
     docker logs "$name"
     docker exec "$name" bash -c 'grep -Eio "invalid|missing|ignored|error|fail(ed|ure)?|identity|pairing|timeout|network|deviceId|deviceName|deviceType|protocolVersion|certificate" daemon.log | sort | uniq -c'
     exit 1
@@ -42,17 +42,20 @@ fi
 
 umask 077
 export XDG_RUNTIME_DIR=$(mktemp -d)
+size=65553
+if [[ $CASE == large-* ]]; then size=52428800; fi
 case $1 in
   daemon)
     mkdir -p Downloads .config
     echo 'XDG_DOWNLOAD_DIR="$HOME/Downloads"' > .config/user-dirs.dirs
     dbus-daemon --session --fork --address="$DBUS_SESSION_BUS_ADDRESS"
-    head -c 65553 /dev/urandom > kde.bin
+    head -c "$size" /dev/urandom > kde.bin
     sha256sum < kde.bin > /bus/kde.sha
     exec kdeconnectd > daemon.log 2>&1 ;;
-  check-send)
-    test "$(sha256sum < Downloads/rust.bin)" = "$(cat /bus/expected)"
-    echo 'SHA-256 matched for 65553 bytes'
+  check-send|check-large-send|check-reconnect|check-batch)
+    cd Downloads
+    sha256sum --status -c /bus/expected
+    echo "SHA-256 matched for $(wc -l < /bus/expected) file(s) of $size bytes"
     exit ;;
   check-*)
     echo "Download entries: $(find Downloads -type f | wc -l)"
@@ -67,14 +70,20 @@ export QT_QPA_PLATFORM=offscreen
 export TRIAL_ID=$(openssl rand -hex 16)
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/O=KDE/OU=KDE Connect/CN=$TRIAL_ID" \
   -keyout key.pem -out cert.pem 2>/dev/null
-head -c 65553 /dev/urandom > source
-sha256sum < source > /bus/expected
+if [[ $CASE == reconnect ]]; then
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/O=KDE/OU=KDE Connect/CN=$TRIAL_ID" \
+    -keyout other-key.pem -out other-cert.pem 2>/dev/null
+fi
+files=(rust.bin)
+if [[ $CASE == batch ]]; then files+=(two.bin three.bin); fi
+for name in "${files[@]}"; do head -c "$size" /dev/urandom > "$name"; done
+sha256sum "${files[@]}" > /bus/expected
 touch kde.bin
 sleep 2
 /trial/target/release/kdeconnect-trial "$1"
-if [[ $1 == receive ]]; then
+if [[ $1 == *receive ]]; then
   test "$(sha256sum < received)" = "$(cat /bus/kde.sha)"
-  echo 'SHA-256 matched for 65553 bytes'
+  echo "SHA-256 matched for $size bytes"
 else
   test ! -e received
 fi

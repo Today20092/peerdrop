@@ -1,0 +1,42 @@
+name: KDE Connect trial
+on:
+  push:
+    branches: [test/kdeconnect-564]
+    paths: ['interop/kdeconnect/**', '.github/workflows/kdeconnect-trial.yml']
+permissions:
+  contents: read
+concurrency:
+  group: kdeconnect-trial-564
+  cancel-in-progress: true
+jobs:
+  trial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: interop/kdeconnect
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build standalone peer
+        run: |
+          cargo fmt --check
+          bash -n run.sh
+          bash -n compare-key.sh
+          bash -n verify-apk.sh
+          bash -n android-ready.sh
+          cargo build --locked --release
+          stat -c 'binary bytes %s' target/release/kdeconnect-trial
+          du -sb target
+          cargo tree --locked -e normal,build --prefix none --format '{p}' | sed 's/ (\*)$//' | sort -u | wc -l
+      - name: Linux exchanges and F-Droid package
+        run: |
+          bash verify-apk.sh "$RUNNER_TEMP/kde.apk" &
+          apk=$!
+          status=0
+          bash run.sh || status=1
+          wait "$apk" || status=1
+          exit "$status"
+      - if: always()
+        run: rm -rf -- target "$RUNNER_TEMP/kde.apk"

@@ -56,9 +56,9 @@ pairing traffic until approved. Compare the same eight hex digits on both screen
 accepting, then pin the certificate. The [v8 reference](https://invent.kde.org/network/kdeconnect-meta/-/blob/master/protocol.md#device-pairing)
 uses the beginning of SHA-256 over both alphabetically sorted TLS public keys followed
 by the request timestamp in decimal. Reject requests over 30 minutes off the local clock.
-This isolated run scripted consent and
-checked the payload certificate against the control certificate. It did not verify prompts,
-the displayed digits or trust across reconnects.
+The first run scripted consent and checked the payload certificate against the control
+certificate. The follow-up computes eight digits from sorted DER public keys and reads
+the desktop device's D-Bus interface during pairing. Neither value goes into logs.
 
 A file share has no receipt for the complete bytes or a committed file. A successful write
 is `Unconfirmed`. A digest checked by the harness is separate evidence, unavailable to a
@@ -81,9 +81,44 @@ each peer, Xvfb and a private D-Bus session. The Rust side invokes `kdeconnect-c
 that bus. Only the bus socket and SHA-256 results cross the shared volume. Both peers
 use fixed test paths. Never run the binary on a real network.
 
-The stripped Linux x86-64 trial binary was 589,936 bytes. It links system OpenSSL
+The first stripped Linux x86-64 trial binary was 589,936 bytes. It links system OpenSSL
 dynamically. Two direct Rust dependencies (`openssl` and `serde_json`), 22 dependency versions
 in the Linux build including transitive and build dependencies. No new PeerDrop dependency.
 
-We did not test **Android**, GSConnect, separate physical devices, broadcast discovery,
-mDNS, reconnection, protocol 7, multiple or large files or real user prompts.
+## Extended trial
+
+[PR #572](https://github.com/Today20092/peerdrop/pull/572) records the results by commit.
+The follow-up adds a 50 MiB file each way, three files in one Rust offer group, the code
+comparison and a reconnect with the same certificate. It then tries another certificate
+for the same name and ID, restores the original certificate and checks a file again.
+
+For an adapter, first reuse the LocalSend crate's TLS choices (rustls 0.23, tokio-rustls
+0.26, ring and rcgen). Verify both TLS roles with self-signed certificates, proof of key
+ownership and the paired certificate pinned on every channel. Then add explicit pairing
+and storage consent, bounded streaming through PeerDrop sources and destinations, per-file
+cancellation and cleanup. Measure the added size in a real consuming app before release.
+
+## Android test plan (not run)
+
+On the runner, `bash verify-apk.sh "$RUNNER_TEMP/kde.apk"` checks F-Droid's signed
+[entry and index](https://f-droid.org/en/docs/All_our_APIs/) against the [repository
+certificate](https://f-droid.org/en/docs/Release_Channels_and_Signing_Keys/), then checks
+the APK digest and Android signer for `org.kde.kdeconnect_tp` 1.37.8 (13708).
+
+`android-ready.sh` stages one case on a fresh Actions KVM emulator (API 35 planned).
+It installs the verified APK and stages generated data. UDP forwarding replaces broadcast
+discovery and TCP forwarding for a download bypasses direct inbound reachability.
+The script needs a separate UI driver. It cannot approve its own code comparison.
+
+1. Open KDE Connect, dismiss onboarding and decline unrelated access. Allow only file
+   access required for Downloads. On the devices screen choose **Rust Trial**.
+2. Tap **Request pairing**. Read the eight digits and compare privately with
+   `expected-key` in the run directory. Stop on mismatch. Create `verified` only on
+   equality. Check the unpaired screen for `deny-pair`, the paired screen otherwise.
+3. For `receive`, `large-receive` and `deny-file`, tap **Send files**, choose Downloads
+   and select the generated `kde.bin`. For `send`, `large-send`, `batch` and `cut`, accept
+   a save prompt if shown. Check the files without opening them. Unpair between cases.
+
+Still needed on real hardware: discovery on Wi-Fi, both pairing displays, background
+transfers under battery restrictions, permission prompts and storage behavior. GSConnect,
+protocol 7 and mDNS were outside the trial.

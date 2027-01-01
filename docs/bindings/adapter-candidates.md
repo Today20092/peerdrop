@@ -3,7 +3,8 @@
 Next trials:
 
 1. **KDE Connect.** [The Linux trial](../../interop/kdeconnect/README.md) found gaps in
-   the written protocol and the MIT Rust library. Check pairing and file sharing on Android.
+   the written protocol and the MIT Rust library. [Check the pairing digits and file
+   transfers on Android](../../interop/kdeconnect/README.md#android-test-plan-not-run).
 2. **Quick Share.** It reaches the most people, as Android has it built in. Google publishes
    [message definitions](https://github.com/google/nearby/blob/main/sharing/proto/wire_format.proto).
    It is second because the trial still relies on reverse-engineered behaviour and needs a real phone.
