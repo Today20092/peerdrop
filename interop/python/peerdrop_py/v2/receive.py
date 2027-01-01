@@ -581,6 +581,7 @@ class Serving:
             if isinstance(grant, Running):
                 running, covered = grant, replace(answering, root=grant.folder.root, grant=grant)
                 try:
+                    peer._retry(self.from_id, delivery, known, grant=True)
                     reason = await self._receive(covered, take, first)
                     if reason != "storage_full":
                         return reason
@@ -622,7 +623,7 @@ class Serving:
                 return "user_declined"
         if not root.exists():
             root.mkdir(parents=True, exist_ok=True)
-        peer._by_person(self.from_id, delivery, known)
+        peer._retry(self.from_id, delivery, known)
         return await self._receive(answering, take, first)
 
     def _may_be_granted(self, token) -> bool:

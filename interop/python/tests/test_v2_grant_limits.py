@@ -335,6 +335,22 @@ def head(*marks, place="none", **more):
     return {"place": place, "items": {str(n): [mark, None] for n, mark in enumerate(marks)}} | more
 
 
+@pytest.mark.parametrize("limit", [{"max_uses": 1}, {"max_total_bytes": 5}])
+def test_two_processes_cannot_spend_the_last_allowance_twice(tmp_path, limit):
+    record = {"max_uses": None} | limit
+    items = [{"kind": "file", "id": "a", "size": 5}]
+    one, two = peer.Peer.__new__(peer.Peer), peer.Peer.__new__(peer.Peer)
+    for owner in (one, two):
+        owner.store, owner._uses_held, owner._bytes_held = peer.Store(tmp_path), {}, {}
+    one.store.append("tokens", "t", record)
+    with one._use("t", record, "p", "first", items) as first:
+        with two._use("t", record, "p", "second", items) as second:
+            first()
+            with pytest.raises(rules.Declined, match="token_used_up"):
+                second()
+    assert one._spent("t")[1].keys() == {("p", "first")}
+
+
 @pytest.mark.parametrize("when", ["while the person thinks", "just before the write"])
 def test_a_delivery_that_another_process_took_is_busy(tmp_path, monkeypatch, when):
     async def go():
@@ -378,4 +394,35 @@ def test_a_record_that_two_processes_began_can_be_read(tmp_path, second, saved):
         store.append("deliveries", ["p", "d"], line)
     known, results = one._remembered("p", "d")
     assert results.keys() == saved
+    assert known.pop("unclear", set()) == {"0", "1"} - saved
     assert known == head("a", "b", by="person")  # no grant finishes what a person was asked about
+
+
+def test_a_grant_cannot_replace_a_person_in_a_duplicate_record(tmp_path):
+    one = peer.Peer.__new__(peer.Peer)
+    one.store = peer.Store(tmp_path)
+    for line in (head("a"), head("a", by="grant")):
+        one.store.append("deliveries", ["p", "d"], line)
+    known, _ = one._remembered("p", "d")
+    assert known.get("by", "person") == "person"
+
+
+def test_a_retry_resolves_an_ambiguous_item_once(tmp_path):
+    async def go():
+        async with paired(tmp_path) as (host, guest):
+            delivery = "0" * 32
+            key = [guest.peer.id, delivery]
+            item = {"id": "text", "kind": "file", "path": "message.txt", "size": 5}
+            for mark in (rules.item_digest(item), "other"):
+                host.peer.store.append("deliveries", key, {"place": "none", "items": {"text": [mark, None]}})
+            host.peer.store.append("deliveries", key, {"id": "text", "status": "saved"})
+            before = host.peer.store.read("deliveries", key)
+            changed = await push(guest.peer, host.link, text="changed", delivery=delivery)
+            assert changed.get("declined") == "delivery_conflict"
+            assert host.peer.store.read("deliveries", key) == before
+            for _ in range(2):
+                result = await push(guest.peer, host.link, text="first", delivery=delivery, digests=True)
+                assert result["items"][0]["status"] == "saved"
+            assert len(host.asked) == len(stored(host)) == 1
+
+    run(go())

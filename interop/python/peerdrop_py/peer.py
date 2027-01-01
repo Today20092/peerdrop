@@ -1058,38 +1058,48 @@ class Peer:
             yield lambda accepted=None: None
             return
         held = self._uses_held.setdefault(token, Counter())
-        folded, uses = self._spent(token)
-        if limit is not None and key not in uses.keys() | held.keys():
-            if folded["uses"] + len(uses) >= limit:
-                raise Declined("token_used_up")
-            if folded["uses"] + len(uses.keys() | held.keys()) >= limit:
-                raise Declined("busy")
-        sizes, reserved = {}, 0
-        if budget is not None:
+
+        def charge(accepted=None, *, reserving=False):
+            """What this delivery still owes. Another process may spend while the person decides."""
+            folded, uses = self._spent(token)
+            if limit is not None and key not in uses:
+                if folded["uses"] + len(uses) >= limit:
+                    raise Declined("token_used_up")
+                if reserving and key not in held and folded["uses"] + len(uses.keys() | held.keys()) >= limit:
+                    raise Declined("busy")
+            sizes, needed = {}, 0
+            if budget is None:
+                return key not in uses, sizes, needed
+            selected = None if accepted is None else set(accepted)
             total = folded["bytes"] + sum(sum(paid.values()) for paid in uses.values())
             paid = uses.get(key, {})
             for item in items:
+                if selected is not None and item["id"] not in selected:
+                    continue
                 if item["kind"] == "file" and "size" not in item and not paid.get(item["id"]):
-                    reserved += 1  # hold its first byte during consent, then count as it arrives
+                    needed += 1  # hold its first byte during consent, then count as it arrives
                 if item["id"] in paid:
                     continue
                 sizes[item["id"]] = item.get("size", 0)
-            reserved += sum(sizes.values())
-            if total + reserved > budget:
+            needed += sum(sizes.values())
+            if total + needed > budget:
                 raise Declined("token_used_up")
-            if total + reserved + self._bytes_held.get(token, 0) > budget:
+            if reserving and total + needed + self._bytes_held.get(token, 0) > budget:
                 raise Declined("busy")
+            return key not in uses, sizes, needed
+
+        _, _, reserved = charge(reserving=True)
         self._bytes_held[token] = self._bytes_held.get(token, 0) + reserved
         held[key] += 1
 
         def spend(accepted=None):
             nonlocal reserved
-            selected = sizes if accepted is None else {i: sizes[i] for i in accepted if i in sizes}
             with self.store.lock:
                 if not self.store.read("tokens", token):
                     raise Declined("token_invalid")  # revoked meanwhile
-                if key not in self._spent(token)[1] or selected:
-                    self._note_use(token, key, selected)
+                new, sizes, _ = charge(accepted)
+                if new or sizes:
+                    self._note_use(token, key, sizes)
             self._bytes_held[token] -= reserved
             reserved = 0
 
@@ -1152,7 +1162,11 @@ class Peer:
                 # fixes the items (v2 §9.4). What the two say of an item in different ways proves nothing.
                 same = line["place"] == lines[0]["place"]
                 unclear |= {id for id, mark in firsts.items() if not same or line["items"].get(id) != mark}
-                lines[0]["by"] = line.get("by", "person")
+                if line.get("by") != "grant" or lines[0].get("by") != "grant":
+                    lines[0]["by"] = "person"
+                continue
+            if "retry" in line:
+                unclear.clear()
                 continue
             if "by" in line:
                 lines[0]["by"] = line["by"]
@@ -1166,6 +1180,8 @@ class Peer:
                 lines[0].setdefault("dropped", set()).add(line["id"])
             if results.get(line["id"], {}).get("status") not in FINAL:
                 results[line["id"]] = line
+        if unclear:
+            lines[0]["unclear"] = unclear
         return lines[0], results
 
     @staticmethod
@@ -1181,10 +1197,12 @@ class Peer:
             for first, (digest, b3) in zip(firsts.values(), marks.values())
         )
 
-    def _by_person(self, peer, delivery, known):
-        """A person accepts this delivery, so that no receive grant ever finishes it. On disk before it
-        returns: without this line a grant could bring what the person left out."""
-        if known.get("by") == "grant":
+    def _retry(self, peer, delivery, known, *, grant=False):
+        """A retry matches only the first offer. Its results count even if old ones were ambiguous."""
+        if known.get("unclear"):
+            self.store.append("deliveries", [peer, delivery], {"retry": True})
+        # Remember a person's acceptance before returning, so no grant brings what they left out.
+        if not grant and known.get("by") == "grant":
             self.store.append("deliveries", [peer, delivery], {"by": "person"})
             with open(self.store.file("deliveries", [peer, delivery]), "rb+") as f:
                 os.fsync(f.fileno())
@@ -1351,6 +1369,8 @@ class Peer:
             if wanted:
                 if not known:
                     self._remember(peer, delivery, place, marks)
+                else:
+                    self._retry(peer, delivery, known)
                 spend()
                 await control.send({"type": "accept", "transfer_id": transfer, "items": accept})
                 with_path = [i for i in wanted if "path" in i]

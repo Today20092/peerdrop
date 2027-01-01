@@ -268,7 +268,7 @@ class Taking:
             return "storage_full"
         if reason := await self._ask(bool(known)):
             return reason
-        peer._by_person(*self.delivery, known)
+        peer._retry(*self.delivery, known)
         if known:
             await self._look()
         held = {self.id: self.size - self._here()}
