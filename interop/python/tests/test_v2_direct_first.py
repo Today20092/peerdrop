@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -19,7 +20,7 @@ class Clock:
     """The elapsed time that a holder counts, which these tests move on."""
 
     def __init__(self, monkeypatch):
-        self.at = 1000.0
+        self.at = time.monotonic() // 1  # `upload` reads the real one; whole, so that adding 60 is exact
         monkeypatch.setattr(room, "time", SimpleNamespace(monotonic=lambda: self.at))
 
 
