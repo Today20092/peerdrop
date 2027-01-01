@@ -990,6 +990,21 @@ mod tests {
         assert_eq!(set_back[0].signed_ms, start + DAY);
     }
 
+    /// Else a clock that was ahead for a moment keeps a sender's held files away
+    /// for as long as it was ahead. The Python peer asks again (#169).
+    #[test]
+    #[cfg(not(target_family = "wasm"))]
+    fn noes_from_a_clock_that_was_ahead_bring_no_quiet_now() {
+        let state = State::new(Memory::default());
+        let (now, ahead) = (now_ms(), 2 * DAY);
+        for n in 0..3 {
+            state.note_declined(&id(S), now + ahead + n).unwrap();
+        }
+        assert!(state.declines_much(&id(S), now + ahead + 3).unwrap());
+        // The clock is right again.
+        assert!(!state.declines_much(&id(S), now).unwrap());
+    }
+
     #[test]
     fn a_later_end_is_signed_at_once() {
         let state = State::new(Memory::default());

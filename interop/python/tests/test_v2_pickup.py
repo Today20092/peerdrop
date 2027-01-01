@@ -981,6 +981,28 @@ def test_it_looks_for_old_records_once_an_hour(shown):
     assert not kept.result(S, "old")
 
 
+def test_a_clock_that_ran_ahead_once_signs_no_second_result(shown):
+    """A pair of sender and `hold_id` gets one result ("At R"). Here the person said no, the clock then
+    showed a day more than 30 days after the deadline while another file was bound, and was set right."""
+    shown.peer.trust.pin(H, [], "a holder")
+
+    def verified(request):
+        evidence = {k: request[k] for k in ("proof", "envelope")}
+        return seal.verify(R, H, request["hold_id"], S, request["permission"], evidence)
+
+    def reply(request, at=0):
+        return asyncio.run(shown.peer.pickups.answer(request, H, "192.0.2.1", lambda: shown.now + at))[0]
+
+    request, other = shown.request("p", days=1), shown.request("other", days=60)
+    assert reply(request)["state"] == "ready"
+    first = shown.peer.pickups._settle(verified(request), "declined", shown.now)
+    assert reply(request)["result"] == first
+    assert reply(other, 32 * DAY)["state"] == "ready"
+    shown.peer.pickups._settle(verified(other), "declined", shown.now + 32 * DAY)
+    again = reply(request)
+    assert again is None or again.get("result") == first  # not `ready`: a second result would follow
+
+
 # --- Several processes on one home ---
 
 ROUNDS, PROCESSES = 6, 4
