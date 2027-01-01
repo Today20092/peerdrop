@@ -686,6 +686,12 @@ impl Allowance {
     }
 }
 
+/// Prefer times up to now over future times left by a clock correction.
+/// shortcut: timestamps can overlap after a reset, store write order if exact ordering is needed.
+fn when(touched_ms: u64, now: u64) -> (bool, u64) {
+    (touched_ms <= now, touched_ms)
+}
+
 /// What an item counts for; `None` if nobody knows yet.
 fn size(item: &Item) -> Option<u64> {
     match item.kind {
@@ -1032,6 +1038,7 @@ impl State {
     /// may not know the delivery's id (§3.4).
     pub(crate) fn unanswered(&self, token: &str, peer: &str) -> Result<Option<Record>> {
         let mut last: Option<Record> = None;
+        let now = crate::now_ms();
         for key in self.storage().list("gave-")? {
             let Some(record) = self.read_record(&key)? else {
                 continue;
@@ -1040,7 +1047,7 @@ impl State {
             if ours
                 && last
                     .as_ref()
-                    .is_none_or(|l| l.touched_ms < record.touched_ms)
+                    .is_none_or(|l| when(l.touched_ms, now) < when(record.touched_ms, now))
             {
                 last = Some(record);
             }
@@ -1093,12 +1100,16 @@ impl State {
                     old.push((touched.map_or(0, |r| r.touched_ms), key));
                 }
             }
-            old.sort_unstable_by(|a, b| b.cmp(a));
-            let limit = crate::now_ms().saturating_sub(KEEP_MS);
-            for (n, (touched, key)) in old.into_iter().enumerate() {
-                if n >= KEEP || touched < limit {
+            let now = crate::now_ms();
+            old.sort_unstable_by(|a, b| (when(b.0, now), &b.1).cmp(&(when(a.0, now), &a.1)));
+            let limit = now.saturating_sub(KEEP_MS);
+            let mut kept = 0;
+            for (touched, key) in old {
+                if touched < limit || kept >= KEEP {
                     self.storage().remove(&Key(key.clone()).intents())?;
                     self.storage().remove(&key)?;
+                } else {
+                    kept += 1;
                 }
             }
         }
@@ -1485,14 +1496,14 @@ mod tests {
             .journal(&key, "p", "asked about", &items, None)
             .unwrap();
         first.note(&ItemResult::new("1", Status::Saved)).unwrap();
+        // Old enough to be forgotten if the running attempt did not protect it.
+        first.record.touched_ms = 1;
+        state.put(&key.0, &first.record).unwrap();
         let turn = state.attempt(&key, Duration::ZERO, None).await.unwrap();
         for n in 0..KEEP + 60 {
             let id = format!("d{n}");
             let key = Key::new(Side::Receiver, "p", &id);
-            let mut other = state.journal(&key, "p", &id, &items, None).unwrap();
-            // Newer, whatever the clock says.
-            other.record.touched_ms += 1000;
-            state.put(&key.0, &other.record).unwrap();
+            state.journal(&key, "p", &id, &items, None).unwrap();
         }
         let retried = state
             .journal(&key, "p", "asked about", &items, None)
@@ -1672,5 +1683,67 @@ mod tests {
                 .flatten()
                 .all(|e| e.path().extension().is_none_or(|ext| ext != "tmp"))
         );
+    }
+
+    /// Puts `n` deliveries into the store as a clock an hour ahead left them.
+    fn from_a_fast_clock(state: &Arc<State>, side: Side, n: usize, scope: Option<&str>) {
+        for n in 0..n {
+            let id = format!("early-{n}");
+            let key = Key::new(side, "p", &id);
+            let items = [file("1", "a")];
+            let mut early = state
+                .journal(&key, "p", &id, &items, scope.map(Into::into))
+                .unwrap();
+            early.record.touched_ms += 60 * 60 * 1000;
+            early.record.answered = true;
+            state.put(&key.0, &early.record).unwrap();
+        }
+    }
+
+    #[test]
+    fn expired_deliveries_leave_room_for_those_from_a_fast_clock() {
+        let state = Arc::new(State::new(Memory::default()));
+        let items = [file("1", "a")];
+        for n in 0..KEEP {
+            let id = format!("expired-{n}");
+            let key = Key::new(Side::Receiver, "p", &id);
+            let mut old = state.journal(&key, "p", &id, &items, None).unwrap();
+            old.record.touched_ms = 1;
+            state.put(&key.0, &old.record).unwrap();
+        }
+        from_a_fast_clock(&state, Side::Receiver, 50, None);
+        state.prune().unwrap();
+        assert_eq!(state.storage().list("got-").unwrap().len(), 50);
+    }
+
+    #[test]
+    fn a_clock_set_back_does_not_forget_the_newest_delivery() {
+        let state = Arc::new(State::new(Memory::default()));
+        from_a_fast_clock(&state, Side::Receiver, KEEP + 50, None);
+        let items = [file("1", "a")];
+        let mut last = None;
+        for n in 0..60 {
+            let id = format!("new-{n}");
+            let key = Key::new(Side::Receiver, "p", &id);
+            state.journal(&key, "p", &id, &items, None).unwrap();
+            if let Some(last) = last.replace(key) {
+                assert!(state.record(&last).unwrap().is_some(), "before {id}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_clock_set_back_does_not_hide_an_unanswered_delivery() {
+        let state = Arc::new(State::new(Memory::default()));
+        from_a_fast_clock(&state, Side::Sender, 1, Some("token"));
+        let key = Key::new(Side::Sender, "p", "new");
+        let items = [file("1", "a")];
+        drop(
+            state
+                .journal(&key, "p", "new", &items, Some("token".into()))
+                .unwrap(),
+        );
+        let found = state.unanswered("token", "p").unwrap();
+        assert_eq!(found.map(|r| r.delivery).as_deref(), Some("new"));
     }
 }
