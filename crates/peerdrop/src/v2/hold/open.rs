@@ -137,8 +137,12 @@ impl State {
     }
 
     /// An error if it can't be read. Hold `peers`.
-    fn forgotten(&self) -> Result<u64> {
-        Ok(self.get(FORGOTTEN)?.unwrap_or(0))
+    pub(super) fn forgotten(&self) -> Result<u64> {
+        match self.get(FORGOTTEN)? {
+            None => Ok(0),
+            Some(at @ 1..=super::MAX_INT) => Ok(at),
+            Some(_) => Err(StateError::new(Invalid)),
+        }
     }
 
     /// Forgets the placements whose deadline is 30 days over, at most once an

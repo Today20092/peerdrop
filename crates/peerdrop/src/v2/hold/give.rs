@@ -608,11 +608,11 @@ impl State {
         // Never more than `DECLINES` are kept.
         let times = book.declined.get(sender).filter(|t| t.len() == DECLINES);
         Ok(times.is_some_and(|t| {
-            let (first, last) = (t[0], t[DECLINES - 1]);
-            // A time further ahead is from a clock that was wrong.
-            last.saturating_sub(first) < DAY_MS
-                && last <= now_ms.saturating_add(MAX_AHEAD_MS)
-                && now_ms.saturating_sub(last) < DAY_MS
+            // The clock can move back between refusals.
+            let latest = *t.iter().max().unwrap();
+            latest - t.iter().min().unwrap() < DAY_MS
+                && latest <= now_ms.saturating_add(MAX_AHEAD_MS)
+                && now_ms.saturating_sub(t[DECLINES - 1]) < DAY_MS
         }))
     }
 
@@ -1009,6 +1009,11 @@ mod tests {
         assert!(!state.declines_much(&id(S), now).unwrap());
         // Nor do they count with the next one.
         state.note_declined(&id(S), now).unwrap();
+        assert!(!state.declines_much(&id(S), now).unwrap());
+        // The clock went back in steps. Only the middle refusal is too far ahead.
+        state.note_declined(&id(S), now + MAX_AHEAD_MS + 1).unwrap();
+        state.note_declined(&id(S), now + 1).unwrap();
+        assert!(state.declines_much(&id(S), now + 1).unwrap());
         assert!(!state.declines_much(&id(S), now).unwrap());
     }
 

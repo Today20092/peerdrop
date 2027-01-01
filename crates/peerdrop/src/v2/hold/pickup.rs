@@ -167,6 +167,13 @@ impl State {
         if let Some(result) = record.result {
             return Ok(result);
         }
+        // Another process may have signed and forgotten it while we checked the file.
+        if outcome == Outcome::Saved
+            && record.original.is_none()
+            && v.ctx.expires_at_ms <= self.forgotten()?
+        {
+            return Err(StateError::new(Invalid));
+        }
         let held = Held {
             hold_id: &v.ctx.hold_id,
             recipient: &v.p.recipient,
@@ -245,7 +252,7 @@ impl State {
         let _peers = self.alone()?;
         let now = clock();
         let known = v.record(self)?;
-        if saved {
+        if saved && known.1.original.is_some() {
             return ended(self.end_accepted(key, &v, known, Outcome::Saved, now)?);
         }
         let Ok(private) = v.current(self, now) else {
@@ -904,9 +911,7 @@ impl Hub {
 mod tests {
     use super::*;
 
-    /// Else a sender could fill this disk with results for a permission that is gone.
-    #[tokio::test]
-    async fn a_sender_gets_only_so_many_results_in_an_hour() {
+    fn presented() -> (Arc<State>, SecretKey, HoldMessage, String, u64) {
         const ALL: &str = include_str!("../../../../../docs/protocol/fixtures/hold-v2.json");
         let all: serde_json::Value = serde_json::from_str(ALL).unwrap();
         let seed = all["keys"]["recipient"]["secret_seed"].as_str().unwrap();
@@ -920,18 +925,24 @@ mod tests {
             step["from"].as_str().unwrap(),
             step["now_ms"].as_u64().unwrap(),
         );
-        let sender = asked.sender.clone().unwrap();
-
         let state = Arc::new(State::new(Memory::default()));
-        for id in [from, &sender] {
+        for id in [from, asked.sender.as_deref().unwrap()] {
             let link = crate::link::Link::new(id.into(), crate::link::Mode::Push);
             state.import_paired(link, id, 1).unwrap();
         }
+        (state, key, asked, from.to_owned(), now)
+    }
+
+    /// Else a sender could fill this disk with results for a permission that is gone.
+    #[tokio::test]
+    async fn a_sender_gets_only_so_many_results_in_an_hour() {
+        let (state, key, asked, from, now) = presented();
+        let sender = asked.sender.clone().unwrap();
         let mut full = Counted::default();
         assert!((0..PLACEMENTS).all(|n| full.looks_at(&n.to_string(), now)));
         lock(&state.pickups).senders.insert(sender, full);
         for (later, says) in [(0, LATER), (HOUR_MS, "ended")] {
-            let reply = state.answer_pickup_at(&key, true, &asked, from, now + later);
+            let reply = state.answer_pickup_at(&key, true, &asked, &from, now + later);
             assert_eq!(reply.await.unwrap().unwrap().state.as_deref(), Some(says));
         }
     }
@@ -940,32 +951,28 @@ mod tests {
     /// the clock ran ahead once and the record of the pair went with that (#169).
     #[tokio::test]
     async fn a_clock_that_ran_ahead_once_signs_no_second_result() {
-        const ALL: &str = include_str!("../../../../../docs/protocol/fixtures/hold-v2.json");
-        let all: serde_json::Value = serde_json::from_str(ALL).unwrap();
-        let seed = all["keys"]["recipient"]["secret_seed"].as_str().unwrap();
-        let seed = data_encoding::HEXLOWER.decode(seed.as_bytes()).unwrap();
-        let key = SecretKey::from_bytes(&seed.try_into().unwrap());
-        let shown = |c: &&serde_json::Value| c["steps"][0]["reply"]["state"] == "ready";
-        let cases = all["pickups"].as_array().unwrap();
-        let step = &cases.iter().find(shown).unwrap()["steps"][0];
-        let asked: HoldMessage = serde_json::from_value(step["message"].clone()).unwrap();
-        let (from, now) = (
-            step["from"].as_str().unwrap(),
-            step["now_ms"].as_u64().unwrap(),
-        );
-        let sender = asked.sender.clone().unwrap();
-
-        let state = Arc::new(State::new(Memory::default()));
-        for id in [from, &sender] {
-            let link = crate::link::Link::new(id.into(), crate::link::Mode::Push);
-            state.import_paired(link, id, 1).unwrap();
-        }
+        let (state, key, asked, from, now) = presented();
+        let from = from.as_str();
         // The permission is not in these records, so the first answer is `withdrawn`.
         let first = state.answer_pickup_at(&key, true, &asked, from, now);
         let first = first.await.unwrap().unwrap();
         assert_eq!(first.state.as_deref(), Some("ended"));
         // One look with a clock that is far ahead, as a start or a new placement makes it.
         state.forget_accepted(now + 400 * 86_400_000).unwrap();
+        // Another process was checking the original delivery when the record went.
+        let v = Shown::of(&asked)
+            .unwrap()
+            .verify(&key.public().to_string(), from)
+            .unwrap();
+        {
+            let _peers = state.alone().unwrap();
+            let known = v.record(&state).unwrap();
+            assert!(
+                state
+                    .end_accepted(&key, &v, known, Outcome::Saved, now)
+                    .is_err()
+            );
+        }
         // The clock is right again, and the holder brings the file once more.
         let again = state.answer_pickup_at(&key, true, &asked, from, now + 1);
         let second = again.await.unwrap().and_then(|reply| reply.result);
@@ -981,8 +988,10 @@ mod tests {
             assert!(over.unwrap().is_none());
         }
         // Without that time it can't know whether it forgot a pair.
-        state.storage().save("hold-forgotten", "?").unwrap();
-        let unread = state.answer_pickup_at(&key, true, &asked, from, now);
-        assert!(unread.await.unwrap().is_none());
+        for damaged in ["?", "0", "null", "false", "1.5", "-1"] {
+            state.storage().save("hold-forgotten", damaged).unwrap();
+            let unread = state.answer_pickup_at(&key, true, &asked, from, now);
+            assert!(unread.await.unwrap().is_none());
+        }
     }
 }
