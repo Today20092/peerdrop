@@ -21,7 +21,7 @@ use crate::control::Error;
 use crate::dial::{Dialer, incompatible, unanswered};
 use crate::failover;
 use crate::lan::Lan;
-use crate::link::{Link, Mode};
+use crate::link::{Link, Mode, may_share};
 use crate::nearby::Nearby;
 use crate::private::Private;
 use crate::proxy::{self, Proxy};
@@ -154,12 +154,8 @@ impl NodeOptions {
     }
 
     fn volunteers(&self) -> Result<Vec<iroh::RelayUrl>, Error> {
-        let parse = |text: &String| {
-            let url = text.parse::<iroh::RelayUrl>().ok();
-            let url = url.filter(|url| url.scheme() == "https" && url.host().is_some());
-            url.ok_or_else(|| Error::Invalid(format!("{text} is not the https address of a relay")))
-        };
-        self.volunteers.iter().map(parse).collect()
+        let all = self.volunteers.iter();
+        all.map(|text| crate::private::relay(text)).collect()
     }
 }
 
@@ -342,6 +338,7 @@ impl Node {
         };
         builder = builder
             .secret_key(key.unwrap_or_else(SecretKey::generate))
+            .addr_filter(crate::private::no_secrets())
             .transport_config(v2::transport())
             .alpns(vec![v2::ALPN.to_vec(), ALPN.to_vec()]);
         let lan = (policy == RoutePolicy::LocalOnly).then(|| Lan::now().bindable());
@@ -526,12 +523,14 @@ impl Node {
         }
         // The first hint is the current home. A retry can use the original
         // invitation if the peer has since moved to the other volunteer.
-        let mut relays: Vec<_> = addr.relay_urls().map(ToString::to_string).collect();
-        if let [home] = relays.as_slice()
-            && let Some(other) = self.volunteers.iter().find(|url| url.as_str() != home)
+        let mut relays: Vec<_> = addr.relay_urls().collect();
+        if let [home] = relays[..]
+            && let Some(other) = self.volunteers.iter().find(|url| *url != home)
         {
-            relays.push(other.to_string());
+            relays.push(other);
         }
+        relays.retain(|url| may_share(url));
+        let relays = relays.into_iter().map(ToString::to_string).collect();
         let mut addrs: Vec<SocketAddr> = addr.ip_addrs().copied().collect();
         // Only good on this device, so it goes if there is another.
         if addrs.iter().any(|addr| !addr.ip().is_loopback()) {

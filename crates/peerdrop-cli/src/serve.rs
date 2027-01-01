@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::home::{Home, Items, POLL, Pending, Serving, now_ms};
-use crate::links::write_link;
+use crate::links::{RELAY_LEFT_OUT, write_link};
 use crate::network::{self, Network};
 use crate::reply::{APPROVAL, Exit, Reply, Result};
 use crate::trace::Trace;
@@ -131,6 +131,9 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
     let trace = Trace::open(args.trace_out.as_deref(), &args.network)?;
     let mut node = home.start_as_me(&args.network, args.port).await?;
     trace.proxy(&node);
+    if args.network.has_secret_relay() {
+        eprintln!("{RELAY_LEFT_OUT}");
+    }
     let (mut nearby, mut link) = announce(home, &args, &node).await?;
     let (tell, mut heard) = mpsc::unbounded_channel();
     let host = Arc::new(CliHost {
@@ -222,7 +225,7 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
                 // Direct addresses come and go too often to tell each time.
                 let tell = needs_ready(&fresh, &link);
                 // A full disk ends no transfer: the next look tries again.
-                if save_link(home, &fresh).is_ok() {
+                if save_link(home, &args.network, &fresh).is_ok() {
                     link = fresh;
                     if tell {
                         ready(&link, &host)?;
@@ -338,16 +341,17 @@ async fn announce(home: &Home, args: &ServeArgs, node: &Node) -> Result<(Option<
         None => None,
     };
     let link = node.link(Mode::Push, None).await;
-    save_link(home, &link)?;
+    save_link(home, &args.network, &link)?;
     Ok((nearby, link))
 }
 
-fn save_link(home: &Home, link: &Link) -> Result<()> {
+fn save_link(home: &Home, network: &Network, link: &Link) -> Result<()> {
     home.set_serving(&Serving {
         peer: link.peer.clone(),
         relays: link.relays.clone(),
         addrs: link.addrs.clone(),
         lan_tcp: link.lan_tcp.clone(),
+        relay_left_out: network.has_secret_relay(),
     })
 }
 

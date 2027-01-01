@@ -14,7 +14,7 @@ use peerdrop_sendme::{Error, SendReport, Sent, Ticket};
 use serde_json::json;
 
 use crate::home::write_secret;
-use crate::links::read_ticket;
+use crate::links::{RELAY_LEFT_OUT, read_ticket};
 use crate::localsend::{acknowledged, arrived, external, files_alone};
 use crate::reply::{APPROVAL, Exit, Reply, Result, declined};
 use crate::serve::say;
@@ -135,6 +135,9 @@ async fn send(
     let file = std::path::absolute(ticket_out)?;
     file.parent().map(Path::metadata).transpose()?;
     let (files, left_out) = files_alone(paths)?;
+    if !relays.iter().all(peerdrop::link::may_share) {
+        eprintln!("{RELAY_LEFT_OUT}");
+    }
     let endpoint = Endpoint::builder(presets::Minimal);
     let offer = peerdrop_sendme::offer(files, endpoint, relays, stop).await?;
     write_secret(ticket_out, offer.ticket().expose().as_bytes())?;
@@ -211,6 +214,17 @@ fn allowed(named: Vec<RelayUrl>, more: Vec<RelayUrl>, direct: bool) -> Result<Ve
     let Some(other) = named.iter().find(|relay| !known(relay)) else {
         return Ok(named);
     };
+    if !peerdrop::link::may_share(other) {
+        let message = "the ticket names an unapproved relay. Its address is shown without private \
+                       details. Ask for a new ticket or try --direct";
+        return Err(Reply::fail(Exit::Unreachable, "relay_not_allowed", message)
+            .with("relay", peerdrop::link::without_secret(other))
+            .untrusted(&["relay"])
+            .next_with(
+                "peerdrop sendme receive --ticket TICKET_FILE --into FOLDER --direct",
+                &["TICKET_FILE", "FOLDER"],
+            ));
+    }
     let message = "the ticket names a relay that is not one of the public ones that `fetch` uses. \
                    It would see the address of this device, but no file. Allow it with --relay, or \
                    use none with --direct";
@@ -323,6 +337,21 @@ fn only_known_relays_are_used() {
     let both = [public.clone(), other.clone()].concat();
     assert_eq!(allowed(public.clone(), vec![], false).unwrap(), public);
     assert!(allowed(other.clone(), vec![], false).is_err());
+    let private = vec![relay("https://relay.example./?made-up")];
+    let refused = allowed(private.clone(), other.clone(), false).unwrap_err();
+    assert_eq!(refused.get("relay"), Some(&json!(other[0].as_str())));
+    assert!(!refused.line().contains("made-up"));
+    assert!(
+        refused
+            .get("next")
+            .unwrap()
+            .to_string()
+            .contains("--direct")
+    );
+    assert_eq!(
+        allowed(private.clone(), private.clone(), false).unwrap(),
+        private
+    );
     assert!(allowed(both.clone(), vec![], false).is_err());
     assert_eq!(allowed(both.clone(), other, false).unwrap(), both);
     assert!(allowed(both, vec![], true).unwrap().is_empty());

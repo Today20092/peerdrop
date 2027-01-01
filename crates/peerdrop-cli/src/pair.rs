@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::home::{Home, POLL, now_ms};
-use crate::links::{read_code, read_link, write_link};
+use crate::links::{RELAY_LEFT_OUT, read_code, read_link, write_link};
 use crate::network::Network;
 use crate::reply::{APPROVAL, Exit, Reply, Result, wire_name};
 use crate::serve::{CODE, already_serving, question, say};
@@ -134,6 +134,9 @@ async fn open(home: &Home, how: How) -> Result<Reply> {
     let state = home.state()?;
     let (pair_as, _) = how.pair_as(&state)?;
     let node = home.start_as_me(&how.network, None).await?;
+    if how.network.has_secret_relay() {
+        eprintln!("{RELAY_LEFT_OUT}");
+    }
     let nearby = node.nearby(true)?;
     let link = node.link(Mode::Push, None).await;
     let taken = nearby.slots(Duration::from_secs(2)).await;

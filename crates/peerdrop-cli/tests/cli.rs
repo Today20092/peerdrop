@@ -4012,6 +4012,18 @@ async fn a_private_network_is_enough_and_no_other_is_used() {
             "--relay",
             "http://relay.example",
         ],
+        &[
+            "--route-policy",
+            "private_only",
+            "--lookup",
+            "ftp://me:made-up@dns.example",
+        ],
+        &[
+            "--route-policy",
+            "private_only",
+            "--relay",
+            "http://me:made-up@relay.example",
+        ],
         &["--route-policy", "private_only", "--ca", "a.txt"],
         &[
             "--route-policy",
@@ -4023,6 +4035,7 @@ async fn a_private_network_is_enough_and_no_other_is_used() {
     ] {
         let (code, reply) = b.run(&[&["send", "a.txt", "--to", "peer.link"], wrong].concat());
         assert_eq!((code, &reply["reason"]), (2, &"usage".into()), "{reply}");
+        assert!(!reply.to_string().contains("made-up"), "{reply}");
     }
 }
 
@@ -4184,6 +4197,33 @@ fn the_interface_is_the_one_on_record() {
     let kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     for part in names(&kept) {
         assert_eq!(now[&part], kept[&part], "{part} changed: see this test");
+    }
+}
+
+#[test]
+fn invalid_network_options_are_refused_without_repeating_private_values() {
+    let a = Machine::new();
+    for args in [
+        &["doctor", "--lookup", "ftp://me:made-up@dns.example"][..],
+        &[
+            "sendme",
+            "send",
+            "a",
+            "--ticket-out",
+            "out",
+            "--relay=https://relay.example:bad/?made-up",
+        ],
+    ] {
+        let output = a.command(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["reason"], "usage");
+        assert!(reply["argument"].is_array());
+        assert!(
+            !String::from_utf8([output.stdout, output.stderr].concat())
+                .unwrap()
+                .contains("made-up")
+        );
     }
 }
 

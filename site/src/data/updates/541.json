@@ -1,0 +1,11 @@
+{
+  "date": "2027-01-01",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Links leave out relays with login details",
+      "detail": "If your relay address included a password or token, a link, nearby announcement or lookup record could show it. Change that password or token, remove it from the address and restart PeerDrop. PeerDrop now leaves out addresses with a username, password or a part after ? or #. The path stays visible, so keep secrets out of it.",
+      "href": "/docs/commands#use-only-your-own-servers"
+    }
+  ]
+}

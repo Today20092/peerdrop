@@ -19,7 +19,7 @@ use tokio::net::TcpStream;
 use crate::control::Error;
 use crate::lan::Lan;
 use crate::link::{Link, Mode};
-use crate::private::Listed;
+use crate::private::{Listed, no_secrets};
 use crate::state::lock;
 use crate::token::random;
 use crate::v2;
@@ -72,9 +72,8 @@ struct Now {
 }
 
 impl Now {
-    fn publish(&self, mut data: EndpointData) {
-        data.set_user_data(self.details.clone());
-        self.mdns.publish(&data);
+    fn publish(&self, data: EndpointData) {
+        self.mdns.publish(&announced(data, self.details.clone()));
     }
 }
 
@@ -91,6 +90,12 @@ impl Shared {
         let now = lock(&self.now);
         (now.mdns.clone(), now.round)
     }
+}
+
+/// What everyone on the network hears.
+fn announced(mut data: EndpointData, details: Option<UserData>) -> EndpointData {
+    data.set_user_data(details);
+    data.apply_filter(&no_secrets()).into_owned()
 }
 
 fn mdns(service: &str, advertise: bool, id: EndpointId) -> Result<MdnsAddressLookup, Error> {
@@ -639,6 +644,17 @@ mod tests {
     fn addr(id: EndpointId, ips: &[&str]) -> EndpointAddr {
         let ips = ips.iter().map(|ip| TransportAddr::Ip(ip.parse().unwrap()));
         EndpointAddr::from_parts(id, ips)
+    }
+
+    #[test]
+    fn the_network_hears_no_secret_in_the_address_of_a_relay() {
+        let at = |url: &str| TransportAddr::Relay(url.parse().unwrap());
+        let fine = at("https://relay.example/");
+        let all = [at("https://me:made-up@relay.example/"), fine.clone()];
+        let details = user_data("rev=1".into()).ok();
+        let told = announced(EndpointData::new(all.into_iter().collect()), details);
+        assert_eq!(told.addrs().collect::<Vec<_>>(), [&fine]);
+        assert!(told.user_data().is_some());
     }
 
     #[tokio::test]

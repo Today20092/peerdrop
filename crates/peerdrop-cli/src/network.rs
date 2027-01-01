@@ -141,6 +141,12 @@ impl Network {
                 && self.experimental_lan_tcp == saved.experimental_lan_tcp)
     }
 
+    /// Whether a link leaves out one of these relays.
+    pub fn has_secret_relay(&self) -> bool {
+        let read = self.relays.iter().filter_map(|url| url.parse().ok());
+        read.into_iter().any(|url| !peerdrop::link::may_share(&url))
+    }
+
     fn private_proxy(&self) -> Result<Option<String>> {
         let Some(path) = &self.private_proxy_file else {
             return Ok(None);

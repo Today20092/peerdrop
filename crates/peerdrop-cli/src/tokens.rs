@@ -8,7 +8,7 @@ use peerdrop::token::{Grant, Policy, Token};
 use serde_json::{Value, json};
 
 use crate::home::{Home, now_ms, write_secret};
-use crate::links::write_link;
+use crate::links::{RELAY_LEFT_OUT, write_link};
 use crate::reply::{Exit, Reply, Result, unreadable};
 
 #[derive(Debug, clap::Subcommand)]
@@ -181,6 +181,9 @@ fn create(home: &Home, args: CreateArgs) -> Result<Reply> {
     if let Some(serving) = serving {
         (link.relays, link.addrs) = (serving.relays, serving.addrs);
         link.lan_tcp = serving.lan_tcp;
+        if serving.relay_left_out {
+            eprintln!("{RELAY_LEFT_OUT}");
+        }
     }
     // First the file: a token whose link nobody has is of no use.
     let written = write_link(&link, args.protocol);

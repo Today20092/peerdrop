@@ -83,6 +83,59 @@ fn bare(peer: &str) -> Link {
     peerdrop::v2::link::parse(&format!("peerdrop://v2/{peer}")).unwrap()
 }
 
+/// The relay works, but what is in its address is for its owner alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_reads_the_secret_in_the_address_of_a_relay() {
+    let servers = servers().await;
+    let host = servers.relay["https://".len()..].trim_end_matches('/');
+    let plain = node(list(&servers)).await;
+    assert_eq!(
+        plain.link(Mode::Push, None).await.relays,
+        std::slice::from_ref(&servers.relay)
+    );
+    until("the plain address is published", || servers.publishes(host)).await;
+    let mut shown = Vec::new();
+    /// Keeps what every lookup service of a peer is handed, the DHT too.
+    #[derive(Debug, Clone, Default)]
+    struct Handed(Arc<Mutex<Vec<String>>>);
+    impl iroh::address_lookup::AddressLookup for Handed {
+        fn publish(&self, data: &iroh::address_lookup::EndpointData) {
+            self.0.lock().unwrap().push(format!("{data:?}"));
+        }
+    }
+    let handed = Handed::default();
+    for secret in [
+        format!("https://me:made-up@{host}/"),
+        format!("https://made-up@{host}/"),
+        format!("https://{host}/?token=made-up"),
+        format!("https://{host}/#made-up"),
+    ] {
+        let private = Private {
+            relays: vec![secret.clone()],
+            ..list(&servers)
+        };
+        let node = node(private).await;
+        let services = node.endpoint().address_lookup().unwrap();
+        services.add(handed.clone());
+        let link = node.link(Mode::Push, None).await;
+        assert_eq!(node.endpoint().addr().relay_urls().count(), 1, "{secret}");
+        for text in [link.expose(), v2::link::expose(&link)] {
+            if text.contains("made-up") {
+                shown.push(text);
+            }
+        }
+        // Long enough for a record with the relay to get there.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        if servers.publishes("made-up") {
+            shown.push(format!("the lookup service has {secret}"));
+        }
+    }
+    let handed = handed.0.lock().unwrap().clone();
+    assert!(!handed.is_empty());
+    shown.extend(handed.into_iter().filter(|data| data.contains("made-up")));
+    assert!(shown.is_empty(), "{shown:#?}");
+}
+
 #[tokio::test]
 async fn a_file_goes_by_the_private_relay_and_the_private_lookup() {
     let servers = servers().await;

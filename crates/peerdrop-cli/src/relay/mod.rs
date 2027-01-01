@@ -854,8 +854,7 @@ async fn check(home: &Home, url: Option<String>, via: Option<String>) -> Result<
         } else {
             format!("{url}/")
         };
-        let wrong =
-            format!("{url} is not the address of a relay, such as https://relay.example.org/");
+        let wrong = "that is not the address of a relay, such as https://relay.example.org/";
         relays::relay_url(&url)
             .then_some(url)
             .ok_or_else(|| usage(wrong))

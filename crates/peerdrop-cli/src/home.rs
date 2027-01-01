@@ -145,6 +145,9 @@ pub struct Serving {
     pub addrs: Vec<std::net::SocketAddr>,
     #[serde(default)]
     pub lan_tcp: Vec<std::net::SocketAddr>,
+    /// Links lack a relay, as its address holds a secret.
+    #[serde(default)]
+    pub relay_left_out: bool,
 }
 
 /// An offer that waits for `approve` or `decline`.
@@ -354,13 +357,15 @@ impl Home {
     pub async fn start_beside(&self, network: &Network) -> Result<Node> {
         let node = self.bind_as_me(network, None).await?;
         let lock = File::create(self.0.join("serve.lock"))?;
-        // An exclusive lock would tell status readers that a receiver is running.
+        // An exclusive lock would make status readers see a running receiver.
         if lock.try_lock_shared().is_ok()
             && let Some(port) = bound_port(&node)
-            && let Err(error) = write_new(&self.0.join("port"), port.to_string().as_bytes())
-            && error.kind() != io::ErrorKind::AlreadyExists
         {
-            return Err(error.into());
+            match File::create_new(self.0.join("port")) {
+                Ok(mut file) => write!(file, "{port}")?,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.into()),
+            }
         }
         Ok(node)
     }
@@ -502,7 +507,17 @@ impl Home {
         if !self.claimed()? {
             return Ok(None);
         }
-        Ok(read(&self.0.join("serving.json"))?)
+        let mut serving = read::<Serving>(&self.0.join("serving.json"))?;
+        // A receiver started before an upgrade may have saved the full address.
+        if let Some(info) = &mut serving {
+            let count = info.relays.len();
+            info.relays.retain(|text| {
+                text.parse()
+                    .is_ok_and(|url| peerdrop::link::may_share(&url))
+            });
+            info.relay_left_out |= info.relays.len() != count;
+        }
+        Ok(serving)
     }
 
     /// Whether a command that asks about offers runs: `serve`, `pair open` or
@@ -878,6 +893,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_private_relay_saved_by_an_older_receiver_stays_out_of_links() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(Some(root.path().to_owned())).unwrap();
+        let _running = home.claim_serving().await.unwrap().unwrap();
+        let old = serde_json::json!({
+            "peer": "previous", "addrs": [],
+            "relays": ["https://relay.example/?made-up", "https://relay.example/"]
+        });
+        replace(&root.path().join("serving.json"), &old).unwrap();
+        let serving = home.serving().unwrap().unwrap();
+        assert!(serving.relay_left_out);
+        assert_eq!(serving.relays, ["https://relay.example/"]);
+    }
+
+    #[tokio::test]
     async fn a_pairing_claim_does_not_advertise_a_previous_receiver() {
         let root = tempfile::tempdir().unwrap();
         let home = Home::open(Some(root.path().to_owned())).unwrap();
@@ -887,6 +917,7 @@ mod tests {
             relays: vec![],
             addrs: vec![],
             lan_tcp: vec![],
+            relay_left_out: false,
         })
         .unwrap();
         assert!(home.serving().unwrap().is_some());
@@ -993,11 +1024,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_first_pairing_can_save_its_port_during_a_status_check() {
+    async fn a_first_pairing_saves_its_port_during_a_status_check() {
         let root = tempfile::tempdir().unwrap();
         let home = Home::open(Some(root.path().to_owned())).unwrap();
-        let status = File::create(root.path().join("serve.lock")).unwrap();
-        status.try_lock_shared().unwrap();
+        let reader = File::create(root.path().join("serve.lock")).unwrap();
+        reader.try_lock_shared().unwrap();
         let network = Network {
             local: true,
             ..Network::default()

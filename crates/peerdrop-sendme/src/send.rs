@@ -18,6 +18,7 @@ use iroh_blobs::format::collection::Collection;
 use iroh_blobs::protocol::{ERR_INTERNAL, ERR_PERMISSION, Request};
 use iroh_io::{AsyncSliceReader, AsyncStreamWriter};
 use noq_proto::StreamAffinity;
+use peerdrop::link::may_share;
 use peerdrop::{Outgoing, SendEnd, Source, SourceReader};
 use tokio::io::AsyncReadExt;
 use tokio::task::JoinSet;
@@ -99,6 +100,7 @@ impl std::fmt::Debug for Offer {
 /// are replaced: the key is new and only in memory, so the ticket ends with the
 /// offer, nothing is published, and only a relay in `relays` is used. An empty
 /// list means direct connections. The ticket holds the addresses of this device.
+/// It leaves out a relay that [`peerdrop::link::may_share`] refuses.
 ///
 /// Refused before anything is contacted: an item that is not a file of known
 /// size with a source and a name of its own.
@@ -123,7 +125,7 @@ pub async fn offer(
         if !relays.is_empty() && timeout(SILENCE, endpoint.online()).await.is_err() {
             return Err(Error::RelayUnreachable);
         }
-        let addr = endpoint.addr();
+        let addr = on_ticket(endpoint.addr());
         if addr.is_empty() {
             return Err(Error::NoNetwork);
         }
@@ -144,6 +146,15 @@ pub async fn offer(
         shared,
         cancel,
     })
+}
+
+/// What everyone with the ticket may read of `addr`.
+pub(crate) fn on_ticket(mut addr: EndpointAddr) -> EndpointAddr {
+    addr.addrs.retain(|way| match way {
+        TransportAddr::Relay(url) => may_share(url),
+        _ => true,
+    });
+    addr
 }
 
 impl Offer {
