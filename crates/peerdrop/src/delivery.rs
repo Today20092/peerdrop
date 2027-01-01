@@ -180,6 +180,12 @@ impl Record {
         }
     }
 
+    /// Whether the delivery has this many items.
+    #[cfg(all(feature = "unstable-receive-grants", not(target_family = "wasm")))]
+    pub(crate) fn holds(&self, items: usize) -> bool {
+        self.items.len() == items
+    }
+
     fn kept(&self, id: &str) -> Option<&Kept> {
         let at = self.items.binary_search_by(|k| k.id.as_str().cmp(id));
         at.ok().map(|at| &self.items[at])

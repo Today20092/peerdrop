@@ -52,7 +52,9 @@ def decide(s):
         return "ask", "unreadable", None
     now, record = s["now_ms"], s["record"]
     uses = [use for use in s["uses"] if use["at_ms"] > now - DAY]
-    free = record["by"] == "grant" and any(use["delivery"] == offer["delivery"] for use in uses)
+    free = record["by"] == "grant" and any(
+        use["delivery"] == offer["delivery"] and use.get("every", True) for use in uses
+    )
     free = free and all(any(same(item, kept) for kept in record["items"]) for item in items)
     size = sum(item.get("size", 0) for item in items)
     deliveries, cost = (0, 0) if free else (1, size)
@@ -75,7 +77,10 @@ def decide(s):
         "not_local": grant["routes"] == "local" and s["local_path"] != "now",
     }
     why = next((word for word in WORDS if rows.get(word)), None)
-    return ("ask", why, None) if why else ("accept", None, {"deliveries": deliveries, "bytes": cost})
+    costs = {"deliveries": deliveries, "bytes": cost}
+    if not free and len(items) < len(record["items"]):
+        costs["every"] = False
+    return ("ask", why, None) if why else ("accept", None, costs)
 
 
 @pytest.mark.parametrize("case", CASES, ids=[case["name"] for case in CASES])

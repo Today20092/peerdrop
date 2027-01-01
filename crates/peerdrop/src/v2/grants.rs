@@ -268,6 +268,10 @@ struct Use {
     delivery: String,
     at_ms: u64,
     bytes: u64,
+    /// It counted every item of the delivery. Only such a one makes a retry
+    /// free, so one that does not say it makes none free.
+    #[serde(default)]
+    every: bool,
 }
 
 /// What a peer used (G4). It belongs to the peer, so a new grant or a new
@@ -569,7 +573,8 @@ impl State {
         }
         // Free only if it is the same delivery. An id alone proves nothing: a
         // device could bring something else under it each time.
-        let counted = uses.uses.iter().any(|one| one.delivery == offer.delivery);
+        let mut counted = uses.uses.iter();
+        let counted = counted.any(|one| one.every && one.delivery == offer.delivery);
         let same = offer
             .record
             .is_some_and(|record| record.matches(offer.items));
@@ -621,6 +626,10 @@ impl State {
             delivery: offer.delivery.to_owned(),
             at_ms: now,
             bytes,
+            // A retry may name some of the items only (§9.4).
+            every: offer
+                .record
+                .is_none_or(|record| record.holds(offer.items.len())),
         });
         if let Some(used) = &used {
             uses.last_ms = now;

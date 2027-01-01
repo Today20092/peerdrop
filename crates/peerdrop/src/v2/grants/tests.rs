@@ -199,7 +199,7 @@ fn items(of: &Value) -> Vec<Item> {
 }
 
 /// Puts what the case says on the disk of a new computer, and asks.
-fn decide(case: &Value) -> (Value, u64, u64) {
+fn decide(case: &Value) -> (Value, u64, u64, bool) {
     let locks = case["store"] != "no_lock";
     let mut place = Place::new();
     place.state = open(place.dir.path(), locks);
@@ -221,7 +221,11 @@ fn decide(case: &Value) -> (Value, u64, u64) {
         merge(&mut grant, &more);
         state.put(&grant_key(&peer), &grant).unwrap();
     }
-    let uses = json!({"last_ms": case["last_use_ms"], "uses": case["uses"]});
+    let mut uses = json!({"last_ms": case["last_use_ms"], "uses": case["uses"]});
+    for one in uses["uses"].as_array_mut().unwrap() {
+        let one = one.as_object_mut().unwrap();
+        one.entry("every").or_insert(true.into());
+    }
     state.put(&uses_key(&peer), &uses).unwrap();
     let settings = GrantSettings {
         paused: case["paused"] == true,
@@ -245,7 +249,7 @@ fn decide(case: &Value) -> (Value, u64, u64) {
         "link" => {
             std::fs::rename(&inbox, place.at("me/old")).unwrap();
             if !link(&place.at("me/old"), &inbox) {
-                return (Value::Null, 0, 0);
+                return (Value::Null, 0, 0, true);
             }
         }
         "refused" => home = inbox.clone(),
@@ -303,16 +307,16 @@ fn decide(case: &Value) -> (Value, u64, u64) {
     let decision = state.charge_at(&offered, &around);
     drop(running);
     // What is 24 hours old goes with the next write, so count what is new.
-    let (deliveries, bytes) = match &decision {
+    let (deliveries, bytes, every) = match &decision {
         Decision::Cover(covered) if covered.used.is_some() => {
             let used = covered.used.as_ref().unwrap();
             let stored: Uses = state.get(&uses_key(&peer)).unwrap().unwrap();
             assert_eq!(stored.uses.last(), Some(used));
-            (1, used.bytes)
+            (1, used.bytes, used.every)
         }
         _ => {
             assert_eq!(sum(), before);
-            (0, 0)
+            (0, 0, true)
         }
     };
     let said = match decision {
@@ -320,7 +324,7 @@ fn decide(case: &Value) -> (Value, u64, u64) {
         Decision::Ask(why) => json!({ "ask": why }),
         Decision::Cover(_) => json!("accept"),
     };
-    (said, deliveries, bytes)
+    (said, deliveries, bytes, every)
 }
 
 #[cfg(unix)]
@@ -361,6 +365,7 @@ fn every_case_of_the_rules_is_decided_as_they_say() {
             wanted,
             costs("deliveries").unwrap_or(0),
             costs("bytes").unwrap_or(0),
+            case["costs"]["every"] != false,
         );
         let said = decide(&all);
         if said != wanted && !(cfg!(windows) && said.0.is_null()) {

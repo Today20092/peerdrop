@@ -193,11 +193,16 @@ own person, and is that of the first row that fits.
 
 **A retry is free only if it is the same delivery.** All of these MUST be true:
 
-1. The same peer has a use with this `delivery_id` that still counts.
+1. The same peer has a use with this `delivery_id` that still counts and that counted every item of
+   the delivery.
 2. The receiver still has its record of that delivery (§9.3), and that record lists the items that
    were counted.
 3. Every item of the offer matches that record as §9.4 says: `id`, `kind`, `path`, `size` and
    `modified_ms`, and `blake3` where both are known. §9.4 lets a retry name only some of the items.
+
+A use also says whether it counted every item of the delivery. One that counted only some (a retry
+that named some items after the first use ran out) makes no later retry free: that one costs again,
+for the items it names.
 
 Anything else costs again. The same `delivery_id` with other items is `"delivery_conflict"` while
 the record is there, and a new delivery once it is forgotten. Without this rule a device could use
