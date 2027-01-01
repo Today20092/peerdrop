@@ -265,6 +265,7 @@ pub struct Config {
     /// only. An experiment without an outside review. Off by default.
     pub rendezvous: bool,
     /// Off by default. Answers address discovery on this socket. Needs TLS.
+    /// If the system cannot serve the socket, the relay runs without it.
     pub address_discovery: Option<std::net::UdpSocket>,
 }
 
@@ -334,7 +335,8 @@ impl Config {
         let discovery = self
             .address_discovery
             .map(|socket| Discovery::start(socket, &self.tls, front.clone(), limits.total_rate))
-            .transpose()?;
+            .transpose()?
+            .flatten();
         let server = Arc::new(server::Server {
             relay: service.clone(),
             admissions: admissions.clone(),
@@ -421,7 +423,8 @@ impl Relay {
         self.front.places.count()
     }
 
-    /// What address discovery does now. `None`: it is off.
+    /// What address discovery does now. `None`: it is off, or the system could
+    /// not serve its socket.
     pub fn address_discovery(&self) -> Option<AddressDiscovery> {
         self.discovery.as_ref().map(|door| door.state())
     }

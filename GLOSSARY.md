@@ -31,7 +31,7 @@ A `peerdrop://v2/...` (or v1) invitation carrying a **Peer ID**, optional routin
 _Avoid_: share URL (when it carries a secret token), API key
 
 **Receive grant**:
-A record on the receiver that lets one paired **Peer** leave files in one folder without a question, within limits. An experiment, off by default and not reviewed. It has no secret and is not on the wire. See [receive-grants.md](docs/protocol/extensions/receive-grants.md).
+A record on the receiver that lets one paired **Peer** leave files in one folder without a question, within limits. An experiment that nobody has reviewed: in the Rust library behind a feature, and in the Python peer, off by default in both. It has no secret and is not on the wire. See [receive-grants.md](docs/protocol/extensions/receive-grants.md).
 _Avoid_: trusted device, auto-accept (a token policy)
 
 **Offer**:

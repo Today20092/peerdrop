@@ -50,7 +50,23 @@ async def receive_peer(args):
         frames.DATA = args.silence
         frames.NO_CHANGE = args.silence
     active = set()
-    if args.fault == "cut":
+    watcher = None
+    if args.fault == "sender-leaves":
+        serve = receive.serve
+
+        async def tell(conn):
+            # `close_reason` would name this side's own close once it follows.
+            say({"event": "left", "reason": await conn.closed()})
+
+        async def serve_and_tell(peer, conn):
+            telling = asyncio.create_task(tell(conn))
+            try:
+                return await serve(peer, conn)
+            finally:
+                await telling
+
+        setattr(receive, "serve", serve_and_tell)  # noqa: B010
+    elif args.fault == "cut":
         original_serve = receive.serve
 
         async def serve_with_connection(peer, conn):
@@ -82,9 +98,6 @@ async def receive_peer(args):
             await original_say(self, message, entries, offer)
 
         setattr(receive.Serving, "_say_all", say_all)
-        watcher = None
-    else:
-        watcher = None
 
     inbox = Path(args.inbox)
     inbox.mkdir(parents=True, exist_ok=True)
@@ -196,7 +209,7 @@ def parser():
     recv = role.add_parser("receive")
     recv.add_argument("--inbox", required=True)
     recv.add_argument("--link-file", required=True)
-    recv.add_argument("--fault", choices=("none", "cut", "lost-receipt"), default="none")
+    recv.add_argument("--fault", choices=("none", "cut", "sender-leaves", "lost-receipt"), default="none")
     recv.add_argument("--after", type=int, default=128 * 1024)
     recv.add_argument("--silence", type=float, default=0)
     snd = role.add_parser("send")

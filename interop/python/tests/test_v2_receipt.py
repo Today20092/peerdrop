@@ -2,6 +2,7 @@
 §9.5)."""
 
 import asyncio
+import errno
 import os
 from contextlib import suppress
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ from peerdrop_py import rules
 from peerdrop_py.peer import Peer, Store
 from peerdrop_py.rules import Lost, Malformed
 from peerdrop_kit.script import play
-from peerdrop_py.v2 import frames, hello, route, send
+from peerdrop_py.v2 import frames, hello, receive, route, send
 from peerdrop_py.v2.pull import fetch
 from test_peer import run, tree
 from test_v2_code import without_a_token
@@ -245,6 +246,110 @@ def test_the_sender_may_ask(tmp_path, monkeypatch):
             both.a.store.remove("deliveries", [both.b.id, "d"])
             assert (await both.check())["state"] == "unknown"
             assert tree(tmp_path / "in") == before
+
+    run(go())
+
+
+def test_a_cut_transfer_still_says_how_each_item_ended(tmp_path, monkeypatch):
+    """`unknown` is for what a crash leaves open (§9.3). It would make the sender's person decide."""
+    real = send.Sending._send_body
+
+    async def cut(self, stream, source, hasher, size, *rest):
+        if size < 100:
+            return await real(self, stream, source, hasher, size, *rest)
+        await until(lambda: (tmp_path / "in" / "small").exists())
+        self.conn.close(0, b"")
+        raise Lost
+
+    async def go():
+        async with Devices(tmp_path) as both:
+            for name, size in (("big", 100_000), ("left", 1), ("small", 1)):
+                (tmp_path / "src" / name).write_bytes(b"x" * size)
+
+            async def without_left(offer):
+                return {i["id"] for i in offer["items"] if i["path"] != "left"}
+
+            both.a.ask = without_left
+            with monkeypatch.context() as line:
+                line.setattr(send.Sending, "_send_body", cut)
+                await both.push("big", "left", "small")
+            status = await both.check()
+            ends = sorted((i["status"], i.get("reason")) for i in status["items"].values())
+            assert ends == [("failed", "not_received"), ("saved", None), ("skipped", None)]
+            both.a.ask = yes
+            assert await both.push("big", "left", "small") == dict.fromkeys(("big", "left", "small"), "saved")
+            assert len(tree(tmp_path / "in")) == 3
+
+    run(go())
+
+
+def test_a_cut_while_accepting_a_folder_leaves_a_result(tmp_path, monkeypatch):
+    say = receive.Serving._say_all
+
+    async def cut(self, message, entries, offer):
+        await say(self, message, entries, offer)
+        if message["type"] == "accept":
+            raise Lost
+
+    async def go():
+        async with Devices(tmp_path) as both:
+            (tmp_path / "src" / "empty").mkdir()
+            monkeypatch.setattr(receive.Serving, "_say_all", cut)
+            await both.push("empty")
+            status = await both.check()
+            assert [(i["status"], i.get("reason")) for i in status["items"].values()] == [("failed", "not_received")]
+
+    run(go())
+
+
+def test_a_skipped_result_must_be_stored_before_the_reply(tmp_path, monkeypatch):
+    async def go():
+        async with Devices(tmp_path) as both:
+            for name in ("a", "b"):
+                (tmp_path / "src" / name).write_text(name)
+            append = Store.append
+
+            def full(store, kind, key, value):
+                if kind == "deliveries" and value.get("status") == "skipped":
+                    raise OSError(errno.ENOSPC, "no room")
+                append(store, kind, key, value)
+
+            async def first(offer):
+                return {offer["items"][0]["id"]}
+
+            both.a.ask = first
+            monkeypatch.setattr(Store, "append", full)
+            assert set((await both.push("a", "b")).values()) == {"unconfirmed"}
+            assert sorted(i["status"] for i in (await both.check())["items"].values()) == ["saved", "unconfirmed"]
+
+    run(go())
+
+
+@pytest.mark.parametrize("stays_full", [False, True])
+def test_a_saved_file_whose_result_cannot_be_written_is_not_called_failed(tmp_path, monkeypatch, stays_full):
+    """It is there, so the sender asks again and no second copy comes (§9.3)."""
+
+    async def go():
+        async with Devices(tmp_path) as both:
+            (tmp_path / "src" / "a.txt").write_text("hello")
+            append, refused = Store.append, []
+
+            def full(store, kind, key, value):
+                if kind == "deliveries" and "status" in value and (stays_full or not refused):
+                    refused.append(value)
+                    raise OSError(errno.ENOSPC, "no room")
+                append(store, kind, key, value)
+
+            with monkeypatch.context() as disk:
+                disk.setattr(Store, "append", full)
+                async with asyncio.timeout(20):
+                    assert await both.push("a.txt") == {"a.txt": "unconfirmed"}
+                    await asyncio.gather(*both.a.serving, return_exceptions=True)
+            assert refused and tree(tmp_path / "in") == {"a.txt": b"hello"}
+            status = await both.check()
+            assert [i["status"] for i in status["items"].values()] == ["saved"]
+            assert await both.push("a.txt") == {"a.txt": "saved"}
+            assert tree(tmp_path / "in") == {"a.txt": b"hello"}
 
     run(go())
 

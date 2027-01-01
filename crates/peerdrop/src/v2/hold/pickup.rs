@@ -835,6 +835,7 @@ impl Hub {
             destination: Some(&unsealing),
             journal: &mut outer,
             resume: true,
+            local: false,
             cancel: canceller.token(),
             events: events.clone(),
         }

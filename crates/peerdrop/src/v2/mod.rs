@@ -53,6 +53,7 @@
 //! | `relays` | §11.8 the list of volunteer relays: entries, copies and their merge |
 //! | `batch` | §11.9 small-file batching (`x-small-batch`, `mode = 2`) |
 //! | `text_intent` | §11.10 what to do with a saved text, a hint |
+//! | `grants` | who may leave files without a question, with the feature `unstable-receive-grants` |
 //! | `hold` | §11.11 what a recipient signs for a holder, with the feature `unstable-hold` |
 //!
 //! **To add a capability:** say `true` in its line of `capability::REGISTRY`,
@@ -85,6 +86,8 @@ mod complete;
 mod data;
 mod fetch;
 pub(crate) mod frame;
+#[cfg(all(feature = "unstable-receive-grants", not(target_family = "wasm")))]
+pub mod grants;
 mod hello;
 #[cfg(feature = "unstable-hold")]
 pub mod hold;
@@ -205,6 +208,52 @@ mod packed {
         }
         pub(crate) fn end(self) -> std::io::Result<Vec<u8>> {
             match self {}
+        }
+    }
+}
+
+/// Without the experiment nothing looks at a grant, and every question is as
+/// without one.
+#[cfg(not(all(feature = "unstable-receive-grants", not(target_family = "wasm"))))]
+mod grants {
+    use std::sync::Arc;
+
+    use super::negotiated::Negotiated;
+    use super::offer::Offer;
+    use super::serve::{Applies, Asked, Here, Serving, Ways};
+    use crate::control::Error;
+    use crate::delivery::Record;
+    use crate::serve::Accepted;
+    use crate::wire::Item;
+
+    /// Never made.
+    #[derive(Clone, Copy)]
+    pub(super) enum WhyAsked {}
+    pub(super) enum Covered {}
+
+    pub(super) enum Granted {
+        Ask(Option<WhyAsked>),
+        #[allow(dead_code)]
+        Cover(Arc<Covered>, Accepted, Vec<Item>),
+    }
+
+    pub(super) async fn over(_: &Arc<crate::state::State>, _: Option<&Arc<Covered>>) {
+        std::future::pending().await
+    }
+
+    impl Serving<'_> {
+        #[allow(clippy::too_many_arguments)]
+        pub(super) async fn granted(
+            &mut self,
+            _: &Offer,
+            _: &Negotiated,
+            _: Ways<'_>,
+            _: Option<&Record>,
+            _: &[usize],
+            _: Applies,
+            _: &Here,
+        ) -> Result<Asked<Granted>, Error> {
+            Ok(Asked::Yes(Granted::Ask(None)))
         }
     }
 }

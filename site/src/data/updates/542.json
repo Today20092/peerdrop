@@ -1,0 +1,11 @@
+{
+  "date": "2027-01-01",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Start a receiver from your app and stop reading",
+      "detail": "peerdrop serve now keeps running when the program that reads its output closes it. With --once, the last line also says why a transfer failed, and peerdrop describe --reason explains every word it can print.",
+      "href": "/docs/commands"
+    }
+  ]
+}

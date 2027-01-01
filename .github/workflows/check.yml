@@ -144,6 +144,13 @@ jobs:
         with:
           tool: nextest
       - run: uv run --no-project python scripts/check.py --real-timeouts --only rust
+      - name: Keep a key in a real Secret Service
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends gnome-keyring
+          dbus-run-session -- sh -c 'printf test | gnome-keyring-daemon --unlock --components=secrets && sleep 1 &&
+            cargo test --locked --workspace --all-features --bin peerdrop keys:: -- --ignored' | tee store.log
+          # A renamed or skipped test exits 0 too.
+          grep -q "1 passed" store.log
 
   hold-model-nightly:
     needs: [changes]
@@ -416,6 +423,12 @@ jobs:
           cache-dependency-path: site/pnpm-lock.yaml
       - run: pnpm --dir site install --frozen-lockfile
       - run: uv run --no-project python scripts/check.py --real-timeouts --no-site
+      - name: Keep a key in this system's own store
+        shell: bash
+        run: |
+          cargo test --locked --workspace --all-features --bin peerdrop keys:: -- --ignored | tee store.log
+          # A renamed or skipped test exits 0 too.
+          grep -q "1 passed" store.log
       - name: Check the registry packages outside the workspace
         shell: bash
         run: |

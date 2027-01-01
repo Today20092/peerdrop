@@ -123,6 +123,7 @@ class Answering:
     prove: dict
     spend: Callable
     over: asyncio.Event
+    token: str | None
     grant: Running | None = None
 
 
@@ -563,7 +564,7 @@ class Serving:
         wanted = take
         take = [i for i in take if i["id"] not in settled and i["id"] not in prove]
         stop = peer._stop(token)
-        answering = Answering(offer, root, delivery, settled, prove, spend, stop)
+        answering = Answering(offer, root, delivery, settled, prove, spend, stop, token)
         if not take:  # nobody is asked about a proof: it brings nothing
             if not prove:
                 await self._tell(offer, settled)
@@ -725,15 +726,21 @@ class Serving:
             return "storage_full"
         results, all_there = {}, asyncio.Event()
         unsettled = files.keys() | prove.keys()
+        forgotten = False
 
         def settle(id, status, reason=None, digest=None, dropped=False):
+            nonlocal forgotten
             results[id] = {"id": id, "status": status} | ({"reason": reason} if reason else {})
             board.ended(id)
             held.pop(id, None)
             if id not in prove:
                 line = results[id] | ({"blake3": digest} if digest else {})
                 line |= {"dropped": True} if dropped else {}
-                peer.store.append("deliveries", [self.from_id, delivery], line)
+                try:
+                    peer.store.append("deliveries", [self.from_id, delivery], line)
+                except OSError:  # what can't be remembered is not told either (§9.3)
+                    forgotten = True
+                    all_there.set()
             self.moved += 1
             unsettled.discard(id)
             if not unsettled:
@@ -743,7 +750,7 @@ class Serving:
         names = {i["id"]: name for i, name in zip(take, names)}
         inc = shared.Incoming(
             transfer, root, files, partials, starts, names, held, limit - total, settle,
-            [self.from_id, delivery], place,
+            [self.from_id, delivery], a.token, place,
         )  # fmt: skip
         # The files that still wait for their stream, and the work on the others.
         proofs = {i["id"]: i for i in offer["items"] if i["id"] in prove}
@@ -792,7 +799,7 @@ class Serving:
             mute = not self.told.total and not hashes.keys().isdisjoint(waiting)
             return frames.HASHING if mute else frames.DATA
 
-        key, who, tasks = object(), "done", []
+        key, who, tasks, accepted, lost = object(), "done", [], False, None
         if grant:  # before its bytes are held, as the check counts them itself
             if why := grant.grants.again(grant, route.local_now(self.conn)):
                 raise NotCovered(why)
@@ -805,6 +812,7 @@ class Serving:
             if grant:
                 grant.sent = True  # not before the record: if that fails, the use is given back
             spend(i["id"] for i in take)
+            accepted = True
             wants = [{"id": i["id"]} for i in take]
             for want in wants:
                 if want["id"] in starts:
@@ -886,6 +894,10 @@ class Serving:
                     task.result()
             if who == "no_route":
                 raise Lost  # what arrived stays (§5.2, step 3)
+        except Exception as e:
+            if not accepted:
+                raise
+            lost = e
         finally:
             for task in tasks:
                 task.cancel()
@@ -901,7 +913,11 @@ class Serving:
             if files:
                 with suppress(OSError):  # others are in there, or it is gone
                     (root / rules.PARTIALS).rmdir()
-        for id in files.keys() | prove.keys():
+        # Also after a lost connection, so that the sender can ask how each item ended (§9.5).
+        taken = {i["id"] for i in take}
+        for id in self.offered - settled.keys() - prove.keys() - taken:
+            settle(id, "skipped")
+        for id in taken | prove.keys():
             # A cancel wins over a pause (§6.7, rule 1), and a cancel by name is final (§6.7, rule 8).
             paused = results.get(id, {}).get("status") == "paused"
             if id not in results or paused and stops.halt_of(id) == "cancel":
@@ -910,6 +926,10 @@ class Serving:
                 else:
                     end = {"cancel": ["cancelled"], "pause": ["paused"]}
                     settle(id, *end.get(stops.halt_of(id), ["failed", "not_received"]))
+        if lost:
+            raise lost
+        if forgotten:
+            raise Lost  # even the last result must be stored before sending complete
         if who == "wish" and stops.halt() == "pause" and not can_pause:
             raise Lost  # the sender only sees that the connection ends (§4.3)
         event = None
@@ -1236,11 +1256,13 @@ class Serving:
             shared.partials_in(inc.root)
             if not offset:  # the old part goes, if there was one
                 inc.held[id] = item.get("size", 0)
-            with open(partial, "r+b" if offset else "wb", buffering=0) as f:
+            counting = self.peer._counting(None if "size" in item else inc.token, *inc.delivery, id)
+            with counting as count, open(partial, "r+b" if offset else "wb", buffering=0) as f:
                 f.seek(offset)
                 save = self.peer._writer(f, inc, item)
 
                 def write(data):
+                    count(len(data))
                     save(data)
                     self.moved += 1
                     board.moved(id, f.tell())

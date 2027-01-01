@@ -6,7 +6,7 @@ Take the one that fits your job. The website shows the first three groups at [/d
 
 - [Commands](commands.md): install it, send, fetch, receive, recover, and give it to an agent
 - [Connect to Waft](protocol/README.md): exchange files with the Waft app
-- [Threat model](threat-model.md) explains who can see a transfer, where secrets live and how OS key storage could work
+- [Threat model](threat-model.md) explains who can see a transfer, where secrets live and how the optional OS key storage works
 - [Report a bug](report-a-bug.md): without names or secrets
 
 ## Build with it
@@ -38,7 +38,7 @@ To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SK
 - [Versions and releases](versioning.md): what may change, and how to publish
 - [Extensions](extensions.md): how an `x-` capability becomes part of PeerDrop
 - Drafts of extensions: [content reuse](protocol/extensions/x-content-reuse.md), [striped transfers](protocol/extensions/x-striped.md), [WebRTC](protocol/extensions/x-webrtc.md), [local connections without iroh](protocol/extensions/lan-bindings.md), [straight from the browser](protocol/extensions/rtc-binding.md)
-- [Receive grants](protocol/extensions/receive-grants.md): rules for a paired device that may leave files without a question. In the Python peer only, off by default
+- [Receive grants](protocol/extensions/receive-grants.md): rules for a paired device that may leave files without a question. An experiment in the Rust library and the Python peer, off by default
 
 ## Evidence
 
@@ -56,6 +56,7 @@ Measurements and trials, each with its date, machine and limits.
 - Speed in CI: [how a slowdown is caught](benchmarks/perf.md)
 - [Score sanitized transfer and fresh-agent trials](benchmarks/trials.md) with synthetic examples
 - Recovery: [resume and repair](benchmarks/recovery.md), [preparing a retry](benchmarks/retry.md), [soak test](benchmarks/soak.md)
+- [A 10 GB file through a holder](benchmarks/hold.md): disk, memory and reading on one computer, and the steps for a run with a phone
 - [Offline delivery guarantees](protocol/offline-delivery-baseline.md), [the storage decision](adr/0003-offline-delivery.md), [holder proposal](protocol/extensions/x-peerdrop-hold.md), [existing systems and terminology](research-holding-2026-12-27.md) and [proposed meeting cases](protocol/extensions/rendezvous-cases.md)
 - [Meeting by voice via an HTTPS volunteer ring](protocol/extensions/rendezvous-review.md) and [global volunteer selection, proximity and churn](research-dht-rendezvous-2026-12-27.md)
 - Relays: [how fast one is](benchmarks/relay.md), [how many to offer](benchmarks/relay-candidates.md)

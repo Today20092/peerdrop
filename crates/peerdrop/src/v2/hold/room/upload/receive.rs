@@ -96,6 +96,7 @@ impl Hub {
                 destination: Some(&stage),
                 journal: &mut journal,
                 resume: true,
+                local: false,
                 cancel: Cancel::never(),
                 events: Events::default(),
             }

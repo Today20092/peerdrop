@@ -19,7 +19,7 @@ use super::streams::{Reader, Streams};
 use super::{
     Auth, Close, Decline, DeliveryCheck, Direction, Hello, ItemKind, ManifestAck, Message,
     Negotiated, Offer, PairBy, PairedPeer, PreviewRequest, Proof, Refused, RefusedReason,
-    TextIntent, Trust, capability, meet, pair, preview,
+    TextIntent, Trust, capability, grants, meet, pair, preview,
 };
 use crate::control::{Cancel, Canceller, Error, Events, REPLY_TIMEOUT, follow, unless};
 use crate::counted::Counted;
@@ -180,7 +180,7 @@ pub(super) enum Asked<T> {
 
 /// What of an offer an earlier attempt brought.
 #[derive(Default)]
-struct Here {
+pub(super) struct Here {
     /// Known to be the same as what is offered, with their results.
     settled: HashMap<String, ItemResult>,
     /// Saved, with the digest. Size and time don't show that the sender's
@@ -269,13 +269,17 @@ impl Ways<'_> {
 
 /// The item fields of experiments that this offer may use (§11.4, §11.10).
 #[derive(Clone, Copy)]
-struct Applies {
-    exec: bool,
-    text_intent: bool,
+pub(super) struct Applies {
+    pub(super) exec: bool,
+    pub(super) text_intent: bool,
 }
 
 /// Converts the selected items of `offer` into the shared wire form once.
-fn wire_items(items: &[super::Item], indices: &[usize], applies: Applies) -> Vec<wire::Item> {
+pub(super) fn wire_items(
+    items: &[super::Item],
+    indices: &[usize],
+    applies: Applies,
+) -> Vec<wire::Item> {
     let mut out = Vec::with_capacity(indices.len());
     for &idx in indices {
         let item = &items[idx];
@@ -891,6 +895,7 @@ impl Serving<'_> {
             receive::tell(self.conn, self.control, offer, limits, &results).await?;
             return Ok(Handled::Over);
         }
+        let mut covered: Option<Arc<grants::Covered>> = None;
         // Nobody is asked about a proof: it brings nothing (§9.4).
         let (accepted, take) = if take_idx.is_empty() {
             (None, Vec::new())
@@ -907,16 +912,41 @@ impl Serving<'_> {
                 Ok(question) => question,
                 Err(reason) => return Ok(Handled::Declined(reason)),
             };
-            let taking = self.take(
-                offer,
-                negotiated,
-                ways,
-                nearby,
-                &mut take_idx,
-                applies,
-                &here,
-            );
-            let asked = taking.await?;
+            // Boxed, as `unless` says: most offers have no grant.
+            let granted = {
+                let known = known.as_ref();
+                let looking =
+                    self.granted(offer, negotiated, ways, known, &take_idx, applies, &here);
+                match Box::pin(looking).await? {
+                    Asked::Yes(granted) => granted,
+                    Asked::No(reason) => return Ok(Handled::Declined(reason)),
+                    Asked::Withdrawn => return Ok(Handled::Over),
+                    Asked::Lost => return Ok(Handled::Lost),
+                }
+            };
+            let (taken, why) = match granted {
+                grants::Granted::Cover(by, accepted, take) => {
+                    covered = Some(by);
+                    (Some((accepted, take)), None)
+                }
+                grants::Granted::Ask(why) => (None, why),
+            };
+            let asked = match taken {
+                Some(taken) => Asked::Yes(taken),
+                None => {
+                    let taking = self.take(
+                        offer,
+                        negotiated,
+                        ways,
+                        nearby,
+                        &mut take_idx,
+                        applies,
+                        &here,
+                        why,
+                    );
+                    taking.await?
+                }
+            };
             drop(question);
             match asked {
                 Asked::Yes((accepted, take)) => (Some(accepted), take),
@@ -929,11 +959,14 @@ impl Serving<'_> {
         // On disk before `accept` leaves, so that after a crash a retry matches
         // and the use stays spent (§8.4, §9.3).
         let snapshot = offer.snapshot().map(str::to_owned);
+        // Who said yes stays with the delivery: a person's yes ends the grant's.
+        let by_grant = accepted.as_ref().map(|_| covered.is_some());
+        let about = (scope, snapshot);
         let mut journal = if take.len() == offer.items.len() {
-            state.journal_of(&key, &peer, offer.delivery(), &take, scope, snapshot)?
+            state.journal_of(&key, &peer, offer.delivery(), &take, about, by_grant)?
         } else {
             let offered: Vec<wire::Item> = offer.items.iter().map(wire::Item::from).collect();
-            state.journal_of(&key, &peer, offer.delivery(), &offered, scope, snapshot)?
+            state.journal_of(&key, &peer, offer.delivery(), &offered, about, by_grant)?
         };
         if let Some(reserved) = &mut reserved {
             reserved.spend(&take)?;
@@ -962,19 +995,26 @@ impl Serving<'_> {
             destination: counted.as_ref().map(|c| c as &dyn Destination),
             journal: &mut journal,
             resume: known.is_some(),
+            // So far every grant is for the local network alone.
+            local: covered.is_some(),
             cancel: canceller.token(),
             events,
         }
         .go();
         let running = Box::pin(follow(self.conn, &told, running));
         let over = async {
-            ways.over(&state).await;
+            tokio::select! {
+                _ = ways.over(&state) => {}
+                () = grants::over(&state, covered.as_ref()) => {}
+            }
         };
         let (outcome, path) = unless(&cancel, over, &canceller, running).await;
         drop(take);
         // Saved, remembered, then told (§9.3).
         let results = here.results(offer, outcome.results);
         let written = journal.close(&results);
+        // It runs no more, though the sender may take its time to hang up.
+        drop(covered);
         let lost = outcome.lost.or(written.err().map(Error::from));
         if accepted.is_some() || self.fetching {
             self.host.received(ReceiveReport {
@@ -1041,6 +1081,35 @@ impl Serving<'_> {
         Ok(Ok(seen))
     }
 
+    /// What the app hears of `offer`.
+    pub(super) fn incoming(
+        &self,
+        offer: &Offer,
+        negotiated: &Negotiated,
+        ways: Ways<'_>,
+        items: Vec<wire::Item>,
+        here: &Here,
+    ) -> Result<Incoming, Error> {
+        let peer = negotiated.peer().to_string();
+        let name = negotiated.labels().device_name.unwrap_or_default();
+        Ok(Incoming {
+            key_changed: self.host.state().key_changed(&name, &peer)?,
+            paired: ways.paired.cloned(),
+            peer,
+            sender: negotiated.labels().into(),
+            delivery_id: offer.delivery().to_owned(),
+            items,
+            already_here: here.settled.values().filter(|r| r.arrived()).count() + here.prove.len(),
+            token: ways.token.cloned(),
+            met_by_code: self.number.clone(),
+            conn: self.conn.clone(),
+            previews: Vec::new(),
+            #[cfg(all(feature = "unstable-receive-grants", not(target_family = "wasm")))]
+            not_covered: None,
+            nearby: false,
+        })
+    }
+
     /// Asks the host about the items in `take_idx`, keeps those it wants, and
     /// has room made for them.
     #[allow(clippy::too_many_arguments)]
@@ -1053,6 +1122,7 @@ impl Serving<'_> {
         take_idx: &mut Vec<usize>,
         applies: Applies,
         here: &Here,
+        not_covered: Option<grants::WhyAsked>,
     ) -> Result<Asked<(Accepted, Vec<wire::Item>)>, Error> {
         let items = wire_items(&offer.items, take_idx, applies);
         let previews = match self.previews(offer, negotiated, &items).await? {
@@ -1062,22 +1132,15 @@ impl Serving<'_> {
             Err(Asked::Lost) => return Ok(Asked::Lost),
             Err(Asked::Yes(_)) => return Err(Error::Unexpected),
         };
-        let peer = negotiated.peer().to_string();
-        let name = negotiated.labels().device_name.unwrap_or_default();
-        let incoming = Incoming {
-            key_changed: self.host.state().key_changed(&name, &peer)?,
-            paired: ways.paired.cloned(),
-            peer,
-            sender: negotiated.labels().into(),
-            delivery_id: offer.delivery().to_owned(),
-            items,
-            already_here: here.settled.values().filter(|r| r.arrived()).count() + here.prove.len(),
-            token: ways.token.cloned(),
-            met_by_code: self.number.clone(),
-            conn: self.conn.clone(),
-            previews,
-            nearby,
-        };
+        let mut incoming = self.incoming(offer, negotiated, ways, items, here)?;
+        incoming.previews = previews;
+        incoming.nearby = nearby;
+        #[cfg(all(feature = "unstable-receive-grants", not(target_family = "wasm")))]
+        {
+            incoming.not_covered = not_covered;
+        }
+        #[cfg(not(all(feature = "unstable-receive-grants", not(target_family = "wasm"))))]
+        let None = not_covered;
         let asking = self.host.incoming(incoming);
         let accepted = match self.ask(&offer.transfer_id, asking, ways).await? {
             Asked::Yes(accepted) => accepted,

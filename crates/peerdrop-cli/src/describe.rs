@@ -27,8 +27,15 @@ const SAVED_UNLISTED: (&str, &str) = (
     "saved_unlisted",
     "how many saved items have no path in this reply's saved list, if any",
 );
-const STOP_HEARD: &str =
-    "whether the transfer accepted the request. Its final reply says how it ended";
+const KEY_STORE: (&str, &str) = (
+    "store",
+    "where the identity key is: files (in this home) or system",
+);
+const KEY_ENTRY: (&str, &str) = (
+    "entry",
+    "with system: the name of the entry, after `PeerDrop/`",
+);
+const STOP_HEARD: &str = "whether the transfer accepted the request, including between attempts. Its final reply says how it ended";
 const STOP_ITEMS: &str =
     "the items requested with --item. Check the transfer's final reply for each result";
 
@@ -59,6 +66,10 @@ const FACTS: &[Facts] = &[
             ),
             ("items", ITEMS),
             ("skipped", "how many items the receiver chose not to take"),
+            (
+                "last_problem",
+                "user_declined, no_answer or cancelled: only a person may ask for another try, so there is no retry in `recovery`",
+            ),
         ],
     },
     Facts {
@@ -90,7 +101,7 @@ const FACTS: &[Facts] = &[
         returns: &[
             (
                 "transfers",
-                "newest first: id, kind, outcome, recovery, paths or into",
+                "newest first: id, kind, outcome, recovery, up to five paths or into",
             ),
             ("more", "how many are not shown"),
             (
@@ -441,6 +452,7 @@ const FACTS: &[Facts] = &[
             ("port", RELAY),
             ("public_port", RELAY),
             ("port_mapping", RELAY),
+            ("address_discovery", DISCOVERY),
             ("limits", RELAY),
             (
                 "suggested_limits",
@@ -460,6 +472,11 @@ const FACTS: &[Facts] = &[
             ("from", "here or another_relay"),
             ("key", "its public key"),
             ("limits", "what it says of its limits"),
+            (
+                "address_discovery",
+                "whether it told this device its address on UDP port 7842: answered or silent. \
+                 not_checked without a URL. silent does not stop the relay",
+            ),
         ],
     },
     Facts {
@@ -472,6 +489,7 @@ const FACTS: &[Facts] = &[
             ("set_up", "whether settings are saved"),
             ("reached_by", RELAY),
             ("port_mapping", RELAY),
+            ("address_discovery", DISCOVERY),
             ("limits", RELAY),
             ("announces", RELAY),
             ("announced", "whether another relay has its entry now"),
@@ -520,6 +538,31 @@ const FACTS: &[Facts] = &[
         careful: &[],
         undo: "peerdrop relay run",
         returns: &[("stopped", "true")],
+    },
+    Facts {
+        command: "peerdrop keys status",
+        effect: "read",
+        careful: &[],
+        undo: NOTHING,
+        returns: &[KEY_STORE, KEY_ENTRY],
+    },
+    Facts {
+        command: "peerdrop keys move",
+        effect: "write",
+        careful: &["--accept-no-backup"],
+        undo: "peerdrop keys move --to files",
+        returns: &[
+            KEY_STORE,
+            KEY_ENTRY,
+            ("moved", "how many files were sealed or opened"),
+        ],
+    },
+    Facts {
+        command: "peerdrop keys unlock",
+        effect: "write",
+        careful: &[],
+        undo: "lock the store in the system's own app",
+        returns: &[KEY_STORE, KEY_ENTRY],
     },
     Facts {
         command: "peerdrop id",
@@ -575,6 +618,8 @@ const EXTERNAL: (&str, &str) = (
     "name, version and version_from: `negotiated`, both sides agreed on it, or `adapter`, PeerDrop spoke it and the other program may have another version. Only once they were connected",
 );
 const RELAY: &str = "how the relay is set up";
+const DISCOVERY: &str = "state is listening, off, no_tls, port_in_use, failed, not_mapped or paused; \
+                         port is its UDP port. Then status has connections and dropped, and ready a message";
 const LAST: &str = "what went wrong last, if that is not the reason";
 
 const SENT: &[(&str, &str)] = &[
@@ -671,9 +716,28 @@ pub fn example(command: &Command) -> Option<String> {
 
 /// One reason, and what the skill says to do about it.
 pub fn explain(reason: &str) -> Result<Reply> {
-    let all = reasons();
-    let found = all.iter().find(|line| line["reason"] == reason);
-    let Some(found) = found else {
+    let more = WARNINGS.iter().copied();
+    let more = more.chain(crate::doctor::PROBLEMS.map(|(reason, when, _)| (reason, when)));
+    let more = more.chain([
+        ("not_received", "the file did not arrive in full"),
+        (
+            "hash_mismatch",
+            "the received bytes did not match the file's digest",
+        ),
+        ("not_saved", "the receiver could not save the file"),
+        (
+            "storage_full",
+            "the receiver ran out of space while saving an item",
+        ),
+        ("too_large", "an item exceeded the receiver's limit"),
+        ("busy", "another command is answering the same question"),
+        ("busy", "the relay asked to check an address is busy"),
+        ("busy", "the LocalSend device is busy with another transfer"),
+    ]);
+    let mut all = reasons();
+    all.extend(more.map(|(reason, when)| json!({ "reason": reason, "when": when })));
+    let found: Vec<_> = all.iter().filter(|line| line["reason"] == reason).collect();
+    let Some(&first) = found.first() else {
         let known = all.iter().filter_map(|line| line["reason"].as_str());
         let near = closest(reason, known.map(str::to_owned));
         let none = Reply::fail(Exit::Usage, "usage", format!("there is no reason {reason}"));
@@ -683,7 +747,10 @@ pub fn explain(reason: &str) -> Result<Reply> {
         };
         return Err(none.next("peerdrop describe"));
     };
-    let mut found = found.clone();
+    // This program and the other peer can give the same reason.
+    let whens: Vec<_> = found.iter().filter_map(|f| f["when"].as_str()).collect();
+    let mut found = first.clone();
+    found["when"] = whens.join("; or ").into();
     let word = format!("`{reason}`");
     let mut rows = crate::SKILL
         .lines()

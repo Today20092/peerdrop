@@ -1,0 +1,10 @@
+{
+  "date": "2027-01-01",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "The web page counts skipped and stopped files",
+      "detail": "It also tells you when a transfer is too large or there is too little room. You can send two files with the same name. When the browser's storage is full, your saved files stay in view so you can remove some."
+    }
+  ]
+}

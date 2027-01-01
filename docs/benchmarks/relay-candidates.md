@@ -192,8 +192,9 @@ The plan was to change the home only on failure or for a relay that is
 clearly faster. iroh has such a rule: a new relay has to take at most two
 thirds of the time of the old one. But it forgets the old home at each full
 measurement: every 5 minutes, after a change of network, and when the list of relays
-changes. For relays that offer only HTTPS, such as `peerdrop relay` today,
-every second measurement comes back empty and has the same effect.
+changes. For relays that offer only HTTPS, such as `peerdrop relay` without
+address discovery (all of them when this was measured), every second
+measurement comes back empty and has the same effect.
 
 On 31 December 2026 a peer was at home on a relay that took 434 ms per
 probe. We opened one that took 372 ms, only 14 % less. The peer moved there

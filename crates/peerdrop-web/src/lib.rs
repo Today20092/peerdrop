@@ -274,8 +274,7 @@ impl Peer {
         named: bool,
     ) -> Result<(), JsError> {
         let (link, addr) = self.target(link, Mode::Push)?;
-        let items = files.into_iter().map(source::outgoing);
-        let items = items.collect::<Result<Vec<_>, _>>()?;
+        let items = source::outgoing(files)?;
         let paths: Vec<_> = items.iter().filter_map(|o| o.item.path.clone()).collect();
         let canceller = Canceller::default();
         if !self.host.begin(&delivery, canceller.clone()) {

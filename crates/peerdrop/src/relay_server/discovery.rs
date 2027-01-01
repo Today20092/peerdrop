@@ -179,13 +179,14 @@ pub struct Discovery {
 }
 
 impl Discovery {
-    /// Listens on `socket` in the current Tokio runtime.
+    /// Listens on `socket` in the current Tokio runtime. `None`: the system
+    /// does not let it, and the relay goes on without it.
     pub fn start(
         socket: UdpSocket,
         tls: &Tls,
         front: Arc<Front>,
         total_rate: Option<u64>,
-    ) -> std::io::Result<Self> {
+    ) -> std::io::Result<Option<Self>> {
         let invalid = |error: &str| std::io::Error::new(std::io::ErrorKind::InvalidInput, error);
         let mut config = tls
             .config()
@@ -223,8 +224,11 @@ impl Discovery {
             dropped: AtomicU64::new(0),
         });
         let runtime = Arc::new(noq::TokioRuntime);
+        let Ok(inner) = runtime.wrap_udp_socket(socket) else {
+            return Ok(None);
+        };
         let socket = Box::new(Socket {
-            inner: runtime.wrap_udp_socket(socket)?,
+            inner,
             door: door.clone(),
         });
         let endpoint = Endpoint::new_with_abstract_socket(
@@ -233,7 +237,7 @@ impl Discovery {
             socket,
             runtime,
         )?;
-        Ok(Self { endpoint, door })
+        Ok(Some(Self { endpoint, door }))
     }
 
     /// Answers devices until the endpoint closes.

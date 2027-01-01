@@ -14,12 +14,23 @@ use crate::control::Error;
 /// it would learn late that one is gone.
 const FRESH: std::time::Duration = crate::v2::route::LOOK;
 
+#[cfg(debug_assertions)]
+static LOOPBACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Keep every test node in this process on loopback without changing the
+/// environment while other threads may read it.
+#[cfg(debug_assertions)]
+pub fn force_loopback() {
+    LOOPBACK.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Whether nothing of this process may listen where another device can reach it.
 /// A test asks for that with `PEERDROP_TEST_LOOPBACK`, which only debug builds
 /// know. Every new socket has to go by this, [`held`] or [`hold`].
 pub(crate) fn loopback_only() -> bool {
     #[cfg(debug_assertions)]
-    return std::env::var_os("PEERDROP_TEST_LOOPBACK").is_some();
+    return LOOPBACK.load(std::sync::atomic::Ordering::Relaxed)
+        || std::env::var_os("PEERDROP_TEST_LOOPBACK").is_some();
     #[cfg(not(debug_assertions))]
     false
 }
