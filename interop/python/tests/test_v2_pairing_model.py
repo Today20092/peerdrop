@@ -4,9 +4,12 @@ import asyncio
 import hashlib
 import itertools
 import os
+import queue
+import secrets
 import shutil
 import tempfile
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -25,6 +28,7 @@ from peerdrop_py.v2.pair import pair, probe
 from peerdrop_py.v2.pull import fetch
 from peerdrop_py.v2.send import push
 from peerdrop_py.v2.trust import KeyChanged
+from second import Second
 from test_v2_pair import Device, until
 
 NAMES = ("Desk", "Laptop", "Phone")
@@ -66,6 +70,7 @@ class People:
 
 class PairingMachine(RuleBasedStateMachine):
     base_dir: Path
+    second: Second | None = None  # a process beside one of the devices, on its store; one for all rounds
     # The list never changes, and `step` fits a choice to the state: see test_v2_delivery_model.py.
     WEIGHTS = {
         "pair_qr": 8,
@@ -91,6 +96,9 @@ class PairingMachine(RuleBasedStateMachine):
         self.root = Path(tempfile.mkdtemp(dir=self.base_dir))
         self.made = 0
         self.known: list[Known] = []
+        self.there = False  # who unpairs: the device, or the process beside it
+        self.race: str | None = None  # what the process beside the other device tries during a pairing
+        self.says: bool | None = None  # and whether that may work
         self.loop.run_until_complete(self._start())
 
     async def _start(self):
@@ -121,6 +129,41 @@ class PairingMachine(RuleBasedStateMachine):
     def _fail(self, rule: str, message: str):
         raise AssertionError(f"{rule}: {message}; steps={self.trace}")
 
+    # --- The process beside a device ---
+
+    def _second(self) -> Second:
+        PairingMachine.second = self.second or Second()
+        return PairingMachine.second
+
+    def _beside(self, to: Known, code: Code | None, me: str):
+        """Between a check of `to` and its write, the process beside it tries the same. It has to wait."""
+        trust, home = to.device.peer.trust, to.device.home / "home"
+        records, start = (to.device.peer.codes, "slot-") if self.race == "guess" else (trust, me)
+        what = ("guess", code.slot) if self.race == "guess" and code else None
+        write, told = records._write, []
+
+        def slow(name, record):
+            if name.startswith(start) and not told and self.says is not None:
+                told.append(name)
+                act, *args = what or ("pin", secrets.token_hex(32), to.trusts[me].upper())
+                self._second().tell(home, 0, str(act), *args)
+                with suppress(queue.Empty):
+                    told.append(self._second().says(0.05))
+            write(name, record)
+
+        def done():
+            del records._write
+            if not told and what:  # nothing was counted: it comes after
+                told.extend((what, self._second().does(home, 0, *what)))
+            elif len(told) == 1:
+                told.append(self._second().says())
+            if told and told[1] != self.says:
+                rule = "code-opens-once" if what else "one-name-one-key"
+                self._fail(rule, f"the process beside {to.device.name}: {self.race} is {told[1]}, not {self.says}")
+
+        records._write = slow
+        return done
+
     # --- The model ---
 
     @staticmethod
@@ -149,10 +192,18 @@ class PairingMachine(RuleBasedStateMachine):
         if not shown or shown.over or shown.guesses >= GUESSES:
             return "unauthorized"
         shown.guesses += 1
+        self._guessed(shown)
         if shown.code.text != code.text:
             return "unauthorized"
         shown.over, one.tried[code.text] = True, GUESSES
         return None
+
+    def _guessed(self, shown: Shown | None):
+        """The process beside the device counts a guess at the same code, if one is left."""
+        if self.race == "guess" and self.says is None:
+            self.says = bool(shown and not shown.over and shown.guesses < GUESSES)
+            if shown and self.says:
+                shown.guesses += 1
 
     def _check_stores(self):
         for known in self.known:
@@ -204,6 +255,11 @@ class PairingMachine(RuleBasedStateMachine):
             else:
                 end = "paired"
 
+        if self.race == "guess" and code:
+            self._guessed(next((s for s in reversed(to.shown) if s.code.slot == code.slot), None))
+        elif self.race == "pin" and end in ("paired", "key_changed"):
+            self.says = False  # this label is taken by then
+        done = self._beside(to, code, me) if self.says is not None else None
         said = {"label": people.their_label, "replace": bool(replaces["theirs"])}
         to.device.answers[me] = {"no": None, "hang_up": "waits"}.get(people.theirs, said)
 
@@ -231,6 +287,9 @@ class PairingMachine(RuleBasedStateMachine):
             got = "a lost connection"
         except ValueError:
             got = "tried enough"
+        if done:
+            done()
+        self.race = self.says = None
         if got != end:
             self._fail(rule, f"a pairing ended with {got}, not {end}")
         requests = to.device.requests[asked:]
@@ -263,7 +322,11 @@ class PairingMachine(RuleBasedStateMachine):
         was = bool(at.trusts.pop(id, None))
         if was:
             at.out.add(id)
-        if at.device.peer.trust.unpair(id) != was:
+        if self.there:
+            did = self._second().does(at.device.home / "home", 0, "unpair", id)
+        else:
+            did = at.device.peer.trust.unpair(id)
+        if did != was:
             self._fail("unpaired-stays-out", "unpairing says the wrong thing")
         return was
 
@@ -374,9 +437,13 @@ class PairingMachine(RuleBasedStateMachine):
                 known.opened = None  # its screen is gone
         self._check_stores()
 
-    def step(self, name: str, pair: tuple, people: People, opens: bool, older: int, unpairs: str | None = None):
+    def step(self, name: str, pair: tuple, people: People, opens: bool, older: int, unpairs: str | None = None,
+             there=False, race: str | None = None):  # fmt: skip
+        self.there, self.race, self.says = there, race, None
         one, to = pair
-        self.trace.append(f"{name} {NAMES[one]}->{NAMES[to]} {people} opens={opens} older={older} unpairs={unpairs}")
+        self.trace.append(
+            f"{name} {NAMES[one]}->{NAMES[to]} {people} opens={opens} older={older} unpairs={unpairs} there={there} {race}"
+        )
         act = self._act(name, self.known[one], self.known[to], people, opens, older, unpairs)
         self.loop.run_until_complete(self._in_time(act))
 
@@ -400,9 +467,11 @@ class PairingMachine(RuleBasedStateMachine):
         opens=st.sampled_from((True, True, False)),
         older=st.sampled_from((0, 0, 1)),
         unpairs=st.sampled_from((None, None, "starter", "other")),
+        there=st.booleans(),
+        race=st.sampled_from((None, None, "guess", "pin")),
     )
-    def act(self, name, pair, people, opens, older, unpairs):
-        self.step(name, pair, people, opens, older, unpairs)
+    def act(self, name, pair, people, opens, older, unpairs, there, race):
+        self.step(name, pair, people, opens, older, unpairs, there, race)
 
 
 TRIALS = settings(

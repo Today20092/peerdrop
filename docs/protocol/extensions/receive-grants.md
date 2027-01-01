@@ -500,6 +500,9 @@ pause grants in random order. They unpair devices and pair them again, send two 
 a day later. They also swap the folder, move the clock, restart the receiver and simulate a
 crash between the count and `accept`.
 
+A second process works on the same store. It revokes, makes and pauses grants, unpairs, and takes
+offers at the same moment as the first one. Together they have the limits of one.
+
 The short run uses a fixed seed. The long run also tries leaving the local network, which the
 Python model does in both. Run it by hand with the seed from a failure to replay that round. The
 job `model-nightly` runs both long ones for nine minutes. The nightly workflow separately checks

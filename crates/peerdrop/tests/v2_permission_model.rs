@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
-use common::{SOON, files_in, profile, until};
+use common::{SOON, Then, files_in, profile, until};
 use n0_future::boxed::BoxFuture;
 use peerdrop::link::Mode;
 use peerdrop::state::{Files, Memory, State};
@@ -60,12 +60,14 @@ enum Op {
     HangUp,
     WrongOperation,
     Revoke,
+    /// By another process, just after this one stored that it lets a peer in.
+    RevokeInside,
     Expire,
     Forget,
     Restart,
 }
 
-const WEIGHTS: [(Op, usize); 12] = [
+const WEIGHTS: [(Op, usize); 13] = [
     (Op::Issue, 4),
     (Op::Use, 10),
     (Op::Refuse, 3),
@@ -74,7 +76,8 @@ const WEIGHTS: [(Op, usize); 12] = [
     (Op::SayNo, 3),
     (Op::HangUp, 3),
     (Op::WrongOperation, 2),
-    (Op::Revoke, 2),
+    (Op::Revoke, 3),
+    (Op::RevokeInside, 2),
     (Op::Expire, 1),
     (Op::Forget, 2),
     (Op::Restart, 3),
@@ -123,6 +126,7 @@ struct Issuer {
     state: Arc<State>,
     root: PathBuf,
     person: Arc<Person>,
+    then: Arc<Mutex<Option<Then>>>,
 }
 
 impl Host for Issuer {
@@ -228,6 +232,9 @@ struct Model {
     person: Arc<Person>,
     given: Vec<Given>,
     waiting: Vec<Waiting>,
+    /// Whether another process does what the issuer's person wants, as a command
+    /// beside the receiver. Each one opens the store anew.
+    there: bool,
     /// The issuer may not have heard yet that a delivery ended.
     settling: bool,
     trace: Vec<String>,
@@ -239,10 +246,14 @@ async fn open(root: &std::path::Path, person: &Arc<Person>) -> (Node, Arc<Issuer
         ..NodeOptions::default()
     };
     let node = Node::start(options).await.unwrap();
+    let then = Arc::default();
+    let (state, ..) =
+        common::mortal_state_in(&root.join("state"), None, Arc::clone(&then), Arc::default());
     let host = Arc::new(Issuer {
-        state: Arc::new(State::new(Files::open(root.join("state")).unwrap())),
+        state: Arc::new(state),
         root: root.to_owned(),
         person: person.clone(),
+        then,
     });
     let serving = tokio::spawn({
         let (node, host) = (node.clone(), host.clone());
@@ -273,6 +284,7 @@ impl Model {
             person,
             given: Vec::new(),
             waiting: Vec::new(),
+            there: false,
             settling: false,
             trace: Vec::new(),
         }
@@ -280,6 +292,16 @@ impl Model {
 
     fn fail(&self, rule: &str, message: &str) -> String {
         format!("{rule}: {message}; steps={:?}", self.trace)
+    }
+
+    fn by_person(&self) -> Arc<State> {
+        if self.there {
+            Arc::new(State::new(
+                Files::open(self.root.path().join("state")).unwrap(),
+            ))
+        } else {
+            self.host.state.clone()
+        }
     }
 
     /// The model: what the issuer owes this attempt.
@@ -380,7 +402,7 @@ impl Model {
         token.max_total_bytes = max_total_bytes;
         token.lock_to_first_peer = bound == Bound::First;
         token.allowed_peer = (bound == Bound::Named).then(|| self.holders[on % 2].id());
-        self.host.state.issue(&token).unwrap();
+        self.by_person().issue(&token).unwrap();
         self.given.push(Given {
             holder: token.allowed_peer.clone(),
             token,
@@ -559,7 +581,8 @@ impl Model {
 
     async fn revoke(&mut self, on: usize) -> R {
         let id = self.given[on].token.id();
-        self.host.state.revoke(&id).unwrap();
+        // False if `revoke_inside` did it already.
+        self.by_person().revoke(&id).unwrap();
         self.given[on].revoked = true;
         let all = std::mem::take(&mut self.waiting);
         let (gone, stay) = all.into_iter().partition(|w| w.on == on);
@@ -573,6 +596,32 @@ impl Model {
             }
         }
         Ok(())
+    }
+
+    /// What was let in before may be saved or not. After it nothing is.
+    async fn revoke_inside(&mut self, on: usize, slot: Slot) -> R {
+        let push = self.given[on].push;
+        let first = self.given[on].first && self.given[on].holder.is_none();
+        if self.expected(on, slot, push).0.is_some() || self.given[on].spent.contains(&slot) {
+            return self.revoke(on).await;
+        }
+        let (dir, id) = (self.root.path().join("state"), self.given[on].token.id());
+        let revoke = move |_: &Files| {
+            let other = State::new(Files::open(dir).unwrap());
+            assert!(other.revoke(&id).unwrap());
+        };
+        let key = if first { "holder-" } else { "use-" };
+        *self.host.then.lock().unwrap() = Some((key, Box::new(revoke)));
+        *self.person.says.lock().unwrap() = Some(Says::Yes);
+        let got = self.attempt(on, slot, push).await.await.unwrap();
+        self.settling = false;
+        // A token without limits stores no use, so nothing met it.
+        *self.host.then.lock().unwrap() = None;
+        if let Got::Saved(id) = got {
+            self.given[on].spent.insert(slot);
+            self.given[on].ids.insert(slot, id);
+        }
+        self.revoke(on).await
     }
 
     /// The same devices after their processes died.
@@ -615,10 +664,11 @@ impl Model {
                 self.settling = true;
             }
             Op::Revoke => self.revoke(on).await?,
+            Op::RevokeInside => self.revoke_inside(on, slot).await?,
             // Its time is over: as if the clock had moved.
             Op::Expire => {
                 self.given[on].token.expires_ms = Some(1);
-                self.host.state.issue(&self.given[on].token).unwrap();
+                self.by_person().issue(&self.given[on].token).unwrap();
                 self.given[on].expired = true;
             }
             // Results are kept for a time only, uses for as long as the token.
@@ -637,6 +687,7 @@ impl Model {
 
     async fn step(&mut self, pick: Pick) -> R {
         let mut op = pick.op;
+        self.there = pick.there;
         if op == Op::Issue || self.given.is_empty() {
             let push = pick.delivery != 0;
             self.trace
@@ -656,7 +707,10 @@ impl Model {
         while self.waiting.iter().any(|w| w.on == on && w.slot == slot) {
             slot.1 += 3; // one attempt at a delivery runs at a time
         }
-        self.trace.push(format!("{op:?} token={on} slot={slot:?}"));
+        self.trace.push(format!(
+            "{op:?} token={on} slot={slot:?} there={}",
+            self.there
+        ));
         match tokio::time::timeout(Duration::from_secs(15), self.apply(op, on, slot)).await {
             Ok(done) => done,
             Err(_) => Err(self.fail("given-back", "this step never ended")),
@@ -671,18 +725,21 @@ struct Pick {
     holder: usize,
     delivery: usize,
     kind: usize,
+    there: bool,
 }
 
 fn picks(steps: usize) -> impl Strategy<Value = Vec<Pick>> {
     let ops = WEIGHTS.map(|(op, weight)| (weight as u32, Just(op)));
     let op = proptest::strategy::Union::new_weighted(ops.to_vec());
-    let pick = (op, 0..3usize, 0..2usize, 0..3usize, 0..KINDS.len()).prop_map(
-        |(op, token, holder, delivery, kind)| Pick {
+    let there = any::<bool>();
+    let pick = (op, 0..3usize, 0..2usize, 0..3usize, 0..KINDS.len(), there).prop_map(
+        |(op, token, holder, delivery, kind, there)| Pick {
             op,
             token,
             holder,
             delivery,
             kind,
+            there,
         },
     );
     prop::collection::vec(pick, 1..steps)

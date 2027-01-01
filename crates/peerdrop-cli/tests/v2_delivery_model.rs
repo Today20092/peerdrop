@@ -67,6 +67,8 @@ enum GateMode {
     StopReceiver,
     StopSender,
     Watch,
+    /// The file waits there until the gate is disarmed.
+    Wait,
 }
 
 struct Gate {
@@ -174,6 +176,11 @@ impl ItemWriter for GateWriter {
                             conn.close(0u32.into(), b"");
                         }
                         GateMode::StopSender | GateMode::Watch => {}
+                        GateMode::Wait => {
+                            while gate.threshold.load(SeqCst) > 0 {
+                                tokio::time::sleep(Duration::from_millis(5)).await;
+                            }
+                        }
                     }
                 }
             }
@@ -365,6 +372,8 @@ enum Op {
     StrangerCheck,
     Refuse,
     CancelItem,
+    /// Two more commands try the same delivery while one runs it.
+    SendBeside,
 }
 
 struct Model {
@@ -893,6 +902,72 @@ impl Model {
         )
     }
 
+    /// A delivery belongs to the command that runs it. Others are told so, send
+    /// nothing, and leave it alone.
+    async fn send_beside(&mut self) -> R {
+        if self.recv.is_none() {
+            return Ok(());
+        }
+        self.gate.arm(GateMode::Wait, 1);
+        let before = self.files();
+        let before_partial = self.partial_bytes();
+        let child = self
+            .command(&self.sender_home, &self.send_args(&self.src))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        let mut child = child.unwrap();
+        let start = std::time::Instant::now();
+        let runs = loop {
+            if self.gate.tripped.load(SeqCst) {
+                break true;
+            }
+            // It was saved or cancelled before, or its file changed.
+            if child.try_wait().unwrap().is_some() {
+                break false;
+            }
+            if start.elapsed() > Duration::from_secs(20) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(self.fail("one-command", "the transfer never began"));
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        };
+        let mut others = Vec::new();
+        if runs {
+            for args in [self.send_args(&self.src), self.retry_args(true, &[])] {
+                others.push(self.run_cli(self.sender_home.clone(), args).await.1);
+            }
+        }
+        let meanwhile = self.files();
+        self.gate.disarm();
+        let output = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap());
+        let (_, reply) = Self::parse(&output.await.unwrap());
+        self.started = true;
+        self.sent_snapshots.push(self.content.clone());
+        if let Some(other) = others.iter().find(|other| other["reason"] != "busy") {
+            let what = format!("another command was not told that one runs: {other}");
+            return Err(self.fail("one-command", &what));
+        }
+        if runs && meanwhile != before {
+            return Err(self.fail("one-command", "another command saved a file meanwhile"));
+        }
+        if runs && reply["state"] != "arrived" {
+            let what = format!("other commands disturbed the one that ran: {reply}");
+            return Err(self.fail("one-command", &what));
+        }
+        let expected = self.content.clone();
+        self.check_reply(
+            "send",
+            &reply,
+            &expected,
+            &before,
+            before_partial,
+            false,
+            false,
+        )
+    }
+
     async fn timeout_approved(&mut self) -> R {
         if !self.started {
             return Ok(());
@@ -1049,6 +1124,7 @@ impl Model {
             Op::StrangerCheck => self.check(true).await,
             Op::Refuse => self.refuse().await,
             Op::CancelItem => self.cancel_item().await,
+            Op::SendBeside => self.send_beside().await,
         }
     }
 
@@ -1103,6 +1179,7 @@ impl Model {
         }
         if !self.started {
             add(Op::Send, 16);
+            add(Op::SendBeside, 6);
             add(Op::CutAt, 5);
             add(Op::StopSenderAt, 8);
             add(Op::StopReceiverAt, 5);
@@ -1135,6 +1212,7 @@ impl Model {
             return out;
         }
         add(Op::Send, 6);
+        add(Op::SendBeside, 5);
         add(Op::Retry, 5);
         add(Op::RetryApproved, 3);
         add(Op::Check, 4);
@@ -1212,6 +1290,26 @@ proptest! {
             return Err(TestCaseError::fail(error));
         }
     }
+}
+
+/// The random run does not always come here.
+#[test]
+fn two_commands_and_one_delivery() {
+    let run = async {
+        let mut model = Model::new(tempfile::tempdir().unwrap()).await?;
+        let mut result = Ok(());
+        // At once, and after a part came in.
+        for op in [Op::StopSenderAt, Op::SendBeside, Op::Check] {
+            model.trace.push(format!("{op:?}"));
+            result = model.apply(op, 1).await;
+            if result.is_err() {
+                break;
+            }
+        }
+        model.shutdown().await;
+        result
+    };
+    runtime().block_on(run).unwrap();
 }
 
 /// Rounds with the seeds from `DELIVERY_MODEL_SEED` up, for `DELIVERY_MODEL_SECONDS`
