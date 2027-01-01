@@ -153,7 +153,7 @@ impl Opened {
 
     /// A router that does not tell its entries gets no request either: some
     /// overwrite the entry of another device without a word.
-    async fn holder(&mut self) -> Result<Holder, Why> {
+    async fn holder(&mut self, just_made: bool) -> Result<Holder, Why> {
         for index in 0..ENTRIES {
             let entry = match self.gateway.get_generic_port_mapping_entry(index).await {
                 Ok(entry) => entry,
@@ -173,8 +173,9 @@ impl Opened {
                     return Ok(Holder::Other);
                 }
                 let shown = entry.port_mapping_description;
-                // A replacement may arrive before the first successful read.
-                if self.name.is_none() && !NAME.starts_with(&shown) {
+                // Some routers write a name of their own, but after a missed
+                // read that could be the entry of another program.
+                if !just_made && self.name.is_none() && !NAME.starts_with(&shown) {
                     return Ok(Holder::Other);
                 }
                 let same = *self.name.get_or_insert_with(|| shown.clone()) == shown;
@@ -189,7 +190,7 @@ impl Opened {
     }
 
     async fn hold(&mut self) -> Result<(), Why> {
-        let new = match self.holder().await? {
+        let new = match self.holder(false).await? {
             Holder::Other => return Err(Why::Taken),
             Holder::Us(0) => return Ok(()),
             Holder::Us(_) => false,
@@ -210,7 +211,7 @@ impl Opened {
         })?;
         if new {
             self.name = None;
-            return match self.holder().await? {
+            return match self.holder(true).await? {
                 Holder::Us(_) => Ok(()),
                 Holder::Other => Err(Why::Taken),
                 Holder::Nobody => Err(Why::Closed),
@@ -235,7 +236,7 @@ impl Opened {
             return;
         }
         let _ = tokio::time::timeout(ANSWER, async {
-            if let Ok(Holder::Us(_)) = self.holder().await {
+            if let Ok(Holder::Us(_)) = self.holder(false).await {
                 let _ = self.gateway.remove_port(self.protocol, self.outside).await;
             }
         })
@@ -291,8 +292,8 @@ mod tests {
         control: String,
         permanent_only: bool,
         taken_on_add: bool,
-        /// How much of a name it keeps.
-        name_length: usize,
+        /// What it makes of a name.
+        renames: fn(&str) -> String,
         /// Whether the first look at its entries after an addition fails.
         loses_read: bool,
         /// Where an entry leads in truth, if not where it was asked to.
@@ -332,7 +333,7 @@ mod tests {
                     control: at.to_string(),
                     permanent_only: false,
                     taken_on_add: false,
-                    name_length: usize::MAX,
+                    renames: str::to_owned,
                     loses_read: false,
                     leads_to: None,
                     wait_for_both: None,
@@ -476,7 +477,7 @@ mod tests {
                 } else {
                     // One that overwrites without a word, as some do.
                     told.changes.push("add");
-                    wanted.name.truncate(told.name_length);
+                    wanted.name = (told.renames)(&wanted.name);
                     if let Some(other) = told.leads_to {
                         wanted.to.0 = other.into();
                     }
@@ -600,16 +601,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_router_may_cut_or_drop_the_name_of_our_entry() {
-        for (name_length, permanent_only) in [(0, false), (0, true), (5, false), (5, true)] {
+    async fn a_router_may_change_the_name_of_our_entry() {
+        let routers: [fn(&str) -> String; 3] = [
+            |_| String::new(),
+            |name| name[..5].into(),
+            |name| format!("UPnP ({name})"),
+        ];
+        for (renames, permanent_only) in routers.into_iter().flat_map(|r| [(r, false), (r, true)]) {
             let fake = Fake::new(vec![]).await;
             {
                 let mut told = fake.told.lock().unwrap();
-                told.name_length = name_length;
+                told.renames = renames;
                 told.permanent_only = permanent_only;
             }
             let (mut opened, _) = fake.route().open(TCP, 443, 7443).await.unwrap();
-            assert_eq!(fake.entries()[0].name, NAME[..name_length]);
+            assert_eq!(fake.entries()[0].name, renames(NAME));
             assert_eq!(opened.renew().await, Ok(()));
             // An entry of another program is still told apart.
             let ours = fake.entries();
@@ -636,7 +642,7 @@ mod tests {
             let fake = Fake::new(vec![]).await;
             {
                 let mut told = fake.told.lock().unwrap();
-                told.name_length = 0;
+                told.renames = |_| String::new();
                 told.permanent_only = permanent_only;
                 told.loses_read = true;
             }
