@@ -38,7 +38,7 @@ To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SK
 - [Versions and releases](versioning.md): what may change, and how to publish
 - [Extensions](extensions.md): how an `x-` capability becomes part of PeerDrop
 - Drafts of extensions: [content reuse](protocol/extensions/x-content-reuse.md), [striped transfers](protocol/extensions/x-striped.md), [WebRTC](protocol/extensions/x-webrtc.md), [local connections without iroh](protocol/extensions/lan-bindings.md), [straight from the browser](protocol/extensions/rtc-binding.md)
-- [Receive grants](protocol/extensions/receive-grants.md): rules for a paired device that may leave files without a question. An experiment in the Rust library, off by default
+- [Receive grants](protocol/extensions/receive-grants.md): rules for a paired device that may leave files without a question. An experiment in the Rust library and the Python peer, off by default
 
 ## Evidence
 

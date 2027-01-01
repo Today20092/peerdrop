@@ -1,9 +1,9 @@
 # Who may leave a file without another prompt?
 
 **Design for [#181](https://github.com/Today20092/peerdrop/issues/181) · direction accepted by the maintainer on
-2026-12-27, [rules](#the-rules) on 2026-12-31. The Rust library uses a grant, on the local
-network only:** behind a feature, and only in an app that turns it on. The command and the Python
-peer have none yet. A grant is an experiment and off by default.
+2026-12-27, [rules](#the-rules) on 2026-12-31. The Rust library and the Python peer use a grant, on
+the local network only:** in an app that turns it on, and in Rust behind a feature. The command has
+none yet. A grant is an experiment and off by default.
 Nobody has reviewed it. Line numbers below are from revision [64df092](https://github.com/Today20092/peerdrop/tree/64df092c).
 
 | You want | Read |
@@ -432,12 +432,14 @@ or partial before approval, decline, timeout, an accepted offer, unpairing, a se
 token and its revocation across restarts. The
 [pairing scenarios](../../../interop/python/tests/test_v2_pair.py) include a change during an
 offer or a blocked read. The application checks exercise refusal and cancellation. They
-establish the **current** boundary only. None of them covers a grant, or a token
-across a change of network.
-[`test_receive_grant_cases.py`](../../../interop/python/tests/test_receive_grant_cases.py) checks
-only that the cases agree with the rules. The
+establish the **current** boundary only, and none of them covers a token across a change of network.
+[`test_receive_grant_cases.py`](../../../interop/python/tests/test_receive_grant_cases.py) plays the
+cases on the store of the Python peer, and
+[`test_v2_receive_grants.py`](../../../interop/python/tests/test_v2_receive_grants.py) runs grants
+between real peers. The
 [tests of the Rust store](../../../crates/peerdrop/src/v2/grants/tests.rs) run the same cases, and two
 programs on one store. [Two Rust peers](../../../crates/peerdrop/tests/v2_grants.rs) then use a grant.
+No test yet has Rust on one side and Python on the other.
 
 ### What an existing push token can do
 

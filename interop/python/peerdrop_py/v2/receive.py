@@ -5,7 +5,7 @@ import errno
 import os
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from blake3 import blake3
@@ -14,7 +14,7 @@ from iroh import iroh_ffi as iroh
 from .. import peer as shared
 from .. import rules
 from ..rules import UNKNOWN_LENGTH, Declined, ItemFailed, Lost, Malformed
-from . import batch, capability, frames, hello, meet, packed, pair, preview, route, share
+from . import bao, batch, capability, frames, hello, meet, packed, pair, preview, route, share
 from . import token as proofs
 from .fetch import Fetch, outboard_of
 from .manifest import Intake, Invalid, answer
@@ -23,11 +23,20 @@ from .offer import acceptable, contradicts_itself, over_a_cap
 from .pause import CROSSING, EVERY, Board, Stop, Stops, Told, heard
 from .persistent import Session
 from .session import Control, Streams, race, refuse_others, stalled, stop
+from .trust import Asked, Running
 
 TURN = 40  # seconds that an attempt waits for an earlier one, whose end takes 30 to notice
 KEPT = 4  # paged offers that broke off
 MOST_BYTES = 128 * 1024 * 1024  # of one of them
 OFFERS = 64  # the most of one connection; each one can cost a question
+
+
+class NotCovered(Exception):
+    """A receive grant ended before `accept` left: the person is asked about the same offer."""
+
+    def __init__(self, why):
+        super().__init__(why)
+        self.why = why
 
 
 def unpacks(header):
@@ -104,7 +113,8 @@ def what_is_here(items, known, before) -> tuple[dict, dict] | None:
 class Answering:
     """What stays the same while one offer is answered. `prove`: the digests of files that an
     earlier attempt saved and that the sender must show to be the same. `settled`: results that
-    stand. `spend` runs before `accept` leaves, and `over` ends it."""
+    stand. `spend` runs before `accept` leaves, and `over` ends it. `grant`: the receive grant that
+    covers it, if no person answered."""
 
     offer: dict
     root: Path
@@ -114,6 +124,7 @@ class Answering:
     spend: Callable
     over: asyncio.Event
     token: str | None
+    grant: Running | None = None
 
 
 def delivery_status(peer, from_id, delivery, limits) -> list[dict]:
@@ -457,7 +468,8 @@ class Serving:
         if over_a_cap(offer["items"], self.limits):
             return "too_large"
         into = Path(record["target"]) if record else self.into or peer.inbox
-        into.mkdir(parents=True, exist_ok=True)
+        if not self._may_be_granted(token):  # the inbox may itself be a missing grant folder
+            into.mkdir(parents=True, exist_ok=True)
         root = into.resolve()
         take = [
             i
@@ -549,6 +561,7 @@ class Serving:
         if not here:
             return "delivery_conflict"
         settled, prove = here
+        wanted = take
         take = [i for i in take if i["id"] not in settled and i["id"] not in prove]
         stop = peer._stop(token)
         answering = Answering(offer, root, delivery, settled, prove, spend, stop, token)
@@ -557,13 +570,33 @@ class Serving:
                 await self._tell(offer, settled)
                 return None
             return await self._receive(answering, [], None)
+        first = None if known else (place, marks, snapshot)
         shown = offer
+        if self._may_be_granted(token):
+            who, grant = await self._granted(offer, delivery, wanted, known)
+            if who == "cancelled":
+                return None  # dropped, and not answered (§6.7, rule 4)
+            if isinstance(grant, Running):
+                running, covered = grant, replace(answering, root=grant.folder.root, grant=grant)
+                try:
+                    reason = await self._receive(covered, take, first)
+                    if reason != "storage_full":
+                        return reason
+                    grant = "free_space"
+                except NotCovered as e:
+                    grant = e.why
+                finally:
+                    running.release()
+            if reason := shared.Ways(peer, token, self.paired).ended():
+                return reason
+            if grant:
+                shown = {**offer, "not_covered": grant}  # for the person here, never for the sender
         if self.previews_of and self.negotiated.has(capability.X_PREVIEW):
             try:
                 seen = await preview.ask(self.control, offer["transfer_id"], self.previews_of(take))
             except preview.Cancelled:
                 return None  # dropped, and not answered (§6.7, rule 4)
-            shown = {**offer, "previews": seen}
+            shown = {**shown, "previews": seen}
         who, answer = await race(
             cancelled=self._cancelled(offer),
             unpaired=peer.trust.unpaired(self.paired),
@@ -585,8 +618,44 @@ class Serving:
             take = [i for i in take if i["id"] in selected]
             if not take:
                 return "user_declined"
-        first = None if known else (place, marks, snapshot)
+        if not root.exists():
+            root.mkdir(parents=True, exist_ok=True)
+        peer._by_person(self.from_id, delivery, known)
         return await self._receive(answering, take, first)
+
+    def _may_be_granted(self, token) -> bool:
+        """Whether a receive grant is looked at: only for what a paired peer offers by itself (G2)."""
+        on = self.peer.receive_grants and self.paired
+        return bool(on and not (token or self.number or self.into))
+
+    def _ranges(self, item) -> bool:
+        return self.negotiated.has("bao_ranges") and Fetch.can_take(item)
+
+    async def _granted(self, offer, delivery, wanted, known) -> tuple:
+        """What ended this: "cancelled" by the sender, or else with the answer of `Grants.take`."""
+        peer = self.peer
+        # Of every item, also one that was saved before (G3).
+        needed = sum(i.get("size", 0) for i in wanted)
+        needed += sum(bao.outboard_len(i["size"]) for i in wanted if self._ranges(i))
+
+        def decide():
+            by = known.get("by", "person") if known else "nobody"
+            whole = len(wanted) == len(offer["items"])
+            every = not known or len(known["items"]) == len(offer["items"])
+            local = route.local_now(self.conn)
+            asked = Asked(delivery, wanted, needed, whole, every, by, local, peer.free, peer._process_writes)
+            return peer.trust.grants.take(self.from_id, asked)
+
+        if (grant := decide()) != "not_local":
+            return "decided", grant
+        who, near = await race(
+            cancelled=self._cancelled(offer),
+            unpaired=peer.trust.unpaired(self.paired),
+            near=route.reached(self.conn, shared.LOCAL_PATH, route.is_local),
+            never=self._refuse_streams(),
+            stopped=peer.cancelled.wait(),
+        )
+        return who, decide() if who == "near" and near else grant
 
     async def _cancelled(self, offer):
         """Returns once the sender cancels the open offer."""
@@ -622,7 +691,8 @@ class Serving:
         """Takes the items of `take`. `first`: what to remember of a delivery that is new."""
         a = answering
         offer, root, delivery, settled, prove = a.offer, a.root, a.delivery, a.settled, a.prove
-        spend, over = a.spend, a.over
+        spend, over, grant = a.spend, a.over, a.grant
+        place = grant.folder.path if grant else None
         peer, transfer = self.peer, offer["transfer_id"]
         self.offered = {i["id"] for i in offer["items"]}
         wishes, seen, can_pause = self.wishes or peer._wishes(), 0, self.control.has("pause")
@@ -632,12 +702,13 @@ class Serving:
         limit = 2**64 - 1 if peer.max_bytes is None else peer.max_bytes
         if total > limit:
             return "too_large"
-        peer._prune_partials(root)
+        if files:
+            peer._prune_partials(root)
         partials = {id: peer._partial(root, self.from_id, delivery, i) for id, i in files.items()}
         starts, parts, fetches = {}, {}, {}
         held = {id: i.get("size", 0) for id, i in files.items()}  # what each file still needs
         for id, item in files.items():
-            if self.negotiated.has("bao_ranges") and Fetch.can_take(item):
+            if self._ranges(item):
                 fetches[id] = fetch = Fetch(item, partials[id])
                 await asyncio.to_thread(fetch.look, not first)
                 held[id] += fetch.outboard_len - fetch.here
@@ -679,7 +750,7 @@ class Serving:
         names = {i["id"]: name for i, name in zip(take, names)}
         inc = shared.Incoming(
             transfer, root, files, partials, starts, names, held, limit - total, settle,
-            [self.from_id, delivery], a.token,
+            [self.from_id, delivery], a.token, place,
         )  # fmt: skip
         # The files that still wait for their stream, and the work on the others.
         proofs = {i["id"]: i for i in offer["items"] if i["id"] in prove}
@@ -729,10 +800,17 @@ class Serving:
             return frames.HASHING if mute else frames.DATA
 
         key, who, tasks, accepted, lost = object(), "done", [], False, None
-        peer._room_held[key] = root.stat().st_dev, held
+        if grant:  # before its bytes are held, as the check counts them itself
+            if why := grant.grants.again(grant, route.local_now(self.conn)):
+                raise NotCovered(why)
+            grant.counted = True  # nothing waits from here to `accept`
+        if files:  # a proof alone may have no inbox
+            peer._room_held[key] = root.stat().st_dev, held
         try:
             if first:  # on disk before `accept` leaves, so that a retry matches after a crash
-                peer._remember(self.from_id, delivery, *first)
+                peer._remember(self.from_id, delivery, *first, by="grant" if grant else "person")
+            if grant:
+                grant.sent = True  # not before the record: if that fails, the use is given back
             spend(i["id"] for i in take)
             accepted = True
             wants = [{"id": i["id"]} for i in take]
@@ -747,6 +825,11 @@ class Serving:
                 turn = {i["id"]: n for n, i in enumerate(offer["items"])}
                 wants.sort(key=lambda want: turn[want["id"]])
             await self._say_all({"type": "accept", "transfer_id": transfer}, wants, offer)
+            if grant:
+                peer.report({
+                    "event": "accepted_by_grant", "from": self.from_id, "into": str(place),
+                    "delivery_id": delivery, "grant": grant.grant["id"], "items": offer["items"],
+                })  # fmt: skip
             for fetch in fetches.values():
                 await self._ask_ranges(inc, fetch)
             for item in take:
@@ -757,10 +840,11 @@ class Serving:
             if files or prove:
                 # shortcut: one clock for all files; give each its own if one that stalls beside
                 # others keeps anyone waiting.
+                payload_on = self.negotiated.routes.payload_on
                 works = {
                     "no_route": route.lost(
                         self.conn,
-                        self.negotiated.routes.payload_on,
+                        (lambda path: route.is_local(path) and payload_on(path)) if grant else payload_on,
                         (self.negotiated.routes, wishes) if can_pause else None,
                     ),
                     "never": self._take_streams(inc, waiting, prove, fetches, jobs, board, stopped_batch, in_batch),
@@ -772,6 +856,8 @@ class Serving:
                     asyncio.create_task(cancel_when_over()),
                     asyncio.create_task(peer._cancel_unpaired(self.paired, wishes)),
                 ]
+                if grant:
+                    tasks.append(asyncio.create_task(peer._cancel_ungranted(grant, wishes)))
             while files or prove:
                 who, stop = await race(
                     done=all_there.wait(),
@@ -817,15 +903,16 @@ class Serving:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             await end_jobs(list(jobs))
-            del peer._room_held[key]
+            peer._room_held.pop(key, None)
             for id, partial in partials.items():
                 # What is left of a pipe can't be used again.
                 if "size" not in files[id] or stops.halt_of(id) == "cancel":
                     partial.unlink(missing_ok=True)
                 if not partial.exists():
                     outboard_of(partial).unlink(missing_ok=True)
-            with suppress(OSError):  # others are in there, or it is gone
-                (root / rules.PARTIALS).rmdir()
+            if files:
+                with suppress(OSError):  # others are in there, or it is gone
+                    (root / rules.PARTIALS).rmdir()
         # Also after a lost connection, so that the sender can ask how each item ended (§9.5).
         taken = {i["id"] for i in take}
         for id in self.offered - settled.keys() - prove.keys() - taken:
@@ -848,7 +935,7 @@ class Serving:
         event = None
         if take:
             event = {
-                "event": "received", "from": self.from_id, "into": str(root),
+                "event": "received", "from": self.from_id, "into": str(place or root),
                 "delivery_id": delivery, 
                 "resumed": {id: have for id, (have, _) in starts.items()}
                 | {id: f.here for id, f in fetches.items()},
