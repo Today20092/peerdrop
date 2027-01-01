@@ -2,6 +2,7 @@
 the Python peer decides each of them as they say, from a store on disk."""
 
 import json
+import os
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -69,6 +70,7 @@ class Played:
         elif s["store"] == "no_lock":
             for module in trust, code:
                 monkeypatch.setattr(module, "_try_lock", lambda fd: None)
+                monkeypatch.setattr(module, "_unlock", lambda fd: None)  # Windows frees only what is locked
 
     def person(self, s):
         """What the person chose: the settings and the grant."""
@@ -133,7 +135,12 @@ class Played:
             self.s = merge(s, then)
             assert then.keys() <= {"now_ms", "grant", "folder", "free_bytes", "still_to_write", "local_path"}
             self.person(self.s)
-            self.folder(self.s)
+            try:
+                self.folder(self.s)
+            except PermissionError:
+                assert os.name == "nt"
+                said.release()
+                pytest.skip("Windows lets nobody remove the folder that the peer holds open")
             why = self.grants.again(said, self.s["local_path"] == "now")
         said.release()
         assert self.used() == before  # no `accept` was sent
