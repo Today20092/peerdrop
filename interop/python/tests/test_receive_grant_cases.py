@@ -108,10 +108,12 @@ class Played:
             assert before is None or self.used() == before
             return ("ask", said, None) if said else ("without", None, None)
         assert before
-        costs = [now - then for now, then in zip(self.used(), before)]
+        costs = dict(zip(("deliveries", "bytes"), (now - then for now, then in zip(self.used(), before))))
+        if said.use and not said.use["every"]:
+            costs["every"] = False
         said.release()
         assert self.used() == before  # no `accept` was sent
-        return "accept", None, dict(zip(("deliveries", "bytes"), costs))
+        return "accept", None, costs
 
 
 # Version 1 and a holder have their own ways in, which never ask for a grant: test_v2_receive_grants.py
