@@ -63,6 +63,13 @@ FILES["experiments-v2.json"] = {
         "x-relay-list_have",
         "x-relay-list_taken",
         "x-relay-seed",
+        "x-rendezvous",
+        "x-rendezvous_held",
+        "x-rendezvous_hint",
+        "x-rendezvous_lookup",
+        "x-rendezvous_refused",
+        "x-rendezvous_register",
+        "x-rendezvous_release",
         "x-short-code",
         "x-small-batch",
         "x-striped",
@@ -2136,6 +2143,10 @@ def copy_text(entries, **more):
     return compact({"type": "x-relay-list", "version": 1, "entries": entries} | more).decode()
 
 
+def roles(name, read, given=...):
+    return {"name": name, "now": NOW, "entry": relay_entry(relay_body(roles=given)), "roles": read}
+
+
 seed = {
     "type": "x-relay-seed",
     "version": 1,
@@ -2148,7 +2159,7 @@ answer_entries = {"type": "x-relay-list_entries", "entries": [second], "want": [
 taken = {"type": "x-relay-list_taken", "taken": [key_of(R1)], "refused": {key_of(R2): "closed"}}
 
 FILES["relay-list-v2.json"] = {
-    "about": "The list of volunteer relays (§11.8), an experiment that is off unless a person turns it on. `keys` are three relays with the secret seeds of their Ed25519 keys, for a test that signs. `entries` are entries with whether each is valid at the time `now`, and, if so, the object that its body `reads` as. `merges` take `copies`, each a list of entries, and give `result` at `now`, whatever the order of the copies. `copies` are whole copies as text: `entries` is how many of its entries are valid at `now`, or `refused` says that the copy is refused whole. A copy with `repeat` is `start`, then `item` `count` times with commas between, then `end`. `differences` are what a relay that holds `held` answers to `have`. `seeds` are seeds to take and to refuse, with whether their relays are still used at `now`. `messages` are well formed or malformed.",
+    "about": "The list of volunteer relays (§11.8), an experiment that is off unless a person turns it on. `keys` are three relays with the secret seeds of their Ed25519 keys, for a test that signs. `entries` are entries with whether each is valid at the time `now`, and, if so, the object that its body `reads` as. `merges` take `copies`, each a list of entries, and give `result` at `now`, whatever the order of the copies. `copies` are whole copies as text: `entries` is how many of its entries are valid at `now`, or `refused` says that the copy is refused whole. A copy with `repeat` is `start`, then `item` `count` times with commas between, then `end`. `differences` are what a relay that holds `held` answers to `have`. `seeds` are seeds to take and to refuse, with whether their relays are still used at `now`. `roles` are valid entries with the roles that each one has. `messages` are well formed or malformed.",
     "prefix_hex": ENTRY_PREFIX.hex(),
     "keys": [{"secret_seed": k.encode().hex(), "key": key_of(k)} for k in RELAY_KEYS],
     "entries": [
@@ -2397,6 +2408,28 @@ FILES["relay-list-v2.json"] = {
             "now": NOW,
             "seed": change(seed, "relays", ["https://192.0.2.7/"]),
             "valid": False,
+        },
+    ],
+    "roles": [
+        roles("an entry without roles", ["relay"]),
+        roles("both", ["relay", "rendezvous"], ["relay", "rendezvous"]),
+        roles("no relay", ["rendezvous"], ["rendezvous"]),
+        roles("one that this version does not know", ["relay", "later-role"], ["relay", "later-role"]),
+        roles("one that is given twice", ["relay"], ["relay", "relay"]),
+        roles("eight", [f"r{n}" for n in range(8)], [f"r{n}" for n in range(8)]),
+        roles("nine", ["relay"], [f"r{n}" for n in range(9)]),
+        roles("null", ["relay"], None),
+        roles("an empty list", ["relay"], []),
+        roles("text", ["relay"], "rendezvous"),
+        roles("an object", ["relay"], {"rendezvous": True}),
+        roles("a number among them", ["relay"], ["rendezvous", 7]),
+        roles("a role that is no code", ["relay"], ["rendezvous", "Relay!"]),
+        roles("a role of 65 characters", ["relay"], ["rendezvous", "r" * 65]),
+        {
+            "name": "the field given twice",
+            "now": NOW,
+            "entry": relay_entry(text=compact(relay_body(roles=["rendezvous"]))[:-1] + b',"roles":["rendezvous"]}'),
+            "roles": ["relay"],
         },
     ],
     "messages": {
@@ -3480,6 +3513,342 @@ FILES["hold-v2.json"] = {
         )), (HH, present(), READY)),
     ],
 }  # fmt: skip
+
+
+# --- §11.12 x-rendezvous ------------------------------------------------------
+
+PLACE = "417-829-361"
+OWNER, CALLER = "01" * 32, "02" * 32
+RING = [hashlib.sha256(f"peerdrop volunteer {n}".encode()).hexdigest() for n in range(1, 9)]
+HINT = f"peerdrop://v2/{A}?m=push&a=1.2.3.4:4000"
+
+
+def ranking(locator, bucket, keys=RING):
+    def score(key):
+        text = b"peerdrop/hrw/v1\0" + lp(b"public") + lp(locator.encode()) + struct.pack(">Q", bucket)
+        return blake3(text + bytes.fromhex(key)).digest()
+
+    return sorted(sorted(keys), key=score, reverse=True)
+
+
+def placed(name, where, taken, locator=PLACE, now=NOW):
+    """`where` gives addresses by rank, and `taken` the ranks that become places."""
+    order = ranking(locator, now // 600)
+    addresses = {key: where.get(rank, [f"5.6.{rank}.1"]) for rank, key in enumerate(order)}
+    return {
+        "name": name,
+        "locator": locator,
+        "now": now,
+        "addresses": addresses,
+        "ranking": order,
+        "places": [order[rank] for rank in taken],
+    }
+
+
+def register(hint=HINT, owner=OWNER, seconds=600, locator=PLACE):
+    return {"type": "x-rendezvous_register", "locator": locator, "hint": hint, "owner": owner, "seconds": seconds}
+
+
+def lookup(caller=CALLER, locator=PLACE):
+    return {"type": "x-rendezvous_lookup", "locator": locator, "caller": caller}
+
+
+def release(owner=OWNER, locator=PLACE):
+    return {"type": "x-rendezvous_release", "locator": locator, "owner": owner}
+
+
+def held_for(seconds):
+    return {"type": "x-rendezvous_held", "seconds": seconds}
+
+
+def hint_for(seconds, hint=HINT):
+    return {"type": "x-rendezvous_hint", "hint": hint, "seconds": seconds}
+
+
+def refused_as(reason):
+    return {"type": "x-rendezvous_refused", "reason": reason}
+
+
+def asked_of(name, *steps):
+    """What one volunteer answers. A step is seconds after its start, a message, the answer and who asks."""
+    fields = ("at", "send", "answer", "from")
+    return {"name": name, "steps": [dict(zip(fields, (*step, "5.6.7.8")[:4])) for step in steps]}
+
+
+def hint_with(*parts, mode="m=push", peer=A):
+    return f"peerdrop://v2/{peer}?" + "&".join(p for p in (mode, *parts) if p)
+
+
+LATE = 1000  # seconds after a start, when a volunteer takes registrations
+OTHER, OTHER_HINT = "03" * 32, hint_with("a=1.2.3.5:4000")
+SOURCES = [f"5.6.{n}.1" for n in range(20)]
+
+FILES["rendezvous-v2.json"] = {
+    "about": "Meeting by code across networks (§11.12), an experiment that is off unless a person turns it on. `codes` are texts that a person typed, with what they read as, or `code` null. `addresses` say whether an IP address is public. `rankings` give each volunteer by its key with the `addresses` behind its name (none: the name is not found), all volunteers in order for the bucket of `now`, and the `places` that a device takes. `buckets` are those that a caller asks at `now`, in seconds since 1970. `hints` are links with whether a caller takes them, before it looks up a name. `requests` and `answers` are messages, well formed or malformed. `volunteer` are rows of requests to one volunteer that starts at second 0: `at` is the time, `from` the address that asks, and `answer` the message, or the status if the answer is none.",
+    "codes": [
+        {"typed": typed, "code": code, "locator": code and PLACE, "slot": code and 361}
+        for typed, code in (
+            ("417-829-361-abandon-zebra-useful", "417-829-361-abandon-zebra-useful"),
+            (" 417 829  361 Abandon\tZEBRA-useful\n", "417-829-361-abandon-zebra-useful"),
+            ("417-abandon-zebra-useful", None),
+            ("417-829-abandon-zebra-useful", None),
+            ("417-829-361-abandon-zebra", None),
+            ("417-829-361-502-abandon-zebra-useful", None),
+            ("417-829-361-abandon-zebra-useful-zoo", None),
+            ("417-0-361-abandon-zebra-useful", None),
+            ("417-829-1000-abandon-zebra-useful", None),
+            ("0417-829-361-abandon-zebra-useful", None),
+            ("417-829-0361-abandon-zebra-useful", None),
+            ("417-829-361-abandon-zebra-peerdrop", None),
+            ("abandon-417-829-361-zebra-useful", None),
+            ("417-829-361-502-zebra-useful", None),
+            ("417-829-\u0663\u0666\u0661-abandon-zebra-useful", None),
+            ("", None),
+        )
+    ],
+    "addresses": [
+        {"address": address, "public": public}
+        for public, group in (
+            (
+                True,
+                "1.2.3.4 9.255.255.255 11.0.0.0 100.63.255.255 100.128.0.0 172.15.255.255 172.32.0.0 192.0.1.0 192.167.0.1 198.17.255.255 198.20.0.0 223.255.255.255 2000::1 2001:200::1 2606:1:2::4 3ffe::1",
+            ),
+            (
+                False,
+                "0.0.0.0 10.1.2.3 100.64.0.1 100.127.255.255 127.0.0.1 169.254.1.1 172.16.0.1 172.31.255.255 192.0.0.8 192.0.2.7 192.168.1.4 198.18.0.1 198.19.255.255 198.51.100.7 203.0.113.7 224.0.0.1 255.255.255.255 :: ::1 ::ffff:1.2.3.4 64:ff9b::102:304 fc00::1 fe80::1 ff02::1 2001::1 2001:1ff::1 2001:db8::1 2002:102:304::1 3fff::1 4000::1",
+            ),
+        )
+        for address in group.split()
+    ],
+    "rankings": [
+        placed("eight volunteers in eight networks", {}, [0, 1, 2, 3, 4]),
+        placed("another bucket", {}, [0, 1, 2, 3, 4], now=NOW + 600),
+        placed("another locator", {}, [0, 1, 2, 3, 4], locator="361-829-417"),
+        placed("a name that is not found", {1: []}, [0, 2, 3, 4, 5]),
+        placed("a name that leads to a private address too", {0: ["5.6.9.1", "192.168.1.4"]}, [1, 2, 3, 4, 5]),
+        placed("two in one IPv4 network", {0: ["5.6.9.1"], 1: ["5.6.9.200"]}, [0, 2, 3, 4, 5]),
+        placed(
+            "two in one IPv6 network",
+            {0: ["5.6.9.1", "2606:1:2:3::1"], 2: ["2606:1:2:4::1", "5.6.10.1"]},
+            [0, 1, 3, 4, 5],
+        ),
+        placed(
+            "the network of one that was passed over is free",
+            {0: ["5.6.9.1", "10.0.0.1"], 1: ["5.6.9.2"]},
+            [1, 2, 3, 4, 5],
+        ),
+        placed("too few are left", {n: ["10.0.0.1"] for n in range(2, 8)}, [0, 1]),
+    ],
+    "buckets": [
+        {"now": BUCKET * 600 + second, "buckets": [BUCKET + n for n in more]}
+        for BUCKET in (NOW // 600,)
+        for second, more in (
+            (0, (0, -1, -2)),
+            (119, (0, -1, -2)),
+            (120, (0, -1)),
+            (479, (0, -1)),
+            (480, (0, -1, 1)),
+            (599, (0, -1, 1)),
+        )
+    ],
+    "hints": [
+        {"name": name, "hint": hint, "valid": valid}
+        for valid, group in (
+            (
+                True,
+                (
+                    ("an address", HINT),
+                    ("an IPv6 address", hint_with("a=[2606:1:2::4]:4000".replace("[", "%5B").replace("]", "%5D"))),
+                    ("a relay", hint_with("r=https://relay.example/")),
+                    ("a relay with a dot at its end and a port", hint_with("r=https://relay.example.:7443")),
+                    (
+                        "two relays and two addresses",
+                        hint_with(
+                            "r=https://one.example/", "r=https://two.example/", "a=1.2.3.4:4000", "a=1.2.3.5:4000"
+                        ),
+                    ),
+                    ("512 bytes", hint_with(*["a=1.2.3.4:4000"] * 27, "a=111.112.113.114:500")),
+                ),
+            ),
+            (
+                False,
+                (
+                    ("more than 512 bytes", hint_with(*["a=1.2.3.4:4000"] * 27, "a=111.112.113.114:5000")),
+                    ("a token", HINT + "#pdt_" + "A" * 43),
+                    ("an empty fragment", HINT + "#"),
+                    ("no way to the device", hint_with()),
+                    ("no mode", hint_with("a=1.2.3.4:4000", mode="")),
+                    ("m=pull", hint_with("a=1.2.3.4:4000", mode="m=pull")),
+                    ("a name to look up", hint_with("a=1.2.3.4:4000", "h=nas.example:4000")),
+                    ("an unknown parameter", hint_with("a=1.2.3.4:4000", "x-lan-tcp=1.2.3.4:4001")),
+                    ("a private address beside a public one", hint_with("a=1.2.3.4:4000", "a=192.168.1.4:4000")),
+                    ("a loopback address", hint_with("a=127.0.0.1:4000")),
+                    ("an address of a tailnet", hint_with("a=100.101.102.103:4000")),
+                    ("a link-local address", hint_with("a=169.254.1.1:4000")),
+                    ("a private address in the form of IPv6", hint_with("a=%5B::ffff:192.168.1.4%5D:4000")),
+                    ("a relay by its address", hint_with("r=https://1.2.3.4/")),
+                    ("a relay by its IPv6 address", hint_with("r=https://%5B2606:1:2::4%5D/")),
+                    ("a relay with a path", hint_with("r=https://relay.example/a")),
+                    ("a relay with a port that is none", hint_with("r=https://relay.example:70000/")),
+                    ("three relays", hint_with(*(f"r=https://{n}.example/" for n in ("one", "two", "three")))),
+                    ("version 1", HINT.replace("//v2/", "//v1/")),
+                    ("a peer id in capitals", hint_with("a=1.2.3.4:4000", peer=A.upper())),
+                    ("no link", "hello"),
+                ),
+            ),
+        )
+        for name, hint in group
+    ],
+    "requests": {
+        "valid": [
+            {"name": "register", "text": compact(register()).decode()},
+            {"name": "lookup", "text": compact(lookup()).decode()},
+            {"name": "release", "text": compact(release()).decode()},
+            {"name": "one second", "text": compact(register(seconds=1)).decode()},
+            {"name": "the ends of a locator", "text": compact(lookup(locator="1-999-1")).decode()},
+            {"name": "a field that this version does not know", "text": compact(lookup() | {"later": [1]}).decode()},
+        ],
+        "malformed": [
+            {"name": name, "text": text if isinstance(text, str) else compact(text).decode()}
+            for name, text in (
+                ("not JSON", "<html>"),
+                ("a list", [lookup()]),
+                ("no type", change(lookup(), "type", ...)),
+                ("another type", change(lookup(), "type", "x-rendezvous_list")),
+                ("an answer", held_for(600)),
+                ("no locator", change(lookup(), "locator", ...)),
+                ("a locator of one number", lookup(locator="417")),
+                ("a locator of two numbers", lookup(locator="417-829")),
+                ("a locator of four numbers", lookup(locator="417-829-361-502")),
+                ("a locator with a zero in front", lookup(locator="417-829-061")),
+                ("a locator with a zero", lookup(locator="417-0-361")),
+                ("a locator with 1000", lookup(locator="1000-829-361")),
+                ("a whole code", lookup(locator="417-829-361-abandon-zebra-useful")),
+                ("a caller in capitals", lookup(caller="AB" * 32)),
+                ("a caller that is short", lookup(caller="02" * 31)),
+                ("no caller", change(lookup(), "caller", None)),
+                ("no owner", change(release(), "owner", ...)),
+                ("an owner as a number", release(owner=1)),
+                ("no hint", change(register(), "hint", ...)),
+                ("an empty hint", register(hint="")),
+                ("a hint that is no link", register(hint="https://example.org/")),
+                ("a hint with a fragment", register(hint=HINT + "#")),
+                ("a hint with a space", register(hint=HINT + " ")),
+                ("a hint beyond ASCII", register(hint=HINT + "\u00e9")),
+                ("a hint of 513 bytes", register(hint=HINT + "0" * (513 - len(HINT)))),
+                ("no seconds", change(register(), "seconds", ...)),
+                ("0 seconds", register(seconds=0)),
+                ("601 seconds", register(seconds=601)),
+                ("seconds with a point", compact(register()).decode().replace("600", "600.0")),
+                ("a field given twice", compact(lookup()).decode()[:-1] + ',"locator":"1-1-1"}'),
+            )
+        ],
+    },
+    "answers": {
+        "valid": [
+            {"name": "held", "text": compact(held_for(600)).decode()},
+            {"name": "released", "text": compact(held_for(0)).decode()},
+            {"name": "a hint", "text": compact(hint_for(1)).decode()},
+            {"name": "refused", "text": compact(refused_as("crowded")).decode()},
+            {"name": "a reason that this version does not know", "text": compact(refused_as("later")).decode()},
+        ],
+        "malformed": [
+            {"name": name, "text": text if isinstance(text, str) else compact(text).decode()}
+            for name, text in (
+                ("not JSON", "<html>"),
+                ("a request", lookup()),
+                ("held without seconds", {"type": "x-rendezvous_held"}),
+                ("held for 601 seconds", held_for(601)),
+                ("a hint without seconds", change(hint_for(1), "seconds", ...)),
+                ("a hint that is no text", hint_for(1, hint=7)),
+                ("a hint of 513 bytes", hint_for(1, hint=HINT + "0" * (513 - len(HINT)))),
+                ("a reason that is no code", refused_as("Not here")),
+                ("no reason", {"type": "x-rendezvous_refused"}),
+                ("a field given twice", '{"type":"x-rendezvous_held","seconds":1,"seconds":2}'),
+            )
+        ],
+    },
+    "volunteer": [
+        asked_of(
+            "a meeting",
+            (LATE, register(), held_for(600)),
+            (LATE + 10, lookup(), hint_for(590)),
+            (LATE + 20, release(), held_for(0)),
+            (LATE + 30, lookup(), refused_as("unknown")),
+        ),
+        asked_of(
+            "nothing is taken in the first 600 s",
+            (0, register(), refused_as("busy")),
+            (1, lookup(), refused_as("unknown")),
+            (599, register(), refused_as("busy")),
+            (600, register(), held_for(600)),
+        ),
+        asked_of(
+            "one caller",
+            (LATE, register(), held_for(600)),
+            (LATE + 1, lookup(), hint_for(599)),
+            (LATE + 2, lookup(OTHER), refused_as("crowded")),
+            (LATE + 3, lookup(), hint_for(597)),
+        ),
+        asked_of(
+            "a lookup before the hint is there binds nothing",
+            (LATE, lookup(OTHER), refused_as("unknown")),
+            (LATE + 1, register(), held_for(600)),
+            (LATE + 2, lookup(), hint_for(599)),
+        ),
+        asked_of(
+            "one owner",
+            (LATE, register(), held_for(600)),
+            (LATE + 1, register(OTHER_HINT, OTHER), refused_as("taken")),
+            (LATE + 2, register(owner=OTHER), refused_as("taken")),
+            (LATE + 3, register(OTHER_HINT), refused_as("taken")),
+            (LATE + 4, release(OTHER), refused_as("unknown")),
+            (LATE + 5, lookup(), hint_for(595)),
+        ),
+        asked_of(
+            "the owner registers again",
+            (LATE, register(seconds=100), held_for(100)),
+            (LATE + 10, register(seconds=50), held_for(90)),
+            (LATE + 20, register(seconds=600), held_for(600)),
+            (LATE + 30, lookup(), hint_for(590)),
+        ),
+        asked_of(
+            "a released locator is free again at the end of its time",
+            (LATE, register(seconds=100), held_for(100)),
+            (LATE + 1, release(), held_for(0)),
+            (LATE + 2, register(OTHER_HINT, OTHER), refused_as("taken")),
+            (LATE + 3, register(), refused_as("taken")),
+            (LATE + 4, release(), refused_as("unknown")),
+            (LATE + 100, register(OTHER_HINT, OTHER), held_for(600)),
+        ),
+        asked_of(
+            "a hint ends",
+            (LATE, register(seconds=100), held_for(100)),
+            (LATE + 99, lookup(), hint_for(1)),
+            (LATE + 100, lookup(), refused_as("unknown")),
+            (LATE + 101, release(), refused_as("unknown")),
+        ),
+        asked_of("not a request", (LATE, held_for(1), 400), (LATE, {"type": "x-relay-list_have", "have": {}}, 400)),
+        asked_of(
+            "six a minute from one network",
+            *((LATE, lookup(), refused_as("unknown"), f"5.6.7.{n}") for n in range(6)),
+            (LATE, lookup(), refused_as("busy"), "5.6.7.200"),
+            (LATE, lookup(), refused_as("unknown"), "5.6.8.1"),
+            *((LATE, lookup(), refused_as("unknown"), f"2606:1:2:{n}::1") for n in range(6)),
+            (LATE, lookup(), refused_as("busy"), "2606:1:2:ffff::1"),
+            (LATE, lookup(), refused_as("unknown"), "2606:1:3::1"),
+            (LATE + 60, lookup(), refused_as("unknown"), "5.6.7.200"),
+        ),
+        asked_of(
+            "120 a minute in all, also from its own computer",
+            *((LATE, lookup(), refused_as("unknown"), source) for source in SOURCES for _ in range(5)),
+            *((LATE, lookup(), refused_as("unknown"), "127.0.0.1") for _ in range(20)),
+            (LATE, lookup(), refused_as("busy"), "127.0.0.1"),
+            (LATE, lookup(), refused_as("busy"), "5.6.200.1"),
+            (LATE + 60, lookup(), refused_as("unknown"), "5.6.200.1"),
+        ),
+    ],
+}
 
 
 def text_of(name):

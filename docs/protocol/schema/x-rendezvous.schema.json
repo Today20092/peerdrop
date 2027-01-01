@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Today20092/peerdrop/blob/main/docs/protocol/schema/x-rendezvous.schema.json",
+  "title": "PeerDrop v2 §11.12: meeting by code across networks, x-rendezvous",
+  "description": "An experiment, apart from peerdrop-v2.schema.json because it is never part of the v2.0 contract. Each message is at most 1,024 bytes. Whether a hint holds public addresses only is beyond a schema: rendezvous-v2.json holds that.",
+  "anyOf": [{"$ref": "#/$defs/request"}, {"$ref": "#/$defs/answer"}],
+  "$defs": {
+    "locator": {"type": "string", "pattern": "^[1-9][0-9]{0,2}(-[1-9][0-9]{0,2}){2}$"},
+    "secret": {"description": "Another one at each volunteer.", "type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "hint": {"type": "string", "maxLength": 512, "pattern": "^peerdrop://v2/[!\"$-~]*$"},
+    "request": {
+      "type": "object",
+      "required": ["type", "locator"],
+      "properties": {"locator": {"$ref": "#/$defs/locator"}},
+      "oneOf": [
+        {
+          "required": ["hint", "owner", "seconds"],
+          "properties": {
+            "type": {"const": "x-rendezvous_register"},
+            "hint": {"$ref": "#/$defs/hint"},
+            "owner": {"$ref": "#/$defs/secret"},
+            "seconds": {"type": "integer", "minimum": 1, "maximum": 600}
+          }
+        },
+        {
+          "required": ["caller"],
+          "properties": {"type": {"const": "x-rendezvous_lookup"}, "caller": {"$ref": "#/$defs/secret"}}
+        },
+        {
+          "required": ["owner"],
+          "properties": {"type": {"const": "x-rendezvous_release"}, "owner": {"$ref": "#/$defs/secret"}}
+        }
+      ]
+    },
+    "answer": {
+      "type": "object",
+      "required": ["type"],
+      "oneOf": [
+        {
+          "required": ["seconds"],
+          "properties": {
+            "type": {"const": "x-rendezvous_held"},
+            "seconds": {"type": "integer", "minimum": 0, "maximum": 600}
+          }
+        },
+        {
+          "required": ["hint", "seconds"],
+          "properties": {
+            "type": {"const": "x-rendezvous_hint"},
+            "hint": {"$ref": "#/$defs/hint"},
+            "seconds": {"type": "integer", "minimum": 0, "maximum": 600}
+          }
+        },
+        {
+          "required": ["reason"],
+          "properties": {
+            "type": {"const": "x-rendezvous_refused"},
+            "reason": {
+              "description": "Known: taken, crowded, unknown, busy. A later one reads as busy.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "not": {"pattern": "[^a-z0-9_-]"}
+            }
+          }
+        }
+      ]
+    }
+  }
+}
