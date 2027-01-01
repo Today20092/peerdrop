@@ -334,16 +334,29 @@ impl Home {
     /// is free: links and pairings made before hold it. Only a `port` that was
     /// asked for has to be free.
     pub async fn start_as_me(&self, network: &Network, port: Option<u16>) -> Result<Node> {
-        let key = self.key()?;
-        let node = match port.or(self.last_port()) {
-            Some(wanted) => match start(key, network, Some(wanted)).await {
-                Err(error) if port.is_some() => return Err(error),
-                Err(_) => start(key, network, None).await?,
-                Ok(node) => node,
-            },
-            None => start(key, network, None).await?,
-        };
+        let node = self.bind_as_me(network, port).await?;
         self.remember_port(&node)?;
+        Ok(node)
+    }
+
+    async fn bind_as_me(&self, network: &Network, port: Option<u16>) -> Result<Node> {
+        let key = self.key()?;
+        match port.or_else(|| self.last_port()) {
+            Some(wanted) => match start(key, network, Some(wanted)).await {
+                Err(_) if port.is_none() => start(key, network, None).await,
+                result => result,
+            },
+            None => start(key, network, None).await,
+        }
+    }
+
+    /// A first pairing can choose a port. Never overwrite one saved by `serve`.
+    pub async fn start_beside(&self, network: &Network) -> Result<Node> {
+        let node = self.bind_as_me(network, None).await?;
+        let lock = File::create(self.0.join("serve.lock"))?;
+        if lock.try_lock().is_ok() && self.last_port().is_none() {
+            self.remember_port(&node)?;
+        }
         Ok(node)
     }
 
@@ -794,8 +807,8 @@ fn replace(path: &Path, value: &impl Serialize) -> Result<()> {
 
 fn replace_with(path: &Path, bytes: &[u8]) -> Result<()> {
     let temporary = path.with_extension(format!("{}.tmp", peerdrop::token::new_id()));
-    write_new(&temporary, bytes)?;
-    Ok(std::fs::rename(&temporary, path).inspect_err(|_| {
+    let written = write_new(&temporary, bytes).and_then(|()| std::fs::rename(&temporary, path));
+    Ok(written.inspect_err(|_| {
         let _ = std::fs::remove_file(&temporary);
     })?)
 }
@@ -809,6 +822,29 @@ pub fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_replacement_leaves_only_the_previous_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("serving.json");
+        replace(&path, &true).unwrap();
+        // JSON cannot encode a pair as a map key.
+        let invalid = HashMap::from([((1, 2), true)]);
+        assert!(replace(&path, &invalid).is_err());
+        assert_eq!(read::<bool>(&path).unwrap(), Some(true));
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_failed_rename_removes_the_temporary_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("serving.json");
+        // A file cannot replace a directory, even after a successful write.
+        std::fs::create_dir(&path).unwrap();
+        assert!(replace(&path, &true).is_err());
+        assert!(path.is_dir());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
 
     #[tokio::test]
     async fn a_pairing_claim_does_not_advertise_a_previous_receiver() {
@@ -923,5 +959,24 @@ mod tests {
             let read = home.localsend().unwrap_or_else(|e| panic!("{}", e.line()));
             assert_eq!(read.certificate(), made.certificate());
         });
+    }
+
+    #[tokio::test]
+    async fn a_second_node_leaves_the_port_of_the_first() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(Some(root.path().to_owned())).unwrap();
+        let network = Network {
+            local: true,
+            ..Network::default()
+        };
+        let serving = home.start_as_me(&network, None).await.unwrap();
+        let file = root.path().join("port");
+        // Even writing the same number back would leave a window for a restart.
+        let saved = format!("{}\n", home.last_port().unwrap());
+        std::fs::write(&file, &saved).unwrap();
+        let joining = home.start_beside(&network).await.unwrap();
+        assert_eq!(std::fs::read_to_string(file).unwrap(), saved);
+        joining.close().await;
+        serving.close().await;
     }
 }

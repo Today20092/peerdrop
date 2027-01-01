@@ -1654,6 +1654,37 @@ fn tcp_in_link(ready: Value) -> Vec<std::net::SocketAddr> {
 }
 
 #[test]
+fn transfer_events_do_not_postpone_a_link_refresh() {
+    let (a, b) = (Machine::new(), Machine::new());
+    attach(&a, HERE);
+    let args = ["serve", "--local", "--experimental-lan-tcp"];
+    let mut serve = Serve::of(Moving::command(&a, &args), &args);
+    assert_eq!(tcp_in_link(serve.until("ready")).len(), 1);
+    std::fs::write(a.path("one"), "x").unwrap();
+    link(&a, &b, &["--share", "one"]);
+    attach(&a, ELSEWHERE);
+    let begun = std::time::Instant::now();
+    let fetch = [
+        "fetch",
+        "--from",
+        "peer.link",
+        "--local",
+        "--dry-run",
+        "--into",
+        "got",
+    ];
+    loop {
+        assert_eq!(b.run(&fetch).0, 0);
+        if let Some(ready) = serve.lines.try_iter().find(|line| line["event"] == "ready") {
+            assert!(tcp_in_link(ready).is_empty());
+            break;
+        }
+        assert!(begun.elapsed() < Duration::from_secs(10), "no new link");
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+#[test]
 fn lan_tcp_refreshes_the_served_link_without_losing_the_port() {
     // Only local_only has to replace the node on a network change.
     for args in [
