@@ -334,6 +334,25 @@ fn a_damaged_key_file_is_an_error_everywhere() {
     a.whole(Place::System);
 }
 
+/// Two commands can be the first ones of a home at the same time.
+#[test]
+fn a_key_that_another_command_still_writes_is_waited_for() {
+    let a = setup();
+    let key = std::fs::read(a.file(KEY)).unwrap();
+    let open = |a: &Setup| a.open()?.key();
+    let ways: [fn(&Setup) -> Result<[u8; 32]>; 2] = [open, |a| key_file(&a.dir())];
+    for read in ways {
+        std::fs::write(a.file(KEY), "").unwrap();
+        let (path, key) = (a.file(KEY), key.clone());
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            std::fs::write(path, key).unwrap();
+        });
+        assert_eq!(read(&a).unwrap(), a.id);
+        writer.join().unwrap();
+    }
+}
+
 #[test]
 fn a_move_clears_its_own_temporary_files_and_no_others() {
     let a = setup();

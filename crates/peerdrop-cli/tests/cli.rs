@@ -2607,6 +2607,23 @@ fn doctor_names_damaged_state_and_shows_none_of_it() {
 }
 
 #[test]
+fn doctor_says_what_to_do_about_a_damaged_key_and_not_where_it_is() {
+    let a = Machine::new();
+    assert_eq!(a.run(&["id"]).0, 0);
+    std::fs::write(a.path("home/key"), "").unwrap();
+    let (code, reply) = a.run(&["doctor", "--local"]);
+    assert_eq!((code, &reply["reason"]), (1, &"io".into()), "{reply}");
+    let message = reply["message"].as_str().unwrap();
+    for part in ["`key`", "backup", "pair"] {
+        assert!(message.contains(part), "{reply}");
+    }
+    let home = a.path("home").display().to_string();
+    assert!(!message.contains(&home), "{reply}");
+    // Nothing made another identity.
+    assert_eq!(std::fs::read(a.path("home/key")).unwrap(), b"");
+}
+
+#[test]
 fn a_record_of_a_newer_version_is_kept_and_never_sent_again() {
     let (a, b) = (Machine::new(), Machine::new());
     let _serve = a.serve(&["--inbox", "inbox"]);

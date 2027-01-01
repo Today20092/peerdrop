@@ -14,7 +14,7 @@ use std::fs::{File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use data_encoding::BASE64;
 use peerdrop::state::{Files, StateError, Storage};
@@ -38,6 +38,9 @@ const MOVING: &str = "keys.moving";
 /// How long the store may take, and how long a person may.
 const PATIENCE: Duration = Duration::from_secs(10);
 const PATIENCE_WITH_A_PERSON: Duration = Duration::from_secs(120);
+
+/// How long another command may take to write a new [`KEY`].
+const WRITING: Duration = Duration::from_millis(500);
 
 #[derive(Debug, clap::Subcommand)]
 pub enum KeysCommand {
@@ -424,17 +427,50 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
     }
 }
 
-/// `None` if the file holds the key itself or is not there. A damaged one is an
-/// error, as it may have been a marker.
-fn marker(dir: &Path) -> Result<Option<Marker>> {
-    let bytes = match std::fs::read(dir.join(KEY)) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        bytes => bytes?,
-    };
-    if let Ok(marker) = serde_json::from_slice(&bytes) {
-        return Ok(Some(marker));
+/// What the file [`KEY`] holds.
+enum KeyFile {
+    Key([u8; 32]),
+    Marker(Marker),
+}
+
+/// `None` if the file is not there. Another command may have made it and not
+/// written it yet, so it is damaged only if it stays so.
+fn read_key(dir: &Path) -> Result<Option<KeyFile>> {
+    let since = Instant::now();
+    loop {
+        let bytes = match std::fs::read(dir.join(KEY)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            bytes => bytes?,
+        };
+        if let Ok(key) = parse_key(&String::from_utf8_lossy(&bytes)) {
+            return Ok(Some(KeyFile::Key(key)));
+        }
+        if let Ok(marker) = serde_json::from_slice(&bytes) {
+            return Ok(Some(KeyFile::Marker(marker)));
+        }
+        if since.elapsed() >= WRITING {
+            return Err(damaged());
+        }
+        std::thread::sleep(WRITING / 20);
     }
-    parse_key(&String::from_utf8_lossy(&bytes)).map(|_| None)
+}
+
+/// `doctor` shows this too, so it does not say where the home is.
+fn damaged() -> Reply {
+    let message = "the file `key` in the PeerDrop home is damaged. It held the identity of this \
+                   home, or said where the system's store has it. Put the file back from a \
+                   backup to get the identity back. Without it, only a person should decide to \
+                   remove the file: that makes a new identity, and paired devices have to pair \
+                   again";
+    Reply::fail(Exit::Failed, "io", message)
+}
+
+/// `None` if the file holds the key itself or is not there.
+fn marker(dir: &Path) -> Result<Option<Marker>> {
+    Ok(match read_key(dir)? {
+        Some(KeyFile::Marker(marker)) => Some(marker),
+        _ => None,
+    })
 }
 
 /// The key in its file, made on first use.
@@ -447,7 +483,10 @@ fn key_file(dir: &Path) -> Result<[u8; 32]> {
             _ => {}
         }
     }
-    parse_key(&std::fs::read_to_string(&path)?)
+    match read_key(dir)? {
+        Some(KeyFile::Key(key)) => Ok(key),
+        _ => Err(damaged()),
+    }
 }
 
 /// The key that the store has for `marker`, if it is the right one.
