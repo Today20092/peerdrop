@@ -531,8 +531,10 @@ mod tests {
         // A busy file may cost a command its count, and changes nothing. Here
         // every count has to arrive, so each one tries again.
         let record = |attempt: &dyn Fn() -> Attempt, error: &Error| {
+            let start = Instant::now();
             while let Err(e) = attempt().record(home, Some(error)) {
                 assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+                assert!(start.elapsed().as_secs() < 10, "counter stayed busy: {e}");
             }
         };
         let moved = || {

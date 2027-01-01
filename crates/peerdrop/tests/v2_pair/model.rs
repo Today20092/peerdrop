@@ -775,6 +775,7 @@ fn fixed_steps() {
             (OpenCode, (1, 0), yes),
             (Expire, (1, 0), yes),
             (PairCode, (1, 0), yes),
+            (Expire, (1, 0), yes),
         ],
         vec![
             (OpenCode, (1, 0), yes),
