@@ -351,6 +351,10 @@ impl Node {
             .addr_filter(crate::private::no_secrets())
             .transport_config(v2::transport())
             .alpns(vec![v2::ALPN.to_vec(), ALPN.to_vec()]);
+        #[cfg(feature = "unstable-receive-grants")]
+        {
+            builder = builder.path_selector(Arc::new(crate::path_choice::PreferLocal));
+        }
         let lan = (policy == RoutePolicy::LocalOnly).then(|| Lan::now().bindable());
         if let Some(lan) = &lan {
             builder = on_the_lan(builder, lan, options.port.unwrap_or(0))?;
