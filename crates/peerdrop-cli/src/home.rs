@@ -308,26 +308,28 @@ impl Home {
     /// is free: links and pairings made before hold it. Only a `port` that was
     /// asked for has to be free.
     pub async fn start_as_me(&self, network: &Network, port: Option<u16>) -> Result<Node> {
-        let key = self.key()?;
-        let node = match port.or(self.last_port()) {
-            Some(wanted) => match start(key, network, Some(wanted)).await {
-                Err(error) if port.is_some() => return Err(error),
-                Err(_) => start(key, network, None).await?,
-                Ok(node) => node,
-            },
-            None => start(key, network, None).await?,
-        };
+        let node = self.bind_as_me(network, port).await?;
         self.remember_port(&node)?;
         Ok(node)
     }
 
-    /// The same beside a `serve` that may run now: the saved port stays the one
-    /// in its links.
+    async fn bind_as_me(&self, network: &Network, port: Option<u16>) -> Result<Node> {
+        let key = self.key()?;
+        match port.or_else(|| self.last_port()) {
+            Some(wanted) => match start(key, network, Some(wanted)).await {
+                Err(_) if port.is_none() => start(key, network, None).await,
+                result => result,
+            },
+            None => start(key, network, None).await,
+        }
+    }
+
+    /// A first pairing can choose a port. Never overwrite one saved by `serve`.
     pub async fn start_beside(&self, network: &Network) -> Result<Node> {
-        let port = self.last_port();
-        let node = self.start_as_me(network, None).await?;
-        if let Some(port) = port {
-            self.keep_port(port)?;
+        let node = self.bind_as_me(network, None).await?;
+        let lock = File::create(self.0.join("serve.lock"))?;
+        if lock.try_lock().is_ok() && self.last_port().is_none() {
+            self.remember_port(&node)?;
         }
         Ok(node)
     }
@@ -750,11 +752,14 @@ fn read<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
 /// Replaces a file in one step, so a reader never sees half of it.
 fn replace(path: &Path, value: &impl Serialize) -> Result<()> {
     let temporary = path.with_extension(format!("{}.tmp", peerdrop::token::new_id()));
-    write_new(
-        &temporary,
-        &serde_json::to_vec(value).map_err(io::Error::from)?,
-    )?;
-    Ok(std::fs::rename(&temporary, path).inspect_err(|_| {
+    let mut file = owner_only::create_file(&temporary)?;
+    let write = || {
+        file.write_all(&serde_json::to_vec(value)?)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temporary, path)
+    };
+    Ok(write().inspect_err(|_| {
         let _ = std::fs::remove_file(&temporary);
     })?)
 }
@@ -768,6 +773,18 @@ pub fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_replacement_leaves_only_the_previous_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("serving.json");
+        replace(&path, &true).unwrap();
+        // JSON cannot encode a pair as a map key.
+        let invalid = HashMap::from([((1, 2), true)]);
+        assert!(replace(&path, &invalid).is_err());
+        assert_eq!(read::<bool>(&path).unwrap(), Some(true));
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
 
     #[tokio::test]
     async fn a_pairing_claim_does_not_advertise_a_previous_receiver() {
@@ -830,10 +847,12 @@ mod tests {
             ..Network::default()
         };
         let serving = home.start_as_me(&network, None).await.unwrap();
-        let port = home.last_port();
-        assert!(port.is_some());
+        let file = root.path().join("port");
+        // Even writing the same number back would leave a window for a restart.
+        let saved = format!("{}\n", home.last_port().unwrap());
+        std::fs::write(&file, &saved).unwrap();
         let joining = home.start_beside(&network).await.unwrap();
-        assert_eq!(home.last_port(), port);
+        assert_eq!(std::fs::read_to_string(file).unwrap(), saved);
         joining.close().await;
         serving.close().await;
     }

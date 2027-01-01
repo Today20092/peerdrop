@@ -212,8 +212,6 @@ impl Drop for Serving {
 /// later need the relay that it found since.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_serve_that_started_before_its_relay_saves_it_later() {
-    // SAFETY: each test here sets the same value, before it starts anything.
-    unsafe { std::env::set_var("PEERDROP_TEST_LOOPBACK", "relays") };
     let relay = Relay::start(Way::Closed).await;
     let dir = tempfile::tempdir().unwrap();
     let at = |name: &str| dir.path().join(name);
@@ -223,6 +221,7 @@ async fn a_serve_that_started_before_its_relay_saves_it_later() {
         .args(["serve", "--inbox", "inbox", "--ca", "ca.pem"])
         .args(["--relay", &relay.url, "--route-policy", "private_only"])
         .current_dir(dir.path())
+        .env("PEERDROP_TEST_LOOPBACK", "relays")
         .env("PEERDROP_HOME", at("home"))
         .stdout(std::process::Stdio::null());
     let _serving = Serving(command.spawn().unwrap());
@@ -235,7 +234,7 @@ async fn a_serve_that_started_before_its_relay_saves_it_later() {
         assert!(begun.elapsed() < SOON, "it did not start");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    println!("at the start: {}", saved().unwrap());
+    assert_eq!(saved().unwrap()["relays"], serde_json::json!([]));
     relay.set(Way::Open);
     let opened = Instant::now();
     while saved().unwrap()["relays"][0] != relay.url {

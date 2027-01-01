@@ -191,6 +191,8 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
         }
     };
     let mut serving = answering(&node, &host);
+    // Transfer events must not restart the wait for a new address.
+    let mut refresh = Box::pin(changed_link(&node, &link));
     let last = loop {
         tokio::select! {
             () = &mut serving => break if args.no_events {
@@ -205,7 +207,7 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
                 Reply::ok(json!({}))
             },
             () = moved(home, &node, &host) => {
-                drop((serving, nearby));
+                drop((refresh, serving, nearby));
                 node = home.reopen(node, &args.network, args.port).await?;
                 (nearby, link) = announce(home, &args, &node).await?;
                 if let Some(nearby) = nearby.as_ref().filter(|_| slot.is_some()) {
@@ -215,7 +217,8 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
                 ready(&link, &host)?;
                 trace.note("network_changed", []);
             }
-            fresh = changed_link(&node, &link) => {
+            fresh = &mut refresh => {
+                drop(refresh);
                 // Direct addresses come and go too often to tell each time.
                 let tell = !same(&fresh.relays, &link.relays) || fresh.lan_tcp != link.lan_tcp;
                 // A full disk ends no transfer: the next look tries again.
@@ -243,8 +246,10 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
                     let exit = reply.exit;
                     break Reply::new(exit, json!({}));
                 }
+                continue;
             }
         }
+        refresh = Box::pin(changed_link(&node, &link));
     };
     if args.experimental_code {
         host.state.close_codes(X_SHORT_CODE)?;
