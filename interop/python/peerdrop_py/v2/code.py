@@ -31,21 +31,22 @@ class Code(NamedTuple):
 
     slot: int
     text: str
+    locator: str | None = None  # with §11.12, what both devices look for at volunteers; public too
 
     def __repr__(self):
         return f"Code({self.slot}-***)"
 
 
-def parse(typed: str) -> Code:
+def parse(typed: str, ring=False) -> Code:
     """Reads what a person typed: in capitals, with spaces, or both. A word that is not in the list
-    costs no guess."""
-    parts = [p for p in re.split(r"[-\t\n\f\r ]+", typed) if p]
-    if not typed.isascii() or len(parts) != 4 or not re.fullmatch("[1-9][0-9]{0,2}", parts[0]):
+    costs no guess. `ring`: a code of §11.12, which has two numbers more."""
+    parts = [p.lower() for p in re.split(r"[-\t\n\f\r ]+", typed) if p]
+    numbers, words = parts[:-3], parts[-3:]
+    if not typed.isascii() or len(numbers) != (3 if ring else 1) or not set(words) <= set(WORDS):
         raise ValueError("that is not a code")
-    words = [p.lower() for p in parts[1:]]
-    if not set(words) <= set(WORDS):
+    if not all(re.fullmatch("[1-9][0-9]{0,2}", n) for n in numbers):
         raise ValueError("that is not a code")
-    return Code(int(parts[0]), "-".join([parts[0], *words]))
+    return Code(int(numbers[-1]), "-".join(parts), "-".join(numbers) if ring else None)
 
 
 class Admitted(NamedTuple):
@@ -182,10 +183,11 @@ class Codes(Records):
     kind = "codes"
 
     @whole
-    def open(self, extension: str, lifetime: float, taken=frozenset()) -> Code:
+    def open(self, extension: str, lifetime: float, taken=frozenset(), ring=False) -> Code:
         """Makes a code for one meeting, that works for `lifetime` seconds but at most an hour.
         `taken` are the slots that others show on this network. A used or burnt code keeps its slot
-        until its time is over, so that nobody who still has it meets a new one there.
+        until its time is over, so that nobody who still has it meets a new one there. `ring` puts
+        two random numbers before the slot, for a meeting across networks (§11.12).
 
         Experimental: the cryptography has had no outside review.
         """
@@ -197,7 +199,9 @@ class Codes(Records):
         if not free:
             raise ValueError("every slot for a code is taken; wait until one runs out")
         slot = secrets.choice(free)
-        code = Code(slot, "-".join([str(slot), *(secrets.choice(WORDS) for _ in range(3))]))
+        locator = "-".join(map(str, (secrets.choice(SLOTS), secrets.choice(SLOTS), slot)))
+        text = "-".join([locator if ring else str(slot), *(secrets.choice(WORDS) for _ in range(3))])
+        code = Code(slot, text, locator if ring else None)
         w = pake.password(extension, code.text)
         self._write(f"slot-{slot}", {
             "extension": extension, "password": w.hex(), "guesses": 0, "redeemed": False,

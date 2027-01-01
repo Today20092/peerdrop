@@ -43,35 +43,39 @@ An app can add a Rust crate that speaks another program's protocol ([rules for t
 
 Keep the [command's home](../crates/peerdrop-cli/src/home.rs) private, including transfer records. The Rust [`owner_only` helper](../crates/peerdrop/src/owner_only.rs) uses Unix permissions or Windows access lists for secrets such as keys, tokens, secret links and their replacement files. Use a filesystem that enforces permissions. FAT lacks them. These controls cannot exclude an administrator or a program running as you.
 
-When restoring a home, restore the identity file before starting the peer. Today's command creates a new identity if the file is missing. Existing links and pairings still point to the old identity.
+When restoring a home, restore the identity file before starting the peer. The command creates a new identity if the file is missing. Existing links and pairings still point to the old identity.
 
 For a bug report, use `doctor` or `--trace-out`. The [diagnostic allowlist](../crates/peerdrop-cli/src/trace.rs) admits numbers, flags and fixed words. It numbers peers and transfers and excludes raw error text. Other command output can reveal names and secrets.
 
 **Non-goals** include anonymity, guaranteed availability, malware detection, control over copies after delivery and protection from a compromised device. See [Security](../SECURITY.md) for review limits and private reporting.
 
-## Proposal for optional OS key storage
+## Optional OS key storage (experiment)
 
-This proposal covers the device identity, the secret part of issued and held tokens and the key of each transfer. It changes no defaults today. The aim is to keep these secrets out of ordinary copies of the home. The key of a relay run from the home and the secrets of open spoken codes would stay in owner-only files, so keep every copy private. A program that can use the same store may still be able to use those secrets.
+`peerdrop keys move --to system` takes the identity key out of the command's home and keeps it in Windows Credential Manager, macOS Keychain or the Linux Secret Service. It is off by default, and without it a home keeps its files as before. [How to use it](commands.md#keep-the-key-in-the-systems-store-experiment). **The sealing described here is new, and nobody outside the project has reviewed it.**
 
-Candidates for review are [Keychain](https://developer.apple.com/documentation/security/keychain-services) on macOS and iOS, [Windows Credential Manager](https://learn.microsoft.com/en-us/windows/win32/secauthn/credentials-management), [Linux Secret Service](https://specifications.freedesktop.org/secret-service/latest/) and [Android Keystore](https://developer.android.com/privacy-and-security/keystore). Each platform must demonstrate what it can hold. Android Keystore can hold keys. Support for tokens on Android needs a separate design for the token data.
+**What it is for.** A copy of the home alone, such as a backup, a synced folder or a stolen disk image, no longer gives anybody the identity, a token, a link's secret or a transfer's key.
 
-Keep the existing identity, grant and transfer records authoritative. Move both the link secret and the key used to resume a transfer out of each transfer record and into the selected store. A record would identify each secret by an opaque reference scoped to the home and purpose. Keep names and link contents out of lookup labels. Revocation, expiry and use limits would still apply even if an old secret was restored. A backup of secrets alone must never bring back an expired or revoked grant.
+**What it does not stop:**
 
-- **Headless use.** Keep owner-only files as the default, including on machines without a desktop. Choose OS storage explicitly per home. An unattended command must never prompt, even in the foreground. If the service is absent or needs user interaction, stop and report that the store is unavailable. Only an explicit user action can request an unlock.
-- **Failure.** Stop an operation if the selected store is locked, unavailable, denies access or cannot supply the expected identity and every secret the operation needs. A missing or mismatched secret is an error. Never silently switch stores or generate a replacement. Creating a new identity would require an explicit decision and peers would need to verify it again.
-- **Backup and export.** Explain recovery options before switching. Do not assume a home backup includes an OS-held identity. Allow export only on explicit request to a protected backup where supported. If export is unavailable, say so before migration. Restore explicitly and check the original fingerprint before use.
-- **Locking.** Every command that uses secrets must take a shared lock on the home before selecting the store. Hold it until the operation ends. For migration, rollback, restore or cleanup, stop other programs using the home. Take the same lock exclusively before copying or deleting. Hold it until the operation succeeds or fails, including any verification and switch.
-- **Migration.** On request, copy the identity and every referenced token, link secret and transfer key. Reopen the destination, check the peer ID and verify each secret against its source and purpose.
-- **Switch.** Prepare the new records separately. One owner-only file in the home selects the store and the matching set of records. Replace that file atomically only after verification. Keep the source until the user confirms cleanup. Until then, the old files may still contain secrets.
-- **Older versions.** A command from before this feature knows neither the lock nor the selection file. It would use the old files, where a grant revoked since the switch still works, or create a new identity if the key file is gone. The switch must make such a command stop with an error, before and after cleanup.
-- **Recovery and rollback.** After interruption, follow the last committed selection. Stop if it is unclear. To switch back, repeat the same checks and copy all current secrets, including those added or changed since migration. Never reactivate a stale copy. If the current store is lost, a verified backup can restore only the operations whose secrets it contains.
+- A program that runs as you can ask the same store. Windows and most Linux keyrings give an entry to every program of the signed-in user.
+- Somebody who can write in the home can put back an older sealed file, for example a token that was revoked or used up. They could do that with plain files too.
+- A deleted plain file can survive on the disk and in backups. Only new tokens, and a new identity in a new home, keep out somebody who has one.
 
-**Review plan.** Use temporary homes, disposable identities and test grants on each candidate OS.
+**How it works.** The store has one entry for each home: the 32-byte identity key. The `key` file then names the store, the entry, the id that belongs to the key and the folder it was made for. Each token record and each transfer record stays in the home as a file, sealed as a whole with ChaCha20-Poly1305. The sealing key comes from the identity key by HKDF-SHA256 with the salt `peerdrop/home-seal/v1`. Every write has a new random nonce, and the folder and name of the file are authenticated, so a file that was cut, swapped or replaced by a plain one does not open.
 
-- Record which users and programs the OS permits to read or use each entry. Verify the permissions on the selection file and any backup.
-- Check startup without a desktop or a running store service. Test a locked store, denied access, refused export and concurrent use. Verify that an unattended command stops without a prompt.
-- Interrupt each migration step. Test restore and rollback before and after cleanup. The peer ID must stay the same. A new grant must work, and a revoked grant must stay revoked. An interrupted transfer must resume without a second copy.
-- Run an older command on a switched home, before and after cleanup. It must stop without using an old grant or creating an identity.
-- Omit or swap one secret and verify the affected operation stops. Check that failures leave no unexpected file copy and diagnostics disclose no secrets.
+**Why not every secret in the store.** The accepted proposal gave each token and each transfer an entry of its own. Transfer records are never deleted, so the store would grow with every transfer. `serve` would ask the store at each token check, and a move could stop between many entries. One entry has none of this, and a stranger with a copy of the home still gets nothing. The price is that whoever gets the identity key can open the sealed files of that home too.
 
-Platform tests and a review of each implementation are still required.
+**Rules:**
+
+- **Never a way around the store.** If it is locked, missing, silent for ten seconds or has another key, the command stops with a reason of its own. It never makes a new identity and never goes back to files. No command makes the system ask you, except `keys unlock`.
+- **A move writes, reads back and compares before it deletes.** The proposal kept the old copy until a second command. Here it goes at the end of the move, so that no plain copy is forgotten. After a crash the key is whole in one of its places, each file is whole, and every command stops until `keys move` has run again.
+- **One command at a time.** Every command holds a shared lock on the home, and a move holds it alone. It is a lock of the system, so a crash leaves none. On a disk without locks, a home works as before and cannot be moved.
+- **Older versions stop.** They take the `key` file for a damaged one, and do not make another identity. Versions 0.1.0, 0.2.0 and 0.3.2 were tried on Windows.
+- **Backup.** There is no export. To make a full backup, move the key back, copy the home, and move it again.
+- **Copies of a home.** A copy names the same entry. If the copy moves its key back, the entry stays. If the first home does, the copy has no key any more.
+
+These stay owner-only files in every home: the key of a relay, the certificate that LocalSend devices know, and what is kept of open spoken codes. Keep every copy of a home private.
+
+Android Keystore and the Keychain of iOS are for the app to use: the library leaves the identity key and the [storage](https://docs.rs/peerdrop/latest/peerdrop/state/trait.Storage.html) of its state to the app.
+
+**What was tested.** Moves in both directions that stop after each step, a store that is locked, missing, silent, wrong or read-only, and damaged and swapped files, all with a store in memory. A real entry is written, read, replaced and deleted by a test on Windows, macOS and Linux with GNOME Keyring in CI. Not tested: a Windows session over SSH with a key, which often has no credential store, KDE Wallet and KeePassXC, and the dialogs that `keys unlock` opens. An outside review is still open.

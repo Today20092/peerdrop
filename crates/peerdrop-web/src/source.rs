@@ -6,6 +6,7 @@ use std::task::{Context, Poll, ready};
 
 use bytes::Bytes;
 use n0_future::Stream;
+use peerdrop::path::distinct;
 use peerdrop::wire::{Item, ItemKind};
 use peerdrop::{Outgoing, Source, SourceReader};
 use send_wrapper::SendWrapper;
@@ -34,11 +35,19 @@ extern "C" {
     fn stream(this: &File) -> Result<sys::ReadableStream, JsValue>;
 }
 
-/// An item for `{path, file}`. Its id comes from its path, so a retry gives the
-/// same one.
-pub fn outgoing(chosen: JsValue) -> Result<Outgoing, JsError> {
-    let chosen: Chosen = chosen.unchecked_into();
-    let (path, file) = (chosen.path(), chosen.file());
+/// An item for each `{path, file}`. A browser hides the folder of a file, so two
+/// can have one name: the later ones get a number (v2 §6.3).
+pub fn outgoing(files: Vec<JsValue>) -> Result<Vec<Outgoing>, JsError> {
+    let files: Vec<Chosen> = files.into_iter().map(JsCast::unchecked_into).collect();
+    let paths: Vec<_> = files.iter().map(Chosen::path).collect();
+    let raw: Vec<_> = paths.iter().map(String::as_str).collect();
+    let named = files.iter().zip(distinct(&raw, &paths));
+    named.map(|(chosen, path)| item(chosen, path)).collect()
+}
+
+/// Its id comes from its path, so a retry gives the same one.
+fn item(chosen: &Chosen, path: String) -> Result<Outgoing, JsError> {
+    let file = chosen.file();
     if path.is_empty() {
         return Err(JsError::new("a file without a name"));
     }

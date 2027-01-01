@@ -53,6 +53,7 @@
 //! | `relays` | §11.8 the list of volunteer relays: entries, copies and their merge |
 //! | `batch` | §11.9 small-file batching (`x-small-batch`, `mode = 2`) |
 //! | `text_intent` | §11.10 what to do with a saved text, a hint |
+//! | `grants` | who may leave files without a question, with the feature `unstable-receive-grants` |
 //! | `hold` | §11.11 what a recipient signs for a holder, with the feature `unstable-hold` |
 //!
 //! **To add a capability:** say `true` in its line of `capability::REGISTRY`,
@@ -84,7 +85,9 @@ mod code;
 mod complete;
 mod data;
 mod fetch;
-mod frame;
+pub(crate) mod frame;
+#[cfg(all(feature = "unstable-receive-grants", not(target_family = "wasm")))]
+pub mod grants;
 mod hello;
 #[cfg(feature = "unstable-hold")]
 pub mod hold;

@@ -3,13 +3,15 @@
 //! passes its entry on, and announcing itself to others.
 
 use std::collections::{BTreeMap, HashMap};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use iroh::SecretKey;
+use iroh_relay::quic::{QUIC_ADDR_DISC_CLOSE_CODE, QUIC_ADDR_DISC_CLOSE_REASON, QuicClient};
 use iroh_relay::tls::{CaTlsConfig, default_provider};
+use n0_future::StreamExt;
 use peerdrop::v2::relays::{self, Body, Entry, Limits, Message, Seed};
 use rustls::pki_types::CertificateDer;
 use tokio::sync::Semaphore;
@@ -93,6 +95,16 @@ impl Heard {
     }
 }
 
+/// This relay's entry. Without `rendezvous` it is what it was before there were
+/// roles.
+pub fn signed(key: &SecretKey, body: &Body, rendezvous: bool) -> Entry {
+    if rendezvous {
+        Entry::sign_with_roles(key, body, &[relays::ROLE_RELAY, relays::ROLE_RENDEZVOUS])
+    } else {
+        Entry::sign(key, body)
+    }
+}
+
 /// What the checks of other relays may reach. A release has one of these: the
 /// system's certificates, public names and public addresses only.
 #[derive(Clone, Default)]
@@ -138,6 +150,8 @@ pub struct Book {
     checks: Semaphore,
     /// Whether this relay tells others of itself, and lists itself.
     pub announces: bool,
+    /// Whether it holds hints for spoken codes (§11.12), which its entry says.
+    pub rendezvous: bool,
     heard: Mutex<Heard>,
     file: PathBuf,
 }
@@ -318,6 +332,7 @@ impl World {
     }
 
     /// [`reach_at`](Self::reach_at), for the entry alone.
+    #[cfg(test)]
     pub async fn reach(
         &self,
         url: &str,
@@ -325,6 +340,37 @@ impl World {
         now: u64,
     ) -> Result<Entry, &'static str> {
         Ok(self.reach_at(url, key, now).await?.0)
+    }
+
+    /// Whether the relay at `url` tells a device its address, asked as iroh
+    /// does, at the UDP address `at`.
+    pub async fn tells_address(&self, url: &str, at: SocketAddr) -> bool {
+        let Some((name, _)) = host_of(url) else {
+            return false;
+        };
+        let tls = CaTlsConfig::default().with_extra_roots(self.roots.clone());
+        let Ok(tls) = tls.client_config(default_provider()) else {
+            return false;
+        };
+        let from: IpAddr = match at.ip() {
+            ip if ip.is_loopback() => ip,
+            IpAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
+            IpAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
+        };
+        let Ok(endpoint) = noq::Endpoint::client((from, 0).into()) else {
+            return false;
+        };
+        let client = QuicClient::new(endpoint.clone(), tls);
+        let ask = async {
+            let connection = client.create_conn(at, name).await.ok()?;
+            connection.observed_external_addr().next().await
+        };
+        // As long as iroh waits.
+        let told = tokio::time::timeout(Duration::from_secs(3), ask).await;
+        endpoint.close(QUIC_ADDR_DISC_CLOSE_CODE, QUIC_ADDR_DISC_CLOSE_REASON);
+        // Time for the goodbye to leave. The answer does not depend on it.
+        let _ = tokio::time::timeout(Duration::from_millis(500), endpoint.wait_idle()).await;
+        matches!(told, Ok(Some(_)))
     }
 
     /// Sends a message of §11.8 to the relay at `url` and reads its answer.
@@ -401,6 +447,7 @@ impl Book {
             reached: Mutex::default(),
             checks: Semaphore::new(CHECKS_AT_ONCE),
             announces,
+            rendezvous: false,
             heard: Mutex::new(Heard::nothing()),
             file,
         }
@@ -450,7 +497,7 @@ impl Book {
                 expires: now + relays::MAX_LIFE,
                 limits: Some((self.claims)()),
             };
-            *own = Some(Entry::sign(&self.key, &body));
+            *own = Some(signed(&self.key, &body, self.rendezvous));
         }
         own.clone()
     }

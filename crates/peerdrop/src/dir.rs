@@ -15,10 +15,44 @@ use std::path::{Component, Path};
 #[derive(Debug)]
 pub(crate) struct Dir(File);
 
+/// Tells one folder from every other.
+#[cfg(feature = "unstable-receive-grants")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Identity {
+    /// Of the drive it is on. May be another one after a restart.
+    pub(crate) drive: u64,
+    /// Its file number on that drive.
+    pub(crate) number: String,
+    /// When it was made, in nanoseconds since 1970, if the system says so. A
+    /// file number can be given to a new folder; the two together cannot.
+    pub(crate) made_ns: Option<u64>,
+}
+
 impl Dir {
     /// Opens the folder a person named, also through a link.
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
         sys::open(path).map(Self)
+    }
+
+    /// Opens the folder at `path`, unless a link is there.
+    #[cfg(feature = "unstable-receive-grants")]
+    pub(crate) fn open_itself(path: &Path) -> io::Result<Self> {
+        sys::open_itself(path).map(Self)
+    }
+
+    /// What this folder is, whatever its name.
+    #[cfg(feature = "unstable-receive-grants")]
+    pub(crate) fn identity(&self) -> io::Result<Identity> {
+        let (drive, number) = sys::number(&self.0)?;
+        // Some systems say 1970 when they do not know.
+        let made = self.0.metadata()?.created().ok();
+        let made = made.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
+        let made_ns = made.and_then(|at| u64::try_from(at.as_nanos()).ok());
+        Ok(Identity {
+            drive,
+            number,
+            made_ns: made_ns.filter(|ns| *ns != 0),
+        })
     }
 
     /// The folder `name` in this one, made if it is missing and `make` says
@@ -207,6 +241,21 @@ mod sys {
         let path = CString::new(path.as_os_str().as_bytes())?;
         // SAFETY: `path` is a C string.
         file(unsafe { libc::open(path.as_ptr(), FOLDER) })
+    }
+
+    #[cfg(feature = "unstable-receive-grants")]
+    pub(super) fn open_itself(path: &Path) -> io::Result<File> {
+        let path = CString::new(path.as_os_str().as_bytes())?;
+        // SAFETY: `path` is a C string.
+        file(unsafe { libc::open(path.as_ptr(), FOLDER | IN) })
+    }
+
+    /// The drive and the file number.
+    #[cfg(feature = "unstable-receive-grants")]
+    pub(super) fn number(dir: &File) -> io::Result<(u64, String)> {
+        use std::os::unix::fs::MetadataExt;
+        let told = dir.metadata()?;
+        Ok((told.dev(), told.ino().to_string()))
     }
 
     pub(super) fn enter(dir: &File, name: &str, make: bool, sync_parent: bool) -> io::Result<File> {
@@ -410,6 +459,10 @@ mod sys {
         GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, ReOpenFile, SYNCHRONIZE,
         SetFileInformationByHandle,
     };
+    #[cfg(feature = "unstable-receive-grants")]
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FileIdInfo,
+    };
     use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
     use windows_sys::Win32::System::Ioctl::{FILE_SET_SPARSE_BUFFER, FSCTL_SET_SPARSE};
     use windows_sys::Win32::System::SystemServices::{
@@ -544,6 +597,35 @@ mod sys {
                     Err(io::ErrorKind::NotADirectory.into())
                 }
             })
+    }
+
+    #[cfg(feature = "unstable-receive-grants")]
+    pub(super) fn open_itself(path: &Path) -> io::Result<File> {
+        let found = File::options()
+            .access_mode(FOLDER)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        if is_link(tag(&found)?) || !found.metadata()?.is_dir() {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+        Ok(found)
+    }
+
+    /// The drive and the file number. FAT has no lasting one, and says so.
+    #[cfg(feature = "unstable-receive-grants")]
+    pub(super) fn number(dir: &File) -> io::Result<(u64, String)> {
+        let mut info = FILE_ID_INFO::default();
+        // SAFETY: `info` is as large as the call is told.
+        yes(unsafe {
+            GetFileInformationByHandleEx(
+                dir.as_raw_handle(),
+                FileIdInfo,
+                (&raw mut info).cast(),
+                size_of::<FILE_ID_INFO>() as u32,
+            )
+        })?;
+        let number = data_encoding::HEXLOWER.encode(&info.FileId.Identifier);
+        Ok((info.VolumeSerialNumber, number))
     }
 
     pub(super) fn enter(

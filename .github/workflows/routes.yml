@@ -13,6 +13,7 @@ on:
       - "scripts/ipv6-only.sh"
       - "scripts/lost-answers.sh"
       - "scripts/far-copy.sh"
+      - "scripts/hold-lookup.sh"
       - "crates/peerdrop/benches/windows.rs"
       - "crates/peerdrop/src/lan.rs"
       - "crates/peerdrop/src/node.rs"
@@ -107,3 +108,12 @@ jobs:
       - if: matrix.test == 'network-change'
         name: A send beside an address whose answers get lost
         run: sudo unshare --net bash scripts/lost-answers.sh target/debug/peerdrop
+      - if: matrix.test == 'route-capture'
+        run: cargo build --locked -p peerdrop --features unstable-hold --example pair --example hold
+      - if: matrix.test == 'route-capture'
+        name: A file through a holder between devices that know only ids
+        timeout-minutes: 12
+        run: |
+          scripts/hold-lookup.sh target/debug/examples/pair target/debug/examples/hold || {
+            test $? = 75 && echo "::warning::n0's service did not answer, so the lookup was not tested"
+          }

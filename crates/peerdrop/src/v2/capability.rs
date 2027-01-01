@@ -83,6 +83,13 @@ const RESERVED: &[&str] = &[
     "x-relay-list_have",
     "x-relay-list_entries",
     "x-relay-list_taken",
+    "x-rendezvous",
+    "x-rendezvous_held",
+    "x-rendezvous_hint",
+    "x-rendezvous_lookup",
+    "x-rendezvous_refused",
+    "x-rendezvous_register",
+    "x-rendezvous_release",
 ];
 
 /// Whether `name` may be an app's own experiment (§11.7): an `x-` code that

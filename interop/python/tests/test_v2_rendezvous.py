@@ -1,0 +1,546 @@
+"""Meeting by code across networks (§11.12): the shared vectors, and what goes wrong between two peers.
+
+All volunteers listen on 127.0.0.1. The addresses that their names give are made up and never dialled."""
+
+import asyncio
+import json
+import secrets
+import time
+from contextlib import AsyncExitStack, asynccontextmanager
+
+import pytest
+from blake3 import blake3
+from jsonschema import Draft202012Validator
+from nacl.signing import SigningKey
+
+from peerdrop_py import rendezvous
+from peerdrop_py.peer import Peer
+from peerdrop_py.rules import Lost, Malformed
+from peerdrop_py.v2 import capability, relays
+from peerdrop_py.v2 import rendezvous as rules
+from peerdrop_py.v2.code import Codes, parse
+from peerdrop_py.v2.link import Link
+from peerdrop_py.v2.send import push
+from test_fixtures import FOLDER, cases
+from test_peer import run
+
+ALL = json.loads((FOLDER / "rendezvous-v2.json").read_text("utf-8"))
+SCHEMA = json.loads((FOLDER / "../schema/x-rendezvous.schema.json").read_text("utf-8"))
+MESSAGE = Draft202012Validator(SCHEMA)
+REQUEST = Draft202012Validator({"$schema": SCHEMA["$schema"], "$ref": "#/$defs/request", "$defs": SCHEMA["$defs"]})
+ANSWER = Draft202012Validator({"$schema": SCHEMA["$schema"], "$ref": "#/$defs/answer", "$defs": SCHEMA["$defs"]})
+NOW = 1766102400 + 300  # the middle of a bucket
+LEXICAL = {"not JSON", "seconds with a point", "a field given twice"}  # beyond a schema
+
+
+class Volunteer:
+    """One that follows the rules, without their limits on a minute and a start. `wrong` breaks them."""
+
+    def __init__(self, number, wrong=None):
+        self.signer = SigningKey(blake3(f"volunteer {number}".encode()).digest())
+        self.key = self.signer.verify_key.encode().hex()
+        self.name, self.address = f"v{number}.example", f"5.6.{number}.1"
+        self.wrong, self.held, self.heard, self.clock = wrong, {}, [], lambda: NOW
+
+    def entry(self, roles=("relay", "rendezvous")):
+        body = {"key": self.key, "url": f"https://{self.name}/", "signed": NOW - 60, "expires": NOW + 7200}
+        return relays.sign(self.signer.encode(), body | {"roles": list(roles)})
+
+    def answer(self, said):
+        now, place = self.clock(), said["locator"]
+        held = self.held.get(place)
+        if held and held["until"] <= now:
+            held = self.held.pop(place) and None
+
+        def refused(reason):
+            return {"type": "x-rendezvous_refused", "reason": reason}
+
+        if said["type"] == "x-rendezvous_register":
+            if held and (held["owner"], held["hint"]) != (said["owner"], said["hint"]):
+                return refused("taken")
+            until = max(held["until"] if held else 0, now + said["seconds"])
+            self.held[place] = (held or {"caller": None}) | {**said, "until": until}
+            return {"type": "x-rendezvous_held", "seconds": until - now}
+        if not held or not held["hint"]:
+            return refused("unknown")
+        if said["type"] == "x-rendezvous_release":
+            if held["owner"] != said["owner"]:
+                return refused("unknown")
+            held["hint"] = None
+            return {"type": "x-rendezvous_held", "seconds": 0}
+        if (held["caller"] or said["caller"]) != said["caller"]:
+            return refused("crowded")
+        held["caller"] = said["caller"]
+        return {"type": "x-rendezvous_hint", "hint": held["hint"], "seconds": held["until"] - now}
+
+    async def serve(self, reader, writer):
+        head = await reader.readuntil(b"\r\n\r\n")
+        said = json.loads(await reader.readexactly(int(head.lower().split(b"content-length: ")[1].split(b"\r")[0])))
+        assert head.startswith(b"POST /.well-known/peerdrop/rendezvous ")
+        assert b"\r\nContent-Type: application/json\r\n" in head and b"\r\norigin:" not in head.lower()
+        REQUEST.validate(said)
+        self.heard.append(said)
+        status, body = b"200 OK", json.dumps(self.answer(said)).encode()
+        if self.wrong == "silent":
+            await reader.read()  # until the other side gives up
+        elif self.wrong == "redirect":
+            status = b"302 Found\r\nLocation: https://v1.example/"
+        elif self.wrong == "long":
+            body += b" " * 1024
+        elif self.wrong and said["type"].endswith(("lookup", "register")):
+            body = json.dumps(self.wrong).encode()
+        writer.write(b"HTTP/1.1 " + status + b"\r\nContent-Type: application/json\r\n\r\n" + body)
+        await writer.drain()
+        writer.close()
+
+
+class World(rendezvous.World):
+    """Names lead to made-up addresses, and those to volunteers here. The peers' own are on loopback."""
+
+    def __init__(self, volunteers, ahead=0, lost=()):
+        self.at = {v.address: v for v in volunteers}
+        self.names = {v.name: v.address for v in volunteers}
+        self.time, self.lost, self.asked, self.ports = NOW + ahead, set(lost), [], {}
+
+    def now(self):
+        return self.time
+
+    def public(self, address):
+        return address.startswith("127.") or address == "::1" or rules.public(address)
+
+    async def resolve(self, name, port):
+        self.asked.append(name)
+        return [self.names[name]] if name in self.names else []
+
+    async def connect(self, address, port, name):
+        self.asked.append(address)
+        if self.names[name] in self.lost:
+            raise ConnectionRefusedError
+        return await asyncio.open_connection("127.0.0.1", self.ports[address], limit=4096)
+
+    @asynccontextmanager
+    async def running(self):
+        async with AsyncExitStack() as servers:
+            for address, volunteer in self.at.items():
+                server = await asyncio.start_server(volunteer.serve, "127.0.0.1")
+                await servers.enter_async_context(server)
+                self.ports[address] = server.sockets[0].getsockname()[1]
+            yield self
+
+
+@asynccontextmanager
+async def two_peers(home, **options):
+    """A listener that takes files by code, and a caller, with keys for one meeting."""
+    a = await Peer.open(home / "a", True, throwaway=secrets.token_bytes(32), **options)
+    b = await Peer.open(home / "b", throwaway=secrets.token_bytes(32), **options)
+    a.inbox, a.short_code = home / "in", True
+
+    async def yes(_):
+        return True
+
+    a.ask = yes
+    serving = asyncio.create_task(a.serve())
+    try:
+        yield a, b
+    finally:
+        serving.cancel()
+        await b.endpoint.close()
+        await a.endpoint.close()
+
+
+def ring(size=8, wrong=None):
+    return [Volunteer(n, wrong) for n in range(1, size + 1)]
+
+
+def entries(volunteers):
+    return [v.entry() for v in volunteers]
+
+
+# --- the vectors ---
+
+
+def test_the_schema_is_one():
+    Draft202012Validator.check_schema(SCHEMA)
+
+
+@cases([{"name": repr(case["typed"]), **case} for case in ALL["codes"]])
+def test_codes(case):
+    if not case["code"]:
+        with pytest.raises(ValueError):
+            parse(case["typed"], ring=True)
+        return
+    code = parse(case["typed"], ring=True)
+    assert (code.text, code.locator, code.slot) == (case["code"], case["locator"], case["slot"])
+    assert "abandon" not in repr(code)
+    with pytest.raises(ValueError):  # a device without the experiment knows no such code
+        parse(case["typed"])
+
+
+def test_addresses():
+    for case in ALL["addresses"]:
+        assert rules.public(case["address"]) == case["public"], case["address"]
+
+
+@cases(ALL["rankings"])
+def test_rankings(case):
+    order = rules.ranking(case["addresses"], case["locator"], case["now"] // 600)
+    assert order == case["ranking"]
+    networks = set()
+    assert [key for key in order if rules.takes_place(case["addresses"][key], networks)][:5] == case["places"]
+
+
+def test_buckets():
+    for case in ALL["buckets"]:
+        assert rules.buckets(case["now"]) == case["buckets"], case["now"]
+
+
+@cases(ALL["hints"])
+def test_hints(case):
+    if case["valid"]:
+        rules.read_hint(case["hint"])
+    else:
+        with pytest.raises(ValueError):
+            rules.read_hint(case["hint"])
+
+
+@pytest.mark.parametrize("group", ["requests", "answers"])
+def test_messages(group):
+    form = REQUEST if group == "requests" else ANSWER
+    for case in ALL[group]["valid"]:
+        form.validate(json.loads(case["text"]))
+        if group == "answers":
+            assert rules.answer(case["text"].encode())["type"] == json.loads(case["text"])["type"]
+    for case in ALL[group]["malformed"]:
+        if case["name"] not in LEXICAL:
+            assert not form.is_valid(json.loads(case["text"])), case["name"]
+        if group == "answers":
+            with pytest.raises(Malformed):
+                rules.answer(case["text"].encode())
+
+
+@cases(ALL["volunteer"])
+def test_what_a_volunteer_answers(case):
+    """The volunteer of these tests follows the vectors, but for the limits that it leaves out."""
+    volunteer = Volunteer(1)
+    for step in case["steps"]:
+        if step["answer"] != 400:
+            REQUEST.validate(step["send"])
+            ANSWER.validate(step["answer"])
+        if step["answer"] in (400, {"type": "x-rendezvous_refused", "reason": "busy"}):
+            continue
+        volunteer.clock = lambda at=step["at"]: at
+        assert volunteer.answer(step["send"]) == step["answer"], step
+
+
+# --- what each side does ---
+
+
+def test_a_hint_holds_what_is_public_and_fits():
+    peer = "ab" * 32
+    addrs = ["192.168.1.4:1", "1.2.3.4:1", "127.0.0.1:1", "100.101.102.103:1", "[2606:1:2::4]:1", "[fe80::1]:1"]
+    text = rules.write_hint(peer, ["https://relay.example./"], addrs)
+    link = rules.read_hint(text)
+    assert (link.peer, link.relays, link.addrs) == (peer, ["https://relay.example./"], ["1.2.3.4:1", "[2606:1:2::4]:1"])
+    assert len(rules.write_hint(peer, [], [f"1.2.3.{n}:4000" for n in range(99)])) <= 512
+    with pytest.raises(ValueError, match="no public address"):
+        rules.write_hint(peer, [], ["192.168.1.4:1", "127.0.0.1:1"])
+
+
+def test_a_meeting_with_a_volunteer_lost_and_one_that_only_one_side_knows(tmp_path):
+    async def go():
+        volunteers = ring()
+        async with two_peers(tmp_path) as (a, b), World(volunteers).running() as world:
+            async with rendezvous.showing(a, entries(volunteers[:7]), 300, world) as code:
+                holders = [v for v in volunteers if v.held]
+                assert len(holders) == 3
+                assert len({v.heard[0]["owner"] for v in holders}) == 3
+                assert all(code.text not in json.dumps(v.heard) for v in volunteers)
+                assert parse(code.text, ring=True) == code
+                world.lost = {holders[0].address}
+                link = await rendezvous.find(b, code, entries(volunteers[1:]), world)
+                assert link.peer == a.id
+                out = await push(b, link, text="hi", code=code)
+                assert out["items"][0]["status"] == "saved"
+                # A code works once, however often it is found.
+                again = await push(b, await rendezvous.find(b, code, entries(volunteers), world), text="hi", code=code)
+                assert "items" not in again or again["items"][0]["status"] != "saved"
+                world.lost = set()
+            assert not [v for v in volunteers if any(held["hint"] for held in v.held.values())]
+
+    run(go())
+
+
+def test_a_peer_has_another_identity_for_a_meeting(tmp_path):
+    async def go():
+        key = secrets.token_bytes(32)
+        ids = []
+        for throwaway in (None, key, key):
+            peer = await Peer.open(tmp_path, throwaway=throwaway)
+            ids.append(peer.id)
+            await peer.endpoint.close()
+        assert ids[0] != ids[1] == ids[2]  # so a retry in the same process can resume
+        assert key not in b"".join(p.read_bytes() for p in tmp_path.rglob("*") if p.is_file())
+
+    run(go())
+
+
+def test_nobody_answers(tmp_path, monkeypatch):
+    monkeypatch.setattr(rendezvous, "WITHIN", 1)
+
+    async def go():
+        for wrong in (None, "silent", "redirect", "long"):
+            volunteers = ring(wrong=wrong)
+            lost = {v.address for v in volunteers} if wrong is None else ()
+            async with two_peers(tmp_path / str(wrong)) as (a, b), World(volunteers, lost=lost).running() as world:
+                monkeypatch.setattr(rendezvous, "ONE", 0.5)
+                since = time.monotonic()
+                with pytest.raises(Lost, match="too few"):
+                    async with rendezvous.showing(a, entries(volunteers), 300, world):
+                        pass
+                with pytest.raises(Lost, match="no volunteer"):
+                    await rendezvous.find(b, parse("1-2-3-able-able-able", ring=True), entries(volunteers), world)
+                assert time.monotonic() - since < 5
+                # Only volunteers were asked: no other name, and nobody that a redirect names.
+                assert set(world.asked) <= set(world.names) | set(world.at)
+
+    run(go())
+
+
+def test_two_holders_are_enough_when_a_third_is_silent_to_the_end(tmp_path, monkeypatch):
+    monkeypatch.setattr(rendezvous, "WITHIN", 1)  # less than ONE, so that the round ends first
+    monkeypatch.setattr(rendezvous, "ONE", 2)
+
+    async def go():
+        volunteers = ring()
+
+        def first_is_silent(self, said, answer=Volunteer.answer):
+            if not any(v.wrong for v in volunteers):
+                self.wrong = "silent"
+            return answer(self, said)
+
+        monkeypatch.setattr(Volunteer, "answer", first_is_silent)
+        async with two_peers(tmp_path) as (a, _), World(volunteers).running() as world:
+            async with rendezvous.showing(a, entries(volunteers), 300, world):
+                assert len([v for v in volunteers if v.held and not v.wrong]) == 2
+
+    run(go())
+
+
+def test_a_hint_ends_with_its_code_after_an_hour(tmp_path):
+    async def go():
+        volunteers = ring()
+        async with two_peers(tmp_path) as (a, _), World(volunteers).running() as world:
+            naps = []
+
+            async def sleep(seconds):
+                naps.append(seconds)
+                world.time = NOW + 3600
+
+            world.sleep = sleep
+            async with rendezvous.showing(a, entries(volunteers), 7200, world):
+                await asyncio.sleep(0.2)
+                assert len(naps) == 1
+                assert sum(len(v.heard) for v in volunteers) == 3
+
+    run(go())
+
+
+def test_a_volunteer_that_is_busy_is_asked_once(tmp_path):
+    async def go():
+        volunteers = ring(wrong={"type": "x-rendezvous_refused", "reason": "busy"})
+        async with two_peers(tmp_path) as (a, b), World(volunteers).running() as world:
+            with pytest.raises(Lost, match="no volunteer"):
+                await rendezvous.find(b, parse("1-2-3-able-able-able", ring=True), entries(volunteers), world)
+            assert {len(v.heard) for v in volunteers} == {0, 1}
+            for v in volunteers:
+                v.heard = []
+            with pytest.raises(Lost, match="too few"):
+                async with rendezvous.showing(a, entries(volunteers), 300, world):
+                    pass
+            asked = [[said["type"] for said in v.heard] for v in volunteers if v.heard]
+            assert asked == [["x-rendezvous_register", "x-rendezvous_release"]] * 5
+
+    run(go())
+
+
+def test_a_code_for_the_ring_works_by_its_slot_without_a_volunteer(tmp_path):
+    async def go():
+        async with two_peers(tmp_path) as (a, b):
+            code = a.codes.open(capability.X_SHORT_CODE, 60, ring=True)
+            near = Link(a.id, "push", [], a.endpoint.addr().direct_addresses(), None)  # as `nearby` finds it
+            out = await push(b, near, text="hi", code=code)
+            assert out["items"][0]["status"] == "saved"
+            with pytest.raises(ValueError, match="one network"):
+                await rendezvous.find(b, parse("417-able-able-able"), entries(ring()), World([]))
+
+    run(go())
+
+
+@pytest.mark.parametrize("at", [0, 119, 300, 481, 599])
+def test_clocks_that_differ_by_two_minutes(tmp_path, at):
+    async def go():
+        volunteers = ring()
+        shift = at - 300
+        for v in volunteers:
+            v.clock = lambda: NOW + shift
+        async with two_peers(tmp_path) as (a, b), World(volunteers, shift).running() as world:
+            async with rendezvous.showing(a, entries(volunteers), 300, world) as code:
+                for skew in (-120, 120):
+                    world.time = NOW + shift + skew
+                    assert (await rendezvous.find(b, code, entries(volunteers), world)).peer == a.id
+
+    run(go())
+
+
+def test_two_hints_for_one_code_stop_the_meeting(tmp_path):
+    async def go():
+        volunteers = ring()
+        async with two_peers(tmp_path) as (a, b), World(volunteers).running() as world:
+            async with rendezvous.showing(a, entries(volunteers), 300, world) as code:
+                holder = next(v for v in volunteers if v.held)
+                other = f"peerdrop://v2/{'cd' * 32}?m=push&a=1.2.3.4:4000"
+                holder.wrong = {"type": "x-rendezvous_hint", "hint": other, "seconds": 9}
+                with pytest.raises(ValueError, match="two devices"):
+                    await rendezvous.find(b, code, entries(volunteers), world)
+                # No share was sent to anybody, so all three guesses are left.
+                assert not list((tmp_path / "b").glob("codes/tried-*"))
+                assert a.codes._read(f"slot-{code.slot}")["guesses"] == 0
+
+    run(go())
+
+
+def test_a_hint_that_leads_into_a_network_at_home_is_refused(tmp_path):
+    async def go():
+        code = parse("1-2-3-able-able-able", ring=True)
+        for ways, names in (
+            ("a=1.2.3.4:1&a=192.168.1.4:1", {}),
+            ("r=https://relay.example/", {"relay.example": "192.168.1.4"}),
+            ("r=https://relay.example/", {}),
+        ):
+            hint = f"peerdrop://v2/{'cd' * 32}?m=push&{ways}"
+            volunteers = ring(wrong={"type": "x-rendezvous_hint", "hint": hint, "seconds": 9})
+            async with two_peers(tmp_path / ways[0] / str(len(names))) as (_, b), World(volunteers).running() as world:
+                world.names |= names
+                with pytest.raises(ValueError, match="not public"):
+                    await rendezvous.find(b, code, entries(volunteers), world)
+
+    run(go())
+
+
+def test_a_third_device_finds_the_meeting_crowded(tmp_path):
+    async def go():
+        volunteers = ring()
+        async with two_peers(tmp_path) as (a, b), World(volunteers).running() as world:
+            c = await Peer.open(tmp_path / "c", throwaway=secrets.token_bytes(32))
+            async with rendezvous.showing(a, entries(volunteers), 300, world) as code:
+                for _ in range(2):  # the same caller may ask again
+                    await rendezvous.find(b, code, entries(volunteers), world)
+                with pytest.raises(Lost, match="another device"):
+                    await rendezvous.find(c, code, entries(volunteers), world)
+            await c.endpoint.close()
+
+    run(go())
+
+
+def test_a_locator_that_is_taken_gives_a_new_code_and_three_at_most(tmp_path):
+    async def go():
+        volunteers = ring()
+        async with two_peers(tmp_path) as (a, _), World(volunteers).running() as world:
+            first = []
+
+            def taken_once(self, said, answer=Volunteer.answer):
+                if said["type"].endswith("register") and first in ([], [said["locator"]]):
+                    first[:] = [said["locator"]]
+                    return {"type": "x-rendezvous_refused", "reason": "taken"}
+                return answer(self, said)
+
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(Volunteer, "answer", taken_once)
+                async with rendezvous.showing(a, entries(volunteers), 300, world) as code:
+                    assert code.locator != first[0]
+            for v in volunteers:
+                v.heard, v.wrong = [], {"type": "x-rendezvous_refused", "reason": "taken"}
+            with pytest.raises(Lost):
+                async with rendezvous.showing(a, entries(volunteers), 300, world):
+                    pass
+            assert len({said["locator"] for v in volunteers for said in v.heard}) == 3
+
+    run(go())
+
+
+def test_the_hint_moves_to_the_volunteers_of_the_next_bucket(tmp_path):
+    async def go():
+        volunteers = ring()
+        async with two_peers(tmp_path) as (a, b), World(volunteers).running() as world:
+            for v in volunteers:
+                v.clock = world.now
+            slept = asyncio.Event()
+
+            async def sleep(seconds):
+                if slept.is_set():
+                    await asyncio.Event().wait()
+                world.time += seconds - 1  # this clock lags behind the one that sleeps
+                slept.set()
+
+            world.sleep = sleep
+            async with rendezvous.showing(a, entries(volunteers), 400, world) as code:
+                bucket = NOW // 600 + 1
+                keys = {v.key: v for v in volunteers}
+                next_ones = [keys[key] for key in rules.ranking(keys, code.locator, bucket)[:3]]
+                async with asyncio.timeout(10):
+                    while not all(v.held for v in next_ones):
+                        await asyncio.sleep(0.01)
+                # Never beyond the end of the code.
+                assert {held["until"] for v in volunteers for held in v.held.values()} == {NOW + 400}
+                assert (await rendezvous.find(b, code, entries(volunteers), world)).peer == a.id
+
+    run(go())
+
+
+@pytest.mark.parametrize("policy", ["local_only", "private_only"])
+def test_a_policy_without_public_lookup_asks_nobody(tmp_path, policy):
+    async def go():
+        volunteers = ring()
+        async with two_peers(tmp_path) as (a, b), World(volunteers).running() as world:
+            a.route_policy = b.route_policy = policy
+            with pytest.raises(ValueError, match="policy"):
+                async with rendezvous.showing(a, entries(volunteers), 300, world):
+                    pass
+            with pytest.raises(ValueError, match="policy"):
+                await rendezvous.find(b, parse("1-2-3-able-able-able", ring=True), entries(volunteers), world)
+            assert world.asked == []
+
+    run(go())
+
+
+def test_a_peer_with_its_usual_key_asks_nobody(tmp_path):
+    async def go():
+        world = World(ring())
+        peer = await Peer.open(tmp_path)
+        with pytest.raises(ValueError, match="throwaway"):
+            await rendezvous.find(peer, parse("1-2-3-able-able-able", ring=True), entries(ring()), world)
+        assert world.asked == []
+        await peer.endpoint.close()
+
+    run(go())
+
+
+def test_only_entries_with_the_role_are_asked(tmp_path):
+    async def go():
+        volunteers = ring()
+        world = World(volunteers)
+        peer = await Peer.open(tmp_path, throwaway=secrets.token_bytes(32))
+        with pytest.raises(Lost):
+            code = parse("1-2-3-able-able-able", ring=True)
+            await rendezvous.find(peer, code, [v.entry(["relay"]) for v in volunteers], world)
+        assert world.asked == []
+        await peer.endpoint.close()
+
+    run(go())
+
+
+def test_a_code_for_the_ring_has_three_guesses_also_after_a_restart(tmp_path):
+    code = Codes(tmp_path).open(capability.X_SHORT_CODE, 60, ring=True)
+    assert code.locator.endswith(f"-{code.slot}") and code.text.startswith(f"{code.locator}-")
+    for left in (True, True, True, False):
+        assert bool(Codes(tmp_path).admit(code.slot)) == left

@@ -241,8 +241,10 @@ impl Cancel {
         self.until(cancels_all).await;
     }
 
-    /// Resolves once the whole transfer is stopped (paused or cancelled).
-    pub(crate) async fn halted_all(&self) {
+    /// Resolves when the whole transfer is paused or cancelled. Stopping
+    /// individual items leaves this pending. Use [`Self::is_cancelled`] to
+    /// distinguish cancellation from a pause.
+    pub async fn halted_all(&self) {
         self.until(|stops| stops.whole.is_some()).await;
     }
 

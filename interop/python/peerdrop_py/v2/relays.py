@@ -32,6 +32,7 @@ _FILE = re.compile(rf"https://{_HOST}/[!-~]*")
 _KEY = re.compile(r"[0-9a-f]{64}")
 _SIG = re.compile(r"[0-9a-f]{128}")
 _BODY = re.compile(r"[A-Za-z0-9_-]+")
+_CODE = re.compile(r"[a-z0-9_-]{1,64}")
 
 
 class Invalid(ValueError):
@@ -47,6 +48,15 @@ class Read(NamedTuple):
     expires: int
     raw: bytes
     entry: dict
+
+    @property
+    def roles(self) -> list[str]:
+        """What the owner offers. Roles that break their rule mean a relay, and the entry stands."""
+        body = parse(self.raw)
+        roles = body.get("roles")
+        if "roles" in getattr(body, "twice", ()) or not isinstance(roles, list) or not 1 <= len(roles) <= 8:
+            return ["relay"]
+        return roles if all(isinstance(r, str) and _CODE.fullmatch(r) for r in roles) else ["relay"]
 
 
 def _url(value, form) -> bool:
@@ -84,7 +94,7 @@ def read(entry, now: int) -> Read:
         body = parse(raw)
     except Malformed:
         raise Invalid("body") from None
-    if getattr(body, "twice", ()):
+    if {"key", "url", "signed", "expires", "limits"} & set(getattr(body, "twice", ())):
         raise Invalid("a field twice")
     key, url, signed, expires = (body.get(name) for name in ("key", "url", "signed", "expires"))
     if not isinstance(key, str) or not _KEY.fullmatch(key) or not isinstance(url, str) or not _url(url, _RELAY):
@@ -219,10 +229,9 @@ def message(value) -> dict:
             refused = {} if value.get("refused") is None else value["refused"]
             if not isinstance(taken, list) or not _keys(taken) or len(set(taken)) != len(taken):
                 raise Invalid("taken")
-            code = re.compile(r"[a-z0-9_-]{1,64}")
             if not isinstance(refused, dict) or not _keys(refused):
                 raise Invalid("refused")
-            if not all(isinstance(v, str) and code.fullmatch(v) for v in refused.values()):
+            if not all(isinstance(v, str) and _CODE.fullmatch(v) for v in refused.values()):
                 raise Invalid("refused")
         case _:
             raise Invalid("type")

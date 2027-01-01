@@ -1,14 +1,15 @@
 //! The relay server: iroh's relay inside an HTTP server of our own, which
-//! also answers the routes of §11.8.
+//! also answers the routes of §11.8 and §11.12.
 
 use std::convert::Infallible;
+use std::net::IpAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::v2::relays;
 use bytes::Bytes;
-use http::header::{ACCESS_CONTROL_ALLOW_ORIGIN, CONTENT_TYPE};
+use http::header::{ACCESS_CONTROL_ALLOW_ORIGIN, CONTENT_TYPE, ORIGIN};
 use http::{HeaderMap, Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
@@ -23,7 +24,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
-use super::{Admissions, Directory, limits};
+use super::{Admissions, Directory, limits, rendezvous};
 
 /// A connection that is no relay client yet ends after this long.
 const ESTABLISH: Duration = Duration::from_secs(30);
@@ -102,6 +103,7 @@ pub struct Server {
     pub relay: RelayService,
     pub(super) admissions: Arc<Admissions>,
     pub book: Option<Arc<dyn Directory>>,
+    pub(super) rendezvous: Option<Arc<rendezvous::Rendezvous>>,
     pub tls: Tls,
 }
 
@@ -127,10 +129,15 @@ fn empty(status: StatusCode) -> Response<BytesBody> {
 const JSON: &str = "application/json";
 
 impl Server {
-    pub async fn handle(self: Arc<Self>, stream: TcpStream, incoming: Arc<limits::Incoming>) {
+    pub async fn handle(
+        self: Arc<Self>,
+        stream: TcpStream,
+        from: IpAddr,
+        incoming: Arc<limits::Incoming>,
+    ) {
         let _ = stream.set_nodelay(true);
         let established = Arc::new(Notify::new());
-        let serve = self.serve(stream, established.clone(), incoming);
+        let serve = self.serve(stream, from, established.clone(), incoming);
         tokio::pin!(serve);
         tokio::select! {
             _ = &mut serve => return,
@@ -143,6 +150,7 @@ impl Server {
     async fn serve(
         self: Arc<Self>,
         stream: TcpStream,
+        from: IpAddr,
         established: Arc<Notify>,
         incoming: Arc<limits::Incoming>,
     ) {
@@ -159,7 +167,7 @@ impl Server {
                 request.headers_mut().insert(limits::SOCKET, key.clone());
             }
             let (server, established) = (self.clone(), established.clone());
-            async move { Ok::<_, Infallible>(server.answer(request, established).await) }
+            async move { Ok::<_, Infallible>(server.answer(request, from, established).await) }
         });
         let connection = http1::Builder::new().serve_connection(TokioIo::new(stream), service);
         let _ = connection.with_upgrades().await;
@@ -168,10 +176,19 @@ impl Server {
     async fn answer(
         &self,
         request: Request<Incoming>,
+        from: IpAddr,
         established: Arc<Notify>,
     ) -> Response<BytesBody> {
         let path = request.uri().path().to_owned();
         let book = self.book.as_deref();
+        if path == rendezvous::PATH {
+            let mut response = match &self.rendezvous {
+                Some(held) => hint(held, from, request).await,
+                None => empty(StatusCode::NOT_FOUND),
+            };
+            response.headers_mut().remove(ACCESS_CONTROL_ALLOW_ORIGIN);
+            return response;
+        }
         match (request.method().clone(), path.as_str(), book) {
             (Method::GET, "/relay", _) => {
                 let relay = RelayServiceWithNotify::with_timeout(
@@ -227,6 +244,36 @@ impl Server {
             }
             _ => empty(StatusCode::NOT_FOUND),
         }
+    }
+}
+
+/// The answer of §11.12. A web page gets none: it could ask with the addresses
+/// of its visitors, and so get around the limit for each network.
+async fn hint(
+    held: &rendezvous::Rendezvous,
+    from: IpAddr,
+    request: Request<Incoming>,
+) -> Response<BytesBody> {
+    if request.method() != Method::POST {
+        return empty(StatusCode::NOT_FOUND);
+    }
+    if request.headers().contains_key(ORIGIN) {
+        return empty(StatusCode::FORBIDDEN);
+    }
+    let kinds = request.headers().get_all(CONTENT_TYPE);
+    if !kinds.iter().eq([JSON]) {
+        return empty(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    let body = Limited::new(request.into_body(), rendezvous::MAX_BYTES);
+    let Ok(body) = body.collect().await else {
+        return empty(StatusCode::PAYLOAD_TOO_LARGE);
+    };
+    match held.answer(from, &body.to_bytes()) {
+        Some(answer) => {
+            let text = serde_json::to_vec(&answer).unwrap_or_default();
+            full(StatusCode::OK, JSON, text)
+        }
+        None => empty(StatusCode::BAD_REQUEST),
     }
 }
 

@@ -1,0 +1,11 @@
+{
+  "date": "2027-01-01",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Pause or cancel while waiting to reconnect",
+      "detail": "When a connection breaks, pausing or cancelling the whole transfer now ends the wait. PeerDrop won't start another attempt on its own.",
+      "href": "/docs/commands#pause-or-cancel"
+    }
+  ]
+}

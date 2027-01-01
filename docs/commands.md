@@ -587,13 +587,27 @@ peerdrop relay install
 | You have | Options | Who can use it |
 | --- | --- | --- |
 | A domain name that leads to this machine | `--name NAME` | Every device and browser. Let's Encrypt gives the certificate, and for that the name's port 443 must arrive at the relay |
-| A name and your own certificate | `--name NAME --cert FILE --cert-key FILE` | Every device that trusts the certificate. Any port |
+| A name and your own certificate | `--name NAME --cert FILE --cert-key FILE` | Every device that trusts the certificate. Any port. The relay reads the files when it starts, so restart it after you renew them |
 | Only an IPv4 address | `--address IPV4 --cert FILE --cert-key FILE` | Your own devices, with `--relay` and `--ca` ([above](#use-only-your-own-servers)) |
 | Nothing | `--address IPV4 --insecure-http` | Tests. Everyone on the way can see which devices talk |
 
 The relay listens on all IPv4 interfaces on port 7443 by default. `--bind` chooses the interface address and `--port` chooses the port. For a test confined to this machine, use `--address 127.0.0.1 --bind 127.0.0.1` with a certificate for that address. `--address` alone sets the address that clients use and leaves the listener open on all IPv4 interfaces by default.
 
-Unless you bind to loopback or pass `--no-port-mapping`, the relay asks the router to open its port (UPnP, NAT-PMP, PCP). If the router does not answer, the command ends with `no_port_mapping` and says which port to forward by hand. Then run it with `--no-port-mapping`. `--public-port` names the outside port when it differs. `carrier_nat` means that the provider shares one address among customers. Such a line cannot hold a public relay. An IPv6 address without a name is refused with `ipv6_literal`.
+Unless you bind to loopback or pass `--no-port-mapping`, the relay asks the router to open its port (UPnP, NAT-PMP, PCP). If the router does not answer, the command ends with `no_port_mapping` and says which port to forward by hand. Then run it with `--no-port-mapping`. With a certificate from Let's Encrypt, expect to forward port 443 by hand: the command cannot ask a router for a chosen outside port yet, so it usually gets another one and stops ([#475](https://github.com/Today20092/peerdrop/issues/475)). `--public-port` names the outside port when it differs. `carrier_nat` means that the provider shares one address among customers. Such a line cannot hold a public relay. An IPv6 address without a name is refused with `ipv6_literal`.
+
+**Fewer transfers through your relay.** The relay also tells each device the address it is seen from (QUIC address discovery), on UDP port 7842. Two devices behind routers can then often connect directly, and their files do not use your line. This is on by default and needs TLS. The relay asks the router for this port too, but many routers give another outside port, which is of no use here. If you forward ports by hand, forward UDP port 7842 as well. `address_discovery` in the `ready` line and in `relay status` has a `state`:
+
+| State | Meaning |
+| --- | --- |
+| `listening` | It waits for questions. That does not show that the outside can reach it |
+| `paused` | The part for this day is used up, or the data cap is reached. It goes on at midnight UTC or with the next period |
+| `port_in_use` | Another program uses UDP port 7842 |
+| `failed` | The system cannot serve the UDP port |
+| `not_mapped` | The router did not open UDP port 7842. Forward it and the TCP port by hand, then add `--no-port-mapping` |
+| `no_tls` | The relay runs with `--insecure-http` |
+| `off` | You turned it off with `--no-address-discovery` |
+
+In every state the relay carries traffic as before. Devices ask on port 7842 only, so another outside port does not work. The datagrams count toward the total rate and the data cap. They get at most 16 KiB per second, after a first burst of 256 KiB, and a twentieth of the cap, divided by the days of its period. With the default cap that is about 165 MiB a day. A flood can pause address discovery for the rest of the day, but it cannot use up the cap this way. A sender has to prove its address before the relay sends it more than it sent. `dropped` counts the datagrams that the relay did not read.
 
 **Limits.** All of them count bytes per second or bytes. `K`, `M` and `G` are steps of 1024, a plain number is bytes, and `none` takes the limit away:
 
@@ -613,13 +627,13 @@ For 10 Mbit/s it suggests a total of 1,250,000 bytes per second, 625,000 for one
 
 This is a suggestion. The command sets none of these limits, sends no test traffic and does not keep the speed. To use them, stop the relay and run it again with `--total-rate`, `--device-rate`, `--cap`, `--cap-period month` and `--save`.
 
-The relay also holds at most 1,024 connections at once, and 64 from one address or one IPv6 `/64` network. Connections from the relay's own computer have only the first limit, because a tunnel or proxy there brings everybody. A connection that has not become a relay client after 30 seconds ends.
+The relay also holds at most 1,024 connections at once, and 64 from one address or one IPv6 `/64` network. Address discovery has the same limits for itself. Connections from the relay's own computer have only the first limit, because a tunnel or proxy there brings everybody. A connection that has not become a relay client after 30 seconds ends.
 
 Probes and failed connections count toward the total rate and data cap. Anyone who can reach the relay can use up that cap. If the relay is for a private network, limit who can reach its listening port.
 
 `relay status` shows the limits, the bytes of this period, the connected devices and whether the relay carries traffic now. It prints numbers and fixed words only, so it is safe to pass on. Stopping with `relay stop` and restarting in the same home keeps the counter for the current period. A local HTTPS check also counts towards that total.
 
-**Whether it works.** `relay check URL` reaches any relay from the machine it runs on. The URL starts with `https://`. `relay check` without a URL asks another relay to reach yours from outside and gives the reason if it cannot: `closed`, `certificate`, `not_relay`, `wrong_key` or `private`. Many routers do not lead a home's own public address back inside, so a check from the same network proves nothing. With no other relay to ask, the reason is `no_checker`: run `relay check URL` on a machine elsewhere.
+**Whether it works.** `relay check URL` reaches any relay from the machine it runs on. The URL starts with `https://`. `address_discovery` in the answer is `answered` or `silent`, and `silent` does not stop the relay. `relay check` without a URL asks another relay to reach yours from outside and gives the reason if it cannot: `closed`, `certificate`, `not_relay`, `wrong_key` or `private`. Many routers do not lead a home's own public address back inside, so a check from the same network proves nothing. With no other relay to ask, the reason is `no_checker`: run `relay check URL` on a machine elsewhere.
 
 **Being found (experiment).** With `--announce`, the relay signs an entry with its key, address and limits, lists it, sends it to the relays it knows, and passes on theirs ([specification, §11.8](protocol/peerdrop-v2.md)). A relay that receives an entry first reaches that relay itself. It is off by default: nobody outside the project has reviewed the signing yet, and a device uses the list only when you ask it to (see below). `--seed FILE` names the first relays to ask.
 
@@ -628,6 +642,16 @@ Probes and failed connections count toward the total rate and data cap. Anyone w
 - `no_checker`: no other relay is known or answered, so nobody has checked this one. That is normal for the first relay.
 - `busy`: a relay answered and had no time to check.
 - Any other word is a reason of `relay check`: that relay could not reach this one. This relay then leaves its own list until another one reaches it. A relay that was reached before leaves only after three refused rounds in a row, which takes at least 20 minutes.
+
+**Helping two devices meet (experiment).** With `--rendezvous` beside `--announce`, the relay also holds hints for spoken codes, so that two strangers' devices can find each other across networks ([specification, §11.12](protocol/peerdrop-v2.md#1112-meeting-by-code-across-networks-x-rendezvous)):
+
+```sh
+peerdrop relay run --name relay.example.org --announce --rendezvous --save
+```
+
+It is off by default, and `--announce` alone never turns it on. Nobody outside the project has reviewed it. The relay sees the three numbers of a code, the hint with the addresses of one device, and the address of whoever asks. It never sees the words. It keeps this in memory for ten minutes at most and writes none of it down. It takes no hint in the first ten minutes after a start.
+
+It holds at most 1,024 hints and answers at most 120 requests a minute, 6 of them from one network (IPv4 `/24` or IPv6 `/48`). Behind a proxy or tunnel on the same computer, only the limit of 120 works, because all requests come from there. `relay status` shows `rendezvous`, and `hints` with how many it holds now. The command itself cannot look for a code at volunteers yet.
 
 **Using such relays (experiment).** A device that sends, fetches or serves with `--experimental-volunteer-relays` takes its relays from the list in place of the public ones:
 
@@ -664,6 +688,8 @@ peerdrop cancel ID --item photos/large.mov
 
 A reply of `"cancelled": true` or `"paused": true` means the running transfer accepted the request. With `--item`, the `items` list repeats the names you gave. **Check the transfer's final reply** to see what stopped. A file that already has its final name or is getting it stays saved.
 
+If a send or fetch is waiting to reconnect, pausing or cancelling the whole transfer ends the wait. Stopping one item still lets the others retry.
+
 If you share a file and the other side cancels after you sent all the bytes, it may already have saved a copy. Without a final receipt, the `shared` event and `peerdrop list --served` say `unconfirmed`. In this case `peerdrop serve --once` exits with code 4. Check with the receiver before sending another copy.
 
 Give names from the current offer. A retry can leave out files that arrived earlier. If any name is unknown, the command returns `not_found` and stops none of the items in that request.
@@ -698,6 +724,8 @@ peerdrop check ID --wait 10m
 peerdrop send ./backup.tar --to inbox.secret --timeout 30m
 ```
 
+`peerdrop list` shows the first five source paths of each send. If it omits any, `truncated` is true and `dropped["transfers[].paths"]` counts the missing paths across the rows shown. `dropped.transfers` counts entire rows left out by `--limit`.
+
 If `list` shows an id in `unreadable`, its record is damaged or comes from a newer `peerdrop`. Check it with that version before you send the files again.
 
 `peerdrop describe` prints every command, option, field, reason and exit code as JSON. `peerdrop describe --brief` lists only the commands and what each one changes, and `peerdrop describe --reason token_expired` says what to do about one reason.
@@ -728,6 +756,42 @@ If both `ips` and `hosts` are zero, ask the other person to create a fresh link 
 Give less in the first place. When you create a token, add `--uses 1`, `--max-total-bytes 1000000000`, `--first-peer` (a copy of the link is of no use once somebody used it) or `--peer PEER_ID`. The `peerdrop` command has a new id for each transfer. So from it, `--first-peer` allows one transfer and its retries, and `--peer` is for other programs.
 
 `peerdrop token list` shows the permissions you gave, and what is used of them. `peerdrop token revoke ID` ends one, and stops what it is transferring. In Waft, use **Settings > App access > Remove**.
+
+## Keep the key in the system's store (experiment)
+
+**Nobody outside this project has reviewed this yet.** It is off unless you turn it on. Normally the identity key of this device and the secrets of its tokens and transfers are files in `~/.peerdrop` that only you can read. This moves the key into Windows Credential Manager, macOS Keychain or the Linux Secret Service, such as GNOME Keyring, and seals the other files with it. A copy of the folder alone is then of no use to anybody. [What it protects from, and what not](threat-model.md#optional-os-key-storage-experiment).
+
+Stop `peerdrop serve` and wait for your transfers. Then:
+
+```sh
+peerdrop keys move --to system
+```
+
+The first time, this changes nothing. It tells you that a copy of the home will not hold the identity any more, and gives the command that accepts it, with `--accept-no-backup`. For a full backup, copy the home first and keep the copy as private as a password.
+
+`peerdrop keys status` says where the key is. `peerdrop keys move --to files` takes it back at any time. The links, tokens and pairings you gave go on working in both directions.
+
+**On a server, or anywhere without a signed-in desktop, stay with files.** A system's store often opens only when you sign in, so a session over SSH, or a service that starts before you do, may find none. Every command then stops.
+
+| `reason` | What to do |
+| --- | --- |
+| `key_store_locked` | Run `peerdrop keys unlock` where you can see the screen, and answer the system. On macOS, choose "Always Allow". An update of `peerdrop` can make macOS ask again |
+| `key_store_unavailable` | No store answers here. Use a session that you signed in to on this computer |
+| `key_missing` | The entry was deleted, or this home is a copy. Restore the entry, or a backup of the home from before the move. Otherwise start in a new home and pair again |
+| `key_move_unfinished` | A move was interrupted. Run `keys move` again, in either direction. Nothing is lost |
+| `home_in_use` | Stop `serve` and wait for the transfers that run |
+
+Before you delete a home, move its key back, so that no entry stays behind. If the home is gone already, or a reply has the warning `entry_kept`, the entry is still there.
+
+**Remove it only when no other home needs it.** A copy of a home uses the entry of the first one, so the entry stays when the copy takes its key back. Run `peerdrop --home FOLDER keys status` for each home you keep. If one shows the same `entry`, leave it: without it, that home loses its identity. Otherwise remove it yourself. Its name is `PeerDrop/` and the `entry` from the warning or from `keys status`:
+
+- **Windows:** Credential Manager > Windows Credentials > Generic Credentials, or `cmdkey /delete:PeerDrop/ENTRY`.
+- **macOS:** the app Keychain Access, under `PeerDrop`, or `security delete-generic-password -s PeerDrop -a ENTRY`.
+- **Linux:** your desktop's password app, or `secret-tool clear application peerdrop entry ENTRY`.
+
+The move deletes the plain files, but a disk and your backups can still hold them. If somebody else may have such a copy, revoke your tokens and make new ones. To shut them out fully, start with a new identity in a new home.
+
+Don't use an older `peerdrop` on a home that was moved: it stops with `io`. If one wrote a record there anyway, the newer version lists it as `unreadable`.
 
 ## Give it to an AI agent
 
@@ -763,7 +827,7 @@ Pass arguments separately. Never run the text of `next` through a shell.
 | `check` | Run `peerdrop check -- ID`. If the job is still active, wait before checking again. |
 | `retry` | Run `peerdrop retry -- ID` once the cause of the interruption has cleared. Reapply a bandwidth limit before `--` if required. |
 | `confirm_copy` | Stop. Explain that a second copy may arrive. Only with the owner's consent use `peerdrop retry --accept-copy -- ID`. |
-| Absent or unfamiliar | Inspect `state`, `reason` and the exit status. Avoid automatic retries. |
+| Absent or unfamiliar | Inspect `state`, `reason`, `last_problem` and the exit status. Avoid automatic retries. After a person declined, did not answer or cancelled, no reply says `retry`, and `check` gives that cause in `last_problem`. |
 
 This Python example builds an argument list for **one** recovery step.
 The caller owns the retry limit and the decision to send again.

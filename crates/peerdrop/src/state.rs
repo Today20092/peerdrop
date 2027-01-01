@@ -61,9 +61,17 @@ pub trait Storage: Send + Sync + 'static {
     /// returns is dropped. Held for a moment, while a record is read, changed
     /// and written. A store that several processes open has to do this, or one
     /// change can undo another. By default nothing is locked.
-    #[cfg(feature = "unstable-hold")]
+    #[cfg(any(feature = "unstable-hold", feature = "unstable-receive-grants"))]
     fn exclusive(&self) -> Result<Box<dyn std::any::Any>> {
         Ok(Box::new(()))
+    }
+    /// The folder on a local drive that holds this store. Receive grants keep
+    /// their locks between processes there, and never save a file into it. A
+    /// store with one has to lock in [`exclusive`](Self::exclusive) too.
+    /// Without one there are no grants.
+    #[cfg(all(feature = "unstable-receive-grants", not(target_family = "wasm")))]
+    fn directory(&self) -> Option<std::path::PathBuf> {
+        None
     }
     /// Every key that starts with `prefix`.
     fn list(&self, prefix: &str) -> Result<Vec<String>>;
@@ -144,7 +152,10 @@ impl Files {
     }
 }
 
-#[cfg(all(feature = "unstable-hold", windows))]
+#[cfg(all(
+    any(feature = "unstable-hold", feature = "unstable-receive-grants"),
+    windows
+))]
 fn lock_file(file: &std::fs::File) -> std::io::Result<()> {
     match file.lock() {
         // shortcut: some network drives have no locks, so there one process
@@ -156,7 +167,10 @@ fn lock_file(file: &std::fs::File) -> std::io::Result<()> {
 }
 
 /// `File::lock` does not know every Unix, such as Android.
-#[cfg(all(feature = "unstable-hold", unix))]
+#[cfg(all(
+    any(feature = "unstable-hold", feature = "unstable-receive-grants"),
+    unix
+))]
 fn lock_file(file: &std::fs::File) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     loop {
@@ -182,7 +196,12 @@ impl Storage for Files {
         Some(self.0.join("uploads"))
     }
 
-    #[cfg(feature = "unstable-hold")]
+    #[cfg(feature = "unstable-receive-grants")]
+    fn directory(&self) -> Option<std::path::PathBuf> {
+        Some(self.0.clone())
+    }
+
+    #[cfg(any(feature = "unstable-hold", feature = "unstable-receive-grants"))]
     fn exclusive(&self) -> Result<Box<dyn std::any::Any>> {
         let mut options = std::fs::OpenOptions::new();
         // Always this one file: one that is replaced locks nobody out.
@@ -385,14 +404,14 @@ impl State {
 
     /// Holds off every other task and process that changes who is paired or what
     /// depends on that. Never across an `await` or a question to the app.
-    #[cfg(feature = "unstable-hold")]
+    #[cfg(any(feature = "unstable-hold", feature = "unstable-receive-grants"))]
     pub(crate) fn alone(&self) -> Result<(Box<dyn std::any::Any>, MutexGuard<'_, ()>)> {
         let ours = lock(&self.peers);
         Ok((self.storage.exclusive()?, ours))
     }
 
     /// Holds off every other task of this process that changes who is paired.
-    #[cfg(not(feature = "unstable-hold"))]
+    #[cfg(not(any(feature = "unstable-hold", feature = "unstable-receive-grants")))]
     pub(crate) fn alone(&self) -> Result<MutexGuard<'_, ()>> {
         Ok(lock(&self.peers))
     }
@@ -443,14 +462,18 @@ mod tests {
         assert_eq!(files.load("kept").unwrap().as_deref(), Some("1"));
     }
 
-    /// The lock file belongs to the experiment, so nobody else gets one.
+    /// The lock file belongs to two experiments, so nobody else gets one.
     #[test]
-    fn only_with_holding_do_processes_lock_the_store() {
+    fn only_an_experiment_locks_the_store_between_processes() {
         let dir = tempfile::tempdir().unwrap();
         let state = State::new(Files::open(dir.path()).unwrap());
         drop(state.alone().unwrap());
         let locked = dir.path().join("lock").exists();
-        assert_eq!(locked, cfg!(feature = "unstable-hold"));
+        let wanted = cfg!(any(
+            feature = "unstable-hold",
+            feature = "unstable-receive-grants"
+        ));
+        assert_eq!(locked, wanted);
     }
 
     #[test]

@@ -44,6 +44,7 @@ def validator(name=None):
 MESSAGE = validator()
 PREVIEW = Draft202012Validator(json.loads((FOLDER / "../schema/x-preview.schema.json").read_text("utf-8")))
 RELAYS = Draft202012Validator(json.loads((FOLDER / "../schema/x-relay-list.schema.json").read_text("utf-8")))
+RENDEZVOUS = Draft202012Validator(json.loads((FOLDER / "../schema/x-rendezvous.schema.json").read_text("utf-8")))
 HOLD = json.loads((FOLDER / "../schema/x-peerdrop-hold.schema.json").read_text("utf-8"))
 HOLD = Draft202012Validator(HOLD | {"$ref": "#/$defs/message"})
 
@@ -245,7 +246,7 @@ def test_spec_examples(text):
     message = parse(text.encode())
     kind = message["type"]
     apart = PREVIEW if kind.startswith("x-preview") else RELAYS if kind.startswith("x-relay") else MESSAGE
-    apart = HOLD if kind == "x-peerdrop-hold" else apart
+    apart = HOLD if kind == "x-peerdrop-hold" else RENDEZVOUS if kind.startswith("x-rendezvous") else apart
     apart.validate(message)
     if kind in ("x-relay-list", "x-relay-list_entries"):  # §11.8: its example is an entry of the vectors
         vectors = json.loads((FOLDER / "relay-list-v2.json").read_text("utf-8"))["entries"]

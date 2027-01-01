@@ -289,3 +289,98 @@ async fn the_cap_also_counts_unadmitted_traffic() {
     eof(&mut TcpStream::connect(addr).await.unwrap()).await;
     relay.stop().await;
 }
+
+/// The status and the body of one request, over plain HTTP.
+async fn http(at: std::net::SocketAddr, method: &str, headers: &str, body: &str) -> (u16, String) {
+    let mut stream = TcpStream::connect(at).await.unwrap();
+    let request = format!(
+        "{method} /.well-known/peerdrop/rendezvous HTTP/1.0\r\n{headers}content-length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    timeout(SOON, stream.read_to_string(&mut answer))
+        .await
+        .unwrap()
+        .unwrap();
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+    assert!(!head.to_lowercase().contains("access-control-"), "{head}");
+    (head[9..12].parse().unwrap(), body.to_owned())
+}
+
+#[tokio::test]
+async fn only_a_relay_that_was_told_to_holds_hints() {
+    let lookup = format!(
+        r#"{{"type":"x-rendezvous_lookup","locator":"417-829-361","caller":"{}"}}"#,
+        "02".repeat(32)
+    );
+    let register = format!(
+        r#"{{"type":"x-rendezvous_register","locator":"417-829-361","hint":"peerdrop://v2/","owner":"{}","seconds":600}}"#,
+        "01".repeat(32)
+    );
+    let refused = |why| format!(r#"{{"type":"x-rendezvous_refused","reason":"{why}"}}"#);
+    for on in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let url = format!("http://{at}/").parse().unwrap();
+        let mut config = Config::new(url, Tls::None, Access::Open, Limits::default());
+        assert!(!config.rendezvous);
+        config.rendezvous = on;
+        let relay = config.start(listener).unwrap();
+        assert_eq!(relay.hints(), on.then_some(0));
+        for (method, body, wanted) in [
+            ("POST", lookup.clone(), (200, refused("unknown"))),
+            // It has just started, and may have forgotten this locator.
+            ("POST", register.clone(), (200, refused("busy"))),
+            ("POST", "{}".into(), (400, String::new())),
+            ("POST", " ".repeat(1025), (413, String::new())),
+            ("GET", String::new(), (404, String::new())),
+        ] {
+            let wanted = if on { wanted } else { (404, String::new()) };
+            let json = "content-type: application/json\r\n";
+            assert_eq!(http(at, method, json, &body).await, wanted, "{on} {method}");
+        }
+        relay.stop().await;
+    }
+}
+
+/// A website could ask with the addresses of its visitors.
+#[tokio::test]
+async fn a_web_page_gets_no_hint_and_uses_up_no_limit() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let url = format!("http://{at}/").parse().unwrap();
+    let mut config = Config::new(url, Tls::None, Access::Open, Limits::default());
+    config.rendezvous = true;
+    let relay = config.start(listener).unwrap();
+    let lookup = format!(
+        r#"{{"type":"x-rendezvous_lookup","locator":"417-829-361","caller":"{}"}}"#,
+        "02".repeat(32)
+    );
+    let json = "content-type: application/json\r\n";
+    for (method, headers, wanted) in [
+        ("POST", format!("{json}origin: https://a.example\r\n"), 403),
+        ("POST", format!("{json}origin: null\r\n"), 403),
+        ("POST", String::new(), 415),
+        ("POST", "content-type: text/plain\r\n".into(), 415),
+        (
+            "POST",
+            "content-type: application/json; charset=utf-8\r\n".into(),
+            415,
+        ),
+        ("POST", format!("{json}content-type: text/plain\r\n"), 415),
+        ("OPTIONS", "origin: https://a.example\r\n".into(), 404),
+    ] {
+        // More than the 120 requests that it answers in a minute, all together.
+        for _ in 0..20 {
+            assert_eq!(
+                http(at, method, &headers, &lookup).await.0,
+                wanted,
+                "{headers}"
+            );
+        }
+    }
+    let (status, body) = http(at, "POST", json, &lookup).await;
+    assert!(status == 200 && body.contains("unknown"), "{body}");
+    relay.stop().await;
+}

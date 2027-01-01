@@ -1,0 +1,144 @@
+{
+  "date": "2026-12-31",
+  "commit": "b53baecf7772435c996da0dca9befae1de013f66",
+  "system": "Windows 11 Pro 10.0.26200, Intel Core i5-10400F, 16 GB, one NVMe SSD (CT1000P310SSD8)",
+  "build": "optimized, debug assertions on",
+  "network": "loopback, three processes on one computer",
+  "runs_of_each_case": 1,
+  "bytes": 10000000000,
+  "cases": [
+    {
+      "case": "held",
+      "attempts": 1,
+      "seconds_to_disconnect": 50.2,
+      "seconds_to_pick_up": 41.1,
+      "one_file_with_the_digest": true,
+      "devices": {
+        "S": {
+          "peak_memory": 27783168,
+          "read": 10000071958,
+          "written": 18189,
+          "peak_extra_disk": 3200
+        },
+        "R": {
+          "peak_memory": 31834112,
+          "read": 138807,
+          "written": 10000614807,
+          "peak_extra_disk": 10000612516
+        },
+        "H": {
+          "peak_memory": 29671424,
+          "read": 10004026631,
+          "written": 10003822202,
+          "peak_extra_disk": 10000155418
+        }
+      }
+    },
+    {
+      "case": "held and cut",
+      "attempts": 2,
+      "cut_upload_at": 5000987409,
+      "seconds_to_disconnect": 61.7,
+      "cut_pickup_at": 5000658944,
+      "seconds_to_pick_up": 61.9,
+      "one_file_with_the_digest": true,
+      "devices": {
+        "S": {
+          "peak_memory": 28053504,
+          "read": 15003060946,
+          "written": 55495,
+          "peak_extra_disk": 3201
+        },
+        "H": {
+          "peak_memory": 26546176,
+          "read": 20005352859,
+          "written": 10008927648,
+          "peak_extra_disk": 10000155420
+        },
+        "R": {
+          "peak_memory": 30801920,
+          "read": 10000216321,
+          "written": 10001974750,
+          "peak_extra_disk": 10000616674
+        }
+      }
+    },
+    {
+      "case": "direct",
+      "at_the_holder_when_accepted": 0,
+      "seconds_to_disconnect": 38.4,
+      "one_file_with_the_digest": true,
+      "devices": {
+        "S": {
+          "peak_memory": 26984448,
+          "read": 10002428349,
+          "written": 55575,
+          "peak_extra_disk": 10996
+        },
+        "R": {
+          "peak_memory": 26824704,
+          "read": 149599,
+          "written": 10039063817,
+          "peak_extra_disk": 10039062743
+        },
+        "H": {
+          "peak_memory": 24088576,
+          "read": 283435,
+          "written": 102381,
+          "peak_extra_disk": 79446
+        }
+      }
+    },
+    {
+      "case": "direct at half",
+      "at_the_holder_when_accepted": 5000569510,
+      "seconds_to_disconnect": 99.7,
+      "one_file_with_the_digest": true,
+      "devices": {
+        "S": {
+          "peak_memory": 28966912,
+          "read": 15006423434,
+          "written": 87899,
+          "peak_extra_disk": 1884
+        },
+        "R": {
+          "peak_memory": 27033600,
+          "read": 165095,
+          "written": 10039063841,
+          "peak_extra_disk": 10039063003
+        },
+        "H": {
+          "peak_memory": 26701824,
+          "read": 4219392,
+          "written": 5007651993,
+          "peak_extra_disk": 5003884582
+        }
+      }
+    },
+    {
+      "case": "sender hosted",
+      "seconds_to_disconnect": 50.2,
+      "one_file_with_the_digest": true,
+      "devices": {
+        "S": {
+          "peak_memory": 26308608,
+          "read": 10000067241,
+          "written": 719,
+          "peak_extra_disk": 470
+        },
+        "R": {
+          "peak_memory": 25366528,
+          "read": 67241,
+          "written": 10039063316,
+          "peak_extra_disk": 10039062761
+        },
+        "H": {
+          "peak_memory": 17301504,
+          "read": 139958,
+          "written": 1868,
+          "peak_extra_disk": 0
+        }
+      }
+    }
+  ]
+}

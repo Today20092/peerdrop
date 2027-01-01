@@ -87,6 +87,7 @@
 mod discovery;
 mod front;
 mod limits;
+mod rendezvous;
 mod server;
 
 use std::collections::HashMap;
@@ -260,7 +261,11 @@ pub struct Config {
     usage: Arc<Usage>,
     /// Off by default. These routes are reachable before authentication.
     pub directory: Option<Arc<dyn Directory>>,
+    /// Whether it holds hints for spoken codes of strangers (§11.12), in memory
+    /// only. An experiment without an outside review. Off by default.
+    pub rendezvous: bool,
     /// Off by default. Answers address discovery on this socket. Needs TLS.
+    /// If the system cannot serve the socket, the relay runs without it.
     pub address_discovery: Option<std::net::UdpSocket>,
 }
 
@@ -278,6 +283,7 @@ impl Config {
                 limits::system_clock(),
             )),
             directory: None,
+            rendezvous: false,
             address_discovery: None,
         }
     }
@@ -323,14 +329,19 @@ impl Config {
             connections: limits.connections,
             places: Arc::default(),
         });
+        let rendezvous = self
+            .rendezvous
+            .then(|| Arc::new(rendezvous::Rendezvous::new()));
         let discovery = self
             .address_discovery
             .map(|socket| Discovery::start(socket, &self.tls, front.clone(), limits.total_rate))
-            .transpose()?;
+            .transpose()?
+            .flatten();
         let server = Arc::new(server::Server {
             relay: service.clone(),
             admissions: admissions.clone(),
             book: self.directory,
+            rendezvous: rendezvous.clone(),
             tls: self.tls,
         });
         let (stop, mut stopped) = watch::channel(());
@@ -339,6 +350,7 @@ impl Config {
             front: front.clone(),
             discovery: discovery.as_ref().map(|it| it.door.clone()),
             metrics,
+            rendezvous,
             stop,
         };
         tokio::spawn(async move {
@@ -352,7 +364,7 @@ impl Config {
             };
             tokio::select! {
                 _ = stopped.changed() => {}
-                _ = front.run(listener, &mut tasks, move |stream, incoming| server.clone().handle(stream, incoming)) => {}
+                _ = front.run(listener, &mut tasks, move |stream, from, incoming| server.clone().handle(stream, from, incoming)) => {}
                 _ = admissions.recheck(&service) => {}
                 _ = discover => {}
             }
@@ -373,6 +385,7 @@ pub struct Relay {
     front: Arc<Front>,
     discovery: Option<Arc<Door>>,
     metrics: Arc<Metrics>,
+    rendezvous: Option<Arc<rendezvous::Rendezvous>>,
     stop: watch::Sender<()>,
 }
 
@@ -399,12 +412,19 @@ impl Relay {
         &self.front.usage
     }
 
+    /// How many hints for spoken codes it holds now. `None` without
+    /// [`Config::rendezvous`].
+    pub fn hints(&self) -> Option<usize> {
+        self.rendezvous.as_ref().map(|held| held.count())
+    }
+
     /// Open connections including handshakes.
     pub fn connections(&self) -> usize {
         self.front.places.count()
     }
 
-    /// What address discovery does now. `None`: it is off.
+    /// What address discovery does now. `None`: it is off, or the system could
+    /// not serve its socket.
     pub fn address_discovery(&self) -> Option<AddressDiscovery> {
         self.discovery.as_ref().map(|door| door.state())
     }

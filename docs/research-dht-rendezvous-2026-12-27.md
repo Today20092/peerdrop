@@ -145,14 +145,15 @@ checks listener startup with the relay's file TLS configuration. It does not mea
      directory nodes never see a long-lived device identifier. Only `x-pake-pair` binds a lasting
      identity, after the PAKE check succeeds.
 4. **Public locator size:** with uncoordinated global meetings, 1–999 slots have a **9.44%**
-   collision chance at 100 simultaneous meetings (`1 - (1 - 1/999)^99`). Two numbers of 1–999, as
-   in `417-829-abandon-zebra-useful`, give 998,001 locators and drop that to **0.0099%** while
-   keeping the 3 PAKE words strictly off the wire. The second number stays the slot of
+   collision chance at 100 simultaneous meetings (`1 - (1 - 1/999)^99`). Three numbers of 1–999, as
+   in `417-829-361-abandon-zebra-useful`, give 997,002,999 locators and drop that to **0.00001%**
+   while keeping the 3 PAKE words strictly off the wire. The last number stays the slot of
    [§11.2](protocol/peerdrop-v2.md#112-meeting-by-code-x-short-code-and-x-pake-pair).
    If a node answers 120 lookups a minute, scrapers can ask it 1,200 times in the ten minutes of
-   a code: every one of 999 slots, or 0.12% of 998,001 locators. Nodes share no limit, and anyone can
-   compute which node holds a locator, so the whole ring gives away more: 12% of the locators with
-   100 nodes, 62% with 512. Settle this before a public trial.
+   a code: every one of 999 slots. Nodes share no limit, and anyone can compute which node holds a
+   locator, so the whole ring gives away more. Two numbers were too few for that, so there are
+   three: [§11.12](protocol/peerdrop-v2.md#1112-meeting-by-code-across-networks-x-rendezvous) says
+   what remains.
 
 #### How often two devices meet
 
