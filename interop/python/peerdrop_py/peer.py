@@ -29,7 +29,8 @@ from . import rules
 from .rules import Declined, ItemFailed, Lost, Malformed
 from .v2 import frames as v2
 from .v2 import route
-from .v2.code import Codes
+from .v2 import code as locks
+from .v2.code import Codes, lock_of, patient
 from .v2.holding import Holding
 from .v2.room import Answer, Placements
 from .v2.session import race
@@ -493,6 +494,8 @@ class Store:
         self.home = home
         # Also on Windows this keeps other users out, with all that is made in it.
         home.mkdir(0o700, parents=True, exist_ok=True)
+        # Held around each step that changes a token's file, by every process on this home.
+        self.lock = lock_of(home)
 
     def file(self, kind, key) -> Path:
         return self.home / kind / f"{short_hash(key)}.jsonl"
@@ -503,8 +506,27 @@ class Store:
         with open(file, "a", encoding="utf-8", opener=private) as f:
             f.write("\n" + json.dumps(value))
 
+    def begin(self, kind, key, value):
+        """`append` for the first line. FileExistsError if there is a file, also for one of two processes
+        at once: this needs no lock."""
+        file = self.file(kind, key)
+        file.parent.mkdir(exist_ok=True)
+        open(file, "x", opener=private).close()
+        self.append(kind, key, value)  # at the end, so that it never covers a line of another process
+
     def read(self, kind, key) -> list:
-        return self._lines(self.file(kind, key))
+        return self._look(kind, lambda: self._lines(self.file(kind, key)))
+
+    def _look(self, kind, read):
+        """Looks at what is there now, also while another program keeps the lock, as `Trust` does. Whoever
+        writes after it holds the lock around all of it."""
+        if kind != "tokens":
+            return read()
+        # Windows deletes and replaces no file that somebody reads, so take turns with a writer if possible.
+        if locks.OPEN_FILES_STAY and (self.home / kind).is_dir():
+            with suppress(BlockingIOError, PermissionError), self.lock.where_supported():
+                return read()
+        return patient(read)
 
     def rewrite(self, kind, key, values):
         """Replaces the record whole: a crash leaves the old one or the new one."""
@@ -512,13 +534,13 @@ class Store:
         part = file.with_suffix(".part")
         with open(part, "w", encoding="utf-8", opener=private) as f:
             f.write("".join("\n" + json.dumps(v) for v in values))
-        os.replace(part, file)
+        patient(lambda: os.replace(part, file))
 
     def remove(self, kind, key):
         self.file(kind, key).unlink(missing_ok=True)
 
     def all(self, kind) -> list[list]:
-        return [self._lines(f) for f in (self.home / kind).glob("*.jsonl")]
+        return self._look(kind, lambda: [self._lines(f) for f in (self.home / kind).glob("*.jsonl")])
 
     def prune(self, kind, keep: int, spared=frozenset()):
         files = [f for f in (self.home / kind).glob("*.jsonl") if f not in spared]
@@ -872,9 +894,14 @@ class Peer:
         return rules.Link(self.id, grant, [], addrs, token["token"])
 
     def revoke(self, token: str):
-        """Ends a token at once, with what runs on it."""
-        self.store.file("tokens", token).unlink(missing_ok=True)
-        self._stop(token).set()
+        """Ends a token at once, with what runs on it. An OSError says that the token still works, for
+        example because another program kept the lock of the store: what runs in this process ends all
+        the same, but call it again."""
+        try:
+            with self.store.lock.where_supported():
+                patient(lambda: self.store.file("tokens", token).unlink(missing_ok=True))
+        finally:
+            self._stop(token).set()
 
     async def serve(self):
         with suppress(OSError, ValueError):
@@ -983,7 +1010,7 @@ class Peer:
             raise Declined("unauthorized")
         auth = message["auth"]
         lines = self.store.read("tokens", auth["token_id"])
-        if challenge is None or not lines:
+        if challenge is None or not lines or "token" not in lines[0]:
             raise Declined("token_invalid")
         record = lines[0]
         secret = rules.token_secret(record["token"])
@@ -1029,25 +1056,27 @@ class Peer:
         def count(n):
             nonlocal booked, came
             if came + n > booked:
-                if not self.store.read("tokens", token):
-                    raise ItemFailed("not_saved")  # revoked meanwhile
-                folded, uses = self._spent(token)
-                spent = folded["bytes"] + sum(sum(paid.values()) for paid in uses.values())
-                left, more = budget - spent - self._bytes_held.get(token, 0), came + n - booked
-                if more > left:
-                    raise ItemFailed("too_large")
-                booked += max(more, min(STEP, left))
-                self.store.append("tokens", token, {"use": key, "sizes": {id: booked}})
-                self._fold(token)
+                with self.store.lock.where_supported():
+                    folded, uses = self._spent(token)
+                    spent = folded["bytes"] + sum(sum(paid.values()) for paid in uses.values())
+                    left, more = budget - spent - self._bytes_held.get(token, 0), came + n - booked
+                    booking = booked + max(more, min(STEP, left))
+                    # A revoked token has no lines left, so it says so before anything is too large.
+                    if not self.store.read("tokens", token):
+                        raise ItemFailed("not_saved")
+                    if more > left:
+                        raise ItemFailed("too_large")
+                    self._note_use(token, key, {id: booking})
+                booked = booking
             came += n
 
         try:
             yield count
         finally:
             # What was booked ahead comes back. After a crash it stays counted, never too little.
-            if booked > max(before, came) and self.store.read("tokens", token):
+            if booked > max(before, came):
                 with suppress(OSError):
-                    self.store.append("tokens", token, {"use": key, "sizes": {id: max(before, came)}})
+                    self._note_use(token, key, {id: max(before, came)})
 
     @contextmanager
     def _use(self, token, record, peer, delivery, items=()):
@@ -1059,38 +1088,48 @@ class Peer:
             yield lambda accepted=None: None
             return
         held = self._uses_held.setdefault(token, Counter())
-        folded, uses = self._spent(token)
-        if limit is not None and key not in uses.keys() | held.keys():
-            if folded["uses"] + len(uses) >= limit:
-                raise Declined("token_used_up")
-            if folded["uses"] + len(uses.keys() | held.keys()) >= limit:
-                raise Declined("busy")
-        sizes, reserved = {}, 0
-        if budget is not None:
+
+        def charge(accepted=None, *, reserving=False):
+            """What this delivery still owes. Another process may spend while the person decides."""
+            folded, uses = self._spent(token)
+            if limit is not None and key not in uses:
+                if folded["uses"] + len(uses) >= limit:
+                    raise Declined("token_used_up")
+                if reserving and key not in held and folded["uses"] + len(uses.keys() | held.keys()) >= limit:
+                    raise Declined("busy")
+            sizes, needed = {}, 0
+            if budget is None:
+                return key not in uses, sizes, needed
+            selected = None if accepted is None else set(accepted)
             total = folded["bytes"] + sum(sum(paid.values()) for paid in uses.values())
             paid = uses.get(key, {})
             for item in items:
+                if selected is not None and item["id"] not in selected:
+                    continue
                 if item["kind"] == "file" and "size" not in item and not paid.get(item["id"]):
-                    reserved += 1  # hold its first byte during consent, then count as it arrives
+                    needed += 1  # hold its first byte during consent, then count as it arrives
                 if item["id"] in paid:
                     continue
                 sizes[item["id"]] = item.get("size", 0)
-            reserved += sum(sizes.values())
-            if total + reserved > budget:
+            needed += sum(sizes.values())
+            if total + needed > budget:
                 raise Declined("token_used_up")
-            if total + reserved + self._bytes_held.get(token, 0) > budget:
+            if reserving and total + needed + self._bytes_held.get(token, 0) > budget:
                 raise Declined("busy")
+            return key not in uses, sizes, needed
+
+        _, _, reserved = charge(reserving=True)
         self._bytes_held[token] = self._bytes_held.get(token, 0) + reserved
         held[key] += 1
 
         def spend(accepted=None):
             nonlocal reserved
-            if not self.store.read("tokens", token):
-                raise Declined("token_invalid")  # revoked meanwhile
-            selected = sizes if accepted is None else {i: sizes[i] for i in accepted if i in sizes}
-            if key not in self._spent(token)[1] or selected:
-                self.store.append("tokens", token, {"use": key, "sizes": selected})
-                self._fold(token)
+            with self.store.lock.where_supported():
+                if not self.store.read("tokens", token):
+                    raise Declined("token_invalid")  # revoked meanwhile
+                new, sizes, _ = charge(accepted)
+                if new or sizes:
+                    self._note_use(token, key, sizes)
             self._bytes_held[token] -= reserved
             reserved = 0
 
@@ -1105,9 +1144,16 @@ class Peer:
             if not held:
                 del self._bytes_held[token]
 
+    def _note_use(self, token, key, sizes):
+        """Writes a use down, unless the token is gone: a line would bring its file back."""
+        with self.store.lock.where_supported():
+            if self.store.read("tokens", token):
+                self.store.append("tokens", token, {"use": key, "sizes": sizes})
+                self._fold(token)
+
     def _fold(self, token):
         """Keeps the token's file small (§8): past KEPT_USES lines, the oldest uses become counts.
-        A retry of a folded use is charged again, which errs on the safe side."""
+        A retry of a folded use is charged again, which errs on the safe side. Under the store's lock."""
         lines = self.store.read("tokens", token)
         if sum("use" in line for line in lines) <= 2 * KEPT_USES:
             return
@@ -1135,10 +1181,27 @@ class Peer:
     def _remembered(self, peer, delivery) -> tuple[dict, dict]:
         """Where a delivery went and what identifies its items, and the results so far."""
         lines = self.store.read("deliveries", [peer, delivery])
-        results = {}
+        while lines and "place" not in lines[0]:
+            del lines[0]  # it came after the record was deleted
+        if not lines:
+            return {}, {}
+        firsts, results, unclear = {id: [*mark] for id, mark in lines[0]["items"].items()}, {}, set()
         for line in lines[1:]:
+            if "place" in line:
+                # Two processes once took it at the same moment. The first line counts, as the first offer
+                # fixes the items (v2 §9.4). What the two say of an item in different ways proves nothing.
+                same = line["place"] == lines[0]["place"]
+                unclear |= {id for id, mark in firsts.items() if not same or line["items"].get(id) != mark}
+                if line.get("by") != "grant":  # one of them asked a person, and then no grant finishes it
+                    lines[0]["by"] = "person"
+                continue
+            if "retry" in line:  # what matched the first line; nothing else is taken since
+                unclear.clear()
+                continue
             if "by" in line:
                 lines[0]["by"] = line["by"]
+                continue
+            if line["id"] in unclear or line["id"] not in firsts:
                 continue
             # v2 notes the digest of what it saved: a later offer must not differ from it.
             if digest := line.pop("blake3", None):
@@ -1147,7 +1210,9 @@ class Peer:
                 lines[0].setdefault("dropped", set()).add(line["id"])
             if results.get(line["id"], {}).get("status") not in FINAL:
                 results[line["id"]] = line
-        return (lines[0] if lines else {}), results
+        if unclear:
+            lines[0]["unclear"] = unclear
+        return lines[0], results
 
     @staticmethod
     def _same_delivery(known, place, marks, snapshot=None) -> bool:
@@ -1162,10 +1227,12 @@ class Peer:
             for first, (digest, b3) in zip(firsts.values(), marks.values())
         )
 
-    def _by_person(self, peer, delivery, known):
-        """A person accepts this delivery, so that no receive grant ever finishes it. On disk before it
-        returns: without this line a grant could bring what the person left out."""
-        if known.get("by") == "grant":
+    def _retry(self, peer, delivery, known, *, grant=False):
+        """A retry matches only the first offer. Its results count even if old ones were ambiguous."""
+        if known.get("unclear"):
+            self.store.append("deliveries", [peer, delivery], {"retry": True})
+        # Remember a person's acceptance before returning, so no grant brings what they left out.
+        if not grant and known.get("by") == "grant":
             self.store.append("deliveries", [peer, delivery], {"by": "person"})
             with open(self.store.file("deliveries", [peer, delivery]), "rb+") as f:
                 os.fsync(f.fileno())
@@ -1173,7 +1240,18 @@ class Peer:
     def _remember(self, peer, delivery, place, marks, snapshot=None, by="person"):
         first = {"place": place, "items": marks} | ({"snapshot": snapshot} if snapshot else {})
         first |= {"by": by} if by == "grant" else {}
-        self.store.append("deliveries", [peer, delivery], first)
+        try:
+            self.store.begin("deliveries", [peer, delivery], first)
+        except FileExistsError:
+            # Another process took it (v2 §9.4), and may be about to write. Or a crash left no first line.
+            time.sleep(0.05)
+            with self.store.lock.where_supported():
+                if self._remembered(peer, delivery)[0]:
+                    raise Declined("busy") from None
+                self.store.append("deliveries", [peer, delivery], first)
+        # One that was slower than that wait wrote one too: then neither goes on, or only the other.
+        if sum("place" in line for line in self.store.read("deliveries", [peer, delivery])) > 1:
+            raise Declined("busy")
         # A person may still be asked about one that runs. A spent use needs its delivery for as
         # long as the token exists.
         runs = [key for key, lock in self._locks.items() if lock.locked()]
@@ -1329,6 +1407,8 @@ class Peer:
             if wanted:
                 if not known:
                     self._remember(peer, delivery, place, marks)
+                else:
+                    self._retry(peer, delivery, known)
                 spend()
                 await control.send({"type": "accept", "transfer_id": transfer, "items": accept})
                 with_path = [i for i in wanted if "path" in i]

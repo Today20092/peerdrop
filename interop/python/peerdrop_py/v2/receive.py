@@ -525,7 +525,7 @@ class Serving:
         if not self.negotiated.has("token"):
             raise Declined("token_invalid")  # never read as a request without it (§4.3)
         # shortcut: the store goes by the v1 id, so this reads every token.
-        records = [lines[0] for lines in peer.store.all("tokens") if lines]
+        records = [lines[0] for lines in peer.store.all("tokens") if lines and "token" in lines[0]]
         known = {proofs.token_id(rules.token_secret(r["token"])): r for r in records}
         record = known.get(auth["token_id"])
         if not record:
@@ -535,17 +535,19 @@ class Serving:
         mac = proofs.of_message(secret, challenge, peer.id, self.from_id, *of)
         if not rules.same_mac(mac, auth["mac"]):
             raise Declined("token_invalid")
-        holder = record.get("peer")
-        if record.get("first_peer"):
-            key = rules.token_id(secret)
+        holder, key = record.get("peer"), rules.token_id(secret)
+        if not record.get("first_peer"):
+            peer._admit(record, message["type"], theirs=holder in (None, self.from_id))
+            return key, record
+        with peer.store.lock.where_supported():  # of two first peers one wins, in all processes
             lines = peer.store.read("tokens", key)
             if not lines:
                 raise Declined("token_invalid")
             holder = next((line["holder"] for line in lines[1:] if "holder" in line), None)
-        peer._admit(record, message["type"], theirs=holder in (None, self.from_id))
-        if record.get("first_peer") and holder is None:
-            peer.store.append("tokens", rules.token_id(secret), {"holder": self.from_id})
-        return rules.token_id(secret), record
+            peer._admit(record, message["type"], theirs=holder in (None, self.from_id))
+            if holder is None:
+                peer.store.append("tokens", key, {"holder": self.from_id})
+        return key, record
 
     async def _answer(self, offer, take, root, token, delivery, spend) -> str | None:
         """Answers an offer whose turn has come. `spend` spends a use of `token`."""
@@ -581,6 +583,7 @@ class Serving:
             if isinstance(grant, Running):
                 running, covered = grant, replace(answering, root=grant.folder.root, grant=grant)
                 try:
+                    peer._retry(self.from_id, delivery, known, grant=True)
                     reason = await self._receive(covered, take, first)
                     if reason != "storage_full":
                         return reason
@@ -622,7 +625,7 @@ class Serving:
                 return "user_declined"
         if not root.exists():
             root.mkdir(parents=True, exist_ok=True)
-        peer._by_person(self.from_id, delivery, known)
+        peer._retry(self.from_id, delivery, known)
         return await self._receive(answering, take, first)
 
     def _may_be_granted(self, token) -> bool:
@@ -696,6 +699,8 @@ class Serving:
         spend, over, grant = a.spend, a.over, a.grant
         place = grant.folder.path if grant else None
         peer, transfer = self.peer, offer["transfer_id"]
+        if first and peer._remembered(self.from_id, delivery)[0]:
+            return "busy"  # another process took it while the person thought: its parts stay as they are
         self.offered = {i["id"] for i in offer["items"]}
         wishes, seen, can_pause = self.wishes or peer._wishes(), 0, self.control.has("pause")
         stops, board = self.stops, Board(transfer)
@@ -806,11 +811,11 @@ class Serving:
             if why := grant.grants.again(grant, route.local_now(self.conn)):
                 raise NotCovered(why)
             grant.counted = True  # nothing waits from here to `accept`
+        if first:  # on disk before `accept` leaves, so that a retry matches after a crash
+            peer._remember(self.from_id, delivery, *first, by="grant" if grant else "person")
         if files:  # a proof alone may have no inbox
             peer._room_held[key] = root.stat().st_dev, held
         try:
-            if first:  # on disk before `accept` leaves, so that a retry matches after a crash
-                peer._remember(self.from_id, delivery, *first, by="grant" if grant else "person")
             if grant:
                 grant.sent = True  # not before the record: if that fails, the use is given back
             spend(i["id"] for i in take)
