@@ -265,7 +265,8 @@ def test_what_the_disk_refused_to_save_comes_again(tmp_path, monkeypatch, ranged
 
             refused = refuse_a_sync(monkeypatch, inbox, pair.a.pause if paused else None)
             assert await push() == [("paused", None) if paused else ("failed", "not_saved")]
-            assert refused and not [*inbox.rglob("*.part")]
+            # Windows removes no open file, so there an empty one stays.
+            assert refused and not any(p.stat().st_size for p in inbox.rglob("*.part"))
             assert await push() == [("saved", None)]
             assert sorted(sent) == ([(0, 2), (2, 4), (4, 6), (6, 8)] if ranged else [])
             assert pair.events[-1]["resumed"] == ({"1": 0} if ranged else {})

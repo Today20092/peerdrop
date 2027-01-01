@@ -414,7 +414,8 @@ def test_a_lost_holder_hides_no_refused_save(tmp_path, monkeypatch):
             assert await t.deliver(id) is None
             while t.r[0]._room_held:  # the recipient still waits for its disk
                 await asyncio.sleep(0.01)
-            assert refused and not [*inbox.rglob("*.part")]
+            # Windows removes no open file, so there an empty one stays.
+            assert refused and not any(p.stat().st_size for p in inbox.rglob("*.part"))
             assert await t.deliver(id) == "saved"
             assert [offset for _, offset in takings] == [0, 0] and t.saved() == [data]
 
