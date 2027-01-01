@@ -11,6 +11,17 @@ An extension starts as an experiment. It becomes part of the stable protocol whe
 
 You need no permission to try an experiment in your own program.
 
+## Add to a value that is closed
+
+Unknown fields, capabilities and codes are safe to add, because a peer without them carries on. A few values are closed: a peer that meets an unknown one ends the connection. That finds mistakes early, and released peers will always do it. Each has a way around it:
+
+| Closed | How to add to it |
+| --- | --- |
+| A limit above its ceiling ([§4.5](protocol/peerdrop-v2.md#45-limits)) | A new optional limit under a new name. A peer without it ignores the name and uses the old limit |
+| A fifth `route_policy` (§5) | A new capability. Without it, the peer stops before it sends files (§4.4) |
+| Another `phase` of a whole transfer (§6.6) | A new capability, or a new optional field beside a valid message |
+| Another message `type` (§3.3), or another `mode` or `flags` of a data stream (§7.1) | A new capability |
+
 ## Choose an app name
 
 Start with `x-` and your app name. Use 3 to 64 ASCII characters in all, with lowercase

@@ -2,11 +2,11 @@
 
 The [GitHub releases](https://github.com/Today20092/peerdrop/releases) contain the command and checksums for Windows, Linux and macOS. When building from source, record the commit as well as the version.
 
-For example, both 0.3.1 and 0.3.2 speak the frozen protocol v2.0. A faster transfer or a Windows fix can change the package version while peers keep using the same rules.
+For example, both 0.3.1 and 0.3.2 speak protocol v2.0. A faster transfer or a Windows fix can change the package version while peers keep using the same rules.
 
 | What needs to work together | What to check | Current value |
 | --- | --- | --- |
-| Two peers | [Protocol](#the-protocol) and capabilities both peers offer | `/peerdrop/1` and `/peerdrop/2`, both frozen |
+| Two peers | [Protocol](#the-protocol) and capabilities both peers offer | `/peerdrop/1`, which is frozen, and `/peerdrop/2`, which is stable |
 | A Rust project and its dependencies | [Rust library](#the-rust-library), command package and Git tag | `peerdrop` and `peerdrop-cli` 0.3.2, tag `v0.3.2` |
 | An app and the command it runs | [Command replies and saved transfers](#the-command-and-its-json) | JSON `v: 1`, record requirements in `needs` |
 | An app and an [adapter crate](bindings/adapter-crates.md) | Each adapter has its own version | [Versions in this checkout](#kit-and-reports) |
@@ -29,7 +29,7 @@ A change that prevents two released peers from exchanging files needs a separate
 
 1. Keep the previous executable and lockfile. Stop the old process before switching. For the command, check `peerdrop --version` and `peerdrop describe` on the machine that will run it. For Rust, pin the library and run [the swap example](../crates/peerdrop/examples/swap.rs) with a disposable folder.
 2. A version 1 peer can stay on version 1. `peerdrop serve` answers both. Add `--protocol 1` when creating a link for a peer that only reads version 1. Use a new version 2 link for version 2. Keep the original link private and never edit its version by hand.
-3. A peer built from a draft should run the [verification kit](protocol/conformance.md#check-a-version-2-peer) against the frozen files. The wire name alone cannot identify a draft. Check [version 2 support](support.md) before relying on a particular device or browser.
+3. A peer built from a draft should run the [verification kit](protocol/conformance.md#check-a-version-2-peer) against the files of a release. The wire name alone cannot identify a draft. Check [version 2 support](support.md) before relying on a particular device or browser.
 4. If a transfer stopped, run `peerdrop check ID` with its original delivery ID before retrying. Keep the transfer records and partial files. For a rollback, stop the new process and restore the previous executable and dependency lock. Version `0.1.0` ignores unknown requirements and uses the same `~/.peerdrop` folder by default. Before running it, set `PEERDROP_HOME` to a separate, empty folder. Version `0.2.0` speaks a draft of version 2. Roll back both peers together or create a fresh `--protocol 1` link for a mixed pair. To try `0.2.0` separately, give the [installer](commands.md#install-the-command) both `PEERDROP_VERSION=0.2.0` and `PEERDROP_INSTALL_DIR` set to a new folder. Run the executable in that folder by its full path. If `list` reports an unreadable ID or a check returns `io`, switch back to the newer program and check that ID. Starting a second delivery can duplicate a file.
 
 ## Publish a release
@@ -47,7 +47,7 @@ An annotated tag on GitHub starts publication of the command archives. The two c
    ```
 3. The `package` workflow builds and tries the archive of every system, and refuses stale compatibility reports. Only if all pass does it publish them, with the two installers. Done when `gh release view vVERSION` shows 12 files.
 
-If a release is broken, withdraw the affected archives and follow the registry checklist below for any published crates. Removing the GitHub release makes the latest installer use the preceding release. For `0.3.2` that is `0.3.1`, which speaks the same frozen protocol. Rolling back `0.3.0` to `0.2.0` returns to the draft. Publish the fix under a new version and keep the old tag intact.
+If a release is broken, withdraw the affected archives and follow the registry checklist below for any published crates. Removing the GitHub release makes the latest installer use the preceding release. For `0.3.2` that is `0.3.1`, which speaks the same protocol. Rolling back `0.3.0` to `0.2.0` returns to the draft. Publish the fix under a new version and keep the old tag intact.
 
 ## Registry release checklist
 
@@ -78,7 +78,15 @@ If a release is broken, withdraw the affected archives and follow the registry c
 
 **Version 1 is frozen.** A program that speaks it today will work with later programs. [What may still change](protocol/peerdrop-v1.md#7-version-1-and-later) is in its specification.
 
-**Version 2 is frozen at 2.0.** The [specification](protocol/peerdrop-v2.md), [schema](protocol/schema/peerdrop-v2.schema.json), [rules](protocol/conformance/rules-v2.md) and [test vectors](protocol/fixtures) travel together. The freeze covers the baseline and the seven capabilities in §4.3. A real fault in them may still be fixed, if the peers that are released keep working with the new ones (owner, 2027-01-01). The [experiments](extensions.md) and their vectors may change. A [compatibility report](protocol/compatibility/README.md) identifies the inputs with `contract_blake3`. The kit hashes the specification, schema, rules and every `*-v2.json` vector file. Even an edit to experimental vectors changes that digest. Earlier drafts used the same `/peerdrop/2` name. A draft implementation may disagree with the release.
+**Version 2 is stable, not frozen** (owner, 2027-01-01). Its text can improve, and programs that speak it today go on working. Three kinds of change are possible:
+
+| Change | How it is made | What a released peer notices |
+| --- | --- | --- |
+| A fix that released peers work with: a clearer sentence, a missing limit, a new optional field | A [revision of the text](#revise-version-2) | It goes on working |
+| A new feature | A new capability. [The way in](extensions.md) is the same for everybody | Nothing. It doesn't list the capability, so nobody uses the feature with it |
+| A change that makes two version 2 peers fail together | Version 3, with a new name on the wire. Only the owner decides this | It can't use version 3. A newer program should go on speaking version 2 too |
+
+The [specification](protocol/peerdrop-v2.md), [schema](protocol/schema/peerdrop-v2.schema.json), [rules](protocol/conformance/rules-v2.md) and [test vectors](protocol/fixtures) travel together. The promise covers the baseline and the seven capabilities in §4.3. The [experiments](extensions.md) and their vectors may change. A [compatibility report](protocol/compatibility/README.md) identifies the inputs with `contract_blake3`. The kit hashes the specification, schema, rules and every `*-v2.json` vector file. Even an edit to experimental vectors changes that digest. Earlier drafts used the same `/peerdrop/2` name. A draft implementation may disagree with the release.
 
 At the `v0.3.0` tag, `contract_blake3` is `4bd5b7981a183a0663c3e8f174b80640c66789b5633cd430b8a9a821d5231f83`.
 
@@ -88,8 +96,27 @@ CI compares the current inputs with this second value. If it changes, inspect th
 
 The [package workflow](https://github.com/Today20092/peerdrop/blob/main/.github/workflows/package.yml) refuses a release when a committed report's `contract_blake3` differs from the current digest. A new digest alone says nothing about whether an old peer still works.
 
-- A new feature must be a new capability, which a peer without it ignores. [The way in](extensions.md) is the same for everybody.
-- A change that makes two version 2 peers fail together needs version 3, with a new name on the wire.
+### Revise version 2
+
+A released peer is one that comes from 0.3.0 or later, or that another project built from the text of such a release. A change is a revision only if all of these are true:
+
+- A released peer still sends to, and receives from, a peer that follows the new text.
+- Every message that was valid stays valid and keeps its meaning. So does every code.
+- A new field is optional. Nothing fails when the other peer leaves it out or ignores it.
+- A rule that protects a person or a file is never weaker than before.
+
+A revision may ask more of a peer than the text did before, for example one more check before it saves a file. A released peer that lacks the check still exchanges files.
+
+To make one, change the specification, schema, rules, vectors and both peers together. Add a row below with the date, the sections and the change. The tests exchange files with earlier releases and add unknown fields to every message. If you are not sure that a change passes the list above, it is not a revision: ask the owner.
+
+The name on the wire stays `/peerdrop/2`, and no message says which revision a peer follows. A peer finds out what the other one can do from its capabilities. To name an exact text, use its `contract_blake3`.
+
+| Date | Sections | Change |
+| --- | --- | --- |
+| 2026-12-29 | All | The first text of version 2.0, in `v0.3.0` |
+| 2027-01-01 | §6.4, §8.4, §9.1 | A receiver should wait up to 15 s, not 6 s, before it refuses a stranger of whose connection no path is listed. The limits of a token count over all processes that share a store ([#595](https://github.com/Today20092/peerdrop/pull/595)) |
+
+The table leaves out changes to experiments. The status line of the specification still says "Frozen at 2.0", and a later revision corrects it. This page decides what may change.
 
 ## The Rust library
 
