@@ -1,0 +1,11 @@
+{
+  "date": "2027-01-01",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "The password of your own relay stays with you",
+      "detail": "If you gave PeerDrop a relay address with a password or token in it, a link, a nearby announcement or a lookup record could show it. Now such an address is never shared, and the command tells you. If you used one, change that password.",
+      "href": "/docs/commands#use-only-your-own-servers"
+    }
+  ]
+}
