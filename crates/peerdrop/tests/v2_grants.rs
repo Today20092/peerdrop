@@ -75,9 +75,9 @@ fn part_arrived(inbox: &Path) -> bool {
         .any(|m| m.len() >= PART as u64 - 32)
 }
 
-/// A program without the experiment finds the grant of one that had it. Pull
-/// requests build every feature, so it runs each night beside the permission
-/// model, and by hand: `cargo test -p peerdrop --test v2_grants`.
+/// A program without the experiment finds the grant of one that had it. CI
+/// builds every feature, so run this by hand:
+/// `cargo test -p peerdrop --test v2_grants`.
 #[cfg(not(feature = "unstable-receive-grants"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_build_without_the_experiment_asks_as_always() {
