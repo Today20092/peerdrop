@@ -653,95 +653,168 @@ def test_compare_ordinary_and_held_gib(tmp_path):
     asyncio.run(compare())
 
 
-@pytest.mark.parametrize("second", ["dies at once", "sends other bytes", "breaks off"])
-def test_a_second_process_never_spoils_a_held_file(tmp_path, second):
-    """Two processes have one store open. What a process knows beside the store is in its `Room`."""
-    one, two = (room.Room(tmp_path / "h") for _ in range(2))
-    one.open(room.Totals(2**30, 4, 2**20))
-    now = holding.now_ms()
+class Two:
+    """One holder store that two processes have open. What a process knows beside the store is in its `Room`."""
 
-    async def run():
-        with (tmp_path / "source").open("w+b") as f:
+    def __init__(self, home):
+        self.a, self.b = (room.Room(home / "h") for _ in range(2))
+        self.a.open(room.Totals(2**30, 4, 2**20))
+        self.now = holding.now_ms()
+        with (home / "source").open("w+b") as f:
             f.write(b"x" * 1000)
             f.flush()
-            s, _, id, ask, reserved = setup(tmp_path / "s", f)
+            s, _, id, self.ask, reserved = setup(home / "s", f)
             out = BytesIO()
             evidence = s.seal_file(id, SENDER, VERSION, f, out)
-        raw = out.getvalue()
-        size, t = len(raw), blake3(raw).hexdigest()
-        item = {"id": "0", "kind": "file", "path": "0", "size": size}
-        marked = {"delivery_id": ask["upload_id"], "x-peerdrop-hold": id, "items": [item]}
-        about = {"sender": S, "hold_id": id}
-        commit = {"type": "x-hold", "op": "commit", **about, "upload_id": ask["upload_id"]}
-        commit |= {"sealed_blake3": t, "standby": False, **evidence}
+        self.ends, self.raw, self.id = reserved["expires_at_ms"], out.getvalue(), id
+        self.size, t = len(self.raw), blake3(self.raw).hexdigest()
+        self.item = {"id": "0", "kind": "file", "path": "0", "size": self.size}
+        self.offer = {"delivery_id": self.ask["upload_id"], "x-peerdrop-hold": id, "items": [self.item]}
+        self.commit = self.about("commit") | {"upload_id": self.ask["upload_id"], "sealed_blake3": t}
+        self.commit |= {"standby": False, **evidence}
 
+    def about(self, op):
+        return {"type": "x-hold", "op": op, "sender": S, "hold_id": self.id}
+
+    async def say(self, where, request):
         async def yes(_):
-            return room.Answer("yes", reserved["expires_at_ms"])
+            return room.Answer("yes", self.ends)
 
-        def free():
-            return 2**40
+        reply, _ = await where.answer(request, H, S, "127.0.0.1", yes, lambda: 2**40, lambda: self.now)
+        return reply and reply["state"]
 
-        async def say(where, request):
-            reply, _ = await where.answer(request, H, S, "127.0.0.1", yes, free, lambda: now)
-            return reply and reply["state"]
+    def stage(self, where):
+        return upload.stage(where, H, S, self.ask, self.offer, lambda: 2**40, lambda: self.now)
 
-        def stage(where):
-            return upload.stage(where, H, S, ask, marked, free, lambda: now)
+    def is_busy(self, where):
+        with pytest.raises(Declined, match="busy"), self.stage(where):
+            pass
+        return True
 
-        class Halfway(Stream):
-            """Does `then` once half of the bytes are here."""
+    def files(self):
+        return [f.suffix for f in self.a._private()]
 
-            def __init__(self, data, then):
-                super().__init__(data)
-                self.then = then
+    async def send(self, writer, then=None, at=None, data=None):
+        """Sends the rest, and does `then` once `at` bytes are here."""
+        two, data = self, data or self.raw
 
+        class At(Stream):
             async def read(self, n):
-                if self.then and self.read_from.tell() >= size // 2:
-                    then, self.then = self.then, None
-                    await then()
+                nonlocal then
+                if then and self.read_from.tell() + writer_began == at:
+                    act, then = then, None
+                    await act()
                 return await super().read(min(n, 16))
 
-        async def send(where, data, then=None):
-            with stage(where) as writer:
-                stream = Halfway(data + blake3(data).digest(), then)
-                await writer.receive(Header("t", "0", 0, size), stream, item, None)
+        writer_began = writer.offset
+        prefix = blake3(data[:writer_began]) if writer_began else None
+        stream = At(data[writer_began:] + blake3(data).digest())
+        await writer.receive(Header("t", "0", writer_began, self.size - writer_began), stream, two.item, prefix)
 
-        assert await say(one, ask) == "reserved" and await say(two, ask) == "reserved"
-        assert one.taken(now)[0] == 1
-        said = None
 
-        async def begins():
-            try:
-                with stage(two):
-                    pass
-            except Declined as e:
-                assert str(e) == "busy"
+def test_two_processes_never_write_one_upload(tmp_path):
+    """Else `commit` says `held` for a file with a hole, and the sender deletes its own."""
 
-        async def is_overtaken():
-            nonlocal said
-            try:
-                await send(one, raw)
-                said = await say(one, commit)
-            except Declined as e:
-                assert str(e) == "busy"
-            if second == "breaks off":
-                raise OSError("reset")
+    async def run():
+        two = Two(tmp_path)
+        assert await two.say(two.a, two.ask) == "reserved" and await two.say(two.b, two.ask) == "reserved"
+        assert two.a.taken(two.now)[0] == 1
 
-        if second == "dies at once":
-            await send(one, raw, begins)
-            said = await say(one, commit)
-        else:
-            data = raw if second == "breaks off" else bytes(255 - b for b in raw)
-            try:
-                await send(two, data, is_overtaken)
-            except (ItemFailed, OSError):
+        async def other():
+            here = writer.path.read_bytes()
+            assert len(here) == 512 and two.is_busy(two.b) and writer.path.read_bytes() == here
+            # That one charged for the whole rest. It still leaves the placement.
+            totals, placed = two.b._load()
+            placed[0]["received"] = 3 * two.size
+            two.b._store(totals, placed)
+            assert await two.say(two.b, two.about("status")) == "partial"
+
+        with two.stage(two.a) as writer:
+            await two.send(writer, other, 512)
+            assert two.is_busy(two.b) and await two.say(two.b, two.commit) == "partial"
+        assert await two.say(two.b, two.commit) == "held" and writer.path.read_bytes() == two.raw
+        with pytest.raises(Declined, match="unauthorized"), two.stage(two.a):
+            pass
+        assert sorted(two.files()) == [".lock", ".sealed"]
+        assert await two.say(two.a, two.about("stop")) == "stopped" and not two.files()
+
+    asyncio.run(run())
+
+
+def test_another_process_goes_on_where_the_first_one_ended(tmp_path):
+    async def run():
+        two = Two(tmp_path)
+        assert await two.say(two.a, two.ask) == "reserved"
+
+        async def breaks():
+            raise OSError("reset")
+
+        with pytest.raises(OSError, match="reset"), two.stage(two.a) as writer:
+            await two.send(writer, breaks, 512)
+        with two.stage(two.b) as writer:
+            assert writer.offset == 512 and two.is_busy(two.a)
+            await two.send(writer)
+        assert await two.say(two.a, two.commit) == "held" and writer.path.read_bytes() == two.raw
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("end", ["stop", "drop", "switch", "deadline"])
+@pytest.mark.parametrize("silent", [False, True])
+def test_an_upload_ends_when_another_process_ends_its_placement(tmp_path, end, silent):
+    async def run():
+        two = Two(tmp_path)
+        assert await two.say(two.a, two.ask) == "reserved"
+
+        async def ends():
+            if end == "stop":
+                # Windows keeps a file that is open, and then the answer is `pending`.
+                assert await two.say(two.b, two.about("stop")) == ("pending" if os.name == "nt" else "stopped")
+            elif end == "drop":
+                two.b.free(S, two.id)
+            elif end == "switch":
+                two.b.open(None)
+            else:
+                two.b.taken(two.ends)
+            if silent:
+                await asyncio.sleep(60)
+
+        with two.stage(two.a) as writer, pytest.raises(ItemFailed, match="not_saved"):
+            await asyncio.wait_for(two.send(writer, ends, 512), 10)
+        assert two.b.taken(two.now) == (0, 0) and not two.files()
+        if end != "switch":
+            assert await two.say(two.b, two.ask) == "reserved"
+            with two.stage(two.b) as again:
+                assert again.path != writer.path and two.is_busy(two.a)
+                await two.send(again)
+            assert await two.say(two.a, two.commit) == "held" and again.path.read_bytes() == two.raw
+
+    asyncio.run(run())
+
+
+def test_a_drive_without_locks_takes_no_upload(tmp_path, monkeypatch):
+    from peerdrop_py.v2 import code
+
+    async def run():
+        two = Two(tmp_path)
+        assert await two.say(two.a, two.ask) == "reserved"
+        lock = code._try_lock
+
+        def unknown(fd):
+            if os.fstat(fd).st_ino != os.stat(two.a.lock.file).st_ino:
+                raise OSError("no locks here")
+            lock(fd)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(code, "_try_lock", unknown)
+            with pytest.raises(Declined, match="storage_full"), two.stage(two.a):
                 pass
-        copies = [p.read_bytes() == raw for p in (tmp_path / "h").rglob("*.sealed")]
-        try:
-            later = await say(one, {"type": "x-hold", "op": "status", **about})
-        except KeyError as e:
-            later = repr(e)
-        assert said in (None, "held", "partial")
-        assert said != "held" or (later == "held" and copies == [True])
+        assert not two.files() and await two.say(two.a, two.about("status")) == "reserved"
+        # What a crash left goes at the next start.
+        (two.a.folder / ("0" * 32 + ".lock")).touch()
+        start = asyncio.create_task(two.b.maintain())
+        await asyncio.sleep(0)
+        start.cancel()
+        assert not two.files()
 
     asyncio.run(run())

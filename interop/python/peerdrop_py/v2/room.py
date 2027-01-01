@@ -14,7 +14,7 @@ from contextlib import contextmanager, suppress
 from typing import NamedTuple
 
 from . import hold, seal
-from .code import Records, whole
+from .code import Records, claim, release, whole
 from .frames import Malformed
 from .holding import DAY, HOUR, KEPT, TYPE, Holding, now_ms
 from .pause import Stop, Stops
@@ -174,6 +174,25 @@ class Room(Records):
             raise ValueError("bad private file name")
         return self.folder / f"{name}.sealed"
 
+    def _claim(self, p) -> int | None:
+        """The lock of one upload between processes, or None if one of them writes it. Hold `lock`, and ask only
+        for a placement that is there: the name of its file is never used again, so its lock can go with it."""
+        return claim(self.path(p).with_suffix(".lock"))
+
+    def _writes(self, p) -> bool:
+        """Whether an attempt writes this file now, in any process."""
+        if p["file"] in self._writing:
+            return True
+        with suppress(OSError):
+            if (fd := self._claim(p)) is None:
+                return True
+            release(fd)
+        return False
+
+    def _private(self):
+        """The private files and their locks."""
+        return (f for f in self.folder.glob("*.*") if f.suffix in (".sealed", ".lock"))
+
     @whole
     def _load(self, now=None) -> tuple[Totals | None, list[dict]]:
         record = self._read("room") or {"totals": None, "placed": []}
@@ -214,7 +233,7 @@ class Room(Records):
                     p["idle"] += used
                     changed = True
                 if p["idle"] >= LASTS or (
-                    p["received"] >= 3 * p["sealed_bytes"] and "digest" not in p and p["file"] not in self._writing
+                    p["received"] >= 3 * p["sealed_bytes"] and "digest" not in p and not self._writes(p)
                 ):
                     p["deleting"] = "unknown"
                     changed = True
@@ -248,7 +267,8 @@ class Room(Records):
                 stops.add(Stop("cancel"))  # it goes once that is over
                 continue
             try:
-                self.path(p).unlink(missing_ok=True)
+                for file in (self.path(p), self.path(p).with_suffix(".lock")):
+                    file.unlink(missing_ok=True)
             except OSError:
                 continue
             self._idle.pop(p["file"], None)
@@ -273,7 +293,7 @@ class Room(Records):
             if totals is not None:
                 raise
             (self.folder / "room.json").unlink(missing_ok=True)
-            for file in self.folder.glob("*.sealed"):
+            for file in self._private():
                 file.unlink(missing_ok=True)
             self._from.clear()
             return
@@ -401,9 +421,9 @@ class Room(Records):
         # Discard orphaned private files only after a successful record read.
         with suppress(OSError, ValueError), self.lock:
             _, placed = self._load()
-            owned = {self.path(p) for p in placed if "file" in p}
-            for file in self.folder.glob("*.sealed"):
-                if file not in owned and len(file.stem) == 32 and all(c in "0123456789abcdef" for c in file.stem):
+            owned = {self.path(p).stem for p in placed if "file" in p}
+            for file in self._private():
+                if file.stem not in owned and len(file.stem) == 32 and all(c in "0123456789abcdef" for c in file.stem):
                     file.unlink(missing_ok=True)
         while True:
             with suppress(OSError, ValueError):
@@ -487,9 +507,12 @@ class Room(Records):
                     del p["standby"]
                     self._store(totals, placed)
                 return _reply(request, "held", p)
+            fd = None  # locked until the file is measured and `held` is stored
             try:
                 permission = hold.read_permission(r["permission"], r["recipient"])
                 if _uncertain(p, permission, now) or "digest" not in p or p["file"] in self._writing:
+                    return _reply(request, "partial", p)
+                if (fd := self._claim(p)) is None:
                     return _reply(request, "partial", p)
                 if request["sealed_blake3"] != p["digest"]:
                     return denied
@@ -497,14 +520,17 @@ class Room(Records):
                     me, p["hold_id"], r["upload_id"], p["sealed_bytes"], p["expires_at_ms"], r["permission"]
                 )
                 seal.check(r["recipient"], sender, ctx, evidence, self.path(p).stat().st_size, p["digest"])
+                p["evidence"] = evidence
+                if request["standby"]:
+                    p["standby"] = True
+                    self._renewed[p["file"]] = time.monotonic()
+                self._store(totals, placed)
+                return _reply(request, "held", p)
             except hold.Invalid:
                 return denied
-            p["evidence"] = evidence
-            if request["standby"]:
-                p["standby"] = True
-                self._renewed[p["file"]] = time.monotonic()
-            self._store(totals, placed)
-            return _reply(request, "held", p)
+            finally:
+                if fd is not None:
+                    release(fd)
         return self._terminal(request, sender, placed) or _reply(request, "unknown")
 
     @whole
