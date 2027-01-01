@@ -140,6 +140,38 @@ async fn a_kept_session_sends_once_by_its_code() {
     assert_eq!(receiver.names().len(), 1);
 }
 
+/// Review for #169: the code lets the device that typed it send once (§11.2).
+/// The device that showed it is no more invited than a stranger, also in a
+/// session that the joiner keeps for transfers from both sides.
+#[tokio::test]
+async fn a_code_invites_no_offer_from_the_device_that_showed_it() {
+    let receiver = listening().await;
+    let link = receiver.link(Mode::Push, None).await;
+    let code = open_code(&receiver, MINUTE);
+    // Takes nothing without a token, and opened no code itself.
+    let here = Receiver::start(false).await;
+    let joiner = node(None).await;
+    let state = State::new(Memory::default());
+    let session = joiner.connect_by_code(&link, SOON, &state, &code).await;
+    let _kept = session.unwrap().keep(here.host.clone()).unwrap();
+    let back = loop {
+        let first = receiver.host.sessions.lock().unwrap().first().cloned();
+        if let Some(session) = first {
+            break session;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    let items = vec![v2::from_text("hello")];
+    let report = back.send(items, None, SendOptions::default()).await;
+    assert!(
+        !report.is_ok_and(|report| report.arrived()),
+        "the device that showed the code sent as if it was invited"
+    );
+    let offers = here.host.offers.lock().unwrap();
+    assert!(offers.iter().all(|offer| offer.met_by_code.is_none()));
+    assert!(here.names().is_empty());
+}
+
 /// The same in a session that carries one transfer (§4.2), where the first
 /// offer was declined.
 #[tokio::test]

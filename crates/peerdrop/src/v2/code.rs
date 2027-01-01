@@ -533,6 +533,43 @@ mod tests {
         assert!(state.admit(slot).unwrap().is_none());
     }
 
+    /// Review for #169: `w` goes once no further exchange may start (§11.2,
+    /// rule 5), also when nobody used the code or burnt its guesses.
+    #[test]
+    fn a_code_that_ran_out_unused_keeps_no_password() {
+        let state = State::new(Memory::default());
+        let code = open(&state, Duration::from_millis(300));
+        made(&state);
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(state.admit(code.slot()).unwrap().is_none(), "it is over");
+        let record = kept(&state, code.slot());
+        assert!(record.password.is_none(), "w outlives its code");
+    }
+
+    /// Review for #169: a code has three guesses over all connections (§11.2,
+    /// rule 1). Each `State` here stands for a process on the same home. They
+    /// start together, so that each reads the count before another wrote it.
+    #[test]
+    fn processes_that_share_a_home_share_the_three_guesses() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = || Arc::new(State::new(Files::open(dir.path()).unwrap()));
+        let first = start();
+        let slot = open(&first, MINUTE).slot();
+        made(&first);
+        let together = Arc::new(std::sync::Barrier::new(8));
+        let all: Vec<_> = (0..8)
+            .map(|_| {
+                let (state, together) = (start(), together.clone());
+                std::thread::spawn(move || {
+                    together.wait();
+                    state.admit(slot).unwrap()
+                })
+            })
+            .collect();
+        let admitted = all.into_iter().filter_map(|t| t.join().unwrap()).count();
+        assert_eq!(admitted, 3, "a guess that two processes count at once");
+    }
+
     #[test]
     fn slots_are_shared_out_and_run_out() {
         let state = State::new(Memory::default());
