@@ -605,3 +605,44 @@ fn the_store_of_this_system_keeps_a_key() {
     assert_eq!(a.store.read(&entry.0, false), Ok(None));
     assert_eq!(a.open().unwrap().key().unwrap(), a.id);
 }
+
+/// The library makes no grant in a store that says no folder for its locks.
+#[cfg(debug_assertions)]
+#[test]
+fn a_grant_works_where_the_key_is_in_the_store() {
+    use peerdrop::link::{Link, Mode};
+    use peerdrop::v2::grants::{NewGrant, ReceiveLimits, Until, see_home_as};
+
+    let a = setup();
+    a.move_to(Place::System).unwrap();
+    let [inbox, user] = ["inbox", "user"].map(|name| a.root.path().join(name));
+    for folder in [&inbox, &user] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    see_home_as(user);
+    let (one, other) = (a.open().unwrap(), a.open().unwrap());
+    assert!(one.key_in_store());
+    let (state, other) = (one.state().unwrap(), other.state().unwrap());
+    let peer = iroh::SecretKey::generate().public().to_string();
+    let link = Link::new(peer.clone(), Mode::Push);
+    state.import_paired(link, "Phone", 1).unwrap();
+    let new = NewGrant {
+        peer: peer.clone(),
+        folder: inbox,
+        until: Until::TURNED_OFF,
+        limits: ReceiveLimits::default(),
+    };
+    state.grant_receiving(&new).unwrap();
+    assert!(other.receive_grants().unwrap()[0].not_now.is_none());
+
+    // Both take the same lock.
+    let held = std::fs::File::options()
+        .write(true)
+        .open(a.file("state/lock"));
+    let held = held.unwrap();
+    held.lock().unwrap();
+    assert!(state.revoke_receiving(&peer).unwrap_err().is_locked());
+    drop(held);
+    assert!(other.revoke_receiving(&peer).unwrap());
+    assert!(!state.revoke_receiving(&peer).unwrap());
+}

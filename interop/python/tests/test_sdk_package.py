@@ -58,15 +58,16 @@ def test_release_pages_require_matching_pre_1_0_versions(tmp_path, monkeypatch):
         cli.write_text(f'package.version = "{version}"\ndependencies.peerdrop.version = "{dependency}"')
         return release_docs.pages()
 
-    with pytest.raises(ValueError, match="same version"):
-        propose("0.99.1", "0.99.0")
-    pages = propose("0.99.1", "0.99.1")
+    for other in ["=0.99.0", "0.99.1"]:
+        with pytest.raises(ValueError, match="same version"):
+            propose("0.99.1", other)
+    pages = propose("0.99.1", "=0.99.1")
     assert all("0.99.1" in page for page in pages.values())
     assert "tag `v0.99.1`" in pages[tmp_path / "docs/versioning.md"]
     guide = pages[tmp_path / "docs/protocol/minimal-v2.md"]
     assert set(re.findall(r"0\.[0-9]+\.[0-9]+", guide)) == {"0.99.1"}
     with pytest.raises(ValueError, match="owner"):
-        propose("1.0.0", "1.0.0")
+        propose("1.0.0", "=1.0.0")
 
 
 def test_example_explains_how_to_run_before_installing_the_wheel(tmp_path):

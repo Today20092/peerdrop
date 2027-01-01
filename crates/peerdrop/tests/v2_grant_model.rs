@@ -330,10 +330,16 @@ impl Model {
 
     /// Why the grant covers nothing now, whatever is offered.
     fn stands(&self, device: usize) -> Option<WhyAsked> {
+        let paused = self.devices[device].grant.is_some() && self.paused;
+        let paused = paused.then_some(WhyAsked::Paused);
+        paused.or_else(|| self.ends(device))
+    }
+
+    /// The same without the pause of all, which the list shows last (G10).
+    fn ends(&self, device: usize) -> Option<WhyAsked> {
         let one = &self.devices[device];
         let grant = one.grant.as_ref()?;
         let rows = [
-            (self.paused, WhyAsked::Paused),
             (grant.revoked, WhyAsked::Revoked),
             (one.paired != Some(grant.pairing), WhyAsked::PairingEnded),
             (grant.ended, WhyAsked::Ended),
@@ -605,7 +611,8 @@ impl Model {
                 continue;
             };
             let moved = (grant.folder != self.folder).then_some(WhyAsked::Folder);
-            let why = self.stands(device).or(moved);
+            let paused = self.paused.then_some(WhyAsked::Paused);
+            let why = self.ends(device).or(moved).or(paused);
             if shown.not_now != why {
                 let what = format!("device {device} is {:?}, not {why:?}", shown.not_now);
                 return Err(self.fail("ended-stays-ended", &what));

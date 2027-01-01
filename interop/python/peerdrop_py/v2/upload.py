@@ -10,6 +10,7 @@ from blake3 import blake3
 
 from ..rules import Declined, ItemFailed, read_file_body
 from . import hold, seal
+from .code import release
 from .holding import now_ms
 from .room import _key, _uncertain
 
@@ -19,21 +20,30 @@ WINDOW = 8 * 1024 * 1024
 @contextmanager
 def stage(room, me, sender, request, offer, free, clock=now_ms):
     now, space = clock(), free()
-    with room.lock:
-        p = _stage(room, me, sender, request, offer, space, now)
-    path = room.path(p)
-    room._writing.add(p["file"])
-    room._idle.setdefault(p["file"], time.monotonic())
+    claimed = []
     try:
-        with path.open("r+b", buffering=0) as file:
-            file.truncate(p["offset"])
-            yield Upload(room, p, file, clock)
+        with room.lock:
+            p = _stage(room, me, sender, request, offer, space, now, claimed)
+            file = room.path(p).open("r+b", buffering=0)
+            try:
+                file.truncate(p["offset"])
+            except BaseException:
+                file.close()  # Windows does not remove a file that is open
+                raise
+            room._writing.add(p["file"])
+        room._idle.setdefault(p["file"], time.monotonic())
+        try:
+            with file:
+                yield Upload(room, p, file, clock)
+        finally:
+            room._writing.discard(p["file"])
     finally:
-        room._writing.discard(p["file"])
+        for fd in claimed:
+            release(fd)
 
 
-def _stage(room, me, sender, request, offer, space, now) -> dict:
-    """The placement, once its private file is there."""
+def _stage(room, me, sender, request, offer, space, now, claimed) -> dict:
+    """The placement, once its private file is there. Its lock between processes goes to `claimed`."""
     totals, placed = room._load(now)
     key = (sender, offer["x-peerdrop-hold"])
     p = next((q for q in placed if _key(q) == key), None)
@@ -56,9 +66,22 @@ def _stage(room, me, sender, request, offer, space, now) -> dict:
     if not room._permission(request, me, now) or not seal.usable(permission.seal_key):
         raise Declined("unauthorized")
     if space is None or space < sum(q["sealed_bytes"] - q.get("offset", 0) for q in placed if "deleting" not in q):
+        if "file" in p and room._writes(p):
+            raise Declined("busy")
         raise Declined("storage_full")
-    if "file" not in p:
+    if new := "file" not in p:
         p.update(file=secrets.token_hex(16), offset=0, highest=0, idle=0, received=0)
+    try:
+        fd = room._claim(p)
+    except OSError:  # a drive without locks keeps no upload
+        if new:  # nobody else knows this name, so the lock of another one stays
+            with suppress(OSError):
+                room.path(p).with_suffix(".lock").unlink()
+        raise Declined("storage_full") from None
+    if fd is None:
+        raise Declined("busy")
+    claimed.append(fd)
+    if new:
         fd = os.open(room.path(p), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         os.close(fd)
         room._store(totals, placed)
@@ -83,7 +106,7 @@ class Upload:
     def _record(self, now, more, digest):
         totals, placed = self.room._load(now)
         p = next((p for p in placed if p.get("file") == self.name), None)
-        if not p or self.name not in self.room._writing:
+        if not p or "evidence" in p or self.name not in self.room._writing:
             raise ItemFailed("not_saved")
         p["received"] -= self.credit
         if digest is not None and self.offset != self.size:
@@ -104,6 +127,21 @@ class Upload:
         self.credit = credit
         self.dirty = False
         self.checkpoint_at = time.monotonic()
+
+    def _look(self):
+        """Raises once another process ended the upload, so that one without new bytes lets go of its file too."""
+        _, placed = self.room._load(self.clock())
+        if self.name not in self.room._writing or not any(p.get("file") == self.name for p in placed):
+            raise ItemFailed("not_saved")
+        self.checkpoint_at = time.monotonic()
+
+    async def header(self, inbox):
+        while True:
+            try:
+                async with asyncio.timeout(1):
+                    return await inbox.next()
+            except TimeoutError:
+                self._look()
 
     def _sync(self):
         with self._syncing:
@@ -161,8 +199,12 @@ class Upload:
                 n = min(n, self.credit, rate // 4)
             receiving = asyncio.create_task(stream.read(n))
             try:
-                if self.dirty and not (await asyncio.wait({receiving}, timeout=remaining))[0]:
-                    await self.checkpoint(more=payload)
+                while not (await asyncio.wait({receiving}, timeout=max(0, remaining)))[0]:
+                    if self.dirty:
+                        await self.checkpoint(more=payload)
+                    else:
+                        self._look()
+                    remaining = 1
                 data = await receiving
             finally:
                 receiving.cancel()

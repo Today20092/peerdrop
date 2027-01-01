@@ -1,0 +1,14 @@
+[workspace]
+
+[package]
+name = "peerdrop-lab"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+patchbay = { version = "=0.8.0", default-features = false }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "process", "rt", "time"] }

@@ -358,6 +358,12 @@ struct Waiting {
 }
 
 impl FolderDelivery {
+    /// The folder that it saves into.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.0.root
+    }
+
     /// Where the items this attempt saved are, by item id. A name that was
     /// taken got a number. For the person here only: told to the sender, it
     /// would say which names exist.

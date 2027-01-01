@@ -503,7 +503,19 @@ def cli_and_live(args, *, wait_for=None) -> bool:
     # A failed build is already printed as FAIL; the live exchange needs both.
     if not (
         cargo("build cli", "build", "--locked", "-p", "peerdrop-cli")
-        and cargo("build examples", "build", "--locked", "-p", "peerdrop", "--example", "pair", "--example", "share")
+        and cargo(
+            "build examples",
+            "build",
+            "--locked",
+            "-p",
+            "peerdrop",
+            "--example",
+            "pair",
+            "--example",
+            "share",
+            "--features",
+            "unstable-receive-grants",
+        )
         and cargo(
             "build meeting",
             "build",

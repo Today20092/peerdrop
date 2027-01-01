@@ -25,6 +25,9 @@ use crate::transfer::{Protocol, SAVED, lock};
 /// How often a process looks for word from another one.
 pub const POLL: Duration = Duration::from_millis(300);
 
+/// How long a command waits for another program that changes the same home.
+const LOCK: Duration = Duration::from_secs(10);
+
 /// How large the log of `serve` gets, in bytes.
 const MOST_SERVED: u64 = 1 << 20;
 
@@ -148,6 +151,9 @@ pub struct Serving {
     /// Links lack a relay, as its address holds a secret.
     #[serde(default)]
     pub relay_left_out: bool,
+    /// Whether it looks at receive grants.
+    #[serde(default)]
+    pub grants: bool,
 }
 
 /// An offer that waits for `approve` or `decline`.
@@ -172,6 +178,9 @@ pub struct Pending {
     /// The paired device whose name the sender has, with another key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_changed: Option<String>,
+    /// Why the receive grant of the sender does not cover this offer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_covered: Option<String>,
 }
 
 /// A wish for the process that runs a transfer: to pause it, or to pause or
@@ -281,7 +290,7 @@ impl Home {
 
     pub fn state(&self) -> Result<Arc<State>> {
         let folder = self.0.join("state");
-        let files = Files::open(&folder)?;
+        let files = Files::open(&folder)?.wait_at_most(LOCK);
         Ok(Arc::new(match self.key_in_store() {
             false => State::new(files),
             true => State::new(SealedState {
@@ -586,6 +595,24 @@ impl Home {
         Ok(std::fs::write(self.word(word, id), "")?)
     }
 
+    /// The file's presence still means that bytes may have arrived, even if
+    /// the optional port was never written or an older sender left it empty.
+    pub fn mark_sent(&self, id: &str, port: Option<u16>) -> Result<()> {
+        if let Some(port) = port
+            && self.say_this("sent", id, &port).is_ok()
+        {
+            return Ok(());
+        }
+        self.say("sent", id)
+    }
+
+    pub fn sent_port(&self, id: &str) -> Option<u16> {
+        self.said_this::<u16>("sent", id)
+            .ok()
+            .flatten()
+            .filter(|p| *p >= 1024)
+    }
+
     /// Whether that word was there. It is gone then.
     pub fn take_word(&self, word: &str, id: &str) -> Result<bool> {
         match std::fs::remove_file(self.word(word, id)) {
@@ -763,7 +790,7 @@ impl Home {
 }
 
 /// A router may show another port in a link.
-fn bound_port(node: &Node) -> Option<u16> {
+pub fn bound_port(node: &Node) -> Option<u16> {
     let sockets = node.endpoint().bound_sockets();
     sockets.iter().find(|s| s.is_ipv4()).map(|s| s.port())
 }
@@ -919,6 +946,7 @@ mod tests {
             addrs: vec![],
             lan_tcp: vec![],
             relay_left_out: false,
+            grants: false,
         })
         .unwrap();
         assert!(home.serving().unwrap().is_some());

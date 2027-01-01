@@ -69,7 +69,9 @@ The normalized events belong to the host. A child that died did not emit a termi
   delivery. The CLI may select by exact path. A **prompt** ID answers just one pending question
   in that home. Expire it after a decision, disconnect or restart. Never substitute a delivery ID.
 - Start once. An offer can lead to decline or one explicit selection from the inspected items.
-  A valid separate grant can supply consent. Progress may repeat. A cancellation request has
+  A valid separate grant can supply consent. A
+  [receive grant](../protocol/extensions/receive-grants.md) does so without a prompt: the event is
+  `accepted_by_grant`, in place of `offered` and `accepted`. Progress may repeat. A cancellation request has
   no terminal meaning. Preserve a confirmed commit if cancel races it. Keep each item's result
   in a partial transfer. A download handed to the browser can only say `received`.
 - End exactly once per attempt. A lost acknowledgement leaves the sender uncertain even if the

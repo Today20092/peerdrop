@@ -646,7 +646,7 @@ fn what_ended_stays_ended_and_counting_brings_nothing_back() {
     };
     let clock = |time| {
         assert!(place.state.peers.try_lock().is_err());
-        let lock = lock_file(&place.at("state"), "grants.lock").unwrap();
+        let lock = lock_file_in(&place.at("state"), "grants.lock").unwrap();
         assert!(matches!(
             lock.try_lock(),
             Err(std::fs::TryLockError::WouldBlock)
@@ -683,6 +683,12 @@ fn the_list_shows_what_was_used_and_what_runs() {
     assert_eq!((details.last_use_ms, details.running), (Some(NOW + 5), 1));
     drop(running);
     assert_eq!(look().1.running, 0);
+
+    // A pause does not hide that one is revoked.
+    place.state.pause_grants(true).unwrap();
+    assert_eq!(look().0, Some(WhyAsked::Paused));
+    place.state.revoke_receiving(&place.peer).unwrap();
+    assert_eq!(look().0, Some(WhyAsked::Revoked));
 
     // One pairing that cannot be read does not hide the list.
     let key = format!("paired-{}", place.peer);

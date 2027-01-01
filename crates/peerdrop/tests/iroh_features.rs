@@ -23,10 +23,20 @@ fn only_receive_grants_bring_the_unstable_part_of_iroh() {
         said.contains(r#"iroh feature "unstable-"#)
     };
     assert!(!uses(&["-p", "peerdrop"]));
-    // GitHub builds the whole workspace. A library-only build can lack other crates offline.
+    // The command turns the experiment on, the libraries do not. GitHub has all
+    // their crates; a library-only build can lack some offline.
     if std::env::var_os("GITHUB_ACTIONS").is_some() {
         assert!(
-            !uses(&["--workspace"]),
+            !uses(&[
+                "-p",
+                "peerdrop",
+                "-p",
+                "peerdrop-sendme",
+                "-p",
+                "peerdrop-localsend",
+                "-p",
+                "peerdrop-wormhole"
+            ]),
             "see cargo tree -e features -i iroh"
         );
     }

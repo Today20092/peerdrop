@@ -17,7 +17,16 @@ impl StateError {
     pub fn new(error: impl std::fmt::Display) -> Self {
         Self(error.to_string())
     }
+
+    /// Whether another process held the store for longer than
+    /// [`Files::wait_at_most`] allows. Nothing was changed.
+    #[must_use]
+    pub fn is_locked(&self) -> bool {
+        self.0 == LOCKED
+    }
 }
+
+const LOCKED: &str = "another program holds the lock of this store";
 
 pub type Result<T> = std::result::Result<T, StateError>;
 
@@ -120,7 +129,7 @@ impl Storage for Memory {
 /// One file per key, in a folder only this user can read.
 #[cfg(not(target_family = "wasm"))]
 #[derive(Debug)]
-pub struct Files(std::path::PathBuf);
+pub struct Files(std::path::PathBuf, Option<std::time::Duration>);
 
 /// How old a half-written value is when no process can still be writing it.
 #[cfg(not(target_family = "wasm"))]
@@ -143,7 +152,16 @@ impl Files {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
-        Ok(Self(dir))
+        Ok(Self(dir, None))
+    }
+
+    /// Gives up on the lock of this store after `time`, with an error that
+    /// [`StateError::is_locked`] tells. Another program can hold it for as long
+    /// as it likes, such as one that is suspended. Without this, a change waits
+    /// for ever.
+    #[must_use]
+    pub fn wait_at_most(self, time: std::time::Duration) -> Self {
+        Self(self.0, Some(time))
     }
 
     fn path(&self, key: &str) -> Result<std::path::PathBuf> {
@@ -155,35 +173,96 @@ impl Files {
     }
 }
 
+/// False if somebody else holds it, which can be only without `wait`.
 #[cfg(windows)]
-fn lock_file(file: &std::fs::File) -> std::io::Result<()> {
-    match file.lock() {
+fn lock_file(file: &std::fs::File, wait: bool) -> std::io::Result<bool> {
+    let locked = match wait {
+        true => file.lock(),
+        false => match file.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(false),
+            Err(std::fs::TryLockError::Error(error)) => Err(error),
+            Ok(()) => Ok(()),
+        },
+    };
+    match locked {
         // shortcut: some network drives have no locks, so there one process
         // has to answer for a store; refuse them if that ever hurts.
         // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_CALL_NOT_IMPLEMENTED
-        Err(error) if matches!(error.raw_os_error(), Some(1 | 50 | 120)) => Ok(()),
-        locked => locked,
+        Err(error) if matches!(error.raw_os_error(), Some(1 | 50 | 120)) => Ok(true),
+        locked => locked.map(|()| true),
     }
 }
 
-/// `File::lock` does not know every Unix, such as Android.
+/// `File::lock` does not know every Unix, such as Android. False if somebody
+/// else holds it, which can be only without `wait`.
 #[cfg(unix)]
-fn lock_file(file: &std::fs::File) -> std::io::Result<()> {
+fn lock_file(file: &std::fs::File, wait: bool) -> std::io::Result<bool> {
     use std::os::fd::AsRawFd;
+    let how = match wait {
+        true => libc::LOCK_EX,
+        false => libc::LOCK_EX | libc::LOCK_NB,
+    };
     loop {
         // SAFETY: the descriptor stays open for the call.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
-            return Ok(());
+        if unsafe { libc::flock(file.as_raw_fd(), how) } == 0 {
+            return Ok(true);
         }
         let error = std::io::Error::last_os_error();
         match error.raw_os_error() {
             Some(libc::EINTR) => {}
+            Some(libc::EWOULDBLOCK) => return Ok(false),
             // shortcut: some network drives have no locks, so there one process
             // has to answer for a store; refuse them if that ever hurts.
-            Some(libc::ENOLCK | libc::ENOSYS | libc::EOPNOTSUPP) => return Ok(()),
+            Some(libc::ENOLCK | libc::ENOSYS | libc::EOPNOTSUPP) => return Ok(true),
             _ => return Err(error),
         }
     }
+}
+
+#[cfg(all(
+    any(feature = "unstable-hold", feature = "unstable-receive-grants"),
+    not(target_family = "wasm")
+))]
+pub(crate) fn lock_file_in(dir: &std::path::Path, name: &str) -> Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    let file = options.write(true).create(true).truncate(false);
+    file.open(dir.join(name)).map_err(StateError::new)
+}
+
+/// The lock of one thing that runs, in any process, or `None` if somebody holds
+/// it. An error on a drive without locks. The system lets go of it after a
+/// crash. Its file may go only once nobody opens that name again: one that is
+/// removed and made anew locks nobody out.
+#[cfg(all(
+    any(feature = "unstable-hold", feature = "unstable-receive-grants"),
+    not(target_family = "wasm")
+))]
+pub(crate) fn slot(dir: &std::path::Path, key: &str) -> Result<Option<std::fs::File>> {
+    let file = lock_file_in(dir, &format!("{key}.lock"))?;
+    #[cfg(windows)]
+    let locked = match file.try_lock() {
+        Ok(()) => true,
+        Err(std::fs::TryLockError::WouldBlock) => false,
+        Err(std::fs::TryLockError::Error(error)) => return Err(StateError::new(error)),
+    };
+    // `File::try_lock` is this, but does not know every Unix, such as Android.
+    #[cfg(unix)]
+    let locked = {
+        use std::os::fd::AsRawFd;
+        loop {
+            // SAFETY: the descriptor stays open for the call.
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                break true;
+            }
+            let error = std::io::Error::last_os_error();
+            match error.kind() {
+                std::io::ErrorKind::Interrupted => {}
+                std::io::ErrorKind::WouldBlock => break false,
+                _ => return Err(StateError::new(error)),
+            }
+        }
+    };
+    Ok(locked.then_some(file))
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -204,7 +283,13 @@ impl Storage for Files {
         let file = options.write(true).create(true).truncate(false);
         let file = file.open(self.0.join("lock")).map_err(StateError::new)?;
         // The system lets go of it when the file is closed, also after a crash.
-        lock_file(&file).map_err(StateError::new)?;
+        let start = std::time::Instant::now();
+        while !lock_file(&file, self.1.is_none()).map_err(StateError::new)? {
+            if self.1.is_some_and(|most| start.elapsed() >= most) {
+                return Err(StateError::new(LOCKED));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         Ok(Box::new(file))
     }
 
@@ -446,6 +531,20 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_gives_up_on_a_lock_that_somebody_keeps() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = Files::open(dir.path()).unwrap();
+        let held = other.exclusive().unwrap();
+        let time = std::time::Duration::from_millis(50);
+        let files = Files::open(dir.path()).unwrap().wait_at_most(time);
+        let start = std::time::Instant::now();
+        assert!(files.exclusive().unwrap_err().is_locked());
+        assert!(start.elapsed() >= time);
+        drop(held);
+        files.exclusive().unwrap();
+    }
 
     #[test]
     fn what_a_crash_left_half_written_goes_once_it_is_old() {

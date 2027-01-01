@@ -19,6 +19,7 @@ macro_rules! eprintln {
 
 mod describe;
 mod doctor;
+mod grant;
 mod home;
 mod keys;
 mod links;
@@ -200,8 +201,12 @@ enum Command {
     /// finds the other one, and it sees who asks. Its person still has to accept
     #[command(subcommand)]
     Pair(pair::PairCommand),
-    /// End a pairing on this side, with what runs on it. A token that the device
-    /// got from you still works after that
+    /// Let one paired device leave files in one folder without a question each
+    /// time. An experiment: nobody has reviewed it
+    #[command(subcommand)]
+    Grant(grant::GrantCommand),
+    /// End a pairing on this side, with its grant and what runs on it. A token that
+    /// the device got from you still works after that
     ///
     /// Example: peerdrop unpair laptop
     Unpair {
@@ -411,6 +416,12 @@ async fn run(cli: Cli) -> Result<Reply> {
 
 async fn dispatch(home: &Home, command: Command) -> Result<Reply> {
     let home = home.clone();
+    // A test has its folders among the temporary ones, which on Windows are
+    // among the settings below the real home folder.
+    #[cfg(debug_assertions)]
+    if let Some(user) = std::env::var_os("PEERDROP_TEST_USER_HOME") {
+        peerdrop::v2::grants::see_home_as(user.into());
+    }
     // These open sockets of their own, on all addresses.
     #[cfg(debug_assertions)]
     if std::env::var_os("PEERDROP_TEST_LOOPBACK").is_some()
@@ -470,6 +481,7 @@ async fn dispatch(home: &Home, command: Command) -> Result<Reply> {
         }
         Command::Decline { id } => serve::answer(&home, &id, serve::Action::Decline).await,
         Command::Pair(command) => pair::run(&home, command).await,
+        Command::Grant(command) => grant::run(&home, command),
         Command::Unpair {
             peer,
             revoke_tokens,
@@ -741,6 +753,17 @@ mod tests {
             assert!(listed.contains(&json!(format!("./{folder}"))), "{folder}");
             assert!(body.contains("Done when"));
         }
+    }
+
+    /// §11.3 alone says that a paired device is always asked about, and that
+    /// unpairing takes no grant back.
+    #[test]
+    fn the_specification_knows_of_grants_before_the_command_has_them() {
+        let text = page("docs/protocol/peerdrop-v2.md");
+        let pairing = text.split("\n### 11.3 ").nth(1).unwrap();
+        let pairing = pairing.split("\n### ").next().unwrap();
+        assert!(pairing.contains("**receive grant** (§11.13)"));
+        assert!(text.contains("\n### 11.13 Files without a question: receive grants\n"));
     }
 
     /// `docs/README.md` leads to every document, and to nothing that is gone.

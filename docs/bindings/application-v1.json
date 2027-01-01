@@ -40,6 +40,7 @@
     "started": ["job", "attempt", "peer", "delivery"],
     "offered": ["prompt", "items"],
     "accepted": ["prompt", "selected"],
+    "accepted_by_grant": ["items"],
     "progress": ["item", "bytes"],
     "cancel_requested": [],
     "committed": ["item"],

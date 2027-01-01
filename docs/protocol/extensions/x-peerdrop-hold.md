@@ -413,6 +413,10 @@ Writing it showed two things that an app couldn't get from the public library. B
 feature `unstable-hold`: `Node::connect_paired_with` reaches a paired device with experiments listed, and
 `State::hold_free` measures the disk for `Host::hold_free`.
 
+If several programs use one holder store, all of them need a version with the lock for each upload
+([#557](https://github.com/Today20092/peerdrop/issues/557)): an older one does not know it, and can still
+spoil an upload of another.
+
 ## Identity and sealing
 
 Give the original delivery an opaque ID before reading the file. Use the original

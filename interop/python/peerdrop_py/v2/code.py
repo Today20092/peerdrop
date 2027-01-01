@@ -76,6 +76,28 @@ else:
         fcntl.flock(fd, fcntl.LOCK_UN)
 
 
+def claim(file: Path) -> int | None:
+    """Locks `file` until `release`, or None if somebody has it, in any process. Raises OSError on a drive
+    without locks. The system frees it if this process dies."""
+    fd = os.open(file, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        _try_lock(fd)
+    except (BlockingIOError, PermissionError):
+        os.close(fd)
+        return None
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def release(fd: int):
+    try:
+        _unlock(fd)
+    finally:
+        os.close(fd)
+
+
 class Lock:
     """Held around each step that reads and changes records of one home, by one thread of one process.
     The system frees it if that process dies. One for the whole home: with one for each folder, two
