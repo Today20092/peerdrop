@@ -106,9 +106,10 @@ class Fetch:
         except (EOFError, iroh.IrohError):
             reason = "not_received"
         finally:
-            self._running -= 1
             if not self.over:
                 self.outboard_file.write_bytes(self.outboard)
+        if not reason:  # one that broke counts until `again` wants its rest, or the file looks whole
+            self._running -= 1
         return reason and (range_, upto, reason)
 
     def again(self, range_, upto, reason):
@@ -119,6 +120,7 @@ class Fetch:
         if self._failed[start] == 2:
             raise ItemFailed(reason)
         self._want.append((start, range_[1]))
+        self._running -= 1
 
     def sync(self):
         with open(self.partial, "r+b") as f:

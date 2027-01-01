@@ -73,6 +73,15 @@ impl Tls {
         ))))
     }
 
+    /// For another server with the same certificate, also once it is renewed.
+    pub(super) fn config(&self) -> Option<rustls::ServerConfig> {
+        match self {
+            Self::None => None,
+            Self::Files(acceptor) => Some(acceptor.config().as_ref().clone()),
+            Self::Acme(_, config) => Some(config.as_ref().clone()),
+        }
+    }
+
     async fn accept(&self, stream: TcpStream) -> Option<MaybeTlsStream> {
         match self {
             Self::None => Some(MaybeTlsStream::Plain(stream)),

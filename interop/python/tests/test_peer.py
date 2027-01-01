@@ -3,13 +3,14 @@
 import asyncio
 import ipaddress
 import os
+import time
 
 import pytest
 from blake3 import blake3
 from conftest import OWN
 from iroh import iroh_ffi as iroh
 from peerdrop_py import rules
-from peerdrop_py.peer import AskPerson, Control, Declined, Peer
+from peerdrop_py.peer import AskPerson, Control, Declined, Peer, to_disk
 
 
 def tree(folder):
@@ -53,6 +54,25 @@ def run(coroutine):
 
 def statuses(out):
     return {r["status"] for r in out["items"]}
+
+
+def refuse_a_sync(monkeypatch, inbox, meanwhile=None) -> list:
+    """The disk refuses to save the first unfinished file, and says yes from then on. `meanwhile` runs
+    in the event loop before the refusal."""
+    loop, fsync, refused = asyncio.get_running_loop(), os.fsync, []
+
+    def refuses(fd):
+        parts = [p for p in (inbox / rules.PARTIALS).glob("*.part") if "-tree" not in p.name]
+        if not refused and any(os.path.samestat(os.fstat(fd), p.stat()) for p in parts):
+            refused.append(True)
+            if meanwhile:
+                loop.call_soon_threadsafe(meanwhile)
+                time.sleep(0.5)
+            raise OSError("bad disk")
+        fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", refuses)
+    return refused
 
 
 def test_the_peers_of_these_tests_listen_on_this_computer_only(tmp_path):
@@ -261,6 +281,50 @@ def test_resume_and_damaged_partial(tmp_path):
                 assert (into / file.name).read_bytes() == file.read_bytes()
 
     run(go())
+
+
+def test_a_lost_connection_hides_no_refused_save(tmp_path, monkeypatch):
+    """The disk may say yes the second time, and the bytes are gone all the same."""
+    real, conns = Peer._take_files, []
+
+    async def take_files(self, conn, inc):
+        conns.append(conn)
+        return await real(self, conn, inc)
+
+    monkeypatch.setattr(Peer, "_take_files", take_files)
+
+    async def go():
+        async with Pair(tmp_path) as p:
+            into, file = tmp_path / "in", tmp_path / "file.bin"
+            file.write_bytes(os.urandom(200_000))
+            refused = refuse_a_sync(monkeypatch, into, lambda: conns[0].close(0, b""))
+            link = p.a.issue("push", into)
+            try:
+                out = await p.b.push(link, [file], delivery="d")
+            except rules.Lost:
+                out = await p.b.push(link, [file], delivery="d")
+            assert refused and len(conns) == 2 and statuses(out) == {"saved"}
+            assert out["resumed"] == {"1": 0}
+            assert (into / file.name).read_bytes() == file.read_bytes()
+
+    run(go())
+
+
+def test_the_end_of_the_program_hides_no_refused_save(tmp_path):
+    partial = tmp_path / "file.part"
+    partial.write_bytes(b"x")
+
+    def refuses():
+        time.sleep(0.3)
+        raise OSError("bad disk")
+
+    async def go():
+        saving = asyncio.create_task(to_disk(refuses, partial))
+        await asyncio.sleep(0.1)
+        assert not saving.done()
+
+    run(go())
+    assert not partial.exists()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows takes the rights from the folder")

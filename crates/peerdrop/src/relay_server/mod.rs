@@ -40,6 +40,22 @@
 //! For restart continuity, [save](Usage::save) the count periodically and on
 //! shutdown, then [load](Usage::load) it before starting the next relay.
 //!
+//! # Address discovery
+//!
+//! With a UDP socket in [`Config::address_discovery`] the relay also tells
+//! devices the address they are seen from (QUIC address discovery), which helps
+//! them find a direct path. Devices ask on UDP port 7842 of the relay's name
+//! and on no other. Every address that can reach the socket gets an answer,
+//! even with [`Access::Check`]. An answer holds only the asker's own address.
+//!
+//! The datagrams count toward the total rate and the cap. They get at most
+//! 16 KiB/s of the rate, after a burst of 256 KiB, and one twentieth of the
+//! cap, divided by the days of its period. Once a day's share is used up,
+//! discovery pauses until midnight UTC and the relay goes on. Its connections
+//! have limits of their own, as many as the relay's. A sender proves its
+//! address before the relay keeps anything about it or sends it more than it
+//! sent.
+//!
 //! Run `cargo test -p peerdrop --features relay-server --test relay_server`
 //! to exercise this interface with local clients.
 //!
@@ -68,6 +84,7 @@
 //! }
 //! ```
 
+mod discovery;
 mod front;
 mod limits;
 mod rendezvous;
@@ -89,6 +106,8 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
+pub use self::discovery::AddressDiscovery;
+use self::discovery::{Discovery, Door};
 use self::front::Front;
 pub use self::limits::{Period, Usage};
 pub use self::server::Tls;
@@ -245,6 +264,8 @@ pub struct Config {
     /// Whether it holds hints for spoken codes of strangers (§11.12), in memory
     /// only. An experiment without an outside review. Off by default.
     pub rendezvous: bool,
+    /// Off by default. Answers address discovery on this socket. Needs TLS.
+    pub address_discovery: Option<std::net::UdpSocket>,
 }
 
 impl Config {
@@ -262,6 +283,7 @@ impl Config {
             )),
             directory: None,
             rendezvous: false,
+            address_discovery: None,
         }
     }
 
@@ -309,6 +331,10 @@ impl Config {
         let rendezvous = self
             .rendezvous
             .then(|| Arc::new(rendezvous::Rendezvous::new()));
+        let discovery = self
+            .address_discovery
+            .map(|socket| Discovery::start(socket, &self.tls, front.clone(), limits.total_rate))
+            .transpose()?;
         let server = Arc::new(server::Server {
             relay: service.clone(),
             admissions: admissions.clone(),
@@ -320,16 +346,28 @@ impl Config {
         let relay = Relay {
             service: service.clone(),
             front: front.clone(),
+            discovery: discovery.as_ref().map(|it| it.door.clone()),
             metrics,
             rendezvous,
             stop,
         };
         tokio::spawn(async move {
             let mut tasks = JoinSet::new();
+            let discover = async {
+                if let Some(discovery) = &discovery {
+                    discovery.run().await;
+                }
+                // The relay goes on without it.
+                std::future::pending::<()>().await;
+            };
             tokio::select! {
                 _ = stopped.changed() => {}
                 _ = front.run(listener, &mut tasks, move |stream, from, incoming| server.clone().handle(stream, from, incoming)) => {}
                 _ = admissions.recheck(&service) => {}
+                _ = discover => {}
+            }
+            if let Some(discovery) = discovery {
+                discovery.stop().await;
             }
             let _ = tokio::time::timeout(Duration::from_secs(5), service.shutdown()).await;
             tasks.shutdown().await;
@@ -343,6 +381,7 @@ impl Config {
 pub struct Relay {
     service: RelayService,
     front: Arc<Front>,
+    discovery: Option<Arc<Door>>,
     metrics: Arc<Metrics>,
     rendezvous: Option<Arc<rendezvous::Rendezvous>>,
     stop: watch::Sender<()>,
@@ -380,6 +419,11 @@ impl Relay {
     /// Open connections including handshakes.
     pub fn connections(&self) -> usize {
         self.front.places.count()
+    }
+
+    /// What address discovery does now. `None`: it is off.
+    pub fn address_discovery(&self) -> Option<AddressDiscovery> {
+        self.discovery.as_ref().map(|door| door.state())
     }
 
     /// Total relay connections admitted since startup.

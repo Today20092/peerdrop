@@ -17,7 +17,7 @@ features = ["relay-server"]
 [features]
 relay-server = [
     "dep:http", "dep:http-body-util", "dep:hyper", "hyper-util/tokio", "dep:iroh-relay",
-    "dep:rustls", "dep:tokio-rustls", "dep:tokio-rustls-acme",
+    "dep:noq", "dep:rustls", "dep:tokio-rustls", "dep:tokio-rustls-acme",
 ]
 # An experiment without an outside review: QUIC on the local network without an iroh endpoint.
 lan-quic = ["dep:noq", "dep:rcgen", "dep:rustls", "dep:webpki"]
@@ -72,7 +72,7 @@ tracing = "0.1.44"
 netdev = { version = "0.48.1", default-features = false }
 rustls-pki-types = "1"
 tokio = { workspace = true, features = ["rt", "time", "fs", "net"] }
-# The experimental bindings `lan-quic` and `lan-tcp`. The versions that iroh uses, so nothing is built twice.
+# The experimental bindings `lan-quic` and `lan-tcp`, and the relay's address discovery. The versions that iroh uses, so nothing is built twice.
 noq = { version = "1.6", default-features = false, features = ["runtime-tokio", "rustls", "ring"], optional = true }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
@@ -113,6 +113,10 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.101", features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+[[test]]
+name = "relay_discovery"
+required-features = ["relay-server"]
 
 [[test]]
 name = "relay_server"
