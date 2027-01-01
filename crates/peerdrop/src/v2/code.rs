@@ -566,21 +566,21 @@ mod tests {
     #[test]
     fn a_code_that_ran_out_unused_keeps_no_password() {
         let state = State::new(Memory::default());
-        let code = open(&state, Duration::from_millis(300));
+        let slot = open(&state, MINUTE).slot();
         made(&state);
-        std::thread::sleep(Duration::from_millis(400));
-        assert!(state.admit(code.slot()).unwrap().is_none(), "it is over");
-        let record = kept(&state, code.slot());
-        assert!(record.password.is_none(), "w outlives its code");
+        let mut expired = kept(&state, slot);
+        assert!(expired.password.is_some());
+        expired.expires_ms = 0;
+        state.put(&slot_key(slot), &expired).unwrap();
+        assert!(state.admit(slot).unwrap().is_none(), "it is over");
+        assert!(kept(&state, slot).password.is_none(), "w outlives its code");
 
         // Also if nobody tries it, once this side makes another.
-        let code = open(&state, Duration::from_millis(300));
-        made(&state);
-        std::thread::sleep(Duration::from_millis(400));
-        let next = open(&state, MINUTE);
-        let record: Option<Slot> = state.get(&slot_key(code.slot())).unwrap();
-        let gone = record.is_none_or(|record| record.password.is_none());
-        assert!(gone || next.slot() == code.slot(), "w outlives its code");
+        state.put(&slot_key(slot), &expired).unwrap();
+        state
+            .open_code(FOR, MINUTE, &HashSet::from([slot]))
+            .unwrap();
+        assert!(kept(&state, slot).password.is_none(), "w outlives its code");
     }
 
     /// The thread that makes `w` comes late to a code that another process
