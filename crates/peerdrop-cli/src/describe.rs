@@ -27,8 +27,7 @@ const SAVED_UNLISTED: (&str, &str) = (
     "saved_unlisted",
     "how many saved items have no path in this reply's saved list, if any",
 );
-const STOP_HEARD: &str =
-    "whether the transfer accepted the request. Its final reply says how it ended";
+const STOP_HEARD: &str = "whether the transfer accepted the request, including between attempts. Its final reply says how it ended";
 const STOP_ITEMS: &str =
     "the items requested with --item. Check the transfer's final reply for each result";
 
