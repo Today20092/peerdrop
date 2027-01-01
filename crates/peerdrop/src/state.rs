@@ -60,8 +60,11 @@ pub trait Storage: Send + Sync + 'static {
     /// Keeps every other process that uses this store out, until what it
     /// returns is dropped. Held for a moment, while a record is read, changed
     /// and written. A store that several processes open has to do this, or one
-    /// change can undo another. By default nothing is locked.
-    #[cfg(any(feature = "unstable-hold", feature = "unstable-receive-grants"))]
+    /// change can undo another, and a spoken code gets more than its three
+    /// guesses (v2 §11.2). By default nothing is locked, and then one process
+    /// must answer for the store. A store that wraps another one has to pass
+    /// this on, or it gets that default. Called again before the first is
+    /// dropped, it may wait for ever.
     fn exclusive(&self) -> Result<Box<dyn std::any::Any>> {
         Ok(Box::new(()))
     }
@@ -152,10 +155,7 @@ impl Files {
     }
 }
 
-#[cfg(all(
-    any(feature = "unstable-hold", feature = "unstable-receive-grants"),
-    windows
-))]
+#[cfg(windows)]
 fn lock_file(file: &std::fs::File) -> std::io::Result<()> {
     match file.lock() {
         // shortcut: some network drives have no locks, so there one process
@@ -167,10 +167,7 @@ fn lock_file(file: &std::fs::File) -> std::io::Result<()> {
 }
 
 /// `File::lock` does not know every Unix, such as Android.
-#[cfg(all(
-    any(feature = "unstable-hold", feature = "unstable-receive-grants"),
-    unix
-))]
+#[cfg(unix)]
 fn lock_file(file: &std::fs::File) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     loop {
@@ -201,7 +198,6 @@ impl Storage for Files {
         Some(self.0.clone())
     }
 
-    #[cfg(any(feature = "unstable-hold", feature = "unstable-receive-grants"))]
     fn exclusive(&self) -> Result<Box<dyn std::any::Any>> {
         let mut options = std::fs::OpenOptions::new();
         // Always this one file: one that is replaced locks nobody out.
@@ -468,7 +464,8 @@ mod tests {
         assert_eq!(files.load("kept").unwrap().as_deref(), Some("1"));
     }
 
-    /// The lock file belongs to two experiments, so nobody else gets one.
+    /// Spoken codes lock the store in every build, pairing only with one of two
+    /// other experiments.
     #[test]
     fn only_an_experiment_locks_the_store_between_processes() {
         let dir = tempfile::tempdir().unwrap();

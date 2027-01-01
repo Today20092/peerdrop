@@ -257,6 +257,14 @@ jobs:
           # A renamed or skipped test exits 0 too.
           grep -q "1 passed" rust.log
           grep -q "1 passed" py.log
+      # Every other job builds with all features.
+      - name: A build without receive grants asks as always
+        if: matrix.model == 'permission'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p peerdrop --test v2_grants a_build_without_the_experiment_asks_as_always | tee plain.log
+          grep -q "1 passed" plain.log
 
   check-python:
     needs: [changes]

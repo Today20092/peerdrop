@@ -287,10 +287,10 @@ export class Opfs {
         }
       });
       store.#log = new Log(logs);
-      // Full storage refuses this too. What is there from before proves that the browser keeps files,
-      // and only the page that shows them lets the person make room.
+      // What is there from before proves that the browser keeps files. Only the page that shows
+      // them lets the person download them, or make room in full storage.
       await probe(store.#folder).catch((error) => {
-        if (error.name !== "QuotaExceededError" || !store.#log.values.size) throw error;
+        if (!store.#log.values.size) throw error;
       });
       store.#lost = lost;
       store.#kept = kept;
@@ -308,9 +308,14 @@ export class Opfs {
     for await (const name of this.#folder.keys()) if (!LOGS.includes(name)) names.add(name);
     for (const name of names) {
       if (this.#log.files.has(name)) continue;
-      const { lastModified } = await this.file(name);
-      if (Date.now() - lastModified > PART_AGE_MS) await this.#folder.removeEntry(name);
-      else this.#parts.add(name);
+      try {
+        const { lastModified } = await this.file(name);
+        if (Date.now() - lastModified > PART_AGE_MS) {
+          await this.#folder.removeEntry(name);
+          continue;
+        }
+      } catch {} // One unfinished file that cannot be read must not hide the whole ones.
+      this.#parts.add(name);
     }
     for (const [name, about] of this.#log.files) {
       if (!about.folder && !names.has(name)) this.#log.change({ file: name });

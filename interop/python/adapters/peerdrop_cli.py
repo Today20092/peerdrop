@@ -38,7 +38,7 @@ class Adapter:
 
     async def start(self, *args, stdin=subprocess.DEVNULL):
         process = await asyncio.create_subprocess_exec(
-            self.program, *args, "--home", self.home, stdin=stdin, stdout=subprocess.PIPE
+            self.program, *args, "--home", self.home, stdin=stdin, stdout=subprocess.PIPE, limit=1 << 20
         )
         self.running.add(process)
         return process

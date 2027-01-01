@@ -1175,7 +1175,7 @@ session greeting (§11.8, §11.12). See [how to choose an app name](../extension
 
 ### 11.2 Meeting by code: `x-short-code` and `x-pake-pair`
 
-Two people say a short code to each other, and their devices prove to each other that both know it. `x-short-code` then lets the one device send to the other, once: only the first `offer` of the session counts as invited by the code, in a session of either kind (§4.2) and also if it is declined. The acceptor treats each later one as a stranger's. `x-pake-pair` is for pairing (§11.3). Both share the exchange below.
+Two people say a short code to each other, and their devices prove to each other that both know it. `x-short-code` then lets the device that typed the code (the initiator) send to the one that showed it, once. The code invites no `offer` the other way. Only the first `offer` of the initiator in the session counts as invited by the code, in a session of either kind (§4.2) and also if it is declined. The acceptor treats each later one as a stranger's. `x-pake-pair` is for pairing (§11.3). Both share the exchange below.
 
 **Nobody outside this project has reviewed this cryptography.** It stays off by default. Before it is on by default, several AI models from different companies review it, each on its own ([#169](https://github.com/Today20092/peerdrop/issues/169)). An implementation MUST keep it behind a switch that a person turns on, and MUST NOT call it reviewed, proven or safe.
 
@@ -1225,11 +1225,11 @@ With `x-pake-pair` it goes on as in §11.3. With `x-short-code` the session goes
 
 **Guesses.** Each exchange lets the other side test one code. So both sides count, and store the count durably **before** they go on:
 
-1. The acceptor counts a guess when step 1 arrives, before it computes or answers anything, in one atomic step over all its connections. **A code has three guesses, for all peers together**, and an exchange that breaks off has used one. A fourth is declined.
-2. The acceptor marks the code as used in one atomic step after `cA` passed and before it sends `cB`. Of two peers that knew the code, one gets in. A code works once, also if the transfer after it fails.
-3. The initiator sends at most three shares for one code, to whomever, and none after it worked once.
-4. A code has an end: 10 minutes is recommended, an hour is the most. It is checked at step 1 and again at rule 2.
-5. All this holds after a restart. An acceptor that cannot store a count declines. It keeps `w`, not the code, as it keeps a private key, and deletes it once no further exchange may start.
+1. The acceptor counts a guess when step 1 arrives, before it computes or answers anything, in one atomic step over all its connections and over all processes that share its store. Where a store cannot lock out other processes, one process answers for it: no other may open, try or use its codes. **A code has three guesses, for all peers together**, and an exchange that breaks off has used one. A fourth is declined.
+2. The acceptor marks the code as used in one such atomic step after `cA` passed and before it sends `cB`. Of two peers that knew the code, one gets in. A code works once, also if the transfer after it fails.
+3. The initiator sends at most three shares for one code and purpose (`x-short-code` or `x-pake-pair`), to whomever, and none for that purpose after it worked once. It counts by `w`, which differs between the two, over the same processes as in rule 1.
+4. A code has an end: 10 minutes is recommended, an hour is the most. It is checked at step 1 and again at rule 2, with the clock of the device that showed the code, because the time has to survive a restart. A clock that is set back makes the code work for longer. Its three guesses and its one use still hold.
+5. All this holds after a restart. An acceptor that cannot store a count declines. It keeps `w`, not the code, as it keeps a private key, and deletes it once no further exchange may start. When only the time ran out, that is as soon as it meets the record again: at a guess, or when it makes another code.
 6. A slot stays taken until the end of its code, also when that is used or exhausted. A peer picks a free slot at random, and not one that another peer shows. With none free, it makes no code.
 
 Anyone who can reach the acceptor can use up the three guesses. That stops the meeting and lets nobody in. The people make a new code.
@@ -1238,7 +1238,7 @@ Anyone who can reach the acceptor can use up the three guesses. That stops the m
 
 With the [draft TCP binding](extensions/lan-bindings.md#5-where-a-peer-listens) on, the acceptor can also announce its TCP port in the same record. The slot and the proof of the code stay the same.
 
-**Names.** Until step 4 is over, no side shows or sends a label: not in `hello` (§4.1), and not in a `profile` to a peer that asks meanwhile.
+**Names.** Until step 4 is over, no side sends a label on this connection, also not in `hello` (§4.1). A code changes nothing about who gets a `profile`: a `probe` comes on a connection of its own, and §10.2 decides the answer. A peer MAY hide from strangers while it shows a code.
 
 **The number that people compare** belongs to one session, unlike a fingerprint (§8.1). It comes from `Ke`, after both MACs passed. Never from `K`, `Ka`, `KcA` or `KcB`: RFC 9382 keeps these for the confirmation.
 
@@ -1277,11 +1277,11 @@ The [draft TCP binding](extensions/lan-bindings.md#5-where-a-peer-listens) adds 
 
 **A link with a secret.** The acceptor MAY put a secret of its own in the link that it shows (§10.1), such as one that works once. The initiator's `x-pair` then proves it, as an `offer` proves a token (§8.3): `auth` holds `token_id` and `mac`, with `operation` `"x-pair"`, stream number `0` and an empty `transfer_id`. The secret is never sent. A proof of the wrong form proves nothing, and is not malformed. The acceptor checks the `mac` against the secrets it gave out; a secret is no grant (§8.4), and opens no folder. An acceptor without a person, such as an always-on device, SHOULD take a pairing by QR code only with such a proof, and SHOULD then forget the secret. By code, `x-pair` carries no `auth`.
 
-**A no.** In place of `x-pair`, either side sends `decline` without `transfer_id`. `"user_declined"` is a person's no, also for numbers that differ. The side that hears it closes with code `0`, and nothing is stored. While a person thinks, their device keeps listening: a `decline` or a lost connection ends the question. Waiting for a person takes as long as for an answer to an offer (§3.4). After it, the acceptor sends `decline` with `"no_answer"`, and an initiator closes with code `0`. Any other message is malformed.
+**A no.** In place of `x-pair`, either side sends `decline` without `transfer_id`. `"user_declined"` is a person's no, also for numbers that differ. The side that hears it closes with code `0`, and nothing is stored. While the acceptor's person thinks, their device keeps listening: a `decline` or a lost connection ends the question. The initiator MAY read only after its own person's yes, as nobody is asked on the other side before that. If the connection is lost by then, it stores nothing. Waiting for a person takes as long as for an answer to an offer (§3.4). After it, the acceptor sends `decline` with `"no_answer"`, and an initiator closes with code `0`. Any other message is malformed.
 
 **Half a pairing.** If the last `x-pair` is lost, only the acceptor has stored the peer. That is harmless: each side answers only for what it trusts itself, and the other one can do no more than ask. Pairing again completes it. Two people who start at the same time, each from their own device, run two pairings on two connections. Both end with the same two records.
 
-**What a device stores** for each peer: the full `peer_id`, a label, the state `paired` or `revoked`, when each began, and where the peer was. The label is the person's choice, or else the name in `x-pair`, cleaned as in §4.1. No two paired peers have the same label, compared without capitals. Of two pairings that want one label at the same time, one gets it: check and store in one atomic step.
+**What a device stores** for each peer: the full `peer_id`, a label, the state `paired` or `revoked`, when each began, and where the peer was. The label is the person's choice, or else the name in `x-pair`, cleaned as in §4.1. No two paired peers have the same label, compared in small letters and in no other way: names that only look alike, or write the same letters in another Unicode form, count as different and get no warning. No access depends on a label. Of two pairings that want one label at the same time, one gets it: check and store in one atomic step.
 
 **A key that changed.** Trust belongs to the `peer_id` and never moves to another one. When a peer with another `peer_id` has the name of a paired one, its device was set up anew, or somebody pretends to be it. Then:
 
@@ -1917,7 +1917,7 @@ R stores the private key and exact signed permission together in owner-only stor
 
 A fast clock can irreversibly end a permission. Correcting the clock cannot restore access. S still has an open send without R’s final result. Retire a permission whose private key is lost. A replacement needs continuing consent, a new id and a fresh placement. There is no escrow. Anyone with the private key can open copies under that permission.
 
-Exclude R’s permissions, keys and results and S’s unfinished placement records from backups where possible. On a detected restore, R invalidates restored permissions, removes the keys and requires fresh consent. S abandons unfinished placements, discards their secrets and requests `stop`. Do not resume or reissue evidence from uncertain state. An undetected rollback can revive a revoked key, lose a result or cause S to reuse abandoned sealing state.
+Exclude R’s permissions, keys and results and S’s unfinished placement records from backups where possible. On a detected restore, R invalidates restored permissions, removes the keys and requires fresh consent. S abandons unfinished placements, discards their secrets and requests `stop`. Do not resume or reissue evidence from uncertain state. The library doesn't detect that a store was restored or copied. The app has to, and then says so to the library before it does anything else with the store. Two devices that run on copies of one store can each sign a result for the same pair. An undetected rollback can revive a revoked key, lose a result or cause S to reuse abandoned sealing state.
 
 #### Before reserve
 
@@ -2104,7 +2104,7 @@ A reply repeats `op`, `hold_id` and `sender`. Without a reply R let H do nothing
 3. It verifies the placement and looks up the pair (S, `hold_id`), as under "At R" above. A permission without a `seal_key`, a mismatch or a conflict with what it has gets no reply and changes nothing. A stored result is the reply, letter by letter.
 4. If an attempt at this placement runs: `later`.
 5. If its records and its disk prove that it saved the file of this placement (§9.3), it signs `saved`. This needs no clock, no live permission and no private key.
-6. If it doesn't know the time, the deadline is not later than now, the permission doesn't cover the placement now, or its person ended the trust in S: no reply.
+6. If it doesn't know the time (also a clock that shows a time before the one that it stores under "What R keeps" below), the deadline is not later than now, the permission doesn't cover the placement now, or its person ended the trust in S: no reply.
 7. If S reached the limit of placements in an hour (below): `later`.
 8. If the permission is not live in its records, or its private key is gone: it signs `withdrawn`.
 9. If another of its limits for S is reached: `later`.
@@ -2149,11 +2149,17 @@ S checks the result against its own record, and stores it. H's word alone never 
 | Open questions to the app | 1 | Declines the offer with `busy` |
 | Placements that got `ready` and have no result. One stops counting after 15 minutes without a new byte | 8 | `later` |
 | Placements that reach step 7, each counted once in the hour that starts with the first | 60 | `later` |
-| `declined` within 24 hours | 3 | `later` for 24 hours after the last one, also after a restart |
+| `declined` within 24 hours. One that lies more than 10 minutes ahead is from a wrong clock and doesn't count | 3 | `later` for 24 hours after the last one, also after a restart |
 
 For all H that its person doesn't know: 60 `present` from one address in an hour, counted as for `reserve`. The limits of §9.1 on sessions hold as well.
 
-**What R keeps.** For each placement that it bound: the digests that bind it, the original ids, the digest M of the file, its deadline and the result. No name, path or key. It deletes the record 30 days after the deadline, once it knows the time: when it starts, and when it binds another placement, but then at most once an hour. It may keep one longer, and as long as it does, it never binds or signs the pair again. If it signs `withdrawn` or `declined` after an attempt broke off, it forgets the segment digests at once. The partial file of that attempt stays until the usual cleanup of partials (§9.2, rule 6), because a direct transfer of S may still resume from it.
+While a permission for `any` is live and the route policy is `auto`, every stranger passes step 1. All that come over a relay share one address. So one stranger can use up the 60, and for the rest of that hour every unknown holder over a relay gets `later`. A reply in place of none also tells a stranger that `any` is on.
+
+**Several processes on one store.** What is stored holds for all of them: one result for a pair, the count of `declined`, permissions and keys, each changed under the lock of the store. The other limits above, the running attempt of step 4 and the count for an address are in memory. Each process has its own, and they start again at zero with it. A store without such a lock needs one process that answers for it.
+
+The 15 minutes without a new byte may be counted with the clock of the device or with one that nobody can set. A clock that is set can make them shorter or longer.
+
+**What R keeps.** For each placement that it bound: the digests that bind it, the original ids, the digest M of the file, its deadline and the result. No name, path or key. It deletes the record 30 days after the deadline, once it knows the time: when it starts, and when it binds another placement, but then at most once an hour. It may keep one longer, and as long as it does, it never binds or signs the pair again. **A clock that ran ahead must not open a pair again.** So in the same locked step, and before the records go, R stores the latest deadline among those that it forgets. This time never moves back. A clock that shows less counts as unknown in step 6, and so does any clock while R can't read the stored time. A record that went while the clock was right never causes this. A sender that signs a new proof for the same pair after the record went can still get a second result, and misleads only itself. If it signs `withdrawn` or `declined` after an attempt broke off, it forgets the segment digests at once. The partial file of that attempt stays until the usual cleanup of partials (§9.2, rule 6), because a direct transfer of S may still resume from it.
 
 **What a signature doesn't hide.** A permission shows any reader that this recipient lets this sender use a holder. A result shows how a file ended. H can show anyone the permission, proof and placement fields. They can verify that S prepared a sealed file of this exact size for R. The result is also publicly verifiable.
 

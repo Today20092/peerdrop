@@ -1,6 +1,8 @@
 //! Receive grants (`docs/protocol/extensions/receive-grants.md`) between two
 //! real peers: when nobody is asked, and that everything else asks as always.
 //! `receive-grants.json` has the decisions one by one.
+// The experiment's tests substitute a home folder and network paths in debug builds.
+#![cfg(any(debug_assertions, not(feature = "unstable-receive-grants")))]
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -263,6 +265,30 @@ mod with_the_experiment {
             assert_eq!(details(&receiver).deliveries, 1, "{how}");
             until("it runs no more", || details(&receiver).running == 0).await;
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_journal_returns_the_use_without_announcing_acceptance() {
+        let (receiver, sender, link) = allowed().await;
+        // Make the delivery record unreadable between the offer and the journal write.
+        let hash = blake3::hash(format!("{}\0d", sender.id()).as_bytes());
+        let key = format!("got-{}", &hash.to_hex()[..32]);
+        let broken = key.clone();
+        let fail = move |files: &Files| files.save(&broken, "{").unwrap();
+        *receiver.host.then.lock().unwrap() = Some(("granted-", Box::new(fail)));
+        let _ = send(&sender, &link, "d", ("a", b"hi"), false).await;
+        assert!(receiver.host.then.lock().unwrap().is_none());
+        assert_eq!((asked(&receiver), granted(&receiver)), (0, 0));
+        assert!(receiver.files().is_empty());
+        until("the use is given back", || {
+            details(&receiver).deliveries == 0
+        })
+        .await;
+
+        let store = Files::open(receiver.home().join("state")).unwrap();
+        store.remove(&key).unwrap();
+        saved(send(&sender, &link, "d", ("a", b"hi"), false).await);
+        assert_eq!((granted(&receiver), details(&receiver).deliveries), (1, 1));
     }
 
     /// The last look before `accept` (G6).

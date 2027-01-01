@@ -65,6 +65,13 @@ fn key(peer: &str) -> String {
     format!("paired-{peer}")
 }
 
+/// `peer` as every record and connection spells it. An app may have it in
+/// base32, which iroh reads too.
+pub(super) fn usual(peer: &str) -> std::result::Result<String, Error> {
+    let id: iroh::EndpointId = peer.parse().map_err(|_| Error::Unexpected)?;
+    Ok(id.to_string())
+}
+
 pub(super) fn grant_key(peer: &str) -> String {
     format!("grant-{peer}")
 }
@@ -134,6 +141,14 @@ impl State {
     /// too, if the peer should get nothing any more.
     pub fn unpair(&self, peer: &str) -> Result<bool> {
         let _peers = self.alone()?;
+        if let Ok(id) = usual(peer)
+            && id != peer
+        {
+            // Older versions stored the spelling the app supplied.
+            let current = self.revoke_peer(&id)?;
+            let old = self.revoke_peer(peer)?;
+            return Ok(current || old);
+        }
         self.revoke_peer(peer)
     }
 
@@ -203,7 +218,7 @@ impl State {
         paired_ms: u64,
     ) -> std::result::Result<PairedPeer, Error> {
         let _peers = self.alone()?;
-        if let Some(known) = self.paired(&link.peer)? {
+        if let Some(known) = self.paired(&usual(&link.peer)?)? {
             return Ok(known);
         }
         let how = PairAs {
@@ -221,8 +236,7 @@ impl State {
         how: &PairAs,
         paired_ms: u64,
     ) -> std::result::Result<PairedPeer, Error> {
-        let peer = link.peer.clone();
-        let _: iroh::EndpointId = peer.parse().map_err(|_| Error::Unexpected)?;
+        let peer = usual(&link.peer)?;
         let label = self.label_for(&peer, claims, how.label.as_deref())?;
         if let Some(other) = self.key_changed(&label, &peer)? {
             if how.replace.as_deref() != Some(other.peer.as_str()) {
@@ -237,6 +251,7 @@ impl State {
             paired_ms,
             revoked_ms: None,
             link: link::expose(&Link {
+                peer: peer.clone(),
                 token: None,
                 ..link
             }),
@@ -308,6 +323,33 @@ mod tests {
         // Again, as when the app moves its contacts twice: nothing changes.
         let again = state.import_paired(link, "Other", 2_000).unwrap();
         assert_eq!(again, paired);
+
+        // Nor if the app has the id in base32.
+        let base32 = |id: &str| {
+            let id: iroh::EndpointId = id.parse().unwrap();
+            data_encoding::BASE32_NOPAD.encode(id.as_bytes())
+        };
+        let spelled = Link::new(base32(&laptop), Mode::Push);
+        let again = state.import_paired(spelled, "Other", 2_000).unwrap();
+        assert_eq!(again, paired);
+        let tablet = id();
+        let spelled = Link::new(base32(&tablet), Mode::Push);
+        let stored = state.import_paired(spelled, "Tablet", 1_000).unwrap();
+        assert_eq!(stored.peer, tablet);
+        assert_eq!(stored.link().unwrap().peer, tablet);
+        assert_eq!(state.paired(&tablet).unwrap(), Some(stored.clone()));
+        let original = base32(&tablet);
+        assert!(state.unpair(&original).unwrap());
+        assert!(state.paired(&tablet).unwrap().is_none());
+
+        // An older import kept the original spelling.
+        let old = PairedPeer {
+            peer: original.clone(),
+            ..stored
+        };
+        state.put(&key(&original), &old).unwrap();
+        assert!(state.unpair(&original).unwrap());
+        assert!(state.paired(&original).unwrap().is_none());
 
         // A name is still one peer's.
         let phone_link = Link::new(phone.clone(), Mode::Push);

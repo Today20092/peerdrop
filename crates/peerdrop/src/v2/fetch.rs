@@ -202,6 +202,8 @@ impl<'a> Fetches<'a> {
         } else {
             None
         };
+        // No group shows what is behind the end, as in `kept`.
+        let old = old.filter(|old| old.len <= size);
         let (mut missing, check) = match old {
             Some(old) if reuse && old.len > 0 => {
                 missing(&*old.file, claim, (0, all), hashed, (true, true)).await

@@ -139,9 +139,10 @@ class Receiver(Peer):
 
 @asynccontextmanager
 async def cli(program, home, *args):
+    # `describe` is one line, longer than the 64 KiB that asyncio reads by default.
     process = await asyncio.create_subprocess_exec(
         program, "--home", home, *args, env=os.environ | {"PEERDROP_HOME": str(home)},
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, limit=1 << 20,
     )  # fmt: skip
     try:
         yield process

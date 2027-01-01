@@ -1654,6 +1654,37 @@ fn tcp_in_link(ready: Value) -> Vec<std::net::SocketAddr> {
 }
 
 #[test]
+fn transfer_events_do_not_postpone_a_link_refresh() {
+    let (a, b) = (Machine::new(), Machine::new());
+    attach(&a, HERE);
+    let args = ["serve", "--local", "--experimental-lan-tcp"];
+    let mut serve = Serve::of(Moving::command(&a, &args), &args);
+    assert_eq!(tcp_in_link(serve.until("ready")).len(), 1);
+    std::fs::write(a.path("one"), "x").unwrap();
+    link(&a, &b, &["--share", "one"]);
+    attach(&a, ELSEWHERE);
+    let begun = std::time::Instant::now();
+    let fetch = [
+        "fetch",
+        "--from",
+        "peer.link",
+        "--local",
+        "--dry-run",
+        "--into",
+        "got",
+    ];
+    loop {
+        assert_eq!(b.run(&fetch).0, 0);
+        if let Some(ready) = serve.lines.try_iter().find(|line| line["event"] == "ready") {
+            assert!(tcp_in_link(ready).is_empty());
+            break;
+        }
+        assert!(begun.elapsed() < Duration::from_secs(10), "no new link");
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+#[test]
 fn lan_tcp_refreshes_the_served_link_without_losing_the_port() {
     // Only local_only has to replace the node on a network change.
     for args in [
@@ -4028,6 +4059,18 @@ async fn a_private_network_is_enough_and_no_other_is_used() {
             "--relay",
             "http://relay.example",
         ],
+        &[
+            "--route-policy",
+            "private_only",
+            "--lookup",
+            "ftp://me:made-up@dns.example",
+        ],
+        &[
+            "--route-policy",
+            "private_only",
+            "--relay",
+            "http://me:made-up@relay.example",
+        ],
         &["--route-policy", "private_only", "--ca", "a.txt"],
         &[
             "--route-policy",
@@ -4039,6 +4082,7 @@ async fn a_private_network_is_enough_and_no_other_is_used() {
     ] {
         let (code, reply) = b.run(&[&["send", "a.txt", "--to", "peer.link"], wrong].concat());
         assert_eq!((code, &reply["reason"]), (2, &"usage".into()), "{reply}");
+        assert!(!reply.to_string().contains("made-up"), "{reply}");
     }
 }
 
@@ -4200,6 +4244,33 @@ fn the_interface_is_the_one_on_record() {
     let kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     for part in names(&kept) {
         assert_eq!(now[&part], kept[&part], "{part} changed: see this test");
+    }
+}
+
+#[test]
+fn invalid_network_options_are_refused_without_repeating_private_values() {
+    let a = Machine::new();
+    for args in [
+        &["doctor", "--lookup", "ftp://me:made-up@dns.example"][..],
+        &[
+            "sendme",
+            "send",
+            "a",
+            "--ticket-out",
+            "out",
+            "--relay=https://relay.example:bad/?made-up",
+        ],
+    ] {
+        let output = a.command(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["reason"], "usage");
+        assert!(reply["argument"].is_array());
+        assert!(
+            !String::from_utf8([output.stdout, output.stderr].concat())
+                .unwrap()
+                .contains("made-up")
+        );
     }
 }
 

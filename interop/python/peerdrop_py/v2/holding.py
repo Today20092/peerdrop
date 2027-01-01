@@ -4,6 +4,7 @@ and what the recipient and the sender keep.
 An experiment, off unless a person turns it on with `Peer.holding`.
 """
 
+import json
 import re
 import secrets
 import time
@@ -271,6 +272,8 @@ class Holding(Records):
         name, record = self._binding(verified)
         if "result" in record:
             raise hold.Invalid("over")
+        if self._opening_key(verified, now) is None:
+            raise hold.Invalid("withdrawn")
         self._bind(name, record | original, now)
 
     def _bind(self, name, record, now):
@@ -286,10 +289,19 @@ class Holding(Records):
         name, record = self._binding(verified)
         if "result" not in record:
             ctx, p = verified.ctx, verified.p
+            # Another process may have signed and forgotten it while we checked the file.
+            if outcome == "saved":
+                if "delivery" not in record and record["deadline"] <= self._forgotten():
+                    raise hold.Invalid("forgotten")
+            else:
+                withdrawn = self._opening_key(verified, now) is None
+                if withdrawn != (outcome == "withdrawn"):
+                    raise hold.Invalid("authority changed")
             held = {"hold_id": ctx.hold_id, "recipient": p.recipient, "sender": p.sender}
             record["result"] = hold.sign_result(seed, outcome, now or 0, **held, sealed_blake3=verified.t.hex())
             if outcome == "declined":  # first: a crash in between counts one too many, and not too few
                 noes = (self._read(f"declined-{p.sender}") or {"at": []})["at"]
+                noes = [at for at in noes if at <= now + hold.MAX_AHEAD_MS]  # not from a clock that was ahead
                 self._write(f"declined-{p.sender}", {"at": [*noes, now][-NOES:]})
             self._bind(name, record, now)
         return record["result"]
@@ -297,8 +309,11 @@ class Holding(Records):
     def declined_out(self, sender: str, now) -> bool:
         """Whether the person said no to this sender too often lately."""
         at = (self._read(f"declined-{sender}") or {"at": []})["at"]
-        # A time ahead of now is from a clock that was wrong.
-        return len(at) == NOES and at[-1] - at[0] < DAY and -hold.MAX_AHEAD_MS <= now - at[-1] < DAY
+        # The clock can move back between refusals.
+        if len(at) != NOES:
+            return False
+        latest = max(at)
+        return latest - min(at) < DAY and latest <= now + hold.MAX_AHEAD_MS and now - at[-1] < DAY
 
     @whole
     def forget(self, now=None):
@@ -311,16 +326,36 @@ class Holding(Records):
         if not now:
             return
         self._forgot = now
+        old, before = {}, self._forgotten()
         for file in self.folder.glob("accepted-*.json"):
             if record := self._read(file.stem):
                 if record["deadline"] + KEPT <= now:
-                    file.unlink(missing_ok=True)
+                    old[file] = record["deadline"]
+        # First, so that a crash leaves no pair forgotten without it.
+        if (latest := max(old.values(), default=0)) > before:
+            self._write("forgotten", {"deadline": latest})
+        for file in old:
+            file.unlink(missing_ok=True)
+
+    @whole
+    def _forgotten(self) -> int:
+        """The latest deadline among the placements that it forgot. Invalid if it can't be read."""
+        try:
+            deadline = json.loads((self.folder / "forgotten.json").read_text("utf-8"))["deadline"]
+        except FileNotFoundError:
+            return 0
+        except (ValueError, KeyError, TypeError) as e:
+            raise hold.Invalid("clock") from e
+        if not hold._integer(deadline) or not deadline:
+            raise hold.Invalid("clock")
+        return deadline
 
     def _opening_key(self, verified, now):
         """The private key for this envelope, None if the permission is not live here. Invalid if it
         would not cover the placement now either way."""
         ctx, p = verified.ctx, verified.p
-        if not hold._integer(now) or not now:
+        # Before the latest forgotten deadline a corrected clock could reopen a pair.
+        if not hold._integer(now) or not now or now < self._forgotten():
             raise hold.Invalid("clock")
         _, given = self._given(now)
         if now >= ctx.expires_at_ms or not p.allows(p.sender, ctx.holder, ctx.sealed_bytes, now):

@@ -41,6 +41,8 @@ mod node;
 pub mod owner_only;
 mod parts;
 pub mod path;
+#[cfg(all(feature = "unstable-receive-grants", not(target_family = "wasm")))]
+mod path_choice;
 #[cfg(not(target_family = "wasm"))]
 mod private;
 #[cfg(not(target_family = "wasm"))]

@@ -1,9 +1,9 @@
 # Who may leave a file without another prompt?
 
 **Design for [#181](https://github.com/Today20092/peerdrop/issues/181) · direction accepted by the maintainer on
-2026-12-27, [rules](#the-rules) on 2026-12-31. The Rust library uses a grant, on the local
-network only:** behind a feature, and only in an app that turns it on. The command and the Python
-peer have none yet. A grant is an experiment and off by default.
+2026-12-27, [rules](#the-rules) on 2026-12-31. The Rust library and the Python peer use a grant, on
+the local network only:** in an app that turns it on, and in Rust behind a feature. The command has
+none yet. A grant is an experiment and off by default.
 Nobody has reviewed it. Line numbers below are from revision [64df092](https://github.com/Today20092/peerdrop/tree/64df092c).
 
 | You want | Read |
@@ -312,6 +312,14 @@ to that and close its local path. The receiver then pauses as in [G6](#g6-while-
 the local network still works. A retry is decided anew. The local network is any network that both
 are on, also in a café.
 
+If the VPN answers first, the sender can also close the local path before the receiver decides. It
+then asks as `not_local`. With two computers at home that both run Tailscale, this happened to about
+one in ten deliveries of a newly started sender ([#181](https://github.com/Today20092/peerdrop/issues/181)).
+So a sender SHOULD keep to a local path that is not much slower. In the Rust library a `Node` with
+the feature `unstable-receive-grants` gives a local path a 15 ms head start. IPv6 gets another
+3 ms, and switching between direct paths takes a gain of at least 5 ms after both adjustments.
+So an IPv4 local path can replace an IPv6 VPN path when it is up to 7 ms slower.
+
 **From anywhere** needs no local path. The screen MUST say in plain words, before the person says
 yes:
 
@@ -432,12 +440,14 @@ or partial before approval, decline, timeout, an accepted offer, unpairing, a se
 token and its revocation across restarts. The
 [pairing scenarios](../../../interop/python/tests/test_v2_pair.py) include a change during an
 offer or a blocked read. The application checks exercise refusal and cancellation. They
-establish the **current** boundary only. None of them covers a grant, or a token
-across a change of network.
-[`test_receive_grant_cases.py`](../../../interop/python/tests/test_receive_grant_cases.py) checks
-only that the cases agree with the rules. The
+establish the **current** boundary only, and none of them covers a token across a change of network.
+[`test_receive_grant_cases.py`](../../../interop/python/tests/test_receive_grant_cases.py) plays the
+cases on the store of the Python peer, and
+[`test_v2_receive_grants.py`](../../../interop/python/tests/test_v2_receive_grants.py) runs grants
+between real peers. The
 [tests of the Rust store](../../../crates/peerdrop/src/v2/grants/tests.rs) run the same cases, and two
 programs on one store. [Two Rust peers](../../../crates/peerdrop/tests/v2_grants.rs) then use a grant.
+No test yet has Rust on one side and Python on the other.
 
 ### What an existing push token can do
 
@@ -463,7 +473,7 @@ Each is a pull request that can be merged alone.
 | --- | --- | --- |
 | 1 | These rules and the cases | This page |
 | 2a | The Rust library, behind the feature `unstable-receive-grants`: the store, its lock, the folder check and the decision | `v2/grants.rs`, `state.rs`, `dir.rs`, `v2/trust.rs` |
-| 2b | Its use when an offer comes, local network only. An app says yes in `Host::receive_grants`, hears of each one in `Host::granted`, and finds the word of G3 in `Incoming::not_covered` | `v2/grants/serve.rs`, `v2/serve.rs`, `serve.rs`, `folder.rs` |
+| 2b | Its use when an offer comes, local network only. An app says yes in `Host::receive_grants`, hears of each one in `Host::granted`, and finds the word of G3 in `Incoming::not_covered` | `v2/grants/serve.rs`, `v2/serve.rs`, `serve.rs`, `folder.rs`, and `path_choice.rs` for the sender |
 | 2c | The [random tests](#what-the-random-tests-check) of the Rust library | `tests/v2_grant_model.rs`, which is new |
 | 3 | The Python peer, from this page. Then Rust and Python together, both ways | `v2/trust.py`, `v2/receive.py` |
 | 4 | The command, only with an experimental option, and the event for apps | `peerdrop-cli` |
@@ -484,15 +494,24 @@ so the Python peer has to ask the system (`statx`) itself.
 
 ### What the random tests check
 
-The models of [the permission rules](../../agents/permission-model-rules.md) get these steps: grant,
-replace, revoke, pause all, unpair, pair again, offer, two offers at once, retry, leave the local
-network, swap the folder, move the clock, restart, and a crash between the count and `accept`. Both
-peers check the same rules, and each rule is tried with a mistake planted in each peer.
+The Rust model makes, replaces, revokes and pauses grants in random order. It unpairs devices
+and pairs them again, sends two offers at once and retries with some or all of the items, even
+a day later. It also swaps the folder, moves the clock, restarts the receiver and simulates a
+crash between the count and `accept`. The Python model is still to come.
+
+The short run uses a fixed seed. The long run also tries leaving the local network. Run it by
+hand with the seed from a failure to replay that round. The nightly workflow separately checks
+that a build without the feature still asks.
+
+```sh
+cargo test --locked -p peerdrop --features unstable-receive-grants --test v2_grant_model
+GRANT_MODEL_SEED=181 cargo test --locked -p peerdrop --features unstable-receive-grants --test v2_grant_model grant_model_long -- --ignored --exact --nocapture
+```
 
 | Rule | What it says | Planted mistake |
 | --- | --- | --- |
 | `only-its-device` | A file without a question comes only from that key, under that pairing, into that folder | The pairing time is not compared |
-| `limits-hold` | No order of steps passes a limit in any 24 hours, unless the clock was set forward | A known `delivery_id` is free whatever it brings. Uses are kept with the grant |
+| `limits-hold` | No order of steps passes a limit in any 24 hours, unless the clock was set forward | A known `delivery_id` is free whatever it brings. A use that counted only some items makes a retry free. Uses are kept with the grant |
 | `else-ask` | What is not covered is asked about. It is never refused or cut because of the grant | An offer over a limit is declined |
 | `ended-stays-ended` | Nothing brings back a grant that was revoked, ended or replaced | Counting writes the grant record |
 | `asked-stays-asked` | A grant never finishes a delivery that a person accepted | The note stays when a person accepts the delivery |

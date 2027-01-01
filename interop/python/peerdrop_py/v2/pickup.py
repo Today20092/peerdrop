@@ -268,6 +268,7 @@ class Taking:
             return "storage_full"
         if reason := await self._ask(bool(known)):
             return reason
+        peer._by_person(*self.delivery, known)
         if known:
             await self._look()
         held = {self.id: self.size - self._here()}
@@ -331,7 +332,7 @@ class Taking:
 
     def _sign(self, outcome) -> bool:
         """Whether the result is on the disk. If not, the next `present` finds out again."""
-        with suppress(OSError):
+        with suppress(OSError, hold.Invalid):
             self.pickups._settle(self.verified, outcome, now_ms())
             return True
         return False

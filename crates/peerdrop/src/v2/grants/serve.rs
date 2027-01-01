@@ -9,7 +9,7 @@ use super::super::limits::Limits;
 use super::super::negotiated::Negotiated;
 use super::super::offer::{Item, Offer};
 use super::super::route::{PathKind, reached, runs_on};
-use super::super::serve::{Applies, Asked, Here, Serving, Ways, wire_items};
+use super::super::serve::{Applies, Asked, ConfirmGrant, Here, Serving, Ways, wire_items};
 use super::{Covered, Decision, Offered, WhyAsked, grant_key};
 use crate::control::Error;
 use crate::delivery::Record;
@@ -37,7 +37,7 @@ pub struct GrantedOffer {
 pub(in crate::v2) enum Granted {
     /// The person is asked. `Some`: there is a grant, and it does not cover this.
     Ask(Option<WhyAsked>),
-    Cover(Arc<Covered>, Accepted, Vec<wire::Item>),
+    Cover(ConfirmGrant, Vec<wire::Item>),
 }
 
 /// What the decision needs, for a thread that may wait for a lock and the disk.
@@ -212,7 +212,7 @@ impl Serving<'_> {
             Asked::Withdrawn => return Ok(Asked::Withdrawn),
             Asked::Lost => return Ok(Asked::Lost),
         };
-        let Some(covered) = unsent.covered.clone() else {
+        let Some(covered) = unsent.covered.as_ref() else {
             return as_today;
         };
 
@@ -240,13 +240,16 @@ impl Serving<'_> {
         }
         let mut told = self.incoming(offer, negotiated, ways, take.clone(), here)?;
         told.nearby = true;
-        let (cancel, events) = self.host.granted(GrantedOffer {
-            offer: told,
-            delivery: delivery.clone(),
+        let confirm: ConfirmGrant = Box::new(move |host| {
+            let (cancel, events) = host.granted(GrantedOffer {
+                offer: told,
+                delivery: delivery.clone(),
+            });
+            let mut accepted = Accepted::new(Box::new(delivery), cancel);
+            accepted.events = events;
+            let covered = unsent.covered.take().expect("a grant was reserved");
+            (covered, accepted)
         });
-        let mut accepted = Accepted::new(Box::new(delivery), cancel);
-        accepted.events = events;
-        unsent.covered = None;
-        Ok(Asked::Yes(Granted::Cover(covered, accepted, take)))
+        Ok(Asked::Yes(Granted::Cover(confirm, take)))
     }
 }

@@ -13,7 +13,7 @@ mod servers;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use door::{Relay, Way};
@@ -36,8 +36,7 @@ const SOON: Duration = Duration::from_secs(60);
 struct Inbox {
     state: Arc<State>,
     folder: PathBuf,
-    /// Why each attempt ended.
-    ends: Mutex<Vec<String>>,
+    first: OnceLock<ReceiveReport>,
 }
 
 impl Host for Inbox {
@@ -56,8 +55,7 @@ impl Host for Inbox {
     }
 
     fn received(&self, report: ReceiveReport) {
-        let end = format!("{:?}", report.error);
-        self.ends.lock().unwrap().push(end);
+        let _ = self.first.set(report);
     }
 }
 
@@ -86,6 +84,16 @@ struct Sent {
 async fn send(attempts: &str) -> Sent {
     // SAFETY: each test here sets the same value, before it starts anything.
     unsafe { std::env::set_var("PEERDROP_TEST_LOOPBACK", "relays") };
+    for mib in [4, 16, 64] {
+        if let Some(sent) = try_send(attempts, mib).await {
+            return sent;
+        }
+    }
+    panic!("every file arrived before the relay cut");
+}
+
+/// Try a larger file only if this one arrived before the cut.
+async fn try_send(attempts: &str, mib: u64) -> Option<Sent> {
     let first = Relay::start(Way::Late(Duration::from_millis(20))).await;
     let other = Relay::start(Way::Closed).await;
     let certificates = [&first, &other].map(|r| r.servers.certificate.as_str());
@@ -106,7 +114,7 @@ async fn send(attempts: &str) -> Sent {
     let host = Arc::new(Inbox {
         state: Arc::new(State::new(Files::open(at("state")).unwrap())),
         folder: at("inbox"),
-        ends: Mutex::default(),
+        first: OnceLock::new(),
     });
     // A stranger without a token would wait 6 s for a local path (§9.1).
     let token = Token::new(Grant::Push(".".into()), Policy::AutoAccept);
@@ -121,7 +129,7 @@ async fn send(attempts: &str) -> Sent {
     other.set(Way::Open);
     // Only a receiver with relays of volunteers names a second one itself.
     link.relays.push(other.url.clone());
-    tokio::spawn({
+    let serving = tokio::spawn({
         let (node, host) = (node.clone(), host.clone());
         async move { node.serve(host).await }
     });
@@ -134,7 +142,7 @@ async fn send(attempts: &str) -> Sent {
         noise ^= noise << 17;
         noise as u8
     };
-    let content: Vec<u8> = (0..4 * MIB).map(|_| next()).collect();
+    let content: Vec<u8> = (0..mib * MIB).map(|_| next()).collect();
     std::fs::write(at("big"), &content).unwrap();
     std::fs::write(at("peer.link"), peerdrop::v2::link::expose(&link)).unwrap();
     std::fs::write(at("ca.pem"), certificates.concat()).unwrap();
@@ -153,30 +161,120 @@ async fn send(attempts: &str) -> Sent {
         assert!(begun.elapsed() < SOON, "no part came");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let cut = Instant::now();
     // The other relay is the faster one, so a new measurement leads there.
     let url = other.url.parse::<iroh::RelayUrl>().unwrap();
     let config = Arc::new(url.clone().into());
     node.endpoint().insert_relay(url, config).await;
-    while node.link(Mode::Push, None).await.relays.first() != Some(&other.url) {
+    while !sending.is_finished()
+        && node.link(Mode::Push, None).await.relays.first() != Some(&other.url)
+    {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    first.set(Way::LaterDeaf(before));
+    // Not by size: the unfinished file can have all of it from the start.
+    let late = sending.is_finished() || at("inbox/big").exists();
+    let cut = Instant::now();
+    if !late {
+        first.set(Way::LaterDeaf(before));
+    }
     let output = sending.await.unwrap();
-    println!("ended {:?} after the cut", cut.elapsed());
     let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    // The last bytes can be on disk before the file gets its final name.
+    let report = host.first.get();
+    if late || report.is_some_and(ReceiveReport::arrived) {
+        serving.abort();
+        if !late && attempts == "1" && reply["ok"] == false {
+            assert_eq!(reply["reason"], "unconfirmed", "{reply}");
+        } else {
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert_eq!(reply["state"], "arrived", "{reply}");
+        }
+        println!("{mib} MiB arrived on the first attempt");
+        return None;
+    }
+    println!("ended {:?} after the cut", cut.elapsed());
     if reply["ok"] == true {
         assert_eq!(reply["state"], "arrived", "{reply}");
         assert!(reply["resumed_bytes"].as_u64() > Some(0), "{reply}");
         assert_eq!(reply["path"]["relay"], other.url, "{reply}");
         assert!(std::fs::read(at("inbox/big")).unwrap() == content);
     }
-    let first_end = host.ends.lock().unwrap().first().cloned();
-    Sent {
+    Some(Sent {
         reply,
         said: String::from_utf8(output.stderr).unwrap(),
-        first_end: first_end.unwrap_or_default(),
+        first_end: report.map(|r| format!("{:?}", r.error)).unwrap_or_default(),
         kept: kept(&host.folder),
+    })
+}
+
+/// `serve` with a relay whose address holds a password: no link, line or error
+/// shows it, and the owner hears why the relay is missing.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_reads_the_password_in_the_address_of_a_relay() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::process::Stdio;
+
+    let relay = Relay::start(Way::Open).await;
+    let url = relay.url.replace("https://", "https://me:made-up@");
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    std::fs::write(at("ca.pem"), &relay.servers.certificate).unwrap();
+    std::fs::write(at("a.txt"), "hello").unwrap();
+    let peerdrop = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_peerdrop"));
+        command
+            .args(args)
+            .current_dir(dir.path())
+            .env("PEERDROP_TEST_LOOPBACK", "relays")
+            .env("PEERDROP_HOME", at("home"));
+        command
+    };
+    let own = ["--route-policy", "private_only", "--ca", "ca.pem"];
+    let own = [&own[..], &["--relay", &url]].concat();
+    let mut serve = peerdrop(&[&["serve"], &own[..]].concat());
+    serve.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut serve = Serving(serve.spawn().unwrap());
+    let mut ready = String::new();
+    let mut lines = BufReader::new(serve.0.stdout.take().unwrap());
+    lines.read_line(&mut ready).unwrap();
+    assert!(ready.contains("\"ready\""), "serve did not report ready");
+    let text = |output: std::process::Output| {
+        let out = String::from_utf8(output.stdout).unwrap();
+        (out, String::from_utf8(output.stderr).unwrap())
+    };
+    let token = |file, protocol| {
+        let args = ["token", "create", "--share", "a.txt", "--link-file", file];
+        let args = [&args[..], &["--protocol", protocol]].concat();
+        text(peerdrop(&args).output().unwrap())
+    };
+    let made = [token("1.link", "1"), token("2.link", "2")];
+    let (doctor, noted) = text(
+        peerdrop(&[&["doctor"], &own[..]].concat())
+            .output()
+            .unwrap(),
+    );
+    let mut errors = serve.0.stderr.take().unwrap();
+    drop(serve);
+    let mut said = String::new();
+    errors.read_to_string(&mut said).unwrap();
+
+    assert!(relay.calls.load(Ordering::Relaxed) > 0, "it is in use");
+    assert!(doctor.contains("\"relay_answers\":true"));
+    let why = "a relay was left out of the link";
+    for notes in [&said, &made[0].1, &made[1].1] {
+        assert_eq!(notes.matches(why).count(), 1);
+        assert!(notes.contains("another relay or a direct connection"));
+    }
+    for line in [&ready, &made[0].0, &made[1].0] {
+        let reply: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(reply["warnings"][0]["reason"], "relay_left_out");
+    }
+    for name in ["1.link", "2.link"] {
+        let link = std::fs::read_to_string(at(name)).unwrap();
+        assert!(!link.contains("made-up"), "private relay in {name}");
+    }
+    let shown = [&ready, &said, &doctor, &noted].into_iter();
+    for text in shown.chain(made.iter().flat_map(|(out, err)| [out, err])) {
+        assert!(!text.contains("made-up"), "private relay in command output");
     }
 }
 
@@ -197,4 +295,53 @@ async fn one_attempt_ends_with_a_lost_connection_that_can_be_retried() {
     // It heard that the command left, and did not time out.
     let heard = "connection lost: closed";
     assert!(sent.first_end.contains(heard), "{}", sent.first_end);
+}
+
+struct Serving(std::process::Child);
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A helper at home starts before its network after a power cut. Links made
+/// later need the relay that it found since.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_serve_that_started_before_its_relay_saves_it_later() {
+    let relay = Relay::start(Way::Closed).await;
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    std::fs::write(at("ca.pem"), &relay.servers.certificate).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_peerdrop"));
+    command
+        .args(["serve", "--inbox", "inbox", "--ca", "ca.pem"])
+        .args(["--relay", &relay.url, "--route-policy", "private_only"])
+        .current_dir(dir.path())
+        .env("PEERDROP_TEST_LOOPBACK", "relays")
+        .env("PEERDROP_HOME", at("home"))
+        .stdout(std::process::Stdio::null());
+    let _serving = Serving(command.spawn().unwrap());
+    let saved = || {
+        let text = std::fs::read(at("home/serving.json")).ok()?;
+        serde_json::from_slice::<Value>(&text).ok()
+    };
+    let begun = Instant::now();
+    while saved().is_none() {
+        assert!(begun.elapsed() < SOON, "it did not start");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(saved().unwrap()["relays"], serde_json::json!([]));
+    relay.set(Way::Open);
+    let opened = Instant::now();
+    while saved().unwrap()["relays"][0] != relay.url {
+        let calls = relay.calls.load(Ordering::Relaxed);
+        assert!(
+            opened.elapsed() < SOON,
+            "{calls} calls, {}",
+            saved().unwrap()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }

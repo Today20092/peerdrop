@@ -2,7 +2,7 @@
 //! that nobody can try many of them.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use data_encoding::HEXLOWER;
@@ -39,17 +39,40 @@ impl Code {
     /// Reads what a person typed: in capitals, with spaces, or both. A word
     /// that is not in the list costs no guess.
     pub fn parse(typed: &str) -> std::result::Result<Self, BadCode> {
+        Self::read(typed, 1)
+    }
+
+    /// Reads a code of `x-rendezvous` (§11.12), which has three numbers and
+    /// also works across networks. Only where a person turned that on.
+    #[cfg(all(feature = "unstable-rendezvous", not(target_family = "wasm")))]
+    pub fn parse_ring(typed: &str) -> std::result::Result<Self, super::rendezvous::MeetError> {
+        Self::read(typed, 3).map_err(|_| super::rendezvous::MeetError::BadCode)
+    }
+
+    /// The numbers of a code for other networks, which volunteers see: all
+    /// three, as the last one is the [`slot`](Self::slot).
+    #[cfg(all(feature = "unstable-rendezvous", not(target_family = "wasm")))]
+    #[must_use]
+    pub fn locator(&self) -> Option<&str> {
+        let numbers = self.text.rsplitn(4, '-').last()?;
+        numbers.contains('-').then_some(numbers)
+    }
+
+    fn read(typed: &str, numbers: usize) -> std::result::Result<Self, BadCode> {
         let typed = typed.to_ascii_lowercase();
         let parts = typed.split(|c: char| c.is_ascii_whitespace() || c == '-');
         let parts: Vec<_> = parts.filter(|part| !part.is_empty()).collect();
-        let [number, words @ ..] = &parts[..] else {
-            return Err(BadCode);
-        };
-        let slot = number.parse().map_err(|_| BadCode)?;
-        // As it is written, so without zeros in front or a `+`.
-        let written = u16::to_string(&slot) == *number && SLOTS.contains(&slot);
+        let (numbers, words) = parts.split_at_checked(numbers).ok_or(BadCode)?;
+        let mut slot = 0;
+        for number in numbers {
+            slot = number.parse().map_err(|_| BadCode)?;
+            // As it is written, so without zeros in front or a `+`.
+            if u16::to_string(&slot) != *number || !SLOTS.contains(&slot) {
+                return Err(BadCode);
+            }
+        }
         let known = |word: &&str| WORDS.binary_search(word).is_ok();
-        if !written || words.len() != 3 || !words.iter().all(known) {
+        if words.len() != 3 || !words.iter().all(known) {
             return Err(BadCode);
         }
         Ok(Self {
@@ -139,6 +162,10 @@ pub(crate) type Making = HashMap<u16, Arc<Pending>>;
 fn make(storage: &dyn Storage, codes: &Mutex<Making>, slot: u16, pending: &Arc<Pending>) {
     let password = HEXLOWER.encode(&*pending.password().to_bytes());
     let mut codes = lock(codes);
+    // Without the lock the code works on as before, until this process ends.
+    let Ok(_alone) = storage.exclusive() else {
+        return;
+    };
     if !codes
         .get(&slot)
         .is_some_and(|now| Arc::ptr_eq(now, pending))
@@ -149,7 +176,11 @@ fn make(storage: &dyn Storage, codes: &Mutex<Making>, slot: u16, pending: &Arc<P
     let key = slot_key(slot);
     let kept = storage.load(&key).ok().flatten();
     let kept = kept.and_then(|json| serde_json::from_str::<Slot>(&json).ok());
-    let Some(mut record) = kept.filter(|kept| kept.expires_ms == pending.expires_ms) else {
+    // Another process may have closed it meanwhile.
+    let works = |kept: &Slot| {
+        kept.expires_ms == pending.expires_ms && !kept.redeemed && kept.expires_ms > now_ms()
+    };
+    let Some(mut record) = kept.filter(works) else {
         return;
     };
     record.password = Some(password);
@@ -183,9 +214,25 @@ fn tried_key(password: &Password) -> String {
     format!("tried-{}", HEXLOWER.encode(&digest.as_bytes()[..16]))
 }
 
-/// Codes are counted under one lock, so one `State` must answer for a
-/// `Storage` at a time.
+/// Codes are counted under [`Storage::exclusive`], so processes that share a
+/// store count together. Of a store that locks nothing, one `State` must answer.
 impl State {
+    /// Holds off every other task and process that counts guesses. Give it back
+    /// before [`make`], which takes it too.
+    fn counting(&self) -> Result<(MutexGuard<'_, Making>, Box<dyn std::any::Any>)> {
+        let codes = lock(&self.codes);
+        Ok((codes, self.storage().exclusive()?))
+    }
+
+    /// Whether the time of `record` is over. Its `w` goes then (rule 5).
+    fn is_over(&self, slot: u16, record: &mut Slot) -> Result<bool> {
+        let over = record.expires_ms <= now_ms();
+        if over && record.password.take().is_some() {
+            self.put(&slot_key(slot), record)?;
+        }
+        Ok(over)
+    }
+
     /// Makes a code for one meeting, that works for `lifetime` but at most an
     /// hour. `taken` are the slots that others show on this network.
     ///
@@ -201,15 +248,14 @@ impl State {
         lifetime: Duration,
         taken: &HashSet<u16>,
     ) -> std::result::Result<Code, CodeError> {
-        let mut codes = lock(&self.codes);
-        let now = now_ms();
+        let (mut codes, alone) = self.counting()?;
         // Only the slots that hold something are read: there are 999.
         let mut held: HashSet<u16> = HashSet::new();
         for key in self.storage().list("code-")? {
             let old: Option<Slot> = self.get(&key)?;
             let slot = key.strip_prefix("code-").and_then(|slot| slot.parse().ok());
-            if let (Some(old), Some(slot)) = (old, slot)
-                && old.expires_ms > now
+            if let (Some(mut old), Some(slot)) = (old, slot)
+                && !self.is_over(slot, &mut old)?
             {
                 held.insert(slot);
             }
@@ -226,7 +272,7 @@ impl State {
             extension: extension.to_owned(),
             // Until it is made. A crash meanwhile leaves a code that is over.
             password: None,
-            expires_ms: now + lifetime.min(LONGEST).as_millis() as u64,
+            expires_ms: now_ms() + lifetime.min(LONGEST).as_millis() as u64,
             guesses: 0,
             redeemed: false,
         };
@@ -238,7 +284,7 @@ impl State {
             password: OnceLock::new(),
         });
         codes.insert(code.slot, pending.clone());
-        drop(codes);
+        drop((codes, alone));
         let slot = code.slot;
         #[cfg(not(target_family = "wasm"))]
         let on_its_way = {
@@ -260,7 +306,7 @@ impl State {
 
     /// Ends every code of `extension` that still works.
     pub fn close_codes(&self, extension: &str) -> Result<()> {
-        let mut codes = lock(&self.codes);
+        let (mut codes, _alone) = self.counting()?;
         codes.retain(|_, pending| pending.extension != extension);
         for key in self.storage().list("code-")? {
             let Some(mut slot) = self.get::<Slot>(&key)? else {
@@ -282,11 +328,16 @@ impl State {
     /// Counts a guess, durably, before anything of the exchange happens.
     /// `None` if this slot has no code that may be tried.
     pub(crate) fn admit(&self, slot: u16) -> Result<Option<Admitted>> {
-        let mut codes = lock(&self.codes);
+        // Waits for a password on its way before it holds off other processes.
+        let making = lock(&self.codes).get(&slot).cloned();
+        if let Some(making) = making {
+            making.password();
+        }
+        let (mut codes, _alone) = self.counting()?;
         let Some(mut record) = self.get::<Slot>(&slot_key(slot))? else {
             return Ok(None);
         };
-        if record.redeemed || record.guesses >= GUESSES || record.expires_ms <= now_ms() {
+        if self.is_over(slot, &mut record)? || record.redeemed || record.guesses >= GUESSES {
             return Ok(None);
         }
         let pending = codes.remove(&slot);
@@ -321,12 +372,12 @@ impl State {
     /// Uses the code up, durably. False if its time is over, or if another
     /// peer was faster.
     pub(crate) fn redeem(&self, admitted: &Admitted) -> Result<bool> {
-        let _codes = lock(&self.codes);
+        let _alone = self.counting()?;
         let Some(mut record) = self.get::<Slot>(&slot_key(admitted.slot))? else {
             return Ok(false);
         };
         let same = record.expires_ms == admitted.expires_ms;
-        if !same || record.redeemed || record.expires_ms <= now_ms() {
+        if self.is_over(admitted.slot, &mut record)? || !same || record.redeemed {
             return Ok(false);
         }
         record.redeemed = true;
@@ -339,7 +390,7 @@ impl State {
     /// share is sent. Each exchange gives whoever answers one guess at the
     /// code, so this is limited too. False if there were enough.
     pub(crate) fn may_try(&self, password: &Password) -> Result<bool> {
-        let _codes = lock(&self.codes);
+        let _alone = self.counting()?;
         let now = now_ms();
         for key in self.storage().list("tried-")? {
             let old: Option<Tried> = self.get(&key)?;
@@ -362,7 +413,7 @@ impl State {
 
     /// The code did its work, and is never tried again.
     pub(crate) fn tried_enough(&self, password: &Password) -> Result<()> {
-        let _codes = lock(&self.codes);
+        let _alone = self.counting()?;
         let tried = Tried {
             since_ms: now_ms(),
             guesses: GUESSES,
@@ -515,9 +566,9 @@ mod tests {
         assert!(start().redeem(&admitted).unwrap());
         assert!(start().admit(used.slot()).unwrap().is_none());
         assert!(!start().redeem(&admitted).unwrap());
-        for entry in std::fs::read_dir(dir.path()).unwrap() {
-            let kept = std::fs::read_to_string(entry.unwrap().path()).unwrap();
-            assert!(kept.contains("\"password\":null"), "{kept}");
+        for key in start().storage().list("code-").unwrap() {
+            let kept = start().storage().load(&key).unwrap().unwrap();
+            assert!(kept.contains("\"password\":null"), "{key} keeps w");
         }
     }
 
@@ -531,6 +582,65 @@ mod tests {
         std::thread::sleep(Duration::from_millis(400));
         assert!(!state.redeem(&admitted).unwrap());
         assert!(state.admit(slot).unwrap().is_none());
+    }
+
+    /// Review for #169: `w` goes once no further exchange may start (§11.2,
+    /// rule 5), also when nobody used the code or burnt its guesses.
+    #[test]
+    fn a_code_that_ran_out_unused_keeps_no_password() {
+        let state = State::new(Memory::default());
+        let slot = open(&state, MINUTE).slot();
+        made(&state);
+        let mut expired = kept(&state, slot);
+        assert!(expired.password.is_some());
+        expired.expires_ms = 0;
+        state.put(&slot_key(slot), &expired).unwrap();
+        assert!(state.admit(slot).unwrap().is_none(), "it is over");
+        assert!(kept(&state, slot).password.is_none(), "w outlives its code");
+
+        // Also if nobody tries it, once this side makes another.
+        state.put(&slot_key(slot), &expired).unwrap();
+        state
+            .open_code(FOR, MINUTE, &HashSet::from([slot]))
+            .unwrap();
+        assert!(kept(&state, slot).password.is_none(), "w outlives its code");
+    }
+
+    /// The thread that makes `w` comes late to a code that another process
+    /// closed, which knows nothing of that thread.
+    #[test]
+    fn a_password_never_comes_back_to_a_code_that_another_process_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = || State::new(Files::open(dir.path()).unwrap());
+        let state = start();
+        let code = open(&state, MINUTE);
+        start().close_codes(FOR).unwrap();
+        made(&state);
+        assert!(kept(&state, code.slot()).password.is_none());
+    }
+
+    /// Review for #169: a code has three guesses over all connections (§11.2,
+    /// rule 1). Each `State` here stands for a process on the same home. They
+    /// start together, so that each reads the count before another wrote it.
+    #[test]
+    fn processes_that_share_a_home_share_the_three_guesses() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = || Arc::new(State::new(Files::open(dir.path()).unwrap()));
+        let first = start();
+        let slot = open(&first, MINUTE).slot();
+        made(&first);
+        let together = Arc::new(std::sync::Barrier::new(8));
+        let all: Vec<_> = (0..8)
+            .map(|_| {
+                let (state, together) = (start(), together.clone());
+                std::thread::spawn(move || {
+                    together.wait();
+                    state.admit(slot).unwrap()
+                })
+            })
+            .collect();
+        let admitted = all.into_iter().filter_map(|t| t.join().unwrap()).count();
+        assert_eq!(admitted, 3, "a guess that two processes count at once");
     }
 
     #[test]
