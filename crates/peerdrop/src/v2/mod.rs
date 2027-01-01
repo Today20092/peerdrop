@@ -212,6 +212,52 @@ mod packed {
     }
 }
 
+/// Without the experiment nothing looks at a grant, and every question is as
+/// without one.
+#[cfg(not(all(feature = "unstable-receive-grants", not(target_family = "wasm"))))]
+mod grants {
+    use std::sync::Arc;
+
+    use super::negotiated::Negotiated;
+    use super::offer::Offer;
+    use super::serve::{Applies, Asked, Here, Serving, Ways};
+    use crate::control::Error;
+    use crate::delivery::Record;
+    use crate::serve::Accepted;
+    use crate::wire::Item;
+
+    /// Never made.
+    #[derive(Clone, Copy)]
+    pub(super) enum WhyAsked {}
+    pub(super) enum Covered {}
+
+    pub(super) enum Granted {
+        Ask(Option<WhyAsked>),
+        #[allow(dead_code)]
+        Cover(Arc<Covered>, Accepted, Vec<Item>),
+    }
+
+    pub(super) async fn over(_: &Arc<crate::state::State>, _: Option<&Arc<Covered>>) {
+        std::future::pending().await
+    }
+
+    impl Serving<'_> {
+        #[allow(clippy::too_many_arguments)]
+        pub(super) async fn granted(
+            &mut self,
+            _: &Offer,
+            _: &Negotiated,
+            _: Ways<'_>,
+            _: Option<&Record>,
+            _: &[usize],
+            _: Applies,
+            _: &Here,
+        ) -> Result<Asked<Granted>, Error> {
+            Ok(Asked::Yes(Granted::Ask(None)))
+        }
+    }
+}
+
 /// The iroh binding's protocol name (§2.2).
 pub const ALPN: &[u8] = b"/peerdrop/2";
 /// What `protocol` says in a `hello` (§4.1).

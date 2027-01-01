@@ -35,7 +35,7 @@ use crate::wire::{
 pub(crate) const TURN: Duration = Duration::from_secs(40);
 /// How long a peer without a token has to show that it is on this network.
 /// Most need milliseconds; a path iroh's first round misses comes 5 s later.
-const LOCAL_PATH: Duration = Duration::from_secs(6);
+pub(crate) const LOCAL_PATH: Duration = Duration::from_secs(6);
 /// The most messages on one control stream outside a transfer.
 const MESSAGES: usize = 64;
 /// A person's time to answer, unless [`Host::answer_within`] says another.
@@ -76,6 +76,11 @@ pub struct Incoming {
     /// previews by item id, in the order asked (v2 §11.5). Their bytes passed
     /// the header rules; hand them only to a decoder of their format.
     pub previews: Vec<(String, v2::preview::Shown)>,
+    /// The sender has or had a receive grant, and why it does not cover this
+    /// offer. Tell the person, who decides as always. `None`: no grant was
+    /// looked at.
+    #[cfg(all(feature = "unstable-receive-grants", not(target_family = "wasm")))]
+    pub not_covered: Option<v2::grants::WhyAsked>,
     pub(crate) nearby: bool,
 }
 
@@ -182,6 +187,25 @@ pub trait Host: Send + Sync + 'static {
     /// Answers an offer. Dropped when the sender gives up meanwhile. A token
     /// whose policy is `Ask` still needs a person's yes.
     fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>>;
+
+    /// Whether a paired peer with a receive grant ([`State::grant_receiving`])
+    /// may leave files without a question. An experiment that nobody has
+    /// reviewed, so only a person turns it on. Without it no offer looks at a
+    /// grant.
+    #[cfg(all(feature = "unstable-receive-grants", not(target_family = "wasm")))]
+    fn receive_grants(&self) -> bool {
+        false
+    }
+
+    /// A receive grant covers this offer: it is accepted, and
+    /// [`incoming`](Self::incoming) is not asked. Tell the person, who did not
+    /// see a question. The answer can stop the transfer and hears its events;
+    /// [`received`](Self::received) says how it ended.
+    #[cfg(all(feature = "unstable-receive-grants", not(target_family = "wasm")))]
+    fn granted(&self, offer: v2::grants::GrantedOffer) -> (Cancel, Events) {
+        let _ = offer;
+        (Cancel::never(), Events::default())
+    }
 
     /// How long a person has to answer [`incoming`](Self::incoming),
     /// [`share`](Self::share) or [`pair`](Self::pair), 10 minutes by default.
@@ -1007,6 +1031,8 @@ impl Serving<'_> {
             key_changed: None,
             conn: self.conn.clone(),
             previews: Vec::new(),
+            #[cfg(all(feature = "unstable-receive-grants", not(target_family = "wasm")))]
+            not_covered: None,
             nearby,
         };
         let questions = self.slot.questions();

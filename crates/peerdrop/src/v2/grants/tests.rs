@@ -119,7 +119,6 @@ fn offer(
 ) -> Decision {
     let paired = state.peer(peer).unwrap();
     let offered = Offered {
-        on: true,
         by_pairing: true,
         paired: paired.as_ref(),
         delivery,
@@ -282,8 +281,7 @@ fn decide(case: &Value) -> (Value, u64, u64) {
     let paired = paired.filter(|peer| peer.trust == crate::v2::Trust::Paired);
     let still = n("still_to_write").unwrap();
     let offered = Offered {
-        on: case["on"] == true,
-        by_pairing: case["offer"]["by"] == "pairing",
+        by_pairing: case["on"] == true && case["offer"]["by"] == "pairing",
         paired: paired.as_ref(),
         delivery,
         items: &items(&case["offer"]["items"]),
@@ -489,7 +487,7 @@ fn what_ended_stays_ended_and_counting_brings_nothing_back() {
 
     assert!(place.state.revoke_receiving(&place.peer).unwrap());
     assert!(!place.state.revoke_receiving(&place.peer).unwrap());
-    place.state.give_back(running).unwrap();
+    place.state.give_back(&running).unwrap();
     let list = place.state.grants_at(&place.around(NOW)).unwrap();
     assert_eq!(list[0].not_now, Some(WhyAsked::Revoked));
     assert_eq!(list[0].details.as_ref().unwrap().deliveries, 0);

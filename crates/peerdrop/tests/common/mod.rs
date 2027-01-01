@@ -38,6 +38,8 @@ pub struct Receiver {
     task: tokio::task::JoinHandle<()>,
 }
 
+pub type Then = (&'static str, Box<dyn FnOnce(&Files) + Send>);
+
 pub struct TestHost {
     pub state: Arc<State>,
     /// Its process was killed: the state takes no more writes.
@@ -89,6 +91,12 @@ pub struct TestHost {
     pub extensions: Mutex<Vec<String>>,
     /// Keeps every session open while nothing runs.
     pub keeps: AtomicBool,
+    /// Its person turned on receive grants.
+    pub grants: AtomicBool,
+    /// The deliveries a grant accepted.
+    pub granted: Mutex<Vec<String>>,
+    /// What happens right after the next write to a key that starts so.
+    pub then: Arc<Mutex<Option<Then>>>,
     reports: mpsc::UnboundedSender<ReceiveReport>,
 }
 
@@ -130,6 +138,18 @@ impl Host for TestHost {
             accepted.items = takes;
             Ok(accepted)
         })
+    }
+
+    #[cfg(feature = "unstable-receive-grants")]
+    fn receive_grants(&self) -> bool {
+        self.grants.load(Ordering::Relaxed)
+    }
+
+    #[cfg(feature = "unstable-receive-grants")]
+    fn granted(&self, offer: v2::grants::GrantedOffer) -> (peerdrop::Cancel, peerdrop::Events) {
+        self.granted.lock().unwrap().push(offer.offer.delivery_id);
+        let cancel = self.canceller.lock().unwrap().token();
+        (cancel, peerdrop::Events::default())
     }
 
     fn answer_within(&self) -> Duration {
@@ -281,10 +301,28 @@ struct Dying {
     /// Set when the process is killed from outside, or died at `fault`.
     dead: Arc<AtomicBool>,
     pages_peak: Arc<AtomicUsize>,
+    then: Arc<Mutex<Option<Then>>>,
 }
 
 impl Dying {
     fn write(&self, key: &str, write: impl FnOnce() -> state::Result<()>) -> state::Result<()> {
+        self.write_or_die(key, write)?;
+        let then = self
+            .then
+            .lock()
+            .unwrap()
+            .take_if(|(at, _)| key.starts_with(*at));
+        if let Some((_, then)) = then {
+            then(&self.files);
+        }
+        Ok(())
+    }
+
+    fn write_or_die(
+        &self,
+        key: &str,
+        write: impl FnOnce() -> state::Result<()>,
+    ) -> state::Result<()> {
         if self.dead.load(Ordering::SeqCst) {
             return Err(StateError::new("the process is dead"));
         }
@@ -311,6 +349,11 @@ impl Dying {
 }
 
 impl Storage for Dying {
+    #[cfg(feature = "unstable-receive-grants")]
+    fn directory(&self) -> Option<std::path::PathBuf> {
+        self.files.directory()
+    }
+
     #[cfg(feature = "unstable-hold")]
     fn hold_directory(&self) -> Option<std::path::PathBuf> {
         self.files.hold_directory()
@@ -338,7 +381,7 @@ impl Storage for Dying {
         Ok(())
     }
 
-    #[cfg(feature = "unstable-hold")]
+    #[cfg(any(feature = "unstable-hold", feature = "unstable-receive-grants"))]
     fn exclusive(&self) -> state::Result<Box<dyn std::any::Any>> {
         self.files.exclusive()
     }
@@ -354,13 +397,14 @@ impl Storage for Dying {
 
 /// What a process finds in `dir`, until it dies at `fault`.
 pub fn state_in(dir: &Path, fault: Option<Fault>) -> State {
-    mortal_state_in(dir, fault).0
+    mortal_state_in(dir, fault, Arc::default()).0
 }
 
 /// [`state_in`], and the switch that kills it.
 pub fn mortal_state_in(
     dir: &Path,
     fault: Option<Fault>,
+    then: Arc<Mutex<Option<Then>>>,
 ) -> (State, Arc<AtomicBool>, Arc<AtomicUsize>) {
     let (dead, pages_peak) = (Arc::default(), Arc::default());
     let state = State::new(Dying {
@@ -369,6 +413,7 @@ pub fn mortal_state_in(
         seen: Mutex::default(),
         dead: Arc::clone(&dead),
         pages_peak: Arc::clone(&pages_peak),
+        then,
     });
     (state, dead, pages_peak)
 }
@@ -405,7 +450,9 @@ impl Receiver {
         fault: Option<Fault>,
     ) -> Self {
         let (tx, reports) = mpsc::unbounded_channel();
-        let (state, dead, pages_peak) = mortal_state_in(&home.path().join("state"), fault);
+        let then = Arc::default();
+        let (state, dead, pages_peak) =
+            mortal_state_in(&home.path().join("state"), fault, Arc::clone(&then));
         let host = Arc::new(TestHost {
             state: Arc::new(state),
             dead,
@@ -436,6 +483,9 @@ impl Receiver {
             experiments: Mutex::default(),
             extensions: Mutex::default(),
             keeps: AtomicBool::default(),
+            grants: AtomicBool::default(),
+            granted: Mutex::default(),
+            then,
             reports: tx,
         });
         let node = Node::start(peer.clone()).await.unwrap();

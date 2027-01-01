@@ -1,10 +1,10 @@
 # Who may leave a file without another prompt?
 
 **Design for [#181](https://github.com/Today20092/peerdrop/issues/181) · direction accepted by the maintainer on
-2026-12-27, [rules](#the-rules) on 2026-12-31. No offer looks at a grant yet:** the Rust library has the store and
-the decision, behind a feature. A grant is an experiment and
-off by default. Nobody has reviewed it. Line numbers below are from
-revision [64df092](https://github.com/Today20092/peerdrop/tree/64df092c).
+2026-12-27, [rules](#the-rules) on 2026-12-31. The Rust library uses a grant, on the local
+network only:** behind a feature, and only in an app that turns it on. The command and the Python
+peer have none yet. A grant is an experiment and off by default.
+Nobody has reviewed it. Line numbers below are from revision [64df092](https://github.com/Today20092/peerdrop/tree/64df092c).
 
 | You want | Read |
 | --- | --- |
@@ -431,7 +431,8 @@ Each is a pull request that can be merged alone.
 | --- | --- | --- |
 | 1 | These rules and the cases | This page |
 | 2a | The Rust library, behind the feature `unstable-receive-grants`: the store, its lock, the folder check and the decision | `v2/grants.rs`, `state.rs`, `dir.rs`, `v2/trust.rs` |
-| 2b | Its use when an offer comes, local network only | `v2/serve.rs`, `serve.rs`, `folder.rs` |
+| 2b | Its use when an offer comes, local network only. An app says yes in `Host::receive_grants`, hears of each one in `Host::granted`, and finds the word of G3 in `Incoming::not_covered` | `v2/grants/serve.rs`, `v2/serve.rs`, `serve.rs`, `folder.rs` |
+| 2c | The [random tests](#what-the-random-tests-check) of the Rust library | `tests/v2_permission_model.rs` |
 | 3 | The Python peer, from this page. Then Rust and Python together, both ways | `v2/trust.py`, `v2/receive.py` |
 | 4 | The command, only with an experimental option, and the event for apps | `peerdrop-cli` |
 | 5 | "From anywhere", in both peers and the command. Until then that value is one the program does not know, so such a grant covers nothing, and a peer leaves out the case "from anywhere, by choice" | The same |

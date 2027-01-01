@@ -2,15 +2,13 @@
 //! question, within limits. An experiment that nobody has reviewed.
 //!
 //! The rules are `docs/protocol/extensions/receive-grants.md`; G1 to G10 below
-//! are its sections. Nothing here is on the wire. No offer looks at a grant
-//! yet: so far this is the store, its lock and the decision.
-
-// `serve` is the next step. Until then only the tests use the decision.
-#![allow(dead_code)]
+//! are its sections. Nothing here is on the wire. An offer looks at a grant only
+//! where [`Host::receive_grants`](crate::Host::receive_grants) says so.
 
 use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +17,11 @@ use crate::delivery::Record;
 use crate::dir::{Dir, Identity};
 use crate::state::{Result, State, StateError};
 use crate::wire::{Item, ItemKind};
+
+mod serve;
+
+pub use serve::GrantedOffer;
+pub(super) use serve::{Granted, over};
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 const GB: u64 = 1_000_000_000;
@@ -311,18 +314,36 @@ impl Around<'_> {
     fn now() -> Self {
         Self {
             now_ms: crate::now_ms(),
-            home: std::env::home_dir().filter(|home| !home.as_os_str().is_empty()),
+            home: home(),
             free: &crate::folder::free_space,
         }
     }
 }
 
+fn home() -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(home) = crate::state::lock(&HOME).clone() {
+        return Some(home);
+    }
+    std::env::home_dir().filter(|home| !home.as_os_str().is_empty())
+}
+
+/// Debug builds only: tests receive into temporary folders, which on Windows
+/// are among the settings below the real home folder.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn see_home_as(home: PathBuf) {
+    *crate::state::lock(&HOME) = Some(home);
+}
+
+#[cfg(debug_assertions)]
+static HOME: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
 /// An offer at the point where the person would be asked.
 pub(crate) struct Offered<'a> {
-    /// The receiver turned the experiment on.
-    pub(crate) on: bool,
-    /// It comes over version 2 and stands on the pairing alone: no token, no
-    /// spoken code, no holder, and this side did not ask for it (G2).
+    /// The receiver turned the experiment on, and the offer stands on the
+    /// pairing alone: it came over version 2, with no token, no spoken code and
+    /// no holder, and this side did not ask for it (G2).
     pub(crate) by_pairing: bool,
     pub(crate) paired: Option<&'a PairedPeer>,
     pub(crate) delivery: &'a str,
@@ -352,7 +373,7 @@ pub(crate) struct Covered {
     /// What was counted for it. `None` for a retry of the same delivery.
     used: Option<Use>,
     /// Save through this one, and not by the path again.
-    pub(crate) folder: Dir,
+    pub(crate) folder: Arc<Dir>,
     pub(crate) path: PathBuf,
     _slot: File,
 }
@@ -488,7 +509,7 @@ impl State {
     }
 
     fn charge_at(&self, offer: &Offered, around: &Around) -> Decision {
-        let (true, true, Some(paired)) = (offer.on, offer.by_pairing, offer.paired) else {
+        let (true, Some(paired)) = (offer.by_pairing, offer.paired) else {
             return Decision::Without;
         };
         match self.storage().load(&grant_key(&paired.peer)) {
@@ -610,14 +631,14 @@ impl State {
             peer: peer.clone(),
             grant,
             used,
-            folder,
+            folder: Arc::new(folder),
             path,
             _slot: slot,
         }))
     }
 
     /// Gives the use back, if no `accept` was sent.
-    pub(crate) fn give_back(&self, covered: Covered) -> Result<()> {
+    pub(crate) fn give_back(&self, covered: &Covered) -> Result<()> {
         let Some(used) = &covered.used else {
             return Ok(());
         };
