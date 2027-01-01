@@ -141,6 +141,14 @@ impl State {
     /// too, if the peer should get nothing any more.
     pub fn unpair(&self, peer: &str) -> Result<bool> {
         let _peers = self.alone()?;
+        if let Ok(id) = usual(peer)
+            && id != peer
+        {
+            // Older versions stored the spelling the app supplied.
+            let current = self.revoke_peer(&id)?;
+            let old = self.revoke_peer(peer)?;
+            return Ok(current || old);
+        }
         self.revoke_peer(peer)
     }
 
@@ -329,7 +337,19 @@ mod tests {
         let stored = state.import_paired(spelled, "Tablet", 1_000).unwrap();
         assert_eq!(stored.peer, tablet);
         assert_eq!(stored.link().unwrap().peer, tablet);
-        assert_eq!(state.paired(&tablet).unwrap(), Some(stored));
+        assert_eq!(state.paired(&tablet).unwrap(), Some(stored.clone()));
+        let original = base32(&tablet);
+        assert!(state.unpair(&original).unwrap());
+        assert!(state.paired(&tablet).unwrap().is_none());
+
+        // An older import kept the original spelling.
+        let old = PairedPeer {
+            peer: original.clone(),
+            ..stored
+        };
+        state.put(&key(&original), &old).unwrap();
+        assert!(state.unpair(&original).unwrap());
+        assert!(state.paired(&original).unwrap().is_none());
 
         // A name is still one peer's.
         let phone_link = Link::new(phone.clone(), Mode::Push);
