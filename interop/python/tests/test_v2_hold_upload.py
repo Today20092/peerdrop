@@ -767,6 +767,8 @@ def test_an_upload_ends_when_another_process_ends_its_placement(tmp_path, end, s
         assert await two.say(two.a, two.ask) == "reserved"
 
         async def ends():
+            if silent:
+                await asyncio.sleep(1.3)  # so that all it has is saved, and nothing else makes it look
             if end == "stop":
                 # Windows keeps a file that is open, and then the answer is `pending`.
                 assert await two.say(two.b, two.about("stop")) == ("pending" if os.name == "nt" else "stopped")
@@ -779,8 +781,10 @@ def test_an_upload_ends_when_another_process_ends_its_placement(tmp_path, end, s
             if silent:
                 await asyncio.sleep(60)
 
+        began = perf_counter()
         with two.stage(two.a) as writer, pytest.raises(ItemFailed, match="not_saved"):
             await asyncio.wait_for(two.send(writer, ends, 512), 10)
+        assert perf_counter() - began < 8  # by itself, and not by the limit above
         assert two.b.taken(two.now) == (0, 0) and not two.files()
         if end != "switch":
             assert await two.say(two.b, two.ask) == "reserved"
@@ -810,6 +814,14 @@ def test_a_drive_without_locks_takes_no_upload(tmp_path, monkeypatch):
             with pytest.raises(Declined, match="storage_full"), two.stage(two.a):
                 pass
         assert not two.files() and await two.say(two.a, two.about("status")) == "reserved"
+        # An error is no reason to take the lock of another process away.
+        with two.stage(two.a):
+            with monkeypatch.context() as patch:
+                patch.setattr(code, "_try_lock", unknown)
+                with pytest.raises(Declined, match="storage_full"), two.stage(two.b):
+                    pass
+            assert ".lock" in two.files() and two.is_busy(two.b)
+        assert await two.say(two.a, two.about("stop")) == "stopped" and not two.files()
         # What a crash left goes at the next start.
         (two.a.folder / ("0" * 32 + ".lock")).touch()
         start = asyncio.create_task(two.b.maintain())

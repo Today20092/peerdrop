@@ -117,9 +117,10 @@ impl State {
             return Ok(true);
         }
         #[cfg(target_family = "wasm")]
-        return Ok(false);
+        let other = false;
         #[cfg(not(target_family = "wasm"))]
-        Ok(self.claim(file)?.is_none())
+        let other = self.claim(file)?.is_none();
+        Ok(other)
     }
 
     pub(super) fn finish_removal(&self, shelf: &mut Shelf) -> Result<()> {
@@ -450,6 +451,7 @@ impl State {
         if free.is_none_or(|bytes| bytes < needed) {
             return Err(Error::Declined(StorageFull));
         }
+        let new = p.upload.is_none();
         let u = p.upload.get_or_insert_with(|| Upload {
             file: rand::random(),
             ..Upload::default()
@@ -465,9 +467,12 @@ impl State {
         let claim = match self.claim(file) {
             Ok(Some(claim)) => claim,
             Ok(None) => return Err(Error::Declined(Busy)),
-            // A drive without locks keeps no upload.
+            // A drive without locks keeps no upload. Only a new name is known to
+            // nobody else, so the lock of another one stays.
             Err(_) => {
-                let _ = fs::remove_file(path.with_extension("lock"));
+                if new {
+                    let _ = fs::remove_file(path.with_extension("lock"));
+                }
                 return Err(Error::Declined(StorageFull));
             }
         };
@@ -1176,6 +1181,18 @@ mod tests {
     #[test]
     fn a_start_removes_the_lock_that_a_crash_left() {
         let two = Two::new();
+        let stage = two.stage(&two.a).unwrap();
+        // Without a lock there is no upload, and what is there stays. Here a
+        // folder is where the next upload looks for its lock.
+        let lock = stage.path().unwrap().with_extension("lock");
+        drop(stage);
+        fs::remove_file(&lock).unwrap();
+        fs::create_dir(&lock).unwrap();
+        let refused = two.stage(&two.b);
+        let full = crate::wire::DeclineReason::StorageFull;
+        assert!(matches!(refused, Err(Error::Declined(why)) if why == full));
+        assert!(lock.exists());
+        fs::remove_dir(&lock).unwrap();
         drop(two.stage(&two.a).unwrap());
         let left = two._dir.path().join("uploads").join("00".repeat(16));
         fs::write(left.with_extension("lock"), "").unwrap();

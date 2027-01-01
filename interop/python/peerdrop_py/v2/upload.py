@@ -68,8 +68,9 @@ def _stage(room, me, sender, request, offer, space, now, claimed) -> dict:
     try:
         fd = room._claim(p)
     except OSError:  # a drive without locks keeps no upload
-        with suppress(OSError):
-            room.path(p).with_suffix(".lock").unlink()
+        if new:  # nobody else knows this name, so the lock of another one stays
+            with suppress(OSError):
+                room.path(p).with_suffix(".lock").unlink()
         raise Declined("storage_full") from None
     if fd is None:
         raise Declined("busy")
