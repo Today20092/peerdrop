@@ -1,0 +1,10 @@
+{
+  "date": "2027-01-01",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Retries stay safe after your clock is set back",
+      "detail": "If a device's clock was set back, PeerDrop could forget the newest of many deliveries first, and a retry could then save a second copy. It now forgets the oldest first again."
+    }
+  ]
+}
