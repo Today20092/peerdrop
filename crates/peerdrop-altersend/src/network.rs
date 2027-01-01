@@ -116,7 +116,7 @@ impl Network {
                     .map_err(|_| Error::NoDirectPath)?;
                 loop {
                     let conn = incoming.recv().await.ok_or(Error::NoDirectPath)?;
-                    let mut peer = Peer(conn.peer.stream);
+                    let mut peer = Peer::new(conn.peer.stream);
                     if matches!(
                         timeout(Duration::from_secs(8), peer.authenticate(code, 1)).await,
                         Ok(Ok(()))
@@ -164,7 +164,7 @@ impl Network {
 // peeroxide 1.8.3's normal dial follows a peer's relay_through automatically.
 // Use its Noise and DHT APIs up to that decision, then connect UDX only to the
 // endpoint observed by the DHT. No peer-supplied relay or alternate address.
-async fn dial(node: &HyperDhtHandle, key: [u8; 32]) -> Option<(Peer, SocketAddr)> {
+pub(super) async fn dial(node: &HyperDhtHandle, key: [u8; 32]) -> Option<(Peer, SocketAddr)> {
     let target = peeroxide_dht::crypto::hash(&key);
     let replies = node.query_find_peer(target).await.ok()?;
     let socket = node.server_socket().await.ok()??;
@@ -237,7 +237,7 @@ async fn dial(node: &HyperDhtHandle, key: [u8; 32]) -> Option<(Peer, SocketAddr)
         )
         .await
         .ok()?;
-        return Some((Peer(stream), addr));
+        return Some((Peer::new(stream), addr));
     }
     None
 }

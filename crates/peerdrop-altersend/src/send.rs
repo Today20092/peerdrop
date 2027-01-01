@@ -54,9 +54,12 @@ impl Network {
             peer.write(&offer.ready).await?;
             events.emit(Event::Offered);
             for n in 0..files.len() {
-                let request = timeout(if n == 0 { CONSENT } else { IDLE }, peer.request())
-                    .await
-                    .map_err(|_| Error::Timeout)??;
+                let request = timeout(
+                    if n == 0 { CONSENT } else { IDLE },
+                    peer.message(CONTROL, "download-request"),
+                )
+                .await
+                .map_err(|_| Error::Timeout)??;
                 if request["type"] == "session-end" {
                     for sent in &mut items {
                         if sent.end == SendEnd::NotDelivered {
@@ -83,16 +86,27 @@ impl Network {
                     events.emit(Event::Accepted)
                 }
                 active = Some(i);
-                send_file(peer, file, &files[i], &mut progress).await?;
+                request_chunks(peer, file).await?;
+                // Drain progress while writing. An early ack cannot count, and
+                // a peer's cancel interrupts even a blocked source.
+                let receipt = peer.reader.message(DRIVE, "ack");
+                tokio::pin!(receipt);
+                tokio::select! {
+                    biased;
+                    early=&mut receipt=>return Err(early.err().unwrap_or(Error::Protocol)),
+                    sent=send_file(&mut peer.writer,file,&files[i],&mut progress)=>sent?,
+                }
                 items[i].end = SendEnd::Unconfirmed;
                 if n + 1 == files.len() {
                     events.emit(Event::AllSent);
                 }
-                peer.send(DRIVE, json!({"type":"complete","transferId":file.id}))
+                peer.writer
+                    .write(&wire::encode(
+                        DRIVE,
+                        json!({"type":"complete","transferId":file.id}),
+                    )?)
                     .await?;
-                let ack = timeout(IDLE, peer.message(DRIVE, "ack"))
-                    .await
-                    .map_err(|_| Error::Timeout)??;
+                let ack = timeout(IDLE, receipt).await.map_err(|_| Error::Timeout)??;
                 if ack["transferId"] != file.id {
                     return Err(Error::Protocol);
                 }
@@ -156,7 +170,10 @@ impl Offer {
             };
             file.check().map_err(|_| Error::Invalid)?;
             total += file.size;
-            entries.push(json!({"kind":"file","id":file.id,"transferId":transfer,"size":file.size,"name":file.name,"path":file.path}));
+            entries.push(json!({
+                "kind": "file", "id": file.id, "transferId": transfer,
+                "size": file.size, "name": file.name, "path": file.path
+            }));
             files.push(file);
         }
         Ok(Self {
@@ -173,13 +190,12 @@ impl Offer {
     }
 }
 
-async fn send_file(
-    peer: &mut Peer,
-    file: &File,
-    out: &Outgoing,
-    progress: &mut Progress<'_>,
-) -> Result<()> {
-    peer.send(DRIVE,json!({"type":"start","transferId":file.id,"name":file.name,"size":file.size,"chunkSize":file.chunk_size()})).await?;
+async fn request_chunks(peer: &mut Peer, file: &File) -> Result<()> {
+    let start = json!({
+        "type": "start", "transferId": file.id, "name": file.name,
+        "size": file.size, "chunkSize": file.chunk_size()
+    });
+    peer.send(DRIVE, start).await?;
     let need = timeout(IDLE, peer.message(DRIVE, "need"))
         .await
         .map_err(|_| Error::Timeout)??;
@@ -190,6 +206,15 @@ async fn send_file(
     {
         return Err(Error::Protocol);
     }
+    Ok(())
+}
+
+async fn send_file(
+    peer: &mut wire::Writer,
+    file: &File,
+    out: &Outgoing,
+    progress: &mut Progress<'_>,
+) -> Result<()> {
     let mut source = out
         .source
         .as_ref()
@@ -225,7 +250,9 @@ async fn send_file(
             peer.write(&data).await?;
         }
         progress.add(data.len() - head);
-        tokio::task::yield_now().await;
+        if index + 1 < file.count() {
+            tokio::task::yield_now().await;
+        }
     }
     Ok(())
 }

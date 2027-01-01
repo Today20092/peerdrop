@@ -65,9 +65,12 @@ impl Network {
             host.incoming(offer).await.map_err(Error::Declined)
         })
         .await;
-        let Ok(accepted) = answer else {
-            conn.close().await;
-            return Err(answer.err().expect("no answer"));
+        let accepted = match answer {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                conn.close().await;
+                return Err(error);
+            }
         };
         accepted.select(&mut take);
         let mut items: Vec<_> = (0..listing.files.len())
@@ -221,7 +224,7 @@ impl Download<'_> {
             .map_err(Error::Declined)?;
         self.check()?;
         self.accepted.events.emit(Event::Accepted);
-        for item in take {
+        for (position, item) in take.iter().enumerate() {
             self.check()?;
             let i = index(item);
             let file = &files[i];
@@ -243,15 +246,23 @@ impl Download<'_> {
                 ));
             }
             // Losing the receipt cannot undo a commit.
-            let receipt=async {
-                self.peer.send(DRIVE,json!({"type":"ack","transferId":file.id})).await?;
-                self.peer.send(CONTROL,json!({"type":"download-complete","transferId":self.transfer,"fileId":file.id,"fileName":file.name,"savedTo":file.name})).await
-            }.await;
-            if i != index(take.last().expect("nonempty selection")) {
+            let receipt = self.receipt(file).await;
+            if position + 1 < take.len() {
                 receipt?;
             }
         }
         Ok(())
+    }
+
+    async fn receipt(&mut self, file: &File) -> Result<()> {
+        self.peer
+            .send(DRIVE, json!({"type": "ack", "transferId": file.id}))
+            .await?;
+        let complete = json!({
+            "type": "download-complete", "transferId": self.transfer,
+            "fileId": file.id, "fileName": file.name, "savedTo": file.name
+        });
+        self.peer.send(CONTROL, complete).await
     }
 
     async fn save(&mut self, item: &Item, file: &File) -> Result<ItemResult> {
@@ -274,13 +285,12 @@ impl Download<'_> {
         let cancel = self.cancel;
         let local = &self.accepted.cancel;
         let start = async {
-            self.peer
-                .send(
-                    CONTROL,
-                    json!({"type":"download-request","transferId":self.transfer,
-                "fileId":file.id,"fileName":file.name,"path":file.path,"totalBytes":file.size}),
-                )
-                .await?;
+            let request = json!({
+                "type": "download-request", "transferId": self.transfer,
+                "fileId": file.id, "fileName": file.name, "path": file.path,
+                "totalBytes": file.size
+            });
+            self.peer.send(CONTROL, request).await?;
             let begin = self.peer.message(DRIVE, "start").await?;
             if begin["transferId"] != file.id
                 || begin["name"] != file.name
@@ -289,23 +299,32 @@ impl Download<'_> {
             {
                 return Err(Error::Protocol);
             }
-            self.peer.send(DRIVE,json!({"type":"need","transferId":file.id,"indices":(0..file.count()).collect::<Vec<_>>()})).await
+            let indices: Vec<_> = (0..file.count()).collect();
+            let need = json!({"type": "need", "transferId": file.id, "indices": indices});
+            self.peer.send(DRIVE, need).await
         };
-        wait(cancel, IDLE, wait(local, IDLE, start)).await?;
+        receiving(cancel, local, start).await?;
         for i in 0..file.count() {
-            let data = wait(cancel, IDLE, wait(local, IDLE, self.peer.chunk(file, i))).await?;
+            let data = receiving(cancel, local, self.peer.chunk(file, i)).await?;
             writer.write(data).await.map_err(Error::NotSaved)?;
             self.progress.add(file.len(i));
         }
-        let end = wait(
-            cancel,
-            IDLE,
-            wait(local, IDLE, self.peer.message(DRIVE, "complete")),
-        )
-        .await?;
+        let end = receiving(cancel, local, self.peer.message(DRIVE, "complete")).await?;
         if end["transferId"] != file.id {
             return Err(Error::Protocol);
         }
         self.check()
+    }
+}
+
+async fn receiving<T>(
+    cancel: &Cancel,
+    local: &Cancel,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    tokio::select! {
+        biased;
+        ()=local.cancelled()=>Err(Error::Cancelled),
+        done=wait(cancel,IDLE,work)=>done,
     }
 }

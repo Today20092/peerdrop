@@ -9,11 +9,11 @@ repository = "https://github.com/Today20092/peerdrop"
 publish = false
 
 [dependencies]
-libudx = "=1.8.3"
-hex = "0.4"
 blake2 = "0.10"
 blake3 = "1"
 bytes = "1"
+hex = "0.4"
+libudx = "=1.8.3"
 peerdrop = { path = "../peerdrop", version = "0.3.2" }
 peeroxide = "=1.8.3"
 peeroxide-dht = "=1.8.3"

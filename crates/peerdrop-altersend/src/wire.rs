@@ -108,27 +108,35 @@ fn decode(data: &[u8]) -> Result<Value> {
 }
 
 pub(crate) type Stream = SecretStream<UdxAsyncStream>;
-pub(crate) struct Peer(pub Stream);
+pub(crate) struct Peer {
+    hash: [u8; 64],
+    handle: libudx::UdxStreamHandle,
+    pub reader: Reader,
+    pub writer: Writer,
+}
+
+use peeroxide_dht::secret_stream::{SecretStreamReadHalf, SecretStreamWriteHalf};
+use tokio::io::{ReadHalf, WriteHalf};
+
+pub(crate) struct Reader(SecretStreamReadHalf<ReadHalf<UdxAsyncStream>>);
+pub(crate) struct Writer(SecretStreamWriteHalf<WriteHalf<UdxAsyncStream>>);
 
 impl Drop for Peer {
     fn drop(&mut self) {
-        self.0.get_ref().handle().destroy();
+        self.handle.destroy();
     }
 }
 
-impl Peer {
+impl Writer {
     pub async fn write(&mut self, data: &[u8]) -> Result<()> {
         timeout(IDLE, self.0.write(data))
             .await
             .map_err(|_| Error::Timeout)?
             .map_err(|_| Error::Disconnected)
     }
-
-    pub async fn send(&mut self, channel: u8, msg: Value) -> Result<()> {
-        self.write(&encode(channel, msg)?).await
-    }
-
-    async fn read(&mut self) -> Result<Vec<u8>> {
+}
+impl Reader {
+    pub async fn read(&mut self) -> Result<Vec<u8>> {
         self.0
             .read()
             .await
@@ -137,60 +145,67 @@ impl Peer {
             .ok_or(Error::Disconnected)
     }
 
-    // Skip informational messages inside the caller's single deadline.
-    async fn frame(&mut self, channel: u8) -> Result<Vec<u8>> {
+    // A progress message never buys more time to send the expected reply.
+    pub async fn message(&mut self, channel: u8, kind: &str) -> Result<Value> {
         loop {
-            let data = self.read().await?;
-            match data.as_slice() {
-                [CONTROL, 0, body @ ..] => {
-                    let msg = decode(body)?;
-                    if msg["protocolVersion"] != 1 {
-                        return Err(Error::Protocol);
-                    }
-                    match msg["type"].as_str() {
-                        Some("pro-status" | "download-progress" | "download-complete") => continue,
-                        Some("download-failed") => return Err(Error::Cancelled),
-                        _ => {}
-                    }
+            let frame = self.read().await?;
+            let [id, 0, body @ ..] = frame.as_slice() else {
+                return Err(Error::Protocol);
+            };
+            let msg = decode(body)?;
+            if *id == CONTROL {
+                if msg["protocolVersion"] != 1 {
+                    return Err(Error::Protocol);
                 }
-                [DRIVE, 0, body @ ..] if decode(body)?["type"] == "cancel" => {
-                    return Err(Error::Cancelled);
+                match msg["type"].as_str() {
+                    Some("pro-status" | "download-progress" | "download-complete") => continue,
+                    Some("download-failed") => return Err(Error::Cancelled),
+                    Some("session-end") if kind == "download-request" => return Ok(msg),
+                    _ => {}
                 }
-                _ => {}
             }
-            if data.first() != Some(&channel) {
+            if *id == DRIVE && msg["type"] == "cancel" {
+                return Err(Error::Cancelled);
+            }
+            if *id != channel || msg["type"] != kind {
                 return Err(Error::Protocol);
             }
-            return Ok(data);
+            return Ok(msg);
+        }
+    }
+}
+
+impl Peer {
+    pub fn new(stream: Stream) -> Self {
+        let hash = *stream.handshake_hash();
+        let handle = stream.get_ref().handle();
+        let (read, write) = stream.into_split();
+        Self {
+            hash,
+            handle,
+            reader: Reader(read),
+            writer: Writer(write),
         }
     }
 
-    pub async fn request(&mut self) -> Result<Value> {
-        let frame = self.frame(CONTROL).await?;
-        let [_, 0, body @ ..] = frame.as_slice() else {
-            return Err(Error::Protocol);
-        };
-        let value = decode(body)?;
-        match value["type"].as_str() {
-            Some("download-request" | "session-end") => Ok(value),
-            _ => Err(Error::Protocol),
-        }
+    pub async fn write(&mut self, data: &[u8]) -> Result<()> {
+        self.writer.write(data).await
     }
+
+    pub async fn send(&mut self, channel: u8, msg: Value) -> Result<()> {
+        self.write(&encode(channel, msg)?).await
+    }
+
     pub async fn message(&mut self, channel: u8, kind: &str) -> Result<Value> {
-        let frame = self.frame(channel).await?;
-        let [_, 0, body @ ..] = frame.as_slice() else {
-            return Err(Error::Protocol);
-        };
-        let value = decode(body)?;
-        if value["type"] != kind {
-            return Err(Error::Protocol);
-        }
-        Ok(value)
+        self.reader.message(channel, kind).await
     }
 
     pub async fn chunk(&mut self, file: &File, index: u64) -> Result<bytes::Bytes> {
-        let data = self.frame(DRIVE).await?;
+        let data = self.reader.read().await?;
         let header = file.header(index);
+        if data.starts_with(&[DRIVE, 0]) && decode(&data[2..])?["type"] == "cancel" {
+            return Err(Error::Cancelled);
+        }
         if !data.starts_with(&[DRIVE, 1])
             || !data[2..].starts_with(&header)
             || data.len() != 2 + header.len() + file.len(index)
@@ -206,11 +221,11 @@ impl Peer {
                 .await?;
         }
         for (id, name) in [(CONTROL, "altersend/control"), (DRIVE, "altersend/drive")] {
-            if self.read().await? != protomux::encode_open(id.into(), name, None, None) {
+            if self.reader.read().await? != protomux::encode_open(id.into(), name, None, None) {
                 return Err(Error::Protocol);
             }
         }
-        let hash = *self.0.handshake_hash();
+        let hash = self.hash;
         let proof = |tag: u8, nonce: &[u8; 32]| {
             peeroxide_dht::crypto::hash_batch(&[
                 b"altersend/topic-auth/v2",
@@ -252,7 +267,7 @@ impl Peer {
 
     pub async fn close(&mut self) {
         // UDX shutdown waits for transport acknowledgement of pending receipts.
-        let _ = timeout(Duration::from_secs(2), self.0.shutdown()).await;
+        let _ = timeout(Duration::from_secs(2), self.writer.0.shutdown()).await;
     }
 }
 
