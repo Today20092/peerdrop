@@ -61,12 +61,13 @@ pub struct NodeOptions {
     /// says when.
     pub route_policy: RoutePolicy,
     /// The relays and lookup services for `private_only`. Any other policy
-    /// would use public ones beside them, so it refuses a list.
+    /// would use public ones beside them, so it refuses a list. A link names
+    /// two of the relays: the home, and the one after it on the list.
     pub private: Private,
     /// Relays of volunteers (v2 §11.8), such as `https://relay.example/`, in
     /// place of the public ones of n0. Only under `auto`: every other policy
     /// refuses them. The caller chose them from a list and reached each one.
-    /// A link names the home relay and the first other candidate on this
+    /// A link names the home relay and the one after it on this
     /// list, if any. A peer following it may contact both volunteers.
     /// They count as public relays, and lookup stays as it is. `private`
     /// may then hold `authorities` for them, and nothing else.
@@ -168,7 +169,9 @@ pub struct Node {
     #[cfg(feature = "unstable-rendezvous")]
     new_key: bool,
     route: Ours,
-    volunteers: Arc<[iroh::RelayUrl]>,
+    /// The relays that were named for this node, in their order: its own, or
+    /// those of volunteers. Not the public ones.
+    named: Arc<[iroh::RelayUrl]>,
     pub(crate) dialer: Dialer,
     pub(crate) warm: Arc<v2::warm::Warm>,
     follow: Option<Arc<n0_future::task::AbortOnDropHandle<()>>>,
@@ -293,7 +296,10 @@ impl Node {
         } else {
             proxy
         };
-        let mut backup = None;
+        let named = match private_only {
+            true => relays.clone(),
+            false => volunteers.as_slice().into(),
+        };
         // Built up from nothing, so that what a policy forbids was never there.
         let mut builder = if relayless || private_only {
             Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled)
@@ -313,10 +319,7 @@ impl Node {
             builder = private.apply(builder, &relays)?;
         } else if !volunteers.is_empty() {
             let authorities = private.certificates()?;
-            let map = RelayMap::from_iter(volunteers.iter().cloned());
-            if map.len() > 1 {
-                backup = Some(map.clone());
-            }
+            let map = RelayMap::from_iter(volunteers);
             builder = builder.relay_mode(RelayMode::Custom(map));
             if !authorities.is_empty() {
                 let trusted = iroh::tls::CaTlsConfig::embedded().with_extra_roots(authorities);
@@ -351,6 +354,10 @@ impl Node {
             .addr_filter(crate::private::no_secrets())
             .transport_config(v2::transport())
             .alpns(vec![v2::ALPN.to_vec(), ALPN.to_vec()]);
+        #[cfg(feature = "unstable-receive-grants")]
+        {
+            builder = builder.path_selector(Arc::new(crate::path_choice::PreferLocal));
+        }
         let lan = (policy == RoutePolicy::LocalOnly).then(|| Lan::now().bindable());
         if let Some(lan) = &lan {
             builder = on_the_lan(builder, lan, options.port.unwrap_or(0))?;
@@ -370,13 +377,14 @@ impl Node {
         let endpoint = builder.bind().await.map_err(Error::connection)?;
         private.look_up(&endpoint, &relays)?;
         let doubt = Arc::<tokio::sync::Notify>::default();
+        let map = RelayMap::from_iter(named.iter().cloned());
         Ok(Self {
             #[cfg(target_os = "linux")]
             pinned: lan.is_some().then(|| keep_pinned(&endpoint)).transpose()?,
             lan: lan.map(|networks| (networks, options.port)),
             #[cfg(feature = "lan-tcp")]
             tcp: None,
-            follow: backup.map(|map| follow_home(&endpoint, map, doubt.clone())),
+            follow: (map.len() > 1).then(|| follow_home(&endpoint, map, doubt.clone())),
             doubt,
             dialer: Dialer::with_relays(endpoint.clone(), options.private.clone(), relay_proxy),
             warm: Arc::default(),
@@ -385,7 +393,7 @@ impl Node {
             internet: options.internet,
             #[cfg(feature = "unstable-rendezvous")]
             new_key: options.key.is_none(),
-            volunteers: volunteers.into(),
+            named,
             route: Ours {
                 policy,
                 relayless,
@@ -533,13 +541,14 @@ impl Node {
         if let Some(tcp) = &self.tcp {
             tcp.refresh();
         }
-        // The first hint is the current home. A retry can use the original
-        // invitation if the peer has since moved to the other volunteer.
+        // The first hint is the current home. A link made before still leads
+        // here once this peer has moved to the next relay that it was given.
         let mut relays: Vec<_> = addr.relay_urls().collect();
-        if let [home] = relays[..]
-            && let Some(other) = self.volunteers.iter().find(|url| *url != home)
-        {
-            relays.push(other);
+        if let [home] = relays[..] {
+            let after = self.named.iter().position(|url| url == home);
+            let (before, after) = self.named.split_at(after.map_or(0, |at| at + 1));
+            let mut next = after.iter().chain(before);
+            relays.extend(next.find(|url| *url != home && may_share(url)));
         }
         relays.retain(|url| may_share(url));
         let relays = relays.into_iter().map(ToString::to_string).collect();
@@ -1410,24 +1419,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn following_a_home_requires_two_distinct_volunteers() {
+    async fn following_a_home_requires_two_distinct_relays() {
         let a = "https://127.0.0.1:1/".to_owned();
         let b = "https://127.0.0.1:2/".to_owned();
-        for (volunteers, follow) in [
+        for (relays, follow) in [
             (vec![], false),
             (vec![a.clone()], false),
             (vec![a.clone(), a.clone()], false),
             (vec![a, b], true),
         ] {
-            let node = Node::start(NodeOptions {
-                internet: !volunteers.is_empty(),
-                volunteers,
+            let volunteers = NodeOptions {
+                internet: !relays.is_empty(),
+                volunteers: relays.clone(),
                 ..NodeOptions::default()
-            })
-            .await
-            .unwrap();
-            assert_eq!(node.follow.is_some(), follow);
-            node.close().await;
+            };
+            let own = NodeOptions {
+                internet: true,
+                route_policy: RoutePolicy::PrivateOnly,
+                private: crate::Private {
+                    relays,
+                    ..crate::Private::default()
+                },
+                ..NodeOptions::default()
+            };
+            for options in [volunteers, own] {
+                let node = Node::start(options).await.unwrap();
+                assert_eq!(node.follow.is_some(), follow);
+                node.close().await;
+            }
         }
     }
 

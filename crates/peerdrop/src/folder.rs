@@ -1377,17 +1377,27 @@ fn prune(dir: &Dir, root: &Path) {
             }
         }
     }
+    prune_partials(dir, root, now);
+}
+
+fn prune_partials(dir: &Dir, root: &Path, now: SystemTime) {
     let live = lock(&LIVE);
     // Listed by path, and only for names: `clear` goes by handle.
     let Ok(entries) = fs::read_dir(root.join(PARTIALS)) else {
         return;
     };
-    let mut deliveries: Vec<(SystemTime, String)> = entries
+    // A time still to come is from before the clock was set back: older than all
+    // others. File times are rounded, so a new one can seem to be ahead.
+    let soon = now + Duration::from_secs(2);
+    let mut deliveries: Vec<_> = entries
         .flatten()
-        .filter_map(|e| Some((newest_in(&e.path()), e.file_name().into_string().ok()?)))
+        .filter_map(|e| {
+            let key = e.file_name().into_string().ok()?;
+            Some((newest_in(&e.path(), soon), key))
+        })
         .collect();
     deliveries.sort_unstable_by(|a, b| b.cmp(a));
-    for (n, (at, key)) in deliveries.into_iter().enumerate() {
+    for (n, ((_, at), key)) in deliveries.into_iter().enumerate() {
         let old = now.duration_since(at).is_ok_and(|age| age > KEEP_FOR);
         let this = (root.to_owned(), key);
         if live.contains_key(&this) {
@@ -1432,14 +1442,15 @@ fn clear(dir: &Dir, root: &Path, key: &str, goes: impl Fn(&Path) -> bool) {
     let _ = partials.remove_dir(key);
 }
 
-fn newest_in(folder: &Path) -> SystemTime {
+fn newest_in(folder: &Path, soon: SystemTime) -> (bool, SystemTime) {
     let modified = |path: &Path| fs::metadata(path).and_then(|m| m.modified()).ok();
     let files = fs::read_dir(folder).into_iter().flatten().flatten();
     files
         .filter_map(|f| modified(&f.path()))
         .chain(modified(folder))
+        .map(|at| (at <= soon, at))
         .max()
-        .unwrap_or(SystemTime::UNIX_EPOCH)
+        .unwrap_or((false, SystemTime::UNIX_EPOCH))
 }
 
 /// Names the drive a folder is on.
@@ -2725,6 +2736,29 @@ mod tests {
         Folder::open(dir.path(), FolderOptions::default()).unwrap();
         let left = fs::read_dir(dir.path().join(PARTIALS)).unwrap().count();
         assert_eq!(left, KEEP);
+    }
+
+    #[test]
+    fn a_clock_set_back_does_not_take_the_newest_unfinished_file() {
+        let (_dir, folder) = folder(u64::MAX, None);
+        let left = folder.root.join(PARTIALS);
+        let now = SystemTime::now() - Duration::from_secs(3600);
+        for n in 0..=KEEP {
+            let delivery = left.join(n.to_string());
+            fs::create_dir_all(&delivery).unwrap();
+            let file = fs::File::create(delivery.join("x")).unwrap();
+            file.set_modified(now + KEEP_FOR + Duration::from_secs(n as u64))
+                .unwrap();
+        }
+        // Only one file of the first delivery made progress after the clock changed.
+        fs::File::create(left.join("0/y"))
+            .unwrap()
+            .set_modified(now)
+            .unwrap();
+        prune_partials(&folder.dir, &folder.root, now);
+        assert!(left.join("0/y").exists());
+        assert!(!left.join("1").exists());
+        assert_eq!(fs::read_dir(left).unwrap().count(), KEEP);
     }
 
     #[tokio::test]

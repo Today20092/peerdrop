@@ -479,6 +479,12 @@ def private(path, flags):
     return os.open(path, flags, 0o600)
 
 
+def _modified(file: Path, now: float) -> tuple[bool, float]:
+    """A future time predates a clock reset. Allow two seconds for file time rounding."""
+    at = file.stat().st_mtime
+    return at <= now + 2, at
+
+
 class Store:
     """One append-only file of JSON lines per record: a crash loses at most the last line."""
 
@@ -515,14 +521,8 @@ class Store:
 
     def prune(self, kind, keep: int, spared=frozenset()):
         files = [f for f in (self.home / kind).glob("*.jsonl") if f not in spared]
-        now = time.time() + 2  # file times are rounded, so a new one can seem to be ahead
-
-        def when(file):
-            """A time still to come is from before the clock was set back: older than all others."""
-            at = file.stat().st_mtime
-            return at <= now, at
-
-        for file in sorted(files, key=when, reverse=True)[keep:]:
+        now = time.time()
+        for file in sorted(files, key=lambda f: _modified(f, now), reverse=True)[keep:]:
             file.unlink(missing_ok=True)
 
     @staticmethod
@@ -1488,11 +1488,11 @@ class Peer:
                     file.unlink()
                     continue
             transfers.setdefault(file.name[:32], []).append(file)
-        newest = {k: max(f.stat().st_mtime for f in v) for k, v in transfers.items()}
-        kept = sorted(newest, key=newest.__getitem__, reverse=True)[:KEPT_PARTIALS]
         now = time.time()
+        newest = {k: max(_modified(f, now) for f in files) for k, files in transfers.items()}
+        kept = sorted(newest, key=newest.__getitem__, reverse=True)[:KEPT_PARTIALS]
         for key, files in transfers.items():
-            all_go = key not in kept or newest[key] < now - KEPT_DAYS * 86400
+            all_go = key not in kept or newest[key][1] < now - KEPT_DAYS * 86400
             for file in files:
                 with suppress(OSError):  # in use, or gone
                     if all_go or (file.suffix == ".pipe" and file.stat().st_mtime < now - KEPT_PIPE):

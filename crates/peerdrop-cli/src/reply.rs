@@ -58,7 +58,7 @@ pub const EXITS: [(Exit, &str); 9] = [
 
 /// The reasons this program gives itself. Those a peer gives when it declines
 /// come on top, named as in the protocol.
-pub const REASONS: [(&str, &str); 52] = [
+pub const REASONS: [(&str, &str); 53] = [
     (
         "already_serving",
         "a `serve`, `pair open` or `localsend receive` runs in this home",
@@ -172,6 +172,10 @@ pub const REASONS: [(&str, &str); 52] = [
     ("relay_not_running", "no relay runs in this home"),
     ("relay_running", "a relay runs in this home already"),
     ("relay_not_set_up", "this home has no saved relay settings"),
+    (
+        "router_port_taken",
+        "a rule on the router conflicts with the relay's outside port",
+    ),
     (
         "secret_on_command_line",
         "a link with a token, a code or a ticket was passed as an argument, where others can read it",

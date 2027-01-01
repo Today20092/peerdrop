@@ -136,6 +136,58 @@ async fn nobody_reads_the_secret_in_the_address_of_a_relay() {
     assert!(shown.is_empty(), "{shown:#?}");
 }
 
+/// The one in use first, then the one after it on the list, and no third.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_names_the_relay_in_use_and_the_next_of_the_list() {
+    let servers = servers().await;
+    let here = servers.relay.as_str();
+    // Nothing listens there, so neither becomes the one in use.
+    let (one, two) = ("https://127.0.0.1:1/", "https://127.0.0.1:2/");
+    let secret = "https://me:made-up@127.0.0.1:3/";
+    for (given, named) in [
+        (&[here][..], &[here][..]),
+        (&[one, here], &[here, one]),
+        (&[one, here, two], &[here, two]),
+        (&[one, two, here], &[here, one]),
+        (&[here, secret, two], &[here, two]),
+    ] {
+        let private = Private {
+            relays: given.iter().map(ToString::to_string).collect(),
+            ..list(&servers)
+        };
+        let node = node(private).await;
+        assert_eq!(node.link(Mode::Push, None).await.relays, named, "{given:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_link_names_no_relay_under_a_policy_without_one() {
+    for route_policy in [RoutePolicy::DirectOnly, RoutePolicy::LocalOnly] {
+        let none = NodeOptions {
+            internet: true,
+            route_policy,
+            ..NodeOptions::default()
+        };
+        let node = Node::start(none.clone()).await.unwrap();
+        assert_eq!(node.link(Mode::Push, None).await.relays, [""; 0]);
+        let relay = || vec!["https://relay.example".to_owned(); 2];
+        let own = NodeOptions {
+            private: Private {
+                relays: relay(),
+                ..Private::default()
+            },
+            ..none.clone()
+        };
+        let volunteers = NodeOptions {
+            volunteers: relay(),
+            ..none
+        };
+        for refused in [own, volunteers] {
+            assert!(Node::start(refused).await.is_err());
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_file_goes_by_the_private_relay_and_the_private_lookup() {
     let servers = servers().await;
