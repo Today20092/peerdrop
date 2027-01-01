@@ -102,6 +102,18 @@ def test_valid(case):
     assert later or json.loads(json.dumps(got)) == without_nulls(message)
 
 
+def extended(value):
+    """`value` as a later version may send it: with one more field in every object (§3.2)."""
+    if isinstance(value, dict):
+        return {k: extended(v) for k, v in value.items()} | {"x_later": {"a": [1]}}
+    return [extended(v) for v in value] if isinstance(value, list) else value
+
+
+@cases(CONTROL["valid"])
+def test_unknown_fields_change_nothing(case):
+    assert parse(extended(case["message"])) == parse(case["message"])
+
+
 @cases(CONTROL["malformed"] + CONTROL["raw"])
 def test_malformed(case):
     with pytest.raises((Malformed, EOFError)):
