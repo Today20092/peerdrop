@@ -4,7 +4,7 @@
     {
       "kind": "fixed",
       "title": "Links leave out relays with login details",
-      "detail": "Links, nearby announcements and lookup records now omit relay addresses with a username, password or a part after ? or #. Paths are still visible, so keep secrets out of them. If you used a password or token in a relay address, change it and restart PeerDrop.",
+      "detail": "If your relay address had a password or token in it, a link, a nearby announcement or a lookup record could show it. Now they leave such an address out. A path stays visible, so keep secrets out of it. If you used such an address, change that password and restart PeerDrop.",
       "href": "/docs/commands#use-only-your-own-servers"
     }
   ]
