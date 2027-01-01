@@ -270,7 +270,7 @@ impl Coverage {
 #[derive(Default)]
 struct Ledger {
     /// The accepted items, and whether each was sent whole.
-    whole: HashMap<String, bool>,
+    whole: HashMap<String, AtomicBool>,
     results: Vec<ItemResult>,
     /// What either side stopped, and what this side did on its own, as the
     /// receiver has no `pause`.
@@ -680,10 +680,10 @@ impl Run<'_> {
     /// The accepted items. A folder is over as soon as it is accepted.
     fn ledger(&self, accept: &[AcceptItem]) -> Ledger {
         let accepted = accept.iter().map(|want| want.id.clone());
-        let mut whole: HashMap<_, _> = accepted.map(|id| (id, false)).collect();
+        let whole: HashMap<_, _> = accepted.map(|id| (id, AtomicBool::new(false))).collect();
         for item in &self.offer.items {
-            if let Some(whole) = whole.get_mut(&item.id) {
-                *whole = item.kind != ItemKind::File;
+            if let Some(whole) = whole.get(&item.id) {
+                whole.store(item.kind != ItemKind::File, Ordering::Relaxed);
             }
         }
         Ledger {
@@ -869,6 +869,7 @@ impl Run<'_> {
                         Job::Batch(batch_id, entries)
                     }
                 };
+                let whole = &ledger.whole;
                 jobs.push(async move {
                     match job {
                         Job::File(item, want, source) => {
@@ -894,9 +895,8 @@ impl Run<'_> {
                             }
                         }
                         Job::Batch(batch_id, entries) => {
-                            let outcomes =
-                                send_batch(conn, transfer_id, &batch_id, entries, &way).await;
-                            JobDone::Batch { outcomes, small }
+                            send_batch(conn, transfer_id, &batch_id, entries, &way, whole).await;
+                            JobDone::Batch { small }
                         }
                     }
                 });
@@ -941,7 +941,7 @@ impl Run<'_> {
                             continue;
                         }
                         *left += more.ranges.len();
-                        ledger.whole.insert(more.item_id, false);
+                        ledger.whole[&more.item_id].store(false, Ordering::Relaxed);
                         let size = self.offer.items[*at].size;
                         for range in more.ranges {
                             turns.push(Turn::Range(*at, range), size.map(|size| span(range, size).1));
@@ -993,14 +993,11 @@ impl Run<'_> {
                             }
                             sent = *left == 0 && self.offer.items[*at].size.is_some_and(|size| coverage.whole(size));
                         }
-                        ledger.whole.insert(id, sent);
+                        ledger.whole[&id].store(sent, Ordering::Relaxed);
                     }
-                    Some(JobDone::Batch { outcomes, small }) => {
-                        ended += outcomes.len().max(1) as u64;
+                    Some(JobDone::Batch { small }) => {
+                        ended += 1;
                         large -= usize::from(!small);
-                        for (id, sent) in outcomes {
-                            ledger.whole.insert(id, sent);
-                        }
                     }
                     None => {
                         sending = false;
@@ -1056,7 +1053,10 @@ impl Run<'_> {
         for (sent, item) in report.items.iter_mut().zip(&self.offer.items) {
             let known = Known {
                 item,
-                whole: ledger.whole.get(&item.id).copied(),
+                whole: ledger
+                    .whole
+                    .get(&item.id)
+                    .map(|sent| sent.load(Ordering::Relaxed)),
                 result: results.get(item.id.as_str()).copied(),
                 halt: (ledger.stops.halt_of(&item.id)).or_else(|| ledger.skips.halt_of(&item.id)),
                 retry: self.retry,
@@ -1184,7 +1184,6 @@ enum JobDone {
         small: bool,
     },
     Batch {
-        outcomes: Vec<(String, bool)>,
         small: bool,
     },
 }
@@ -1392,8 +1391,8 @@ async fn send_batch(
     batch_id: &str,
     items: Vec<(Item, Option<Source>)>,
     way: &Way<'_>,
-) -> Vec<(String, bool)> {
-    let mut outcomes = Vec::with_capacity(items.len());
+    whole: &HashMap<String, AtomicBool>,
+) {
     let mut short_failures: Vec<Item> = Vec::new();
     let mut stream = Unfinished(None);
     let mut body = bytes::BytesMut::new();
@@ -1409,7 +1408,6 @@ async fn send_batch(
         }
         if way.skip.halt_of(&item.id).is_some() {
             way.board.ended(&item.id);
-            outcomes.push((item.id.clone(), false));
             short_failures.push(item);
             continue;
         }
@@ -1432,7 +1430,6 @@ async fn send_batch(
             }
             Err(Some(_)) => {
                 way.board.ended(&item.id);
-                outcomes.push((item.id.clone(), false));
                 short_failures.push(item);
                 continue;
             }
@@ -1453,7 +1450,6 @@ async fn send_batch(
                 if way.stop.halt_of(&item.id).is_some() {
                     continue;
                 }
-                outcomes.push((item.id, false));
                 break;
             };
             let header = DataHeader {
@@ -1467,15 +1463,12 @@ async fn send_batch(
             let encoded = header.encode();
             let wrote_hdr = tokio::select! {
                 biased;
-                () = way.stop.halted_all() => Err(true),
-                res = out.write_all(&encoded) => res.map_err(|_| false),
+                () = way.stop.halted_all() => false,
+                res = out.write_all(&encoded) => res.is_ok(),
             };
-            if let Err(stopped) = wrote_hdr {
+            if !wrote_hdr {
                 let _ = out.reset(Close::Done.into());
                 way.board.ended(&item.id);
-                if !stopped {
-                    outcomes.push((item.id, false));
-                }
                 break;
             }
             stream.0 = Some(out);
@@ -1488,22 +1481,16 @@ async fn send_batch(
         // Only a whole-transfer stop resets the batch stream.
         let wrote = tokio::select! {
             biased;
-            () = way.stop.halted_all() => Err(true),
-            res = way.meter.write_as(out, chunk, size) => res.map_err(|_| false),
+            () = way.stop.halted_all() => false,
+            res = way.meter.write_as(out, chunk, size) => res.is_ok(),
         };
         way.board.ended(&item.id);
-        match wrote {
-            Ok(()) => outcomes.push((item.id, true)),
-            Err(true) => {
-                stream = Unfinished(None);
-                break;
-            }
-            Err(false) => {
-                stream = Unfinished(None);
-                outcomes.push((item.id, false));
-                break;
-            }
+        if !wrote {
+            stream = Unfinished(None);
+            break;
         }
+        // A disconnect can drop this job while the next source is still opening.
+        whole[&item.id].store(true, Ordering::Relaxed);
     }
     // Finish and drop the batch stream before opening any short mode-0 failure
     // streams so this slot never holds more than one open stream (§11.9 rule 7).
@@ -1520,7 +1507,6 @@ async fn send_batch(
         }
         send_short_whole(conn, transfer_id, &item, &way.stop).await;
     }
-    outcomes
 }
 
 /// Runs the zstd compression probe and encoder setup off Tokio's async worker

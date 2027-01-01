@@ -825,12 +825,13 @@ fn a_send_whose_receiver_dies_goes_on_later() {
     assert!(std::fs::read(a.path("inbox/big")).unwrap() == noise(60_000_000));
 }
 
-/// A send of `big` in ranges, at 20 MB a second. No later attempt gets time for
-/// a quick digest, as if the file took longer than that to read.
+/// A send of `big` in ranges, at 10 MB a second: 6 s, so that a busy computer
+/// still ends a send of 2 s in the middle of it (#531). No later attempt gets time
+/// for a quick digest, as if the file took longer than that to read.
 fn in_ranges(b: &Machine, args: &[&str]) -> Command {
     std::fs::write(b.path("big"), noise(60_000_000)).unwrap();
     let send = ["send", "big", "--to", "peer.link", "--local", "--id", "big"];
-    let ranges = ["--experimental-ranges", "--max-rate", "20M"];
+    let ranges = ["--experimental-ranges", "--max-rate", "10M"];
     let mut command = b.command(&[&send[..], &ranges, args].concat());
     command.env("PEERDROP_TEST_RETRY_DIGEST_MS", "0");
     command

@@ -1204,7 +1204,8 @@ impl PartsOf {
         let room = &self.delivery.room;
         // Without a digest nobody needs the outboard yet, and `prepare` did
         // not count it. The file goes first.
-        let extra = outboard_room(&self.item) == 0;
+        let total = outboard_room(&self.item);
+        let extra = total == 0;
         if pairs.is_empty() || extra && !room.take(bytes) {
             return Ok(());
         }
@@ -1226,10 +1227,16 @@ impl PartsOf {
             }
             return Err(error);
         }
-        let mut held = lock(&self.held);
-        let done = if extra { bytes } else { bytes.min(held.pairs) };
-        held.pairs = held.pairs.saturating_sub(done);
-        room.give_back(done);
+        if extra {
+            room.give_back(bytes);
+        } else if let Some(outboard) = &*outboard {
+            // Ranges can repeat proof pairs. Only newly occupied space counts.
+            let missing = total.saturating_sub(on_disk(&outboard.file).unwrap_or(0));
+            let mut held = lock(&self.held);
+            let done = held.pairs.saturating_sub(missing);
+            held.pairs -= done;
+            room.give_back(done);
+        }
         Ok(())
     }
 
@@ -2483,6 +2490,31 @@ mod tests {
         for kind in [io::ErrorKind::StorageFull, io::ErrorKind::QuotaExceeded] {
             assert_eq!(reason(&kind.into()), FailReason::StorageFull);
         }
+    }
+
+    #[tokio::test]
+    async fn repeated_proof_pairs_do_not_free_room_for_another_transfer() {
+        let size = 4 * GROUP;
+        let mut item = file("1", "a", Some(size));
+        item.blake3 = Some("ab".repeat(32));
+        let (_dir, folder, free) = changing(size + 3 * 64);
+        let to = folder.delivery("p", "d");
+        to.prepare(std::slice::from_ref(&item)).await.unwrap();
+        let parts = to.parts(&item, false).await.unwrap().file;
+        // Separate ranges for groups 0 and 1 carry the same two proof pairs.
+        for at in [0, GROUP] {
+            let data = Bytes::from(vec![1; GROUP as usize]);
+            parts
+                .write(at, data, vec![(0, [1; 64]), (64, [2; 64])])
+                .await
+                .unwrap();
+        }
+        free.store(2 * GROUP + 64, Ordering::Relaxed);
+        assert!(
+            !fits(&folder, 1).await,
+            "two groups and one pair still need room"
+        );
+        parts.discard().await;
     }
 
     #[tokio::test]
