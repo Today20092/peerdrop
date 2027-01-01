@@ -3,12 +3,15 @@
 import asyncio
 import json
 import os
+import socket
 import ssl
 import subprocess
 import time
 import urllib.request
+from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlsplit
 
 import pytest
 from cryptography import x509
@@ -42,6 +45,8 @@ def certificate(folder, name) -> ssl.SSLContext:
 
 class Real(rendezvous.World):
     """Every volunteer is the relay of this test, and a hint may name loopback."""
+
+    lose: Callable[[], socket.socket]
 
     async def resolve(self, name, port):
         return ["5.6.7.8"]
@@ -80,6 +85,13 @@ def volunteer(home, program):
             status = subprocess.run([program, "relay", "status"], env=env, capture_output=True, text=True, check=True)
             return json.loads(status.stdout)["hints"]
 
+        def lose():
+            """It dies, and something that never answers has its port."""
+            relay.kill()
+            relay.wait()
+            return socket.create_server(("127.0.0.1", urlsplit(ready["url"]).port))
+
+        world.lose = lose
         yield entry, world, hints
     finally:
         relay.kill()
@@ -199,5 +211,54 @@ def test_python_finds_rust_after_a_stranger_took_the_first_code(tmp_path, built_
                 assert says(rust, "stop") == {"closed": True}
                 with pytest.raises(Lost, match="no volunteer knows"):
                     await rendezvous.find(caller, code, [entry], world)
+
+        run(go())
+
+
+NOBODY = "no volunteer knows this code"
+SEARCH = 10 + 1  # §11.12 lookup deadline plus local overhead. No hint means no relay names to check.
+CLOSE = 4 + 1  # seconds for one request to each, and for this computer
+
+
+def test_rust_finds_nothing_in_time_after_the_only_volunteer_died(tmp_path, built_cli, meet):
+    (tmp_path / "f.bin").write_bytes(b"from rust")
+    with volunteer(tmp_path / "relay", built_cli) as (entry, world, _):
+
+        async def go():
+            async with two_peers(tmp_path) as (a, _):
+                async with rendezvous.showing(a, [entry], 300, world) as code:
+                    with await asyncio.to_thread(world.lose):
+                        since = time.monotonic()
+                        sent = await asyncio.to_thread(says, meet(entry, "send", tmp_path / "f.bin"), code.text)
+                        assert sent["error"].startswith(NOBODY)
+                        assert time.monotonic() - since < SEARCH
+                        assert a.codes._read(f"slot-{code.slot}")["guesses"] == 0
+                        since = time.monotonic()
+                assert time.monotonic() - since < CLOSE
+                assert not (tmp_path / "in/f.bin").exists()
+
+        run(go())
+
+
+def test_python_finds_nothing_in_time_after_the_only_volunteer_died(tmp_path, built_cli, meet):
+    with volunteer(tmp_path / "relay", built_cli) as (entry, world, _):
+        rust = meet(entry, "show", tmp_path / "rust")
+
+        async def go():
+            async with two_peers(tmp_path) as (_, caller):
+                code = parse(says(rust, "new")["code"], ring=True)
+                with await asyncio.to_thread(world.lose):
+                    since = time.monotonic()
+                    with pytest.raises(Lost, match=NOBODY):
+                        await rendezvous.find(caller, code, [entry], world)
+                    assert time.monotonic() - since < SEARCH
+                    assert says(rust, "end") == {"end": None}
+                    record = tmp_path / f"rust/state/code-{code.slot}.json"
+                    guesses = json.loads(record.read_bytes())["guesses"]
+                    assert guesses == 0
+                    since = time.monotonic()
+                    assert await asyncio.to_thread(says, rust, "stop") == {"closed": True}
+                    assert time.monotonic() - since < CLOSE
+                assert not list((tmp_path / "rust/in").rglob("*"))
 
         run(go())
