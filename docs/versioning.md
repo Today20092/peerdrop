@@ -82,7 +82,7 @@ If a release is broken, withdraw the affected archives and follow the registry c
 
 | Change | How it is made | What a released peer notices |
 | --- | --- | --- |
-| A fix that released peers work with: a clearer sentence, a missing limit, a new optional field | A [revision of the text](#revise-version-2) | It goes on working |
+| A fix that released peers work with: a clearer sentence, a new optional field, or a limit that was missing and that no released peer exceeds | A [revision of the text](#revise-version-2) | It goes on working |
 | A new feature | A new capability. [The way in](extensions.md) is the same for everybody | Nothing. It doesn't list the capability, so nobody uses the feature with it |
 | A change that makes two version 2 peers fail together | Version 3, with a new name on the wire. Only the owner decides this | It can't use version 3. A newer program should go on speaking version 2 too |
 
@@ -101,13 +101,13 @@ The [package workflow](https://github.com/Today20092/peerdrop/blob/main/.github/
 A released peer is one that comes from 0.3.0 or later, or that another project built from the text of such a release. A change is a revision only if all of these are true:
 
 - A released peer still sends to, and receives from, a peer that follows the new text.
-- Every message that was valid stays valid and keeps its meaning. So does every code.
+- Every message that a released peer can send stays valid and keeps its meaning. So does every code.
 - A new field is optional. Nothing fails when the other peer leaves it out or ignores it.
 - A rule that protects a person or a file is never weaker than before.
 
 A revision may ask more of a peer than the text did before, for example one more check before it saves a file. A released peer that lacks the check still exchanges files.
 
-To make one, change the specification, schema, rules, vectors and both peers together. Add a row below with the date, the sections and the change. The tests exchange files with earlier releases and add unknown fields to every message. If you are not sure that a change passes the list above, it is not a revision: ask the owner.
+To make one, change the specification, schema, rules, vectors and both peers together. Add a row below with the date, the sections and the change. The tests exchange files with earlier releases and add unknown fields to every message. Peers of other projects count too, and nobody can see all of them. So if you are not sure that a change passes the list above, for example that no peer exceeds a new limit, ask the owner first.
 
 The name on the wire stays `/peerdrop/2`, and no message says which revision a peer follows. A peer finds out what the other one can do from its capabilities. To name an exact text, use its `contract_blake3`.
 
