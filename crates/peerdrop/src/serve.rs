@@ -36,6 +36,10 @@ pub(crate) const TURN: Duration = Duration::from_secs(40);
 /// How long a peer without a token has to show that it is on this network.
 /// Most need milliseconds; a path iroh's first round misses comes 5 s later.
 pub(crate) const LOCAL_PATH: Duration = Duration::from_secs(6);
+
+/// How long it has in all when iroh lists no path of its connection by then. A
+/// sender waits at least 30 s for each answer that this delays.
+const NO_PATH: Duration = Duration::from_secs(15);
 /// The most messages on one control stream outside a transfer.
 const MESSAGES: usize = 64;
 /// A person's time to answer, unless [`Host::answer_within`] says another.
@@ -132,6 +136,27 @@ pub(crate) async fn find_local_path(nearby: &mut watch::Receiver<bool>) -> bool 
     }
     let found = n0_future::time::timeout(LOCAL_PATH, nearby.wait_for(|found| *found));
     matches!(found.await, Ok(Ok(_)))
+}
+
+/// As [`find_local_path`], for v2 (§9.1). Where no path at all is `listed` by
+/// then, nothing is known of the peer yet: so it waits on, unless `gone`.
+pub(crate) async fn find_late_path(
+    nearby: &mut watch::Receiver<bool>,
+    listed: impl Fn() -> bool,
+    gone: impl Future,
+) -> bool {
+    if find_local_path(nearby).await {
+        return true;
+    }
+    if cfg!(target_family = "wasm") || listed() {
+        return false;
+    }
+    let found = n0_future::time::timeout(NO_PATH - LOCAL_PATH, nearby.wait_for(|found| *found));
+    tokio::select! {
+        biased;
+        found = found => matches!(found, Ok(Ok(_))),
+        _ = gone => false,
+    }
 }
 
 /// A host's yes to an offer.
@@ -1288,5 +1313,46 @@ pub(crate) async fn revoked(state: &State, token: Option<&str>) {
     // revoked it; watch the store if that ever costs too much.
     while !matches!(state.token(token), Ok(None)) {
         n0_future::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use super::*;
+
+    /// The answer about a peer whose local path comes `after` that many seconds,
+    /// where iroh lists some path all the time or not, and how long it took.
+    async fn waited(after: Option<u64>, listed: bool, gone: Option<u64>) -> (bool, u64) {
+        let start = tokio::time::Instant::now();
+        let (found, mut nearby) = watch::channel(false);
+        let comes = async {
+            if let Some(after) = after {
+                tokio::time::sleep(Duration::from_secs(after)).await;
+                found.send_replace(true);
+            }
+            std::future::pending::<()>().await;
+        };
+        let leaves = async {
+            match gone {
+                Some(gone) => tokio::time::sleep_until(start + Duration::from_secs(gone)).await,
+                None => std::future::pending().await,
+            }
+        };
+        let near = tokio::select! {
+            near = find_late_path(&mut nearby, || listed, leaves) => near,
+            () = comes => unreachable!("it never ends"),
+        };
+        (near, start.elapsed().as_secs())
+    }
+
+    /// Nothing listed says nothing of where a peer is, so it gets longer (v2 §9.1, #590).
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_with_no_listed_path_gets_longer_to_show_a_local_one() {
+        assert_eq!(waited(Some(3), true, None).await, (true, 3));
+        assert_eq!(waited(Some(8), true, None).await, (false, 6));
+        assert_eq!(waited(Some(8), false, None).await, (true, 8));
+        assert_eq!(waited(None, false, None).await, (false, 15));
+        // One that left holds its place no longer.
+        assert_eq!(waited(None, false, Some(9)).await, (false, 9));
     }
 }

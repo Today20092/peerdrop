@@ -28,7 +28,7 @@ KINDS = (*SMALL, "events", "records", "random")
 class Receiver(Peer):
     allowed: frozenset[str] = frozenset()
 
-    async def open_to(self, peer, conn, within=None):
+    async def open_to(self, peer, conn, within=None, unlisted=None):
         return peer in self.allowed and await super().open_to(peer, conn, within)
 
     async def connected(self, session, first):

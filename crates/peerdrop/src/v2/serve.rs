@@ -25,7 +25,7 @@ use crate::control::{Cancel, Canceller, Error, Events, REPLY_TIMEOUT, follow, un
 use crate::counted::Counted;
 use crate::delivery::{Key, Record, Reservation, Side};
 use crate::receive::{Destination, ReceiveReport, Received};
-use crate::serve::{Accepted, Host, Incoming, Slot, TURN, find_local_path, revoked};
+use crate::serve::{Accepted, Host, Incoming, Slot, TURN, find_late_path, revoked};
 use crate::state::State;
 use crate::token::{Operation, Token};
 use crate::wire::{self, DeclineReason, ItemResult, Status};
@@ -555,6 +555,12 @@ impl Serving<'_> {
         }
     }
 
+    /// Whether a stranger is on this network (§9.1).
+    async fn is_near(&mut self) -> bool {
+        let conn = self.conn;
+        find_late_path(&mut self.nearby, || !conn.paths().is_empty(), conn.closed()).await
+    }
+
     async fn probe(&mut self) -> Result<(), Error> {
         let peer = self.conn.remote_id().to_string();
         // One that was unpaired is kept out, also where a stranger is not.
@@ -562,7 +568,7 @@ impl Serving<'_> {
         // A paired one is shown the host from anywhere (§9.1).
         let nearby = match trusted.as_ref().is_some_and(|p| p.trust == Trust::Paired) {
             true => *self.nearby.borrow(),
-            false => find_local_path(&mut self.nearby).await,
+            false => self.is_near().await,
         };
         let shown = match trusted.is_some_and(|p| p.trust == Trust::Revoked) {
             true => None,
@@ -679,11 +685,7 @@ impl Serving<'_> {
             // Strangers can't push it out between two pages.
             self.slot.keep();
         }
-        if stranger
-            && !self
-                .host
-                .allow_paged_stranger(find_local_path(&mut self.nearby).await)
-        {
+        if stranger && !self.host.allow_paged_stranger(self.is_near().await) {
             return Ok(Handled::Declined(DeclineReason::Unauthorized));
         }
         let place = stranger.then(|| state.manifests_of_strangers.try_acquire());
@@ -906,7 +908,7 @@ impl Serving<'_> {
             // Only a stranger may be refused for being elsewhere (§9.1). One holds
             // no place while that is looked up.
             let nearby = match self.stranger(ways) {
-                true => find_local_path(&mut self.nearby).await,
+                true => self.is_near().await,
                 false => *self.nearby.borrow(),
             };
             // One whose offer was taken before is no stranger.

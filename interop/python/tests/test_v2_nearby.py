@@ -1,6 +1,7 @@
 """Who is on this network (§9.1)."""
 
 import asyncio
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -137,3 +138,74 @@ def test_an_offer_whose_local_path_only_flashes_is_not_refused(tmp_path, monkeyp
         assert out.get("declined") is None
 
     run(go())
+
+
+@pytest.mark.parametrize(
+    ("listed", "local_after", "near", "waits"),
+    [(False, 8, True, 8), (False, None, False, 15), (True, 8, False, 6)],
+)
+def test_a_peer_with_no_listed_path_gets_longer_to_show_a_local_one(
+    tmp_path, monkeypatch, listed, local_after, near, waits
+):
+    """Nothing listed says nothing of where the peer is (§9.1, #590). One elsewhere is refused after 6 s."""
+
+    async def go():
+        peer = await Peer.open(tmp_path)
+        now = start = 1000.0
+        conn: Any = Conn()
+        vpn = conn.paths()
+
+        async def sleep(seconds):
+            nonlocal now
+            now += seconds
+
+        async def reached(conn, within, allowed):  # its own waiting, on this clock
+            await sleep(within)
+            return any(allowed(route.kind(p.remote_addr, p.is_ip)) for p in conn.paths())
+
+        def paths():
+            local = [SimpleNamespace(remote_addr="127.0.0.1:1", is_ip=True)]
+            return local if local_after and now - start >= local_after else vpn if listed else []
+
+        conn.paths, conn.close_reason = paths, lambda: None
+        with monkeypatch.context() as fake:
+            fake.setattr(peer_module, "reached", reached)
+            fake.setattr(peer_module.time, "monotonic", lambda: now)
+            fake.setattr(peer_module.asyncio, "sleep", sleep)
+            assert await peer.open_to("them", conn, unlisted=peer_module.NO_PATH) is near
+        assert now - start == pytest.approx(waits, abs=0.2)
+        await peer.endpoint.close()
+
+    run(go())
+
+
+@pytest.mark.parametrize("late", [True, False])
+def test_an_offer_waits_for_a_path_that_is_listed_late(tmp_path, monkeypatch, late):
+    """The refusal of #590: iroh lists no path of a working connection for longer than a local path may take."""
+    listing = iroh.Connection.paths
+    began = {}
+
+    def paths(conn):
+        here = began.setdefault(conn.stable_id(), time.monotonic())
+        return listing(conn) if late and time.monotonic() - here > 1 else []
+
+    async def yes(_):
+        return True
+
+    async def go():
+        monkeypatch.setattr(peer_module, "LOCAL_PATH", 0.3)
+        monkeypatch.setattr(peer_module, "NO_PATH", 20 if late else 0.6)
+        monkeypatch.setattr(iroh.Connection, "paths", paths)
+        monkeypatch.setattr(Peer, "_watch", lambda *_: None)  # no event tells of it either
+        receiver, sender = await Peer.open(tmp_path / "a", True), await Peer.open(tmp_path / "b")
+        receiver.inbox, receiver.ask = tmp_path / "in", yes
+        serving = asyncio.create_task(receiver.serve())
+        out = await send.push(sender, without_a_token(receiver), text="hi")
+        serving.cancel()
+        await asyncio.gather(serving, *receiver.serving, return_exceptions=True)
+        await receiver.endpoint.close()
+        await sender.endpoint.close()
+        return out
+
+    out = run(go())
+    assert out.get("declined") == (None if late else "unauthorized"), out

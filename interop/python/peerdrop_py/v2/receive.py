@@ -174,7 +174,7 @@ class Serving:
         first = await self.control.hear(frames.FIRST_MESSAGE)
         if first["type"] == "probe":
             visible = self.peer.trust.paired(self.from_id) or (
-                self.peer.inbox and await self.peer.open_to(self.from_id, self.conn)
+                self.peer.inbox and await self.peer.open_to(self.from_id, self.conn, unlisted=shared.NO_PATH)
             )
             if visible:
                 return await self.control.say(hello.profile_of(self.peer.about))
@@ -397,7 +397,9 @@ class Serving:
             return None, None, "unauthorized"
         self.paired = peer.trust.paired(self.from_id)
         # A token and a pairing each let a peer in by itself (§11.3).
-        if not (token or self.number or self.paired or await peer.open_to(self.from_id, self.conn)):
+        if not (
+            token or self.number or self.paired or await peer.open_to(self.from_id, self.conn, unlisted=shared.NO_PATH)
+        ):
             return None, None, "unauthorized"
         return token, record, None
 
