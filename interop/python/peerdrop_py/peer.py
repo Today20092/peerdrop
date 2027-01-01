@@ -515,7 +515,7 @@ class Store:
 
     def prune(self, kind, keep: int, spared=frozenset()):
         files = [f for f in (self.home / kind).glob("*.jsonl") if f not in spared]
-        now = time.time()
+        now = time.time() + 2  # file times are rounded, so a new one can seem to be ahead
 
         def when(file):
             """A time still to come is from before the clock was set back: older than all others."""

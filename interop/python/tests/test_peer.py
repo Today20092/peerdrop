@@ -416,3 +416,15 @@ def test_a_clock_set_back_does_not_forget_the_newest_delivery(tmp_path):
     assert store.read("deliveries", ["new"]) == [{"n": "new"}]
     assert not store.read("deliveries", ["early", 0]), "of the early ones, the oldest goes"
     assert store.read("deliveries", ["early", 1])
+
+
+def test_a_delivery_whose_file_time_is_rounded_up_is_still_new(tmp_path):
+    from peerdrop_py.peer import Store
+
+    store = Store(tmp_path)
+    for name, off in [("old", -60), ("new", 1)]:
+        store.append("deliveries", [name], {"n": name})
+        at = time.time() + off
+        os.utime(store.file("deliveries", [name]), (at, at))
+    store.prune("deliveries", 1)
+    assert store.read("deliveries", ["new"]) == [{"n": "new"}]
