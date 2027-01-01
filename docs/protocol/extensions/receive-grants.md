@@ -447,7 +447,8 @@ cases on the store of the Python peer, and
 between real peers. The
 [tests of the Rust store](../../../crates/peerdrop/src/v2/grants/tests.rs) run the same cases, and two
 programs on one store. [Two Rust peers](../../../crates/peerdrop/tests/v2_grants.rs) then use a grant.
-No test yet has Rust on one side and Python on the other.
+[`live_v2.py`](../../../interop/python/live_v2.py) has Rust on one side and Python on the other, both ways:
+covered, not covered, and revoked during a transfer.
 
 ### What an existing push token can do
 
@@ -494,18 +495,21 @@ so the Python peer has to ask the system (`statx`) itself.
 
 ### What the random tests check
 
-The Rust model makes, replaces, revokes and pauses grants in random order. It unpairs devices
-and pairs them again, sends two offers at once and retries with some or all of the items, even
-a day later. It also swaps the folder, moves the clock, restarts the receiver and simulates a
-crash between the count and `accept`. The Python model is still to come.
+Each peer has its own model, written without reading the other. Both make, replace, revoke and
+pause grants in random order. They unpair devices and pair them again, send two offers at once and retry with some or all of the items, even
+a day later. They also swap the folder, move the clock, restart the receiver and simulate a
+crash between the count and `accept`.
 
-The short run uses a fixed seed. The long run also tries leaving the local network. Run it by
-hand with the seed from a failure to replay that round. The nightly workflow separately checks
+The short run uses a fixed seed. The long run also tries leaving the local network, which the
+Python model does in both. Run it by hand with the seed from a failure to replay that round. The
+job `model-nightly` runs both long ones for nine minutes. The nightly workflow separately checks
 that a build without the feature still asks.
 
 ```sh
 cargo test --locked -p peerdrop --features unstable-receive-grants --test v2_grant_model
 GRANT_MODEL_SEED=181 cargo test --locked -p peerdrop --features unstable-receive-grants --test v2_grant_model grant_model_long -- --ignored --exact --nocapture
+uv run --frozen --project interop/python pytest interop/python/tests/test_v2_grant_model.py -q
+GRANT_MODEL_SEED=181 uv run --frozen --project interop/python pytest interop/python/tests/test_v2_grant_model.py::test_grant_model_long -q -s
 ```
 
 | Rule | What it says | Planted mistake |
