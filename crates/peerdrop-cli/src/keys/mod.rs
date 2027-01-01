@@ -331,9 +331,7 @@ impl Keys {
     }
 }
 
-/// The state of a home whose key is in the store: [`Files`], with the tokens
-/// sealed. It leaves out what only the feature `unstable-hold` of the library
-/// asks for, which this command does not have.
+/// A home with its key in the system store uses [`Files`] with sealed tokens.
 pub struct SealedState {
     pub files: Files,
     pub folder: PathBuf,
@@ -348,6 +346,10 @@ impl SealedState {
 }
 
 impl Storage for SealedState {
+    fn exclusive(&self) -> peerdrop::state::Result<Box<dyn std::any::Any>> {
+        self.files.exclusive()
+    }
+
     fn load(&self, key: &str) -> std::result::Result<Option<String>, StateError> {
         let value = self.files.load(key)?;
         let (Some(path), Some(value)) = (self.secret(key), &value) else {
