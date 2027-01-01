@@ -813,6 +813,17 @@ mod tests {
             assert_eq!(answer(&state, &commit, time), "held");
             assert_eq!(fs::read(&path).unwrap(), bytes);
         }
+        // At the deadline the file goes, also if nobody was there to see it pass.
+        let over = tempfile::tempdir().unwrap();
+        let copy = over.path().join("uploads");
+        fs::create_dir(&copy).unwrap();
+        fs::copy(&path, copy.join(path.file_name().unwrap())).unwrap();
+        let moved = State::new(crate::state::Files::open(over.path()).unwrap());
+        moved.put(ROOM, &reopen().shelf().unwrap()).unwrap();
+        let moved = Arc::new(moved);
+        assert_eq!(answer(&moved, &msg(STATUS), ctx.expires_at_ms - 1), "held");
+        assert_eq!(answer(&moved, &msg(STATUS), ctx.expires_at_ms), UNKNOWN);
+        assert_eq!(fs::read_dir(&copy).unwrap().count(), 0);
         let envelope = commit.envelope.replace("wrong".into());
         assert_eq!(answer(&reopen(), &commit, now), DENIED);
         commit.envelope = envelope;

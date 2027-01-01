@@ -62,6 +62,8 @@ struct App {
     /// How this app answers an offer that the sender brings itself.
     direct: Mutex<Result<(), DeclineReason>>,
     gate: Arc<Gate>,
+    /// What fits on the disk, for a holder.
+    free: AtomicU64,
     reports: Mutex<Vec<ReceiveReport>>,
 }
 
@@ -71,6 +73,8 @@ struct Gate {
     seen: AtomicU64,
     /// Instead, once the file has its name.
     named: AtomicBool,
+    /// Instead, no more bytes fit on the disk.
+    full: AtomicBool,
     open: watch::Sender<bool>,
 }
 
@@ -80,6 +84,7 @@ impl Gate {
             most: AtomicU64::new(u64::MAX),
             seen: AtomicU64::new(0),
             named: AtomicBool::new(false),
+            full: AtomicBool::new(false),
             open: watch::channel(false).0,
         })
     }
@@ -124,11 +129,15 @@ impl Destination for Gated<Box<dyn Destination>> {
 impl ItemWriter for Gated<Box<dyn ItemWriter>> {
     fn write(&mut self, bytes: Bytes) -> BoxFuture<Result<(), FailReason>> {
         let (len, gate) = (bytes.len() as u64, self.1.clone());
+        let most = gate.most.load(Ordering::SeqCst);
+        if gate.full.load(Ordering::SeqCst) && gate.seen.load(Ordering::SeqCst) >= most {
+            return Box::pin(async { Err(FailReason::StorageFull) });
+        }
         let writing = self.0.write(bytes);
         Box::pin(async move {
             writing.await?;
             let seen = gate.seen.fetch_add(len, Ordering::SeqCst) + len;
-            if seen >= gate.most.load(Ordering::SeqCst) {
+            if seen >= most && !gate.full.load(Ordering::SeqCst) {
                 let _ = gate.open.subscribe().wait_for(|open| *open).await;
             }
             Ok(())
@@ -222,7 +231,7 @@ impl Host for App {
     }
 
     fn hold_free(&self) -> Option<u64> {
-        Some(1 << 40)
+        Some(self.free.load(Ordering::SeqCst))
     }
 }
 
@@ -270,6 +279,7 @@ impl Device {
             refuses: Mutex::default(),
             direct: Mutex::new(Err(DeclineReason::Unauthorized)),
             gate: Gate::new(),
+            free: AtomicU64::new(1 << 40),
             reports: Mutex::default(),
         });
         let serving = tokio::spawn({
@@ -787,6 +797,7 @@ async fn a_sender_asks_for_room_looks_and_stops_also_after_restarts() {
 
     assert!(s.state().stop_hold(&hold_id).unwrap());
     s = s.restart(None).await;
+    assert_eq!(s.placement(&hold_id).state, HoldState::Stopping);
     let (at_s, _at_h) = s.meet(&h).await;
     let said = at_s.settle_hold(s.state(), &hold_id).await.unwrap();
     assert_eq!(said.unwrap().state, HoldState::Gone);
@@ -1271,6 +1282,56 @@ async fn a_pick_up_that_is_ended_in_the_middle_leaves_nothing() {
             }
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disk_that_fills_up_during_a_pick_up_leaves_the_file_to_the_holder() {
+    let bytes = content(4 << 20);
+    let (r, s, h, hold_id) = a_held_file(&bytes).await;
+    r.app.gate.most.store(2 << 20, Ordering::SeqCst);
+    r.app.gate.full.store(true, Ordering::SeqCst);
+    assert_eq!(h.deliver(&r, &hold_id).await.unwrap(), None);
+    assert!(r.app.gate.seen.load(Ordering::SeqCst) >= 2 << 20);
+    assert!(r.inbox().is_empty());
+    assert_eq!(h.held(), 1);
+    assert_eq!(s.settle(&h, &hold_id).await, HoldState::Held);
+    r.app.gate.most.store(u64::MAX, Ordering::SeqCst);
+    assert_eq!(h.deliver(&r, &hold_id).await.unwrap(), Some(Outcome::Saved));
+    assert!(r.inbox() == [("private.txt".into(), bytes)]);
+}
+
+/// By its limits when it is asked for room, and by its disk when the upload starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_holder_says_so_before_the_source_is_read() {
+    let (s, h) = sender_and_holder().await;
+    let source = tempfile::NamedTempFile::new().unwrap();
+    source.as_file().write_all(&[7; 6000]).unwrap();
+    let no_reader = std::fs::File::options();
+    let no_reader = { no_reader }.write(true).open(source.path()).unwrap();
+    let [first, second] = [(); 2].map(|()| place(&s, source.as_file()).hold_id);
+    let (at_s, _at_h) = s.meet(&h).await;
+    let said = at_s.settle_hold(s.state(), &first).await.unwrap();
+    assert!(is_reserved(&said.unwrap()));
+    let said = hand_over(&at_s, &s, &second, &no_reader).await;
+    assert_eq!(said.unwrap().unwrap().state, HoldState::Full);
+
+    h.app.free.store(0, Ordering::SeqCst);
+    let said = hand_over(&at_s, &s, &first, &no_reader).await;
+    let full = matches!(said, Err(Error::Declined(DeclineReason::StorageFull)));
+    assert!(full, "{said:?}");
+    assert!(is_reserved(&s.placement(&first)));
+    h.app.free.store(1 << 40, Ordering::SeqCst);
+    let said = hand_over(&at_s, &s, &first, source.as_file()).await;
+    assert_eq!(said.unwrap().unwrap().state, HoldState::Held);
+
+    // And a source that can't be read ends the placement, so nothing is mixed.
+    assert!(s.state().stop_hold(&first).unwrap());
+    assert_eq!(s.settle(&h, &first).await, HoldState::Gone);
+    let said = hand_over(&at_s, &s, &second, &no_reader).await;
+    assert!(!matches!(said, Ok(Some(_))), "{said:?}");
+    assert_eq!(s.placement(&second).state, HoldState::Stopping);
+    assert_eq!(s.settle(&h, &second).await, HoldState::Gone);
+    assert_eq!(h.private_files(), 0);
 }
 
 /// The sender stops it when the recipient already has the file.

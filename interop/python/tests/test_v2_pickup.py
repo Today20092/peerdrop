@@ -2,6 +2,7 @@
 reach. The sender is switched off after the hand-off."""
 
 import asyncio
+import errno
 import os
 import subprocess
 import sys
@@ -15,6 +16,7 @@ from test_peer import refuse_a_sync
 from test_v2_hold_room import yes
 from test_v2_holding import DAY, GIB, OTHER, SEED, H, R, S, device, meet, pair
 
+from peerdrop_py import rules
 from peerdrop_py.peer import Peer
 from peerdrop_py.rules import Lost
 from peerdrop_py.v2 import hold, holding, persistent, pickup, room, seal
@@ -671,6 +673,30 @@ def test_a_full_disk_asks_nobody(tmp_path):
             assert await t.deliver(id) == "later"
             assert not t.asked and not t.result(id)
             assert {"event": "declined", "from": t.h[0].id, "reason": "storage_full"} in t.events
+
+    run(go())
+
+
+def test_a_disk_that_fills_up_during_a_pickup(tmp_path, monkeypatch):
+    async def go():
+        async with trio(tmp_path) as t:
+            data = os.urandom(3 * B)
+            id = await t.hand_off(t.source(data))
+            written, write_all = [], rules.write_all
+
+            def fills_up(file, part):
+                if sum(written) >= B:
+                    raise OSError(errno.ENOSPC, "no space left")
+                written.append(len(part))
+                write_all(file, part)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(rules, "write_all", fills_up)
+                assert await t.deliver(id) == "later"
+            assert written and not t.saved() and not t.result(id)
+            assert not list((tmp_path / "inbox").rglob("*.part"))
+            assert len(t.sealed_files()) == 1 and await t.sender_hears(id) == "held"
+            assert await t.deliver(id) == "saved" and t.saved() == [data]
 
     run(go())
 
