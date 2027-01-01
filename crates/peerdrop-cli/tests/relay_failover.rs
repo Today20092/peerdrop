@@ -153,6 +153,8 @@ async fn send(attempts: &str) -> Sent {
         assert!(begun.elapsed() < SOON, "no part came");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    // Before the move below, which can take longer than the rest of the file.
+    first.set(Way::LaterDeaf(before));
     let cut = Instant::now();
     // The other relay is the faster one, so a new measurement leads there.
     let url = other.url.parse::<iroh::RelayUrl>().unwrap();
@@ -161,7 +163,6 @@ async fn send(attempts: &str) -> Sent {
     while node.link(Mode::Push, None).await.relays.first() != Some(&other.url) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    first.set(Way::LaterDeaf(before));
     let output = sending.await.unwrap();
     println!("ended {:?} after the cut", cut.elapsed());
     let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
