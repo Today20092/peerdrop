@@ -140,6 +140,50 @@ async fn a_kept_session_sends_once_by_its_code() {
     assert_eq!(receiver.names().len(), 1);
 }
 
+/// Review for #169: the code lets the device that typed it send once (§11.2).
+/// The device that showed it is no more invited than a stranger, also in a
+/// session that the joiner keeps for transfers from both sides.
+#[tokio::test]
+async fn a_code_invites_no_offer_from_the_device_that_showed_it() {
+    let receiver = listening().await;
+    let link = receiver.link(Mode::Push, None).await;
+    let code = open_code(&receiver, MINUTE);
+    // Takes nothing without a token, and opened no code itself.
+    let here = Receiver::start(false).await;
+    let joiner = node(None).await;
+    let state = &here.host.state;
+    let session = joiner.connect_by_code(&link, SOON, state, &code).await;
+    let kept = session.unwrap().keep(here.host.clone()).unwrap();
+    until("the session on the other side", || {
+        receiver.host.sessions.lock().unwrap().len() == 1
+    })
+    .await;
+    let back = receiver.host.sessions.lock().unwrap().pop().unwrap();
+    let items = vec![v2::from_text("hello")];
+    let report = back.send(items, None, SendOptions::default()).await;
+    assert_eq!(report.unwrap().declined, Some(DeclineReason::Unauthorized));
+    {
+        let offers = here.host.offers.lock().unwrap();
+        assert_eq!(offers.len(), 1);
+        assert!(offers[0].met_by_code.is_none());
+    }
+    assert!(here.names().is_empty());
+
+    // The offer that answers a fetch is not invited by the code either.
+    receiver.host.shares_openly.store(true, Ordering::Relaxed);
+    *receiver.host.text.lock().unwrap() = Some("a note".into());
+    let fetched = kept
+        .fetch(state, None, Default::default(), |offer| {
+            assert!(offer.met_by_code.is_none());
+            Box::pin(async { Err(DeclineReason::UserDeclined) })
+        })
+        .await;
+    assert!(matches!(
+        fetched,
+        Err(Error::Declined(DeclineReason::UserDeclined))
+    ));
+}
+
 /// The same in a session that carries one transfer (§4.2), where the first
 /// offer was declined.
 #[tokio::test]

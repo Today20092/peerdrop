@@ -381,7 +381,6 @@ impl Storage for Dying {
         Ok(())
     }
 
-    #[cfg(any(feature = "unstable-hold", feature = "unstable-receive-grants"))]
     fn exclusive(&self) -> state::Result<Box<dyn std::any::Any>> {
         self.files.exclusive()
     }

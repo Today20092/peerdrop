@@ -1526,6 +1526,42 @@ async fn a_host_without_a_person_pairs_only_with_who_knows_its_secret() {
 }
 
 #[tokio::test]
+async fn a_pairing_refuses_a_connection_to_another_peer_than_the_link() {
+    let (host, guest) = (Device::new("host").await, Device::new("guest").await);
+    let other = Device::new("other").await;
+    host.open(PairBy::Qr);
+    let to = host.link().await;
+    let mut addr = EndpointAddr::new(to.peer.parse().unwrap());
+    for ip in &to.addrs {
+        addr = addr.with_ip_addr(*ip);
+    }
+    let conn = guest.node.endpoint().connect(addr, v2::ALPN).await.unwrap();
+    let (me, link) = (guest.node.id(), other.link().await);
+    let pairing = v2::Pairing::open(conn, &me, &link, guest.state(), None).await;
+    assert!(matches!(pairing, Err(Error::Invalid(_))));
+    assert!(guest.trusts().is_empty() && host.trusts().is_empty());
+}
+
+/// An app can fill in the id itself, and `EndpointId` reads base32 too.
+#[tokio::test]
+async fn a_pairing_stores_the_usual_spelling_of_an_id() {
+    let (host, guest) = (Device::new("host").await, Device::new("guest").await);
+    let (id, me) = (host.node.id(), guest.node.id());
+    host.open(PairBy::Qr);
+    host.person
+        .answers
+        .lock()
+        .unwrap()
+        .insert(me, Answer::default());
+    let mut link = host.link().await;
+    let bytes = *id.parse::<iroh::EndpointId>().unwrap().as_bytes();
+    link.peer = data_encoding::BASE32_NOPAD.encode(&bytes);
+    let paired = pair_over_own_connection(&guest, &link).await.unwrap();
+    assert_eq!(paired.peer, id);
+    assert!(guest.state().paired(&id).unwrap().is_some());
+}
+
+#[tokio::test]
 async fn a_host_lets_pair_only_the_peers_it_chose() {
     let (host, guest) = (Device::new("host").await, Device::new("guest").await);
     let other = Device::new("other").await;

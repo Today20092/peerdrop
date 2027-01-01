@@ -166,7 +166,8 @@ impl Hub {
             me: &self.me,
             host: &host,
             slot: &self.slot,
-            number: self.number.clone(),
+            // This side asked for it, so no code invited it.
+            number: None,
             nearby: watch::channel(nearby).1,
             route: &self.ours,
             fetching: true,

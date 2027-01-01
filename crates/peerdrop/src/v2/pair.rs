@@ -206,6 +206,8 @@ impl Pairing {
     /// this endpoint's own id. `state` counts how often this peer tried the
     /// code, so keep it over restarts.
     ///
+    /// [`Error::Invalid`] if `conn` leads to another peer than `link`.
+    ///
     /// The route policy of this side is `auto`, as for
     /// [`Session::open`](super::Session::open).
     ///
@@ -230,6 +232,12 @@ impl Pairing {
         code: Option<&Code>,
         route: Ours,
     ) -> Result<Self, Error> {
+        // What is stored in the end is the link's peer, so it has to be the one
+        // that proves itself here.
+        if link.peer.parse().ok() != Some(conn.remote_id()) {
+            let other = "the connection leads to another peer than the link";
+            return Err(close(&conn, Error::Invalid(other.into())));
+        }
         let mut ours = Hello::ours(None);
         ours.capabilities.push(capability::X_PAKE_PAIR.into());
         let meeting = async {
