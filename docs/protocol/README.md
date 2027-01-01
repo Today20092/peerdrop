@@ -59,7 +59,7 @@ Waft itself has no command line. [`waft-holder`](https://github.com/Today20092/w
 
 PeerDrop lets an app send to or fetch from another app directly, with no server or account. An app can hold a token that allows one thing only: sending into one folder, or fetching one share.
 
-The spec is written to be implemented without Waft's code. It is free to use: CC0-1.0, or MIT OR Apache-2.0. Version 1 is frozen, and its name on the wire is `/peerdrop/1`. [Version 2](peerdrop-v2.md) is frozen at 2.0 and uses `/peerdrop/2`. The `peerdrop` command and the Python implementation speak it. [Waft #634](https://github.com/Today20092/waft/issues/634) tracks Waft's move from the draft to the frozen release. To build version 2 with an AI agent, give it [the skill for that](../../skills/implement-peerdrop/SKILL.md).
+The spec is written to be implemented without Waft's code. It is free to use: CC0-1.0, or MIT OR Apache-2.0. Version 1 is frozen, and its name on the wire is `/peerdrop/1`. [Version 2](peerdrop-v2.md) is stable and uses `/peerdrop/2`. The `peerdrop` command and the Python implementation speak it. [Waft #634](https://github.com/Today20092/waft/issues/634) tracks Waft's move from the draft to the stable release. To build version 2 with an AI agent, give it [the skill for that](../../skills/implement-peerdrop/SKILL.md).
 
 Read [the spec](peerdrop-v1.md) by what you build:
 

@@ -156,7 +156,7 @@ export const peerdrop: Project = {
   choose:
     "you want unrelated apps to exchange files under one protocol, with consent and resume written into it.",
   licence: "MIT or Apache 2.0",
-  release: "PeerDrop 0.3.2, protocol v2.0 frozen",
+  release: "PeerDrop 0.3.2, protocol v2.0 stable",
   releaseSources: [
     { label: "Status", href: "/status" },
     { label: "Versions", href: "/docs/versioning" },

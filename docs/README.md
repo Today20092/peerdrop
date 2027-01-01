@@ -32,7 +32,7 @@ To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SK
 
 ## The protocol
 
-- [Version 2](protocol/peerdrop-v2.md): the wire rules frozen at 2.0
+- [Version 2](protocol/peerdrop-v2.md): the wire rules. Stable, and [open to fixes](versioning.md#revise-version-2)
 - [Message schema of version 2](protocol/schema/peerdrop-v2.schema.json): every field, bound and code
 - [Version 1](protocol/peerdrop-v1.md): frozen. Older programs speak it
 - [Versions and releases](versioning.md): what may change, and how to publish
@@ -75,6 +75,7 @@ Measurements and trials, each with its date, machine and limits.
 - Reviews: [15 December 2026](audits/2026-12-15-peerdrop.md), [18 December 2026](audits/2026-12-18-transfer-paths.md), [26 December 2026](audits/2026-12-26-ecosystem.md), [how to run the next one](protocol/transfer-review-prompt.md)
 - [Compatibility studies, fixes and remaining checks](audits/2026-12-26-interop-studies.md)
 - [27 December 2026 security reviews by two AI models](audits/2026-12-27-ai-security-reviews.md)
+- [1 January 2027 review of what version 2 could do better, compared with TLS, QUIC and HTTP](audits/2027-01-01-protocol-changes.md)
 - [Review of extension names, upgrades and installed helpers](audits/2026-12-27-local-adapters.md)
 
 ## Work on PeerDrop
