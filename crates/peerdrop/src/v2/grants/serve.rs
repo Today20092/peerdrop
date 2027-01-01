@@ -67,15 +67,35 @@ impl Drop for Unsent {
     }
 }
 
+/// Runs `look` on a thread that may wait for a lock and the disk. `None` if that
+/// takes too long. Then it still runs to its end, and keeps all others from
+/// taking a thread as well.
+async fn look<T: Send + 'static>(
+    state: &Arc<State>,
+    look: impl FnOnce(Arc<State>) -> T + Send + 'static,
+) -> Option<T> {
+    let state = state.clone();
+    let looking = async {
+        let turn = state.grant_looks.clone().acquire_owned().await.ok()?;
+        let looking = move || {
+            let seen = look(state);
+            drop(turn);
+            seen
+        };
+        tokio::task::spawn_blocking(looking).await.ok()
+    };
+    timeout(PATIENCE, looking).await.ok().flatten()
+}
+
 /// `Err`: the person is asked, and hears why if there is a grant.
 async fn decide(
     state: &Arc<State>,
     asking: &Arc<Asking>,
     local: bool,
 ) -> Result<Unsent, Option<WhyAsked>> {
-    let (state, asking) = (state.clone(), asking.clone());
+    let asking = asking.clone();
     let runtime = tokio::runtime::Handle::current();
-    let deciding = tokio::task::spawn_blocking(move || {
+    let deciding = look(state, move |state| {
         let decision = state.charge_grant(&Offered {
             by_pairing: true,
             paired: Some(&asking.paired),
@@ -96,20 +116,14 @@ async fn decide(
         }
     });
     // One that comes too late gives its use back, as nobody takes it.
-    match timeout(PATIENCE, deciding).await {
-        Ok(Ok(decision)) => decision,
-        _ => Err(Some(WhyAsked::Unreadable)),
-    }
+    deciding.await.unwrap_or(Err(Some(WhyAsked::Unreadable)))
 }
 
 /// Why the grant behind `covered` does not stand any more.
 async fn gone(state: &Arc<State>, covered: &Arc<Covered>) -> Option<WhyAsked> {
-    let (state, covered) = (state.clone(), covered.clone());
-    let looking = tokio::task::spawn_blocking(move || state.grant_gone(&covered));
-    match timeout(PATIENCE, looking).await {
-        Ok(Ok(why)) => why,
-        _ => Some(WhyAsked::Unreadable),
-    }
+    let covered = covered.clone();
+    let looking = look(state, move |state| state.grant_gone(&covered));
+    looking.await.unwrap_or(Some(WhyAsked::Unreadable))
 }
 
 /// Resolves once the grant that a running transfer stands on is gone (G6);

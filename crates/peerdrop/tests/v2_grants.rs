@@ -329,7 +329,12 @@ mod with_the_experiment {
         let (receiver, sender, link) = allowed().await;
         let store = Files::open(receiver.home().join("state")).unwrap();
         let held = store.exclusive().unwrap();
-        saved(send(&sender, &link, "d", ("a", b"hi"), false).await);
+        let sending = send(&sender, &link, "d", ("a", b"hi"), false);
+        saved(
+            tokio::time::timeout(SOON, sending)
+                .await
+                .expect("a question"),
+        );
         assert_eq!(whys(&receiver), [Some(WhyAsked::Unreadable)]);
         drop(held);
         // The look that came too late took nothing in the end.
@@ -338,6 +343,34 @@ mod with_the_experiment {
             (used.deliveries, used.running) == (0, 0)
         };
         until("the use is given back", back).await;
+    }
+
+    /// A look that nobody waits for any more still waits for the lock. However
+    /// often a device offers and leaves, file work finds a thread.
+    #[test]
+    fn looks_that_were_given_up_do_not_pile_up() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .max_blocking_threads(6)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (receiver, sender, link) = allowed().await;
+            let store = Files::open(receiver.home().join("state")).unwrap();
+            let held = store.exclusive().unwrap();
+            for n in 0..10 {
+                let (sender, link) = (sender.clone(), link.clone());
+                let leaves = async move {
+                    send(&sender, &link, &format!("d{n}"), ("a", b"hi"), false).await
+                };
+                let gone = tokio::time::timeout(Duration::from_millis(500), leaves).await;
+                assert!(gone.is_err(), "it waits for the lock");
+            }
+            let last = send(&sender, &link, "d", ("a", b"hi"), false);
+            saved(tokio::time::timeout(SOON, last).await.expect("a thread"));
+            assert_eq!(whys(&receiver), [Some(WhyAsked::Unreadable)]);
+            drop(held);
+        });
     }
 
     #[tokio::test(flavor = "multi_thread")]
