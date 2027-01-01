@@ -970,5 +970,19 @@ mod tests {
         let again = state.answer_pickup_at(&key, true, &asked, from, now + 1);
         let second = again.await.unwrap().and_then(|reply| reply.result);
         assert!(second.is_none() || second == first.result);
+        // So does a later look, with a right clock: the time never moves back.
+        let ends = state
+            .get::<u64>("hold-forgotten")
+            .unwrap()
+            .expect("it is stored");
+        state.forget_accepted(now + 1).unwrap();
+        for at in [ends - 1, ends] {
+            let over = state.answer_pickup_at(&key, true, &asked, from, at).await;
+            assert!(over.unwrap().is_none());
+        }
+        // Without that time it can't know whether it forgot a pair.
+        state.storage().save("hold-forgotten", "?").unwrap();
+        let unread = state.answer_pickup_at(&key, true, &asked, from, now);
+        assert!(unread.await.unwrap().is_none());
     }
 }

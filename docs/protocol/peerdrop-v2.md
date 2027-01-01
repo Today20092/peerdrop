@@ -1917,7 +1917,7 @@ R stores the private key and exact signed permission together in owner-only stor
 
 A fast clock can irreversibly end a permission. Correcting the clock cannot restore access. S still has an open send without R’s final result. Retire a permission whose private key is lost. A replacement needs continuing consent, a new id and a fresh placement. There is no escrow. Anyone with the private key can open copies under that permission.
 
-Exclude R’s permissions, keys and results and S’s unfinished placement records from backups where possible. On a detected restore, R invalidates restored permissions, removes the keys and requires fresh consent. S abandons unfinished placements, discards their secrets and requests `stop`. Do not resume or reissue evidence from uncertain state. An undetected rollback can revive a revoked key, lose a result or cause S to reuse abandoned sealing state.
+Exclude R’s permissions, keys and results and S’s unfinished placement records from backups where possible. On a detected restore, R invalidates restored permissions, removes the keys and requires fresh consent. S abandons unfinished placements, discards their secrets and requests `stop`. Do not resume or reissue evidence from uncertain state. The library doesn't detect that a store was restored or copied. The app has to, and then says so to the library before it does anything else with the store. Two devices that run on copies of one store can each sign a result for the same pair. An undetected rollback can revive a revoked key, lose a result or cause S to reuse abandoned sealing state.
 
 #### Before reserve
 
@@ -2104,7 +2104,7 @@ A reply repeats `op`, `hold_id` and `sender`. Without a reply R let H do nothing
 3. It verifies the placement and looks up the pair (S, `hold_id`), as under "At R" above. A permission without a `seal_key`, a mismatch or a conflict with what it has gets no reply and changes nothing. A stored result is the reply, letter by letter.
 4. If an attempt at this placement runs: `later`.
 5. If its records and its disk prove that it saved the file of this placement (§9.3), it signs `saved`. This needs no clock, no live permission and no private key.
-6. If it doesn't know the time, the deadline is not later than now, the permission doesn't cover the placement now, or its person ended the trust in S: no reply.
+6. If it doesn't know the time (also a clock that shows a time before the one that it stores under "What R keeps" below), the deadline is not later than now, the permission doesn't cover the placement now, or its person ended the trust in S: no reply.
 7. If S reached the limit of placements in an hour (below): `later`.
 8. If the permission is not live in its records, or its private key is gone: it signs `withdrawn`.
 9. If another of its limits for S is reached: `later`.
@@ -2149,11 +2149,17 @@ S checks the result against its own record, and stores it. H's word alone never 
 | Open questions to the app | 1 | Declines the offer with `busy` |
 | Placements that got `ready` and have no result. One stops counting after 15 minutes without a new byte | 8 | `later` |
 | Placements that reach step 7, each counted once in the hour that starts with the first | 60 | `later` |
-| `declined` within 24 hours | 3 | `later` for 24 hours after the last one, also after a restart |
+| `declined` within 24 hours. One that lies more than 10 minutes ahead is from a wrong clock and doesn't count | 3 | `later` for 24 hours after the last one, also after a restart |
 
 For all H that its person doesn't know: 60 `present` from one address in an hour, counted as for `reserve`. The limits of §9.1 on sessions hold as well.
 
-**What R keeps.** For each placement that it bound: the digests that bind it, the original ids, the digest M of the file, its deadline and the result. No name, path or key. It deletes the record 30 days after the deadline, once it knows the time: when it starts, and when it binds another placement, but then at most once an hour. It may keep one longer, and as long as it does, it never binds or signs the pair again. If it signs `withdrawn` or `declined` after an attempt broke off, it forgets the segment digests at once. The partial file of that attempt stays until the usual cleanup of partials (§9.2, rule 6), because a direct transfer of S may still resume from it.
+While a permission for `any` is live and the route policy is `auto`, every stranger passes step 1. All that come over a relay share one address. So one stranger can use up the 60, and for the rest of that hour every unknown holder over a relay gets `later`. A reply in place of none also tells a stranger that `any` is on.
+
+**Several processes on one store.** What is stored holds for all of them: one result for a pair, the count of `declined`, permissions and keys, each changed under the lock of the store. The other limits above, the running attempt of step 4 and the count for an address are in memory. Each process has its own, and they start again at zero with it. A store without such a lock needs one process that answers for it.
+
+The 15 minutes without a new byte may be counted with the clock of the device or with one that nobody can set. A clock that is set can make them shorter or longer.
+
+**What R keeps.** For each placement that it bound: the digests that bind it, the original ids, the digest M of the file, its deadline and the result. No name, path or key. It deletes the record 30 days after the deadline, once it knows the time: when it starts, and when it binds another placement, but then at most once an hour. It may keep one longer, and as long as it does, it never binds or signs the pair again. **A clock that ran ahead must not open a pair again.** So in the same locked step, and before the records go, R stores the latest deadline among those that it forgets. This time never moves back. A clock that shows less counts as unknown in step 6, and so does any clock while R can't read the stored time. A record that went while the clock was right never causes this. A sender that signs a new proof for the same pair after the record went can still get a second result, and misleads only itself. If it signs `withdrawn` or `declined` after an attempt broke off, it forgets the segment digests at once. The partial file of that attempt stays until the usual cleanup of partials (§9.2, rule 6), because a direct transfer of S may still resume from it.
 
 **What a signature doesn't hide.** A permission shows any reader that this recipient lets this sender use a holder. A result shows how a file ended. H can show anyone the permission, proof and placement fields. They can verify that S prepared a sealed file of this exact size for R. The result is also publicly verifiable.
 

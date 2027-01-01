@@ -290,6 +290,7 @@ class Holding(Records):
             record["result"] = hold.sign_result(seed, outcome, now or 0, **held, sealed_blake3=verified.t.hex())
             if outcome == "declined":  # first: a crash in between counts one too many, and not too few
                 noes = (self._read(f"declined-{p.sender}") or {"at": []})["at"]
+                noes = [at for at in noes if at <= now + hold.MAX_AHEAD_MS]  # not from a clock that was ahead
                 self._write(f"declined-{p.sender}", {"at": [*noes, now][-NOES:]})
             self._bind(name, record, now)
         return record["result"]
@@ -311,16 +312,31 @@ class Holding(Records):
         if not now:
             return
         self._forgot = now
+        old, before = {}, self._forgotten()
         for file in self.folder.glob("accepted-*.json"):
             if record := self._read(file.stem):
                 if record["deadline"] + KEPT <= now:
-                    file.unlink(missing_ok=True)
+                    old[file] = record["deadline"]
+        # First, so that a crash leaves no pair forgotten without it.
+        if (latest := max(old.values(), default=0)) > before:
+            self._write("forgotten", {"deadline": latest})
+        for file in old:
+            file.unlink(missing_ok=True)
+
+    def _forgotten(self) -> int:
+        """The latest deadline among the placements that it forgot. Invalid if it can't be read."""
+        try:
+            return int((self._read("forgotten") or {"deadline": 0})["deadline"])
+        except (ValueError, KeyError, TypeError) as e:
+            raise hold.Invalid("clock") from e
 
     def _opening_key(self, verified, now):
         """The private key for this envelope, None if the permission is not live here. Invalid if it
         would not cover the placement now either way."""
         ctx, p = verified.ctx, verified.p
-        if not hold._integer(now) or not now:
+        # A clock that was ahead may have made it forget this very pair. Before that deadline it could
+        # sign a second result, so it knows no time.
+        if not hold._integer(now) or not now or now < self._forgotten():
             raise hold.Invalid("clock")
         _, given = self._given(now)
         if now >= ctx.expires_at_ms or not p.allows(p.sender, ctx.holder, ctx.sealed_bytes, now):

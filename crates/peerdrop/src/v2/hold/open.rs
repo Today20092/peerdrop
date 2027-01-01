@@ -33,6 +33,8 @@ const ACCEPTED: &str = "hold-accepted-";
 /// How long a placement stays bound after its deadline: 30 days.
 const REMEMBERED_MS: u64 = 2_592_000_000;
 const HOUR_MS: u64 = 3_600_000;
+/// The latest deadline among the placements that it forgot.
+const FORGOTTEN: &str = "hold-forgotten";
 
 /// What this recipient keeps of a placement: digests and ids, and no name, path
 /// or key. While it is there, no other placement has this pair of sender and
@@ -96,6 +98,11 @@ impl Verified {
     /// The key to open it with, if that still may happen. `None`: the person
     /// took the permission back. An error: nothing may happen now.
     pub(super) fn current(&self, state: &State, now: u64) -> Result<Option<[u8; 32]>> {
+        // A clock that was ahead may have made it forget this very pair. Before
+        // that deadline it could sign a second result, so it knows no time.
+        if now < state.forgotten()? {
+            return Err(StateError::new(Invalid));
+        }
         let place = Placement {
             sender: &self.p.sender,
             holder: &self.ctx.holder,
@@ -129,6 +136,11 @@ impl State {
         Ok(())
     }
 
+    /// An error if it can't be read. Hold `peers`.
+    fn forgotten(&self) -> Result<u64> {
+        Ok(self.get(FORGOTTEN)?.unwrap_or(0))
+    }
+
     /// Forgets the placements whose deadline is 30 days over, at most once an
     /// hour, as it reads the record of each. Hold `peers`.
     pub(super) fn forget_accepted(&self, now_ms: u64) -> Result<()> {
@@ -139,15 +151,25 @@ impl State {
             }
             *last = now_ms;
         }
+        let before = self.forgotten()?;
+        let (mut old, mut latest) = (Vec::new(), before);
         for name in self.storage().list(ACCEPTED)? {
             // One that can't be read binds its pair for good.
             let Ok(Some(record)) = self.get::<Record>(&name) else {
                 continue;
             };
             if now_ms >= record.expires_at_ms.saturating_add(REMEMBERED_MS) {
-                self.storage().remove(&parts(&name))?;
-                self.storage().remove(&name)?;
+                latest = latest.max(record.expires_at_ms);
+                old.push(name);
             }
+        }
+        // First, so that a crash leaves no pair forgotten without it.
+        if latest > before {
+            self.put(FORGOTTEN, &latest)?;
+        }
+        for name in old {
+            self.storage().remove(&parts(&name))?;
+            self.storage().remove(&name)?;
         }
         Ok(())
     }
@@ -279,5 +301,10 @@ mod tests {
         assert!(has("old"));
         keep("third", NOW, NOW + HOUR_MS);
         assert!(!has("old") && has("new") && has("second"));
+        // The clock was right, so what it forgot keeps it from nothing.
+        assert_eq!(state.forgotten().unwrap(), NOW - REMEMBERED_MS);
+        let later = NOW + REMEMBERED_MS + HOUR_MS;
+        keep("fourth", later, later);
+        assert!(!has("new") && state.forgotten().unwrap() == NOW);
     }
 }

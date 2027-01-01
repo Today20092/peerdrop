@@ -1001,6 +1001,36 @@ def test_a_clock_that_ran_ahead_once_signs_no_second_result(shown):
     shown.peer.pickups._settle(verified(other), "declined", shown.now + 32 * DAY)
     again = reply(request)
     assert again is None or again.get("result") == first  # not `ready`: a second result would follow
+    # Nothing new up to the deadline of the forgotten pair, and after it a new pair works.
+    shown.peer.holds.forget(shown.now + 1)  # the stored time never moves back
+    new = shown.request("new", days=2)
+    assert reply(request, DAY - 1) is None and reply(new, DAY - 1) is None
+    assert reply(request, DAY) is None and reply(new, DAY)["state"] == "ready"
+    (shown.peer.holds.folder / "forgotten.json").write_text("?")
+    assert reply(new, DAY) is None  # it can't know whether it forgot a pair
+
+
+def test_a_right_clock_never_keeps_itself_from_a_pick_up(shown):
+    """The record of a file for a day goes on day 31. Its permission lasts 90 days, which must not matter."""
+    shown.peer.trust.pin(H, [], "a holder")
+    request = shown.request("short", days=1)
+    evidence = {k: request[k] for k in ("proof", "envelope")}
+    verified = seal.verify(R, H, "short", S, request["permission"], evidence)
+    shown.peer.pickups._settle(verified, "declined", shown.now)
+    shown.peer.holds.forget(shown.now + 31 * DAY)
+    assert not shown.peer.holds.result(S, "short")
+    assert shown.ask("next", request=shown.request("next", days=60), at=31 * DAY) == "ready"
+
+
+def test_noes_from_a_clock_that_was_ahead_bring_no_quiet(shown):
+    shown.peer.trust.pin(H, [], "a holder")
+    for n, at in enumerate((2 * DAY, 2 * DAY + 1, 2 * DAY + 2, 0)):
+        request = shown.request(f"p{n}")
+        evidence = {k: request[k] for k in ("proof", "envelope")}
+        verified = seal.verify(R, H, f"p{n}", S, request["permission"], evidence)
+        shown.peer.pickups._settle(verified, "declined", shown.now + at)
+        assert shown.peer.holds.declined_out(S, shown.now + at) == (n == 2)
+        assert not shown.peer.holds.declined_out(S, shown.now)
 
 
 # --- Several processes on one home ---
