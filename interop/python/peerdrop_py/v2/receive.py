@@ -537,7 +537,7 @@ class Serving:
         if not record.get("first_peer"):
             peer._admit(record, message["type"], theirs=holder in (None, self.from_id))
             return key, record
-        with peer.store.alone():  # of two first peers one wins, in all processes
+        with peer.store.lock.where_supported():  # of two first peers one wins, in all processes
             lines = peer.store.read("tokens", key)
             if not lines:
                 raise Declined("token_invalid")

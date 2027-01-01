@@ -1,6 +1,7 @@
 """Codes that people say to each other (§11.2), and what both sides keep so that nobody can try many
 of them."""
 
+import errno
 import json
 import os
 import re
@@ -8,7 +9,7 @@ import secrets
 import sys
 import threading
 import time
-from contextlib import suppress
+from contextlib import ExitStack, contextmanager, suppress
 from functools import wraps
 from pathlib import Path
 from time import monotonic, sleep
@@ -129,6 +130,18 @@ class Lock:
                     os.close(self._fd)
         finally:
             self._thread.release()
+
+    @contextmanager
+    def where_supported(self):
+        """For steps that can run on a drive without locks, with one process owning the store there.
+        A busy lock or a failed drive still stops the step."""
+        with ExitStack() as held:
+            try:
+                held.enter_context(self)
+            except OSError as error:
+                if error.errno not in (errno.ENOLCK, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP):
+                    raise
+            yield
 
     def _open(self) -> int:
         self.file.parent.mkdir(0o700, parents=True, exist_ok=True)

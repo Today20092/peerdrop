@@ -80,7 +80,7 @@ class Trust(Records):
             return found
 
         if code.OPEN_FILES_STAY and self.folder.is_dir():  # take turns with a writer if possible
-            with suppress(BlockingIOError, PermissionError), self.lock:
+            with suppress(BlockingIOError, PermissionError), self.lock.where_supported():
                 return read()
         return code.patient(read)
 

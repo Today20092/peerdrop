@@ -17,7 +17,7 @@ import traceback
 import warnings
 import weakref
 from collections import Counter
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -523,22 +523,9 @@ class Store:
             return read()
         # Windows deletes and replaces no file that somebody reads, so take turns with a writer if possible.
         if locks.OPEN_FILES_STAY and (self.home / kind).is_dir():
-            with suppress(BlockingIOError, PermissionError), self.alone():
+            with suppress(BlockingIOError, PermissionError), self.lock.where_supported():
                 return read()
         return patient(read)
-
-    @contextmanager
-    def alone(self):
-        """Around a step that reads a token's file and changes it. On a drive that has no locks the step
-        runs without: there one process answers for the store. Raises if another one keeps the lock."""
-        with ExitStack() as held:
-            try:
-                held.enter_context(self.lock)
-            except (BlockingIOError, PermissionError):  # another process keeps it
-                raise
-            except OSError:
-                pass
-            yield
 
     def rewrite(self, kind, key, values):
         """Replaces the record whole: a crash leaves the old one or the new one."""
@@ -899,7 +886,7 @@ class Peer:
         example because another program kept the lock of the store: what runs in this process ends all
         the same, but call it again."""
         try:
-            with self.store.alone():
+            with self.store.lock.where_supported():
                 patient(lambda: self.store.file("tokens", token).unlink(missing_ok=True))
         finally:
             self._stop(token).set()
@@ -1057,7 +1044,7 @@ class Peer:
         def count(n):
             nonlocal booked, came
             if came + n > booked:
-                with self.store.alone():
+                with self.store.lock.where_supported():
                     folded, uses = self._spent(token)
                     spent = folded["bytes"] + sum(sum(paid.values()) for paid in uses.values())
                     left, more = budget - spent - self._bytes_held.get(token, 0), came + n - booked
@@ -1125,7 +1112,7 @@ class Peer:
 
         def spend(accepted=None):
             nonlocal reserved
-            with self.store.alone():
+            with self.store.lock.where_supported():
                 if not self.store.read("tokens", token):
                     raise Declined("token_invalid")  # revoked meanwhile
                 new, sizes, _ = charge(accepted)
@@ -1147,7 +1134,7 @@ class Peer:
 
     def _note_use(self, token, key, sizes):
         """Writes a use down, unless the token is gone: a line would bring its file back."""
-        with self.store.alone():
+        with self.store.lock.where_supported():
             if self.store.read("tokens", token):
                 self.store.append("tokens", token, {"use": key, "sizes": sizes})
                 self._fold(token)
@@ -1246,7 +1233,7 @@ class Peer:
         except FileExistsError:
             # Another process took it (v2 §9.4), and may be about to write. Or a crash left no first line.
             time.sleep(0.05)
-            with self.store.alone():
+            with self.store.lock.where_supported():
                 if self._remembered(peer, delivery)[0]:
                     raise Declined("busy") from None
                 self.store.append("deliveries", [peer, delivery], first)

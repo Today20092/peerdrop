@@ -353,7 +353,24 @@ def test_what_needs_no_count_works_while_another_program_keeps_the_lock(tmp_path
     run(go())
 
 
-def test_everything_works_on_a_drive_without_locks(tmp_path, monkeypatch):
+def test_a_lock_io_error_stops_a_spend(tmp_path, monkeypatch):
+    def broken(_):
+        raise OSError(errno.EIO, "lock failed")
+
+    one = peer.Peer.__new__(peer.Peer)
+    one.store, one._uses_held, one._bytes_held = peer.Store(tmp_path), {}, {}
+    record = {"max_uses": 1}
+    one.store.append("tokens", "t", record)
+    with one._use("t", record, "p", "d") as spend:
+        with monkeypatch.context() as failing:
+            failing.setattr(code, "_try_lock", broken)
+            with pytest.raises(OSError, match="lock failed"):
+                spend()
+    assert one.store.read("tokens", "t") == [record]
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_everything_works_on_a_drive_without_locks(tmp_path, monkeypatch, windows):
     def none(_):
         raise OSError(errno.ENOLCK, "no locks here")
 
@@ -362,7 +379,7 @@ def test_everything_works_on_a_drive_without_locks(tmp_path, monkeypatch):
             grants = [invitation(host, **limits) for limits in ({}, {"max_uses": 1}, {"first_peer": True})]
             (file := tmp_path / "a.txt").write_text("text")
             monkeypatch.setattr(code, "_try_lock", none)
-            monkeypatch.setattr(code, "OPEN_FILES_STAY", False)  # pairings do take the lock on Windows
+            monkeypatch.setattr(code, "OPEN_FILES_STAY", windows)
             assert await ends(guest, host.link, [file]) == ["saved"]
             for grant in grants:
                 assert await ends(guest, grant, text="yes") == ["saved"]
