@@ -84,8 +84,9 @@ def on_the_lan(endpoint) -> list[str]:
 
 
 def loopback(addrs) -> list[str]:
-    """The same ports on this PC's loopback address."""
-    return [f"127.0.0.1:{port}" for port in sorted({a.rpartition(":")[2] for a in addrs})]
+    """The same ports on this PC's loopback addresses. A port of IPv6 stays one of IPv6: another program
+    may have that number on 127.0.0.1, and a dial fails when it answers (#469)."""
+    return sorted({("[::1]:" if a[0] == "[" else "127.0.0.1:") + a.rpartition(":")[2] for a in addrs})
 
 
 def shown(stream: bytes | bytearray) -> str:
