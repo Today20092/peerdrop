@@ -849,7 +849,8 @@ For an existing delivery, a reply or a row of `list` can include a
 `recovery` field beside `id`. `peerdrop describe` lists the values in
 `recovery_actions`. Keep the original home, executable and delivery ID.
 Pass arguments separately. Never run the text of `next` through a shell.
-`next_steps` holds the same commands as `args`, for a program to start.
+`next_steps` holds the same commands as `args`, for a program to start. A command
+with a folder name that a shell could run, such as `$(x)`, is in `next_steps` only.
 
 | Field | What it says |
 | --- | --- |

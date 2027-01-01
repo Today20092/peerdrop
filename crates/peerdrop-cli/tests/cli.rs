@@ -3438,6 +3438,15 @@ fn no_grant_reaches_the_home_also_after_its_settings_were_lost() {
         let args = [&ADD[..4], &[folder], &ADD[5..], &["--approved"]].concat();
         a.run(&args)
     };
+    // A folder can come from another device. Its name runs nothing.
+    let trap = a.path("$(x)");
+    std::fs::create_dir(&trap).unwrap();
+    let (_, asked) = a.run(&[&ADD[..4], &["$(x)"], &ADD[5..]].concat());
+    assert_eq!(asked["reason"], "approval_first");
+    assert!(asked.get("next").is_none(), "{asked}");
+    let args = asked["next_steps"][0]["args"].as_array().unwrap();
+    assert!(args.contains(&asked["into"]), "{asked}");
+    assert!(asked["into"].as_str().unwrap().ends_with("$(x)"));
     let inside = a.path("home/inbox");
     std::fs::create_dir(&inside).unwrap();
     let mut refused = vec![("home/inbox", "state"), ("home", "state"), (".", "home")];
