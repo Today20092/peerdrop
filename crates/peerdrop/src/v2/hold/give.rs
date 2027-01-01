@@ -609,8 +609,10 @@ impl State {
         let times = book.declined.get(sender).filter(|t| t.len() == DECLINES);
         Ok(times.is_some_and(|t| {
             // The clock can move back between refusals.
-            let latest = *t.iter().max().unwrap();
-            latest - t.iter().min().unwrap() < DAY_MS
+            let (first, latest) = t
+                .iter()
+                .fold((u64::MAX, 0), |(a, b), &at| (a.min(at), b.max(at)));
+            latest.saturating_sub(first) < DAY_MS
                 && latest <= now_ms.saturating_add(MAX_AHEAD_MS)
                 && now_ms.saturating_sub(t[DECLINES - 1]) < DAY_MS
         }))
