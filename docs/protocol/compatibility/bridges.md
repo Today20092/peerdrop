@@ -98,6 +98,26 @@ added. This does not show a transfer between two networks or over a relay.
 
 Not checked: macOS.
 
+### DashBeam desktop by manual ticket
+
+On 2027-01-01 the unmodified [DashBeam 0.7.4 desktop release](https://github.com/tonyantony300/dashbeam/releases/tag/v0.7.4)
+and the PeerDrop command built from `578d778e` ran on one Ubuntu 24.04 GitHub runner. The Linux amd64
+`.deb` matched GitHub's SHA-256. The [trial](https://github.com/Today20092/peerdrop/actions/runs/53158923157/job/164614807362)
+drove the window on a virtual display and passed each ticket through a private file. PeerDrop used `--direct`
+both ways. Every relative path and SHA-256 matched at the receiver.
+
+| Direction | One generated file (65,792 bytes) | Folder with two files (27 and 27,359 bytes), one nested |
+| --- | --- | --- |
+| DashBeam to `peerdrop sendme receive` | `arrived`, exit 0 | `arrived`, exit 0 |
+| `peerdrop sendme send` to DashBeam | `sent`, exit 0 | `sent`, exit 0 |
+
+With DashBeam sending a generated 4 MiB file, the trial interrupted two receives after PeerDrop had written
+256 KiB. Ctrl-C at PeerDrop gave `cancelled` (exit 7). Killing DashBeam gave `connection_lost` (exit 6)
+after 30 seconds. A truncated DashBeam ticket gave `ticket_damaged` (exit 2). All three left no files in
+the inbox, including partial files.
+
+`sent` alone cannot prove that DashBeam saved the files. This trial did not test separate computers or relayed transfers.
+
 ## The LocalSend crate and the command
 
 [`peerdrop-localsend`](../../../crates/peerdrop-localsend/README.md) speaks LocalSend 2.1, and `peerdrop localsend` uses it. It is chosen by name and opens no native session. What LocalSend answers is told as `acknowledged`, never `saved`. The checks of 2026-12-30 used the unmodified LocalSend 1.19.1 command line program and generated files, on one Windows 11 PC over loopback:
