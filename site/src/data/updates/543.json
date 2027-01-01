@@ -1,0 +1,11 @@
+{
+  "date": "2027-01-01",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Stop a transfer that just ended",
+      "detail": "If a transfer ends at the moment you pause or cancel it, PeerDrop now says that it is no longer running. Before, it could say that there is no such transfer.",
+      "href": "/docs/commands#pause-or-cancel"
+    }
+  ]
+}
