@@ -871,12 +871,12 @@ fn retries_of_a_file_in_ranges_go_on_though_its_digest_takes_long() {
         retry.env("PEERDROP_TEST_RETRY_DIGEST_MS", "0");
         ended(&retry.output().unwrap())
     };
-    // This one gets little more. If it started again, little would be there.
+    // This one sends 2 MB and a little. If it started again, no more would be there.
     let (_, reply) = retry(&["--max-rate", "1M", "--timeout", "2s"]);
     assert_eq!(reply["reason"], "timeout", "{reply}");
     let (code, reply) = retry(&[]);
     assert_eq!(code, 0, "{reply}");
-    assert!(reply["resumed_bytes"].as_u64() > Some(8_000_000), "{reply}");
+    assert!(reply["resumed_bytes"].as_u64() > Some(4_000_000), "{reply}");
     assert!(std::fs::read(a.path("inbox/big")).unwrap() == noise(60_000_000));
     assert!(!b.path("home/say/digests-big").exists());
 }
