@@ -39,8 +39,10 @@ No person outside the project has reviewed this adapter's security.
 
 - Check both `report.error` and each item. A drive `ack` for that file means
   `SendEnd::Received` at most. Without it, a whole file is `Unconfirmed`.
-  A receiver can request individual files. An explicit session end skips the
-  rest. A disconnect or silence can leave unrequested files `NotDelivered`.
+  A receiver can request individual files, including while another file is
+  downloading. The sender serves requests in arrival order, once per file.
+  An explicit session end skips the rest. A disconnect or silence can leave
+  unrequested files `NotDelivered`.
   **Keep the originals.**
 - The sender checks size and any supplied BLAKE3 digest. AlterSend sends no
   content hash. The receiver cannot detect a sender supplying the wrong bytes
@@ -59,11 +61,16 @@ No person outside the project has reviewed this adapter's security.
   adapter uses them to find the peer and forward handshakes. It never
   configures a file relay, seeder or AlterSend server. The receiver rejects
   relay requests and dials the address observed by the DHT. It does not
-  run active hole punching. Random-port NATs, networks without NAT loopback
-  and UDP filters can prevent a connection. `Error::NoDirectPath` means
-  no peer proved the code over a direct path within 60 seconds (shorter
-  with `search_for`). A wrong code can give the same result.
-- Three minutes to answer an offer, 30 seconds per subsequent network wait.
+  run active hole punching. **Receiving between two home networks can fail.**
+  Peeroxide 1.8.3 cannot disable file relays on its hole-punching dial.
+  Random-port NATs, networks without NAT loopback and UDP filters can also
+  prevent a connection.
+- Hosting waits until cancellation or 24 hours. Joining waits up to 60 seconds.
+  `search_for` can shorten either wait. `Error::NoDirectPath` means no peer
+  proved the code over a direct path in time. A wrong code can give the same result.
+- Three minutes for each file choice, including the first. Other network
+  waits during transfer have a 30-second limit. Unrelated control messages
+  such as device recognition do not restart these timers.
   The app controls its own storage times. Path events are emitted when the
   transport supplies the address. Do not log those events, offers, codes or
   dependency transport traces.
