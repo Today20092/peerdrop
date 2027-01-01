@@ -1,0 +1,32 @@
+[package]
+name = "peerdrop-altersend"
+description = "Exchange files with AlterSend using PeerDrop sources and destinations"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository = "https://github.com/Today20092/peerdrop"
+publish = false
+
+[dependencies]
+blake2 = "0.10"
+blake3 = "1"
+bytes = "1"
+hex = "0.4"
+libudx = "=1.8.3"
+peerdrop = { path = "../peerdrop", version = "0.3.2" }
+peeroxide = "=1.8.3"
+peeroxide-dht = "=1.8.3"
+rand = "0.10"
+serde_json.workspace = true
+subtle = "2"
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "time"] }
+
+[dev-dependencies]
+sha2 = "0.11"
+tempfile = "3"
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+
+[lints]
+workspace = true

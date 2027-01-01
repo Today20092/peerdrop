@@ -118,6 +118,55 @@ the inbox, including partial files.
 
 `sent` alone cannot prove that DashBeam saved the files. This trial did not test separate computers or relayed transfers.
 
+## The AlterSend crate
+
+On 1 January 2027, [the unreleased Rust adapter](../../../crates/peerdrop-altersend/README.md)
+exchanged files directly with the unmodified AlterSend 2.2.0 transfer worklet under Node 26
+on one Linux computer. [Repeat the test](../../../interop/altersend/README.md) with its
+pinned source and private five-node DHT. Only loopback was available for this exchange.
+The worklet initialized its device identity as the app does. With this setup
+the receiver at `39d3af5` failed during proof. It passed after the adapter
+started ignoring unrelated control messages such as `recognition`.
+The released desktop and phone apps have not been tested.
+
+| Case | What passed |
+| --- | --- |
+| Rust hosts, AlterSend joins | Two concurrent `downloadFiles` calls, both proofs, four drive acknowledgements and matching SHA-256 for each file |
+| AlterSend hosts, Rust joins | Both proofs, four download receipts and matching SHA-256 for each file |
+| Different code | No connection in five seconds |
+| Rust cancels or AlterSend cuts the connection | After partial progress on an 8 MiB file, the worklet reported the right cause and published no file |
+
+Each offer held 0, 65,536, 65,537 and 4,194,321 bytes in separate files. The test compared
+hashes outside the protocol. AlterSend supplies none, so a receiver cannot tell if the sender
+sent the wrong bytes of the right size. The sender reports at most `Received`.
+
+In a separate Linux [Patchbay](../../../interop/patchbay/) experiment, each peer
+had its own simulated IPv4 home router and the private DHT ran on a third network.
+The trial driver used the lab's bootstrap address and a 30-second search.
+The baseline omitted device identity to isolate the network test. The other
+runs enabled it. A pass required direct transfer, receipts and matching hashes
+for all four files.
+
+| Build | Rust NAT / worklet NAT | Rust sends | Rust receives |
+| --- | --- | --- | --- |
+| `39d3af5` baseline | Moderate / moderate | Passed | `NoDirectPath` |
+| `f3e209c` with published peeroxide 1.8.3 | Moderate / moderate | Passed | `NoDirectPath` |
+| Local experiment with patched peeroxide | Moderate / moderate | Passed | Passed |
+| Same local experiment | Random port / moderate | `NoDirectPath` | `NoDirectPath` |
+
+Only the experiment used peeroxide's active hole punching. It added a local
+option to refuse a host's relay request before dialing that relay. Published
+1.8.3 has no such switch, so the adapter keeps its direct dial and can fail
+to receive between two homes. The experimental change is outside the crate.
+
+[The earlier two-home trial](https://github.com/Today20092/peerdrop/issues/561)
+used a separate trial program with peeroxide 1.8.3 and the tagged source under Node on
+two Windows computers. All 20 transfers connected directly over the public DHT with
+relays disabled, ten each way. Each used a fresh code and 65,553 random bytes.
+Every SHA-256 matched. That trial used a different dial path. It establishes neither
+public-network reachability for this crate nor speed, mobile support or success behind
+random-port NATs. The crate has no relay fallback.
+
 ## The LocalSend crate and the command
 
 [`peerdrop-localsend`](../../../crates/peerdrop-localsend/README.md) speaks LocalSend 2.1, and `peerdrop localsend` uses it. It is chosen by name and opens no native session. What LocalSend answers is told as `acknowledged`, never `saved`. The checks of 2026-12-30 used the unmodified LocalSend 1.19.1 command line program and generated files, on one Windows 11 PC over loopback:

@@ -43,7 +43,13 @@ def pages():
         for prefix in prefixes:
             text = with_version(text, prefix, version, name)
         if name == "docs/versioning.md":
-            for crate in ("peerdrop-web", "peerdrop-localsend", "peerdrop-sendme", "peerdrop-wormhole"):
+            for crate in (
+                "peerdrop-web",
+                "peerdrop-altersend",
+                "peerdrop-localsend",
+                "peerdrop-sendme",
+                "peerdrop-wormhole",
+            ):
                 manifest = tomllib.loads((registry.ROOT / "crates" / crate / "Cargo.toml").read_text("utf-8"))
                 text = with_version(text, f"| `{crate}` | ", manifest["package"]["version"], name)
             peer = tomllib.loads((registry.ROOT / "interop/python/pyproject.toml").read_text("utf-8"))

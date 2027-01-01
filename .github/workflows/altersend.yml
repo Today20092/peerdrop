@@ -1,0 +1,38 @@
+name: AlterSend adapter
+
+on:
+  pull_request:
+    paths:
+      - 'crates/peerdrop-altersend/**'
+      - 'interop/altersend/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/altersend.yml'
+  workflow_dispatch:
+  schedule:
+    - cron: '41 5 * * 1' # Alongside the weekly compatibility runs.
+
+permissions:
+  contents: read
+
+concurrency:
+  group: altersend-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  adapter:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - run: cargo clippy --locked -p peerdrop-altersend --all-targets -- -D warnings
+      - run: cargo test --locked -p peerdrop-altersend
+      - name: Exchange files with AlterSend 2.2.0 on an isolated network
+        working-directory: interop/altersend
+        run: bash run.sh

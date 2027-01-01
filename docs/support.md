@@ -38,6 +38,7 @@ The [web page](../interop/web/README.md) always needs a relay.
 
 | App | State |
 | --- | --- |
+| AlterSend | Unreleased Rust adapter only. [Both directions with the 2.2.0 source](protocol/compatibility/bridges.md#the-altersend-crate) on Linux. Direct IPv4, no relay. The released apps are untested. |
 | LocalSend | `peerdrop localsend`, from 0.3.2 on, and the [`peerdrop-localsend`](https://crates.io/crates/peerdrop-localsend) crate 0.1.0. Tested with the LocalSend 1.19.1 command line program on one Windows PC. The phone and desktop apps, and a PIN there, are not tested yet. [What was checked](protocol/compatibility/bridges.md#the-localsend-crate-and-the-command) |
 | sendme | `peerdrop sendme`, from 0.3.2 on, receives. The version after 0.3.2 also sends. Rust apps can send and receive with [`peerdrop-sendme` 0.1.1](https://crates.io/crates/peerdrop-sendme/0.1.1). Version 0.1.0 receives only. Tested with sendme 0.37.3 between two Windows PCs that connected directly. [What was checked](protocol/compatibility/bridges.md#the-sendme-crate-and-the-command) |
 | Magic Wormhole | `peerdrop wormhole`, from 0.3.2 on. The [`peerdrop-wormhole`](https://crates.io/crates/peerdrop-wormhole) crate 0.1.1 sends to it and receives from it. Tested with two of its programs on one Windows PC. [What was checked](protocol/compatibility/wormhole.md#the-rust-crate) |
