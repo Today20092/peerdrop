@@ -13,7 +13,9 @@ You need no permission to try an experiment in your own program.
 
 ## Add to a value that is closed
 
-Unknown fields, capabilities and codes are safe to add, because a peer without them carries on. A few values are closed: a peer that meets an unknown one ends the connection. That finds mistakes early, and released peers will always do it. Each has a way around it:
+Older peers ignore unknown fields and capability names. Add a code without negotiation only if its fallback preserves the meaning for those peers. For example, older peers read a new `status` in `complete` as `"failed"` (§6.8), so a new success code needs a capability that both peers list.
+
+The values below are closed. A malformed control message ends the connection on stream 0 and only the affected transfer on any other control stream (§3.3). A bad data header ends the whole connection (§7.1).
 
 | Closed | How to add to it |
 | --- | --- |
