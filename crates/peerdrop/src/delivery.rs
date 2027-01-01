@@ -682,8 +682,8 @@ impl Allowance {
     }
 }
 
-/// Orders deliveries by when they were last touched. A time still to come was
-/// noted before the clock was set back, so it is older than all up to now.
+/// Prefer times up to now over future times left by a clock correction.
+/// shortcut: timestamps can overlap after a reset, store write order if exact ordering is needed.
 fn when(touched_ms: u64, now: u64) -> (bool, u64) {
     (touched_ms <= now, touched_ms)
 }
@@ -1098,10 +1098,13 @@ impl State {
             let now = crate::now_ms();
             old.sort_unstable_by(|a, b| (when(b.0, now), &b.1).cmp(&(when(a.0, now), &a.1)));
             let limit = now.saturating_sub(KEEP_MS);
-            for (n, (touched, key)) in old.into_iter().enumerate() {
-                if n >= KEEP || touched < limit {
+            let mut kept = 0;
+            for (touched, key) in old {
+                if touched < limit || kept >= KEEP {
                     self.storage().remove(&Key(key.clone()).intents())?;
                     self.storage().remove(&key)?;
+                } else {
+                    kept += 1;
                 }
             }
         }
@@ -1488,14 +1491,14 @@ mod tests {
             .journal(&key, "p", "asked about", &items, None)
             .unwrap();
         first.note(&ItemResult::new("1", Status::Saved)).unwrap();
+        // Old enough to be forgotten if the running attempt did not protect it.
+        first.record.touched_ms = 1;
+        state.put(&key.0, &first.record).unwrap();
         let turn = state.attempt(&key, Duration::ZERO, None).await.unwrap();
         for n in 0..KEEP + 60 {
             let id = format!("d{n}");
             let key = Key::new(Side::Receiver, "p", &id);
-            let mut other = state.journal(&key, "p", &id, &items, None).unwrap();
-            // Newer, whatever the clock says.
-            other.record.touched_ms += 1000;
-            state.put(&key.0, &other.record).unwrap();
+            state.journal(&key, "p", &id, &items, None).unwrap();
         }
         let retried = state
             .journal(&key, "p", "asked about", &items, None)
@@ -1690,6 +1693,22 @@ mod tests {
             early.record.answered = true;
             state.put(&key.0, &early.record).unwrap();
         }
+    }
+
+    #[test]
+    fn expired_deliveries_leave_room_for_those_from_a_fast_clock() {
+        let state = Arc::new(State::new(Memory::default()));
+        let items = [file("1", "a")];
+        for n in 0..KEEP {
+            let id = format!("expired-{n}");
+            let key = Key::new(Side::Receiver, "p", &id);
+            let mut old = state.journal(&key, "p", &id, &items, None).unwrap();
+            old.record.touched_ms = 1;
+            state.put(&key.0, &old.record).unwrap();
+        }
+        from_a_fast_clock(&state, Side::Receiver, 50, None);
+        state.prune().unwrap();
+        assert_eq!(state.storage().list("got-").unwrap().len(), 50);
     }
 
     #[test]

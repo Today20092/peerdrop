@@ -3,8 +3,8 @@
   "notes": [
     {
       "kind": "fixed",
-      "title": "Retries stay safe after your clock is set back",
-      "detail": "If a device's clock was set back, PeerDrop could forget the newest of many deliveries first, and a retry could then save a second copy. It now forgets the oldest first again."
+      "title": "Fewer duplicate files after a clock change",
+      "detail": "After you set the clock back, PeerDrop now keeps recent delivery records ahead of those dated in the future. This helps it recognize a retry and avoid saving a second copy."
     }
   ]
 }
