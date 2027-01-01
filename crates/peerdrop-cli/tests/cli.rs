@@ -4140,6 +4140,26 @@ fn a_wrong_command_line_says_in_fields_what_is_wrong() {
     assert!(what.contains("new link"), "{reply}");
     let (_, reply) = a.run(&["describe", "--reason", "token_expird"]);
     assert_eq!(reply["closest"], "token_expired");
+    // Both this program and the other peer can be busy.
+    let (_, reply) = a.run(&["describe", "--reason", "busy"]);
+    let when = reply["explained"]["when"].as_str().unwrap();
+    assert!(when.contains("running already") && when.contains("the peer is busy"));
+    for elsewhere in ["no_relay", "renamed"] {
+        let (code, reply) = a.run(&["describe", "--reason", elsewhere]);
+        assert_eq!(code, 0, "{reply}");
+        assert_eq!(reply["explained"]["reason"], elsewhere);
+    }
+}
+
+#[test]
+fn a_wrong_argument_that_is_not_unicode_gets_an_answer() {
+    #[cfg(windows)]
+    let odd: std::ffi::OsString = std::os::windows::ffi::OsStringExt::from_wide(&[0xdcff]);
+    #[cfg(unix)]
+    let odd: std::ffi::OsString = std::os::unix::ffi::OsStringExt::from_vec(vec![0xff]);
+    let a = Machine::new();
+    let (code, reply) = ended(&a.command(&["check"]).arg(odd).output().unwrap());
+    assert_eq!((code, &reply["reason"]), (2, &"usage".into()), "{reply}");
 }
 
 #[test]

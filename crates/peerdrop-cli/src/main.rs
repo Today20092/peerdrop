@@ -280,14 +280,17 @@ async fn command() -> ExitCode {
         }
         Err(error) => {
             // A secret can be in what was typed.
+            let typed: Vec<_> = (std::env::args_os())
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
             let clean = |text: &str| {
-                let wormhole = std::env::args().any(|arg| arg == "wormhole");
-                let codes = std::env::args().filter(|arg| {
+                let wormhole = typed.iter().any(|arg| arg == "wormhole");
+                let codes = typed.iter().filter(|arg| {
                     Code::parse(arg).is_ok()
                         || links::is_ticket(arg)
                         || (wormhole && links::is_wormhole_code(arg))
                 });
-                codes.fold(reply::redact(text), |text, code| text.replace(&code, "***"))
+                codes.fold(reply::redact(text), |text, code| text.replace(code, "***"))
             };
             let message = clean(&error.to_string());
             eprint!("{message}");

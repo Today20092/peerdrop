@@ -683,9 +683,12 @@ pub fn example(command: &Command) -> Option<String> {
 
 /// One reason, and what the skill says to do about it.
 pub fn explain(reason: &str) -> Result<Reply> {
-    let all = reasons();
-    let found = all.iter().find(|line| line["reason"] == reason);
-    let Some(found) = found else {
+    let more = WARNINGS.iter().copied();
+    let more = more.chain(crate::doctor::PROBLEMS.map(|(reason, when, _)| (reason, when)));
+    let mut all = reasons();
+    all.extend(more.map(|(reason, when)| json!({ "reason": reason, "when": when })));
+    let found: Vec<_> = all.iter().filter(|line| line["reason"] == reason).collect();
+    let Some(first) = found.first() else {
         let known = all.iter().filter_map(|line| line["reason"].as_str());
         let near = closest(reason, known.map(str::to_owned));
         let none = Reply::fail(Exit::Usage, "usage", format!("there is no reason {reason}"));
@@ -695,7 +698,9 @@ pub fn explain(reason: &str) -> Result<Reply> {
         };
         return Err(none.next("peerdrop describe"));
     };
-    let mut found = found.clone();
+    // This program and the other peer can give the same reason.
+    let whens: Vec<_> = found.iter().filter_map(|f| f["when"].as_str()).collect();
+    let mut found = json!({ "reason": first["reason"], "when": whens.join("; or ") });
     let word = format!("`{reason}`");
     let mut rows = crate::SKILL
         .lines()
