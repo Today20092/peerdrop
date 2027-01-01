@@ -874,22 +874,20 @@ mod tests {
     }
 
     #[test]
-    fn first_commands_at_once_agree_on_the_localsend_certificate() {
-        for _ in 0..20 {
-            let root = tempfile::tempdir().unwrap();
-            let home = Home::open(Some(root.path().to_owned())).unwrap();
-            let start = std::sync::Barrier::new(4);
-            let made: Vec<_> = std::thread::scope(|scope| {
-                let first = || {
-                    start.wait();
-                    home.localsend().map(|me| me.certificate().to_vec())
-                };
-                let all: Vec<_> = (0..4).map(|_| scope.spawn(first)).collect();
-                let all = all.into_iter().map(|one| one.join().unwrap());
-                all.map(|one| one.unwrap_or_else(|e| panic!("{}", e.line())))
-                    .collect()
+    fn a_certificate_that_another_command_still_writes_is_waited_for() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(Some(root.path().to_owned())).unwrap();
+        let made = home.localsend().unwrap();
+        let path = root.path().join("localsend.json");
+        let all = std::fs::read(&path).unwrap();
+        std::fs::write(&path, b"").unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                std::fs::write(&path, &all).unwrap();
             });
-            assert!(made.iter().all(|one| *one == made[0]));
-        }
+            let read = home.localsend().unwrap_or_else(|e| panic!("{}", e.line()));
+            assert_eq!(read.certificate(), made.certificate());
+        });
     }
 }
