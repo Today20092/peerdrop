@@ -10,6 +10,7 @@ use iroh::RelayUrl;
 use iroh::dns::{BoxIter, DnsError, DnsResolver, Resolver, TxtRecordData};
 use n0_future::boxed::BoxFuture;
 
+use super::{MeetError, World, relay_host};
 use crate::state::lock;
 
 /// iroh has shorter limits of its own.
@@ -22,6 +23,8 @@ pub(crate) struct Names {
     /// Relays that the owner of the node chose, and its proxy.
     own: Arc<HashSet<String>>,
     usual: DnsResolver,
+    /// Concurrent retries share the first check, without blocking the dialler.
+    checking: Arc<tokio::sync::Mutex<()>>,
     /// The relays of hints. These are never looked up again.
     checked: Arc<Mutex<HashMap<String, Vec<IpAddr>>>>,
     /// A proxy looks the names of relays up itself, so nothing here holds.
@@ -49,9 +52,25 @@ impl Names {
         DnsResolver::custom(self.clone())
     }
 
-    /// From now on `name` leads to `addresses` only.
-    pub(super) fn keep(&self, name: String, addresses: Vec<IpAddr>) {
-        lock(&self.checked).insert(name, addresses);
+    /// Publish new addresses only once the whole hint passes.
+    pub(super) async fn check(&self, relays: &[String], world: &World) -> Result<(), MeetError> {
+        let _checking = self.checking.lock().await;
+        let mut new = HashMap::new();
+        for relay in relays {
+            let url = relay.parse().map_err(|_| MeetError::BadHint)?;
+            let name = name_of(&url).ok_or(MeetError::BadHint)?;
+            if new.contains_key(&name) || lock(&self.checked).contains_key(&name) {
+                continue;
+            }
+            let host = relay_host(relay).ok_or(MeetError::BadHint)?;
+            let found = world.resolve(host).await;
+            if found.is_empty() || !found.iter().all(|ip| world.public(*ip)) {
+                return Err(MeetError::BadHint);
+            }
+            new.insert(name, world.reached(found));
+        }
+        lock(&self.checked).extend(new);
+        Ok(())
     }
 
     /// `None` if it may be looked up.
@@ -65,7 +84,7 @@ impl Names {
 
 /// The name that iroh asks for when it dials `url`, or `None` if it dials an
 /// address, in whatever form that is written.
-pub(super) fn name_of(url: &RelayUrl) -> Option<String> {
+fn name_of(url: &RelayUrl) -> Option<String> {
     url.domain().map(plain)
 }
 

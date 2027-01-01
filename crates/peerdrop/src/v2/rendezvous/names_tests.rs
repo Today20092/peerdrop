@@ -69,7 +69,8 @@ async fn a_checked_name_is_never_looked_up_again_however_it_is_written() {
         let (names, home) = names(&[]);
         let resolver = names.resolver();
         assert_eq!(dialled(&resolver, dials).await, None, "not checked yet");
-        names.keep(name_of(&hint.parse().unwrap()).unwrap(), vec![checked]);
+        let name = name_of(&hint.parse().unwrap()).unwrap();
+        lock(&names.checked).insert(name, vec![checked]);
         for dial in [hint, dials] {
             assert_eq!(dialled(&resolver, dial).await, Some(checked), "{dial}");
         }
@@ -94,7 +95,7 @@ async fn only_the_relays_of_the_owner_are_looked_up_and_nothing_else_at_all() {
     assert_eq!(texts.count(), 0);
     assert_eq!(lock(&home.0).len(), 2);
     // A family without a checked address does not fall through either.
-    names.keep("own.example".into(), vec![Ipv6Addr::LOCALHOST.into()]);
+    lock(&names.checked).insert("own.example".into(), vec![Ipv6Addr::LOCALHOST.into()]);
     let v4 = resolver.lookup_ipv4("own.example", LATER).await.unwrap();
     assert_eq!(v4.count(), 0);
     assert_eq!(lock(&home.0).len(), 2);
@@ -154,7 +155,7 @@ async fn iroh_reaches_a_relay_only_at_its_checked_address_and_by_its_name() {
         let relay = config.start(listener).unwrap();
 
         let (names, home) = names(&[]);
-        names.keep("relay.example".into(), vec![Ipv4Addr::LOCALHOST.into()]);
+        lock(&names.checked).insert("relay.example".into(), vec![Ipv4Addr::LOCALHOST.into()]);
         let trust =
             || iroh::tls::CaTlsConfig::embedded().with_extra_roots([made.cert.der().clone()]);
         let bind = async |mode| {
@@ -189,12 +190,13 @@ async fn iroh_reaches_a_relay_only_at_its_checked_address_and_by_its_name() {
                     }
                 }
             });
-            let here = Endpoint::builder(presets::Minimal)
+            let builder = Endpoint::builder(presets::Minimal)
                 .relay_mode(RelayMode::Disabled)
-                .secret_key(SecretKey::generate())
-                .bind()
-                .await
-                .unwrap();
+                .secret_key(SecretKey::generate());
+            let here = crate::lan::hold(builder, 0).unwrap().bind().await.unwrap();
+            if crate::lan::loopback_only() {
+                assert!(here.bound_sockets().iter().all(|at| at.ip().is_loopback()));
+            }
             // The second dialer makes endpoints of its own: the first has no relay.
             let private = Private {
                 authorities: made.cert.pem().into_bytes(),

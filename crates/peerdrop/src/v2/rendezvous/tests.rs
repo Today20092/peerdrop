@@ -492,6 +492,25 @@ async fn a_hint_that_leads_home_is_refused() {
     assert_eq!(leads.unwrap(), IpAddr::from([1, 2, 3, 4]));
 }
 
+#[tokio::test]
+async fn a_meeting_checks_each_relay_name_once_even_on_retry() {
+    let ways = "r=https://relay.example/&r=https://RELAY.example.:7443/";
+    let mut ring = Ring::of(vec![says(&hints(ways))]).await;
+    let world = ring.volunteers.world.test.as_mut().unwrap();
+    let first = IpAddr::from([1, 2, 3, 4]);
+    let answers = world.names.as_mut().unwrap();
+    answers.insert("relay.example".into(), vec![first]);
+    answers.insert("RELAY.example.".into(), vec![[5, 6, 7, 8].into()]);
+    let names = Names::default();
+    let retry = names.clone();
+    tokio::try_join!(ring.find_with(&names), ring.find_with(&retry)).unwrap();
+    ring.find_with(&names).await.unwrap();
+    assert_eq!(ring.relays_looked_up(), ["relay.example"]);
+    let url = "https://relay.example/".parse().unwrap();
+    let leads = names.resolver().resolve_host(&url, false, MINUTE).await;
+    assert_eq!(leads.unwrap(), first);
+}
+
 /// A proxy would look the name up again, and could be led home.
 #[tokio::test]
 async fn behind_a_proxy_no_relay_of_a_hint_is_used() {

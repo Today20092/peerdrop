@@ -633,6 +633,8 @@ class Peer:
         self.id = endpoint.id().to_bytes().hex()
         self.route_policy = "auto"  # over v2; `open` sets it, as it holds before the endpoint
         self.throwaway = None  # the key, if this peer has one for a single meeting
+        self._checked_relays: set[str] = set()
+        self._checking_relays = asyncio.Lock()
         self.inbox = None  # a folder for offers without a token; setting it makes the peer visible
         # async (offer) -> the person's answer, needed for such offers: a bool, or over v2 also
         # the ids of the items to take

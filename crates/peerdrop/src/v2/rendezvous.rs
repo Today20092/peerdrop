@@ -253,22 +253,7 @@ impl Volunteers {
                 return Err(MeetError::Proxy);
             }
         }
-        let mut checked = Vec::new();
-        for relay in &link.relays {
-            let dialled = relay.parse().ok().and_then(|url| names::name_of(&url));
-            let name = relay_host(relay).ok_or(MeetError::BadHint)?;
-            let found = self.world.resolve(name).await;
-            if found.is_empty() || !found.iter().all(|ip| self.world.public(*ip)) {
-                return Err(MeetError::BadHint);
-            }
-            checked.push((
-                dialled.ok_or(MeetError::BadHint)?,
-                self.world.reached(found),
-            ));
-        }
-        for (name, addresses) in checked {
-            names.keep(name, addresses);
-        }
+        names.check(&link.relays, &self.world).await?;
         Ok(link)
     }
 
