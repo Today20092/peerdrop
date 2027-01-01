@@ -622,6 +622,11 @@ def test_two_processes_on_one_store_and_a_crash(store):
     with other("x1") as first:
         assert first.stdout and first.stdout.readline() == "accept\n"
         assert asks(grants, peer) == asks(grants, peer, "x1") == "at_once"
+        grants.make(peer, grants._read(f"grant-{peer}")["folder"]["path"], "never", daily_deliveries=2)
+        assert asks(grants, peer, needed=100) == "free_space"  # the other process holds one byte
+        fits = asks(grants, peer, needed=99)
+        assert isinstance(fits, trust.Running)
+        fits.release()
         first.kill()  # the system frees its lock, and its use stays
     running = asks(grants, peer)
     assert isinstance(running, trust.Running)
@@ -633,7 +638,7 @@ def test_two_processes_on_one_store_and_a_crash(store):
     assert not list(grants.folder.glob("run-*"))
 
 
-def test_other_processes_hold_their_room(store):
+def test_other_stores_in_this_process_hold_their_room(store):
     grants, peer = store
     grants.make(peer, grants._read(f"grant-{peer}")["folder"]["path"], "never")
     running = asks(trust.Grants(grants.folder.parent, grants.trust), peer, "x1", needed=60)
@@ -712,6 +717,58 @@ def test_lost_settings_come_back_only_by_pausing_or_turning_on(store, how):
     lose()
     grants.revoke(peer)
     assert grants._read(f"grant-{peer}")["revoked"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="needs directory read permissions")
+def test_unreadable_directory_is_not_empty(store):
+    grants, peer = store
+    settings = grants.folder / "settings.json"
+    mode = grants.folder.stat().st_mode
+    running = asks(grants, peer)
+    assert isinstance(running, trust.Running)
+    grants.folder.chmod(0o300)  # known names work, listing does not
+    try:
+        if os.access(grants.folder, os.R_OK):
+            pytest.skip("this account can still list the folder")
+        assert grants.again(running, True) == "unreadable"
+        settings.unlink()
+        with pytest.raises(trust.SettingsLost):
+            grants.set(must_stay_free=1)
+        assert not settings.exists()
+    finally:
+        grants.folder.chmod(mode)
+        running.release()
+
+
+def test_invalid_pause_flags_leave_settings_alone(store):
+    grants, _ = store
+    before = grants._settings()
+    with pytest.raises(ValueError):
+        grants.pause(1)
+    assert grants._settings() == before
+    (grants.folder / "settings.json").unlink()
+    with pytest.raises(ValueError):
+        grants.pause(False, lost="no")
+    assert not (grants.folder / "settings.json").exists()
+
+
+def test_clock_moves_back_during_the_count(store, monkeypatch):
+    grants, peer = store
+    now = trust._now()
+    monkeypatch.setattr(trust, "_now", lambda: now)
+    first = asks(grants, peer)
+    assert isinstance(first, trust.Running)
+    first.sent = True
+    first.release()
+    times = iter([now])
+    monkeypatch.setattr(trust, "_now", lambda: next(times, now - 1))
+    second = asks(grants, peer, "d2")
+    assert isinstance(second, trust.Running)
+    try:
+        assert grants._uses(peer)["last_use_ms"] == now
+        assert grants.again(second, True) == "clock"
+    finally:
+        second.release()
 
 
 def test_an_end_that_passed_is_noted_beside_another_word(store, monkeypatch):

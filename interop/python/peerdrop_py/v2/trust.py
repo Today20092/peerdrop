@@ -409,6 +409,8 @@ class Grants(Records):
         """Stops all grants until the person turns them on again. This alone stores settings that were
         lost anew. To turn grants on then needs `lost`: first tell the person that a pause from before
         is lost, and that every grant will count."""
+        if type(paused) is not bool or type(lost) is not bool:
+            raise ValueError("pause and lost must be flags")
         try:
             settings = self._settings_or_lost()
         except SettingsLost:
@@ -431,11 +433,16 @@ class Grants(Records):
     def _settings_or_lost(self) -> dict:
         """The settings, or those of the start while there never was a grant."""
         try:
-            if self._read("settings") is None and not any(self.folder.glob("grant-*.json")):
+            if (settings := self._read("settings")) is not None:
+                return self._known_settings(settings)
+            # glob hides errors reading the directory. Only a first start gets defaults.
+            if not any(file.match("grant-*.json") for file in self.folder.iterdir()):
                 return SETTINGS
-            return self._settings()
+        except FileNotFoundError:
+            return SETTINGS  # no grants folder yet
         except UNREADABLE:
-            raise SettingsLost from None
+            pass
+        raise SettingsLost
 
     def _uses(self, peer) -> dict:
         found = _record(self._read(f"uses-{peer}"), {"v", "last_use_ms", "uses"})
@@ -481,7 +488,9 @@ class Grants(Records):
     def _running(self) -> dict[str, dict]:
         """What runs under a grant, in every process. What a crash left is removed."""
         found = {}
-        for file in self.folder.glob("run-*"):
+        for file in self.folder.iterdir():
+            if not file.name.startswith("run-"):
+                continue
             if file.name in self.own:
                 about = file.read_bytes()
             else:
@@ -549,7 +558,7 @@ class Grants(Records):
         """The whole check once more, just before `accept` (G6). A word of G3, if it does not hold now."""
         try:
             with self.lock:
-                found = self._look(run.peer, replace(run.asked, local=local), run)
+                found = self._look(run.peer, replace(run.asked, local=local), _now(), run)
                 if found is None or isinstance(found, str):
                     return found or "revoked"
                 grant, *_, folder = found
@@ -568,7 +577,8 @@ class Grants(Records):
             return "unreadable"
 
     def _take(self, peer, asked) -> Running | str | None:
-        found = self._look(peer, asked)
+        now = _now()
+        found = self._look(peer, asked, now)
         if found is None or isinstance(found, str):
             return found
         grant, uses, counting, free, folder = found
@@ -576,7 +586,7 @@ class Grants(Records):
         try:
             run = Running(self, peer, grant, folder, asked)
             if not free:
-                now, size = _now(), sum(item["size"] for item in asked.items)
+                size = sum(item["size"] for item in asked.items)
                 use = {"delivery": asked.delivery, "at_ms": now, "bytes": size, "every": asked.every}
                 self._write(f"uses-{peer}", uses | {"last_use_ms": now, "uses": [*counting, use]})
                 run.use = use
@@ -585,9 +595,8 @@ class Grants(Records):
             (run.release if run else folder.close)()
             raise
 
-    def _look(self, peer, asked, run: Running | None = None) -> tuple | str | None:
+    def _look(self, peer, asked, now, run: Running | None = None) -> tuple | str | None:
         """Goes through the rows of G3. What `run` took already does not count against itself."""
-        now = _now()
         grant = self._grant(peer)
         if not grant or not self.trust.paired(peer):
             return None
