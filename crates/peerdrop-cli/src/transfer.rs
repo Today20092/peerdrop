@@ -1159,13 +1159,13 @@ async fn run_send(
     }
     let peer = peer;
     let work = async |late: &AtomicBool| {
-        let stopped = || stop_reason(&canceller, late);
         let broken: fn(&Tried) -> Option<&Error> = |tried| match tried {
             Tried::Sent(report) if report.items.iter().any(|i| i.end == SendEnd::Skipped) => None,
             Tried::Sent(report) => report.error.as_ref(),
             Tried::Forgotten => None,
         };
-        tries(home, attempts, &peer, stopped, broken, async || {
+        let stops = (&canceller, late);
+        tries(home, attempts, &peer, stops, broken, async || {
             if doubt.deferred && !accept_copy {
                 doubt
                     .check
@@ -1180,7 +1180,7 @@ async fn run_send(
                 &mut doubt,
                 options,
                 &mut digests,
-                || stopped().is_some(),
+                || stop_reason(&canceller, late).is_some(),
             )
             .await;
             crate::volunteer::ended(matches!(
@@ -1502,12 +1502,12 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
     let peer = peer;
     let mut odd = Odd::default();
     let work = async |late: &AtomicBool| {
-        let stopped = || stop_reason(&canceller, late);
         let broken: fn(&ReceiveReport) -> Option<&Error> = |report| match report.arrived() {
             true => None,
             false => report.error.as_ref(),
         };
-        tries(home, trying.attempts, &peer, stopped, broken, async || {
+        let stops = (&canceller, late);
+        tries(home, trying.attempts, &peer, stops, broken, async || {
             let options = FetchOptions {
                 delivery_id: record.delivery.clone(),
                 accept_new_delivery: false,
@@ -1615,10 +1615,12 @@ async fn tries<T>(
     home: &Home,
     most: u32,
     peer: &Peer,
-    stopped: impl Fn() -> Option<Error>,
+    (canceller, late): (&Canceller, &AtomicBool),
     broken: fn(&T) -> Option<&Error>,
     mut once: impl AsyncFnMut() -> Result<std::result::Result<T, Error>>,
 ) -> Result<std::result::Result<T, Error>> {
+    let stopped = || stop_reason(canceller, late);
+    let cancel = canceller.token();
     let mut attempt = 1;
     loop {
         *lock(&peer.attempt) = Some(Attempt::default());
@@ -1632,10 +1634,15 @@ async fn tries<T>(
         if stopped().is_some() || attempt == most || !broken.is_some_and(|e| passes(e, begun)) {
             return Ok(tried);
         }
-        pause(&mut attempt, broken, &peer.trace).await;
-        // The deadline or a cancellation can arrive while we wait or change networks.
-        if stopped().is_none() {
-            peer.follow().await;
+        tokio::select! {
+            biased;
+            () = cancel.halted_all() => return Ok(Err(stopped().unwrap_or(Error::Paused))),
+            () = async {
+                pause(&mut attempt, broken, &peer.trace).await;
+                if stopped().is_none() {
+                    peer.follow().await;
+                }
+            } => {}
         }
         if let Some(reason) = stopped() {
             return Ok(Err(reason));
@@ -2331,6 +2338,45 @@ async fn a_deadline_without_a_report_preserves_acceptance() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn stopping_during_backoff_ends_the_wait_without_another_attempt() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(Some(dir.path().to_owned())).unwrap();
+    let (_, peer) = local_sender().await;
+    let late = AtomicBool::new(false);
+    for pause in [false, true] {
+        let canceller = Canceller::default();
+        let mut attempts = 0;
+        let work = tries(
+            &home,
+            2,
+            &peer,
+            (&canceller, &late),
+            |_: &()| None,
+            async || {
+                attempts += 1;
+                Ok(Err(Error::Timeout))
+            },
+        );
+        let start = tokio::time::Instant::now();
+        let (result, ()) = tokio::join!(work, async {
+            canceller.pause_items(["one".into()], v2::PauseReason::UserPaused);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if pause {
+                canceller.pause(v2::PauseReason::UserPaused);
+            } else {
+                canceller.cancel();
+            }
+        });
+        assert_eq!(attempts, 1);
+        assert_eq!(start.elapsed().as_secs(), 1);
+        assert!(matches!(
+            (pause, result.unwrap()),
+            (true, Err(Error::Paused)) | (false, Err(Error::Cancelled))
+        ));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_deadline_during_backoff_does_not_count_another_attempt() {
     use crate::trace::{Fact, connections};
 
@@ -2343,7 +2389,7 @@ async fn a_deadline_during_backoff_does_not_count_another_attempt() {
             &home,
             3,
             &peer,
-            || stop_reason(&canceller, late),
+            (&canceller, late),
             |_: &()| None,
             async || Ok(Err(Error::Timeout)),
         )

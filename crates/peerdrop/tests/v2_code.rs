@@ -151,25 +151,37 @@ async fn a_code_invites_no_offer_from_the_device_that_showed_it() {
     // Takes nothing without a token, and opened no code itself.
     let here = Receiver::start(false).await;
     let joiner = node(None).await;
-    let state = State::new(Memory::default());
-    let session = joiner.connect_by_code(&link, SOON, &state, &code).await;
-    let _kept = session.unwrap().keep(here.host.clone()).unwrap();
-    let back = loop {
-        let first = receiver.host.sessions.lock().unwrap().first().cloned();
-        if let Some(session) = first {
-            break session;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    };
+    let state = &here.host.state;
+    let session = joiner.connect_by_code(&link, SOON, state, &code).await;
+    let kept = session.unwrap().keep(here.host.clone()).unwrap();
+    until("the session on the other side", || {
+        receiver.host.sessions.lock().unwrap().len() == 1
+    })
+    .await;
+    let back = receiver.host.sessions.lock().unwrap().pop().unwrap();
     let items = vec![v2::from_text("hello")];
     let report = back.send(items, None, SendOptions::default()).await;
-    assert!(
-        !report.is_ok_and(|report| report.arrived()),
-        "the device that showed the code sent as if it was invited"
-    );
-    let offers = here.host.offers.lock().unwrap();
-    assert!(offers.iter().all(|offer| offer.met_by_code.is_none()));
+    assert_eq!(report.unwrap().declined, Some(DeclineReason::Unauthorized));
+    {
+        let offers = here.host.offers.lock().unwrap();
+        assert_eq!(offers.len(), 1);
+        assert!(offers[0].met_by_code.is_none());
+    }
     assert!(here.names().is_empty());
+
+    // The offer that answers a fetch is not invited by the code either.
+    receiver.host.shares_openly.store(true, Ordering::Relaxed);
+    *receiver.host.text.lock().unwrap() = Some("a note".into());
+    let fetched = kept
+        .fetch(state, None, Default::default(), |offer| {
+            assert!(offer.met_by_code.is_none());
+            Box::pin(async { Err(DeclineReason::UserDeclined) })
+        })
+        .await;
+    assert!(matches!(
+        fetched,
+        Err(Error::Declined(DeclineReason::UserDeclined))
+    ));
 }
 
 /// The same in a session that carries one transfer (§4.2), where the first
