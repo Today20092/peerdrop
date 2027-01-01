@@ -8,7 +8,7 @@ On Windows and Linux, both the Rust command and the Python peer passed all 927 c
 
 | System | Command and Rust library | Proof |
 | --- | --- | --- |
-| Windows 11, x86-64 | Supported | [Windows checks](benchmarks/release-verification.md#version-20-checks), [role reports](protocol/compatibility/README.md) and [transfers to another computer](benchmarks/real-network.md) |
+| Windows 11, x86-64 | Supported | [Windows checks](benchmarks/release-verification.md#version-20-checks) and [transfers to another computer](benchmarks/real-network.md) |
 | Linux, x86-64 | Supported | [Linux checks](benchmarks/release-verification.md#version-20-checks) and [transfers to another computer](benchmarks/real-network.md) |
 | Linux, arm64 | Archive only | [The package workflow](../.github/workflows/package.yml) builds the archive and tries it |
 | macOS, Apple silicon | Supported | [Hosted checks and trials on a MacBook Pro](benchmarks/release-verification.md) |

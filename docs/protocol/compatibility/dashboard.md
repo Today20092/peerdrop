@@ -19,20 +19,20 @@ A saved result means the peer committed the file. A handoff cannot confirm a fin
 
 ### peerdrop-cli 0.3.2
 
-[`historical`](peerdrop-cli.json) · agent-cli · initiator and acceptor · durable
+[`manual-pending`](peerdrop-cli.json) · agent-cli · initiator and acceptor · durable
 
-- Tested 2026-12-31 on Windows with iroh. The kit reported `pass`.
-- Build `dd78e3a7231e`, kit 1.1.0, contract `737f4b97255a`.
+- Tested 2027-01-01 on Linux with iroh. The kit reported `pass`.
+- Build `912e0e21f1e4`, kit 1.1.0, contract `9958656d80fc`.
 - Today20092/peerdrop · MIT OR Apache-2.0
 - Limits: No role report from macOS.
 - Manual checks (12): route.fail_closed, route.before_dialling, route.no_relayed_bytes, progress.rate, result.saved, result.no_names, token.storage, receive.remote_strangers, receive.reserve, receive.contained, receive.quarantine, link.policy.
 
 ### peerdrop-py 0.1.0
 
-[`historical`](peerdrop-py.json) · full-peer · initiator and acceptor · durable
+[`manual-pending`](peerdrop-py.json) · full-peer · initiator and acceptor · durable
 
-- Tested 2026-12-31 on Windows with iroh. The kit reported `pass`.
-- Build `dd78e3a7231e`, kit 1.1.0, contract `737f4b97255a`.
+- Tested 2027-01-01 on Linux with iroh. The kit reported `pass`.
+- Build `912e0e21f1e4`, kit 1.1.0, contract `9958656d80fc`.
 - Today20092/peerdrop · MIT OR Apache-2.0
 - Limits: Reference peer. Asks for ranges only up to 4 MiB.
 - Manual checks (12): route.fail_closed, route.before_dialling, route.no_relayed_bytes, progress.rate, result.saved, result.no_names, token.storage, receive.remote_strangers, receive.reserve, receive.contained, receive.quarantine, link.policy.
@@ -41,8 +41,8 @@ A saved result means the peer committed the file. A handoff cannot confirm a fin
 
 [`failed`](clean-room-sender.json) · minimal-sender · initiator · durable
 
-- Tested 2026-12-31 on Windows with iroh. The kit reported `fail`.
-- Build `dd78e3a7231e`, kit 1.1.0, contract `737f4b97255a`.
+- Tested 2027-01-01 on Linux with iroh. The kit reported `fail`.
+- Build `912e0e21f1e4`, kit 1.1.0, contract `9958656d80fc`.
 - Unmaintained trial · MIT OR Apache-2.0
 - Limits: Failed checks. A trial, not for use.
 - Manual checks (5): route.fail_closed, route.before_dialling, route.no_relayed_bytes, progress.rate, link.policy.
@@ -51,8 +51,8 @@ A saved result means the peer committed the file. A handoff cannot confirm a fin
 
 [`failed`](clean-room-receiver.json) · minimal-receiver · acceptor · durable
 
-- Tested 2026-12-31 on Windows with iroh. The kit reported `fail`.
-- Build `dd78e3a7231e`, kit 1.1.0, contract `737f4b97255a`.
+- Tested 2027-01-01 on Linux with iroh. The kit reported `fail`.
+- Build `912e0e21f1e4`, kit 1.1.0, contract `9958656d80fc`.
 - Unmaintained trial · MIT OR Apache-2.0
 - Limits: Failed checks. A trial, not for use.
 - Manual checks (10): route.fail_closed, route.before_dialling, route.no_relayed_bytes, progress.rate, result.saved, result.no_names, receive.remote_strangers, receive.reserve, receive.contained, receive.quarantine.
@@ -61,8 +61,8 @@ A saved result means the peer committed the file. A handoff cannot confirm a fin
 
 [`partial`](browser-durable.json) · browser-peer · initiator and acceptor · durable
 
-- Tested 2026-12-31 on Windows with iroh. The kit reported `partial`.
-- Build `dd78e3a7231e`, kit 1.1.0, contract `737f4b97255a`.
+- Tested 2027-01-01 on Linux with iroh. The kit reported `partial`.
+- Build `912e0e21f1e4`, kit 1.1.0, contract `9958656d80fc`.
 - Today20092/peerdrop · MIT OR Apache-2.0
 - Limits: Needs a relay. Private browser storage, which the browser may delete.
 - Manual coverage unknown.
@@ -71,8 +71,8 @@ A saved result means the peer committed the file. A handoff cannot confirm a fin
 
 [`partial`](browser-handed_off.json) · browser-peer · initiator and acceptor · handed_off
 
-- Tested 2026-12-31 on Windows with iroh. The kit reported `partial`.
-- Build `dd78e3a7231e`, kit 1.1.0, contract `737f4b97255a`.
+- Tested 2027-01-01 on Linux with iroh. The kit reported `partial`.
+- Build `912e0e21f1e4`, kit 1.1.0, contract `9958656d80fc`.
 - Today20092/peerdrop · MIT OR Apache-2.0
 - Limits: Needs a relay. A download cannot confirm a final save.
 - Manual coverage unknown.

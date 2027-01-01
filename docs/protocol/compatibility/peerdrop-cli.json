@@ -65,7 +65,7 @@
  ],
  "role": "agent-cli",
  "summary": {
-  "pass": 1100,
+  "pass": 1156,
   "fail": 0,
   "unsupported": 0
  },
@@ -96,21 +96,21 @@
    "target/debug/peerdrop",
    "target/debug/examples/kit_vectors"
   ],
-  "commit": "dd78e3a7231ec15c12d3a3b54a8f546b1b72f091"
+  "commit": "912e0e21f1e463049d925eb121323b51fcc44f46"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0",
-  "contract_blake3": "737f4b97255a7ee786a0fb80e6d02a3a26906a630e4816367e6ce45248e4a9a9"
+  "contract_blake3": "9958656d80fcc900f0fdb4bfa7045301a5c1b0a626287f93858395ffd0151d0f"
  },
  "environment": {
-  "system": "Windows",
-  "release": "11",
-  "machine": "AMD64",
-  "started": "2026-12-31T06:53:19Z"
+  "system": "Linux",
+  "release": "7.0.0-1024-azure",
+  "machine": "x86_64",
+  "started": "2027-01-01T21:49:08Z"
  },
  "tools": {
-  "python": "3.15.3",
+  "python": "3.14.4",
   "iroh": "2.0.0",
   "blake3": "1.0.12",
   "jsonschema": "4.26.0"
@@ -6027,6 +6027,106 @@
    "spec_section": "§11.11"
   },
   {
+   "test_id": "experiment.hold.frame.upload_0",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.frame.request_0",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.frame.request_1",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.frame.reply_0",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.frame.reply_1",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.frame.reply_2",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.frame.reply_3",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.frame.reply_4",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.frame.reply_5",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.frame.reply_6",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.frame.reply_7",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.frame.reply_8",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.frame.malformed_0",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.frame.malformed_1",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.frame.malformed_2",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.frame.malformed_3",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.frame.malformed_4",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.frame.malformed_5",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.frame.malformed_6",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.frame.malformed_7",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
    "test_id": "experiment.hold.conversation.a_permission",
    "status": "pass",
    "spec_section": "§11.11"
@@ -6283,6 +6383,186 @@
   },
   {
    "test_id": "experiment.hold.room.malformed_messages_change_nothing",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.upload.a_broken_upload_goes_on_after_a_restart_and_each_answer_again",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.upload.the_rest_arrives_with_other_bytes",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.upload.evidence_that_does_not_fit_and_then_the_right_one",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.upload.other_evidence_after_it_is_held_changes_nothing",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.upload.a_commit_from_another_sender_and_one_for_no_placement",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.upload.offers_that_are_not_the_reserved_one",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.upload.a_disk_without_room_for_the_rest",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.upload.an_offer_after_it_is_held",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.upload.a_stop_after_the_commit_is_remembered",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.upload.a_stop_before_the_commit_is_not",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.upload.the_deadline_is_over",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.upload.the_deadline_of_a_held_file_is_over",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.upload.on_standby_and_then_held",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.pickup.a_holder_that_only_a_permission_for_any_lets_in",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.pickup.a_holder_that_the_permission_names",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.pickup.a_permission_for_any_under_another_route_policy",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.pickup.the_same_from_a_holder_that_the_person_knows",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.pickup.no_live_permission_lets_this_holder_in",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.pickup.a_live_permission_names_another_holder",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.pickup.a_permission_that_was_taken_back_and_the_same_result_ever_after",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.pickup.taken_back_and_let_in_by_another_permission",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.pickup.the_sender_asks_for_the_result",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.pickup.another_placement_under_a_settled_hold_id",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.pickup.two_senders_with_the_same_hold_id",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.pickup.the_deadline_is_over",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.pickup.a_permission_signed_too_far_ahead",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.pickup.a_blocked_holder",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.pickup.a_blocked_sender",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.pickup.a_placement_at_another_holder",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.pickup.the_name_of_another_sender",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.pickup.another_hold_id",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.pickup.another_envelope",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.pickup.a_proof_of_another_signer",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.pickup.a_permission_without_a_key_for_sealing",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.pickup.eight_wait_for_their_bytes",
+   "status": "pass",
+   "spec_section": "§11.11"
+  },
+  {
+   "test_id": "experiment.hold.pickup.malformed_messages_change_nothing",
    "status": "pass",
    "spec_section": "§11.11"
   }
