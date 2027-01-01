@@ -135,6 +135,11 @@ impl Writer {
             .map_err(|_| Error::Disconnected)
     }
 }
+pub(crate) enum Frame {
+    Message(u8, Value),
+    Chunk(Vec<u8>),
+}
+
 impl Reader {
     pub async fn read(&mut self) -> Result<Vec<u8>> {
         self.0
@@ -145,12 +150,17 @@ impl Reader {
             .ok_or(Error::Disconnected)
     }
 
-    // A progress message never buys more time to send the expected reply.
-    pub async fn message(&mut self, channel: u8, kind: &str) -> Result<Value> {
+    // The caller's deadline covers the entire loop, including side messages
+    // the worklet sends on the control channel during proof or file data.
+    pub async fn next(&mut self) -> Result<Frame> {
         loop {
             let frame = self.read().await?;
             let [id, 0, body @ ..] = frame.as_slice() else {
-                return Err(Error::Protocol);
+                return if frame.starts_with(&[DRIVE, 1]) {
+                    Ok(Frame::Chunk(frame))
+                } else {
+                    Err(Error::Protocol)
+                };
             };
             let msg = decode(body)?;
             if *id == CONTROL {
@@ -158,19 +168,32 @@ impl Reader {
                     return Err(Error::Protocol);
                 }
                 match msg["type"].as_str() {
-                    Some("pro-status" | "download-progress" | "download-complete") => continue,
+                    Some(
+                        "recognition" | "pro-status" | "pairing-info" | "remember-vote" | "invite"
+                        | "invite-response" | "hello" | "web-relay" | "online-copy"
+                        | "seeded-share" | "seeded-fetch" | "download-progress"
+                        | "download-complete",
+                    ) => continue,
                     Some("download-failed") => return Err(Error::Cancelled),
-                    Some("session-end") if kind == "download-request" => return Ok(msg),
                     _ => {}
                 }
             }
             if *id == DRIVE && msg["type"] == "cancel" {
                 return Err(Error::Cancelled);
             }
-            if *id != channel || msg["type"] != kind {
-                return Err(Error::Protocol);
+            return Ok(Frame::Message(*id, msg));
+        }
+    }
+
+    pub async fn message(&mut self, channel: u8, kind: &str) -> Result<Value> {
+        match self.next().await? {
+            Frame::Message(CONTROL, msg)
+                if kind == "download-request" && msg["type"] == "session-end" =>
+            {
+                Ok(msg)
             }
-            return Ok(msg);
+            Frame::Message(id, msg) if id == channel && msg["type"] == kind => Ok(msg),
+            _ => Err(Error::Protocol),
         }
     }
 }
@@ -201,15 +224,11 @@ impl Peer {
     }
 
     pub async fn chunk(&mut self, file: &File, index: u64) -> Result<bytes::Bytes> {
-        let data = self.reader.read().await?;
+        let Frame::Chunk(data) = self.reader.next().await? else {
+            return Err(Error::Protocol);
+        };
         let header = file.header(index);
-        if data.starts_with(&[DRIVE, 0]) && decode(&data[2..])?["type"] == "cancel" {
-            return Err(Error::Cancelled);
-        }
-        if !data.starts_with(&[DRIVE, 1])
-            || !data[2..].starts_with(&header)
-            || data.len() != 2 + header.len() + file.len(index)
-        {
+        if !data[2..].starts_with(&header) || data.len() != 2 + header.len() + file.len(index) {
             return Err(Error::Protocol);
         }
         Ok(bytes::Bytes::from(data).slice(2 + header.len()..))

@@ -54,6 +54,7 @@ it.each(['receive', 'send', 'wrong', 'cancel', 'cut'])('Rust %s', async mode => 
   }, dir)
   let child
   try {
+    await app.initDeviceSecret({ mode: 'managed', secret: null })
     const relay = await app.setRelayConfig({ enabled: false })
     check(!relay.enabled && !relay.keyCount && !(await app.canSeed()), 'external services')
     names.forEach((name, i) => writeFileSync(join(sending ? dir : rust, name), randomBytes(sizes[i])))
