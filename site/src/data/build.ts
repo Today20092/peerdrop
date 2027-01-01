@@ -164,7 +164,7 @@ export const jobNotes: { title: string; body: string }[] = [
 export const install = commands.source
 
 export const rustDependency = `[dependencies]
-peerdrop = "0.3.2"
+peerdrop = "0.3.3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }`
 
 export const agentPrompt = `Add PeerDrop file transfer to this project.

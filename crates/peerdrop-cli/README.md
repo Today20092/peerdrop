@@ -16,7 +16,7 @@ On Windows, in PowerShell:
 irm https://github.com/Today20092/peerdrop/releases/latest/download/install.ps1 | iex
 ```
 
-Check `peerdrop --version` after installing. To build this version from its Git tag, use Rust and a C compiler and run `cargo install --locked --git https://github.com/Today20092/peerdrop --tag v0.3.2 peerdrop-cli`. To install from [crates.io](https://crates.io/crates/peerdrop-cli/0.3.2), run `cargo install --locked --version '=0.3.2' peerdrop-cli`.
+Check `peerdrop --version` after installing. To build this version from its Git tag, use Rust and a C compiler and run `cargo install --locked --git https://github.com/Today20092/peerdrop --tag v0.3.3 peerdrop-cli`. To install from [crates.io](https://crates.io/crates/peerdrop-cli/0.3.3), run `cargo install --locked --version '=0.3.3' peerdrop-cli`.
 
 On the machine that receives:
 

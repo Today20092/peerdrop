@@ -19,7 +19,7 @@ It speaks version 1 of the protocol, `/peerdrop/1`, and [version 2](https://gith
 
 ## Add it to your program
 
-For [crates.io](https://crates.io/crates/peerdrop/0.3.2), replace the Git line below with `peerdrop = "0.3.2"`. Keep the lockfile to reproduce the exact version you tested. To build from source, put the commit you tested in place of `COMMIT`.
+For [crates.io](https://crates.io/crates/peerdrop/0.3.3), replace the Git line below with `peerdrop = "0.3.3"`. Keep the lockfile to reproduce the exact version you tested. To build from source, put the commit you tested in place of `COMMIT`.
 
 ```toml
 [dependencies]

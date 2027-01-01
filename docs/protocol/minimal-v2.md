@@ -2,21 +2,21 @@
 
 Choose one job. Each one takes a new, empty folder, sends generated data and ends with a check that you can see. Paste the prompt into your agent, or run the commands yourself.
 
-| Job | You need | Skill or guide of 0.3.2 | It worked when |
+| Job | You need | Skill or guide of 0.3.3 | It worked when |
 | --- | --- | --- | --- |
-| [Move files](#move-files) | Linux, macOS or Windows. No compiler | [Command skill](https://github.com/Today20092/peerdrop/blob/v0.3.2/crates/peerdrop-cli/skill/SKILL.md) | The reply says `arrived` and the files are equal |
-| [Put a peer into a Rust app](#put-a-peer-into-an-app) | The command, Rust 1.92 or later and a C compiler | [Rust library](https://github.com/Today20092/peerdrop/blob/v0.3.2/crates/peerdrop/README.md) | Your program prints `arrived: true` and the files are equal |
-| [Write your own peer](#write-your-own-peer) | Git and [uv](https://docs.astral.sh/uv/) | [Implementation skill](https://github.com/Today20092/peerdrop/blob/v0.3.2/skills/implement-peerdrop/SKILL.md) | The kit passes the good peer and fails the broken one |
+| [Move files](#move-files) | Linux, macOS or Windows. No compiler | [Command skill](https://github.com/Today20092/peerdrop/blob/v0.3.3/crates/peerdrop-cli/skill/SKILL.md) | The reply says `arrived` and the files are equal |
+| [Put a peer into a Rust app](#put-a-peer-into-an-app) | The command, Rust 1.92 or later and a C compiler | [Rust library](https://github.com/Today20092/peerdrop/blob/v0.3.3/crates/peerdrop/README.md) | Your program prints `arrived: true` and the files are equal |
+| [Write your own peer](#write-your-own-peer) | Git and [uv](https://docs.astral.sh/uv/) | [Implementation skill](https://github.com/Today20092/peerdrop/blob/v0.3.3/skills/implement-peerdrop/SKILL.md) | The kit passes the good peer and fails the broken one |
 
-The commands use version 0.3.2 of the command, the library and the kit. They are written for a shell on Linux or macOS. On Windows, use [the install line for PowerShell](../commands.md#install-the-command) and Git Bash for the rest. Nobody has run these exact lines on Windows yet.
+The commands use version 0.3.3 of the command, the library and the kit. They are written for a shell on Linux or macOS. On Windows, use [the install line for PowerShell](../commands.md#install-the-command) and Git Bash for the rest. Nobody has run these exact lines on Windows yet.
 
 **What is released.** The `peerdrop` command, the Rust library and the baseline of protocol 2.0 with its seven capabilities. **What is a draft.** The [host interface](../bindings/application.md), the [local child process](../bindings/stdio.md) and every [experiment](../extensions.md). The [Python, Node.js and Bun packages](../bindings/packages.md) are local examples. Go, Dart, Swift and Kotlin have no package.
 
 ## Move files
 
 ```text
-Send one generated file with the peerdrop 0.3.2 command, in a new empty folder.
-Read first: https://raw.githubusercontent.com/Today20092/peerdrop/v0.3.2/crates/peerdrop-cli/skill/SKILL.md
+Send one generated file with the peerdrop 0.3.3 command, in a new empty folder.
+Read first: https://raw.githubusercontent.com/Today20092/peerdrop/v0.3.3/crates/peerdrop-cli/skill/SKILL.md
 Follow "Move files" in https://peerdrop.usewaft.app/docs/first-transfer.md
 Pass inbox.secret by name and leave it unread. Stop and ask me on a refusal or confirm_copy.
 Report the state, the result of cmp and the output of peerdrop check.
@@ -25,7 +25,7 @@ Report the state, the result of cmp and the output of peerdrop check.
 Install the command:
 
 ```sh
-curl -fsSL https://github.com/Today20092/peerdrop/releases/download/v0.3.2/install.sh | PEERDROP_VERSION=0.3.2 sh
+curl -fsSL https://github.com/Today20092/peerdrop/releases/download/v0.3.3/install.sh | PEERDROP_VERSION=0.3.3 sh
 ```
 
 Start a receiver in a new folder. It has its own home, so your real transfers stay apart. It keeps running:
@@ -78,20 +78,20 @@ Next: [send between two computers](../commands.md#send-files-to-a-program).
 This is the way for Rust. For another language, [start the command from your app](../bindings.md): the job above is then the whole transfer.
 
 ```text
-Add file transfer to a new Rust program with the peerdrop 0.3.2 crate, in a new empty folder.
-Read first: https://raw.githubusercontent.com/Today20092/peerdrop/v0.3.2/crates/peerdrop/README.md
+Add file transfer to a new Rust program with the peerdrop 0.3.3 crate, in a new empty folder.
+Read first: https://raw.githubusercontent.com/Today20092/peerdrop/v0.3.3/crates/peerdrop/README.md
 Follow "Put a peer into an app" in https://peerdrop.usewaft.app/docs/first-transfer.md
 Pass app.secret by name and leave it unread. Publish nothing.
 Report a failed build and a failed transfer separately. Report the output, the exit codes and cmp.
 ```
 
-Keep the receiver of the first job running. In its second terminal, make a program from [the example](https://github.com/Today20092/peerdrop/blob/v0.3.2/crates/peerdrop/examples/swap.rs):
+Keep the receiver of the first job running. In its second terminal, make a program from [the example](https://github.com/Today20092/peerdrop/blob/v0.3.3/crates/peerdrop/examples/swap.rs):
 
 ```sh
 cargo new app
-cargo add --manifest-path app/Cargo.toml peerdrop@0.3.2
+cargo add --manifest-path app/Cargo.toml peerdrop@0.3.3
 cargo add --manifest-path app/Cargo.toml tokio@1 --features macros,rt-multi-thread
-curl -fsSL -o app/src/main.rs https://raw.githubusercontent.com/Today20092/peerdrop/v0.3.2/crates/peerdrop/examples/swap.rs
+curl -fsSL -o app/src/main.rs https://raw.githubusercontent.com/Today20092/peerdrop/v0.3.3/crates/peerdrop/examples/swap.rs
 ```
 
 Then send with it:
@@ -117,8 +117,8 @@ Stop the receiver with Ctrl-C and delete the folder. Next: [the library guide](.
 ## Write your own peer
 
 ```text
-Learn the PeerDrop 0.3.2 verification kit before you write a peer.
-Read first: https://raw.githubusercontent.com/Today20092/peerdrop/v0.3.2/skills/implement-peerdrop/SKILL.md
+Learn the PeerDrop 0.3.3 verification kit before you write a peer.
+Read first: https://raw.githubusercontent.com/Today20092/peerdrop/v0.3.3/skills/implement-peerdrop/SKILL.md
 Follow "Write your own peer" in https://peerdrop.usewaft.app/docs/first-transfer.md
 Run the good peer, the broken one and the good one again. Explain the failure from its report.
 Leave the kit and the fixtures unchanged. One passing check does not pass the role.
@@ -127,7 +127,7 @@ Leave the kit and the fixtures unchanged. One passing check does not pass the ro
 Get the documents, the test vectors and the kit of the release:
 
 ```sh
-git clone --branch v0.3.2 https://github.com/Today20092/peerdrop
+git clone --branch v0.3.3 https://github.com/Today20092/peerdrop
 cd peerdrop
 ```
 
