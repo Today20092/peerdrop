@@ -90,7 +90,7 @@ const FACTS: &[Facts] = &[
         returns: &[
             (
                 "transfers",
-                "newest first: id, kind, outcome, recovery, paths or into",
+                "newest first: id, kind, outcome, recovery, up to five paths or into",
             ),
             ("more", "how many are not shown"),
             (
