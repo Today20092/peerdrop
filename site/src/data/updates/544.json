@@ -10,6 +10,12 @@
       "kind": "fixed",
       "title": "LocalSend commands share one certificate on first use",
       "detail": "PeerDrop finishes saving the new certificate before other commands can read it. They used to report a half-written certificate as damaged."
+    },
+    {
+      "kind": "improved",
+      "title": "Apps that run the command need room for longer lines",
+      "detail": "The reply of peerdrop describe is now longer than 64 KiB. If your app copied our older Python example, it stops at that line. Let it read lines of up to 1 MiB.",
+      "href": "/docs/versioning#an-app-that-runs-the-command"
     }
   ]
 }
