@@ -13,7 +13,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use n0_future::boxed::BoxFuture;
 use peerdrop::link::Mode;
@@ -69,10 +69,30 @@ impl Machine {
         self.serve_on(&[&["--local"], args].concat())
     }
 
+    /// A receiver that ran before gets its port back, as links hold it. Another
+    /// test can have taken it, and then `serve` starts on a new one.
     fn serve_on(&self, args: &[&str]) -> Serve {
-        let mut serve = self.stream(&[&["serve"], args].concat());
-        serve.ready = serve.until("ready");
-        serve
+        let port = || std::fs::read_to_string(self.path("home/port")).ok();
+        let before = port().filter(|_| !args.contains(&"--port"));
+        let begun = Instant::now();
+        loop {
+            let mut serve = self.stream(&[&["serve"], args].concat());
+            serve.ready = serve.until("ready");
+            let (Some(before), Some(now)) = (&before, port()) else {
+                return serve;
+            };
+            if *before == now {
+                return serve;
+            }
+            drop(serve);
+            let why = "the receiver did not get its port back";
+            assert!(
+                begun.elapsed() < SOON / 3,
+                "{why}: {before} before, {now} now"
+            );
+            std::fs::write(self.path("home/port"), before).unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+        }
     }
 
     /// A command that prints one line for each event.
