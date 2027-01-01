@@ -47,6 +47,7 @@ async fn a_file_goes_over_the_relay_of_the_hint() {
     let (_own, here) = relay(tls(), false).await;
     let options = |url: &String| NodeOptions {
         internet: true,
+        meeting: true,
         volunteers: vec![url.clone()],
         private: Private {
             authorities: made.cert.pem().into_bytes(),

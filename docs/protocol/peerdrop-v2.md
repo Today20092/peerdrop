@@ -2186,12 +2186,16 @@ The 15 minutes without a new byte may be counted with the clock of the device or
 
 **A key for the meeting.** Each side makes a new transport key, uses its `peer_id` for this meeting only, and keeps the key in memory only. So neither a volunteer nor somebody who guesses a locator learns the identity that a device has elsewhere. A retry in the same process uses the same key, and resumes (§9.4). After the process ends, the other side sees a stranger and the transfer starts again: a program says so when it reports a transfer that broke off.
 
+**No lookup service hears of this key.** Neither side publishes its own key, or looks for the other one, at a service that finds devices by their key. Whoever wrote the hint could name a relay or an address there that nobody checked.
+
 **The hint** is a link of §10.1, at most 512 bytes long, with these limits:
 
 - `m=push`, at most two `r` and any number of `a`, with at least one `r` or `a`. There is no token, `#`, `h` or other parameter.
 - The IP address of every `a` is **public**. It is not in the table below. The host of every `r` is a name as in §10.1, with or without a dot at its end, and its path is `/` or nothing.
 - The listener leaves out what does not fit. With nothing left it has no hint, and says so. It makes the hint once for each code and sends the same text everywhere.
-- The caller refuses a hint that breaks one of these rules as a whole. It then resolves the name of each `r`, and refuses the hint if one leads to an address that is not public.
+- The caller refuses a hint that breaks one of these rules as a whole. It then resolves the name of each `r`, and refuses the hint if the name is not found or if **one** of its addresses is not public, also beside public ones.
+- The caller reaches a relay of the hint **only at the addresses that it just checked**. It MUST NOT resolve the name again: not when it dials, not for another try, and not after a change of network. Capital letters and a dot at the end make no other name. The certificate of the relay is still one for the name, and the caller follows no redirect.
+- A caller that reaches relays through a proxy cannot keep this, because the proxy resolves the name. It drops every `r`, and says why if nothing is left.
 
 | Not public | |
 | --- | --- |
@@ -2270,12 +2274,12 @@ The **ranking** of a bucket is the volunteers by score, the greatest first, comp
 | Threat | Answer |
 | --- | --- |
 | A volunteer that gives a false hint | The words: whoever answers there has to prove them, and gets one guess for each share, three in all (§11.2). The keys of the meeting show no identity |
-| A hint that leads into a network at home | Public addresses only, checked by both sides, for names too |
+| A hint that leads into a network at home | Public addresses only, checked by both sides, for names too. The caller goes only to what it checked, and asks no lookup service |
 | Somebody who looks up locators | One caller for each locator, and the limits, which only slow this down (below). Who asks first gets the hint, and the addresses in it |
 | One party with many volunteers | One place for each network, and an entry needs a name, a certificate and the reach check of §11.8 |
 | A volunteer that repeats what it heard to another | Another `owner` and `caller` at each |
 
-**What this does not prevent.** A volunteer that holds a hint sees the locator, the hint, the addresses of both devices and the time. One bad volunteer can stop a meeting, with a false hint or with `taken`. So can a stranger who asks for the locator first. The limits count for one volunteer, not for the ring: at 120 lookups a minute each, 100 volunteers let strangers try 0.012% of the 997,002,999 locators in ten minutes, and 512 let them try 0.06%. That makes a chosen meeting hard to find, and not impossible. **Anybody can also use up the 120 requests a minute of a volunteer**, from 20 networks. It is then `busy` for honest devices too, which treat it as lost. Who does this to all places of a locator stops the meeting. None of them can read a file or take the place of the other device without the three words. [How often two devices meet](../research-dht-rendezvous-2026-12-27.md#how-often-two-devices-meet) when volunteers fail or lists differ is measured apart.
+**What this does not prevent.** A volunteer that holds a hint sees the locator, the hint, the addresses of both devices and the time. One bad volunteer can stop a meeting, with a false hint or with `taken`. **Once two devices are connected, each can name more addresses for a direct path, also private ones, and the transport of the other one sends UDP test packets there.** That happens before the words are proven, and it holds for every connection of this protocol. So can a stranger who asks for the locator first. The limits count for one volunteer, not for the ring: at 120 lookups a minute each, 100 volunteers let strangers try 0.012% of the 997,002,999 locators in ten minutes, and 512 let them try 0.06%. That makes a chosen meeting hard to find, and not impossible. **Anybody can also use up the 120 requests a minute of a volunteer**, from 20 networks. It is then `busy` for honest devices too, which treat it as lost. Who does this to all places of a locator stops the meeting. None of them can read a file or take the place of the other device without the three words. [How often two devices meet](../research-dht-rendezvous-2026-12-27.md#how-often-two-devices-meet) when volunteers fail or lists differ is measured apart.
 
 **Schema and vectors.** [`x-rendezvous.schema.json`](schema/x-rendezvous.schema.json) holds the requests and the answers. [`rendezvous-v2.json`](fixtures/rendezvous-v2.json) holds codes, addresses, rankings, buckets, hints and messages to take and to refuse, and rows of requests with what a volunteer answers to each.
 

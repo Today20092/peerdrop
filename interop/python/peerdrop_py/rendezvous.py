@@ -258,6 +258,8 @@ async def find(peer, code: Code, entries, world=None):
             raise Lost("this code was already asked for; make a new one")
         raise Lost("no volunteer knows this code")
     link = rules.read_hint(hints.pop(), world.public)
+    # This peer dials no relay, so it has no checked address to keep to. One that does must not look the
+    # name up again (§11.12), and iroh 2.0.0 for Python has no setting for that.
     for relay in link.relays:
         addresses = await world.resolve(*rules.relay_name(relay))
         if not addresses or not all(map(world.public, addresses)):

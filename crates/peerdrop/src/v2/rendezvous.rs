@@ -28,6 +28,9 @@ use crate::link::{Link, Mode};
 use crate::now_ms;
 use crate::state::{State, StateError, lock};
 
+mod names;
+pub(crate) use names::Names;
+
 const PATH: &str = ".well-known/peerdrop/rendezvous";
 const MAX_BYTES: usize = 1024;
 /// Seconds that a ranking holds, and the longest that a hint is held.
@@ -76,9 +79,16 @@ pub enum MeetError {
     OneNetwork,
     #[error("the route policy allows no public lookup, so no volunteer is asked")]
     NotAllowed,
-    /// A node that was given its key would show who it is to a stranger.
-    #[error("a meeting by volunteers needs a node with a new key")]
-    LastingKey,
+    /// Any other node could show who it is, or go where nobody checked.
+    /// [`NodeOptions::meeting`](crate::NodeOptions::meeting) makes one.
+    #[error("a meeting by volunteers needs a node that was started for it")]
+    WrongNode,
+    /// A proxy looks up the names of relays itself, so no address is checked.
+    #[error(
+        "the other device is only reached by a relay, and this one uses a proxy, which could \
+         lead elsewhere; meet on one network, send a link, or go without the proxy"
+    )]
+    Proxy,
     #[error("this device has no relay and no public address that a volunteer may show")]
     NoWay,
     #[error("too few volunteers took the code; meet on one network, or send a link")]
@@ -194,8 +204,14 @@ impl Volunteers {
     }
 
     /// Where the one peer is that shows `code`. `own` is the key of this
-    /// peer's meeting: with the same one, volunteers know it again.
-    pub(crate) async fn find(&self, code: &Code, own: &[u8; 32]) -> Result<Link, MeetError> {
+    /// peer's meeting: with the same one, volunteers know it again. From then
+    /// on `names` leads to the relays of the link only where they were checked.
+    pub(crate) async fn find(
+        &self,
+        code: &Code,
+        own: &[u8; 32],
+        names: &Names,
+    ) -> Result<Link, MeetError> {
         let locator = code.locator().ok_or(MeetError::OneNetwork)?;
         let end = Instant::now() + WITHIN;
         let every = buckets(self.world.now());
@@ -230,13 +246,28 @@ impl Volunteers {
                 false => MeetError::NotFound,
             });
         };
-        let link = read_hint(&hint, |ip| self.world.public(ip)).ok_or(MeetError::BadHint)?;
+        let mut link = read_hint(&hint, |ip| self.world.public(ip)).ok_or(MeetError::BadHint)?;
+        if names.proxied {
+            link.relays.clear();
+            if link.addrs.is_empty() {
+                return Err(MeetError::Proxy);
+            }
+        }
+        let mut checked = Vec::new();
         for relay in &link.relays {
+            let dialled = relay.parse().ok().and_then(|url| names::name_of(&url));
             let name = relay_host(relay).ok_or(MeetError::BadHint)?;
             let found = self.world.resolve(name).await;
             if found.is_empty() || !found.iter().all(|ip| self.world.public(*ip)) {
                 return Err(MeetError::BadHint);
             }
+            checked.push((
+                dialled.ok_or(MeetError::BadHint)?,
+                self.world.reached(found),
+            ));
+        }
+        for (name, addresses) in checked {
+            names.keep(name, addresses);
         }
         Ok(link)
     }
@@ -473,6 +504,16 @@ impl World {
             return true;
         }
         public(ip)
+    }
+
+    /// Where the relay at `addresses` is reached: a real one beside this program
+    /// has a made-up address.
+    fn reached(&self, addresses: Vec<IpAddr>) -> Vec<IpAddr> {
+        #[cfg(any(test, debug_assertions))]
+        if self.test.as_ref().is_some_and(|test| test.names.is_none()) {
+            return vec![Ipv4Addr::LOCALHOST.into()];
+        }
+        addresses
     }
 
     /// Every address of a name, or none.

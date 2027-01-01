@@ -108,10 +108,11 @@ impl Dialer {
         endpoint: Endpoint,
         private: crate::private::Private,
         proxy: Option<iroh::RelayUrl>,
+        resolver: Option<iroh::dns::DnsResolver>,
     ) -> Self {
         Self {
             endpoint,
-            alone: alone::Alone::with_relays(private, proxy),
+            alone: alone::Alone::with_relays(private, proxy, resolver),
         }
     }
 
@@ -181,6 +182,8 @@ mod alone {
     struct Relays {
         private: Private,
         proxy: Option<iroh::RelayUrl>,
+        /// In place of the usual one, for a node that keeps to checked addresses.
+        resolver: Option<iroh::dns::DnsResolver>,
         dialled: Mutex<Vec<WeakConnection>>,
         serves: AtomicBool,
     }
@@ -189,7 +192,10 @@ mod alone {
         /// An endpoint with these relays keeps the original proxy decision.
         fn only(&self, relays: &[iroh::RelayUrl]) -> Option<iroh::endpoint::Builder> {
             let minimal = Endpoint::builder(presets::Minimal);
-            let builder = self.private.apply(minimal, relays).ok()?;
+            let mut builder = self.private.apply(minimal, relays).ok()?;
+            if let Some(resolver) = &self.resolver {
+                builder = builder.dns_resolver(resolver.clone());
+            }
             Some(match &self.proxy {
                 Some(proxy) => builder.proxy_url(proxy.clone().into()),
                 None => builder,
@@ -236,10 +242,15 @@ mod alone {
     }
 
     impl Alone {
-        pub(super) fn with_relays(private: Private, proxy: Option<iroh::RelayUrl>) -> Self {
+        pub(super) fn with_relays(
+            private: Private,
+            proxy: Option<iroh::RelayUrl>,
+            resolver: Option<iroh::dns::DnsResolver>,
+        ) -> Self {
             let relays = Relays {
                 private,
                 proxy,
+                resolver,
                 dialled: Mutex::default(),
                 serves: AtomicBool::default(),
             };
@@ -855,7 +866,7 @@ pub(crate) mod tests {
         let way = way_to(&there, Duration::ZERO, true).await;
         let addr = EndpointAddr::from_parts(there.id(), [TransportAddr::Ip(way)]);
         let here = endpoint(MemoryLookup::new()).await;
-        let dialer = Dialer::with_relays(here.clone(), Private::default(), None);
+        let dialer = Dialer::with_relays(here.clone(), Private::default(), None, None);
         assert!(dialer.alone.relay_is_free());
         for _ in 0..3 {
             let options = ConnectOptions::new();
@@ -890,6 +901,7 @@ pub(crate) mod tests {
             here.endpoint().clone(),
             Private::default(),
             Some(url.parse().unwrap()),
+            None,
         );
         let addr = EndpointAddr::new(iroh::SecretKey::generate().public())
             .with_ip_addr(target)
@@ -923,7 +935,7 @@ pub(crate) mod tests {
             let url = format!("http://{}", relay.local_addr().unwrap());
             let url: iroh::RelayUrl = url.parse().unwrap();
             let here = endpoint(MemoryLookup::new()).await;
-            let dialer = Dialer::with_relays(here.clone(), Private::default(), None);
+            let dialer = Dialer::with_relays(here.clone(), Private::default(), None, None);
             let addr = EndpointAddr::new(there.id()).with_relay_url(url);
             let (options, refused) = (ConnectOptions::new(), Default::default());
             let alone = &dialer.alone;

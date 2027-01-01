@@ -79,6 +79,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // A new key for this meeting, and no relay, so the hint holds addresses.
     let options = NodeOptions {
         internet: true,
+        meeting: true,
         route_policy: RoutePolicy::DirectOnly,
         ..NodeOptions::default()
     };
