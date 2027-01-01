@@ -71,11 +71,15 @@ class Trust(Records):
                 found = json.loads((self.folder / f"{id}.json").read_text("utf-8"))
             except FileNotFoundError:
                 return None
-            if not isinstance(found, dict) or found.get("trust") not in ("paired", "revoked"):
-                raise ValueError("the record of a peer cannot be read")
+            _check(isinstance(found, dict) and found.get("peer") == id)
+            _check(type(found.get("paired")) in (int, float))
+            if found.get("trust") == "paired":
+                _check("revoked" in found and found["revoked"] is None)
+            else:
+                _check(found.get("trust") == "revoked" and type(found.get("revoked")) in (int, float))
             return found
 
-        if code.OPEN_FILES_STAY:  # a reader is in the way of a writer, so it takes turns if it can
+        if code.OPEN_FILES_STAY and self.folder.is_dir():  # take turns with a writer if possible
             with suppress(BlockingIOError, PermissionError), self.lock:
                 return read()
         return code.patient(read)

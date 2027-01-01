@@ -903,20 +903,33 @@ def test_a_kept_lock_asks_the_person(tmp_path, monkeypatch, on, end):
     run(go())
 
 
-@pytest.mark.parametrize("text", ["{", "{}", "null", "[]", '{"trust": "friend"}'])
-def test_a_pairing_that_cannot_be_read_lets_nobody_in(tmp_path, text):
+@pytest.mark.parametrize(
+    "damage", ["{", "{}", "null", "[]", {"trust": "friend"}, {"peer": "ab" * 32}, {"paired": None}, {"revoked": 1}]
+)
+def test_a_pairing_that_cannot_be_read_lets_nobody_in(tmp_path, damage):
     async def go():
         async with granted(tmp_path) as (host, guest):
             guest.peer.attempts = 1
-            (host.peer.trust.folder / f"{guest.peer.id}.json").write_text(text, "utf-8")
-            for look in host.peer.trust.paired, host.peer.trust.revoked:
+            trusted, peer = host.peer.trust, guest.peer.id
+            if isinstance(damage, dict):
+                trusted._write(peer, trusted.paired(peer) | damage)
+            else:
+                (trusted.folder / f"{peer}.json").write_text(damage, "utf-8")
+            for look in trusted.paired, trusted.revoked:
                 with pytest.raises(ValueError):
-                    look(guest.peer.id)
+                    look(peer)
             out = await push(guest.peer, host.link, [source(tmp_path)])
             assert statuses(out) == {"not_delivered"}
             assert not host.asked and not dropped(host) and not host.files()
 
     run(go())
+
+
+def test_no_peer_folder_needs_no_windows_lock(tmp_path, monkeypatch):
+    monkeypatch.setattr(code, "OPEN_FILES_STAY", True)
+    trusted = trust.Trust(tmp_path / "state")
+    assert trusted.paired("ab" * 32) is None
+    assert not trusted.lock.file.exists()
 
 
 def test_a_file_that_is_open_elsewhere_is_tried_again(store, monkeypatch):
