@@ -1,0 +1,11 @@
+{
+  "date": "2027-01-01",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Keep a direct connection when you retry a send",
+      "detail": "After an interruption, the PeerDrop command tries the same network port again. On home routers that keep the same route, this can prevent a switch to a relay about 15 seconds into the retry.",
+      "href": "/docs/commands#when-it-did-not-arrive"
+    }
+  ]
+}
