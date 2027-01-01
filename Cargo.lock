@@ -2981,6 +2981,7 @@ dependencies = [
  "proptest",
  "rand",
  "rcgen",
+ "reqwest",
  "rustls",
  "rustls-pki-types",
  "rustls-webpki",

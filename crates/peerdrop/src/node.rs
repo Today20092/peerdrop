@@ -168,6 +168,9 @@ pub struct Node {
     endpoint: Endpoint,
     proxy_warning: Option<&'static str>,
     internet: bool,
+    /// Whether the key was made for this node, and nobody knows it elsewhere.
+    #[cfg(feature = "unstable-rendezvous")]
+    new_key: bool,
     route: Ours,
     volunteers: Arc<[iroh::RelayUrl]>,
     pub(crate) dialer: Dialer,
@@ -376,6 +379,8 @@ impl Node {
             endpoint,
             proxy_warning,
             internet: options.internet,
+            #[cfg(feature = "unstable-rendezvous")]
+            new_key: options.key.is_none(),
             volunteers: volunteers.into(),
             route: Ours {
                 policy,
@@ -631,6 +636,35 @@ impl Node {
     ) -> Result<v2::Session, Error> {
         let conn = self.dial_v2(link, within).await?;
         v2::Session::open_by_code_on(conn, &self.id(), state, code, self.route.clone()).await
+    }
+
+    /// Asks volunteers once where the peer is that shows `code` on another
+    /// network (v2 §11.12), for [`connect_by_code`](Self::connect_by_code).
+    /// That one has the words prove who answers there. If they do not, or if
+    /// this gives an error, ask for a new code and try nothing else.
+    ///
+    /// A second call for the same code, such as after a lost answer, needs this
+    /// node or a clone: to volunteers, a new node is a stranger. Close the node
+    /// after the meeting, which forgets its key and where the other one was.
+    ///
+    /// Experimental, and without an outside review. Use it only where a person
+    /// turned it on.
+    #[cfg(feature = "unstable-rendezvous")]
+    pub async fn find_code(
+        &self,
+        code: &v2::Code,
+        volunteers: &v2::rendezvous::Volunteers,
+    ) -> Result<Link, v2::rendezvous::MeetError> {
+        use v2::rendezvous::MeetError;
+
+        if self.routes().public_lookup != v2::Services::All {
+            return Err(MeetError::NotAllowed);
+        }
+        if !self.new_key {
+            return Err(MeetError::LastingKey);
+        }
+        let own = self.endpoint.secret_key().to_bytes();
+        volunteers.find(code, &own).await
     }
 
     /// Asks who is behind `link`, over PeerDrop v2, without starting anything

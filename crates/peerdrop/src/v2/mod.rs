@@ -113,6 +113,8 @@ mod pull;
 pub mod ranges;
 mod receive;
 pub mod relays;
+#[cfg(all(feature = "unstable-rendezvous", not(target_family = "wasm")))]
+pub mod rendezvous;
 pub(crate) mod route;
 mod send;
 pub(crate) mod serve;

@@ -1,0 +1,494 @@
+use std::sync::{Arc, Mutex};
+
+use iroh::SecretKey;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+use super::*;
+use crate::v2::relays::{Body, ROLE_RELAY};
+
+/// Names that lead nowhere real. Each volunteer listens on 127.0.0.1.
+pub(super) struct Elsewhere {
+    pub(super) now: u64,
+    pub(super) names: HashMap<String, Vec<IpAddr>>,
+    pub(super) root: CertificateDer<'static>,
+}
+
+const NOW: u64 = 1_766_102_400 + 300;
+const OWN: [u8; 32] = [7; 32];
+const PEER: &str = "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6";
+
+fn vectors() -> Value {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/protocol/fixtures/rendezvous-v2.json"
+    );
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn rows(of: &Value) -> impl Iterator<Item = (&str, &Value)> {
+    let rows = of.as_array().unwrap();
+    assert!(!rows.is_empty());
+    rows.iter()
+        .map(|row| (row["name"].as_str().unwrap_or(""), row))
+}
+
+fn text(value: &Value) -> &str {
+    value.as_str().unwrap()
+}
+
+#[test]
+fn codes() {
+    for (_, row) in rows(&vectors()["codes"]) {
+        let typed = text(&row["typed"]);
+        let Some(wanted) = row["code"].as_str() else {
+            assert!(Code::parse_ring(typed).is_err(), "{typed:?}");
+            continue;
+        };
+        let code = Code::parse_ring(typed).unwrap();
+        assert_eq!(code.expose(), wanted);
+        assert_eq!(code.locator(), row["locator"].as_str());
+        assert_eq!(json!(code.slot()), row["slot"]);
+        // Without the experiment it is no code, and the two kinds stay apart.
+        assert!(Code::parse(typed).is_err());
+    }
+    let near = Code::parse("417-abandon-zebra-useful").unwrap();
+    assert_eq!(near.locator(), None);
+}
+
+#[test]
+fn addresses() {
+    for (_, row) in rows(&vectors()["addresses"]) {
+        let ip = text(&row["address"]).parse().unwrap();
+        assert_eq!(json!(public(ip)), row["public"], "{ip}");
+    }
+}
+
+#[test]
+fn rankings_and_places() {
+    for (name, row) in rows(&vectors()["rankings"]) {
+        let volunteers: HashMap<[u8; 32], Vec<IpAddr>> = row["addresses"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(key, all)| {
+                let key = HEXLOWER.decode(key.as_bytes()).unwrap();
+                let all = all.as_array().unwrap();
+                let all = all.iter().map(|ip| text(ip).parse().unwrap());
+                (key.try_into().unwrap(), all.collect())
+            })
+            .collect();
+        let bucket = row["now"].as_u64().unwrap() / BUCKET;
+        let order = ranking(volunteers.keys(), text(&row["locator"]), bucket);
+        let hex =
+            |keys: &[[u8; 32]]| json!(keys.iter().map(|k| HEXLOWER.encode(k)).collect::<Vec<_>>());
+        assert_eq!(hex(&order), row["ranking"], "{name}");
+        let mut networks = HashSet::new();
+        let mut places = order;
+        places.retain(|key| takes_place(&volunteers[key], &mut networks, public));
+        places.truncate(PLACES);
+        assert_eq!(hex(&places), row["places"], "{name}");
+    }
+}
+
+#[test]
+fn buckets_to_ask_about() {
+    for (_, row) in rows(&vectors()["buckets"]) {
+        let now = row["now"].as_u64().unwrap();
+        assert_eq!(json!(buckets(now)), row["buckets"], "{now}");
+    }
+}
+
+#[test]
+fn hints_to_take_and_to_refuse() {
+    for (name, row) in rows(&vectors()["hints"]) {
+        let read = read_hint(text(&row["hint"]), public);
+        assert_eq!(json!(read.is_some()), row["valid"], "{name}");
+    }
+}
+
+#[test]
+fn answers_to_take_and_to_refuse() {
+    let all = vectors();
+    for (name, row) in rows(&all["answers"]["valid"]) {
+        assert!(
+            Answer::parse(text(&row["text"]).as_bytes()).is_some(),
+            "{name}"
+        );
+    }
+    for (name, row) in rows(&all["answers"]["malformed"]) {
+        assert!(
+            Answer::parse(text(&row["text"]).as_bytes()).is_none(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_lookup_is_written_as_in_the_vectors() {
+    let all = vectors();
+    let (_, row) = rows(&all["requests"]["valid"])
+        .find(|(name, _)| *name == "lookup")
+        .unwrap();
+    let request = Request::Lookup {
+        locator: "417-829-361",
+        caller: "02".repeat(32),
+    };
+    assert_eq!(serde_json::to_string(&request).unwrap(), text(&row["text"]));
+}
+
+#[test]
+fn each_volunteer_knows_this_peer_by_another_text() {
+    let one = secret(&OWN, &[1; 32], "1-2-3");
+    assert_eq!(one, secret(&OWN, &[1; 32], "1-2-3"));
+    assert_eq!(one.len(), 64);
+    for other in [
+        secret(&OWN, &[2; 32], "1-2-3"),
+        secret(&OWN, &[1; 32], "1-2-4"),
+        secret(&[8; 32], &[1; 32], "1-2-3"),
+    ] {
+        assert_ne!(one, other);
+    }
+}
+
+/// What a false volunteer does with a request.
+#[derive(Clone)]
+enum Does {
+    Say(Duration, String),
+    Nothing,
+}
+
+fn says(answer: &Value) -> Does {
+    says_after(0, answer)
+}
+
+fn says_after(ms: u64, answer: &Value) -> Does {
+    let body = answer.to_string();
+    let text = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n{body}");
+    Does::Say(Duration::from_millis(ms), text)
+}
+
+fn refuses(reason: &str) -> Value {
+    json!({ "type": "x-rendezvous_refused", "reason": reason })
+}
+
+fn hints(ways: &str) -> Value {
+    let hint = format!("peerdrop://v2/{PEER}?m=push&{ways}");
+    json!({ "type": "x-rendezvous_hint", "hint": hint, "seconds": 9 })
+}
+
+/// A ring of volunteers over TLS, each in a network of its own, and every
+/// request that arrived: the whole text, by the number of the volunteer.
+struct Ring {
+    volunteers: Volunteers,
+    heard: Arc<Mutex<Vec<(usize, String)>>>,
+}
+
+impl Ring {
+    async fn of(all: Vec<Does>) -> Self {
+        let name = |n: usize| format!("v{n}.example");
+        let names: Vec<String> = (0..all.len()).map(name).collect();
+        let made = rcgen::generate_simple_self_signed(names).unwrap();
+        let root = made.cert.der().clone();
+        let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(made.signing_key.serialize_der()));
+        let tls = rustls::ServerConfig::builder_with_provider(iroh::tls::default_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![root.clone()], key)
+            .unwrap();
+        let tls = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let (mut entries, mut names) = (Vec::new(), HashMap::new());
+        for (n, does) in all.into_iter().enumerate() {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let key = SecretKey::from_bytes(&[n as u8 + 1; 32]);
+            let body = Body {
+                key: key.public().to_string(),
+                url: format!("https://{}:{port}/", name(n)),
+                signed: NOW - 60,
+                expires: NOW + 7200,
+                limits: None,
+            };
+            let roles = &[ROLE_RELAY, ROLE_RENDEZVOUS];
+            entries.push(Entry::sign_with_roles(&key, &body, roles));
+            names.insert(name(n), vec![IpAddr::from([5, 6, n as u8, 1])]);
+            let (tls, heard) = (tls.clone(), heard.clone());
+            tokio::spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    let Ok(mut stream) = tls.accept(stream).await else {
+                        continue;
+                    };
+                    let (does, heard) = (does.clone(), heard.clone());
+                    tokio::spawn(async move {
+                        let mut all = Vec::new();
+                        // The body ends with the only `}`.
+                        while !all.ends_with(b"}") {
+                            let mut some = [0; 2048];
+                            let Ok(n @ 1..) = stream.read(&mut some).await else {
+                                return;
+                            };
+                            all.extend_from_slice(&some[..n]);
+                        }
+                        let all = String::from_utf8(all).unwrap();
+                        heard.lock().unwrap().push((n, all));
+                        match does {
+                            Does::Nothing => std::future::pending().await,
+                            Does::Say(after, text) => {
+                                tokio::time::sleep(after).await;
+                                let _ = stream.write_all(text.as_bytes()).await;
+                                let _ = stream.shutdown().await;
+                            }
+                        }
+                    });
+                }
+            });
+        }
+        let test = Some(Elsewhere {
+            now: NOW,
+            names,
+            root,
+        });
+        let volunteers = Volunteers::within(&entries, World { test });
+        assert_eq!(volunteers.urls.len(), entries.len());
+        Self { volunteers, heard }
+    }
+
+    async fn find(&self) -> Result<Link, MeetError> {
+        let code = Code::parse_ring("417-829-361-abandon-zebra-useful").unwrap();
+        self.volunteers.find(&code, &OWN).await
+    }
+
+    /// How often each volunteer was asked.
+    fn asked(&self) -> Vec<usize> {
+        let heard = self.heard.lock().unwrap();
+        let mut all: Vec<_> = heard.iter().map(|(n, _)| *n).collect();
+        all.sort_unstable();
+        all
+    }
+}
+
+#[tokio::test]
+async fn a_hint_leads_to_the_peer_and_each_volunteer_is_asked_once() {
+    let good = || says(&hints("a=1.2.3.4:4000"));
+    let ring = Ring::of(vec![
+        good(),
+        says(&refuses("unknown")),
+        says(&refuses("busy")),
+    ])
+    .await;
+    let link = ring.find().await.unwrap();
+    assert_eq!(link.peer, PEER);
+    assert_eq!(link.addrs, ["1.2.3.4:4000".parse().unwrap()]);
+    assert_eq!(ring.asked(), [0, 1, 2]);
+    let heard = ring.heard.lock().unwrap().clone();
+    let mut callers = HashSet::new();
+    for (_, request) in heard {
+        let (head, body) = request.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("POST /.well-known/peerdrop/rendezvous HTTP/1.1"));
+        let head = head.to_ascii_lowercase();
+        assert_eq!(head.matches("content-type: application/json").count(), 1);
+        assert!(!head.contains("origin:"));
+        assert!(!request.contains("abandon"));
+        let body: Value = serde_json::from_str(body).unwrap();
+        assert!(callers.insert(text(&body["caller"]).to_owned()));
+    }
+}
+
+#[tokio::test]
+async fn nobody_who_answers_badly_counts() {
+    let plain = |text: &str| Does::Say(Duration::ZERO, text.to_owned());
+    let long = format!("{}{}", hints("a=1.2.3.4:4000"), " ".repeat(1024));
+    for does in [
+        Does::Nothing,
+        says(&refuses("busy")),
+        says(&refuses("unknown")),
+        says(&json!({ "type": "x-rendezvous_held", "seconds": 9 })),
+        plain(&format!("HTTP/1.1 200 OK\r\n\r\n{long}")),
+        plain("HTTP/1.1 302 Found\r\nlocation: https://v1.example/\r\ncontent-length: 0\r\n\r\n"),
+        plain(&format!(
+            "HTTP/1.1 500 No\r\n\r\n{}",
+            hints("a=1.2.3.4:4000")
+        )),
+        plain("HTTP/1.1 200 OK\r\n\r\n<html>"),
+    ] {
+        let ring = Ring::of(vec![does.clone(), does]).await;
+        let since = Instant::now();
+        assert_eq!(ring.find().await.unwrap_err(), MeetError::NotFound);
+        assert!(since.elapsed() < WITHIN + ONE);
+        // `busy` is not asked again, and a redirect leads to nobody.
+        assert_eq!(ring.asked(), [0, 1]);
+    }
+}
+
+#[tokio::test]
+async fn a_volunteer_with_a_certificate_for_nobody_counts_as_lost() {
+    let mut ring = Ring::of(vec![says(&hints("a=1.2.3.4:4000"))]).await;
+    let other = rcgen::generate_simple_self_signed(["v0.example".to_owned()]).unwrap();
+    ring.volunteers.world.test.as_mut().unwrap().root = other.cert.der().clone();
+    assert_eq!(ring.find().await.unwrap_err(), MeetError::NotFound);
+    assert_eq!(ring.asked(), [] as [usize; 0]);
+}
+
+#[tokio::test]
+async fn one_good_hint_beside_crowded_is_used_in_either_order() {
+    let good = hints("a=1.2.3.4:4000");
+    for (first, second) in [(0, 200), (200, 0)] {
+        let all = vec![
+            says_after(first, &good),
+            says_after(second, &refuses("crowded")),
+        ];
+        assert_eq!(Ring::of(all).await.find().await.unwrap().peer, PEER);
+    }
+}
+
+#[tokio::test]
+async fn crowded_without_a_hint_asks_for_a_new_code() {
+    let all = vec![
+        says(&refuses("crowded")),
+        says(&refuses("unknown")),
+        Does::Nothing,
+    ];
+    let ring = Ring::of(all).await;
+    let error = ring.find().await.unwrap_err();
+    assert_eq!(error, MeetError::Crowded);
+    assert_eq!(
+        error.to_string(),
+        "this code was already asked for; make a new one"
+    );
+    assert_eq!(ring.asked(), [0, 1, 2]);
+}
+
+#[test]
+fn nothing_that_is_shown_holds_a_part_of_a_code() {
+    use MeetError::*;
+    let code = Code::parse_ring("417-829-361-abandon-zebra-useful").unwrap();
+    assert_eq!(format!("{code:?}"), "Code(361-***)");
+    for error in [
+        Crowded, NotFound, TwoDevices, BadHint, OneNetwork, NotAllowed, LastingKey,
+    ] {
+        let shown = format!("{error:?} {error}");
+        assert!(!shown.contains(|c: char| c.is_ascii_digit()), "{shown}");
+    }
+}
+
+#[tokio::test]
+async fn two_hints_stop_the_meeting() {
+    let all = vec![
+        says(&hints("a=1.2.3.4:4000")),
+        says_after(100, &hints("a=1.2.3.5:4000")),
+        Does::Nothing,
+    ];
+    let error = Ring::of(all).await.find().await.unwrap_err();
+    assert_eq!(error, MeetError::TwoDevices);
+}
+
+/// Nobody looks up, or connects to, a relay that only some hint names: here
+/// both would lead to an error of their own. One hint gives one link.
+#[tokio::test]
+async fn the_relays_of_hints_that_are_not_used_are_never_looked_up() {
+    let relay = |name: &str| says(&hints(&format!("r=https://{name}.example/")));
+    let ring = Ring::of(vec![relay("one"), relay("two")]).await;
+    assert_eq!(ring.find().await.unwrap_err(), MeetError::TwoDevices);
+    let ring = Ring::of(vec![relay("one"), relay("one")]).await;
+    assert_eq!(ring.find().await.unwrap_err(), MeetError::BadHint);
+}
+
+/// A relay's name may lead into a network at home, also beside a public address.
+#[tokio::test]
+async fn a_hint_that_leads_home_is_refused() {
+    let ways = [
+        ("a=1.2.3.4:1&a=192.168.1.4:1", vec![]),
+        ("r=https://relay.example/", vec![]),
+        ("r=https://relay.example/", vec!["192.168.1.4"]),
+        ("r=https://relay.example/", vec!["1.2.3.4", "127.0.0.1"]),
+    ];
+    for (way, leads) in ways {
+        let mut ring = Ring::of(vec![says(&hints(way))]).await;
+        let leads = leads.iter().map(|ip| ip.parse().unwrap()).collect();
+        let world = ring.volunteers.world.test.as_mut().unwrap();
+        world.names.insert("relay.example".into(), leads);
+        assert_eq!(ring.find().await.unwrap_err(), MeetError::BadHint, "{way}");
+    }
+    let mut ring = Ring::of(vec![says(&hints("r=https://relay.example/"))]).await;
+    let world = ring.volunteers.world.test.as_mut().unwrap();
+    let leads = vec!["1.2.3.4".parse().unwrap()];
+    world.names.insert("relay.example".into(), leads);
+    assert!(ring.find().await.is_ok());
+}
+
+#[tokio::test]
+async fn a_volunteer_at_an_address_that_is_not_public_is_never_reached() {
+    let mut ring = Ring::of(vec![says(&hints("a=1.2.3.4:4000"))]).await;
+    let world = ring.volunteers.world.test.as_mut().unwrap();
+    let leads = vec!["5.6.7.8".parse().unwrap(), "10.0.0.1".parse().unwrap()];
+    world.names.insert("v0.example".into(), leads);
+    assert_eq!(ring.find().await.unwrap_err(), MeetError::NotFound);
+    assert_eq!(ring.asked(), [] as [usize; 0]);
+}
+
+#[test]
+fn only_entries_with_the_role_are_volunteers() {
+    let key = SecretKey::from_bytes(&[1; 32]);
+    let now = now_ms() / 1000;
+    let body = Body {
+        key: key.public().to_string(),
+        url: "https://v.example/".into(),
+        signed: now - 60,
+        expires: now + 7200,
+        limits: None,
+    };
+    for (entry, count) in [
+        (Entry::sign(&key, &body), 0),
+        (Entry::sign_with_roles(&key, &body, &[ROLE_RELAY]), 0),
+        (Entry::sign_with_roles(&key, &body, &[ROLE_RENDEZVOUS]), 1),
+    ] {
+        let volunteers = Volunteers::new(&[entry]);
+        assert_eq!(volunteers.urls.len(), count);
+        assert_eq!(format!("{volunteers:?}"), format!("Volunteers({count})"));
+    }
+}
+
+#[tokio::test]
+async fn a_code_of_one_network_asks_nobody() {
+    let ring = Ring::of(vec![says(&hints("a=1.2.3.4:4000"))]).await;
+    let near = Code::parse("417-abandon-zebra-useful").unwrap();
+    let error = ring.volunteers.find(&near, &OWN).await.unwrap_err();
+    assert_eq!(error, MeetError::OneNetwork);
+    assert_eq!(ring.asked(), [] as [usize; 0]);
+}
+
+/// A policy comes before everything, and then the key of the node.
+#[tokio::test]
+async fn a_node_refuses_before_it_asks() {
+    use crate::v2::RoutePolicy;
+    use crate::{Node, NodeOptions};
+
+    let ring = Ring::of(vec![says(&hints("a=1.2.3.4:4000"))]).await;
+    let code = Code::parse_ring("417-829-361-abandon-zebra-useful").unwrap();
+    for (internet, route_policy, key, wanted) in [
+        (false, RoutePolicy::Auto, None, MeetError::NotAllowed),
+        (true, RoutePolicy::LocalOnly, None, MeetError::NotAllowed),
+        (
+            true,
+            RoutePolicy::DirectOnly,
+            Some([9; 32]),
+            MeetError::LastingKey,
+        ),
+    ] {
+        let options = NodeOptions {
+            key,
+            internet,
+            route_policy,
+            ..NodeOptions::default()
+        };
+        let node = Node::start(options).await.unwrap();
+        let found = node.find_code(&code, &ring.volunteers).await;
+        assert_eq!(found.unwrap_err(), wanted);
+        node.close().await;
+    }
+    assert_eq!(ring.asked(), [] as [usize; 0]);
+}
