@@ -763,7 +763,7 @@ Pass arguments separately. Never run the text of `next` through a shell.
 | `check` | Run `peerdrop check -- ID`. If the job is still active, wait before checking again. |
 | `retry` | Run `peerdrop retry -- ID` once the cause of the interruption has cleared. Reapply a bandwidth limit before `--` if required. |
 | `confirm_copy` | Stop. Explain that a second copy may arrive. Only with the owner's consent use `peerdrop retry --accept-copy -- ID`. |
-| Absent or unfamiliar | Inspect `state`, `reason` and the exit status. Avoid automatic retries. |
+| Absent or unfamiliar | Inspect `state`, `reason`, `last_problem` and the exit status. Avoid automatic retries. After a person declined, did not answer or cancelled, no reply says `retry`, and `check` gives that cause in `last_problem`. |
 
 This Python example builds an argument list for **one** recovery step.
 The caller owns the retry limit and the decision to send again.

@@ -3230,6 +3230,53 @@ fn pairing_needs_its_flag_the_right_code_and_a_persons_yes() {
     }
 }
 
+/// An agent acts on `recovery` without a person, so no command may offer it to ask somebody again.
+#[test]
+fn nothing_tells_to_retry_what_a_person_ended() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let mut serve = a.serve(&[]);
+    std::fs::write(b.path("a.txt"), "x").unwrap();
+    link(&a, &b, &["--into", "inbox", "--ask"]);
+    for (id, by, word, code, reason) in [
+        ("no", &a, "decline", 3, "user_declined"),
+        ("stop", &b, "cancel", 7, "cancelled"),
+    ] {
+        let sending = b
+            .command(&["send", "a.txt", "--to", "peer.link", "--local", "--id", id])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let asked = serve.until("asked");
+        let named = if word == "decline" {
+            asked["id"].as_str().unwrap()
+        } else {
+            id
+        };
+        assert_eq!(by.run(&[word, named]).0, 0);
+        let (ended_with, sent) = ended(&sending.wait_with_output().unwrap());
+        assert_eq!((ended_with, &sent["reason"]), (code, &reason.into()));
+        let listed = b.run(&["list", "--limit", "1"]).1["transfers"][0].clone();
+        let (code, checked) = b.run(&["check", id]);
+        assert_eq!((code, &checked["state"]), (4, &"unknown".into()));
+        assert_eq!(checked["last_problem"], reason);
+        for reply in [&sent, &listed, &checked] {
+            assert_eq!(reply["id"], id, "{reply}");
+            for field in ["recovery", "next", "next_steps"] {
+                assert!(reply.get(field).is_none(), "{field}: {reply}");
+            }
+        }
+    }
+    // Somebody may change their mind: who asks for it can still retry.
+    let retrying = b
+        .command(&["retry", "no"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let asked = serve.until("asked");
+    assert_eq!(a.run(&["approve", asked["id"].as_str().unwrap()]).0, 0);
+    assert_eq!(ended(&retrying.wait_with_output().unwrap()).0, 0);
+}
+
 #[test]
 fn a_route_is_kept_to_also_when_the_transfer_goes_on_later() {
     let (a, b) = (Machine::new(), Machine::new());
@@ -3251,7 +3298,15 @@ fn a_route_is_kept_to_also_when_the_transfer_goes_on_later() {
     assert!(!String::from_utf8_lossy(&output.stderr).contains("attempt 2 follows"));
     for (code, reply) in [sent, b.run(&["retry", "job"])] {
         assert_eq!((code, &reply["reason"]), (6, &"no_route".into()), "{reply}");
+        assert_eq!(reply["recovery"], "retry", "{reply}");
     }
+    assert_eq!(b.run(&["list"]).1["transfers"][0]["recovery"], "retry");
+    let (code, reply) = b.run(&["check", "job"]);
+    assert_eq!((code, &reply["reason"]), (6, &"no_route".into()), "{reply}");
+    assert_eq!(
+        (&reply["id"], &reply["recovery"]),
+        (&"job".into(), &"check".into())
+    );
     let (_, doctor) = b.run(&["doctor", "--local"]);
     assert_eq!(doctor["connections"]["no_route"], 2);
     assert_eq!(doctor["connections"]["direct_percent"], 0);

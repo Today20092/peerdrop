@@ -669,6 +669,13 @@ async fn ask_receiver(home: &Home, record: &Record) -> Result<Answer> {
 async fn check_once(home: &Home, id: &str) -> Result<Reply> {
     let mut record = home.find(id)?;
     let reply = |exit, state: &str| Reply::new(exit, json!({ "id": id, "state": state }));
+    // Only a person may ask again after one of these.
+    let ended = (record.outcome.clone())
+        .filter(|o| matches!(o.as_str(), "user_declined" | "no_answer" | "cancelled"));
+    let retry = |reply: Reply| match &ended {
+        Some(outcome) => reply.with("last_problem", outcome.as_str()),
+        None => reply.recover(id, Recovery::Retry),
+    };
     if record.outcome.as_deref() == Some("arrived") {
         return Ok(reply(Exit::Ok, "arrived"));
     }
@@ -681,9 +688,14 @@ async fn check_once(home: &Home, id: &str) -> Result<Reply> {
         if record.skipped > 0 {
             return Ok(reply(Exit::Partial, "partial").with("skipped", record.skipped));
         }
-        return Ok(reply(Exit::Partial, "not_arrived").recover(id, Recovery::Retry));
+        return Ok(retry(reply(Exit::Partial, "not_arrived")));
     }
-    Ok(match ask_receiver(home, &record).await? {
+    let answer = ask_receiver(home, &record).await;
+    let answer = answer.map_err(|failed| match failed.exit {
+        Exit::Unreachable => failed.recover(id, Recovery::Check),
+        _ => failed.with("id", id),
+    })?;
+    Ok(match answer {
         Answer::Ended(results) => {
             let (all, unknown) = outcomes(&record, &results);
             if all
@@ -723,7 +735,7 @@ async fn check_once(home: &Home, id: &str) -> Result<Reply> {
                 let partial = partial.with("message", FORGOTTEN);
                 partial.recover(id, Recovery::ConfirmCopy)
             } else {
-                partial.recover(id, Recovery::Retry)
+                retry(partial)
             }
         }
         Answer::Active => {
@@ -742,9 +754,10 @@ async fn check_once(home: &Home, id: &str) -> Result<Reply> {
             unknown.recover(id, Recovery::ConfirmCopy)
         }
         // Unknown, or an answer of a later version.
-        _ => reply(Exit::Unconfirmed, "unknown")
-            .with("message", "the receiver cannot confirm what arrived")
-            .recover(id, Recovery::Retry),
+        _ => retry(
+            reply(Exit::Unconfirmed, "unknown")
+                .with("message", "the receiver cannot confirm what arrived"),
+        ),
     })
 }
 
@@ -2220,9 +2233,10 @@ impl Record {
         match self.outcome.as_deref() {
             // Its process runs still, or died before it could say.
             None | Some("unconfirmed") => Some(Recovery::Check),
-            Some("connection_lost" | "timeout" | "items_failed" | "paused" | "previewed") => {
-                Some(self.recovery())
-            }
+            Some(
+                "connection_lost" | "timeout" | "no_route" | "items_failed" | "paused"
+                | "previewed",
+            ) => Some(self.recovery()),
             Some(_) => None,
         }
     }
