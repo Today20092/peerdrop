@@ -1168,10 +1168,10 @@ Nothing here is part of v2.0. A peer leaves all of it off unless its user turns 
 The [offline list](fixtures/experiments-v2.json) reserves the names this section uses
 for experiments, message types and fields, including drafts and names later retired.
 Reservation prevents reuse by an app (§11.7). It confers no support or permission.
-In particular, `x-relay-list` and the names of its documents never go into a session
-greeting (§11.8). See [how to choose an app name](../extensions.md#choose-an-app-name).
+In particular, `x-relay-list`, `x-rendezvous` and the names of their documents never go into a
+session greeting (§11.8, §11.12). See [how to choose an app name](../extensions.md#choose-an-app-name).
 
-`x-exec-mode` and `x-symlink` are specified in §11.4, `x-preview` in §11.5, `x-compress-zstd` in §11.6, `x-relay-list` in §11.8, `x-small-batch` in §11.9, `x-text-intent` in §11.10 and the permissions and results of `x-peerdrop-hold` in §11.11. Draft extension RFCs outside this document reserve `x-webrtc` ([`extensions/x-webrtc.md`](extensions/x-webrtc.md)), `x-striped` ([`extensions/x-striped.md`](extensions/x-striped.md)) and `x-content-reuse` ([`extensions/x-content-reuse.md`](extensions/x-content-reuse.md)); `x-content-reuse` needs no wire format for what §9.6 allows today. An experiment becomes part of a later version when it has measurements, two independent implementations and bad-input vectors.
+`x-exec-mode` and `x-symlink` are specified in §11.4, `x-preview` in §11.5, `x-compress-zstd` in §11.6, `x-relay-list` in §11.8, `x-small-batch` in §11.9, `x-text-intent` in §11.10, the permissions and results of `x-peerdrop-hold` in §11.11 and `x-rendezvous` in §11.12. Draft extension RFCs outside this document reserve `x-webrtc` ([`extensions/x-webrtc.md`](extensions/x-webrtc.md)), `x-striped` ([`extensions/x-striped.md`](extensions/x-striped.md)) and `x-content-reuse` ([`extensions/x-content-reuse.md`](extensions/x-content-reuse.md)); `x-content-reuse` needs no wire format for what §9.6 allows today. An experiment becomes part of a later version when it has measurements, two independent implementations and bad-input vectors.
 
 ### 11.2 Meeting by code: `x-short-code` and `x-pake-pair`
 
@@ -1487,6 +1487,7 @@ Off by default: a peer fetches no list, and dials no relay from one, unless its 
 | `signed` | When the relay signed it, in seconds since 1970 |
 | `expires` | When it ends, in seconds since 1970: after `signed`, and at most 21,600 s (6 h) after it |
 | `limits` | Optional object. `device_rate` and `total_rate` are bytes per second, for one device and for all together. `cap_left` is the bytes that the relay still carries in its current day or month. Each is optional; one that is left out says nothing. They are what the relay claims: a peer measures (§11.8, "Choosing") |
+| `roles` | Optional list of 1 to 8 codes (§3.2): what the owner offers. `"relay"` carries traffic, and `"rendezvous"` holds hints for spoken codes (§11.12). Unknown ones are ignored. **`roles` never makes an entry invalid**, because a peer that does not know the field must still merge to the same list. A `roles` that is left out, given twice or breaks its rule means `["relay"]` |
 
 `sig` is the Ed25519 signature (RFC 8032) by `key`, 128 lowercase hex characters, over these bytes:
 
@@ -1574,7 +1575,7 @@ Anybody may run this check. **A relay MUST run it before it passes on an entry t
 
 A program ships a seed, so that a new peer has somewhere to ask. `files` are published files and `relays` are relays to fetch a copy from, at most 16 of each, each an `https` URL by the rule for `url`, a file's with any path. A seed holds no entry and no key: a seed relay carries no traffic for the peer until the peer holds a valid entry for it, which the relay itself serves. `relays` are used while `now` is less than `made` + 15,552,000 (180 days), because a home relay does not stay. `files` are used as long as the program has no newer seed.
 
-**Choosing.** A peer gives its transport a few relays of the list, not all (recommended: at most 8). It SHOULD take some at random, so that no party chooses for it, and some that worked before. It takes at most two whose names lead into one IPv4 `/24` or one IPv6 `/48`. It uses a relay only after a probe reached it, and it measures: a relay that was slow with file bytes is ranked down, whatever its entry claims.
+**Choosing.** A peer gives its transport a few relays of the list, not all (recommended: at most 8), and only those whose `roles` hold `"relay"`. It SHOULD take some at random, so that no party chooses for it, and some that worked before. It takes at most two whose names lead into one IPv4 `/24` or one IPv6 `/48`. It uses a relay only after a probe reached it, and it measures: a relay that was slow with file bytes is ranked down, whatever its entry claims.
 
 **Threats, and what answers each.**
 
@@ -2158,6 +2159,120 @@ For all H that its person doesn't know: 60 `present` from one address in an hour
 
 **Schema and vectors.** [`x-peerdrop-hold.schema.json`](schema/x-peerdrop-hold.schema.json) holds the statement, all three bodies and the messages. [`hold-v2.json`](fixtures/hold-v2.json) holds statements to take and to refuse, among them signatures that some libraries take and others refuse, placements that a permission covers or not, statements that a peer signs itself, what a sender replies to a row of requests, and what a recipient replies to `present`.
 
+### 11.12 Meeting by code across networks: `x-rendezvous`
+
+§11.2 finds the device that shows a code on the local network, or by a link. This experiment finds it on another network, with no server of this project. Volunteers of the list in §11.8 each hold a short-lived **hint** that says where the device is. Both people say one code. Both devices work out from it which volunteers to ask.
+
+**Off by default, on both sides and at the volunteer.** A device uses it only when its person turned on both `x-short-code` and this. A relay that announces itself holds hints only when its owner turned that on too. It is no capability of a `hello`. **Nobody outside this project has reviewed it** ([#169](https://github.com/Today20092/peerdrop/issues/169)). An implementation MUST keep it behind a switch that a person turns on, and MUST NOT call it reviewed, proven or safe.
+
+**Policy comes first.** Asking a volunteer is public lookup (§5.1). A `local_only` or `private_only` peer refuses this before it resolves a name or sends anything. No peer falls back from here to another service.
+
+**The code** has two numbers more than in §11.2:
+
+```text
+417-829-361-abandon-zebra-useful
+```
+
+- `417-829-361` is the **locator**: three numbers from 1 to 999, without zeros in front, each picked at random. Everyone may see it. The words are as in §11.2 and never go to a volunteer.
+- A device reads what a person typed as in §11.2, with six parts. It takes a code with six parts only while this experiment is on.
+- In the exchange of §11.2, `slot` is the last number, here 361. The joined code that makes `w` is the whole text, with all three numbers. All other rules of §11.2 hold, also its three guesses.
+- On one network the same code also works without a volunteer, by its slot as in §11.2, if the listener shows itself there. A code of §11.2 keeps its one number, and never goes to a volunteer.
+
+**A key for the meeting.** Each side makes a new transport key, uses its `peer_id` for this meeting only, and keeps the key in memory only. So neither a volunteer nor somebody who guesses a locator learns the identity that a device has elsewhere. A retry in the same process uses the same key, and resumes (§9.4). After the process ends, the other side sees a stranger and the transfer starts again: a program says so when it reports a transfer that broke off.
+
+**The hint** is a link of §10.1, at most 512 bytes long, with these limits:
+
+- `m=push`, at most two `r` and any number of `a`, with at least one `r` or `a`. There is no token, `#`, `h` or other parameter.
+- The IP address of every `a` is **public**. It is not in the table below. The host of every `r` is a name as in §10.1, with or without a dot at its end, and its path is `/` or nothing.
+- The listener leaves out what does not fit. With nothing left it has no hint, and says so. It makes the hint once for each code and sends the same text everywhere.
+- The caller refuses a hint that breaks one of these rules as a whole. It then resolves the name of each `r`, and refuses the hint if one leads to an address that is not public.
+
+| Not public | |
+| --- | --- |
+| IPv4 | `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, `192.0.2.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, `224.0.0.0/3` |
+| IPv6 | All outside `2000::/3`, and in it `2001::/23`, `2001:db8::/32`, `2002::/16`, `3fff::/20`. So an IPv4 address in the form of an IPv6 one is never public |
+
+**Which volunteers.** Take the valid entries of the merged list (§11.8) whose `roles` hold `"rendezvous"`. For each, with `key` as its 32 bytes, `lp` as in §8.3 and `bucket` = the seconds since 1970 divided by 600, rounded down, as 8 bytes big-endian:
+
+```text
+score = BLAKE3("peerdrop/hrw/v1\0" || lp("public") || lp(locator) || bucket || key)
+```
+
+The **ranking** of a bucket is the volunteers by score, the greatest first, compared byte by byte. Of equal ones the smaller key is first. From this ranking a device makes its **places**, from the top:
+
+1. Resolve the name of the volunteer. Pass over it if that fails or if one of its addresses is not public.
+2. Pass over it if one of its addresses is in the same IPv4 `/24` or IPv6 `/48` as an address of an earlier place.
+3. Stop with five places, or after 15 volunteers.
+
+**Requests.** Each is a `POST` by `https` to `https://<volunteer>/.well-known/peerdrop/rendezvous`, to an address that was just checked, with a certificate for the name that the device trusts for the web. It has the header `Content-Type: application/json`, exactly so, and no `Origin`. Body and answer are one JSON object by §3.2, at most 1,024 bytes each. A device follows no redirect, and stops reading an answer after 1,024 bytes. Anything but status 200 with a well-formed answer counts as no answer. A device does not repeat such a request in a loop: the listener asks that volunteer again in the next bucket at the earliest, and the caller when its person enters the code again.
+
+```json
+{ "type": "x-rendezvous_register", "locator": "417-829-361", "hint": "peerdrop://v2/0303030303030303030303030303030303030303030303030303030303030303?m=push&a=1.2.3.4:4000", "owner": "0101010101010101010101010101010101010101010101010101010101010101", "seconds": 600 }
+```
+
+```json
+{ "type": "x-rendezvous_lookup", "locator": "417-829-361", "caller": "0202020202020202020202020202020202020202020202020202020202020202" }
+```
+
+```json
+{ "type": "x-rendezvous_release", "locator": "417-829-361", "owner": "0101010101010101010101010101010101010101010101010101010101010101" }
+```
+
+`seconds` is 1 to 600. `owner` and `caller` are 64 lowercase hex characters that nobody can guess. A device MUST use another value at each volunteer, or one volunteer could speak for it at the next. It uses the same value again when it asks the same volunteer about the same code.
+
+| Answer | Fields | Meaning |
+| --- | --- | --- |
+| `x-rendezvous_held` | `seconds` | The hint is held for so long. 0 after a release |
+| `x-rendezvous_hint` | `hint`, `seconds` | The hint, and how long it is still held |
+| `x-rendezvous_refused` | `reason` | `"taken"`: another device has this locator. `"crowded"`: another caller asked for it first. `"unknown"`: no hint is held here. `"busy"`: a limit is reached. It counts as no answer (the fallback for an unknown code) |
+
+```json
+{ "type": "x-rendezvous_refused", "reason": "crowded" }
+```
+
+**The volunteer** keeps all this in memory only:
+
+1. A **register** for a locator that it does not hold stores the hint for `seconds`. The same `owner` with the same hint may repeat it, which sets the time again and never shortens it. Any other register for that locator is `taken`.
+2. The first **lookup** that finds a hint binds the locator to its `caller`. The same `caller` gets the hint again. Any other is `crowded`. A lookup that finds nothing is `unknown` and leaves nothing behind.
+3. A **release** with the right `owner` deletes the hint. The locator stays `taken` for others, and `unknown` for a lookup, until its time is over. With another `owner`, or for a locator that is not held, it is `unknown`.
+4. It holds at most 1,024 locators. It answers at most 120 requests a minute in all, and 6 a minute from one IPv4 `/24` or IPv6 `/48`. Over a limit it is `busy`. Requests from its own computer count only for the limit of all, because a proxy there brings everybody.
+5. For the first 600 s after it started, every register is `busy`: it may have forgotten a locator that is still in use.
+6. A body that is not one of the three requests gets status 400, and one that is too long 413. A relay without this role gives 404. The volunteer refuses a hint that is longer than 512 bytes, does not start with `peerdrop://v2/`, or holds a `#` or anything but printable ASCII. The caller checks the rest.
+7. It writes no locator, hint, `owner`, `caller` or address of a device to a log, a file or a status. Counts only.
+
+**Not for web pages.** A website could ask with the addresses of its visitors, and so get around the limit for each network. So a request with an `Origin` header gets status 403, and one without exactly one `Content-Type: application/json` gets 415, before the volunteer counts it or reads its body. No answer here has `Access-Control-Allow-Origin`, and `OPTIONS` is not answered (404). A later version may let a browser client in, if it has its own answer to websites that use the addresses of their visitors.
+
+**The listener** first makes its code, by all rules of §11.2, and then registers:
+
+1. It works out the places for the bucket of now, and registers at the first three at once. For each that does not hold the hint it goes on with one of the other two. It gives all this 10 s (recommended: 4 s for one request).
+2. If one answers `taken`, it releases what it has, and starts again with a new code. After three codes it gives up.
+3. It shows the code once two volunteers hold the hint. If there are fewer than three places, one is enough. Otherwise it releases, gives up and says so.
+4. While the code works, it registers again at the places of each new bucket. A hint is never held beyond the end of its code.
+5. When the code was used, ran out or was taken back, it releases the hint everywhere.
+
+**The caller** looks once for each time its person enters the code:
+
+1. It takes the places of the bucket of now and of the one before. In the last 120 s of a bucket it adds those of the next one, and in the first 120 s those of two before. So two clocks may differ by 120 s.
+2. It asks each of these volunteers once, all at the same time. **One deadline of 10 s holds for everything**, from the first name to the last answer.
+3. It decides when all have answered, 2 s after the first hint, or at the deadline.
+4. **If two answers hold different texts as hints, it stops and tries none of them.** One of them may be after the code. Its person asks for a new code. No share of §11.2 is sent.
+5. With one hint, it checks it as above, drops what its policy forbids, connects, and goes on as in §11.2.
+6. With no hint, it says so. If at least one volunteer was `crowded`, somebody else asked for this locator, and the people make a new code.
+
+**Threats, and what answers each.**
+
+| Threat | Answer |
+| --- | --- |
+| A volunteer that gives a false hint | The words: whoever answers there has to prove them, and gets one guess for each share, three in all (§11.2). The keys of the meeting show no identity |
+| A hint that leads into a network at home | Public addresses only, checked by both sides, for names too |
+| Somebody who looks up locators | One caller for each locator, and the limits, which only slow this down (below). Who asks first gets the hint, and the addresses in it |
+| One party with many volunteers | One place for each network, and an entry needs a name, a certificate and the reach check of §11.8 |
+| A volunteer that repeats what it heard to another | Another `owner` and `caller` at each |
+
+**What this does not prevent.** A volunteer that holds a hint sees the locator, the hint, the addresses of both devices and the time. One bad volunteer can stop a meeting, with a false hint or with `taken`. So can a stranger who asks for the locator first. The limits count for one volunteer, not for the ring: at 120 lookups a minute each, 100 volunteers let strangers try 0.012% of the 997,002,999 locators in ten minutes, and 512 let them try 0.06%. That makes a chosen meeting hard to find, and not impossible. **Anybody can also use up the 120 requests a minute of a volunteer**, from 20 networks. It is then `busy` for honest devices too, which treat it as lost. Who does this to all places of a locator stops the meeting. None of them can read a file or take the place of the other device without the three words. [How often two devices meet](../research-dht-rendezvous-2026-12-27.md#how-often-two-devices-meet) when volunteers fail or lists differ is measured apart.
+
+**Schema and vectors.** [`x-rendezvous.schema.json`](schema/x-rendezvous.schema.json) holds the requests and the answers. [`rendezvous-v2.json`](fixtures/rendezvous-v2.json) holds codes, addresses, rankings, buckets, hints and messages to take and to refuse, and rows of requests with what a volunteer answers to each.
+
 ## 12. Vectors
 
 | File | Proves |
@@ -2184,6 +2299,7 @@ For all H that its person doesn't know: 60 `present` from one address in an hour
 | [`small-batch-v2.json`](fixtures/small-batch-v2.json) | The experiment of §11.9: mode 2 batch headers, multi-file streams, per-item failures, fail-closed rejections and framing errors. Not part of v2.0 |
 | [`text-intent-v2.json`](fixtures/text-intent-v2.json) | The experiment of §11.10: saved texts and the button each may get, and malformed items. Not part of v2.0 |
 | [`hold-v2.json`](fixtures/hold-v2.json) | The experiment of §11.11: permissions, proofs and results to take and to refuse, the edges of Ed25519, and what a sender replies to `allow` and `revoke`. Not part of v2.0 |
+| [`rendezvous-v2.json`](fixtures/rendezvous-v2.json) | The experiment of §11.12: codes, the order of volunteers, hints and messages to take and to refuse, and what a volunteer answers over time. Not part of v2.0 |
 
 [`rules-v2.json`](conformance/rules-v2.json) says which rules bind which kind of peer, and [the verification kit](conformance.md#check-a-version-2-peer) checks a peer with these files.
 

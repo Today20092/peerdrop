@@ -447,6 +447,7 @@ const FACTS: &[Facts] = &[
                 "ready, with --upload-mbit: limits that fit this line. None of them is set",
             ),
             ("announces", RELAY),
+            ("rendezvous", RELAY),
         ],
     },
     Facts {
@@ -486,6 +487,11 @@ const FACTS: &[Facts] = &[
             ("devices", "how many are connected"),
             ("connections", "how many are open"),
             ("entries", "how many relays it knows"),
+            ("rendezvous", RELAY),
+            (
+                "hints",
+                "how many hints for spoken codes it holds now. null without --rendezvous",
+            ),
         ],
     },
     Facts {

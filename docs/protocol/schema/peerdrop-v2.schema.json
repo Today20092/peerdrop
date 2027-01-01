@@ -109,7 +109,9 @@
         "x-compress-zstd", "x-content-reuse", "x-exec", "x-exec-mode", "x-lan-tcp", "x-pair",
         "x-pake-confirm", "x-pake-pair", "x-pake-share", "x-peerdrop-hold", "x-preview",
         "x-preview_data", "x-preview_request", "x-relay-list", "x-relay-list_entries", "x-relay-list_have",
-        "x-relay-list_taken", "x-relay-seed", "x-short-code", "x-small-batch", "x-striped",
+        "x-relay-list_taken", "x-relay-seed", "x-rendezvous", "x-rendezvous_held", "x-rendezvous_hint",
+        "x-rendezvous_lookup", "x-rendezvous_refused", "x-rendezvous_register", "x-rendezvous_release",
+        "x-short-code", "x-small-batch", "x-striped",
         "x-symlink", "x-target", "x-text-intent", "x-webrtc"
       ]
     },
