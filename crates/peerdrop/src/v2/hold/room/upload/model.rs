@@ -88,10 +88,21 @@ struct Held {
     lost: bool,
 }
 
+/// An upload that goes on while other things happen, here and in the other process.
+struct Attempt {
+    stage: Stage,
+    p: P,
+    offset: usize,
+}
+
 struct HolderModel {
     _root: tempfile::TempDir,
     dir: PathBuf,
+    /// The process that acts now.
     state: Arc<State>,
+    /// A second process on the same store, once it was started.
+    other: Option<Arc<State>>,
+    attempt: Option<Attempt>,
     holder: String,
     recipient: String,
     keys: HashMap<String, SecretKey>,
@@ -130,6 +141,8 @@ impl HolderModel {
             dir: root.path().to_path_buf(),
             _root: root,
             state,
+            other: None,
+            attempt: None,
             holder,
             recipient,
             keys,
@@ -272,6 +285,9 @@ impl HolderModel {
         let shelf = self.shelf();
         for p in shelf.charged() {
             if let Some(upload) = &p.upload {
+                if self.runs(&p.sender, &p.hold_id) {
+                    continue; // It gets back what it does not use.
+                }
                 let key = (p.sender.clone(), p.hold_id.clone());
                 let before = self.max_charge.get(&key).copied().unwrap_or(0);
                 if upload.received < before {
@@ -323,13 +339,26 @@ impl HolderModel {
             "stop" => 12,
             "drop" => 8,
             "pair" => 8,
+            "other_process" => 12,
+            "begin" => 12,
+            "go_on" | "finish" => 6,
+            "die" => 3,
             _ => 0,
         }
     }
 
     fn choices(&self) -> Vec<&'static str> {
         let shelf = self.shelf();
-        let mut names: Vec<&'static str> = vec!["restart", "time_day", "clock_back", "holding"];
+        let mut names: Vec<&'static str> = vec![
+            "restart",
+            "time_day",
+            "clock_back",
+            "holding",
+            "other_process",
+        ];
+        if self.attempt.is_some() {
+            names.extend(["go_on", "finish", "die"]);
+        }
         if self.holding_on && shelf.placed.len() < room().max_placements {
             names.extend(["reserve_a", "reserve_b", "reserve_c"]);
         }
@@ -347,6 +376,9 @@ impl HolderModel {
             .any(|p| !p.uploaded && self.can_upload(p))
         {
             names.extend(["upload_partial", "slow_upload", "upload_complete"]);
+            if self.attempt.is_none() {
+                names.push("begin");
+            }
         }
         if self.placements.iter().any(|p| {
             !p.lost
@@ -363,10 +395,7 @@ impl HolderModel {
         {
             names.extend(["stop", "drop"]);
         }
-        if self.placements.iter().any(|p| {
-            self.path_of(&p.sender, &p.hold_id)
-                .is_some_and(|path| path.is_file())
-        }) {
+        if self.placements.iter().any(|p| self.can_lose(p)) {
             names.extend(["lose_file", "block_delete"]);
         }
         if !self.blocked.is_empty() {
@@ -380,6 +409,16 @@ impl HolderModel {
         let mut weighted: Vec<&'static str> = Vec::new();
         for name in names {
             weighted.extend(std::iter::repeat_n(name, Self::weight(name)));
+        }
+        // So that the two processes meet.
+        if let Some(a) = &self.attempt
+            && weighted.contains(&"upload_partial")
+        {
+            let meet: &[_] = match Arc::ptr_eq(&a.stage.state, &self.state) {
+                true => &["other_process"],
+                false => &["upload_partial", "upload_complete"],
+            };
+            weighted.extend(meet.repeat(20));
         }
         if self.state.paired(&self.b).unwrap_or(None).is_none() {
             weighted.extend(std::iter::repeat_n("pair", Self::weight("pair")));
@@ -534,12 +573,117 @@ impl HolderModel {
         Ok(())
     }
 
+    fn runs(&self, sender: &str, hold_id: &str) -> bool {
+        let p = self.attempt.as_ref().map(|a| &a.p);
+        p.is_some_and(|p| p.sender == sender && p.hold_id == hold_id)
+    }
+
+    /// An attempt at this upload, or `None` if it is refused.
+    fn stage(&self, p: &P) -> std::result::Result<Option<Stage>, String> {
+        let runs = self.runs(&p.sender, &p.hold_id);
+        let stored = self.stored(&p.sender, &p.hold_id);
+        let staged = self
+            .state
+            .stage_upload(&p.request, &self.holder, &p.sender, FREE, || self.clock_ms);
+        match staged {
+            Ok(_) if runs => Err(format!(
+                "one-writer: a second attempt writes {}; trace={:?}",
+                p.hold_id, self.trace
+            )),
+            Ok(stage) => Ok(Some(stage)),
+            Err(Error::Declined(crate::wire::DeclineReason::Busy)) => {
+                if runs || stored.is_some_and(|s| s.uncertain(NOW - 60_000, self.clock_ms)) {
+                    return Ok(None);
+                }
+                Err(format!(
+                    "one-writer: {} is busy, but nobody writes it; trace={:?}",
+                    p.hold_id, self.trace
+                ))
+            }
+            Err(Error::Declined(_)) if !runs => Ok(None),
+            Err(e) => Err(format!("one-writer: staging {} failed: {e:?}", p.hold_id)),
+        }
+    }
+
+    fn begin(&mut self, index: usize, byte: u8) -> R {
+        let p = self.placements[index].clone();
+        if let Some(stage) = self.stage(&p)? {
+            let upload = self.stored(&p.sender, &p.hold_id).and_then(|s| s.upload);
+            let offset = upload.map_or(0, |u| u.prefix) * u64::from(byte >> 7);
+            stage
+                .start(offset, self.clock_ms)
+                .map_err(|e| format!("stuck-isolated: upload start: {e:?}"))?;
+            let offset = offset as usize;
+            self.attempt = Some(Attempt { stage, p, offset });
+            self.go_on(byte, false)?;
+        }
+        self.after(None, "begin")
+    }
+
+    /// The attempt gets its next bytes. It may fail only if its placement ended.
+    fn go_on(&mut self, byte: u8, finish: bool) -> R {
+        let Some(mut a) = self.attempt.take() else {
+            return Ok(());
+        };
+        let end = match finish {
+            true => a.p.raw.len(),
+            false => (a.offset + 1 + usize::from(byte % 50)).min(a.p.raw.len()),
+        };
+        let mut went = a.stage.append(&a.p.raw[a.offset..end], self.clock_ms);
+        if finish {
+            went = went.and_then(|()| a.stage.sync(self.clock_ms, true, Some(a.p.digest)));
+        } else if byte & 64 != 0 {
+            went = went.and_then(|()| a.stage.tick(self.clock_ms));
+        }
+        let there = self.clock_ms < a.p.expires_at_ms
+            && self
+                .stored(&a.p.sender, &a.p.hold_id)
+                .is_some_and(|s| s.upload.is_some_and(|u| u.committed.is_none()));
+        match went {
+            Err(e) if there => {
+                return Err(format!(
+                    "one-writer: the attempt at {} broke: {e:?}; trace={:?}",
+                    a.p.hold_id, self.trace
+                ));
+            }
+            Ok(()) if finish => {
+                let same = |p: &&mut P| p.sender == a.p.sender && p.hold_id == a.p.hold_id;
+                if let Some(p) = self.placements.iter_mut().find(same) {
+                    p.uploaded = true;
+                }
+            }
+            Ok(()) => {
+                a.offset = end;
+                self.attempt = Some(a);
+            }
+            Err(_) => {}
+        }
+        self.after(None, "go_on")
+    }
+
+    /// The file of the attempt has its bytes and no others, whatever somebody else did.
+    fn check_attempt(&self) -> R {
+        let Some(a) = &self.attempt else {
+            return Ok(());
+        };
+        if let Some(path) = self.path_of(&a.p.sender, &a.p.hold_id)
+            && fs::read(path).ok().as_deref() != Some(&a.p.raw[..a.offset])
+        {
+            return Err(format!(
+                "one-writer: somebody else changed {}; trace={:?}",
+                a.p.hold_id, self.trace
+            ));
+        }
+        Ok(())
+    }
+
+    fn start_process(&self) -> Arc<State> {
+        Arc::new(State::new(Files::open(&self.dir).unwrap()))
+    }
+
     fn upload_partial(&mut self, index: usize, amount: u8) -> R {
         let p = self.placements[index].clone();
-        let Ok(stage) = self
-            .state
-            .stage_upload(&p.request, &self.holder, &p.sender, FREE, || self.clock_ms)
-        else {
+        let Some(stage) = self.stage(&p)? else {
             return self.after(Some(&p.sender), "upload");
         };
         let n = usize::from(1 + amount % 50).min(p.raw.len());
@@ -562,10 +706,7 @@ impl HolderModel {
             .stored(&p.sender, &p.hold_id)
             .and_then(|s| s.upload)
             .map_or(0, |u| u.prefix);
-        let Ok(stage) = self
-            .state
-            .stage_upload(&p.request, &self.holder, &p.sender, FREE, || self.clock_ms)
-        else {
+        let Some(stage) = self.stage(&p)? else {
             return self.after(Some(&p.sender), "upload");
         };
         stage
@@ -593,10 +734,7 @@ impl HolderModel {
 
     fn slow_upload(&mut self, index: usize) -> R {
         let p = self.placements[index].clone();
-        let Ok(stage) = self
-            .state
-            .stage_upload(&p.request, &self.holder, &p.sender, FREE, || self.clock_ms)
-        else {
+        let Some(stage) = self.stage(&p)? else {
             return self.after(Some(&p.sender), "slow_upload");
         };
         stage
@@ -631,10 +769,7 @@ impl HolderModel {
 
     fn crash(&mut self, index: usize) -> R {
         let p = self.placements[index].clone();
-        let Ok(stage) = self
-            .state
-            .stage_upload(&p.request, &self.holder, &p.sender, FREE, || self.clock_ms)
-        else {
+        let Some(stage) = self.stage(&p)? else {
             return self.after(Some(&p.sender), "crash");
         };
         stage
@@ -670,6 +805,12 @@ impl HolderModel {
         if let Some(reply) = reply
             && matches!(reply.state.as_deref(), Some("held" | "standby"))
         {
+            if self.runs(&p.sender, &p.hold_id) {
+                return Err(format!(
+                    "one-writer: {} is held while an attempt writes it; trace={:?}",
+                    p.hold_id, self.trace
+                ));
+            }
             self.check_held(&p, &reply)?;
             self.placements[index].seen_held = true;
             self.held.insert(
@@ -801,10 +942,7 @@ impl HolderModel {
                 }
             }
             "lose_file" | "block_delete" => {
-                let i = self.pick_by(byte, |p| {
-                    self.path_of(&p.sender, &p.hold_id)
-                        .is_some_and(|x| x.is_file())
-                });
+                let i = self.pick_by(byte, |p| self.can_lose(p));
                 match i {
                     Some(i) => self.lose_or_block(i, name == "block_delete"),
                     None => Ok(()),
@@ -825,8 +963,39 @@ impl HolderModel {
                 self.after(None, "holding")
             }
             "restart" => {
-                self.state = Arc::new(State::new(Files::open(&self.dir).unwrap()));
+                self.attempt
+                    .take_if(|a| Arc::ptr_eq(&a.stage.state, &self.state));
+                self.state = self.start_process();
                 self.after(None, "restart")
+            }
+            "other_process" => {
+                let other = match self.other.take() {
+                    Some(other) => other,
+                    None => {
+                        let started = self.start_process();
+                        let result = started.open_hold_room(self.holding_on.then(room));
+                        self.check(result, "stuck-isolated: start")?;
+                        started
+                    }
+                };
+                self.other = Some(std::mem::replace(&mut self.state, other));
+                self.after(None, "other_process")
+            }
+            "begin" => match self.pick_by(byte, |p| !p.uploaded && self.can_upload(p)) {
+                Some(i) if self.attempt.is_none() => self.begin(i, byte),
+                _ => Ok(()),
+            },
+            "go_on" | "finish" => self.go_on(byte, name == "finish"),
+            // The process that uploads, with all that it did not save.
+            "die" => {
+                if let Some(a) = self.attempt.take() {
+                    if Arc::ptr_eq(&a.stage.state, &self.state) {
+                        self.state = self.start_process();
+                    } else {
+                        self.other = None;
+                    }
+                }
+                self.after(None, "die")
             }
             "time_day" => {
                 self.clock_ms = self.clock_ms.saturating_add(DAY);
@@ -906,12 +1075,24 @@ impl HolderModel {
         self.after(Some(&c), "stranger")
     }
 
+    /// Not under an attempt: whether an open file can go depends on the system.
+    fn can_lose(&self, p: &P) -> bool {
+        !self.runs(&p.sender, &p.hold_id)
+            && self
+                .path_of(&p.sender, &p.hold_id)
+                .is_some_and(|path| path.is_file())
+    }
+
     fn can_upload(&self, p: &P) -> bool {
         !p.lost
             && self.clock_ms < p.expires_at_ms
-            && self
-                .stored(&p.sender, &p.hold_id)
-                .is_some_and(|s| s.upload.is_none_or(|u| u.committed.is_none()))
+            && self.stored(&p.sender, &p.hold_id).is_some_and(|s| {
+                // A competing attempt must get busy even on the last charged window.
+                s.upload.is_none_or(|u| {
+                    u.committed.is_none()
+                        && (self.runs(&p.sender, &p.hold_id) || u.received <= 2 * s.sealed_bytes)
+                })
+            })
     }
 
     fn shelf_fixup(&mut self, action: &'static str) -> R {
@@ -935,7 +1116,9 @@ fn run_holder(picks: &[u8]) -> R {
             break;
         }
         let name = choices[usize::from(*byte) % choices.len()];
-        if let Err(error) = model.apply(name, byte.wrapping_mul(31).wrapping_add(*byte)) {
+        let byte = byte.wrapping_mul(31).wrapping_add(*byte);
+        let result = model.apply(name, byte);
+        if let Err(error) = result.and_then(|()| model.check_attempt()) {
             return Err(format!("{error}; trace={:?}", model.trace));
         }
     }
@@ -989,6 +1172,28 @@ fn stranger_does_not_learn_another_senders_hold_id() {
     let mut model = HolderModel::new();
     model.apply("reserve_a", 0).unwrap();
     model.apply("stranger_probe", 0).unwrap();
+}
+
+#[test]
+fn the_last_window_still_has_one_writer() {
+    let mut model = HolderModel::new();
+    for step in [
+        "reserve_a",
+        "begin",
+        "die",
+        "begin",
+        "die",
+        "begin",
+        "other_process",
+        "upload_complete",
+        "finish",
+        "commit",
+    ] {
+        assert!(model.choices().contains(&step), "missing {step}");
+        model.apply(step, 0).unwrap();
+        model.check_attempt().unwrap();
+    }
+    assert_eq!(model.held.len(), 1);
 }
 
 #[test]

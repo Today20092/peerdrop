@@ -25,3 +25,12 @@ The same rules are checked by the Rust and Python hold model tests for
    placement: a stranger who asks about another sender's `hold_id` gets the
    same answer as for a `hold_id` that never existed, also when the request
    names the other sender as its `sender`.
+10. `one-writer`: At most one process at a time writes an upload. While its
+    attempt runs, another process on the same store answers `busy` for the same
+    upload even on the last charged window, never says `held` for it and leaves
+    its bytes alone. The attempt breaks only if its placement ends. When the
+    process is done or dies, the next one can go on.
+
+Both models have a second process on the same store. It can start, take or be
+refused the same upload, die in the middle, commit, stop and drop, while an
+upload of the first one goes on.
