@@ -362,6 +362,7 @@ impl Run<'_> {
             total.sum::<Option<u64>>().filter(|t| *t > 0),
         )
         .paced(self.max_rate);
+        let _timers = crate::timers::FineTimers::hold();
         let stop = Canceller::default();
         let slots = Semaphore::new(PARALLEL);
         let transfer_id = self.offer.transfer_id.clone();
