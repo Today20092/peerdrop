@@ -6,6 +6,7 @@ import itertools
 import os
 import tempfile
 import time
+from contextlib import contextmanager
 from io import BytesIO
 from pathlib import Path
 
@@ -89,6 +90,58 @@ async def yes(_):
     return YES
 
 
+class Attempt:
+    """An upload that goes on while other things happen, here and in the other process. It is its own stream."""
+
+    def __init__(self, machine, p, again):
+        self.holder, self.p, self.clock = machine.holder, p, machine.clock
+        self.staged = machine.stage(p)
+        writer = self.writer = self.staged.__enter__()
+        self.at = 0 if again else writer.offset
+        self.left, self.over = b"", False
+        self.more, self.hungry = asyncio.Event(), asyncio.Event()
+        self.loop = asyncio.new_event_loop()
+        self.loop.time = self.clock.monotonic  # so that it saves when the model says so
+        header = Header("t", "0", self.at, SEALED_BYTES - self.at)
+        self.task = self.loop.create_task(writer.receive(header, self, OFFER_ITEM, blake3(RAW[: self.at])))
+
+    async def read(self, n):
+        while not self.left and not self.over:
+            self.more.clear()
+            self.hungry.set()
+            await self.more.wait()
+        data, self.left = self.left[:n], self.left[n:]
+        return data
+
+    def go_on(self, n=None):
+        """Takes `n` bytes or all. True while it waits for more."""
+        end = SEALED_BYTES if n is None else min(SEALED_BYTES, self.at + n)
+        self.left += RAW[self.at : end] + (blake3(RAW).digest() if n is None else b"")
+        self.at = end
+        self.over = n is None
+        self.hungry.clear()
+        self.more.set()
+
+        async def until():
+            hungry = asyncio.create_task(self.hungry.wait())
+            await asyncio.wait({self.task, hungry}, return_when=asyncio.FIRST_COMPLETED)
+            hungry.cancel()
+
+        self.loop.run_until_complete(until())
+        return not self.task.done()
+
+    def end(self, dies=False):
+        """What failed, if it was over already."""
+        over = self.task.done()
+        self.writer.refused |= dies  # so that it saves nothing more
+        self.task.cancel()
+        (error,) = self.loop.run_until_complete(asyncio.gather(self.task, return_exceptions=True))
+        self.staged.__exit__(None, None, None)
+        self.loop.run_until_complete(self.loop.shutdown_default_executor())
+        self.loop.close()
+        return error if over else None
+
+
 class HolderMachine(RuleBasedStateMachine):
     base_dir: Path
     shared_proxy: ClockProxy
@@ -113,6 +166,11 @@ class HolderMachine(RuleBasedStateMachine):
         "pair": 8,
         "unpair": 20,
         "stranger_probe": 4,
+        "other_process": 12,
+        "begin": 12,
+        "go_on": 6,
+        "finish": 6,
+        "die": 3,
     }
 
     def __init__(self):
@@ -131,7 +189,56 @@ class HolderMachine(RuleBasedStateMachine):
         self.held: dict[tuple[str, str], Placed] = {}
         self.max_charge: dict[tuple[str, str], int] = {}
         self.on = True
+        self.other: Trust | None = None  # a second process on the same store, once it was started
+        self.attempt: Attempt | None = None
         self.trace: list[str] = []
+
+    def teardown(self):
+        if self.attempt:
+            self.attempt.end()
+
+    def runs(self, p) -> bool:
+        return self.attempt is not None and self.attempt.p is p
+
+    @contextmanager
+    def stage(self, p):
+        runs = self.runs(p)
+        stored, now = self.stored(p.sender, p.hold_id), self.clock.wall()
+        unsure = room._uncertain(stored, hold.read_permission(p.request["permission"], R), now)
+        try:
+            with upload.stage(self.holder, H, p.sender, p.request, self.offer(p), lambda: FREE, self.clock.wall) as w:
+                if runs:
+                    raise AssertionError(f"one-writer: a second attempt writes {p.hold_id}; steps={self.trace}")
+                yield w
+        except Declined as e:
+            if str(e) == "busy" and not runs and not unsure:
+                raise AssertionError(f"one-writer: {p.hold_id} is busy, but nobody writes it") from e
+            raise
+
+    def check_attempt(self):
+        """The file of the attempt has its bytes and no others, whatever somebody else did."""
+        if self.attempt and self.there(self.attempt.p):
+            path = self.path_of(self.attempt.p.sender, self.attempt.p.hold_id)
+            if path and path.read_bytes() != RAW[: self.attempt.at]:
+                raise AssertionError(f"one-writer: somebody else changed {self.attempt.p.hold_id}; steps={self.trace}")
+
+    def go_on(self, n=None):
+        """The attempt gets its next bytes. It may fail only if its placement ended."""
+        a = self.attempt
+        assert a is not None
+        if a.go_on(n):
+            return
+        self.attempt = None
+        error = a.end()
+        if error is None:
+            a.p.uploaded = True
+        elif self.there(a.p):
+            raise AssertionError(f"one-writer: the attempt at {a.p.hold_id} broke: {error!r}; steps={self.trace}")
+
+    def end_attempt(self, holder):
+        if self.attempt and self.attempt.holder is holder:
+            self.attempt.end(dies=True)
+            self.attempt = None
 
     def record(self) -> dict:
         return self.holder._read("room") or {"totals": None, "placed": [], "ended": []}
@@ -185,7 +292,7 @@ class HolderMachine(RuleBasedStateMachine):
     def first(self, pred):
         return next((p for p in self.placements if pred(p)), None)
 
-    def uploadable(self, p):
+    def there(self, p):
         stored = self.stored(p.sender, p.hold_id)
         return (
             not p.lost
@@ -194,6 +301,17 @@ class HolderMachine(RuleBasedStateMachine):
             and "evidence" not in stored
             and p.expires > self.clock.wall()
         )
+
+    def uploadable(self, p):
+        # A process that dies loses the window it charged. Leave enough for all bytes.
+        stored = self.stored(p.sender, p.hold_id) or {}
+        return self.there(p) and stored.get("received", 0) <= 2 * SEALED_BYTES
+
+    def can_lose(self, p):
+        """Not under an attempt: whether an open file can go depends on the system."""
+        path = self.path_of(p.sender, p.hold_id)
+        deleting = "deleting" in (self.stored(p.sender, p.hold_id) or {})  # the next look may remove it
+        return not self.runs(p) and not deleting and path is not None and path.is_file()
 
     def commit_target(self):
         now = self.clock.wall()
@@ -231,9 +349,7 @@ class HolderMachine(RuleBasedStateMachine):
 
     def do_upload(self, p: Placed, slow=False, partial=False):
         async def go():
-            with upload.stage(
-                self.holder, H, p.sender, p.request, self.offer(p), lambda: FREE, lambda: self.clock.wall()
-            ) as writer:
+            with self.stage(p) as writer:
                 if slow:
                     data = RAW + blake3(RAW).digest()
                     await writer.receive(
@@ -243,10 +359,9 @@ class HolderMachine(RuleBasedStateMachine):
                 stored = self.stored(p.sender, p.hold_id) or {}
                 offset = stored.get("offset", 0)
                 if partial:
+                    some = RAW[: len(self.trace) * 7 % (SEALED_BYTES // 2) + 1]
                     try:
-                        await writer.receive(
-                            Header("t", "0", 0, SEALED_BYTES), Stream(RAW[: SEALED_BYTES // 2]), OFFER_ITEM, None
-                        )
+                        await writer.receive(Header("t", "0", 0, SEALED_BYTES), Stream(some), OFFER_ITEM, None)
                     except Exception as e:
                         if type(e).__name__ not in ("ItemFailed", "Declined"):
                             raise
@@ -305,7 +420,7 @@ class HolderMachine(RuleBasedStateMachine):
                 self.held.pop(key, None)
         for p in self.placements:
             stored = placed.get((p.sender, p.hold_id))
-            if stored:
+            if stored and not self.runs(p):  # an attempt gets back what it does not use
                 key = (p.sender, p.hold_id)
                 charge = stored.get("received", 0)
                 if charge < self.max_charge.get(key, 0):
@@ -383,7 +498,48 @@ class HolderMachine(RuleBasedStateMachine):
                 raise AssertionError(f"stuck-isolated: holding raised {e}") from e
             self.after(None, "holding")
             return
+        if name == "other_process":
+            other = self.other
+            if other is None:
+                other = Trust(self.home)
+                other.room.open(TOTALS if self.on else None)
+            self.other, self.trust = self.trust, other
+            self.holder = other.room
+            self.after(None)
+            return
+        if name == "begin":
+            p = self.first(lambda q: self.uploadable(q) and not q.uploaded)
+            assert p is not None
+            try:
+                self.attempt = Attempt(self, p, again=len(self.trace) % 3 == 0)
+            except Declined:
+                return
+            self.go_on(len(self.trace) * 7 % 50 + 1)
+            self.after(None)
+            return
+        if name == "go_on":
+            if len(self.trace) % 2:
+                self.clock.advance(1_001)  # it saves what it has
+            self.go_on(len(self.trace) * 7 % 50 + 1)
+            self.after(None)
+            return
+        if name == "finish":
+            self.go_on()
+            self.after(None)
+            return
+        if name == "die":  # the process that uploads, with all that it did not save
+            assert self.attempt is not None
+            dead = self.attempt.holder
+            self.end_attempt(dead)
+            if dead is self.holder:
+                self.trust = Trust(self.home)
+                self.holder = self.trust.room
+            else:
+                self.other = None
+            self.after(None)
+            return
         if name == "restart":
+            self.end_attempt(self.holder)
             self.trust = Trust(self.home)
             self.holder = self.trust.room
             self.after(None)
@@ -417,6 +573,8 @@ class HolderMachine(RuleBasedStateMachine):
                 self.do_upload(p, slow=True)
             except Declined:
                 return
+            except AssertionError:
+                raise
             except Exception as e:
                 raise AssertionError(f"slow-upload-kept: {e}") from e
             stored = self.stored(p.sender, p.hold_id)
@@ -448,9 +606,7 @@ class HolderMachine(RuleBasedStateMachine):
             async def go():
                 upload.Upload.checkpoint = boom
                 try:
-                    with upload.stage(
-                        self.holder, H, p.sender, p.request, self.offer(p), lambda: FREE, lambda: self.clock.wall()
-                    ) as writer:
+                    with self.stage(p) as writer:
                         await writer.receive(Header("t", "0", 0, SEALED_BYTES), Stream(RAW[:32]), OFFER_ITEM, None)
                 except RuntimeError:
                     pass
@@ -481,6 +637,8 @@ class HolderMachine(RuleBasedStateMachine):
             }
             reply, _ = self.answer(req, p.sender)
             if reply and reply.get("state") in ("held", "standby"):
+                if self.runs(p):
+                    raise AssertionError(f"one-writer: {p.hold_id} is held while an attempt writes it")
                 self.check_held(p, reply)
                 self.held[(p.sender, p.hold_id)] = p
                 p.seen_held = True
@@ -511,7 +669,7 @@ class HolderMachine(RuleBasedStateMachine):
                 self.check_a_same(before)
             return
         if name == "lose_file":
-            p = self.first(lambda q: (path := self.path_of(q.sender, q.hold_id)) is not None and path.is_file())
+            p = self.first(self.can_lose)
             assert p is not None
             before = self.a_statuses() if p.sender != A else None
             path = self.path_of(p.sender, p.hold_id)
@@ -526,7 +684,7 @@ class HolderMachine(RuleBasedStateMachine):
                 self.check_a_same(before)
             return
         if name == "block_delete":
-            p = self.first(lambda q: (path := self.path_of(q.sender, q.hold_id)) is not None and path.is_file())
+            p = self.first(self.can_lose)
             assert p is not None
             before = self.a_statuses() if p.sender != A else None
             self.proxy.blocked.add(str(self.path_of(p.sender, p.hold_id)))
@@ -558,7 +716,9 @@ class HolderMachine(RuleBasedStateMachine):
             return
 
     def choices(self) -> list[str]:
-        names = ["restart", "time_day", "clock_back", "holding"]
+        names = ["restart", "time_day", "clock_back", "holding", "other_process"]
+        if self.attempt:
+            names += ["go_on", "finish", "die"]
         rec = self.record()
         if any(x["sender"] != C for x in rec["placed"] + rec.get("ended", [])):
             names.append("stranger_probe")
@@ -570,6 +730,8 @@ class HolderMachine(RuleBasedStateMachine):
             names += ["commit"]
         if self.first(lambda q: self.uploadable(q) and not q.uploaded):
             names += ["upload_partial", "upload_complete"]
+            if not self.attempt:
+                names.append("begin")
         if self.first(
             lambda q: (
                 self.uploadable(q) and not q.uploaded and (self.stored(q.sender, q.hold_id) or {}).get("offset", 0) == 0
@@ -580,11 +742,14 @@ class HolderMachine(RuleBasedStateMachine):
             names += ["crash"]
         if self.first(lambda q: self.stored(q.sender, q.hold_id) is not None):
             names += ["stop", "drop"]
-        if self.first(lambda q: (path := self.path_of(q.sender, q.hold_id)) is not None and path.is_file()):
+        if self.first(self.can_lose):
             names += ["lose_file", "block_delete"]
         if self.proxy.blocked:
             names += ["unblock"]
         weighted = [name for name in names for _ in range(self.WEIGHTS[name]) if name != "unpair"]
+        if self.attempt and "upload_partial" in names:  # so that the two processes meet
+            there = self.attempt.holder is not self.holder
+            weighted += (["upload_partial", "upload_complete"] if there else ["other_process"]) * 20
         if not self.trust.paired(B):
             weighted += ["pair"] * self.WEIGHTS["pair"]
         else:
@@ -607,6 +772,7 @@ class HolderMachine(RuleBasedStateMachine):
     @rule(data=st.data())
     def act(self, data):
         self.action(data.draw(st.sampled_from(self.choices())))
+        self.check_attempt()
 
 
 TRIALS = settings(
