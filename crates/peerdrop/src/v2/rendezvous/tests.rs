@@ -767,3 +767,27 @@ async fn a_listener_hears_why_its_code_ended() {
     tokio::time::sleep(Duration::from_millis(1100)).await;
     assert_eq!(shown.end(&state).unwrap(), Some(CodeEnd::RanOut));
 }
+
+/// Four good volunteers and eleven whose names never get an answer: each group
+/// of five has one of those, and no group fills the places.
+async fn with_names_that_hang(good: Does) -> Ring {
+    let mut ring = Ring::of(vec![good; NAMES]).await;
+    let world = ring.volunteers.world.test.as_mut().unwrap();
+    let names = world.names.as_mut().unwrap();
+    names.retain(|name, _| {
+        ["v0.", "v1.", "v2.", "v3."]
+            .iter()
+            .any(|v| name.starts_with(v))
+    });
+    ring
+}
+
+#[tokio::test]
+async fn names_that_never_answer_do_not_cost_the_volunteers_that_were_found() {
+    let ring = with_names_that_hang(says(&hints("a=1.2.3.4:4000"))).await;
+    assert_eq!(ring.find().await.unwrap().peer, PEER);
+    assert_eq!(ring.asked(), [0, 1, 2, 3]);
+    let ring = with_names_that_hang(says(&held())).await;
+    ring.show(&memory(), MINUTE).await.unwrap();
+    assert_eq!(ring.bodies("register").len(), HOLDERS);
+}

@@ -101,6 +101,7 @@ class World(rendezvous.World):
         self.at = {v.address: v for v in volunteers}
         self.names = {v.name: v.address for v in volunteers}
         self.time, self.lost, self.asked, self.ports = NOW + ahead, set(lost), [], {}
+        self.hanging = set()  # names without an answer
 
     def now(self):
         return self.time
@@ -108,8 +109,10 @@ class World(rendezvous.World):
     def public(self, address):
         return address.startswith("127.") or address == "::1" or rules.public(address)
 
-    async def resolve(self, name, port):
+    async def look_up(self, name, port):
         self.asked.append(name)
+        if name in self.hanging:
+            await asyncio.Event().wait()
         return [self.names[name]] if name in self.names else []
 
     async def connect(self, address, port, name):
@@ -325,6 +328,27 @@ def test_two_holders_are_enough_when_a_third_is_silent_to_the_end(tmp_path, monk
         async with two_peers(tmp_path) as (a, _), World(volunteers).running() as world:
             async with rendezvous.showing(a, entries(volunteers), 300, world):
                 assert len([v for v in volunteers if v.held and not v.wrong]) == 2
+
+    run(go())
+
+
+def test_names_that_never_answer_do_not_cost_the_volunteers_that_were_found(tmp_path, monkeypatch):
+    """Of 15 volunteers 11 have such a name: each group of five has one of those, and no group fills the places."""
+    groups = rules.NAMES // rules.PLACES
+    assert groups * rendezvous.NAME + rendezvous.ONE <= rendezvous.WITHIN
+    for name, seconds in (("WITHIN", 2), ("ONE", 0.8), ("NAME", 0.4)):
+        monkeypatch.setattr(rendezvous, name, seconds)
+
+    async def go():
+        volunteers = ring(rules.NAMES)
+        async with two_peers(tmp_path) as (a, b), World(volunteers).running() as world:
+            world.hanging = {v.name for v in volunteers[4:]}
+            async with rendezvous.showing(a, entries(volunteers), 300, world) as code:
+                world.asked.clear()
+                link = await rendezvous.find(b, code, entries(volunteers), world)
+                assert link.peer == a.id
+                # Two buckets share one lookup of each name.
+                assert [world.asked.count(v.name) for v in volunteers] == [1] * len(volunteers)
 
     run(go())
 

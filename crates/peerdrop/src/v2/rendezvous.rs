@@ -43,8 +43,14 @@ const CODES: usize = 3;
 const NAMES: usize = 15;
 /// For a whole lookup, or a round of registrations. Shorter in tests, where some volunteers never answer.
 const WITHIN: Duration = Duration::from_millis(if cfg!(test) { 3000 } else { 10_000 });
-/// For one request, or for one name.
+/// For one request.
 const ONE: Duration = Duration::from_millis(if cfg!(test) { 1500 } else { 4000 });
+/// For one name.
+const NAME: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 2000 });
+// A name without an answer in every group still leaves the time of a request.
+const _: () = assert!(
+    NAMES.div_ceil(PLACES) as u128 * NAME.as_millis() + ONE.as_millis() <= WITHIN.as_millis()
+);
 /// That other volunteers have to say something else, after the first hint.
 const AFTER_A_HINT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 2000 });
 
@@ -194,8 +200,7 @@ impl Volunteers {
         let end = Instant::now() + WITHIN;
         let every = buckets(self.world.now());
         let every = join_all(every.iter().map(|bucket| self.places(locator, *bucket)));
-        let every = timeout_at(end, every).await.unwrap_or_default();
-        let once: HashMap<_, _> = every.into_iter().flatten().collect();
+        let once: HashMap<_, _> = every.await.into_iter().flatten().collect();
         let mut asking: FuturesUnordered<_> = once
             .iter()
             .map(|(key, addresses)| async move {
@@ -419,7 +424,7 @@ struct World {
 struct Elsewhere {
     /// What the time was at an instant. `None` is the time of this computer.
     clock: Option<(u64, Instant)>,
-    /// `None` gives every name one public address, and lets a hint name
+    /// A name that is missing here never gets an answer. `None` gives every name one public address, and lets a hint name
     /// loopback, for a program that runs beside a real relay.
     names: Option<HashMap<String, Vec<IpAddr>>>,
     root: rustls_pki_types::CertificateDer<'static>,
@@ -463,19 +468,26 @@ impl World {
     }
 
     /// Every address of a name, or none.
-    async fn resolve(&self, (name, port): (&str, u16)) -> Vec<IpAddr> {
+    async fn resolve(&self, at: (&str, u16)) -> Vec<IpAddr> {
+        timeout(NAME, self.look_up(at)).await.unwrap_or_default()
+    }
+
+    async fn look_up(&self, (name, port): (&str, u16)) -> Vec<IpAddr> {
         #[cfg(any(test, debug_assertions))]
         if let Some(test) = &self.test {
             #[cfg(test)]
             test.looked_up.lock().unwrap().push(name.to_owned());
             return match &test.names {
-                Some(names) => names.get(name).cloned().unwrap_or_default(),
+                Some(names) => match names.get(name) {
+                    Some(found) => found.clone(),
+                    None => std::future::pending().await,
+                },
                 None => vec![Ipv4Addr::new(5, 6, 7, 8).into()],
             };
         }
-        match timeout(ONE, tokio::net::lookup_host((name, port))).await {
-            Ok(Ok(found)) => found.map(|at| at.ip()).collect(),
-            _ => Vec::new(),
+        match tokio::net::lookup_host((name, port)).await {
+            Ok(found) => found.map(|at| at.ip()).collect(),
+            Err(_) => Vec::new(),
         }
     }
 
