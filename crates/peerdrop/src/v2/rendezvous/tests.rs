@@ -165,7 +165,20 @@ fn each_volunteer_knows_this_peer_by_another_text() {
 #[derive(Clone)]
 enum Does {
     Say(Duration, String),
+    /// Holds what it is given, and answers a lookup with this.
+    Hold(Value),
     Nothing,
+}
+
+/// How volunteers are lost that worked before.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Lost {
+    /// They end every connection.
+    Gone,
+    /// They take a connection, and say nothing more.
+    Silent,
+    /// Their names no longer get an answer.
+    Nameless,
 }
 
 fn says(answer: &Value) -> Does {
@@ -192,6 +205,7 @@ fn hints(ways: &str) -> Value {
 struct Ring {
     volunteers: Volunteers,
     heard: Arc<Mutex<Vec<(usize, String)>>>,
+    lost: Arc<Mutex<Option<Lost>>>,
 }
 
 impl Ring {
@@ -209,6 +223,7 @@ impl Ring {
             .unwrap();
         let tls = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
         let heard = Arc::new(Mutex::new(Vec::new()));
+        let lost = Arc::new(Mutex::new(None));
         let (mut entries, mut names) = (Vec::new(), HashMap::new());
         for (n, does) in all.into_iter().enumerate() {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -224,9 +239,15 @@ impl Ring {
             let roles = &[ROLE_RELAY, ROLE_RENDEZVOUS];
             entries.push(Entry::sign_with_roles(&key, &body, roles));
             names.insert(name(n), vec![IpAddr::from([5, 6, n as u8, 1])]);
-            let (tls, heard) = (tls.clone(), heard.clone());
+            let (tls, heard, lost) = (tls.clone(), heard.clone(), lost.clone());
             tokio::spawn(async move {
+                let mut silent = Vec::new();
                 while let Ok((stream, _)) = listener.accept().await {
+                    let now = *lock(&lost);
+                    if now.is_some() {
+                        silent.extend((now == Some(Lost::Silent)).then_some(stream));
+                        continue;
+                    }
                     let Ok(mut stream) = tls.accept(stream).await else {
                         continue;
                     };
@@ -242,9 +263,14 @@ impl Ring {
                             all.extend_from_slice(&some[..n]);
                         }
                         let all = String::from_utf8(all).unwrap();
+                        let does = match does {
+                            Does::Hold(hint) if all.contains("_lookup") => says(&hint),
+                            Does::Hold(_) => says(&held()),
+                            other => other,
+                        };
                         heard.lock().unwrap().push((n, all));
                         match does {
-                            Does::Nothing => std::future::pending().await,
+                            Does::Nothing | Does::Hold(_) => std::future::pending().await,
                             Does::Say(after, text) => {
                                 tokio::time::sleep(after).await;
                                 let _ = stream.write_all(text.as_bytes()).await;
@@ -263,7 +289,11 @@ impl Ring {
         });
         let volunteers = Volunteers::within(&entries, World { test });
         assert_eq!(volunteers.entries.len(), entries.len());
-        Self { volunteers, heard }
+        Self {
+            volunteers,
+            heard,
+            lost,
+        }
     }
 
     async fn find(&self) -> Result<Link, MeetError> {
@@ -813,6 +843,43 @@ async fn a_locator_that_is_taken_gives_way_to_a_new_code_three_times() {
     };
     assert_eq!(locators("register").len(), CODES);
     assert_eq!(locators("register"), locators("release"));
+}
+
+/// Both sides hear of it within the time of a round and of one more request,
+/// and neither asks anybody but the volunteers.
+#[tokio::test]
+async fn a_meeting_ends_in_time_when_every_volunteer_is_lost() {
+    let all = [Lost::Gone, Lost::Silent, Lost::Nameless].map(async |lost| {
+        let mut ring = Ring::of(vec![Does::Hold(hints("a=1.2.3.4:4000")); PLACES]).await;
+        let state = memory();
+        let shown = ring.show(&state, MINUTE).await.unwrap();
+        assert_eq!(ring.find().await.unwrap().peer, PEER);
+        let heard = ring.asked().len();
+        *lock(&ring.lost) = Some(lost);
+        if lost == Lost::Nameless {
+            let world = ring.volunteers.world.test.as_mut().unwrap();
+            world.names = Some(HashMap::new());
+        }
+
+        let since = Instant::now();
+        let error = ring.find().await.unwrap_err();
+        assert_eq!(error, MeetError::NotFound, "{lost:?}");
+        assert!(since.elapsed() < WITHIN + ONE, "{lost:?}");
+        // No try of the code was spent, and it can still be taken back.
+        assert_eq!(shown.end(&state).unwrap(), None);
+        let since = Instant::now();
+        shown.close().await;
+        assert!(since.elapsed() < 2 * ONE, "{lost:?}");
+
+        let since = Instant::now();
+        let error = ring.show(&state, MINUTE).await.unwrap_err();
+        assert_eq!(error, MeetError::TooFewVolunteers, "{lost:?}");
+        assert!(since.elapsed() < WITHIN + 2 * ONE, "{lost:?}");
+
+        assert_eq!(ring.asked().len(), heard, "{lost:?}");
+        assert_eq!(ring.relays_looked_up(), [] as [&str; 0]);
+    });
+    join_all(all).await;
 }
 
 /// The next second starts in 400 ms, so that an answer after 500 ms comes in it

@@ -224,7 +224,7 @@ async fn iroh_reaches_a_relay_only_at_its_checked_address_and_by_its_name() {
         }
         there.close().await;
         if !fine {
-            // This waits for the task of every client, so the count is final.
+            // Count even clients that disconnected before we checked.
             relay.stop().await;
             assert_eq!(relay.accepts(), 0, "{of}");
         }

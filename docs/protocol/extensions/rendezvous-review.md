@@ -341,10 +341,26 @@ and implementation. Use generated files and disposable homes on separate network
 5. As a negative control, remove all reachable directory replicas. Require a bounded
    failure with no offer or fallback. Test relay loss separately.
 
+### How long a loss takes
+
+Tests in both peers lose every volunteer after they took the hint, and the relay of the hint apart
+from them. Nobody else is asked, and no try of the code is spent before the devices reach each other.
+The times are from one Windows computer on loopback, with a volunteer that takes the connection and
+then says nothing. Two real networks were not tried.
+
+| Lost | Who | Ends within | Measured | What the person reads |
+| --- | --- | --- | --- | --- |
+| Every volunteer | The caller | 14 s: 10 s for the volunteers, and 2 s for each of two relays in a hint | 4.1 s in Rust, 4.0 s in Python | "no volunteer knows this code" |
+| Every volunteer | The listener that makes a code | 14 s: 10 s to register, and 4 s to take it back | Not measured | "too few volunteers" took the code or answered |
+| Every volunteer | The listener that takes a code back | 4 s | 4.0 s in Rust | Nothing: the hint ends by itself after 10 minutes at most |
+| The relay, before the call | A caller in Rust | The time that the app gives | 5.0 s of 5 s | "the other peer did not answer in time" |
+| The relay, after the offer | The sender in Rust | About 35 s | 35 s | "connection lost: timed out". Nothing was saved |
+| The relay, always | The caller in Python, which uses no relay | 5 s in the test | 0.4 s | `connection_lost` |
+
 ## Other checks before promotion
 
-The specification, schema, fixtures, volunteer and Python client of the public ring are built.
-The Rust client is not. Off by default, behind its own switch and
+The specification, schema, fixtures, volunteer, and the clients in the Rust library and in Python
+are built. The command has no client. Off by default, behind its own switch and
 `--experimental-code`. No required project server. Its names start with `x-`
 ([extensions](../../extensions.md)).
 
@@ -370,7 +386,7 @@ and satisfy [the extension rules](../../extensions.md#promote-it).
 | Opt-in HTTPS volunteer ring (HRW `W=3/R=5`, crowded room, ephemeral ID) + optional private group | **Direction agreed (2026-12-27), superseding the private-only comment.** [Placement measured](../../research-dht-rendezvous-2026-12-27.md#how-often-two-devices-meet) without a network. The internal [design review](https://github.com/Today20092/peerdrop/issues/187) of 2026-12-31 lets the build start. |
 | Global relay proximity/throughput selection & volunteer onboarding (`#106`, `#108`) | Aligned in [research-dht-rendezvous-2026-12-27.md](../../research-dht-rendezvous-2026-12-27.md): QUIC NAT assist, LE IP certs, 50 ms buckets, Peak EWMA, dual-relay failover. |
 | Policy before lookup, refusals, one use, expiry and attempt counts | Specified in [§11.12](../peerdrop-v2.md#1112-meeting-by-code-across-networks-x-rendezvous), and tested on one computer with the Python client and the volunteer of `peerdrop relay run --rendezvous`. |
-| Experiment, schema and fixtures | Built for the public ring. The client in the Rust library and the command, and the private group, wait. |
+| Experiment, schema and fixtures | Built for the public ring, with clients in the Rust library and in Python. A client in the command, and the private group, wait. |
 | Fresh installs without project services on two networks, bundled security review | **Open.** No deployment or v2.0 wire change. |
 
 ## What was actually tested
