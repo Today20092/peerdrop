@@ -10,18 +10,18 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use wire::{CONTROL, DRIVE};
 
 async fn local() -> (Network, SwarmHandle) {
+    let (net, node) = local_default().await;
+    (net.search_for(Duration::from_secs(12)), node)
+}
+
+async fn local_default() -> (Network, SwarmHandle) {
     let mut config = SwarmConfig::default();
     config.dht.dht.host = Ipv4Addr::LOCALHOST.to_string();
     config.dht.dht.firewalled = false;
     config.dht.dht.ephemeral = Some(false);
     let (_, node, _) = peeroxide::spawn(config).await.unwrap();
     let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, node.dht().local_port().await.unwrap());
-    (
-        Network::default()
-            .bootstrap(vec![addr])
-            .search_for(Duration::from_secs(12)),
-        node,
-    )
+    (Network::default().bootstrap(vec![addr]), node)
 }
 
 fn file(size: usize) -> Outgoing {
@@ -108,6 +108,30 @@ async fn refused_before_open() {
         Some(Error::Declined(DeclineReason::UserDeclined))
     );
     assert_eq!(sent.unwrap().items[0].end, SendEnd::NotDelivered);
+}
+
+#[tokio::test]
+async fn host_still_accepts_after_a_minute() {
+    let (hosting, _node) = local_default().await;
+    let net = hosting.clone().search_for(Duration::from_secs(12));
+    let code = Code::generate();
+    let (_dir, folder) = folder();
+    let host = |o: Offer| {
+        let dest = folder.delivery("test", &o.id);
+        async move { Ok(Accepted::new(Box::new(dest), Cancel::never())) }
+    };
+    let (sent, received) = tokio::join!(
+        biased;
+        hosting.send(&code, vec![file(1)], Cancel::never(), Events::default()),
+        async {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(61)).await;
+            tokio::time::resume();
+            net.receive(&code, &host, Cancel::never()).await
+        }
+    );
+    assert_eq!(sent.unwrap().items[0].end, SendEnd::Received);
+    assert!(received.unwrap().items[0].arrived());
 }
 
 #[tokio::test]

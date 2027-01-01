@@ -21,8 +21,11 @@ use std::{
 };
 use tokio::time::{sleep, timeout};
 
+const HOST_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
+const JOIN_LIMIT: Duration = Duration::from_secs(60);
+
 /// Discovery settings. Creating these does no I/O. Defaults to the public
-/// HyperDHT bootstrap nodes and 60 seconds to find a peer proving the code.
+/// HyperDHT bootstrap nodes with up to 24 hours to host or 60 seconds to join.
 #[derive(Clone)]
 pub struct Network {
     bootstrap: Option<Vec<SocketAddrV4>>,
@@ -33,7 +36,7 @@ impl Default for Network {
     fn default() -> Self {
         Self {
             bootstrap: None,
-            search: Duration::from_secs(60),
+            search: HOST_LIMIT,
         }
     }
 }
@@ -75,7 +78,7 @@ impl Network {
     /// Shorten the search, including bootstrap and authentication.
     #[must_use]
     pub fn search_for(mut self, limit: Duration) -> Self {
-        self.search = limit.min(Duration::from_secs(60));
+        self.search = limit.min(HOST_LIMIT);
         self
     }
 
@@ -154,7 +157,12 @@ impl Network {
                 sleep(Duration::from_secs(1)).await;
             }
         };
-        match wait(cancel, self.search, work).await {
+        let limit = if hosting {
+            self.search
+        } else {
+            self.search.min(JOIN_LIMIT)
+        };
+        match wait(cancel, limit, work).await {
             Err(Error::Timeout) => Err(Error::NoDirectPath),
             result => result,
         }
