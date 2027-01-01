@@ -13,7 +13,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use n0_future::boxed::BoxFuture;
 use peerdrop::link::Mode;
@@ -69,10 +69,30 @@ impl Machine {
         self.serve_on(&[&["--local"], args].concat())
     }
 
+    /// A receiver that ran before gets its port back, as links hold it. Another
+    /// test can have taken it, and then `serve` starts on a new one.
     fn serve_on(&self, args: &[&str]) -> Serve {
-        let mut serve = self.stream(&[&["serve"], args].concat());
-        serve.ready = serve.until("ready");
-        serve
+        let port = || std::fs::read_to_string(self.path("home/port")).ok();
+        let before = port().filter(|_| !args.contains(&"--port"));
+        let begun = Instant::now();
+        loop {
+            let mut serve = self.stream(&[&["serve"], args].concat());
+            serve.ready = serve.until("ready");
+            let (Some(before), Some(now)) = (&before, port()) else {
+                return serve;
+            };
+            if *before == now {
+                return serve;
+            }
+            drop(serve);
+            let why = "the receiver did not get its port back";
+            assert!(
+                begun.elapsed() < SOON / 3,
+                "{why}: {before} before, {now} now"
+            );
+            std::fs::write(self.path("home/port"), before).unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+        }
     }
 
     /// A command that prints one line for each event.
@@ -851,12 +871,12 @@ fn retries_of_a_file_in_ranges_go_on_though_its_digest_takes_long() {
         retry.env("PEERDROP_TEST_RETRY_DIGEST_MS", "0");
         ended(&retry.output().unwrap())
     };
-    // This one gets little more. If it started again, little would be there.
+    // This one sends 2 MB and a little. If it started again, no more would be there.
     let (_, reply) = retry(&["--max-rate", "1M", "--timeout", "2s"]);
     assert_eq!(reply["reason"], "timeout", "{reply}");
     let (code, reply) = retry(&[]);
     assert_eq!(code, 0, "{reply}");
-    assert!(reply["resumed_bytes"].as_u64() > Some(8_000_000), "{reply}");
+    assert!(reply["resumed_bytes"].as_u64() > Some(4_000_000), "{reply}");
     assert!(std::fs::read(a.path("inbox/big")).unwrap() == noise(60_000_000));
     assert!(!b.path("home/say/digests-big").exists());
 }

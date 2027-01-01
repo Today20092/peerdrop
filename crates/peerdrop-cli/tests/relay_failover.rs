@@ -119,7 +119,7 @@ async fn try_send(attempts: &str, mib: u64) -> Option<Sent> {
     // A stranger without a token would wait 6 s for a local path (§9.1).
     let token = Token::new(Grant::Push(".".into()), Policy::AutoAccept);
     host.state.issue(&token).unwrap();
-    let mut link = loop {
+    let link = loop {
         let link = node.link(Mode::Push, Some(token.secret.clone())).await;
         if link.relays.first() == Some(&first.url) {
             break link;
@@ -127,8 +127,7 @@ async fn try_send(attempts: &str, mib: u64) -> Option<Sent> {
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     other.set(Way::Open);
-    // Only a receiver with relays of volunteers names a second one itself.
-    link.relays.push(other.url.clone());
+    assert_eq!(link.relays, [first.url.clone(), other.url.clone()]);
     let serving = tokio::spawn({
         let (node, host) = (node.clone(), host.clone());
         async move { node.serve(host).await }
