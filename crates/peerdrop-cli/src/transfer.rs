@@ -531,6 +531,9 @@ fn previewed(home: &Home, mut record: Record) -> Result<Reply> {
         .unwrap_or_default();
     let reply = Reply::ok(json!({ "state": "previewed", "peer": peer }));
     let reply = reply.with("protocol", u8::from(record.protocol));
+    if record.ended_by_person().is_some() {
+        return Ok(reply.with("id", record.id));
+    }
     Ok(reply.recover(&record.id, record.recovery()))
 }
 
@@ -668,12 +671,14 @@ async fn ask_receiver(home: &Home, record: &Record) -> Result<Answer> {
 /// Asks the receiver what became of a delivery, and sends nothing.
 async fn check_once(home: &Home, id: &str) -> Result<Reply> {
     let mut record = home.find(id)?;
-    let reply = |exit, state: &str| Reply::new(exit, json!({ "id": id, "state": state }));
-    // Only a person may ask again after one of these.
-    let ended = (record.outcome.clone())
-        .filter(|o| matches!(o.as_str(), "user_declined" | "no_answer" | "cancelled"));
-    let retry = |reply: Reply| match &ended {
-        Some(outcome) => reply.with("last_problem", outcome.as_str()),
+    let ended = record.ended_by_person().map(str::to_owned);
+    let explain = |reply: Reply| match &ended {
+        Some(problem) if reply.exit != Exit::Ok => reply.with("last_problem", problem.as_str()),
+        _ => reply,
+    };
+    let reply = |exit, state: &str| explain(Reply::new(exit, json!({ "id": id, "state": state })));
+    let retry = |reply: Reply| match ended {
+        Some(_) => reply,
         None => reply.recover(id, Recovery::Retry),
     };
     if record.outcome.as_deref() == Some("arrived") {
@@ -690,7 +695,7 @@ async fn check_once(home: &Home, id: &str) -> Result<Reply> {
         }
         return Ok(retry(reply(Exit::Partial, "not_arrived")));
     }
-    let answer = ask_receiver(home, &record).await;
+    let answer = ask_receiver(home, &record).await.map_err(explain);
     let answer = answer.map_err(|failed| match failed.exit {
         Exit::Unreachable => failed.recover(id, Recovery::Check),
         _ => failed.with("id", id),
@@ -703,6 +708,7 @@ async fn check_once(home: &Home, id: &str) -> Result<Reply> {
                 .all(|(_, status, _)| matches!(*status, "saved" | "received"))
             {
                 record.outcome = Some("arrived".into());
+                record.last_problem = None;
                 record.skipped = 0;
                 home.save(&record)?;
                 home.take_word("sent", id)?;
@@ -1733,13 +1739,19 @@ fn finish(
         _ => reply.reason().unwrap_or("failed"),
     };
     record.outcome = Some(outcome.to_owned());
+    record.last_problem = reply
+        .get("last_problem")
+        .and_then(|problem| problem.as_str())
+        .map(str::to_owned);
     record.skipped = reply
         .get("items")
         .and_then(|items| items["counts"]["skipped"].as_u64())
         .unwrap_or(0);
     let reply = match reply.exit {
         Exit::Partial if record.skipped > 0 => reply.with("message", REVIEW_SELECTION),
-        Exit::Unconfirmed | Exit::Unreachable if record.skipped > 0 => {
+        Exit::Unconfirmed | Exit::Unreachable
+            if record.skipped > 0 || record.ended_by_person().is_some() =>
+        {
             reply.recover(id, Recovery::Check)
         }
         Exit::Unconfirmed | Exit::Partial | Exit::Unreachable => {
@@ -2207,6 +2219,7 @@ impl Record {
             saved: Vec::new(),
             delivery: None,
             outcome: None,
+            last_problem: None,
             skipped: 0,
             extra: serde_json::Map::new(),
         }
@@ -2214,6 +2227,14 @@ impl Record {
 
     fn repeatable(&self) -> bool {
         !self.once
+    }
+
+    fn ended_by_person(&self) -> Option<&str> {
+        let problem = match self.outcome.as_deref() {
+            Some("unconfirmed") => self.last_problem.as_deref(),
+            other => other,
+        };
+        problem.filter(|p| matches!(*p, "user_declined" | "no_answer" | "cancelled"))
     }
 
     fn labels(&mut self, omit: bool) -> Result<()> {

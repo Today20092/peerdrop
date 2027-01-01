@@ -1180,6 +1180,10 @@ fn a_cancel_without_a_receipt_leaves_a_whole_file_unconfirmed() {
     let (code, reply) = ended(&sending.wait_with_output().unwrap());
     assert_eq!((code, &reply["reason"]), (4, &"unconfirmed".into()));
     assert_eq!(reply["last_problem"], "cancelled", "{reply}");
+    assert_eq!(reply["recovery"], "check");
+    let (_, checked) = b.run(&["check", "t"]);
+    assert_eq!(checked["last_problem"], "cancelled");
+    assert_ne!(checked["recovery"], "retry");
     runtime.block_on(node.close());
 }
 
@@ -1513,6 +1517,9 @@ fn a_transfer_is_cancelled_from_another_process_on_either_side() {
             (7, &"cancelled".into()),
             "{reply}"
         );
+        let (_, checked) = b.run(&["check", "c"]);
+        assert_eq!(checked["last_problem"], "cancelled");
+        assert!(checked.get("recovery").is_none());
         assert!(names(&a.path("inbox")).is_empty());
     }
 }
@@ -3241,11 +3248,8 @@ fn nothing_tells_to_retry_what_a_person_ended() {
         ("no", &a, "decline", 3, "user_declined"),
         ("stop", &b, "cancel", 7, "cancelled"),
     ] {
-        let sending = b
-            .command(&["send", "a.txt", "--to", "peer.link", "--local", "--id", id])
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let send = ["send", "a.txt", "--to", "peer.link", "--local", "--id", id];
+        let sending = b.command(&send).stdout(Stdio::piped()).spawn().unwrap();
         let asked = serve.until("asked");
         let named = if word == "decline" {
             asked["id"].as_str().unwrap()
@@ -3259,7 +3263,9 @@ fn nothing_tells_to_retry_what_a_person_ended() {
         let (code, checked) = b.run(&["check", id]);
         assert_eq!((code, &checked["state"]), (4, &"unknown".into()));
         assert_eq!(checked["last_problem"], reason);
-        for reply in [&sent, &listed, &checked] {
+        let (code, preview) = b.run(&[&send[..], &["--dry-run"]].concat());
+        assert_eq!(code, 0);
+        for reply in [&sent, &listed, &checked, &preview] {
             assert_eq!(reply["id"], id, "{reply}");
             for field in ["recovery", "next", "next_steps"] {
                 assert!(reply.get(field).is_none(), "{field}: {reply}");
