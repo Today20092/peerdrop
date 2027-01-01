@@ -251,7 +251,7 @@ one id again and again to pass the daily limits.
 | Peer | The lock |
 | --- | --- |
 | Rust | `State::alone` is a mutex. It takes the file lock of `Storage::exclusive` as well (`flock` or `LockFileEx` on `lock` in the state folder) in a build with `unstable-hold` or `unstable-receive-grants`. That one says "locked" also on a drive without locks, so a grant takes a second lock, `grants.lock`, which fails there. A storage without `Storage::directory` has no grants. A delivery that runs holds `running-PEER-N.lock`. An offer or a running delivery waits 10 seconds for both locks. Then the person is asked, or the delivery stops. One look at a time waits there, so offers that were given up do not use up the threads for files. A person's own change, such as a revoke, waits for as long as another program holds the lock, unless the app set a limit with `Files::wait_at_most`. The command gives up after 10 seconds, and then nothing was changed |
-| Python | `Records` holds `records.lock` for each step, between threads and processes. It gives up after 10 seconds, and then the person is asked |
+| Python | `Records` holds `records.lock` for each grant decision or write, between threads and processes. If a grant decision cannot get the lock in 10 seconds, the person is asked. A single pairing record can be read without the lock. On Windows, if the peers folder exists, each such read first waits up to 10 seconds for the lock so a writer can replace the file |
 
 ### G6. While it runs
 

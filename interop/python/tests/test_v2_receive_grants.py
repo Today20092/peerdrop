@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 from peerdrop_py import peer as peer_module
-from peerdrop_py.v2 import bao, receive, route, trust
+from peerdrop_py.v2 import bao, code, receive, route, trust
 from peerdrop_py.v2.pull import fetch
 from peerdrop_py.v2.send import push
 from test_peer import run, statuses
@@ -868,3 +868,101 @@ def test_it_saves_through_the_folder_that_it_opened(tmp_path):
         assert [f.name for f in moved.iterdir()] == ["a.txt"] and not list(path.iterdir())
     finally:
         folder.close()
+
+
+@pytest.mark.parametrize("on", [True, False])
+@pytest.mark.parametrize("end", ["revoke", "unpair"])
+def test_a_kept_lock_asks_the_person(tmp_path, monkeypatch, on, end):
+    """Another program keeps the lock of the store (G5). What the person ends meanwhile waits for it, and
+    counts from then on."""
+
+    async def go():
+        async with granted(tmp_path) as (host, guest):
+            host.peer.receive_grants = on
+            held = code.claim(host.grants.lock.file)
+            assert held is not None
+            try:
+                with monkeypatch.context() as short:
+                    short.setattr(code, "PATIENCE", 0.2)
+                    assert statuses(await push(guest.peer, host.link, [source(tmp_path)])) == {"saved"}
+                    assert why(host) == ["unreadable" if on else None] and len(host.files()) == 1
+                act = host.grants.revoke if end == "revoke" else host.peer.trust.unpair
+                ending = asyncio.create_task(asyncio.to_thread(act, guest.peer.id))
+                await asyncio.sleep(0.2)
+                assert not ending.done()
+            finally:
+                code.release(held)
+            await ending
+            out = await push(guest.peer, host.link, [source(tmp_path, "b.txt")])
+            if end == "revoke":
+                assert statuses(out) == {"saved"} and why(host)[1:] == ["revoked" if on else None]
+            else:
+                assert out["declined"] == "unauthorized" and len(host.asked) == 1
+            assert not dropped(host)
+
+    run(go())
+
+
+@pytest.mark.parametrize(
+    "damage", ["{", "{}", "null", "[]", {"trust": "friend"}, {"peer": "ab" * 32}, {"paired": None}, {"revoked": 1}]
+)
+def test_a_pairing_that_cannot_be_read_lets_nobody_in(tmp_path, damage):
+    async def go():
+        async with granted(tmp_path) as (host, guest):
+            guest.peer.attempts = 1
+            trusted, peer = host.peer.trust, guest.peer.id
+            if isinstance(damage, dict):
+                trusted._write(peer, trusted.paired(peer) | damage)
+            else:
+                (trusted.folder / f"{peer}.json").write_text(damage, "utf-8")
+            for look in trusted.paired, trusted.revoked:
+                with pytest.raises(ValueError):
+                    look(peer)
+            out = await push(guest.peer, host.link, [source(tmp_path)])
+            assert statuses(out) == {"not_delivered"}
+            assert not host.asked and not dropped(host) and not host.files()
+
+    run(go())
+
+
+def test_no_peer_folder_needs_no_windows_lock(tmp_path, monkeypatch):
+    monkeypatch.setattr(code, "OPEN_FILES_STAY", True)
+    trusted = trust.Trust(tmp_path / "state")
+    assert trusted.paired("ab" * 32) is None
+    assert not trusted.lock.file.exists()
+
+
+def test_a_file_that_is_open_elsewhere_is_tried_again(store, monkeypatch):
+    """Windows replaces no file while somebody reads it, and lets nobody read one that is replaced."""
+    grants, peer = store
+    trusted, left = grants.trust, [3]
+
+    def busy(do):
+        def first(*args, **kwargs):
+            if left[0]:
+                left[0] -= 1
+                raise PermissionError("another program has it open")
+            return do(*args, **kwargs)
+
+        return first
+
+    monkeypatch.setattr(code, "OPEN_FILES_STAY", True)
+    monkeypatch.setattr(code, "PATIENCE", 0.1)
+    monkeypatch.setattr(code, "BRIEF", 0.3)
+    with monkeypatch.context() as reading:
+        reading.setattr(Path, "read_text", busy(Path.read_text))
+        held = code.claim(trusted.lock.file)
+        assert held is not None
+        try:
+            assert trusted.paired(peer)["label"] == "phone"
+            left[0] = 10**9  # an error, and not "no record"
+            for look in trusted.paired, trusted.revoked:
+                with pytest.raises(PermissionError):
+                    look(peer)
+        finally:
+            code.release(held)
+    left[0] = 3
+    with monkeypatch.context() as writing:
+        writing.setattr(os, "replace", busy(os.replace))
+        assert trusted.unpair(peer)
+    assert trusted.revoked(peer)

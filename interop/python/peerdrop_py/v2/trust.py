@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from .. import rules
+from . import code
 from .code import Records, _try_lock, _unlock, whole
 from .holding import Holding
 from .identity import _shown, fingerprint
@@ -60,12 +61,36 @@ class Trust(Records):
     def peer(self, id: str) -> dict | None:
         return self._read(id)
 
+    def _seen(self, id: str) -> dict | None:
+        """One record as it is now, also while another program keeps the lock. That is enough to look:
+        `_write` puts a whole record in place in one step. Whoever decides with other records, or writes,
+        holds the lock around all of it. None: there is no record. One that cannot be read raises."""
+
+        def read():
+            try:
+                found = json.loads((self.folder / f"{id}.json").read_text("utf-8"))
+            except FileNotFoundError:
+                return None
+            _check(isinstance(found, dict) and found.get("peer") == id)
+            _check(type(found.get("paired")) in (int, float))
+            if found.get("trust") == "paired":
+                _check("revoked" in found and found["revoked"] is None)
+            else:
+                _check(found.get("trust") == "revoked" and type(found.get("revoked")) in (int, float))
+            return found
+
+        if code.OPEN_FILES_STAY and self.folder.is_dir():  # take turns with a writer if possible
+            with suppress(BlockingIOError, PermissionError), self.lock:
+                return read()
+        return code.patient(read)
+
     def paired(self, id: str) -> dict | None:
-        record = self._read(id)
+        record = self._seen(id)
         return record if record and record["trust"] == "paired" else None
 
     def revoked(self, id: str) -> bool:
-        return bool(self._read(id)) and not self.paired(id)
+        record = self._seen(id)
+        return bool(record) and record["trust"] == "revoked"
 
     def link(self, id: str) -> Link:
         """Where a paired peer was last. Dialling it reaches this key or nobody."""

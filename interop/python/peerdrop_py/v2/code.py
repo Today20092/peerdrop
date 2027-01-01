@@ -23,6 +23,8 @@ SLOTS = range(1, 1000)
 GUESSES = 3  # how often one code can be tried, whoever does it
 LONGEST = 60 * 60  # seconds that a code works at most
 PATIENCE = 10  # seconds that a step waits for one of another process
+OPEN_FILES_STAY = os.name == "nt"  # whether nobody can replace a file while somebody reads it
+BRIEF = 1  # seconds to try again where that is in the way
 REMEMBER = 24 * 60 * 60  # seconds a joiner remembers what it tried: longer than any code works
 
 
@@ -165,6 +167,18 @@ def whole(step):
     return locked
 
 
+def patient(step):
+    """Runs `step` again for a moment while another program has its file open, on Windows."""
+    until = monotonic() + BRIEF
+    while True:
+        try:
+            return step()
+        except PermissionError:
+            if not OPEN_FILES_STAY or monotonic() >= until:
+                raise
+        sleep(0.005)
+
+
 class Records:
     """Small records of one home, a file each. Whoever changes one after reading it does so in a step
     that is `whole`."""
@@ -194,7 +208,7 @@ class Records:
             json.dump(record, f)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(temporary, file)
+        patient(lambda: os.replace(temporary, file))  # `Trust` also reads without the lock
         if os.name == "posix":
             folder = os.open(self.folder, os.O_RDONLY)
             try:
