@@ -6,7 +6,7 @@ Take the one that fits your job. The website shows the first three groups at [/d
 
 - [Commands](commands.md): install it, send, fetch, receive, recover, and give it to an agent
 - [Connect to Waft](protocol/README.md): exchange files with the Waft app
-- [Threat model](threat-model.md) explains who can see a transfer, where secrets live and how OS key storage could work
+- [Threat model](threat-model.md) explains who can see a transfer, where secrets live and how the optional OS key storage works
 - [Report a bug](report-a-bug.md): without names or secrets
 
 ## Build with it
@@ -38,7 +38,7 @@ To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SK
 - [Versions and releases](versioning.md): what may change, and how to publish
 - [Extensions](extensions.md): how an `x-` capability becomes part of PeerDrop
 - Drafts of extensions: [content reuse](protocol/extensions/x-content-reuse.md), [striped transfers](protocol/extensions/x-striped.md), [WebRTC](protocol/extensions/x-webrtc.md), [local connections without iroh](protocol/extensions/lan-bindings.md), [straight from the browser](protocol/extensions/rtc-binding.md)
-- [Receive grants](protocol/extensions/receive-grants.md): rules for a paired device that may leave files without a question. Not built
+- [Receive grants](protocol/extensions/receive-grants.md): rules for a paired device that may leave files without a question. An experiment in the Rust library, off by default
 
 ## Evidence
 

@@ -14,7 +14,7 @@ use super::fetch::{Fetches, Next, work};
 use super::frame::{HASHING, data_deadline};
 use super::progress::{Board, Told};
 use super::ranges::GROUP;
-use super::route::{Ours, lost, why_closed};
+use super::route::{Ours, PathKind, lost, why_closed};
 use super::send::CROSSING;
 use super::session::{Control, Quiet, Stall};
 use super::streams::{Arrived, Streams};
@@ -52,6 +52,8 @@ pub(crate) struct Run<'a> {
     /// An earlier attempt at this delivery is remembered, so what it left is
     /// this sender's, for this target.
     pub(crate) resume: bool,
+    /// File bytes come over the local network alone.
+    pub(crate) local: bool,
     pub(crate) cancel: Cancel,
     pub(crate) events: Events,
 }
@@ -330,11 +332,11 @@ impl<'a> Run<'a> {
         let can_pause = self.negotiated.has(capability::PAUSE);
         let hashed = waiting.values().filter(|plan| plan.offset > 0);
         let mut told = Told::of(hashed.map(|plan| (plan.item.id.clone(), Some(plan.offset))));
-        let (conn, routes) = (self.conn, self.negotiated.routes());
+        let (conn, routes, local) = (self.conn, self.negotiated.routes(), self.local);
         let lost = lost(
             conn,
             self.ours,
-            |path| routes.payload_on(path),
+            |path| routes.payload_on(path) && (!local || path == PathKind::LanDirect),
             can_pause.then_some(routes),
         );
         tokio::pin!(lost);

@@ -1,0 +1,10 @@
+{
+  "date": "2027-01-01",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Fewer duplicate files after a clock change",
+      "detail": "After you set the clock back, PeerDrop now keeps recent delivery records ahead of those dated in the future. This helps it recognize a retry and avoid saving a second copy."
+    }
+  ]
+}

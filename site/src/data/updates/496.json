@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-31",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "A transfer recovers after your computer paused",
+      "detail": "If the sending program stood still for some seconds just after the start, the transfer could stay very slow until the end. It is now back at full speed within about 10 seconds."
+    }
+  ]
+}

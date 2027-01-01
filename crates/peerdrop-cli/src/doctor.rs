@@ -61,6 +61,18 @@ const NO_MULTICAST: Problem = (
     None,
 );
 
+/// All of them, for `describe --reason`.
+pub const PROBLEMS: [Problem; 8] = [
+    NOT_PRIVATE,
+    NOT_READABLE,
+    STATE_NOT_READABLE,
+    NOT_SERVING,
+    NO_NETWORK,
+    NOT_STARTED,
+    NO_RELAY,
+    NO_MULTICAST,
+];
+
 pub async fn doctor(home: &Home, network: &Network) -> Result<Reply> {
     let mut problems = Vec::new();
     let mut find = |found: bool, problem: Problem| {
@@ -92,7 +104,7 @@ pub async fn doctor(home: &Home, network: &Network) -> Result<Reply> {
     let private = (secrets.iter()).all(|p| owner_only::is_private(p).unwrap_or(false));
     find(!private, NOT_PRIVATE);
     find(usable > 0 && !serving, NOT_SERVING);
-    let at_home = Facts::from([
+    let mut at_home = Facts::from([
         ("private", private.into()),
         ("serving", serving.into()),
         ("waiting_offers", waiting.into()),
@@ -101,6 +113,9 @@ pub async fn doctor(home: &Home, network: &Network) -> Result<Reply> {
         ("paired_devices", paired.into()),
         ("transfers", records.len().into()),
     ]);
+    if home.key_in_store() {
+        at_home.insert("key_store", "system".into());
+    }
 
     let mut net = trace::network(network);
     // With a key of its own, as this machine's peer may run now.

@@ -23,7 +23,7 @@ use peerdrop::{
     Accepted, Canceller, Destination, Folder, FolderDelivery, FolderOptions, Host, Incoming,
     ItemWriter, Node, NodeOptions, ReceiveReport, SendOptions, SourceReader, owner_only,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use servers::PrivateServers;
 use tokio::sync::watch;
 
@@ -825,12 +825,13 @@ fn a_send_whose_receiver_dies_goes_on_later() {
     assert!(std::fs::read(a.path("inbox/big")).unwrap() == noise(60_000_000));
 }
 
-/// A send of `big` in ranges, at 20 MB a second. No later attempt gets time for
-/// a quick digest, as if the file took longer than that to read.
+/// A send of `big` in ranges, at 10 MB a second: 6 s, so that a busy computer
+/// still ends a send of 2 s in the middle of it (#531). No later attempt gets time
+/// for a quick digest, as if the file took longer than that to read.
 fn in_ranges(b: &Machine, args: &[&str]) -> Command {
     std::fs::write(b.path("big"), noise(60_000_000)).unwrap();
     let send = ["send", "big", "--to", "peer.link", "--local", "--id", "big"];
-    let ranges = ["--experimental-ranges", "--max-rate", "20M"];
+    let ranges = ["--experimental-ranges", "--max-rate", "10M"];
     let mut command = b.command(&[&send[..], &ranges, args].concat());
     command.env("PEERDROP_TEST_RETRY_DIGEST_MS", "0");
     command
@@ -2614,6 +2615,23 @@ fn doctor_names_damaged_state_and_shows_none_of_it() {
 }
 
 #[test]
+fn doctor_says_what_to_do_about_a_damaged_key_and_not_where_it_is() {
+    let a = Machine::new();
+    assert_eq!(a.run(&["id"]).0, 0);
+    std::fs::write(a.path("home/key"), "").unwrap();
+    let (code, reply) = a.run(&["doctor", "--local"]);
+    assert_eq!((code, &reply["reason"]), (1, &"io".into()), "{reply}");
+    let message = reply["message"].as_str().unwrap();
+    for part in ["`key`", "has not moved", "full backup", "new home", "pair"] {
+        assert!(message.contains(part), "{reply}");
+    }
+    let home = a.path("home").display().to_string();
+    assert!(!message.contains(&home), "{reply}");
+    // Nothing made another identity.
+    assert_eq!(std::fs::read(a.path("home/key")).unwrap(), b"");
+}
+
+#[test]
 fn a_record_of_a_newer_version_is_kept_and_never_sent_again() {
     let (a, b) = (Machine::new(), Machine::new());
     let _serve = a.serve(&["--inbox", "inbox"]);
@@ -2836,6 +2854,54 @@ fn a_home_of_an_earlier_version_becomes_private() {
     }
     // The folder was there before, with things of the user's own in it.
     assert!(!owner_only::is_private(&a.path("home/mine")).unwrap());
+}
+
+/// Where a home keeps its key: `keys move` waits until nothing runs, and the
+/// lock of a process that died is gone with it.
+#[test]
+fn a_move_of_the_key_waits_for_a_running_receiver() {
+    let a = Machine::new();
+    assert_eq!(a.run(&["keys", "status"]).1["store"], "files");
+    let mut serve = a.serve(&[]);
+    // Beside it, as ever.
+    assert_eq!(a.run(&["id"]).1["serving"], true);
+    let (code, asked) = a.run(&["keys", "move", "--to", "system"]);
+    assert_eq!((code, &asked["reason"]), (1, &"backup_first".into()));
+    assert_eq!(asked["next_steps"][0]["needs"], json!(["approval"]));
+    // It looks for others before it asks the system's store for anything.
+    let (code, refused) = a.run(&["keys", "move", "--to", "system", "--accept-no-backup"]);
+    assert_eq!((code, &refused["reason"]), (1, &"home_in_use".into()));
+    serve.child.kill().unwrap();
+    serve.child.wait().unwrap();
+    let (code, moved) = a.run(&["keys", "move", "--to", "files"]);
+    assert_eq!((code, &moved["moved"]), (0, &0.into()), "{moved}");
+}
+
+/// No command goes on without the key, and none makes another one.
+#[test]
+fn a_home_whose_key_is_not_in_the_store_stops_every_command() {
+    let a = Machine::new();
+    let peer = a.run(&["id"]).1["peer"].clone();
+    let entry = peerdrop::token::new_id();
+    let gone = json!({ "store": "system", "entry": entry, "peer": peer, "folder": "x" });
+    std::fs::write(a.path("home/key"), gone.to_string()).unwrap();
+    for args in [
+        &["id"][..],
+        &["token", "list"],
+        &["list"],
+        &["serve", "--local"],
+        &["doctor", "--local"],
+        &["keys", "status"],
+        &["keys", "move", "--to", "files"],
+    ] {
+        let (code, reply) = a.run(args);
+        let reason = reply["reason"].as_str().unwrap();
+        // A computer without a store cannot say that the key is missing.
+        let known = ["key_missing", "key_store_unavailable", "key_store_locked"];
+        assert!(code == 1 && known.contains(&reason), "{args:?}: {reply}");
+    }
+    let key = std::fs::read_to_string(a.path("home/key")).unwrap();
+    assert_eq!(key, gone.to_string());
 }
 
 #[test]
@@ -3281,6 +3347,53 @@ fn nothing_tells_to_retry_what_a_person_ended() {
     let asked = serve.until("asked");
     assert_eq!(a.run(&["approve", asked["id"].as_str().unwrap()]).0, 0);
     assert_eq!(ended(&retrying.wait_with_output().unwrap()).0, 0);
+}
+
+/// An app may read the link and close the pipe, and `| head -1` does the same.
+#[test]
+fn a_reader_that_is_gone_stops_no_transfer() {
+    let (a, b) = (Machine::new(), Machine::new());
+    std::fs::write(b.path("a.txt"), "x").unwrap();
+    let gone = |machine: &Machine, args: &[&str], lines: usize| {
+        let mut command = machine.command(args);
+        let mut child = (command.stdout(Stdio::piped()).stderr(Stdio::piped()))
+            .spawn()
+            .unwrap();
+        drop(child.stderr.take());
+        let out = std::io::BufReader::new(child.stdout.take().unwrap());
+        assert_eq!(std::io::BufRead::lines(out).take(lines).count(), lines);
+        child
+    };
+    let mut serve = gone(&a, &["serve", "--local"], 1);
+    link(&a, &b, &["--into", "inbox"]);
+    let send = ["send", "a.txt", "--to", "peer.link", "--local"];
+    let codes = [0, 1].map(|_| gone(&b, &send, 0).wait().unwrap().code());
+    let serving = serve.try_wait().unwrap().is_none();
+    // Before a check fails, or it would run on.
+    let _ = serve.kill();
+    serve.wait().unwrap();
+    assert_eq!((codes, serving), ([Some(0); 2], true));
+    assert_eq!(names(&a.path("inbox")), ["a (2).txt", "a.txt"]);
+}
+
+#[test]
+fn the_last_line_of_once_says_why_it_failed() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let mut serve = a.serve(&["--once"]);
+    std::fs::write(b.path("big"), vec![7; 20_000_000]).unwrap();
+    link(&a, &b, &["--into", "inbox"]);
+    let send = ["send", "big", "--to", "peer.link", "--local"];
+    let mut sending = b
+        .command(&[&send[..], &["--id", "one", "--max-rate", "1M"]].concat())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    serve.until("receiving");
+    assert_eq!(b.run(&["cancel", "one"]).0, 0);
+    let reason = serve.until("received")["reason"].clone();
+    assert_eq!(reason, "cancelled");
+    assert_eq!(serve.until("stopped")["reason"], reason);
+    sending.wait().unwrap();
 }
 
 #[test]
@@ -4132,14 +4245,57 @@ fn a_wrong_command_line_says_in_fields_what_is_wrong() {
     let (_, reply) = a.run(&["describe", "send"]);
     assert_eq!(reply["commands"].as_array().unwrap().len(), 1);
     let (_, brief) = a.run(&["describe", "--brief"]);
-    assert!(brief.to_string().len() < 5_000, "{brief}");
+    assert!(brief.to_string().len() < 5_500, "{brief}");
     assert_eq!(brief["commands"][0]["effect"], "write");
     let (code, reply) = a.run(&["describe", "--reason", "token_expired"]);
     assert_eq!(code, 0, "{reply}");
+    assert_eq!(reply["explained"]["exit"], 3);
     let what = reply["explained"]["do"].as_str().unwrap();
     assert!(what.contains("new link"), "{reply}");
     let (_, reply) = a.run(&["describe", "--reason", "token_expird"]);
     assert_eq!(reply["closest"], "token_expired");
+    // Both this program and the other peer can be busy.
+    let (_, reply) = a.run(&["describe", "--reason", "busy"]);
+    let when = reply["explained"]["when"].as_str().unwrap();
+    for meaning in ["running already", "the peer is busy", "answering", "relay"] {
+        assert!(when.contains(meaning), "{when}");
+    }
+    for elsewhere in [
+        "no_relay",
+        "renamed",
+        "not_received",
+        "hash_mismatch",
+        "not_saved",
+    ] {
+        let (code, reply) = a.run(&["describe", "--reason", elsewhere]);
+        assert_eq!(code, 0, "{reply}");
+        assert_eq!(reply["explained"]["reason"], elsewhere);
+    }
+}
+
+#[test]
+fn a_usage_error_still_answers_when_stderr_is_closed() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = Machine::new()
+        .command(&["sned"])
+        .stderr(writer)
+        .output()
+        .unwrap();
+    let (code, reply) = ended(&output);
+    assert_eq!(code, 2);
+    assert_eq!(reply["reason"], "usage");
+}
+
+#[test]
+fn a_wrong_argument_that_is_not_unicode_gets_an_answer() {
+    #[cfg(windows)]
+    let odd: std::ffi::OsString = std::os::windows::ffi::OsStringExt::from_wide(&[0xdcff]);
+    #[cfg(unix)]
+    let odd: std::ffi::OsString = std::os::unix::ffi::OsStringExt::from_vec(vec![0xff]);
+    let a = Machine::new();
+    let (code, reply) = ended(&a.command(&["check"]).arg(odd).output().unwrap());
+    assert_eq!((code, &reply["reason"]), (2, &"usage".into()), "{reply}");
 }
 
 #[test]

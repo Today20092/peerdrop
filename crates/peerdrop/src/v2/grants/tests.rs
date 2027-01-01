@@ -10,7 +10,9 @@ use super::*;
 use crate::delivery::{Key, Side};
 use crate::link::{Link, Mode};
 use crate::state::{Files, Storage};
-use crate::v2::TextIntent;
+use crate::v2::limits::Limits;
+use crate::v2::serve::Applies;
+use crate::wire::{ItemResult, Status};
 
 const NOW: u64 = 1_798_700_000_000;
 const PAIRED: u64 = 1_798_000_000_000;
@@ -104,7 +106,7 @@ fn open(dir: &Path, locks: bool) -> Arc<State> {
 fn around(dir: &Path, now_ms: u64) -> Around<'static> {
     Around {
         now_ms,
-        home: Some(dir.join("me")),
+        homes: vec![dir.join("me")],
         free: &|_| Some(u64::MAX),
     }
 }
@@ -119,7 +121,6 @@ fn offer(
 ) -> Decision {
     let paired = state.peer(peer).unwrap();
     let offered = Offered {
-        on: true,
         by_pairing: true,
         paired: paired.as_ref(),
         delivery,
@@ -177,30 +178,18 @@ fn merge(base: &mut Value, change: &Value) {
     }
 }
 
+/// As the receiver sees them, with everything that it could apply.
 fn items(of: &Value) -> Vec<Item> {
-    let text = |item: &Value, key: &str| item.get(key).map(|v| v.as_str().unwrap().to_owned());
-    let all = of.as_array().unwrap().iter().map(|item| Item {
-        id: text(item, "id").unwrap(),
-        kind: match item["kind"].as_str().unwrap() {
-            "file" => ItemKind::File,
-            "dir" => ItemKind::Dir,
-            "x-symlink" => ItemKind::Link,
-            other => panic!("{other}"),
-        },
-        path: text(item, "path"),
-        size: item["size"].as_u64(),
-        modified_ms: item["modified_ms"].as_u64(),
-        blake3: text(item, "blake3"),
-        exec: item["x-exec"] == true,
-        link: text(item, "x-target"),
-        text_intent: item.get("x-text-intent").map(|_| TextIntent::Text),
-        ..Item::default()
-    });
-    all.collect()
+    let offered: Vec<super::super::offer::Item> = serde_json::from_value(of.clone()).unwrap();
+    let applies = Applies {
+        exec: true,
+        text_intent: true,
+    };
+    serve::whole(&offered, &Limits::OURS, applies)
 }
 
 /// Puts what the case says on the disk of a new computer, and asks.
-fn decide(case: &Value) -> (Value, u64, u64) {
+fn decide(case: &Value) -> (Value, u64, u64, bool, bool) {
     let locks = case["store"] != "no_lock";
     let mut place = Place::new();
     place.state = open(place.dir.path(), locks);
@@ -222,7 +211,11 @@ fn decide(case: &Value) -> (Value, u64, u64) {
         merge(&mut grant, &more);
         state.put(&grant_key(&peer), &grant).unwrap();
     }
-    let uses = json!({"last_ms": case["last_use_ms"], "uses": case["uses"]});
+    let mut uses = json!({"last_ms": case["last_use_ms"], "uses": case["uses"]});
+    for one in uses["uses"].as_array_mut().unwrap() {
+        let one = one.as_object_mut().unwrap();
+        one.entry("every").or_insert(true.into());
+    }
     state.put(&uses_key(&peer), &uses).unwrap();
     let settings = GrantSettings {
         paused: case["paused"] == true,
@@ -230,9 +223,13 @@ fn decide(case: &Value) -> (Value, u64, u64) {
         avoid: Vec::new(),
     };
     state.put(SETTINGS, &settings).unwrap();
-    if case["store"] == "failed" {
+    match case["store"].as_str().unwrap() {
         // Not JSON, so that it can be found but not read.
-        state.storage().save(&uses_key(&peer), "{").unwrap();
+        "failed" => state.storage().save(&uses_key(&peer), "{").unwrap(),
+        "no_uses" => state.storage().remove(&uses_key(&peer)).unwrap(),
+        "no_settings" => state.storage().remove(SETTINGS).unwrap(),
+        "ok" | "no_lock" => {}
+        other => panic!("{other}"),
     }
 
     let mut home = place.at("me");
@@ -246,7 +243,7 @@ fn decide(case: &Value) -> (Value, u64, u64) {
         "link" => {
             std::fs::rename(&inbox, place.at("me/old")).unwrap();
             if !link(&place.at("me/old"), &inbox) {
-                return (Value::Null, 0, 0);
+                return (Value::Null, 0, 0, true, false);
             }
         }
         "refused" => home = inbox.clone(),
@@ -271,7 +268,12 @@ fn decide(case: &Value) -> (Value, u64, u64) {
         by => {
             let key = Key::new(Side::Receiver, &peer, delivery);
             let items = items(&case["record"]["items"]);
-            drop(state.journal(&key, &peer, delivery, &items, None).unwrap());
+            let mut journal = state.journal(&key, &peer, delivery, &items, None).unwrap();
+            for id in case["record"]["saved"].as_array().into_iter().flatten() {
+                let saved = ItemResult::new(id.as_str().unwrap(), Status::Saved);
+                journal.note(&saved).unwrap();
+            }
+            drop(journal);
             let mut known = state.record(&key).unwrap().unwrap();
             known.by_grant = by == "grant";
             Some(known)
@@ -282,8 +284,7 @@ fn decide(case: &Value) -> (Value, u64, u64) {
     let paired = paired.filter(|peer| peer.trust == crate::v2::Trust::Paired);
     let still = n("still_to_write").unwrap();
     let offered = Offered {
-        on: case["on"] == true,
-        by_pairing: case["offer"]["by"] == "pairing",
+        by_pairing: case["on"] == true && case["offer"]["by"] == "pairing",
         paired: paired.as_ref(),
         delivery,
         items: &items(&case["offer"]["items"]),
@@ -294,27 +295,58 @@ fn decide(case: &Value) -> (Value, u64, u64) {
     let free = n("free_bytes");
     let around = Around {
         now_ms: n("now_ms").unwrap(),
-        home: Some(home),
+        homes: vec![home],
         free: &|_| free,
     };
-    let sum = || {
-        let uses = state.get::<Uses>(&uses_key(&peer)).ok().flatten();
-        uses.map_or((0, 0), |uses| (uses.uses.len() as u64, uses.bytes()))
-    };
-    let before = sum();
-    let decision = state.charge_at(&offered, &around);
+    let uses = || state.get::<Uses>(&uses_key(&peer)).ok().flatten();
+    let before = uses();
+    let mut decision = state.charge_at(&offered, &around);
+    // Just before `accept`.
+    if let Some(then) = case.get("then") {
+        let first = covered(decision);
+        let mut later = case.clone();
+        merge(&mut later, then);
+        if later["grant"]["revoked"] == true {
+            state.revoke_receiving(&peer).unwrap();
+        }
+        state
+            .change_grant_settings(|all| all.paused = later["paused"] == true)
+            .unwrap();
+        if later["folder"] == "missing" {
+            std::fs::remove_dir(&inbox).unwrap();
+        }
+        let free = later["free_bytes"].as_u64();
+        let around = Around {
+            now_ms: later["now_ms"].as_u64().unwrap(),
+            homes: around.homes.clone(),
+            free: &|_| free,
+        };
+        let still = later["still_to_write"].as_u64().unwrap();
+        let local = || later["local_path"] == "now";
+        let why = state.again_at(&first, &|_| still, local, || around);
+        decision = match why.unwrap() {
+            Some(why) => {
+                state.give_back(&first).unwrap();
+                assert_eq!(uses().unwrap().uses, before.as_ref().unwrap().uses);
+                Decision::Ask(why)
+            }
+            None => Decision::Cover(Box::new(first)),
+        };
+    }
     drop(running);
     // What is 24 hours old goes with the next write, so count what is new.
-    let (deliveries, bytes) = match &decision {
+    let (deliveries, bytes, every) = match &decision {
         Decision::Cover(covered) if covered.used.is_some() => {
             let used = covered.used.as_ref().unwrap();
             let stored: Uses = state.get(&uses_key(&peer)).unwrap().unwrap();
             assert_eq!(stored.uses.last(), Some(used));
-            (1, used.bytes)
+            (1, used.bytes, used.every)
         }
         _ => {
-            assert_eq!(sum(), before);
-            (0, 0)
+            // Neither the uses nor the time of the last one, unless it was
+            // counted and given back.
+            assert!(uses() == before || case.get("then").is_some());
+            (0, 0, true)
         }
     };
     let said = match decision {
@@ -322,7 +354,9 @@ fn decide(case: &Value) -> (Value, u64, u64) {
         Decision::Ask(why) => json!({ "ask": why }),
         Decision::Cover(_) => json!("accept"),
     };
-    (said, deliveries, bytes)
+    let grant = state.get::<Value>(&grant_key(&peer)).unwrap();
+    let ended = grant.is_some_and(|grant| grant["ended"] == true);
+    (said, deliveries, bytes, every, ended)
 }
 
 #[cfg(unix)]
@@ -353,6 +387,9 @@ fn every_case_of_the_rules_is_decided_as_they_say() {
         let anywhere = name == "from anywhere, by choice";
         let mut all = table["base"].clone();
         merge(&mut all, &case["change"]);
+        if let Some(then) = case.get("then") {
+            all["then"] = then.clone();
+        }
         let wanted = match case["result"].as_str().unwrap() {
             _ if anywhere => json!({"ask": "unreadable"}),
             "ask" => json!({"ask": case["why"]}),
@@ -363,6 +400,8 @@ fn every_case_of_the_rules_is_decided_as_they_say() {
             wanted,
             costs("deliveries").unwrap_or(0),
             costs("bytes").unwrap_or(0),
+            case["costs"]["every"] != false,
+            case["why"] == "ended" || case["notes_end"] == true,
         );
         let said = decide(&all);
         if said != wanted && !(cfg!(windows) && said.0.is_null()) {
@@ -380,7 +419,7 @@ fn every_folder_of_the_rules_is_refused_or_not_as_they_say() {
     let links = table["links"].as_object().unwrap();
     let cases = table["cases"].as_array().unwrap();
     let named = cases.iter().map(|case| &case["folder"]);
-    for folder in named.chain([&table["home"], &table["state"]]) {
+    for folder in named.chain([&table["home"], &table["account_home"], &table["state"]]) {
         if folder != "/" && !links.contains_key(folder.as_str().unwrap()) {
             std::fs::create_dir_all(at(folder)).unwrap();
         }
@@ -394,11 +433,52 @@ fn every_folder_of_the_rules_is_refused_or_not_as_they_say() {
         let folder = at(&case["folder"]).canonicalize().unwrap();
         let said = refused(
             &folder,
-            Some(&at(&table["home"])),
+            &[at(&table["home"]), at(&table["account_home"])],
             &at(&table["state"]),
             &[],
         );
         assert_eq!(said.unwrap().is_some(), case["refused"] == true, "{case}");
+    }
+}
+
+#[test]
+fn every_act_of_the_person_does_what_the_rules_say() {
+    for case in table()["acts"].as_array().unwrap() {
+        let place = Place::new();
+        let (state, store) = (&place.state, place.state.storage());
+        if case["grants"] == 1 {
+            place.grant(ReceiveLimits::default());
+        }
+        match case["settings"].as_str().unwrap() {
+            "missing" => store.remove(SETTINGS).unwrap(),
+            "failed" => store.save(SETTINGS, "{").unwrap(),
+            "paused" => drop(state.pause_grants(true).unwrap()),
+            other => panic!("{other}"),
+        }
+        let all = || -> Vec<_> {
+            let keys = store.list("grant").unwrap().into_iter();
+            keys.map(|key| store.load(&key).unwrap()).collect()
+        };
+        let before = all();
+        let new = place.new_grant("me/inbox", ReceiveLimits::default());
+        let lost = case["settings"] != "paused";
+        let done = match case["act"].as_str().unwrap() {
+            "grant" => state.grant_at(&new, &place.around(NOW)).is_ok(),
+            "set" => state.change_grant_settings(|all| all.stay_free = 1).is_ok(),
+            "revoke" => state.revoke_receiving(&place.peer).unwrap(),
+            "pause" => state.pause_grants(true).unwrap() == lost,
+            "turn_on" => state.pause_grants(false).unwrap() == lost,
+            other => panic!("{other}"),
+        };
+        assert_eq!(done, case["result"] == "done", "{case}");
+        assert_eq!(all() == before, !done, "{case}");
+        let after = match state.get::<GrantSettings>(SETTINGS) {
+            Ok(None) => "missing",
+            Ok(Some(all)) if all.paused => "paused",
+            Ok(Some(_)) => "on",
+            Err(_) => "failed",
+        };
+        assert_eq!(after, case["after"], "{case}");
     }
 }
 
@@ -426,7 +506,7 @@ fn a_grant_is_made_only_where_the_rules_allow_one() {
     });
     assert!(matches!(stranger, Err(GrantError::NotPaired)));
     let nowhere = Around {
-        home: None,
+        homes: Vec::new(),
         ..place.around(NOW)
     };
     let nowhere = place.state.grant_at(&to("me/inbox"), &nowhere);
@@ -470,6 +550,25 @@ fn uses_stay_with_the_device_and_a_clock_that_was_ahead_is_cured() {
 }
 
 #[test]
+fn a_write_that_leaves_the_budget_still_takes_space_on_disk() {
+    let place = Place::new();
+    place.grant(ReceiveLimits::default());
+    let first = covered(place.offer(NOW, "d", &[file(1)]));
+    let reserve = GrantSettings::default().stay_free;
+    let free = std::cell::Cell::new(reserve + 1);
+    let around = Around {
+        free: &|_| Some(free.get()),
+        ..place.around(NOW)
+    };
+    let still = |_: &Path| {
+        free.set(reserve);
+        0
+    };
+    let again = place.state.again_at(&first, &still, || true, || around);
+    assert_eq!(again.unwrap(), Some(WhyAsked::FreeSpace));
+}
+
+#[test]
 fn what_ended_stays_ended_and_counting_brings_nothing_back() {
     let place = Place::new();
     place.grant(ReceiveLimits::default());
@@ -489,10 +588,12 @@ fn what_ended_stays_ended_and_counting_brings_nothing_back() {
 
     assert!(place.state.revoke_receiving(&place.peer).unwrap());
     assert!(!place.state.revoke_receiving(&place.peer).unwrap());
-    place.state.give_back(running).unwrap();
+    place.state.give_back(&running).unwrap();
     let list = place.state.grants_at(&place.around(NOW)).unwrap();
     assert_eq!(list[0].not_now, Some(WhyAsked::Revoked));
-    assert_eq!(list[0].details.as_ref().unwrap().deliveries, 0);
+    let details = list[0].details.as_ref().unwrap();
+    // The use went, but not its time.
+    assert_eq!((details.deliveries, details.last_use_ms), (0, Some(NOW)));
 
     // An end that was seen once holds also when the clock goes back.
     let until = NewGrant {
@@ -502,6 +603,13 @@ fn what_ended_stays_ended_and_counting_brings_nothing_back() {
     let around = place.around(NOW);
     place.state.grant_at(&until, &around).unwrap();
     let running = covered(place.offer(NOW + 9, "d2", &[file(1)]));
+    // The grant ends while the final check waits for the store.
+    let clock = || {
+        assert!(place.state.peers.try_lock().is_err());
+        place.around(NOW + 10)
+    };
+    let again = place.state.again_at(&running, &|_| 0, || true, clock);
+    assert_eq!(again.unwrap(), Some(WhyAsked::Ended));
     let gone = place.state.gone_at(&running, NOW + 10);
     assert_eq!(gone, Some(WhyAsked::Ended));
     let back = place.offer(NOW + 9, "d3", &[file(1)]);
