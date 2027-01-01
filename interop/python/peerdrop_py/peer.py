@@ -982,11 +982,14 @@ class Peer:
     @contextmanager
     def _counting(self, token, peer, delivery, id):
         """Counts an item of unknown length in steps (v2 §8.4). Yields what to call before more bytes are kept."""
-        record, key = (self.store.read("tokens", token) if token else None) or [{}], (peer, delivery)
+        record = self.store.read("tokens", token) if token else [{}]
+        if not record:
+            raise ItemFailed("not_saved")  # revoked before the stream opened
         budget = record[0].get("max_total_bytes")
         if budget is None:
             yield lambda n: None
             return
+        key = (peer, delivery)
         before = booked = self._spent(token)[1].get(key, {}).get(id, 0)
         came = 0
 
@@ -1029,21 +1032,21 @@ class Peer:
                 raise Declined("token_used_up")
             if folded["uses"] + len(uses.keys() | held.keys()) >= limit:
                 raise Declined("busy")
-        sizes = {}
+        sizes, reserved = {}, 0
         if budget is not None:
             total = folded["bytes"] + sum(sum(paid.values()) for paid in uses.values())
-            paid, unknown = uses.get(key, {}), 0
+            paid = uses.get(key, {})
             for item in items:
                 if item["kind"] == "file" and "size" not in item and not paid.get(item["id"]):
-                    unknown = 1  # it needs a byte to start with, and counts as it arrives
+                    reserved += 1  # hold its first byte during consent, then count as it arrives
                 if item["id"] in paid:
                     continue
                 sizes[item["id"]] = item.get("size", 0)
-            if total + sum(sizes.values()) + unknown > budget:
+            reserved += sum(sizes.values())
+            if total + reserved > budget:
                 raise Declined("token_used_up")
-            if total + sum(sizes.values()) + unknown + self._bytes_held.get(token, 0) > budget:
+            if total + reserved + self._bytes_held.get(token, 0) > budget:
                 raise Declined("busy")
-        reserved = sum(sizes.values())
         self._bytes_held[token] = self._bytes_held.get(token, 0) + reserved
         held[key] += 1
 
@@ -1076,7 +1079,8 @@ class Peer:
         if sum("use" in line for line in lines) <= 2 * KEPT_USES:
             return
         folded, uses = self._spent(token)
-        old = list(uses)[:-KEPT_USES]
+        # A running pipe still has to replace its advance booking with the actual byte count.
+        old = [key for key in list(uses)[:-KEPT_USES] if key not in self._uses_held[token]]
         folded = {"uses": folded["uses"] + len(old),
                   "bytes": folded["bytes"] + sum(sum(uses.pop(k).values()) for k in old)}  # fmt: skip
         kept = [line for line in lines if "use" not in line and "folded" not in line]

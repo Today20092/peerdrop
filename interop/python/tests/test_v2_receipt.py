@@ -12,7 +12,7 @@ from peerdrop_py import rules
 from peerdrop_py.peer import Peer, Store
 from peerdrop_py.rules import Lost, Malformed
 from peerdrop_kit.script import play
-from peerdrop_py.v2 import frames, hello, route, send
+from peerdrop_py.v2 import frames, hello, receive, route, send
 from peerdrop_py.v2.pull import fetch
 from test_peer import run, tree
 from test_v2_code import without_a_token
@@ -279,6 +279,48 @@ def test_a_cut_transfer_still_says_how_each_item_ended(tmp_path, monkeypatch):
             both.a.ask = yes
             assert await both.push("big", "left", "small") == dict.fromkeys(("big", "left", "small"), "saved")
             assert len(tree(tmp_path / "in")) == 3
+
+    run(go())
+
+
+def test_a_cut_while_accepting_a_folder_leaves_a_result(tmp_path, monkeypatch):
+    say = receive.Serving._say_all
+
+    async def cut(self, message, entries, offer):
+        await say(self, message, entries, offer)
+        if message["type"] == "accept":
+            raise Lost
+
+    async def go():
+        async with Devices(tmp_path) as both:
+            (tmp_path / "src" / "empty").mkdir()
+            monkeypatch.setattr(receive.Serving, "_say_all", cut)
+            await both.push("empty")
+            status = await both.check()
+            assert [(i["status"], i.get("reason")) for i in status["items"].values()] == [("failed", "not_received")]
+
+    run(go())
+
+
+def test_a_skipped_result_must_be_stored_before_the_reply(tmp_path, monkeypatch):
+    async def go():
+        async with Devices(tmp_path) as both:
+            for name in ("a", "b"):
+                (tmp_path / "src" / name).write_text(name)
+            append = Store.append
+
+            def full(store, kind, key, value):
+                if kind == "deliveries" and value.get("status") == "skipped":
+                    raise OSError(errno.ENOSPC, "no room")
+                append(store, kind, key, value)
+
+            async def first(offer):
+                return {offer["items"][0]["id"]}
+
+            both.a.ask = first
+            monkeypatch.setattr(Store, "append", full)
+            assert set((await both.push("a", "b")).values()) == {"unconfirmed"}
+            assert sorted(i["status"] for i in (await both.check())["items"].values()) == ["saved", "unconfirmed"]
 
     run(go())
 

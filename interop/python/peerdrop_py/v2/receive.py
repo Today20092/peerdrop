@@ -809,6 +809,8 @@ class Serving:
             if who == "no_route":
                 raise Lost  # what arrived stays (§5.2, step 3)
         except Exception as e:
+            if not accepted:
+                raise
             lost = e
         finally:
             for task in tasks:
@@ -824,12 +826,11 @@ class Serving:
                     outboard_of(partial).unlink(missing_ok=True)
             with suppress(OSError):  # others are in there, or it is gone
                 (root / rules.PARTIALS).rmdir()
-        if forgotten or lost and not accepted:
-            raise lost or Lost
         # Also after a lost connection, so that the sender can ask how each item ended (§9.5).
-        for id in self.offered - settled.keys() - prove.keys() - {i["id"] for i in take}:
+        taken = {i["id"] for i in take}
+        for id in self.offered - settled.keys() - prove.keys() - taken:
             settle(id, "skipped")
-        for id in files.keys() | prove.keys():
+        for id in taken | prove.keys():
             # A cancel wins over a pause (§6.7, rule 1), and a cancel by name is final (§6.7, rule 8).
             paused = results.get(id, {}).get("status") == "paused"
             if id not in results or paused and stops.halt_of(id) == "cancel":
@@ -840,6 +841,8 @@ class Serving:
                     settle(id, *end.get(stops.halt_of(id), ["failed", "not_received"]))
         if lost:
             raise lost
+        if forgotten:
+            raise Lost  # even the last result must be stored before sending complete
         if who == "wish" and stops.halt() == "pause" and not can_pause:
             raise Lost  # the sender only sees that the connection ends (§4.3)
         event = None
