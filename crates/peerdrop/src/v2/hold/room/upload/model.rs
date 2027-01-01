@@ -590,15 +590,18 @@ impl HolderModel {
                 "one-writer: a second attempt writes {}; trace={:?}",
                 p.hold_id, self.trace
             )),
-            Err(Error::Declined(crate::wire::DeclineReason::Busy))
-                if !runs && stored.is_some_and(|s| !s.uncertain(NOW - 60_000, self.clock_ms)) =>
-            {
+            Ok(stage) => Ok(Some(stage)),
+            Err(Error::Declined(crate::wire::DeclineReason::Busy)) => {
+                if runs || stored.is_some_and(|s| s.uncertain(NOW - 60_000, self.clock_ms)) {
+                    return Ok(None);
+                }
                 Err(format!(
                     "one-writer: {} is busy, but nobody writes it; trace={:?}",
                     p.hold_id, self.trace
                 ))
             }
-            staged => Ok(staged.ok()),
+            Err(Error::Declined(_)) if !runs => Ok(None),
+            Err(e) => Err(format!("one-writer: staging {} failed: {e:?}", p.hold_id)),
         }
     }
 
@@ -1084,10 +1087,11 @@ impl HolderModel {
         !p.lost
             && self.clock_ms < p.expires_at_ms
             && self.stored(&p.sender, &p.hold_id).is_some_and(|s| {
-                // A process that dies loses the window it charged. Leave enough for all bytes.
-                let enough = 2 * s.sealed_bytes;
-                s.upload
-                    .is_none_or(|u| u.committed.is_none() && u.received <= enough)
+                // A competing attempt must get busy even on the last charged window.
+                s.upload.is_none_or(|u| {
+                    u.committed.is_none()
+                        && (self.runs(&p.sender, &p.hold_id) || u.received <= 2 * s.sealed_bytes)
+                })
             })
     }
 
@@ -1168,6 +1172,28 @@ fn stranger_does_not_learn_another_senders_hold_id() {
     let mut model = HolderModel::new();
     model.apply("reserve_a", 0).unwrap();
     model.apply("stranger_probe", 0).unwrap();
+}
+
+#[test]
+fn the_last_window_still_has_one_writer() {
+    let mut model = HolderModel::new();
+    for step in [
+        "reserve_a",
+        "begin",
+        "die",
+        "begin",
+        "die",
+        "begin",
+        "other_process",
+        "upload_complete",
+        "finish",
+        "commit",
+    ] {
+        assert!(model.choices().contains(&step), "missing {step}");
+        model.apply(step, 0).unwrap();
+        model.check_attempt().unwrap();
+    }
+    assert_eq!(model.held.len(), 1);
 }
 
 #[test]

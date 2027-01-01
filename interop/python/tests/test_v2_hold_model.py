@@ -211,7 +211,9 @@ class HolderMachine(RuleBasedStateMachine):
                     raise AssertionError(f"one-writer: a second attempt writes {p.hold_id}; steps={self.trace}")
                 yield w
         except Declined as e:
-            if str(e) == "busy" and not runs and not unsure:
+            if runs and e.reason != "busy":
+                raise AssertionError(f"one-writer: expected busy for {p.hold_id}, got {e.reason}") from e
+            if e.reason == "busy" and not runs and not unsure:
                 raise AssertionError(f"one-writer: {p.hold_id} is busy, but nobody writes it") from e
             raise
 
@@ -303,9 +305,9 @@ class HolderMachine(RuleBasedStateMachine):
         )
 
     def uploadable(self, p):
-        # A process that dies loses the window it charged. Leave enough for all bytes.
+        # A competing attempt must get busy even on the last charged window.
         stored = self.stored(p.sender, p.hold_id) or {}
-        return self.there(p) and stored.get("received", 0) <= 2 * SEALED_BYTES
+        return self.there(p) and (self.runs(p) or stored.get("received", 0) <= 2 * SEALED_BYTES)
 
     def can_lose(self, p):
         """Not under an attempt: whether an open file can go depends on the system."""
@@ -828,6 +830,22 @@ def test_hold_model_long(tmp_path, monkeypatch):
         run_state_machine_as_test(seed(n)(Long), settings=settings(TRIALS, stateful_step_count=180, derandomize=False))
         if time.monotonic() >= end:
             break
+
+
+def test_the_last_window_still_has_one_writer(tmp_path, monkeypatch):
+    proxy = ClockProxy()
+    patch_time(monkeypatch, proxy)
+    HolderMachine.base_dir = tmp_path
+    HolderMachine.shared_proxy = proxy
+    m = HolderMachine()
+    try:
+        for step in "reserve_a begin die begin die begin other_process upload_complete finish commit".split():
+            assert step in m.choices()
+            m.action(step)
+            m.check_attempt()
+        assert len(m.held) == 1
+    finally:
+        m.teardown()
 
 
 def test_a_restart_keeps_the_idle_time(tmp_path, monkeypatch):
