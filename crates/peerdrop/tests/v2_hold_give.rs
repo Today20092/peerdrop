@@ -2677,6 +2677,11 @@ async fn python_sends_the_rest() {
     let upload = json!(["upload", hold_id, false]);
     assert_eq!(python.order(&upload), json!(null));
     cut.await.unwrap();
+    // A dead process writes nothing, but here the first attempt works on until it sees the end.
+    until("the end of the first attempt", || {
+        Arc::strong_count(h.state()) == 1
+    })
+    .await;
     let h = h.restart(None).await;
     python.meets(&h).await;
     assert_eq!(python.order(&upload), json!("held"));
