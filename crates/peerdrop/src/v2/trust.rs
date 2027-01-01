@@ -291,32 +291,38 @@ mod tests {
         iroh::SecretKey::generate().public().to_string()
     }
 
-    /// A store on a slow drive, so that two processes meet between the look and
-    /// the write.
+    /// The other process tries the same name after the check, just before the write.
     #[cfg(not(target_family = "wasm"))]
-    struct Slow(crate::state::Files);
+    struct Contended {
+        files: crate::state::Files,
+        other: std::sync::Arc<State>,
+        rival: Link,
+    }
 
     #[cfg(not(target_family = "wasm"))]
-    impl crate::state::Storage for Slow {
+    impl crate::state::Storage for Contended {
         fn exclusive(&self) -> Result<Box<dyn std::any::Any>> {
-            self.0.exclusive()
+            self.files.exclusive()
         }
 
         fn load(&self, key: &str) -> Result<Option<String>> {
-            self.0.load(key)
+            self.files.load(key)
         }
 
         fn save(&self, key: &str, value: &str) -> Result<()> {
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            self.0.save(key, value)
+            let attempt = self
+                .other
+                .pin(self.rival.clone(), "Phone", &PairAs::default());
+            assert!(matches!(attempt, Err(Error::State(e)) if e.is_locked()));
+            self.files.save(key, value)
         }
 
         fn remove(&self, key: &str) -> Result<()> {
-            self.0.remove(key)
+            self.files.remove(key)
         }
 
         fn list(&self, prefix: &str) -> Result<Vec<String>> {
-            self.0.list(prefix)
+            self.files.list(prefix)
         }
     }
 
@@ -324,21 +330,19 @@ mod tests {
     #[test]
     fn two_processes_that_pair_at_once_give_a_name_to_one_device() {
         let dir = tempfile::tempdir().unwrap();
-        let open = || State::new(Slow(crate::state::Files::open(dir.path()).unwrap()));
-        let start = std::sync::Barrier::new(2);
-        let pair = |state: State| {
-            start.wait();
-            let link = Link::new(id(), Mode::Push);
-            state.pin(link, "Phone", &PairAs::default())
-        };
-        let (one, other) = (open(), open());
-        let ends = std::thread::scope(|scope| {
-            let ends = [scope.spawn(|| pair(one)), scope.spawn(|| pair(other))];
-            ends.map(|end| end.join().unwrap())
+        let open = || crate::state::Files::open(dir.path()).unwrap();
+        let other = std::sync::Arc::new(State::new(open().wait_at_most(Duration::ZERO)));
+        let rival = Link::new(id(), Mode::Push);
+        let one = State::new(Contended {
+            files: open(),
+            other: other.clone(),
+            rival: rival.clone(),
         });
-        let refused = |end: &&_| matches!(end, Err(Error::KeyChanged(name)) if name == "Phone");
-        assert_eq!(ends.iter().filter(refused).count(), 1, "{ends:?}");
-        assert_eq!(open().peers().unwrap().len(), 1);
+        let link = Link::new(id(), Mode::Push);
+        let paired = one.pin(link, "Phone", &PairAs::default()).unwrap();
+        let retry = other.pin(rival, "Phone", &PairAs::default());
+        assert!(matches!(retry, Err(Error::KeyChanged(name)) if name == "Phone"));
+        assert_eq!(other.peers().unwrap(), [paired]);
     }
 
     /// In every build, as the next one may have the experiment on.
