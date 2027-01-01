@@ -389,7 +389,7 @@ async fn version_of(to: &Link, network: &Network) -> (Protocol, Vec<SocketAddr>)
 async fn ask_version(to: &Link, network: &Network) -> Protocol {
     // Not with this device's own key, as the transfer may use another.
     let started = match home::parse_key(&home::new_key()) {
-        Ok(key) => Peer::on(key, network, to).await,
+        Ok(key) => Peer::on(key, network, to, None).await,
         Err(error) => Err(error),
     };
     let Ok((node, _nearby)) = started else {
@@ -1051,11 +1051,15 @@ struct Peer {
 
 impl Peer {
     async fn start(record: &Record) -> Result<Self> {
+        Self::start_on(record, None).await
+    }
+
+    async fn start_on(record: &Record, port: Option<u16>) -> Result<Self> {
         let key = home::parse_key(&record.key)?;
         let link = parse_link(&record.link, record.protocol)
             .map_err(|e| Reply::fail(Exit::Failed, "link_damaged", e.to_string()))?;
         Ok(Self {
-            on: Mutex::new(Self::on(key, &record.network, &link).await?),
+            on: Mutex::new(Self::on(key, &record.network, &link, port).await?),
             key,
             network: record.network.clone(),
             link,
@@ -1071,8 +1075,16 @@ impl Peer {
         })
     }
 
-    async fn on(key: [u8; 32], network: &Network, link: &Link) -> Result<(Node, Option<Nearby>)> {
-        let node = network::start(key, network, None).await?;
+    async fn on(
+        key: [u8; 32],
+        network: &Network,
+        link: &Link,
+        port: Option<u16>,
+    ) -> Result<(Node, Option<Nearby>)> {
+        let node = match network::start(key, network, port).await {
+            Err(_) if port.is_some() => network::start(key, network, None).await?,
+            result => result?,
+        };
         // A bare id, as `discover` gives it, is looked up on this network.
         let nearby = if link.addrs.is_empty() {
             Some(node.nearby(false)?)
@@ -1098,7 +1110,7 @@ impl Peer {
     async fn follow(&self) {
         let old = self.node();
         if old.has_moved()
-            && let Ok(new) = Self::on(self.key, &self.network, &self.link).await
+            && let Ok(new) = Self::on(self.key, &self.network, &self.link, None).await
         {
             *lock(&self.on) = new;
             let _ = tokio::time::timeout(Duration::from_secs(3), old.close()).await;
@@ -1216,7 +1228,14 @@ async fn run_send(
             .unwrap_or_default(),
     };
     let trace = Trace::open(trying.trace_out.as_deref(), &record.network)?;
-    let mut peer = Peer::start(&record).await?;
+    // iroh may still prefer the previous sender's address on the receiver
+    // (#386). Try to keep that mapping for this delivery alone.
+    let port = if v2 && sent_before {
+        home.sent_port(id)
+    } else {
+        None
+    };
+    let mut peer = Peer::start_on(&record, port).await?;
     trace.proxy(&peer.node());
     peer.trace = trace;
     peer.seen = seen;
@@ -1526,6 +1545,16 @@ fn send_options(
 ) -> SendOptions {
     let (marked, told) = (home.clone(), id.to_owned());
     let show = progress(trying.progress, peer);
+    let port = if peer.protocol == Protocol::V2
+        && !peer.network.local
+        && matches!(
+            peer.network.route,
+            v2::RoutePolicy::Auto | v2::RoutePolicy::PrivateOnly
+        ) {
+        home::bound_port(&peer.node())
+    } else {
+        None
+    };
     SendOptions {
         delivery_id: Some(id.to_owned()),
         answer_within: trying.answer_timeout,
@@ -1534,7 +1563,7 @@ fn send_options(
         events: Events::new(move |event| {
             if event == Event::Accepted {
                 // Before the first byte: if this process dies, the next one asks.
-                let _ = marked.say("sent", &told);
+                let _ = marked.mark_sent(&told, port);
             }
             show(event);
         }),
@@ -2344,6 +2373,28 @@ async fn local_sender() -> (Record, Peer) {
     let record = local_record(Protocol::V2);
     let peer = Peer::start(&record).await.unwrap();
     (record, peer)
+}
+
+#[tokio::test]
+async fn a_retry_leaves_a_busy_port_to_its_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(Some(dir.path().to_owned())).unwrap();
+    let (record, first) = local_sender().await;
+    let port = home::bound_port(&first.node()).unwrap();
+    home.mark_sent(&record.id, Some(port)).unwrap();
+    assert_eq!(home.sent_port(&record.id), Some(port));
+    let retry = Peer::start_on(&record, home.sent_port(&record.id))
+        .await
+        .unwrap();
+    assert_ne!(home::bound_port(&retry.node()).unwrap(), port);
+    assert_eq!(home::bound_port(&first.node()), Some(port));
+    retry.close().await;
+    first.close().await;
+
+    // A previous version's empty marker still requires a delivery check.
+    home.say("sent", &record.id).unwrap();
+    assert!(home.has_word("sent", &record.id));
+    assert_eq!(home.sent_port(&record.id), None);
 }
 
 #[test]

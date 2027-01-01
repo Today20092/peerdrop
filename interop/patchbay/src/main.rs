@@ -204,11 +204,11 @@ async fn disturb(case: &str, tx: &Device, router: &Router, other: &Router) -> Re
 async fn run(bin: &Path, case: &str) -> Result<()> {
     println!("case={case}");
     let nat = match case {
-        "home" | "cut" | "burst" | "expire" | "move" | "blocked" => Nat::Moderate,
+        "home" | "resume" | "cut" | "burst" | "expire" | "move" | "blocked" => Nat::Moderate,
         "strict" | "no-relay" => Nat::Strict,
         _ => anyhow::bail!("unknown case"),
     };
-    let retry = matches!(case, "cut" | "burst" | "expire" | "move");
+    let retry = matches!(case, "resume" | "cut" | "burst" | "expire" | "move");
     let lab = Lab::new().await?;
     let dc = lab
         .add_router("dc")
@@ -322,10 +322,11 @@ async fn run(bin: &Path, case: &str) -> Result<()> {
         send.args(["retry", "trial"]);
     }
     let deadline = if retry { "120s" } else { "12s" };
-    send.args(["--attempts", "1", "--timeout", deadline, "--max-rate", "1M"])
+    let rate = if case == "resume" { "320K" } else { "1M" };
+    send.args(["--attempts", "1", "--timeout", deadline, "--max-rate", rate])
         .args(["--trace-out", "sender.jsonl"]);
     let mut sender = tx.spawn_command(send)?;
-    let trigger = if retry {
+    let trigger = if retry && case != "resume" {
         let at = transferring(&mut sender, "sender.jsonl", 2 << 20).await?;
         let started = std::time::Instant::now();
         if case == "move" {
@@ -374,13 +375,37 @@ async fn run(bin: &Path, case: &str) -> Result<()> {
         "SHA-256 mismatch"
     );
     let paths: Vec<_> = events.iter().filter(|e| e["event"] == "path").collect();
-    if let Some(at) = trigger {
+    if retry {
         ensure!(
             end["resumed_bytes"]
                 .as_u64()
                 .is_some_and(|n| n > 0 && n < bytes),
             "no partial retry"
         );
+    }
+    if case == "resume" {
+        let first = paths
+            .iter()
+            .position(|p| p["way"] == "public")
+            .context("no direct path")?;
+        let start = paths[first]["at_ms"].as_u64().context("direct time")?;
+        let sent = events
+            .iter()
+            .find(|e| e["event"] == "all_sent")
+            .and_then(|e| e["at_ms"].as_u64())
+            .context("send time")?;
+        ensure!(
+            sent >= start + 16_000,
+            "retry too short to test path expiry"
+        );
+        ensure!(
+            paths[first..].iter().all(|p| p["way"] == "public") && end["way"] == "public",
+            "undisturbed retry lost its direct path"
+        );
+        println!("PASS resume SHA-256 and direct past the 15 second idle timeout");
+        return Ok(());
+    }
+    if let Some(at) = trigger {
         let relay_ms = longest_relay(&paths, end, at)?;
         println!(
             "PASS {case} SHA-256 after retry, longest observed relay after trigger = {relay_ms} ms"

@@ -34,7 +34,7 @@ jobs:
       - name: Retry under disruption and block UDP
         run: |
           failed=0
-          for scenario in cut burst expire move blocked; do
+          for scenario in resume cut burst expire move blocked; do
             sudo unshare --net timeout 150 interop/patchbay/target/debug/peerdrop-lab "$scenario" || failed=1
           done
           exit "$failed"
