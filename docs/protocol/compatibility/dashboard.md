@@ -178,7 +178,7 @@ Read the [draft support rules and trial notes](local-programs.md). Unsupported, 
 
 ### peerdrop-app/1 (draft) · linux-x86_64 · 1512713ed833
 
-Report [1512713ed833](trials/local-programs-2027-01-01.json) · `draft-self-reported`
+Report [1512713ed833](trials/local-programs-2027-01-01.json) · `historical`
 
 Tested 2027-01-01 over loopback with wire `/peerdrop/2`, contract `1642fcb394c6`, app `interop/local/app.py` (`654ea948afb7`). Pass: 27, unsupported: 5, skipped: 1, fail: 0.
 
