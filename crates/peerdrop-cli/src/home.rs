@@ -809,6 +809,17 @@ mod tests {
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
     }
 
+    #[test]
+    fn a_failed_rename_removes_the_temporary_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("serving.json");
+        // A file cannot replace a directory, even after a successful write.
+        std::fs::create_dir(&path).unwrap();
+        assert!(replace(&path, &true).is_err());
+        assert!(path.is_dir());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
     #[tokio::test]
     async fn a_pairing_claim_does_not_advertise_a_previous_receiver() {
         let root = tempfile::tempdir().unwrap();
