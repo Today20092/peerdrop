@@ -669,6 +669,26 @@ def test_a_drive_without_locks_holds_off_this_process_only(tmp_path, monkeypatch
     run(go())
 
 
+def test_an_old_lock_file_goes_unless_its_delivery_runs(tmp_path):
+    (turns := tmp_path / "turns").mkdir()
+    free, held, new = (turns / f"{name}.lock" for name in ("free", "held", "new"))
+    free.touch()
+    new.touch()
+    process = second_process("hold", held)
+    try:
+        assert process.stdout and process.stdout.readline().strip() == b"held"
+        for file in free, held:
+            os.utime(file, (1, 1))
+        Store(tmp_path)
+        assert sorted(turns.iterdir()) == [held, new]
+        assert code.Turn(held).taken()
+    finally:
+        process.kill()
+        process.communicate()
+    Store(tmp_path)
+    assert list(turns.iterdir()) == [new]
+
+
 def test_what_runs_in_another_process_is_not_forgotten(tmp_path):
     store = Store(tmp_path)
     for n in range(3):

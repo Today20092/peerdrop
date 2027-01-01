@@ -26,6 +26,7 @@ SLOTS = range(1, 1000)
 GUESSES = 3  # how often one code can be tried, whoever does it
 LONGEST = 60 * 60  # seconds that a code works at most
 NO_LOCKS = errno.ENOLCK, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP  # of a drive that has none
+ABANDONED = 60 * 60  # seconds after which the lock file of a delivery goes, if nobody has the lock
 ASK_AGAIN = 0.1  # seconds between two looks at the attempt of another process
 PATIENCE = 10  # seconds that a step waits for one of another process
 OPEN_FILES_STAY = os.name == "nt"  # whether nobody can replace a file while somebody reads it
@@ -137,6 +138,14 @@ class Turn(asyncio.Lock):
             self._free(fd)
         finally:
             super().release()
+
+    @classmethod
+    def clear(cls, folder: Path):
+        """Deletes old files that a crash or a look left. A long transfer has an old one too, which stays."""
+        for file in folder.glob("*.lock"):
+            with suppress(OSError):
+                if file.stat().st_mtime < time.time() - ABANDONED and (fd := (turn := cls(file))._claim()) is not None:
+                    turn._free(fd)
 
     def taken(self) -> bool:
         """Whether an attempt runs in another process. A look, which leaves nothing behind. Not while

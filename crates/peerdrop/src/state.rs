@@ -164,19 +164,29 @@ impl Files {
     /// Makes the folder if it isn't there, and clears what a crash left
     /// half-written.
     pub fn open(dir: impl Into<std::path::PathBuf>) -> Result<Self> {
-        let dir = dir.into();
-        crate::owner_only::create_dir(&dir).map_err(StateError::new)?;
-        for entry in std::fs::read_dir(&dir).map_err(StateError::new)?.flatten() {
-            if !entry.path().extension().is_some_and(|e| e == "tmp") {
+        let files = Self(dir.into(), None);
+        crate::owner_only::create_dir(&files.0).map_err(StateError::new)?;
+        let entries = std::fs::read_dir(&files.0).map_err(StateError::new)?;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let turn = name.strip_prefix("turn-");
+            let turn = turn.and_then(|name| name.strip_suffix(".lock"));
+            if turn.is_none() && !name.ends_with(".tmp") {
                 continue;
             }
             let written = entry.metadata().and_then(|m| m.modified());
             let age = written.ok().and_then(|at| at.elapsed().ok());
-            if age.is_some_and(|age| age > ABANDONED) {
-                let _ = std::fs::remove_file(entry.path());
+            if !age.is_some_and(|age| age > ABANDONED) {
+                continue;
+            }
+            match turn {
+                // A long transfer has an old one too. Only a free one goes.
+                Some(key) => drop(files.run(key)),
+                None => drop(std::fs::remove_file(entry.path())),
             }
         }
-        Ok(Self(dir, None))
+        Ok(files)
     }
 
     /// Gives up on the lock of this store after `time`, with an error that
@@ -687,6 +697,27 @@ mod tests {
         assert!(!two.is_running("got-a").unwrap() && path.exists());
         drop(two.run("got-a").unwrap().unwrap());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn an_old_lock_file_goes_unless_its_delivery_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files::open(dir.path()).unwrap();
+        let [free, held, new] =
+            ["free", "held", "new"].map(|key| dir.path().join(format!("turn-{key}.lock")));
+        std::fs::write(&free, "").unwrap();
+        std::fs::write(&new, "").unwrap();
+        let turn = files.run("held").unwrap().unwrap();
+        let old = std::time::SystemTime::now() - 2 * ABANDONED;
+        for path in [&free, &held] {
+            let file = Files::open_turn(path, false).unwrap().unwrap();
+            file.set_modified(old).unwrap();
+        }
+        let again = Files::open(dir.path()).unwrap();
+        assert!(!free.exists() && held.exists() && new.exists());
+        assert!(again.run("held").unwrap().is_none());
+        drop(turn);
+        assert!(!held.exists());
     }
 
     /// One that ended deletes its file late, while the next one has the lock.

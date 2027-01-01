@@ -496,6 +496,7 @@ class Store:
         home.mkdir(0o700, parents=True, exist_ok=True)
         # Held around each step that changes a token's file, by every process on this home.
         self.lock = lock_of(home)
+        Turn.clear(home / "turns")
 
     def file(self, kind, key) -> Path:
         return self.home / kind / f"{short_hash(key)}.jsonl"
