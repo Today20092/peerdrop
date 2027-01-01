@@ -52,7 +52,7 @@ If a release is broken, withdraw the affected archives and follow the registry c
 ## Registry release checklist
 
 1. From the reviewed commit, run `uv run --frozen --project interop/python scripts/check.py --force` and
-   `cargo package --locked -p peerdrop -p peerdrop-localsend -p peerdrop-sendme -p peerdrop-cli`. Check the packaged
+   `cargo package --locked -p peerdrop -p peerdrop-altersend -p peerdrop-localsend -p peerdrop-sendme -p peerdrop-cli`. Check the packaged
    discovery test on Windows, Linux and macOS and the archive exchange in
    the package workflow. Keep the release checksums with the support matrix.
 2. After owner approval, publish `peerdrop` first. Wait for its version to
@@ -149,6 +149,7 @@ The [verification kit](protocol/conformance.md), `peerdrop_kit`, is at 1.1.0. A 
 | `peerdrop-web` | 0.1.0 | WebAssembly for the browser demo |
 | `peerdrop-py` | 0.1.0 | Build the Python reference peer locally |
 | `peerdrop-local` | 0.3.2 | The private Node.js and Bun example takes the Rust library's version when packed |
+| `peerdrop-altersend` | 0.0.0 | Unreleased, direct file exchange with AlterSend 2.2.0 from Rust |
 | `peerdrop-localsend` | 0.1.1 | A Rust app can exchange files with LocalSend |
 | `peerdrop-sendme` | 0.1.1 | A Rust app can exchange files with sendme |
 | `peerdrop-wormhole` | 0.1.1 | A Rust app can exchange files with Magic Wormhole programs |

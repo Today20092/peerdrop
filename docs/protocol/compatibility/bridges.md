@@ -118,6 +118,33 @@ the inbox, including partial files.
 
 `sent` alone cannot prove that DashBeam saved the files. This trial did not test separate computers or relayed transfers.
 
+## The AlterSend crate
+
+On 1 January 2027, [the unreleased Rust adapter](../../../crates/peerdrop-altersend/README.md)
+exchanged files directly with the unmodified AlterSend 2.2.0 transfer worklet under Node 26
+on one Linux computer. [Repeat the test](../../../interop/altersend/README.md) with its
+pinned source and private five-node DHT. Only loopback was available for the exchange.
+The released desktop and phone apps have not been tested.
+
+| Case | What passed |
+| --- | --- |
+| Rust hosts, AlterSend joins | Both code proofs, four drive acknowledgements and matching SHA-256 for each file |
+| AlterSend hosts, Rust joins | Both proofs, four download receipts and matching SHA-256 for each file |
+| Different code | No connection in five seconds |
+| Rust cancels or AlterSend cuts the connection | After partial progress on an 8 MiB file, the worklet reported the right cause and published no file |
+
+Each offer held 0, 65,536, 65,537 and 4,194,321 bytes in separate files. The test compared
+hashes outside the protocol. AlterSend supplies none, so a receiver cannot tell if the sender
+sent the wrong bytes of the right size. The sender reports at most `Received`.
+
+[The earlier two-home trial](https://github.com/Today20092/peerdrop/issues/561)
+used a separate trial program with peeroxide 1.8.3 and the tagged source under Node on
+two Windows computers. All 20 transfers connected directly over the public DHT with
+relays disabled, ten each way. Each used a fresh code and 65,553 random bytes.
+Every SHA-256 matched. That trial used a different dial path. It establishes neither
+public-network reachability for this crate nor speed, mobile support or success behind
+random-port NATs. The crate has no relay fallback.
+
 ## The LocalSend crate and the command
 
 [`peerdrop-localsend`](../../../crates/peerdrop-localsend/README.md) speaks LocalSend 2.1, and `peerdrop localsend` uses it. It is chosen by name and opens no native session. What LocalSend answers is told as `acknowledged`, never `saved`. The checks of 2026-12-30 used the unmodified LocalSend 1.19.1 command line program and generated files, on one Windows 11 PC over loopback:

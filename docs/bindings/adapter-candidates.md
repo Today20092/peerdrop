@@ -21,7 +21,7 @@ of users. The rule for adding an app is in [adapter crates](adapter-crates.md#fi
 | [LocalSend](https://github.com/localsend/localsend) | HTTP(S) on the local network | [Yes, v2.2](https://github.com/localsend/protocol) | Apache-2.0 | Ours | 107.8k, v1.19.1, 2026-12-12 | `peerdrop-localsend` | Built |
 | [sendme](https://github.com/n0-computer/sendme) | iroh blobs, ticket | Not checked | Apache-2.0 OR MIT | [iroh-blobs](https://github.com/n0-computer/iroh-blobs) | 1.3k, v0.37.3, 2026-12-11 | `peerdrop-sendme` | Built |
 | [Magic Wormhole](https://github.com/magic-wormhole/magic-wormhole) | Code, mailbox server, direct or relayed TCP | [Yes](https://github.com/magic-wormhole/magic-wormhole-protocols) | MIT | [magic-wormhole.rs](https://github.com/magic-wormhole/magic-wormhole.rs) (EUPL-1.2) | 23.2k, release not checked | `peerdrop-wormhole` | Built |
-| [AlterSend](https://github.com/denislupookov/altersend) | Hyperswarm (Pear stack) | No | Apache-2.0 | [peeroxide](https://github.com/Rightbracket/peeroxide) for the connection only | 3.0k, v2.2.0, 2027-01-01 | None | Trial, [#561](https://github.com/Today20092/peerdrop/issues/561) |
+| [AlterSend](https://github.com/denislupookov/altersend) | Hyperswarm (Pear stack) | No | Apache-2.0 | [peeroxide](https://github.com/Rightbracket/peeroxide) for the connection only | 3.0k, v2.2.0, 2027-01-01 | [`peerdrop-altersend`](../../crates/peerdrop-altersend/README.md), unreleased | [Both directions on Linux](../protocol/compatibility/bridges.md#the-altersend-crate), [#561](https://github.com/Today20092/peerdrop/issues/561) |
 
 ## Apps that may already work with an adapter
 

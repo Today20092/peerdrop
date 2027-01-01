@@ -1,6 +1,6 @@
 # Packages, and what each one was tested with
 
-The Rust library and command have [release and rollback instructions](../versioning.md#move-to-version-2). The Rust adapters are on crates.io too. The other packages below are local examples. None of them is a stable language binding.
+The Rust library and command have [release and rollback instructions](../versioning.md#move-to-version-2). The released Rust adapters are on crates.io too. The other packages below are local examples. None of them is a stable language binding.
 
 | You build in | Package | How your app uses it | Tested on | Oldest version tested | Where to get it |
 | --- | --- | --- | --- | --- | --- |
@@ -8,6 +8,7 @@ The Rust library and command have [release and rollback instructions](../version
 | Any language | The `peerdrop` command | A program that your app starts. It prints JSON | The same five | Linux with glibc 2.35. No oldest Windows or macOS was tested | [Releases](https://github.com/Today20092/peerdrop/releases/latest), [crates.io](https://crates.io/crates/peerdrop-cli) |
 | TypeScript on Node.js or Bun | `peerdrop-local` | It starts the command for you. It sends, fetches and checks, and has no inbox | Windows x64, Linux x64 and arm64, macOS arm64 | Node.js 22, Bun 1.5.0, command 0.2.0 | Build it here. No npm release |
 | Python | `peerdrop-py` | A library in your process, on the native iroh library | Windows x64, Linux x64 and arm64, macOS arm64 | Python 3.12 | Build it here. No PyPI release |
+| Rust, for AlterSend | [`peerdrop-altersend`](../../crates/peerdrop-altersend/README.md) | A library in your process | [Linux, tagged source under Node](../protocol/compatibility/bridges.md#the-altersend-crate) | Rust 1.101 tested | In this repository, unreleased |
 | Rust, for LocalSend, sendme or Magic Wormhole | [Three adapter crates](adapter-crates.md) | A library in your process | [What each one was tested with](adapter-crates.md) | Rust 1.92, compiled only, on 31 December 2026 | [`peerdrop-localsend`](https://crates.io/crates/peerdrop-localsend), [`peerdrop-sendme`](https://crates.io/crates/peerdrop-sendme), [`peerdrop-wormhole`](https://crates.io/crates/peerdrop-wormhole) |
 
 Every package is `MIT OR Apache-2.0`. What they bring with them:

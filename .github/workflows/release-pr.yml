@@ -50,7 +50,7 @@ jobs:
           git fetch --no-tags origin "refs/heads/$BRANCH"
           # Run only the generator and dependencies from this push to main.
           # The adapters keep their own versions. Only their library requirement can move.
-          adapters=(crates/peerdrop-{localsend,sendme,wormhole}/Cargo.toml)
+          adapters=(crates/peerdrop-{altersend,localsend,sendme,wormhole}/Cargo.toml)
           git diff --quiet --no-renames -I'^peerdrop = [{] path = "[.][.]/peerdrop", version = "0[.][0-9]+[.][0-9]+" [}]$' \
             "$GITHUB_SHA" FETCH_HEAD -- "${adapters[@]}"
           git diff --quiet --no-renames "$GITHUB_SHA" FETCH_HEAD -- . \

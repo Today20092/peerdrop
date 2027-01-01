@@ -4,7 +4,9 @@ set -euo pipefail
 root=$PWD
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-export TRIAL_BIN="$root/target/release/altersend-trial" RESULTS="$tmp/results"
+cargo build --locked -p peerdrop-altersend --example altersend_trial
+target=$(cargo metadata --locked --no-deps --format-version 1 | node -p "JSON.parse(require('fs').readFileSync(0)).target_directory")
+export TRIAL_BIN="$target/debug/examples/altersend_trial" RESULTS="$tmp/results"
 git clone -q --depth 1 --filter=blob:none --sparse -b v2.2.0 https://github.com/denislupookov/altersend "$tmp/source"
 cd "$tmp/source"
 test "$(git rev-parse HEAD)" = 5b8acd38246445f2be03c8af815754d0f6de0eea

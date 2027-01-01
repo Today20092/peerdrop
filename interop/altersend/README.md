@@ -1,57 +1,20 @@
-# AlterSend join-code trial · 2027-01-01
+# Exchange files with AlterSend 2.2.0
 
-[PeerDrop #561](https://github.com/Today20092/peerdrop/issues/561) asks whether Rust can
-exchange one generated file with AlterSend. This unpublished crate has its own workspace.
-The other peer is the **unmodified 2.2.0 source** running headless in Node with the
-project's Vitest settings. The released desktop and phone apps remain untested.
+From this directory on Linux with stable Rust, Node 26, npm, Git and Bash,
+run `bash run.sh`. It builds the [crate example](../../crates/peerdrop-altersend/examples/altersend_trial.rs)
+and runs the unmodified [transfer worklet](https://github.com/denislupookov/altersend/tree/5b8acd38246445f2be03c8af815754d0f6de0eea/packages/core/src/worklet/transfer)
+under Node with its Vitest aliases. The worklet and drive come from the
+Apache-2.0 source at tag v2.2.0, pinned to commit
+`5b8acd38246445f2be03c8af815754d0f6de0eea`. The script removes its checkout
+on exit. Node is only for the test.
 
-**Recommendation — build a direct-only adapter if the home test below succeeds.**
-The [Ubuntu 26.04 run](https://github.com/Today20092/peerdrop/actions/runs/53157799664/job/164611276332)
-passed all five cases on one runner. There is no local blocker that requires a
-peeroxide change. The later two-home trial is recorded below.
+The test creates a private five-node HyperDHT, disables file relays, checks
+that seeding is unavailable and sends fresh codes to Rust on stdin. CI runs
+both peers with only loopback available. Locally, use a disposable guest if
+you need network isolation. The bootstrap setting alone is no sandbox.
 
-| Case | Observed |
-| --- | --- |
-| AlterSend to Rust | Direct discovery, Noise, both code proofs, 65,553 bytes and matching SHA-256 |
-| Rust to AlterSend | Same checks, plus drive acknowledgement and hash of the finished file |
-| Different code | No connection in 8 seconds. This checks discovery only |
-| Rust sends cancel | Worklet reported the supplied reason after 65,536 bytes, no final file |
-| Worklet cuts socket | Disconnected after 65,536 bytes, no final file |
-| Two home networks | 20 direct transfers, ten each way, using the tagged source under Node |
-
-The stripped x86-64 Linux executable was **4,422,328 bytes**. The runner removed
-the **212,893,429-byte** target directory. `cargo tree --locked -e normal,build`
-counted 69 dependency versions (nine direct). Compared with the default Linux
-`peerdrop` library at `578d778e`, 41 name/version pairs and 17 crate names were
-new. These counts compare independent lockfiles. The trial adds zero dependencies
-to the workspace. The size of a linked adapter remains unknown.
-
-## What ran
-
-The [transfer worklet](https://github.com/denislupookov/altersend/tree/5b8acd38246445f2be03c8af815754d0f6de0eea/packages/core/src/worklet/transfer)
-hosts or joins through `orchestrator.ts`. The test sets HyperDHT's exported bootstrap
-list to the entry point of a five-node local network, disables file relays and leaves seeding
-unconfigured. Rust dials with peeroxide 1.8.3 in both directions. The code goes over
-standard input. Neither side needs the other's address or public key up front.
-
-- `swarm.ts` calls hypercore-crypto 3.7.0 `discoveryKey`. Hash the bytes of
-  `hypercore` with BLAKE2b-256 keyed by the 32 decoded bytes of the code.
-- `peer-auth.ts` and `topic-auth.ts` bind each version 2 proof to the role, code,
-  Noise handshake hash and other peer's nonce. `control-channel.ts` and
-  `control-validation.ts` use protocol version 1 and length-prefixed JSON.
-- `drive.ts` and [drive transport](https://github.com/denislupookov/altersend/blob/5b8acd38246445f2be03c8af815754d0f6de0eea/packages/drive/src/transport.ts)
-  use the file ID on the drive channel. The SHA-256 comparison runs outside the
-  protocol. The Rust receiver holds bytes in memory. An acknowledgement justifies
-  at most `Received` under [the adapter rules](../../docs/bindings/adapter-crates.md).
-
-## Repeat on one Linux host
-
-From this directory with stable Rust, Node 24, npm, Git and Bash, run
-`cargo build --locked --release`, then `bash run.sh`. The script fetches the pinned
-Apache-2.0 source into a temporary directory and removes it on exit. Only this
-test uses Node. In GitHub Actions the peers run in a network namespace with
-loopback alone. Remove the trial's own build output with `cargo clean`.
-
-The [two-home trial](https://github.com/Today20092/peerdrop/issues/561) checked
-65,553 bytes in each transfer with matching digests. The released app, large
-files, mobile networks and random-port NATs remain untested.
+Each direction compares SHA-256 outside the protocol for four generated
+files, checks direct connections and requires receipts. The other cases
+check a different code, a Rust cancellation and a disconnection by the worklet.
+See [results and limitations](../../docs/protocol/compatibility/bridges.md#the-altersend-crate),
+including the earlier two-home trial. This does not exercise a released app.

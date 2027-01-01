@@ -35,6 +35,8 @@ fn only_receive_grants_bring_the_unstable_part_of_iroh() {
                 "-p",
                 "peerdrop-localsend",
                 "-p",
+                "peerdrop-altersend",
+                "-p",
                 "peerdrop-wormhole"
             ]),
             "see cargo tree -e features -i iroh"
