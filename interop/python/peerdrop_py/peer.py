@@ -620,6 +620,7 @@ class Peer:
         self.endpoint, self.store, self.report = endpoint, store, report
         self.id = endpoint.id().to_bytes().hex()
         self.route_policy = "auto"  # over v2; `open` sets it, as it holds before the endpoint
+        self.throwaway = None  # the key, if this peer has one for a single meeting
         self.inbox = None  # a folder for offers without a token; setting it makes the peer visible
         # async (offer) -> the person's answer, needed for such offers: a bool, or over v2 also
         # the ids of the items to take
@@ -681,14 +682,17 @@ class Peer:
         self._locks = weakref.WeakValueDictionary()
 
     @classmethod
-    async def open(cls, home, listen=False, report=lambda event: None, route_policy="auto"):
+    async def open(cls, home, listen=False, report=lambda event: None, route_policy="auto", throwaway=None):
+        """`throwaway`: 32 random bytes as the key of this peer for one meeting (v2 §11.12), in place
+        of the one in its home. The app keeps them in memory only, so that a retry can resume."""
         enforced(route_policy)
-        peer = await cls._open(home, listen, report)
+        peer = await cls._open(home, listen, report, throwaway)
         peer.route_policy = route_policy
+        peer.throwaway = throwaway
         return peer
 
     @classmethod
-    async def _open(cls, home, listen, report):
+    async def _open(cls, home, listen, report, throwaway):
         fallback = _CallbackLoop(asyncio.get_running_loop())
         iroh.uniffi_set_default_event_loop(fallback)  # ty: ignore[invalid-argument-type]
         store = Store(Path(home))
@@ -699,7 +703,7 @@ class Peer:
             return iroh.EndpointOptions(
                 preset=iroh.preset_minimal(),
                 relay_mode=iroh.RelayMode.disabled(),
-                secret_key=store.secret_key(),
+                secret_key=throwaway or store.secret_key(),
                 bind_addr=f"0.0.0.0:{port}",
                 alpns=[v2.ALPN, rules.ALPN] if listen else [],
             )

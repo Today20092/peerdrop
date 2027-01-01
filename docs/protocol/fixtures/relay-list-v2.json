@@ -1,5 +1,5 @@
 {
- "about": "The list of volunteer relays (\u00a711.8), an experiment that is off unless a person turns it on. `keys` are three relays with the secret seeds of their Ed25519 keys, for a test that signs. `entries` are entries with whether each is valid at the time `now`, and, if so, the object that its body `reads` as. `merges` take `copies`, each a list of entries, and give `result` at `now`, whatever the order of the copies. `copies` are whole copies as text: `entries` is how many of its entries are valid at `now`, or `refused` says that the copy is refused whole. A copy with `repeat` is `start`, then `item` `count` times with commas between, then `end`. `differences` are what a relay that holds `held` answers to `have`. `seeds` are seeds to take and to refuse, with whether their relays are still used at `now`. `messages` are well formed or malformed.",
+ "about": "The list of volunteer relays (\u00a711.8), an experiment that is off unless a person turns it on. `keys` are three relays with the secret seeds of their Ed25519 keys, for a test that signs. `entries` are entries with whether each is valid at the time `now`, and, if so, the object that its body `reads` as. `merges` take `copies`, each a list of entries, and give `result` at `now`, whatever the order of the copies. `copies` are whole copies as text: `entries` is how many of its entries are valid at `now`, or `refused` says that the copy is refused whole. A copy with `repeat` is `start`, then `item` `count` times with commas between, then `end`. `differences` are what a relay that holds `held` answers to `have`. `seeds` are seeds to take and to refuse, with whether their relays are still used at `now`. `roles` are valid entries with the roles that each one has. `messages` are well formed or malformed.",
  "prefix_hex": "7065657264726f7020782d72656c61792d6c69737420656e74727920763100",
  "keys": [
   {
@@ -1383,6 +1383,182 @@
     ]
    },
    "valid": false
+  }
+ ],
+ "roles": [
+  {
+   "name": "an entry without roles",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+    "sig": "658fddd5ec6737b48146a6480934429f2b9a229caea28b370d71ed955e97dfcd1e5ac24fa6afaea726f874cf79b7d7dde3ed2cf28501d02ca428d99128993d07"
+   },
+   "roles": [
+    "relay"
+   ]
+  },
+  {
+   "name": "both",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwicm9sZXMiOlsicmVsYXkiLCJyZW5kZXp2b3VzIl19",
+    "sig": "573ddfa39ee0551045254088a6b82fdf146d4cb95bddbbbe4cf207d5eae7331dc0c0d6a0fa768fc0b06f3c4125eec12b89e437a4840b216e9020cc134a6b0c02"
+   },
+   "roles": [
+    "relay",
+    "rendezvous"
+   ]
+  },
+  {
+   "name": "no relay",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwicm9sZXMiOlsicmVuZGV6dm91cyJdfQ",
+    "sig": "637fbc32111820915176c24dc8d11614f279a93ef48cfd4f99bb9775ac0693450a20add011137d99352e0134e35e17081b2ffe6eedfe965db3e2fa33718b6c0c"
+   },
+   "roles": [
+    "rendezvous"
+   ]
+  },
+  {
+   "name": "one that this version does not know",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwicm9sZXMiOlsicmVsYXkiLCJsYXRlci1yb2xlIl19",
+    "sig": "f89b45ce2137947d9e2b214a4a738239fd1b8d5ee4f53c26f98f661b7fd53fe57fdcccf6faa1f433a5e050b11369d0c42305bf4376525e016fa0da137cdae801"
+   },
+   "roles": [
+    "relay",
+    "later-role"
+   ]
+  },
+  {
+   "name": "one that is given twice",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwicm9sZXMiOlsicmVsYXkiLCJyZWxheSJdfQ",
+    "sig": "f12e068375dd060a360c2377fdc9c366d95b6f78b03c289b2ada6f32a9a31b058235d63dc7b9cf4e9dc3469d23e6862fa3eabc0107f7106e4e5b55d482dc9703"
+   },
+   "roles": [
+    "relay"
+   ]
+  },
+  {
+   "name": "eight",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwicm9sZXMiOlsicjAiLCJyMSIsInIyIiwicjMiLCJyNCIsInI1IiwicjYiLCJyNyJdfQ",
+    "sig": "58f541a59ca5d3d320623ee41f3d7463a689b90995a5256587283ce0c9b8f1cc868aeedd762be5a580a92ae54af45b95a8ede2916fa5604d3ba34f4a6576b50f"
+   },
+   "roles": [
+    "r0",
+    "r1",
+    "r2",
+    "r3",
+    "r4",
+    "r5",
+    "r6",
+    "r7"
+   ]
+  },
+  {
+   "name": "nine",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwicm9sZXMiOlsicjAiLCJyMSIsInIyIiwicjMiLCJyNCIsInI1IiwicjYiLCJyNyIsInI4Il19",
+    "sig": "1cf10f2c88daaf14df214f96350f83f237ed5d48591ff7c6bffc4c43401bae85b5b9006ce92eb1700a14c3d42adbc6923b102e2b97e63aa7dbe2278c9290ed0b"
+   },
+   "roles": [
+    "relay"
+   ]
+  },
+  {
+   "name": "null",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwicm9sZXMiOm51bGx9",
+    "sig": "c0ff2f4ac99de34746c5a9ce26f02c15242f499ff99602b65b7ebe7e0bfa3ea215e53d9268452c03c500f7c786c6c5fe79accb9195b0c081352aecf2bd9e9205"
+   },
+   "roles": [
+    "relay"
+   ]
+  },
+  {
+   "name": "an empty list",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwicm9sZXMiOltdfQ",
+    "sig": "a5b93ed762f0c840c2e06dd9b88b5ac0b7bcaa9e541dc3c51cc2acfdcbf0d6505d95d71a77116d21023de7ef0a6caa45f4e41352bbe177a43e9fd35cb49cdf06"
+   },
+   "roles": [
+    "relay"
+   ]
+  },
+  {
+   "name": "text",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwicm9sZXMiOiJyZW5kZXp2b3VzIn0",
+    "sig": "33fa6235128c939dd4ea670d0406445cf4704f60364e3f3b4aae9b8baeef9ca1d18f30ab0b78faf7be49cb0ce41d8e7cf752c78e2e34e33a4b2dd3e4fd742106"
+   },
+   "roles": [
+    "relay"
+   ]
+  },
+  {
+   "name": "an object",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwicm9sZXMiOnsicmVuZGV6dm91cyI6dHJ1ZX19",
+    "sig": "69314d31a09e966918305b594654558cdc03b45b42de9f838cf61a4863aba46bd8739a04a31a70ce710349b6e2dd50fb3e758495731246dc6f23ac4eb5cbe70c"
+   },
+   "roles": [
+    "relay"
+   ]
+  },
+  {
+   "name": "a number among them",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwicm9sZXMiOlsicmVuZGV6dm91cyIsN119",
+    "sig": "807de4df89c041e9f14b0dc88e72c0c9651f46eff253eb306da7ec116f0123067584e2a094b88e585f27e27624c3ea83e8e1aa3a7eb0c9a24ccb15d68d411b07"
+   },
+   "roles": [
+    "relay"
+   ]
+  },
+  {
+   "name": "a role that is no code",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwicm9sZXMiOlsicmVuZGV6dm91cyIsIlJlbGF5ISJdfQ",
+    "sig": "d4fc12a8e8de8b5dce14f972c9427a0b97f840e0f35977caec51d381e0f024ff7b566eb4782cd983a792153d22d6e35558c317f7690a2d74613795eb9f05b802"
+   },
+   "roles": [
+    "relay"
+   ]
+  },
+  {
+   "name": "a role of 65 characters",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwicm9sZXMiOlsicmVuZGV6dm91cyIsInJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJyIl19",
+    "sig": "c2de5f1e333e13854d59772df1b49ce9b48d46de31ad54b6e27510e7f657393db360b8f2c7bb16197e7b20c9521372f7d2fd094fd202e6eb13c916e566744e04"
+   },
+   "roles": [
+    "relay"
+   ]
+  },
+  {
+   "name": "the field given twice",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwicm9sZXMiOlsicmVuZGV6dm91cyJdLCJyb2xlcyI6WyJyZW5kZXp2b3VzIl19",
+    "sig": "b0b64d7a220193908e65eb679b00805a43821839a14ff3fd32330ff41e5b8c921a0e41b3edd5f38258f6556c729158ee4afa3d2b5a86a711819f9c2f1d92a104"
+   },
+   "roles": [
+    "relay"
+   ]
   }
  ],
  "messages": {

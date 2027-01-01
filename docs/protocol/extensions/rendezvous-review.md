@@ -50,8 +50,8 @@ See the full comparison and verified sources in [research-dht-rendezvous-2026-12
    `seed.json` + HTTPS mirrors, editable without a software update) and merges signed entries
    via §11.8 CRDT anti-entropy (`merge` / `difference`).
 2. **Deterministic HRW placement (`W = 3`, `R = 5` sloppy quorum):**
-   - The listener picks a random public locator of two numbers from 1 to 999, such as `417-829`.
-     These 998,001 values cut the collision risk of 100 meetings at once from 9.44% to 0.0099%.
+   - The listener picks a random public locator of three numbers from 1 to 999, such as `417-829-361`.
+     These 997,002,999 values cut the collision risk of 100 meetings at once from 9.44% to 0.00001%.
    - Using **Rendezvous Hashing (HRW)** over `BLAKE3("peerdrop/hrw/v1\0" || namespace || locator || time_bucket || node_key)`,
      the listener selects the top **`W = 3`** opt-in rendezvous nodes from **distinct IPv4 `/24`
      and IPv6 `/48` subnets** and registers an ephemeral contact hint in parallel.
@@ -277,9 +277,9 @@ nothing. Each exchange tests one code. This depends on the unreviewed cryptograp
 **Stopping a meeting is much easier than guessing.** Three connections use up a code. On the
 public volunteer ring, each rendezvous node enforces a **2-party crowded-room cap** (refusing a
 3rd caller), per-source rate limits and a large locator. These slow a blind scanner down, but the
-limits count per node: at 120 lookups a minute each, [100 nodes give away 12% of the locators](../../research-dht-rendezvous-2026-12-27.md#3-converging-on-spoken-codes-under-churn-187)
-in the ten minutes of a code. The cap does not stop one who asks before the real caller: that one
-can burn all 3 guesses. Settle this before a public trial.
+limits count per node, not for the ring: [§11.12](../peerdrop-v2.md#1112-meeting-by-code-across-networks-x-rendezvous)
+says how much of the locators a whole ring gives away, and how strangers can make a node `busy`.
+The cap does not stop one who asks before the real caller: that one can burn all 3 guesses.
 On a private service, the group access token restricts lookups to group members.
 
 A bad node can also refuse, delay, or return a wrong hint. A wrong hint cannot pass the words
@@ -295,7 +295,7 @@ and [server `b0c1b82`](https://github.com/magic-wormhole/magic-wormhole-mailbox-
 | --- | --- | --- |
 | Operator | Default central mailbox server (replaceable by flag). | Volunteer ring via §11.8 signed CRDT list + HRW (`W=3 / R=5`); optional private group service. |
 | Namespace | An [AppID](https://github.com/magic-wormhole/magic-wormhole-protocols/blob/566ee9e9a20f251256cf8b343ec3bbcb599efecd/server-protocol.md#application-ids) that both sides use. | Explicit namespace / group selected locally before any network contact. |
-| Slot | A [nameplate](https://github.com/magic-wormhole/magic-wormhole-protocols/blob/566ee9e9a20f251256cf8b343ec3bbcb599efecd/server-protocol.md#nameplates) (1–999, then longer). | Public ring: two numbers of 1–999, such as `417-829`, + 10-min bucket. Private group: 1–999 allocated atomically. |
+| Slot | A [nameplate](https://github.com/magic-wormhole/magic-wormhole-protocols/blob/566ee9e9a20f251256cf8b343ec3bbcb599efecd/server-protocol.md#nameplates) (1–999, then longer). | Public ring: three numbers of 1–999, such as `417-829-361`, + 10-min bucket. Private group: 1–999 allocated atomically. |
 | Third device | The server [records it as crowded](https://github.com/magic-wormhole/magic-wormhole-protocols/blob/566ee9e9a20f251256cf8b343ec3bbcb599efecd/server-protocol.md#mailboxes) and refuses it. | Adopted: each HTTPS rendezvous node enforces a 2-party crowded-room cap, plus endpoint 3-guess durability. |
 | Data | Mailbox carries encrypted PAKE & transit messages. | Bounded contact hint only (or bounded WebRTC signaling hint for `#166`); PAKE runs endpoint-to-endpoint. |
 | Expiry | Unused channels pruned after ~11 minutes. | At most 10 minutes, never extended; memory-only state. |
@@ -330,9 +330,8 @@ and implementation. Use generated files and disposable homes on separate network
 
 ## Other checks before promotion
 
-Not built. It needs, in one change: a section of the specification, a schema, generated
-fixtures that a directory node and a client must accept or refuse, a reference implementation,
-and two clients (Rust and text-only Python). Off by default, behind its own switch and
+The specification, schema, fixtures, volunteer and Python client of the public ring are built.
+The Rust client is not. Off by default, behind its own switch and
 `--experimental-code`. No required project server. Its names start with `x-`
 ([extensions](../../extensions.md)).
 
@@ -357,8 +356,9 @@ and satisfy [the extension rules](../../extensions.md#promote-it).
 | --- | --- |
 | Opt-in HTTPS volunteer ring (HRW `W=3/R=5`, crowded room, ephemeral ID) + optional private group | **Direction agreed (2026-12-27), superseding the private-only comment.** [Placement measured](../../research-dht-rendezvous-2026-12-27.md#how-often-two-devices-meet) without a network. The internal [design review](https://github.com/Today20092/peerdrop/issues/187) of 2026-12-31 lets the build start. |
 | Global relay proximity/throughput selection & volunteer onboarding (`#106`, `#108`) | Aligned in [research-dht-rendezvous-2026-12-27.md](../../research-dht-rendezvous-2026-12-27.md): QUIC NAT assist, LE IP certs, 50 ms buckets, Peak EWMA, dual-relay failover. |
-| Policy before lookup, refusals, one use, expiry and attempt counts | Covered by the design, the offline table and the endpoint tests. No real directory node or client yet. |
-| Experiment, schema, fixtures, fresh installs without project services, bundled security review | **Open.** No deployment or v2.0 wire change. |
+| Policy before lookup, refusals, one use, expiry and attempt counts | Specified in [§11.12](../peerdrop-v2.md#1112-meeting-by-code-across-networks-x-rendezvous), and tested on one computer with the Python client and the volunteer of `peerdrop relay run --rendezvous`. |
+| Experiment, schema and fixtures | Built for the public ring. The client in the Rust library and the command, and the private group, wait. |
+| Fresh installs without project services on two networks, bundled security review | **Open.** No deployment or v2.0 wire change. |
 
 ## What was actually tested
 

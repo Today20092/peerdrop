@@ -90,6 +90,37 @@ fn entries_to_take_and_to_refuse() {
 }
 
 #[test]
+fn roles_never_make_an_entry_invalid() {
+    for case in list(&all(), "roles") {
+        let entry = &entries(&serde_json::json!([case["entry"]]))[0];
+        assert!(entry.read(case["now"].as_u64().unwrap()).is_ok());
+        let roles: Vec<&str> = list(case, "roles")
+            .iter()
+            .map(|r| r.as_str().unwrap())
+            .collect();
+        for role in ["relay", "rendezvous", "later-role", "r0", "r8"] {
+            assert_eq!(
+                entry.has_role(role),
+                roles.contains(&role),
+                "{}",
+                name(case)
+            );
+        }
+    }
+    let secret = SecretKey::from_bytes(&[7; 32]);
+    let body = Body {
+        key: secret.public().to_string(),
+        url: "https://relay.example/".into(),
+        signed: 100,
+        expires: 200,
+        limits: None,
+    };
+    let entry = Entry::sign_with_roles(&secret, &body, &["relay", "rendezvous"]);
+    assert_eq!(entry.read(150), Ok(body));
+    assert!(entry.has_role(relays::ROLE_RELAY) && entry.has_role(relays::ROLE_RENDEZVOUS));
+}
+
+#[test]
 fn a_peer_signs_what_it_reads() {
     for held in list(&all(), "keys") {
         let seed = data_encoding::HEXLOWER.decode(held["secret_seed"].as_str().unwrap().as_bytes());
