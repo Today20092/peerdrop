@@ -1,0 +1,10 @@
+{
+  "date": "2027-01-01",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "A file that is being left for somebody survives a program that slept",
+      "detail": "Leaving a file on another device while you go offline is an experiment for apps, off by default. If two programs on that device shared one store and one of them slept for 15 minutes, it could delete a file that the other was still receiving. Now the file stays."
+    }
+  ]
+}
