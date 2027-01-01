@@ -187,11 +187,6 @@ impl Reader {
 
     pub async fn message(&mut self, channel: u8, kind: &str) -> Result<Value> {
         match self.next().await? {
-            Frame::Message(CONTROL, msg)
-                if kind == "download-request" && msg["type"] == "session-end" =>
-            {
-                Ok(msg)
-            }
             Frame::Message(id, msg) if id == channel && msg["type"] == kind => Ok(msg),
             _ => Err(Error::Protocol),
         }

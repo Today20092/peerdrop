@@ -88,7 +88,10 @@ it.each(['receive', 'send', 'wrong', 'cancel', 'cut'])('Rust %s', async mode => 
           check(i >= 0 && file.size === sizes[i], 'offer')
           return { ...file, fileId: file.id, targetPath: paths[i] }
         })
-        const { files } = await app.downloadFiles(downloads)
+        // Two clicks can issue another request while the first drive is busy.
+        const batches = interrupted ? [downloads] : [downloads.slice(0, 2), downloads.slice(2)]
+        const results = await Promise.all(batches.map(batch => app.downloadFiles(batch)))
+        const files = results.flatMap(result => result.files)
         if (interrupted) {
           check(partial && !files[0].ok && !existsSync(paths[0]), 'published incomplete file')
           check(files[0].message === (mode === 'cut' ? 'Peer disconnected' : 'Cancelled'), 'stop reason')

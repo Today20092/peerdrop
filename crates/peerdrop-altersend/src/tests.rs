@@ -307,7 +307,7 @@ async fn bad_offers_never_reach_the_host() {
 #[tokio::test]
 async fn short_long_extra_and_cut_chunks_are_discarded() {
     let (net, _node) = local().await;
-    for bad in ["short", "long", "extra", "cut"] {
+    for bad in ["short", "long", "extra", "cut", "valid"] {
         let (dir, folder) = folder();
         let code = Code::generate();
         let host = |o: Offer| {
@@ -339,6 +339,9 @@ async fn short_long_extra_and_cut_chunks_are_discarded() {
             .await
             .unwrap();
             peer.message(DRIVE, "need").await.unwrap();
+            peer.send(CONTROL, json!({"type":"recognition"}))
+                .await
+                .unwrap();
             let mut chunk = vec![DRIVE, 1, 1, b'a', 0, 7, 7];
             match bad {
                 "short" => {
@@ -349,10 +352,21 @@ async fn short_long_extra_and_cut_chunks_are_discarded() {
                 _ => {}
             }
             peer.write(&chunk).await.unwrap();
+            if bad == "valid" {
+                peer.send(DRIVE, json!({"type":"complete","transferId":"a"}))
+                    .await
+                    .unwrap();
+                peer.message(DRIVE, "ack").await.unwrap();
+            }
             conn.close().await;
         };
         let (_, report) = tokio::join!(sender, net.receive(&code, &host, Cancel::never()));
         let report = report.unwrap();
+        if bad == "valid" {
+            assert_eq!(report.error, None);
+            assert!(report.items[0].arrived());
+            continue;
+        }
         assert_eq!(
             report.error,
             Some(if bad == "cut" {
@@ -367,6 +381,84 @@ async fn short_long_extra_and_cut_chunks_are_discarded() {
     }
 }
 
+async fn request(peer: &mut wire::Peer, f: &serde_json::Value) {
+    peer.send(
+        CONTROL,
+        json!({
+            "type":"download-request", "fileId":f["id"], "transferId":f["transferId"],
+            "fileName":f["name"], "path":f["path"], "totalBytes":f["size"]
+        }),
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn overlapping_requests_are_served_once_in_arrival_order() {
+    let (net, _node) = local().await;
+    for duplicate in [false, true] {
+        let code = Code::generate();
+        let receiver = async {
+            let mut conn = net.connect(&code, false, &Cancel::never()).await.unwrap();
+            let peer = &mut conn.peer;
+            peer.message(CONTROL, "transfer-start").await.unwrap();
+            let offer = peer.message(CONTROL, "transfer-ready").await.unwrap();
+            let files = &offer["files"];
+            request(peer, &files[2]).await;
+            for i in [2, 0, 1, 3] {
+                if i == 3 {
+                    // Let the previous ack reach the host, then cross the old idle limit.
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    tokio::time::pause();
+                    tokio::time::advance(Duration::from_secs(31)).await;
+                    tokio::time::resume();
+                    request(peer, &files[i]).await;
+                }
+                let id = &files[i]["id"];
+                let start = peer.message(DRIVE, "start").await.unwrap();
+                assert_eq!(&start["transferId"], id);
+                if i == 2 {
+                    request(peer, &files[0]).await;
+                    if duplicate {
+                        request(peer, &files[0]).await;
+                        conn.close().await;
+                        return;
+                    }
+                }
+                peer.send(DRIVE, json!({"type":"need","transferId":id,"indices":[0]}))
+                    .await
+                    .unwrap();
+                assert_eq!(peer.reader.read().await.unwrap().last(), Some(&7));
+                peer.message(DRIVE, "complete").await.unwrap();
+                if i == 2 {
+                    request(peer, &files[1]).await;
+                }
+                peer.send(DRIVE, json!({"type":"ack","transferId":id}))
+                    .await
+                    .unwrap();
+            }
+            conn.close().await;
+        };
+        let (sent, _) = tokio::join!(
+            net.send(
+                &code,
+                [1, 2, 3, 4].map(file).into(),
+                Cancel::never(),
+                Events::default()
+            ),
+            receiver
+        );
+        let report = sent.unwrap();
+        if duplicate {
+            assert_eq!(report.error, Some(Error::Protocol));
+            assert!(report.items.iter().all(|s| s.end == SendEnd::NotDelivered));
+        } else {
+            assert_eq!(report.error, None);
+            assert!(report.items.iter().all(|s| s.end == SendEnd::Received));
+        }
+    }
+}
+
 #[tokio::test]
 async fn no_receipt_is_unconfirmed() {
     let (net, _node) = local().await;
@@ -377,7 +469,7 @@ async fn no_receipt_is_unconfirmed() {
         peer.message(CONTROL, "transfer-start").await.unwrap();
         let offer = peer.message(CONTROL, "transfer-ready").await.unwrap();
         let f = &offer["files"][0];
-        peer.send(CONTROL,json!({"type":"download-request","fileId":f["id"],"transferId":f["transferId"],"fileName":f["name"],"path":f["path"],"totalBytes":1})).await.unwrap();
+        request(peer, f).await;
         peer.message(DRIVE, "start").await.unwrap();
         peer.send(
             DRIVE,

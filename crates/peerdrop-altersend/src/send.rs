@@ -1,9 +1,10 @@
 use crate::{
     CONSENT, Code, Error, IDLE, Network, Progress, Result,
-    wire::{self, CONTROL, DRIVE, File, Peer},
+    wire::{self, CONTROL, DRIVE, File, Frame, Peer, Reader},
 };
 use peerdrop::{Cancel, Event, Events, Outgoing, SendEnd, wire::ItemKind};
-use serde_json::json;
+use serde_json::{Value, json};
+use std::collections::{HashMap, VecDeque};
 use tokio::{io::AsyncReadExt, time::timeout};
 
 /// One entry per offered file, in order. The id is the app's original id.
@@ -53,43 +54,28 @@ impl Network {
             peer.write(&offer.start).await?;
             peer.write(&offer.ready).await?;
             events.emit(Event::Offered);
+            let mut requests = Requests::new(&transfer, &offer.files);
             for n in 0..files.len() {
-                let request = timeout(
-                    if n == 0 { CONSENT } else { IDLE },
-                    peer.message(CONTROL, "download-request"),
-                )
-                .await
-                .map_err(|_| Error::Timeout)??;
-                if request["type"] == "session-end" {
+                let Some(i) = timeout(CONSENT, requests.next(&mut peer.reader))
+                    .await
+                    .map_err(|_| Error::Timeout)??
+                else {
                     for sent in &mut items {
                         if sent.end == SendEnd::NotDelivered {
                             sent.end = SendEnd::Skipped
                         }
                     }
                     return Ok(());
-                }
-                let i = offer
-                    .files
-                    .iter()
-                    .position(|f| request["fileId"] == f.id)
-                    .ok_or(Error::Protocol)?;
+                };
                 let file = &offer.files[i];
-                if request["transferId"] != transfer
-                    || request["fileName"] != file.name
-                    || request["path"] != file.path
-                    || request["totalBytes"] != file.size
-                    || items[i].end != SendEnd::NotDelivered
-                {
-                    return Err(Error::Protocol);
-                }
                 if n == 0 {
                     events.emit(Event::Accepted)
                 }
                 active = Some(i);
-                request_chunks(peer, file).await?;
+                request_chunks(peer, file, &mut requests).await?;
                 // Drain progress while writing. An early ack cannot count, and
                 // a peer's cancel interrupts even a blocked source.
-                let receipt = peer.reader.message(DRIVE, "ack");
+                let receipt = requests.drive(&mut peer.reader, "ack");
                 tokio::pin!(receipt);
                 tokio::select! {
                     biased;
@@ -190,13 +176,75 @@ impl Offer {
     }
 }
 
-async fn request_chunks(peer: &mut Peer, file: &File) -> Result<()> {
+// The worklet can start another download while the drive is still busy.
+// Remove each id at admission so a request can occupy at most one slot.
+// Keep only indices, never a queue of peer-sized JSON messages.
+struct Requests<'a> {
+    transfer: &'a str,
+    remaining: HashMap<&'a str, (usize, &'a File)>,
+    pending: VecDeque<usize>,
+}
+
+impl<'a> Requests<'a> {
+    fn new(transfer: &'a str, files: &'a [File]) -> Self {
+        Self {
+            transfer,
+            remaining: files
+                .iter()
+                .enumerate()
+                .map(|(i, f)| (f.id.as_str(), (i, f)))
+                .collect(),
+            pending: VecDeque::new(),
+        }
+    }
+
+    fn admit(&mut self, msg: &Value) -> Result<usize> {
+        let id = msg["fileId"].as_str().ok_or(Error::Protocol)?;
+        let (i, file) = self.remaining.remove(id).ok_or(Error::Protocol)?;
+        if msg["transferId"] != self.transfer
+            || msg["fileName"] != file.name
+            || msg["path"] != file.path
+            || msg["totalBytes"] != file.size
+        {
+            return Err(Error::Protocol);
+        }
+        Ok(i)
+    }
+
+    async fn next(&mut self, reader: &mut Reader) -> Result<Option<usize>> {
+        if let Some(i) = self.pending.pop_front() {
+            return Ok(Some(i));
+        }
+        match reader.next().await? {
+            Frame::Message(CONTROL, msg) if msg["type"] == "session-end" => Ok(None),
+            Frame::Message(CONTROL, msg) if msg["type"] == "download-request" => {
+                self.admit(&msg).map(Some)
+            }
+            _ => Err(Error::Protocol),
+        }
+    }
+
+    async fn drive(&mut self, reader: &mut Reader, kind: &str) -> Result<Value> {
+        loop {
+            match reader.next().await? {
+                Frame::Message(DRIVE, msg) if msg["type"] == kind => return Ok(msg),
+                Frame::Message(CONTROL, msg) if msg["type"] == "download-request" => {
+                    let i = self.admit(&msg)?;
+                    self.pending.push_back(i);
+                }
+                _ => return Err(Error::Protocol),
+            }
+        }
+    }
+}
+
+async fn request_chunks(peer: &mut Peer, file: &File, requests: &mut Requests<'_>) -> Result<()> {
     let start = json!({
         "type": "start", "transferId": file.id, "name": file.name,
         "size": file.size, "chunkSize": file.chunk_size()
     });
     peer.send(DRIVE, start).await?;
-    let need = timeout(IDLE, peer.message(DRIVE, "need"))
+    let need = timeout(IDLE, requests.drive(&mut peer.reader, "need"))
         .await
         .map_err(|_| Error::Timeout)??;
     let indices = need["indices"].as_array().ok_or(Error::Protocol)?;
