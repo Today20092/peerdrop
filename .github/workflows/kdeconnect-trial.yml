@@ -19,36 +19,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Round-trip a file offer through kdeconnect-proto
-        run: |
-          cd "$RUNNER_TEMP"
-          cargo new --quiet probe
-          cd probe
-          echo 'kdeconnect-proto = "=0.2.1"' >> Cargo.toml
-          echo 'serde_json = "1"' >> Cargo.toml
-          cat > src/main.rs <<'EOF'
-          use kdeconnect_proto::packet::NetworkPacket;
-          use serde_json::json;
-          fn main() {
-              let file = json!({"id":0,"type":"kdeconnect.share.request","body":{"filename":"sample"},
-                  "payloadSize":882, "payloadTransferInfo":{"port":1739}});
-              let packet: NetworkPacket = serde_json::from_value(file).unwrap();
-              println!("Recovered size {:?}, transfer info {:?}", packet.range, packet.payload_transfer_info);
-              println!("Re-encoded: {}", serde_json::to_string(&packet).unwrap());
-          }
-          EOF
-          cargo run --quiet
       - name: Build standalone peer
-        if: always()
         run: |
           cargo fmt
           echo "RUST_SOURCE=$(gzip -c src/main.rs | base64 -w0)"
-          cargo build --release
-          echo "LOCKFILE=$(gzip -c Cargo.lock | base64 -w0)"
+          cargo build --locked --release
           stat -c 'binary bytes %s' target/release/kdeconnect-trial
           du -sb target
           cargo tree --locked -e normal,build --prefix none --format '{p}' | sed 's/ (\*)$//' | sort -u | wc -l
+      - run: bash run.sh
       - if: always()
-        run: bash run.sh
-      - if: always()
-        run: rm -rf -- target "$RUNNER_TEMP/probe"
+        run: rm -rf -- target
