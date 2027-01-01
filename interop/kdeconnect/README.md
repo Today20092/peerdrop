@@ -61,8 +61,9 @@ certificate. [Smallest key first disagreed with the desktop](https://github.com/
 
 ### Pairing observation on KDE Connect 25.12.3
 
-The [Linux comparison in #572](https://github.com/Today20092/peerdrop/pull/572) checks
-this exact rule against the desktop D-Bus value, independently of the Android display.
+[All eight requests matched this rule](https://github.com/Today20092/peerdrop/actions/runs/53170044544/job/164649845088),
+but Rust's key sorted higher every time. The [repeat in #572](https://github.com/Today20092/peerdrop/pull/572)
+uses more P-256 keys to check both orderings against the desktop D-Bus value.
 
 1. Encode each TLS public key as DER SubjectPublicKeyInfo. Compare the two byte strings
    lexicographically as unsigned bytes and put the **larger one first**.
@@ -73,7 +74,7 @@ this exact rule against the desktop D-Bus value, independently of the Android di
 The comparison requires a fresh value after the request, exactly eight hex digits,
 case-insensitive equality and one unique match per pair. It tries both orders for DER,
 PEM with and without the final newline, base64, both hex cases and the bare key bits.
-The run requires eight fresh pairs to agree, with the Rust key sorting on each side
+The run requires at least eight fresh pairs to agree, with the Rust key sorting on each side
 of the desktop key. No keys or digits go into logs. Each comparison ends in refusal.
 
 A file share has no receipt for the complete bytes or a committed file. A successful write

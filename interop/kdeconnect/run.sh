@@ -13,14 +13,23 @@ EOF
   results=$(mktemp -d)
   trap 'docker image rm "$image" >/dev/null; rm -rf -- "$results"' EXIT
   docker run --rm --network none "$image" dpkg-query -W kdeconnect
-  pids=()
-  codes=(code-{1..6} code-ec code-long)
-  for case in deny-pair send receive deny-file cut "${codes[@]}" reconnect batch large-send large-receive; do
-    bash run.sh "$case" "$image" 2>&1 | tee "$results/$case" | sed "s/^/[$case] /" &
-    pids+=("$!")
-  done
+  run_cases() {
+    local case pid
+    local pids=()
+    for case in "$@"; do
+      bash run.sh "$case" "$image" 2>&1 | tee "$results/$case" | sed "s/^/[$case] /" &
+      pids+=("$!")
+    done
+    for pid in "${pids[@]}"; do wait "$pid" || status=$?; done
+  }
   status=0
-  for pid in "${pids[@]}"; do wait "$pid" || status=$?; done
+  codes=(code-{1..7} code-rsa)
+  run_cases deny-pair send receive deny-file cut "${codes[@]}" reconnect batch large-send large-receive
+  # Fresh P-256 keys can all sort on one side. Sample again only for missing coverage.
+  if [[ $status == 0 ]] && ! grep -q 'local-smaller$' "$results"/code-*; then
+    codes+=(code-{8..13})
+    run_cases code-{8..13}
+  fi
   matches=$(grep -h '^Unique match ' "$results"/code-* || true)
   test "$(grep -c '^Unique match ' <<< "$matches")" = "${#codes[@]}"
   test "$(cut -d' ' -f3,4 <<< "$matches" | sort -u | wc -l)" = 1
@@ -78,8 +87,7 @@ export QT_QPA_PLATFORM=offscreen
 export TRIAL_ID=$(openssl rand -hex 16)
 key=(rsa:2048)
 case $CASE in
-  code-ec) key=(ec -pkeyopt ec_paramgen_curve:prime256v1) ;;
-  code-long) key=(rsa:4096) ;;
+  code-[0-9]*) key=(ec -pkeyopt ec_paramgen_curve:prime256v1) ;;
 esac
 openssl req -x509 -newkey "${key[@]}" -nodes -days 1 -subj "/O=KDE/OU=KDE Connect/CN=$TRIAL_ID" \
   -keyout key.pem -out cert.pem 2>/dev/null
