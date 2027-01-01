@@ -135,6 +135,11 @@ def offer(path):
         click("Start Sharing", mouse=True)
 
     def read_field():
+        # The desktop app opens a side sheet which hides the manual ticket from accessibility.
+        if find("Close") and not find("Send") and not find("Stop Sharing"):
+            click("Close")
+            time.sleep(0.6)
+            snap()
         for node, role, _ in tree(desktop):
             if role in ("entry", "text"):
                 text = node.queryText().getText(0, -1).strip()
@@ -148,6 +153,7 @@ def offer(path):
 
     path.write_text(wait_for(read_field, 35))
     mask(path)
+    print("manual ticket read")
 
 
 def digest(path):
@@ -242,7 +248,7 @@ def run(case):
             if case == "wrong":
                 ticket.write_bytes(ticket.read_bytes()[:24])
                 mask(ticket)
-            p = start("receive", "--ticket", ticket, "--into", inbox)
+            p = start("receive", "--ticket", ticket, "--into", inbox, "--direct")
             if case in ("cancel", "cut"):
 
                 def partial():
