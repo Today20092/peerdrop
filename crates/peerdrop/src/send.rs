@@ -363,6 +363,7 @@ impl Run<'_> {
         )
         .paced(self.max_rate);
         let _watch = crate::standstill::watch();
+        let _timers = crate::timers::FineTimers::hold();
         let stop = Canceller::default();
         let slots = Semaphore::new(PARALLEL);
         let transfer_id = self.offer.transfer_id.clone();

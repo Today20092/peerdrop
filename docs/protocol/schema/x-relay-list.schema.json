@@ -52,7 +52,8 @@
             "total_rate": {"anyOf": [{"$ref": "#/$defs/integer"}, {"type": "null"}]},
             "cap_left": {"anyOf": [{"$ref": "#/$defs/integer"}, {"type": "null"}]}
           }
-        }
+        },
+        "roles": {"description": "1 to 8 codes. Anything else means [\"relay\"] and never makes the entry invalid, so no form is asked for here."}
       }
     },
     "copy": {

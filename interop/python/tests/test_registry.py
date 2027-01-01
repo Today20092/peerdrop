@@ -297,7 +297,7 @@ def test_local_program_window_results_distinguish_unsupported_skipped_and_failed
         "previous": "0.3.1",
         "current": "0.3.2",
     }
-    assert row["summary"] == {"pass": 15, "unsupported": 5, "skipped": 2, "fail": 0}
+    assert row["summary"] == {"pass": 27, "unsupported": 5, "skipped": 1, "fail": 0}
     assert (OUT / row["report"]).is_file()
     assert row["report"] in "\n".join(registry.table(data))
     assert registry.directory(search="0.3.2")["local_programs"] == [row]
@@ -308,7 +308,7 @@ def window():
     return registry.read(OUT / registry.LOCAL_PROGRAM_REPORTS[0])
 
 
-def judge_window(report, *, current=None, review=None, today=date(2026, 12, 31)):
+def judge_window(report, *, current=None, review=None, today=date(2027, 1, 1)):
     report["summary"] = {s: sum(c["status"] == s for c in report["cases"]) for s in registry.LOCAL_PROGRAM_STATUSES}
     return registry.local_program_entry(report, current or report["contract_blake3"], review, today)
 
@@ -316,7 +316,7 @@ def judge_window(report, *, current=None, review=None, today=date(2026, 12, 31))
 def test_local_program_window_needs_every_case_and_a_current_contract(window):
     assert judge_window(window)["assessment"] == "draft-self-reported"
     assert judge_window(window, current="0" * 64)["assessment"] == "historical"
-    assert judge_window(window, today=date(2026, 12, 30))["assessment"] == "unknown"
+    assert judge_window(window, today=date(2026, 12, 31))["assessment"] == "unknown"
     withdrawn = {"report_blake3": registry.fingerprint(window), "withdrawn": True}
     assert judge_window(window, review=withdrawn)["assessment"] == "withdrawn"
 
@@ -327,7 +327,7 @@ def test_local_program_window_needs_every_case_and_a_current_contract(window):
     del window["cases"][0]
     assert judge_window(window)["assessment"] == "incomplete"
     window["summary"]["pass"] += 1
-    assert registry.local_program_entry(window, "0" * 64, None, date(2026, 12, 31))["assessment"] == "unknown"
+    assert registry.local_program_entry(window, "0" * 64, None, date(2027, 1, 1))["assessment"] == "unknown"
 
 
 @pytest.mark.parametrize(

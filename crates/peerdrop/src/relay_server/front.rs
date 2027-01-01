@@ -41,7 +41,7 @@ impl Places {
     }
 
     /// A place for one more. `None`: there are too many.
-    fn take(self: &Arc<Self>, from: IpAddr, limit: usize) -> Option<Place> {
+    pub(super) fn take(self: &Arc<Self>, from: IpAddr, limit: usize) -> Option<Place> {
         let from = match from.to_canonical() {
             // One device can have every address of its network.
             IpAddr::V6(ip) if !ip.is_loopback() => {
@@ -61,7 +61,7 @@ impl Places {
     }
 }
 
-struct Place(Arc<Places>, IpAddr);
+pub(super) struct Place(Arc<Places>, IpAddr);
 
 impl Drop for Place {
     fn drop(&mut self) {
@@ -98,7 +98,7 @@ impl Front {
         self: Arc<Self>,
         listener: TcpListener,
         tasks: &mut JoinSet<()>,
-        serve: impl Fn(TcpStream, Arc<Incoming>) -> F + Clone + Send + 'static,
+        serve: impl Fn(TcpStream, IpAddr, Arc<Incoming>) -> F + Clone + Send + 'static,
     ) {
         loop {
             let accepted = tokio::select! {
@@ -132,9 +132,10 @@ impl Front {
     async fn carry<F: Future<Output = ()>>(
         &self,
         outside: TcpStream,
-        serve: impl FnOnce(TcpStream, Arc<Incoming>) -> F,
+        serve: impl FnOnce(TcpStream, IpAddr, Arc<Incoming>) -> F,
     ) -> std::io::Result<()> {
         // Only our metered socket may reach the inner server, even on a shared host.
+        let from = outside.peer_addr()?.ip();
         let listener = TcpListener::bind((self.loopback, 0)).await?;
         let inside = TcpStream::connect(listener.local_addr()?).await?;
         let (stream, peer) = listener.accept().await?;
@@ -160,7 +161,7 @@ impl Front {
                 }
             }
         };
-        tokio::join!(both, serve(stream, incoming.clone()));
+        tokio::join!(both, serve(stream, from, incoming.clone()));
         Ok(())
     }
 
@@ -199,7 +200,7 @@ mod tests {
     use super::*;
 
     /// A server that sends back what it gets.
-    async fn echo(mut stream: TcpStream, _: Arc<Incoming>) {
+    async fn echo(mut stream: TcpStream, _: IpAddr, _: Arc<Incoming>) {
         let (mut read, mut write) = stream.split();
         let _ = tokio::io::copy(&mut read, &mut write).await;
     }
@@ -275,7 +276,7 @@ mod tests {
         let within = LINGER + Duration::from_secs(5);
         let carried = tokio::time::timeout(
             within,
-            front.carry(outside, |stream, _| async move { drop(stream) }),
+            front.carry(outside, |stream, _, _| async move { drop(stream) }),
         )
         .await;
         carried.expect("it stays open").unwrap();

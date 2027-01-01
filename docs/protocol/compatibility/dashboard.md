@@ -1,6 +1,6 @@
 # PeerDrop interoperability dashboard
 
-Current contract `1642fcb394c6321ab2eb1f51b62424397c3b41af728e4a23c1ef455a7c34adb2`. Each label covers one build and role or pair.
+Current contract `1b620c88a7484d161fb81a1731751d67a828ad25971898da62e317d47753685e`. Each label covers one build and role or pair.
 Read the [assessment rules](directory.md) or [try an example](../minimal-v2.md).
 A saved result means the peer committed the file. A handoff cannot confirm a final save.
 
@@ -176,11 +176,11 @@ Outside this run
 
 Read the [draft support rules and trial notes](local-programs.md). Unsupported, skipped and failed cases stay separate.
 
-### peerdrop-app/1 (draft) · linux-x86_64 · 708585dc6c41
+### peerdrop-app/1 (draft) · linux-x86_64 · 1512713ed833
 
-Report [708585dc6c41](trials/local-programs-2026-12-31.json) · `historical`
+Report [1512713ed833](trials/local-programs-2027-01-01.json) · `historical`
 
-Tested 2026-12-31 over loopback with wire `/peerdrop/2`, contract `737f4b97255a`, app `interop/local/app.py` (`654ea948afb7`). Pass: 15, unsupported: 5, skipped: 2, fail: 0.
+Tested 2027-01-01 over loopback with wire `/peerdrop/2`, contract `1642fcb394c6`, app `interop/local/app.py` (`654ea948afb7`). Pass: 27, unsupported: 5, skipped: 1, fail: 0.
 
 - oldest: `peerdrop` 0.3.0 (`df1e00b1f16a`)
 - previous: `peerdrop` 0.3.1 (`fb944c893abb`)
@@ -207,9 +207,20 @@ Tested 2026-12-31 over loopback with wire `/peerdrop/2`, contract `737f4b97255a`
 | newer-app-on-previous | newer-app-to-previous | 0.3.1 -> 0.3.1 | peerdrop-app/1 | native | /peerdrop/2 | unsupported | refused_before_offer |
 | incompatible-app-major | incompatible-major-to-current | 0.3.2 -> 0.3.2 | peerdrop-app/2 | native | /peerdrop/2 | unsupported | refused_before_offer |
 | incompatible-cli-v | incompatible-cli-v-to-current | 0.3.2 -> 0.3.2 | peerdrop-app/1 | native | /peerdrop/2 | unsupported | refused_before_offer |
+| installed-localsend-oldest-to-previous | oldest-to-previous | 0.3.0 -> 0.3.1 | peerdrop-app/1 | trial-1->trial-2 | /peerdrop/2 | pass | acknowledged |
+| installed-localsend-oldest-to-current | oldest-to-current | 0.3.0 -> 0.3.2 | peerdrop-app/1 | trial-1->trial-2 | /peerdrop/2 | pass | acknowledged |
+| installed-localsend-previous-to-oldest | previous-to-oldest | 0.3.1 -> 0.3.0 | peerdrop-app/1 | trial-1->trial-2 | /peerdrop/2 | pass | acknowledged |
+| installed-localsend-previous-to-current | previous-to-current | 0.3.1 -> 0.3.2 | peerdrop-app/1 | trial-1->trial-2 | /peerdrop/2 | pass | acknowledged |
+| installed-localsend-current-to-oldest | current-to-oldest | 0.3.2 -> 0.3.0 | peerdrop-app/1 | trial-1->trial-2 | /peerdrop/2 | pass | acknowledged |
+| installed-localsend-current-to-previous | current-to-previous | 0.3.2 -> 0.3.1 | peerdrop-app/1 | trial-1->trial-2 | /peerdrop/2 | pass | acknowledged |
+| installed-sendme-oldest-to-previous | oldest-to-previous | 0.3.0 -> 0.3.1 | peerdrop-app/1 | trial-1->trial-2 | /peerdrop/2 | pass | received |
+| installed-sendme-oldest-to-current | oldest-to-current | 0.3.0 -> 0.3.2 | peerdrop-app/1 | trial-1->trial-2 | /peerdrop/2 | pass | received |
+| installed-sendme-previous-to-oldest | previous-to-oldest | 0.3.1 -> 0.3.0 | peerdrop-app/1 | trial-1->trial-2 | /peerdrop/2 | pass | received |
+| installed-sendme-previous-to-current | previous-to-current | 0.3.1 -> 0.3.2 | peerdrop-app/1 | trial-1->trial-2 | /peerdrop/2 | pass | received |
+| installed-sendme-current-to-oldest | current-to-oldest | 0.3.2 -> 0.3.0 | peerdrop-app/1 | trial-1->trial-2 | /peerdrop/2 | pass | received |
+| installed-sendme-current-to-previous | current-to-previous | 0.3.2 -> 0.3.1 | peerdrop-app/1 | trial-1->trial-2 | /peerdrop/2 | pass | received |
 | posix-fd-passing-windows-and-browsers | host-to-helper | 0.3.2 -> 0.3.2 | peerdrop-app/1 | trial-1 | none | unsupported | unsupported_platform |
 | stable-app-major | host-to-program | 0.3.0 -> 0.3.2 | peerdrop-app/1 | native | /peerdrop/2 | skipped | awaiting_owner_stability_decision |
-| installed-helpers-0-3-window | oldest-to-current | 0.3.0 -> 0.3.2 | peerdrop-app/1 | trial-1->trial-2 | /peerdrop/2 | skipped | external_binaries_not_run_here |
 
 ## External targets
 
@@ -237,6 +248,7 @@ That list also covers message types and fields.
 | [x-preview](../../extensions.md#where-the-experiments-are-now) | experimental | pictures up to 40 KiB, needs fetch |
 | [x-compress-zstd](../../extensions.md#where-the-experiments-are-now) | experimental | requires zstd |
 | [x-relay-list](../../extensions.md#where-the-experiments-are-now) | experimental | security review pending |
+| [x-rendezvous](../../extensions.md#where-the-experiments-are-now) | experimental | no client in the command, security review pending |
 | [x-peerdrop-hold](../../extensions.md#where-the-experiments-are-now) | experimental | through encrypted hand-off, pickup pending, security review pending |
 | [x-small-batch](../../extensions.md#where-the-experiments-are-now) | experimental | field measurements pending |
 | [x-text-intent](../../extensions.md#where-the-experiments-are-now) | experimental | a hint for apps, no switch in the command |

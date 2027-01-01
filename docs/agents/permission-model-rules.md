@@ -5,7 +5,8 @@ same rules (v2 §8.2-§8.4). Assertion names match in both. The Rust model drive
 the public `Host`, `Session` and `State` APIs; the Python model drives `Peer`,
 `send.push` and `pull.fetch`. In both, two holders push or fetch on tokens with
 different limits, while the issuer's person answers, waits, revokes or forgets,
-and all three devices restart.
+and all three devices restart. In Rust every other share is a text from memory, which
+is ready to be sent at once.
 
 1. `only-its-holder`: A token allows its own operation (push or pull) and
    nothing else. One that names a peer, or is bound to the first one, is

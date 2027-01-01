@@ -115,6 +115,12 @@ def test_a_peer_that_remembers_nothing_is_no_broken_one():
     assert {c["reason"] for c in report["checks"] if c["status"] == "unsupported"} == {FORGETFUL}
 
 
+def test_a_port_stays_with_its_kind_of_address():
+    """Port 2 of 127.0.0.1 may be another program's (#469)."""
+    told = ["192.168.1.2:1", "10.0.0.2:1", "[2001:db8::1]:2"]
+    assert script.loopback(told) == ["127.0.0.1:1", "[::1]:2"]
+
+
 def test_a_peer_may_come_back_on_another_port():
     code, report = broken("moves", "minimal-receiver", "recovery.a_partial*")
     assert (code, report["summary"]["pass"]) == (0, 1), report["checks"]
@@ -169,8 +175,8 @@ def test_every_section_with_a_must_has_a_rule():
     others = {"3", "4", "5", "6", "8", "9", "10", "12", "1", "1.1", "2"}
     sections = set(re.findall(r"^#+ ([\d.]+?)\.? ", SPEC, re.M)) - others
     covered = {r["section"][1:] for r in matrix.RULES}
-    # §11.1 to §11.4, §11.6, §11.7 and §11.9 are outside v2.0: the rule of §11 is that they stay off.
-    assert covered == sections - {"11.1", "11.2", "11.3", "11.4", "11.6", "11.7", "11.9"}
+    # §11.1 to §11.4, §11.6, §11.7, §11.9 and §11.12 are outside v2.0: the rule of §11 is that they stay off.
+    assert covered == sections - {"11.1", "11.2", "11.3", "11.4", "11.6", "11.7", "11.9", "11.12"}
 
 
 def test_every_check_shows_a_rule_and_every_pattern_finds_a_check():

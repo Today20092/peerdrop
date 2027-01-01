@@ -56,6 +56,7 @@ Measurements and trials, each with its date, machine and limits.
 - Speed in CI: [how a slowdown is caught](benchmarks/perf.md)
 - [Score sanitized transfer and fresh-agent trials](benchmarks/trials.md) with synthetic examples
 - Recovery: [resume and repair](benchmarks/recovery.md), [preparing a retry](benchmarks/retry.md), [soak test](benchmarks/soak.md)
+- [A 10 GB file through a holder](benchmarks/hold.md): disk, memory and reading on one computer, and the steps for a run with a phone
 - [Offline delivery guarantees](protocol/offline-delivery-baseline.md), [the storage decision](adr/0003-offline-delivery.md), [holder proposal](protocol/extensions/x-peerdrop-hold.md), [existing systems and terminology](research-holding-2026-12-27.md) and [proposed meeting cases](protocol/extensions/rendezvous-cases.md)
 - [Meeting by voice via an HTTPS volunteer ring](protocol/extensions/rendezvous-review.md) and [global volunteer selection, proximity and churn](research-dht-rendezvous-2026-12-27.md)
 - Relays: [how fast one is](benchmarks/relay.md), [how many to offer](benchmarks/relay-candidates.md)
@@ -84,6 +85,7 @@ For human contributors and coding agents opening fixes or `repro-only` draft PRs
 - [Hold model rules](agents/hold-model-rules.md): the rules that the Rust and Python model tests of `x-peerdrop-hold` check
 - [Delivery model rules](agents/delivery-model-rules.md): the rules that the Rust and Python resuming-delivery model tests check
 - [Permission model rules](agents/permission-model-rules.md): the rules that the Rust and Python model tests of tokens check
+- [Pairing model rules](agents/pairing-model-rules.md): the rules that the Rust and Python model tests of pairing check
 - [Autopilot and parallel agents](agents/AUTOPILOT.md): isolated homes/ports, who reviews and merges a pull request, and safely finishing external fork PRs
 - [Issue tracker](agents/issue-tracker.md) and [triage labels](agents/triage-labels.md): GitHub conventions and PR triage
 - [Domain docs](agents/domain.md) and [ADRs](adr/README.md): vocabulary rules (`GLOSSARY.md`) and decision index
