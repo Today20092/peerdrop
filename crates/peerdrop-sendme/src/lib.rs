@@ -36,6 +36,7 @@ use iroh_blobs::hashseq::HashSeq;
 use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt, ChunkRangesSeq, GetRequest};
 use iroh_blobs::ticket::BlobTicket;
 use iroh_blobs::{BlobFormat, Hash};
+use peerdrop::link::without_secret;
 use peerdrop::wire::{DeclineReason, FailReason, Item, ItemKind, ItemResult, Status};
 use peerdrop::{Accepted, ActivePath, Cancel, Event, Events, Intent};
 use tokio::time::{Instant, timeout};
@@ -644,7 +645,7 @@ impl Progress<'_> {
         let now = paths.iter().find(|path| path.is_selected());
         let now = now.and_then(|path| match path.remote_addr() {
             TransportAddr::Ip(addr) => Some(ActivePath::Direct(*addr)),
-            TransportAddr::Relay(url) => Some(ActivePath::Relay(url.to_string())),
+            TransportAddr::Relay(url) => Some(ActivePath::Relay(without_secret(url))),
             _ => None,
         });
         if let Some(way) = &now

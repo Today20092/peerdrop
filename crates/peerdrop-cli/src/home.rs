@@ -139,6 +139,9 @@ pub struct Serving {
     pub addrs: Vec<std::net::SocketAddr>,
     #[serde(default)]
     pub lan_tcp: Vec<std::net::SocketAddr>,
+    /// Links lack a relay, as its address holds a secret.
+    #[serde(default)]
+    pub relay_left_out: bool,
 }
 
 /// An offer that waits for `approve` or `decline`.
@@ -768,6 +771,7 @@ mod tests {
             relays: vec![],
             addrs: vec![],
             lan_tcp: vec![],
+            relay_left_out: false,
         })
         .unwrap();
         assert!(home.serving().unwrap().is_some());

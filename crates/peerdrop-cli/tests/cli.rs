@@ -3854,6 +3854,18 @@ async fn a_private_network_is_enough_and_no_other_is_used() {
             "--relay",
             "http://relay.example",
         ],
+        &[
+            "--route-policy",
+            "private_only",
+            "--lookup",
+            "ftp://me:made-up@dns.example",
+        ],
+        &[
+            "--route-policy",
+            "private_only",
+            "--relay",
+            "http://me:made-up@relay.example",
+        ],
         &["--route-policy", "private_only", "--ca", "a.txt"],
         &[
             "--route-policy",
@@ -3865,6 +3877,7 @@ async fn a_private_network_is_enough_and_no_other_is_used() {
     ] {
         let (code, reply) = b.run(&[&["send", "a.txt", "--to", "peer.link"], wrong].concat());
         assert_eq!((code, &reply["reason"]), (2, &"usage".into()), "{reply}");
+        assert!(!reply.to_string().contains("made-up"), "{reply}");
     }
 }
 

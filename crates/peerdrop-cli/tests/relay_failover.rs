@@ -180,6 +180,74 @@ async fn send(attempts: &str) -> Sent {
     }
 }
 
+/// `serve` with a relay whose address holds a password: no link, line or error
+/// shows it, and the owner hears why the relay is missing.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_reads_the_password_in_the_address_of_a_relay() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::process::Stdio;
+
+    // SAFETY: each test here sets the same value, before it starts anything.
+    unsafe { std::env::set_var("PEERDROP_TEST_LOOPBACK", "relays") };
+    let relay = Relay::start(Way::Open).await;
+    let url = relay.url.replace("https://", "https://me:made-up@");
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    std::fs::write(at("ca.pem"), &relay.servers.certificate).unwrap();
+    std::fs::write(at("a.txt"), "hello").unwrap();
+    let peerdrop = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_peerdrop"));
+        command
+            .args(args)
+            .current_dir(dir.path())
+            .env("PEERDROP_HOME", at("home"));
+        command
+    };
+    let own = ["--route-policy", "private_only", "--ca", "ca.pem"];
+    let own = [&own[..], &["--relay", &url]].concat();
+    let mut serve = peerdrop(&[&["serve"], &own[..]].concat())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    let mut lines = BufReader::new(serve.stdout.take().unwrap());
+    lines.read_line(&mut ready).unwrap();
+    let text = |output: std::process::Output| {
+        let out = String::from_utf8(output.stdout).unwrap();
+        (out, String::from_utf8(output.stderr).unwrap())
+    };
+    let token = |file, protocol| {
+        let args = ["token", "create", "--share", "a.txt", "--link-file", file];
+        let args = [&args[..], &["--protocol", protocol]].concat();
+        text(peerdrop(&args).output().unwrap())
+    };
+    let made = [token("1.link", "1"), token("2.link", "2")];
+    let (doctor, noted) = text(
+        peerdrop(&[&["doctor"], &own[..]].concat())
+            .output()
+            .unwrap(),
+    );
+    serve.kill().unwrap();
+    serve.wait().unwrap();
+    let mut said = String::new();
+    let mut errors = serve.stderr.take().unwrap();
+    errors.read_to_string(&mut said).unwrap();
+
+    assert!(ready.contains("\"ready\""), "{ready}");
+    assert!(relay.calls.load(Ordering::Relaxed) > 0, "it is in use");
+    assert!(doctor.contains("\"relay_answers\":true"), "{doctor}");
+    let why = "a relay was left out of the link";
+    for notes in [&said, &made[0].1, &made[1].1] {
+        assert_eq!(notes.matches(why).count(), 1, "{notes}");
+    }
+    let links = ["1.link", "2.link"].map(|name| std::fs::read_to_string(at(name)).unwrap());
+    let shown = [&ready, &said, &doctor, &noted].into_iter().chain(&links);
+    for text in shown.chain(made.iter().flat_map(|(out, err)| [out, err])) {
+        assert!(!text.contains("made-up"), "{text}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_send_goes_on_over_the_other_relay() {
     let sent = send("3").await;

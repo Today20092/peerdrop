@@ -14,7 +14,7 @@ use peerdrop_sendme::{Error, SendReport, Sent, Ticket};
 use serde_json::json;
 
 use crate::home::write_secret;
-use crate::links::read_ticket;
+use crate::links::{RELAY_LEFT_OUT, read_ticket};
 use crate::localsend::{acknowledged, arrived, external, files_alone};
 use crate::reply::{APPROVAL, Exit, Reply, Result, declined};
 use crate::serve::say;
@@ -135,6 +135,9 @@ async fn send(
     let file = std::path::absolute(ticket_out)?;
     file.parent().map(Path::metadata).transpose()?;
     let (files, left_out) = files_alone(paths)?;
+    if !relays.iter().all(peerdrop::link::may_share) {
+        eprintln!("{RELAY_LEFT_OUT}");
+    }
     let endpoint = Endpoint::builder(presets::Minimal);
     let offer = peerdrop_sendme::offer(files, endpoint, relays, stop).await?;
     write_secret(ticket_out, offer.ticket().expose().as_bytes())?;

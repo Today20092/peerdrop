@@ -15,7 +15,7 @@ use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey};
 use js_sys::{Function, JsString};
 use n0_future::time::timeout;
-use peerdrop::link::{Link, Mode};
+use peerdrop::link::{Link, Mode, may_share};
 use peerdrop::state::State;
 use peerdrop::v2::{self, PauseReason};
 use peerdrop::wire::DeclineReason;
@@ -186,7 +186,8 @@ impl Peer {
             .map_err(|_| JsError::new("the relay does not answer"))?;
         let addr = self.endpoint.addr();
         let mut link = Link::new(self.endpoint.id().to_string(), Mode::Push);
-        link.relays = addr.relay_urls().map(ToString::to_string).collect();
+        let relays = addr.relay_urls().filter(|url| may_share(url));
+        link.relays = relays.map(ToString::to_string).collect();
         Ok(v2::link::expose(&link))
     }
 

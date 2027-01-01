@@ -538,7 +538,7 @@ peerdrop serve --route-policy private_only --relay https://relay.example --looku
 peerdrop send ./report.pdf --to inbox.secret --route-policy private_only --relay https://relay.example --lookup https://dns.example/pkarr
 ```
 
-- `--relay`: an [iroh relay](https://github.com/n0-computer/iroh/tree/main/iroh-relay). Encrypted bytes pass through it when there is no direct way.
+- `--relay`: an [iroh relay](https://github.com/n0-computer/iroh/tree/main/iroh-relay). Encrypted bytes pass through it when there is no direct way. A link, nearby discovery and the lookup services show its address, and a secret in the path with it. An address with a name, a password or a part after `?` or `#` stays out of all of them, so the other device gets no relay from the link. PeerDrop does not log in with these parts: give the address without them.
 - `--lookup`: where devices publish and find addresses. It takes a pkarr server (such as [iroh-dns-server](https://github.com/n0-computer/iroh/tree/main/iroh-dns-server)), `dns://IP:PORT/DOMAIN`, `dns://IP` for names only, or `dht`. The DHT is public: strangers can look up the relay of a device whose id they know.
 - `--ca FILE`: the certificate of your own authority, if your servers use one.
 

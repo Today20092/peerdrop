@@ -94,6 +94,13 @@ impl PrivateServers {
         self.records.lock().unwrap().len()
     }
 
+    /// Whether a record on the pkarr server has `text` in it.
+    pub fn publishes(&self, text: &str) -> bool {
+        let records = self.records.lock().unwrap();
+        let has = |record: &Vec<u8>| record.windows(text.len()).any(|w| w == text.as_bytes());
+        records.values().any(has)
+    }
+
     /// The bytes of datagrams that went over the relay.
     pub fn relayed(&self) -> u64 {
         self.server.metrics().server.bytes_sent.get()

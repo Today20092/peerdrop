@@ -141,6 +141,12 @@ impl Network {
                 && self.experimental_lan_tcp == saved.experimental_lan_tcp)
     }
 
+    /// Whether a link leaves out one of these relays.
+    pub fn has_secret_relay(&self) -> bool {
+        let read = self.relays.iter().filter_map(|url| url.parse().ok());
+        read.into_iter().any(|url| !peerdrop::link::may_share(&url))
+    }
+
     fn private_proxy(&self) -> Result<Option<String>> {
         let Some(path) = &self.private_proxy_file else {
             return Ok(None);
@@ -209,9 +215,11 @@ impl Network {
     }
 }
 
-fn lookup(text: &str) -> std::result::Result<String, String> {
-    let read = text.parse::<Lookup>().map_err(|e| e.to_string())?;
-    Ok(read.to_string())
+/// In one form, to compare with a saved one. A wrong one is refused later, as
+/// clap would repeat it, and it can hold a password.
+fn lookup(text: &str) -> std::result::Result<String, std::convert::Infallible> {
+    let read = text.parse::<Lookup>();
+    Ok(read.map_or_else(|_| text.to_owned(), |read| read.to_string()))
 }
 
 /// Whole, as a retry may run in another folder.
