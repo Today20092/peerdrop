@@ -101,6 +101,7 @@ impl Route {
                 outside,
                 here: (self.here, inside).into(),
                 made: false,
+                name: Some(NAME.into()),
             });
             opened.hold().await?;
             Ok(ip)
@@ -135,6 +136,9 @@ pub struct Opened {
     here: SocketAddr,
     /// Whether this run made the entry, and so removes it.
     made: bool,
+    /// What the router calls the entry, as some cut or drop the name they
+    /// get. `None` from the moment it is made until it is read.
+    name: Option<String>,
 }
 
 impl Opened {
@@ -149,7 +153,7 @@ impl Opened {
 
     /// A router that does not tell its entries gets no request either: some
     /// overwrite the entry of another device without a word.
-    async fn holder(&self) -> Result<Holder, Why> {
+    async fn holder(&mut self) -> Result<Holder, Why> {
         for index in 0..ENTRIES {
             let entry = match self.gateway.get_generic_port_mapping_entry(index).await {
                 Ok(entry) => entry,
@@ -164,10 +168,13 @@ impl Opened {
                 let here = entry.enabled
                     && entry.remote_host.is_empty()
                     && entry.internal_client.parse() == Ok(self.here.ip())
-                    && entry.internal_port == self.here.port()
-                    && (entry.port_mapping_description == NAME
-                        || (!self.made && entry.lease_duration == 0));
-                return Ok(if here {
+                    && entry.internal_port == self.here.port();
+                if !here {
+                    return Ok(Holder::Other);
+                }
+                let shown = entry.port_mapping_description;
+                let same = *self.name.get_or_insert_with(|| shown.clone()) == shown;
+                return Ok(if same || (!self.made && entry.lease_duration == 0) {
                     Holder::Us(entry.lease_duration)
                 } else {
                     Holder::Other
@@ -178,12 +185,13 @@ impl Opened {
     }
 
     async fn hold(&mut self) -> Result<(), Why> {
-        match self.holder().await? {
+        let new = match self.holder().await? {
             Holder::Other => return Err(Why::Taken),
             Holder::Us(0) => return Ok(()),
-            Holder::Us(_) => {}
-            Holder::Nobody => self.made = true,
-        }
+            Holder::Us(_) => false,
+            Holder::Nobody => true,
+        };
+        self.made |= new;
         let add = |lease| {
             self.gateway
                 .add_port(self.protocol, self.outside, self.here, lease, NAME)
@@ -195,7 +203,16 @@ impl Opened {
         added.map_err(|error| match error {
             AddPortError::PortInUse => Why::Taken,
             _ => Why::Closed,
-        })
+        })?;
+        if new {
+            self.name = None;
+            return match self.holder().await? {
+                Holder::Us(_) => Ok(()),
+                Holder::Other => Err(Why::Taken),
+                Holder::Nobody => Err(Why::Closed),
+            };
+        }
+        Ok(())
     }
 
     /// Asks again before the lease ends. An error means that the port no
@@ -209,7 +226,7 @@ impl Opened {
     }
 
     /// Removes the entry if this run made it and it still leads here.
-    pub async fn close(self) {
+    pub async fn close(mut self) {
         if !self.made || !self.still_here() {
             return;
         }
@@ -270,6 +287,12 @@ mod tests {
         control: String,
         permanent_only: bool,
         taken_on_add: bool,
+        /// How much of a name it keeps.
+        name_length: usize,
+        /// Whether the first look at its entries after an addition fails.
+        loses_read: bool,
+        /// Where an entry leads in truth, if not where it was asked to.
+        leads_to: Option<&'static str>,
         wait_for_both: Option<Arc<tokio::sync::Barrier>>,
         tells_entries: bool,
         changes: Vec<&'static str>,
@@ -305,6 +328,9 @@ mod tests {
                     control: at.to_string(),
                     permanent_only: false,
                     taken_on_add: false,
+                    name_length: usize::MAX,
+                    loses_read: false,
+                    leads_to: None,
                     wait_for_both: None,
                     tells_entries: true,
                     changes: Vec::new(),
@@ -391,7 +417,7 @@ mod tests {
                 let delete = action("DeletePortMapping", &port);
                 return format!("<scpd><actionList>{add}{delete}</actionList></scpd>");
             }
-            let wanted = Entry {
+            let mut wanted = Entry {
                 protocol: field(asked, "NewProtocol"),
                 outside: field(asked, "NewExternalPort"),
                 to: (
@@ -414,8 +440,10 @@ mod tests {
                 ))
             } else if asked.contains("#GetGenericPortMappingEntry") {
                 let index: usize = field(asked, "NewPortMappingIndex").parse().unwrap();
+                let lost = told.loses_read && told.changes.last() == Some(&"add");
+                told.loses_read &= !lost;
                 match told.entries.get(index) {
-                    _ if !told.tells_entries => Err(501),
+                    _ if lost || !told.tells_entries => Err(501),
                     None => Err(713),
                     Some(one) => Ok((
                         "GetGenericPortMappingEntry",
@@ -444,6 +472,10 @@ mod tests {
                 } else {
                     // One that overwrites without a word, as some do.
                     told.changes.push("add");
+                    wanted.name.truncate(told.name_length);
+                    if let Some(other) = told.leads_to {
+                        wanted.to.0 = other.into();
+                    }
                     match place {
                         Some(place) => told.entries[place] = wanted,
                         None => told.entries.push(wanted),
@@ -560,6 +592,58 @@ mod tests {
         fake.told.lock().unwrap().entries[0].name = "manual".into();
         assert_eq!(opened.renew().await, Err(Why::Taken));
         opened.close().await;
+        assert_eq!(fake.changes(), ["add"]);
+    }
+
+    #[tokio::test]
+    async fn a_router_may_cut_or_drop_the_name_of_our_entry() {
+        for (name_length, permanent_only) in [(0, false), (0, true), (5, false), (5, true)] {
+            let fake = Fake::new(vec![]).await;
+            {
+                let mut told = fake.told.lock().unwrap();
+                told.name_length = name_length;
+                told.permanent_only = permanent_only;
+            }
+            let (mut opened, _) = fake.route().open(TCP, 443, 7443).await.unwrap();
+            assert_eq!(fake.entries()[0].name, NAME[..name_length]);
+            assert_eq!(opened.renew().await, Ok(()));
+            // An entry of another program is still told apart.
+            let ours = fake.entries();
+            fake.told.lock().unwrap().entries[0].name = "manual".into();
+            assert_eq!(opened.renew().await, Err(Why::Taken));
+            fake.told.lock().unwrap().entries = ours;
+            opened.close().await;
+            assert_eq!(fake.entries(), []);
+        }
+        // Without an addition of this run, only the whole name will do.
+        for name in ["", "peerd"] {
+            let mut found = entry(443, US, LEASE);
+            found.name = name.into();
+            let fake = Fake::new(vec![found]).await;
+            let asked = fake.route().open(TCP, 443, 7443).await;
+            assert_eq!(asked.err(), Some(Why::Taken));
+            assert!(fake.changes().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn an_entry_is_read_back_after_it_is_made() {
+        for permanent_only in [false, true] {
+            let fake = Fake::new(vec![]).await;
+            {
+                let mut told = fake.told.lock().unwrap();
+                told.name_length = 0;
+                told.permanent_only = permanent_only;
+                told.loses_read = true;
+            }
+            let asked = fake.route().open(TCP, 443, 7443).await;
+            assert_eq!(asked.err(), Some(Why::Closed));
+            assert_eq!(fake.changes(), ["add", "delete"], "no orphan stays");
+        }
+        let fake = Fake::new(vec![]).await;
+        fake.told.lock().unwrap().leads_to = Some(OTHER.0);
+        let asked = fake.route().open(TCP, 443, 7443).await;
+        assert_eq!(asked.err(), Some(Why::Taken));
         assert_eq!(fake.changes(), ["add"]);
     }
 
