@@ -60,6 +60,11 @@ def test_a_panic_on_purpose_does_not_hide_the_one_that_failed_the_test():
     assert "this is why" in told and len(told) < 90
 
 
+def test_skipped_tests_do_not_hide_why_one_failed():
+    end = [*["SKIPPED [1] test_y.py:3: no LAN"] * 100, "FAILED test_x.py::test_x", "1 failed, 100 skipped"]
+    assert check.told(["E   this is why", *end]) == ["E   this is why", *end[-2:]]
+
+
 @pytest.mark.parametrize("failing", ["build cli", "build examples"])
 def test_a_failed_build_fails_the_rust_steps_without_the_live_exchange(monkeypatch, failing):
     ran = steps(monkeypatch, failing)

@@ -100,6 +100,19 @@ def sticks(monkeypatch, name="big.bin"):
     return reached, go
 
 
+async def reaches(what, done, sending):
+    """Waits for `done`, and says what never came. If `sending`, a `push`, ends before, the test fails at
+    once with what that returned: it does not raise a lost connection."""
+    try:
+        async with asyncio.timeout(20):
+            while not done():
+                if sending.done():
+                    pytest.fail(f"push ended before {what}: {sending.result()}")
+                await asyncio.sleep(0.01)
+    except TimeoutError:
+        pytest.fail(f"waited 20 s for {what}")
+
+
 def not_local(monkeypatch):
     monkeypatch.setattr(route, "kind", lambda address, is_ip: "other_direct")
 
@@ -421,15 +434,18 @@ def test_a_persons_yes_ends_the_grant_for_that_delivery(tmp_path, monkeypatch):
             reached, more = sticks(monkeypatch)
             files = [source(tmp_path), source(tmp_path, "big.bin", os.urandom(2_000_000))]
             sending = asyncio.create_task(push(guest.peer, host.link, files, delivery="d1"))
-            await asyncio.wait_for(reached.wait(), 20)
+            await reaches("the middle of big.bin", reached.is_set, sending)
             host.grants.pause()
-            await asyncio.wait_for(sending, 20)
+            await reaches("the end of the paused delivery", sending.done, sending)
+            await sending
             # The person takes nothing of the rest but says yes: a file fails, as it hangs again.
             second = asyncio.create_task(push(guest.peer, host.link, files, delivery="d1"))
-            await until(lambda: host.asked)
-            await until(lambda: len(list(host.home.glob("in/**/*.part"))) == 1)
+            await reaches("the question to the person", lambda: host.asked, second)
+            parts = host.home.glob
+            await reaches("one unfinished file", lambda: len(list(parts("in/**/*.part"))) == 1, second)
             host.peer.cancel()
-            await asyncio.wait_for(second, 20)
+            await reaches("the end of the cancelled delivery", second.done, second)
+            await second
             host.peer.cancelled.clear()
             more.set()
             host.grants.pause(False)
