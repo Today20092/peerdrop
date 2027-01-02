@@ -180,6 +180,9 @@ pub struct SendReport {
     pub error: Option<Error>,
     /// The way the connection took, at last.
     pub path: Option<ActivePath>,
+    /// Files sent this attempt without their execute bit because the other
+    /// peer does not take one (v2 §11.4). Includes unconfirmed sends.
+    pub exec_not_sent: usize,
 }
 
 impl SendReport {
@@ -481,6 +484,7 @@ impl Run<'_> {
             cancelled: false,
             error: None,
             path: None,
+            exec_not_sent: 0,
         }
     }
 

@@ -181,6 +181,40 @@ mod with_the_experiment {
         until("it runs no more", || details(&receiver).running == 0).await;
     }
 
+    /// Nobody gets a program onto this disk unasked (G3): with `x-exec-mode` on
+    /// the person is asked, and with it off the bit never arrives.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_that_would_get_an_execute_bit_is_asked_about() {
+        use v2::capability::X_EXEC_MODE;
+        let (receiver, sender, link) = allowed().await;
+        let send = async |delivery: &str| {
+            let mut file = known(delivery, 3);
+            file.item.exec = true;
+            let session = sender.connect_v2_with(&link, SOON, None, &[X_EXEC_MODE]);
+            let options = SendOptions {
+                delivery_id: Some(delivery.into()),
+                ..SendOptions::default()
+            };
+            let sent = session.await.unwrap().send(vec![file], None, options).await;
+            sent.unwrap()
+        };
+        let report = send("off").await;
+        assert!(report.arrived() && report.exec_not_sent == 1, "{report:?}");
+        assert_eq!((asked(&receiver), granted(&receiver)), (0, 1));
+
+        *receiver.host.metadata.lock().unwrap() = vec![X_EXEC_MODE];
+        let report = send("on").await;
+        assert!(report.arrived() && report.exec_not_sent == 0, "{report:?}");
+        assert_eq!(whys(&receiver), [Some(WhyAsked::Content)]);
+        assert_eq!(granted(&receiver), 1);
+        #[cfg(unix)]
+        for (name, bits) in [("off", false), ("on", true)] {
+            use std::os::unix::fs::PermissionsExt;
+            let meta = std::fs::metadata(receiver.host.inbox.join(name)).unwrap();
+            assert_eq!(meta.permissions().mode() & 0o111 != 0, bits, "{name}");
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn switched_off_an_offer_asks_as_always() {
         let (receiver, sender, link) = allowed().await;

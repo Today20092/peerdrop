@@ -405,7 +405,7 @@ impl Hub {
         let items = items.collect::<Result<Vec<_>, ()>>();
         let mut offer = Offer::new(new_id(), delivery_id, items.map_err(|()| invalid())?);
         offer.hold_id = hold_id;
-        offer.keep_hints(&self.negotiated);
+        offer.leave_out(&self.negotiated);
         if let Some(token) = token {
             offer.auth = Some(self.proof(token, Operation::Offer, stream, &offer.transfer_id)?);
         }

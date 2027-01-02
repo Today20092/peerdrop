@@ -78,6 +78,9 @@ pub struct Item {
     /// The file may be run, with `x-exec-mode` (§11.4).
     #[serde(default, rename = "x-exec", skip_serializing_if = "Option::is_none")]
     pub exec: Option<bool>,
+    /// Follows the item through page sorting, for the sender's report only.
+    #[serde(skip)]
+    pub(super) exec_omitted: bool,
     /// The text of a link, with `x-symlink` (§11.4).
     #[serde(default, rename = "x-target", skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
@@ -147,11 +150,18 @@ impl Offer {
         }
     }
 
-    /// Without the hints of §11.10 if the other peer does not list them: the
-    /// files are the same.
-    pub(crate) fn keep_hints(&mut self, negotiated: &super::Negotiated) {
+    /// Without the hints of §11.10 and the execute bits of §11.4 if the other
+    /// peer does not list them: the files are the same.
+    pub(crate) fn leave_out(&mut self, negotiated: &super::Negotiated) {
         if !negotiated.has(super::capability::X_TEXT_INTENT) {
             self.items.iter_mut().for_each(|i| i.text_intent = None);
+        }
+        if !negotiated.has(super::capability::X_EXEC_MODE) {
+            for item in &mut self.items {
+                if item.kind == ItemKind::File {
+                    item.exec_omitted = item.exec.take() == Some(true);
+                }
+            }
         }
     }
 
@@ -358,6 +368,7 @@ impl TryFrom<&wire::Item> for Item {
             mime: item.mime.clone(),
             blake3: item.blake3.clone(),
             exec: item.exec.then_some(true),
+            exec_omitted: false,
             target: item.link.clone(),
             text_intent: item.text_intent,
         })

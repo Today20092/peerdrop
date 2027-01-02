@@ -1313,7 +1313,7 @@ The other device is not told. It finds out when it is refused.
 
 Two experiments that carry more than the bytes of a file. Each is separate, and each is off by default. A peer lists one only when its person turned it on, and only if it can do what it promises: a receiver that cannot keep execute bits, or cannot make a link through the destination it holds open (§9.2), does not list it.
 
-**`x-exec-mode`** adds one field to a `file` item: `"x-exec": true` means the file may be run on the sender's system. `false` means the same as leaving it out. On any other kind it is malformed.
+**`x-exec-mode`** adds one field to a `file` item: `"x-exec": true` means the file may be run on the sender's system. `false` means the same as leaving it out. On any other kind the field is malformed, also with `false`.
 
 **`x-symlink`** adds an item kind, a link. An offer with both:
 
@@ -1330,7 +1330,7 @@ Two experiments that carry more than the bytes of a file. Each is separate, and 
 
 `x-target` is the text of the link, relative to the folder of `path`, with `/` between its parts. One longer than 4,096 characters (Unicode scalar values, as `maxLength` counts them) is malformed; one longer than effective `max_path_bytes` in UTF-8 bytes is refused (rule 1 below). An `x-symlink` item must have a nonempty `x-target`. No other kind may have `x-target`. Breaking either rule makes the whole offer malformed. As everywhere, `null` in either field means the field is left out. Fields of files mean nothing on a link. Within an offer a link is like a file: a path that is also a folder of another item is the sender's mistake (§6.3). Neither field is part of `snapshot_blake3` (§6.5), or of what makes an item match (§9.4).
 
-**Without the capability.** A peer that implements this experiment reads these fields and this kind as malformed when the capability is not negotiated (§4.3). A peer that does not implement it knows neither string, and the core rules decide: it ignores `x-exec` and `x-target` as unknown fields (§3.2 rule 3), and leaves an `x-symlink` item out as a kind it does not know (§6.1). It then saves the file without the bit and makes no link, which is why a sender sends neither to a peer that did not list the capability (§4.4).
+**Without the capability.** A peer that implements this experiment reads these fields and this kind as malformed when the capability is not negotiated (§4.3), also `"x-exec": false`. A peer that does not implement it knows neither string, and the core rules decide: it ignores `x-exec` and `x-target` as unknown fields (§3.2 rule 3), and leaves an `x-symlink` item out as a kind it does not know (§6.1). It then saves the file without the bit and makes no link. A sender sends neither to a peer that did not list the capability (§4.4). What it does instead is different for the two, and is below.
 
 **When a receiver applies them.** Only when all three hold:
 
@@ -1340,7 +1340,7 @@ Two experiments that carry more than the bytes of a file. Each is separate, and 
 
 Otherwise a link is left out of `accept` and its result is `"skipped"`, and a file with `x-exec` is saved without the bit.
 
-**An execute bit** is set before the file gets its final name, and only where the receiver may read it: owner, group and others each get execute if they have read. Nothing else of the mode travels.
+**An execute bit** is set before the file gets its final name, and only where the receiver may read it: owner, group and others each get execute if they have read. Nothing else of the mode travels, and the file never gets set-user-ID or set-group-ID.
 
 **A link target** is refused, and the item is `"skipped"`, if it:
 
@@ -1357,7 +1357,12 @@ Rule 4 stops **chains**: a link in the middle of a target may point anywhere ins
 
 The receiver makes the link in the folder of its `path`, which it holds as in §9.2, and never writes or reads through it. It never replaces anything: where the name is taken, the link gets another name as a file would. A link that the system refuses to make is `"not_saved"`. A target that does not exist is fine.
 
-**The sender** offers a link as `x-symlink` only when its person chose that, and only one whose target passes the rules above as it would arrive, so it never names what is outside the folder its person chose. Other links are reported to its person and not offered, as without the experiment. It never follows a link inside a chosen folder, so a link that loops cannot hold it. A file with any execute bit gets `"x-exec": true`, where `x-exec-mode` is on. If the other peer does not list the capability that an item needs, the sender stops before `offer` (§4.4).
+**The sender** offers a link as `x-symlink` only when its person chose that, and only one whose target passes the rules above as it would arrive, so it never names what is outside the folder its person chose. Other links are reported to its person and not offered, as without the experiment. It never follows a link inside a chosen folder, so a link that loops cannot hold it. A file with any execute bit gets `"x-exec": true`, where `x-exec-mode` is on. If the other peer does not list the capability:
+
+- **`x-exec-mode`:** the sender leaves `x-exec` out, sends the file, and tells its person how many files went without the bit. The bit is no requirement of §4.4: the bytes are the same, and the person there can still allow the file to run.
+- **`x-symlink`:** the sender stops before `offer` (§4.4), because without its links a folder is another folder.
+
+Both are also true of a peer that answers a `fetch`. It declines with `"unsupported"` where a sender would stop.
 
 **Special files.** With or without these experiments, a sender never offers a FIFO, a socket or a device. It reports each to its person and leaves it out.
 
@@ -1686,7 +1691,7 @@ A later code offers no button, and the file is an ordinary file. On any other ki
 }
 ```
 
-**The sender** adds the field only when its person chose that code for this text, the capability is negotiated, and the text fits the code by the rules below. Otherwise it leaves the field out and offers the same file: unlike §11.4, a missing hint never stops a transfer. It decides again at every attempt. The field is not part of `snapshot_blake3` (§6.5), or of what makes an item match (§9.4).
+**The sender** adds the field only when its person chose that code for this text, the capability is negotiated, and the text fits the code by the rules below. Otherwise it leaves the field out and offers the same file: as with an execute bit and unlike a link (§11.4), a missing hint never stops a transfer. It decides again at every attempt. The field is not part of `snapshot_blake3` (§6.5), or of what makes an item match (§9.4).
 
 **Without the capability**, a peer that implements this experiment reads the field as malformed (§4.3). A peer that does not implement it ignores the field (§3.2 rule 3).
 

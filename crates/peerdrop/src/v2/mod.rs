@@ -64,7 +64,8 @@
 //! `Negotiated` is at hand on both sides and keeps both `hello`s.
 //!
 //! Beyond the baseline, this peer has what the registry says `true` to. A
-//! request that needs anything else fails before it is offered (§4.4).
+//! request that needs anything else fails before it is offered (§4.4), but an
+//! execute bit or a hint for a text is left out.
 //!
 //! The exchange of §11.2 is an experiment, off unless `Host::short_code` or
 //! `Node::connect_by_code` turns it on, or `Host::pairing` or `Node::pair` for

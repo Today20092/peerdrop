@@ -101,6 +101,12 @@ pub(crate) fn answer(kind: &str, v: &Value) -> Option<Value> {
                 Err(reason) => json!({"reason": reason}),
             }
         }
+        // §11.4, an item with what the experiments add.
+        "metadata_item" => {
+            let offer = json!({"type": "offer", "transfer_id": "t", "items": [v["item"]]});
+            let read = v2::Message::parse(offer.to_string().as_bytes());
+            json!({"valid": read.is_ok()})
+        }
         // §11.10, the button for a saved text.
         "text_intent" => {
             let item = serde_json::from_value::<v2::Item>(v["item"].clone()).ok()?;

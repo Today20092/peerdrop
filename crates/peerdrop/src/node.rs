@@ -636,8 +636,10 @@ impl Node {
 
     /// [`connect_v2`](Self::connect_v2), listing the experiments that this
     /// peer's person turned on: [`X_EXEC_MODE`](v2::capability::X_EXEC_MODE)
-    /// and [`X_SYMLINK`](v2::capability::X_SYMLINK) of v2 §11.4, whose items,
-    /// from [`v2::from_paths_keeping`], go only to a peer that lists them too,
+    /// and [`X_SYMLINK`](v2::capability::X_SYMLINK) of v2 §11.4, for items from
+    /// [`v2::from_paths_keeping`]. A peer that does not list them too gets a file
+    /// without its execute bit ([`SendReport::exec_not_sent`](crate::SendReport)
+    /// counts those), and a link stops the send. Also
     /// [`X_TEXT_INTENT`](v2::capability::X_TEXT_INTENT) of §11.10,
     /// and [`X_PREVIEW`](v2::capability::X_PREVIEW) of §11.5: see
     /// [`FetchOptions::previews`](crate::FetchOptions). An app's own `x-`

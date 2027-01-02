@@ -245,6 +245,13 @@ class Adapter:
                 for item in sorted(input["items"], key=lambda i: i["id"]):
                     snapshot.add(item)
                 return {"snapshot_blake3": snapshot.digest()}
+            case "metadata_item":  # §11.4
+                offer = {"type": "offer", "transfer_id": "t", "items": [input["item"]]}
+                try:
+                    messages.decode(json.dumps(offer).encode(), frames.FrameLimits(1 << 20, 1 << 16))
+                except rules.Malformed:
+                    return {"valid": False}
+                return {"valid": True}
             case "text_intent":  # §11.10
                 data = bytes.fromhex(input["hex"])
                 return {"action": text_intent.action(input["item"], data.ljust(input.get("fill_to", 0), b"x"))}

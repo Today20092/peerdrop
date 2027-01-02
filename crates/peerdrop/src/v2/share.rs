@@ -110,9 +110,18 @@ impl Serving<'_> {
         let retry = known.is_some();
         let offered = items.iter().map(Item::try_from).collect::<Result<_, _>>();
         let mut offer = Offer::new(id.clone(), None, offered.unwrap_or_default());
-        offer.keep_hints(negotiated);
+        offer.leave_out(negotiated);
         if !offer.valid() || offer.contradicts_itself() {
             return declined(DeclineReason::Internal);
+        }
+        // Never sent to a peer that would read it as malformed (§4.4).
+        if !offer
+            .items
+            .iter()
+            .flat_map(Item::needs)
+            .all(|name| negotiated.has(name))
+        {
+            return declined(DeclineReason::Unsupported);
         }
         let delivery = known.map_or_else(new_id, |known| known.delivery);
         offer.delivery_id = Some(delivery.clone());
