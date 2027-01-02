@@ -388,13 +388,15 @@ This changes nothing yet. It ends with `approval_first` and shows the device, it
 - A relay may carry the files. It cannot read them, but it sees sizes, times and addresses.
 - Large files can arrive on a metered connection and cost you money.
 
-An agent must read the warnings to the user and wait for their own yes to “from anywhere”. A previous yes to a local grant does not count. The reply repeats the warnings when the grant is made. Without `--from-anywhere`, even a replacement grant is local. `grant list` shows `routes` as `local` or `anywhere`. A receiver started with `serve --local` accepts only local connections either way. Changing how you start the receiver never changes a grant.
+An agent must read the warnings to the user and wait for their own yes to “from anywhere”. A previous yes to a local grant does not count. The reply repeats the warnings when the grant is made. Without `--from-anywhere`, even a replacement grant is local. `grant list` shows `routes` as `local` or `anywhere`.
 
 Then start the receiver with its own switch:
 
 ```sh
 peerdrop serve --experimental-grants
 ```
+
+To restrict the receiver to the local network even for an `anywhere` grant, add `--route-policy local_only`. With `--local` alone, the receiver still accepts direct connections over a VPN or public IP. Changing how you start the receiver never changes a grant.
 
 A delivery that the grant covers comes as `accepted_by_grant` in place of `asked`, and its `received` has `"by_grant": true`. Everything else is asked about as always, and `not_covered` says why, such as `daily_bytes` or `not_local`. Add `--inbox ./inbox` to be asked, and answer with `peerdrop approve ID`. `ready` lists the grants at each start, so that none is forgotten.
 

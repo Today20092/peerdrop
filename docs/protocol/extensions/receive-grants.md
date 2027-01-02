@@ -276,7 +276,7 @@ one id again and again to pass the daily limits.
 | The receiver is not running | The change is a local write. The next start reads it |
 | The sender is offline | It is not told. When it comes back, the rest of its delivery is asked about |
 | Another device asks for it | There is no message for this. That device must show "pending", never "stopped" |
-| The inbox or the route setting changes | A grant keeps its own folder, and never widens a route: with `serve --local` one "from anywhere" still takes the local network only |
+| The inbox or the route setting changes | A grant keeps its own folder and obeys the receiver's route policy. Even “from anywhere” stays on the local network with `serve --route-policy local_only`. `--local` alone still allows direct connections over a VPN or public IP |
 | An old state folder is restored | A revoked grant can come back. The list shows it |
 
 ### G7. The folder
@@ -304,7 +304,7 @@ files from.
 
 ### G8. The route
 
-A path is local as §9.1 says. For a grant it has to be open **now**. A path that was there some
+A path is local as §9.1 says. For a local grant it has to be open **now**. A path that was there some
 seconds ago does not count, although it does for the question of who may ask. The receiver waits up
 to 6 seconds for one, and then asks.
 
