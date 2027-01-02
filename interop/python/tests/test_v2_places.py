@@ -7,10 +7,11 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 
 import pytest
+from peerdrop_py import rules
 from peerdrop_py.bindings import lan_tcp
 from peerdrop_py.peer import Peer, Store
 from peerdrop_py.rules import Declined, Lost
-from peerdrop_py.v2 import frames, hello, persistent, places
+from peerdrop_py.v2 import frames, hello, persistent, places, route
 from peerdrop_py.v2.manifest import Paged
 from peerdrop_py.v2.negotiated import greet
 from peerdrop_py.v2.pair import pair
@@ -191,6 +192,94 @@ def test_a_spent_token_earns_no_place_but_a_retry_does(tmp_path, grant, limit):
                 assert not host.peer._places._strangers
             finally:
                 await again.end()
+
+    run(go())
+
+
+@pytest.mark.parametrize("grant", ["push", "pull"])
+@pytest.mark.parametrize("retry", [False, True])
+def test_a_token_earns_its_place_before_the_slow_work(tmp_path, monkeypatch, grant, retry):
+    """Looking for a route, reading the files and waiting for a turn can take a while."""
+
+    async def go():
+        async with devices(tmp_path, "guest") as (host, guest):
+            guest.peer.attempts = 1
+            target = host.home / "in" if grant == "push" else source(tmp_path)
+            token = host.peer.issue(grant, target, max_uses=1).token
+
+            async def use(session, delivery=None):
+                if grant == "push":
+                    return await session.push(text="hi", token=token, delivery=delivery, digests=True)
+                return await session.fetch(guest.home / "in", token=token, delivery=delivery)
+
+            delivery = None
+            if retry:  # its one use is spent, on this delivery
+                first = await persistent.connect(guest.peer, host.link)
+                delivery = (await use(first))["delivery_id"]
+                await first.end()
+                await until(lambda: not host.peer.serving)
+            session = await persistent.connect(guest.peer, host.link)
+            reached, slow, on = route.reached, asyncio.Event(), asyncio.Event()
+
+            async def slowly(conn, *args):
+                if conn in host.peer._place_of:
+                    slow.set()
+                    await on.wait()
+                return await reached(conn, *args)
+
+            monkeypatch.setattr(route, "reached", slowly)
+            using = asyncio.create_task(use(session, delivery))
+            await asyncio.wait_for(slow.wait(), 20)
+            strangers_then = dict(host.peer._places._strangers)
+            on.set()
+            assert [i["status"] for i in (await using)["items"]] == ["saved"]
+            assert not strangers_then
+            await session.end()
+
+    run(go())
+
+
+@pytest.mark.parametrize("wrong", ["unknown", "expired", "of another peer", "for the other way"])
+def test_a_token_that_does_not_fit_earns_no_place(tmp_path, wrong):
+    async def go():
+        async with devices(tmp_path, "guest") as (host, guest):
+            limits = {"expired": {"expires_at": 1}, "of another peer": {"peer": "ab" * 32}}.get(wrong, {})
+            grant = "pull" if wrong == "for the other way" else "push"
+            token = host.peer.issue(grant, host.home / "in", **limits).token
+            if wrong == "unknown":
+                token = rules.new_token()
+            session = await persistent.connect(guest.peer, host.link)
+            reason = "token_expired" if wrong == "expired" else "token_invalid"
+            assert (await session.push(text="hi", token=token))["declined"] == reason
+            assert host.peer._places._strangers
+            await session.end()
+
+    run(go())
+
+
+@pytest.mark.parametrize("claim", ["true", "never taken", "other files", "came with a token"])
+def test_only_a_delivery_that_goes_on_earns_a_place_from_its_first_page(tmp_path, claim):
+    async def go():
+        async with devices(tmp_path, "guest") as (host, guest):
+            host.peer.contacts_only = False
+            items = [{"id": i, "kind": "file", "path": i, "size": 1} for i in "ab"]
+            offer = {"type": "offer", "transfer_id": "t", "delivery_id": "d", "items": items}
+            page = Paged(offer, hello.OURS | {"max_items_per_page": 1}).messages[0]
+            if claim != "never taken":
+                snapshot = "0" * 64 if claim == "other files" else page["manifest"]["snapshot_blake3"]
+                place = "elsewhere" if claim == "came with a token" else "none"
+                marks = {i["id"]: [rules.item_digest(i), None] for i in items}
+                host.peer._remember(guest.peer.id, "d", place, marks, snapshot)
+            conn = await guest.peer._connect(host.link, frames.ALPN)
+            control = Control(await conn.open_bi())
+            try:
+                control.greeted(await greet(conn, control, hello.ours() | {"capabilities": ["paged_manifest"]}))
+                await control.say(page)
+                assert (await control.hear(frames.FIRST_MESSAGE))["type"] == "manifest_ack"
+                assert bool(host.peer._places._strangers) == (claim != "true")
+            finally:
+                control.drop()
+                conn.close(0, b"")
 
     run(go())
 

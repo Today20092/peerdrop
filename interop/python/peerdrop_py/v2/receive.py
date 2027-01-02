@@ -322,6 +322,11 @@ class Serving:
         # before is no stranger.
         known = self.peer.store.read("deliveries", [self.from_id, page.get("delivery_id", transfer)])
         stranger = not (token or self.number or self.paired or self.into or known)
+        # An id alone proves nothing: these have to be the items taken then (§9.4).
+        before, _ = self.peer._remembered(self.from_id, page.get("delivery_id", transfer))
+        goes_on = before and self.peer._same_delivery(before, "none", {}, manifest["snapshot_blake3"])
+        if self.number or self.paired or self.into or (not token and goes_on):
+            self.peer.let_in(self.conn)
         lock = self.peer._lock(*key, kind="manifests")
         if self.peer._manifests.locked():
             return None, "busy"
@@ -525,7 +530,8 @@ class Serving:
         return [{k: v for k, v in i.items() if k not in no} for i in take]
 
     async def _check_proof(self, message) -> tuple:
-        """The id and the record of the token that this `offer` or `fetch` proves (§8.3)."""
+        """The id and the record of the token that this `offer` or `fetch` proves (§8.3). From then on
+        its holder makes no room for strangers (§9.1), unless the token is spent."""
         auth, peer = message["auth"], self.peer
         if not self.negotiated.has("token"):
             raise Declined("token_invalid")  # never read as a request without it (§4.3)
@@ -543,15 +549,18 @@ class Serving:
         holder, key = record.get("peer"), rules.token_id(secret)
         if not record.get("first_peer"):
             peer._admit(record, message["type"], theirs=holder in (None, self.from_id))
-            return key, record
-        with peer.store.lock.where_supported():  # of two first peers one wins, in all processes
-            lines = peer.store.read("tokens", key)
-            if not lines:
-                raise Declined("token_invalid")
-            holder = next((line["holder"] for line in lines[1:] if "holder" in line), None)
-            peer._admit(record, message["type"], theirs=holder in (None, self.from_id))
-            if holder is None:
-                peer.store.append("tokens", key, {"holder": self.from_id})
+        else:
+            with peer.store.lock.where_supported():  # of two first peers one wins, in all processes
+                lines = peer.store.read("tokens", key)
+                if not lines:
+                    raise Declined("token_invalid")
+                holder = next((line["holder"] for line in lines[1:] if "holder" in line), None)
+                peer._admit(record, message["type"], theirs=holder in (None, self.from_id))
+                if holder is None:
+                    peer.store.append("tokens", key, {"holder": self.from_id})
+        delivery = message.get("delivery_id") or (message["transfer_id"] if message["type"] == "offer" else None)
+        if peer._still_good(key, record, self.from_id, delivery):
+            peer.let_in(self.conn)
         return key, record
 
     async def _answer(self, offer, take, root, token, delivery, spend) -> str | None:
