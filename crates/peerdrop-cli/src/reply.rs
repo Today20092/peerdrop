@@ -143,7 +143,7 @@ pub const REASONS: [(&str, &str); 60] = [
     ),
     (
         "new_yes_needed",
-        "the router changed or is unknown. Only a person can approve a new router. An unknown router needs a certificate file",
+        "the router changed or cannot be recognised. If it was only off, start the relay again when it is back. Only a person can approve a new router. One that cannot be recognised needs a certificate file",
     ),
     (
         "no_checker",
@@ -284,6 +284,10 @@ pub const WARNINGS: &[(&str, &str)] = &[
     (
         "replaced",
         "a file that was there is gone, as --replace asked. This cannot be undone",
+    ),
+    (
+        "router_rule_left",
+        "the router may still send `ports` to this computer, where nothing listens now. Most rules end within an hour. Else remove the one named \"peerdrop relay\" in the router",
     ),
     (
         "unmarked",

@@ -46,6 +46,17 @@ pub struct Route {
     trusted: Vec<IpAddr>,
     /// Removing a rejected rule renumbers the entries being read for the other port.
     entries: Arc<tokio::sync::Mutex<()>>,
+    /// The entries that this run made before and could not take out yet.
+    pub left: Vec<Rule>,
+}
+
+/// An entry of this run, and what the router calls it.
+#[derive(Clone)]
+pub struct Rule {
+    protocol: PortMappingProtocol,
+    outside: u16,
+    here: SocketAddr,
+    name: Option<String>,
 }
 
 impl Route {
@@ -64,7 +75,12 @@ impl Route {
             here: socket.local_addr().ok()?.ip(),
             trusted: Vec::new(),
             entries: Arc::default(),
+            left: Vec::new(),
         })
+    }
+
+    pub fn is_loopback(&self) -> bool {
+        self.router.ip().is_loopback()
     }
 
     async fn gateway(&self) -> Result<Gateway<Tokio>, Why> {
@@ -102,14 +118,18 @@ impl Route {
             Ok((gateway, ip))
         });
         let (gateway, ip) = found.await.unwrap_or(Err(Why::Closed))?;
+        let here = (self.here, inside).into();
+        let ours =
+            |rule: &&Rule| (rule.protocol, rule.outside, rule.here) == (protocol, outside, here);
+        let left = self.left.iter().find(ours);
         let mut opened = Opened {
             gateway,
             entries: self.entries.clone(),
             protocol,
             outside,
-            here: (self.here, inside).into(),
-            made: false,
-            name: Some(NAME.into()),
+            here,
+            made: left.is_some(),
+            name: left.map_or_else(|| Some(NAME.into()), |rule| rule.name.clone()),
         };
         // The time starts when it is this port's turn.
         let turn = self.entries.clone().lock_owned().await;
@@ -264,18 +284,43 @@ impl Opened {
     }
 
     /// Removes the entry if this run made it and it still leads here.
-    pub async fn close(mut self) {
+    pub async fn close(&mut self) {
         if !self.made || !self.still_here() {
             return;
         }
         // A removal that hangs before this one takes none of its time.
         let _turn = self.entries.clone().lock_owned().await;
         let _ = tokio::time::timeout(ANSWER, async {
-            if let Ok(Holder::Us(_)) = self.holder(false).await {
-                let _ = self.gateway.remove_port(self.protocol, self.outside).await;
-            }
+            self.made = match self.holder(false).await {
+                Ok(Holder::Us(_)) => {
+                    let removed = self.gateway.remove_port(self.protocol, self.outside);
+                    removed.await.is_err()
+                }
+                Ok(Holder::Nobody | Holder::Other) => false,
+                Ok(Holder::Renamed(_)) | Err(_) => true,
+            };
         })
         .await;
+    }
+
+    /// The entry, if this run made it and did not see it go.
+    pub fn left(&self) -> Option<Rule> {
+        self.made.then(|| Rule {
+            protocol: self.protocol,
+            outside: self.outside,
+            here: self.here,
+            name: self.name.clone(),
+        })
+    }
+
+    /// Whether both are for the same port of the router.
+    pub fn is_for(&self, other: &Self) -> bool {
+        (self.protocol, self.outside) == (other.protocol, other.outside)
+    }
+
+    /// Its port at the router, for a person.
+    pub fn port(&self) -> String {
+        format!("{} {}", self.protocol, self.outside)
     }
 }
 
@@ -582,6 +627,19 @@ pub(super) mod tests {
             (told.ip, told.restarted) = (ip, true);
         }
 
+        /// It calls every rule by a short name of its own.
+        pub(in crate::relay) fn renames(&self) {
+            self.told.lock().unwrap().keeps = |entry| entry.name.truncate(5);
+        }
+
+        pub(in crate::relay) fn clings(&self, kept: Option<(&'static str, bool)>) {
+            self.told.lock().unwrap().clings = kept;
+        }
+
+        pub(in crate::relay) fn slow(&self, each: Duration) {
+            self.told.lock().unwrap().slow = each;
+        }
+
         pub(in crate::relay) fn hangs(&self, when: fn(&str) -> bool) {
             self.told.lock().unwrap().hangs = when;
         }
@@ -596,6 +654,7 @@ pub(super) mod tests {
                 here: HERE.into(),
                 trusted: vec![HERE.into()],
                 entries: Arc::default(),
+                left: Vec::new(),
             }
         }
 
@@ -659,8 +718,8 @@ pub(super) mod tests {
     async fn both_opens_can_roll_back_at_once() {
         let fake = Fake::new(vec![]).await;
         let route = fake.route();
-        let (tcp, _) = route.open(TCP, 443, 7443).await.unwrap();
-        let (udp, _) = route.open(UDP, 7842, 7842).await.unwrap();
+        let (mut tcp, _) = route.open(TCP, 443, 7443).await.unwrap();
+        let (mut udp, _) = route.open(UDP, 7842, 7842).await.unwrap();
         // Route::open calls close directly on a failed read, outside the relay's close.
         tokio::join!(tcp.close(), udp.close());
         assert!(fake.entries().is_empty());
@@ -670,8 +729,8 @@ pub(super) mod tests {
     async fn a_removal_that_hangs_takes_no_time_from_the_other_one() {
         let fake = Fake::new(vec![]).await;
         let route = fake.route();
-        let (tcp, _) = route.open(TCP, 443, 7443).await.unwrap();
-        let (udp, _) = route.open(UDP, 7842, 7842).await.unwrap();
+        let (mut tcp, _) = route.open(TCP, 443, 7443).await.unwrap();
+        let (mut udp, _) = route.open(UDP, 7842, 7842).await.unwrap();
         fake.told.lock().unwrap().clings = Some(("TCP", false));
         // The first one gets the first turn.
         tokio::join!(tcp.close(), udp.close());
@@ -903,7 +962,7 @@ pub(super) mod tests {
         opened.renew().await.unwrap();
         opened.renew().await.unwrap();
         assert_eq!(fake.entries(), [ours]);
-        let (udp, _) = fake.route().open(UDP, 443, 7443).await.unwrap();
+        let (mut udp, _) = fake.route().open(UDP, 443, 7443).await.unwrap();
         opened.close().await;
         assert_eq!(fake.entries()[0].protocol, "UDP", "a port of its own");
         udp.close().await;
@@ -938,7 +997,7 @@ pub(super) mod tests {
         assert_eq!((fake.entries(), fake.changes()), (theirs.clone(), vec![]));
         // Or just before it stops.
         fake.told.lock().unwrap().entries.clear();
-        let (opened, _) = fake.route().open(TCP, 443, 7443).await.unwrap();
+        let (mut opened, _) = fake.route().open(TCP, 443, 7443).await.unwrap();
         fake.changes();
         fake.told.lock().unwrap().entries.clone_from(&theirs);
         opened.close().await;
@@ -977,7 +1036,7 @@ pub(super) mod tests {
                 existing.name = "manual".into();
             }
             let fake = Fake::new(vec![existing.clone()]).await;
-            let (opened, _) = fake.route().open(TCP, 443, 7443).await.unwrap();
+            let (mut opened, _) = fake.route().open(TCP, 443, 7443).await.unwrap();
             opened.close().await;
             if lease != 0 {
                 existing.lease = LEASE.to_string();

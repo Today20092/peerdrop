@@ -17,14 +17,28 @@ use crate::reply::{APPROVAL, Exit, Reply, Result};
 /// Prints one line for one event.
 type Say = Arc<dyn Fn(&str, &Reply) + Send + Sync>;
 
+/// What answers at the address of the router.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Seen {
+    /// A router, and what tells it from every other one.
+    Known(String),
+    /// A router that nothing tells from others.
+    Unclear,
+    /// Nobody: the router is off, or this computer is in no network yet.
+    Nobody,
+}
+
+/// How a relay finds out which router is there.
+type Look = Arc<dyn Fn() -> Seen + Send + Sync>;
+
 /// What a relay finds around it. Only tests have another one.
 pub struct Around {
     /// In place of Let's Encrypt.
     pub authority: Option<Authority>,
     /// In place of the router of this network.
     pub route: Option<Route>,
-    /// What tells this router from every other one.
-    pub router: Arc<dyn Fn() -> Option<String> + Send + Sync>,
+    /// Looks for the router of this network.
+    pub router: Look,
     /// How often the router is asked again, in seconds.
     pub renew_every: u64,
     /// How it tells an event.
@@ -88,6 +102,15 @@ fn new_yes(why: &str, staging: bool) -> Reply {
     Reply::fail(Exit::Failed, "new_yes_needed", message).next_with(again, &["IPV4", APPROVAL])
 }
 
+/// What a relay does about the address that the router has outside.
+pub enum Found {
+    Same,
+    /// It is another one, and the relay goes on with it.
+    New,
+    /// It is another one, and the router is gone before anybody knew it.
+    Away,
+}
+
 /// Without knowing the router, nothing tells this place from another.
 fn unknown_router() -> Reply {
     let message = "the router of this place cannot be recognised, so the relay stopped and \
@@ -105,7 +128,7 @@ pub struct Own {
     folder: PathBuf,
     authority: Authority,
     staging: bool,
-    router: Arc<dyn Fn() -> Option<String> + Send + Sync>,
+    router: Look,
     pub certificate: Arc<AddressCertificate>,
     /// How often the address changed in this run.
     changes: u32,
@@ -144,22 +167,22 @@ impl Own {
         around: &Around,
     ) -> Result<Self> {
         let (file, folder) = Self::place(files, staging);
-        let Some(here) = ask(&around.router).await else {
-            return Err(unknown_router());
-        };
-        peerdrop::owner_only::create_dir(&folder)?;
         let kept = Self::read(&file).filter(|yes| yes.asked == ip);
-        let yes = match kept {
-            Some(yes) if yes.router == here => yes,
-            _ if given_now => Yes {
+        let yes = match (kept, ask(&around.router).await) {
+            (Some(yes), Seen::Known(here)) if yes.router == here => yes,
+            // The relay waits for it, and a yes of now is for no other router.
+            (Some(yes), Seen::Nobody) => yes,
+            (_, Seen::Unclear | Seen::Nobody) => return Err(unknown_router()),
+            (_, Seen::Known(here)) if given_now => Yes {
                 asked: ip,
                 now: ip,
                 router: here,
                 issued: false,
             },
-            Some(_) => return Err(new_yes("the router no longer matches", staging)),
-            None => return Err(question(ip, staging)),
+            (Some(_), _) => return Err(new_yes("the router no longer matches", staging)),
+            (None, _) => return Err(question(ip, staging)),
         };
+        peerdrop::owner_only::create_dir(&folder)?;
         let authority = around.authority.clone().unwrap_or(match staging {
             true => Authority::LetsEncryptStaging,
             false => Authority::LetsEncrypt,
@@ -197,10 +220,10 @@ impl Own {
         self.yes.now
     }
 
-    /// Takes the address that the router has outside. Whether it is a new one.
-    pub async fn found(&mut self, outside: Ipv4Addr) -> Result<bool> {
+    /// Takes the address that the router has outside.
+    pub async fn found(&mut self, outside: Ipv4Addr) -> Result<Found> {
         if outside == self.yes.now {
-            return Ok(false);
+            return Ok(Found::Same);
         }
         if !self.yes.issued {
             let message = format!(
@@ -214,21 +237,25 @@ impl Own {
                 Reply::fail(Exit::Failed, "other_address", message).next_with(again, &[APPROVAL])
             );
         }
-        self.still_here().await?;
+        if !self.still_here().await? {
+            return Ok(Found::Away);
+        }
         let certificate = AddressCertificate::open(outside, self.authority.clone(), &self.folder)?;
         self.certificate = Arc::new(certificate);
         self.yes.now = outside;
         self.changes += 1;
         self.save()?;
-        Ok(true)
+        Ok(Found::New)
     }
 
-    /// Refuses if this is another router, or if nobody can tell.
-    pub async fn still_here(&self) -> Result<()> {
+    /// Whether the router of the yes answers. Refuses if another one does, or
+    /// one that nothing tells from others.
+    pub async fn still_here(&self) -> Result<bool> {
         match ask(&self.router).await {
-            Some(here) if here == self.yes.router => Ok(()),
-            Some(_) => Err(new_yes("the router no longer matches", self.staging)),
-            None => Err(unknown_router()),
+            Seen::Known(here) if here == self.yes.router => Ok(true),
+            Seen::Known(_) => Err(new_yes("the router no longer matches", self.staging)),
+            Seen::Unclear => Err(unknown_router()),
+            Seen::Nobody => Ok(false),
         }
     }
 
@@ -296,15 +323,23 @@ impl Own {
     }
 }
 
-async fn ask(router: &Arc<dyn Fn() -> Option<String> + Send + Sync>) -> Option<String> {
+async fn ask(router: &Look) -> Seen {
     let router = router.clone();
     let asked = tokio::task::spawn_blocking(move || router());
-    asked.await.ok().flatten()
+    asked.await.unwrap_or(Seen::Nobody)
 }
 
-/// The hardware address of the router, as its address in the network is the
-/// same in many homes. `None` if that says nothing for sure.
-fn router() -> Option<String> {
+/// The router by its hardware address, as its address in the network is the
+/// same in many homes.
+fn router() -> Seen {
+    match gateway_hardware().map(telling) {
+        Some(Some(router)) => Seen::Known(router),
+        Some(None) => Seen::Unclear,
+        None => Seen::Nobody,
+    }
+}
+
+fn gateway_hardware() -> Option<[u8; 6]> {
     let IpAddr::V4(gateway) = netwatch::interfaces::HomeRouter::new()?.gateway else {
         return None;
     };
@@ -313,7 +348,7 @@ fn router() -> Option<String> {
     let _ = socket.send_to(&[0], (gateway, 9));
     for _ in 0..10 {
         if let Some(found) = neighbours(gateway).and_then(|text| hardware(&text, gateway)) {
-            return telling(found);
+            return Some(found);
         }
         std::thread::sleep(Duration::from_millis(100));
     }

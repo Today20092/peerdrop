@@ -681,7 +681,7 @@ Unless you bind to loopback or pass `--no-port-mapping`, the relay asks the rout
 
 If a rule already sends the TCP port elsewhere, is disabled or limits who can connect, PeerDrop leaves it alone and reports `router_port_taken`. It also leaves temporary rules from other programs alone. A permanent rule that already forwards the port here for everyone can stay in place.
 
-Over UPnP the router lends the port for an hour, and the relay renews it every half hour. When the relay stops, it removes the entry it made if the address, gateway and rule still match.
+Over UPnP the router lends the port for an hour, and the relay renews it every half hour. When the relay stops, it removes the entry it made if the address, gateway and rule still match. If an entry may still be there, the last line and the reply of `relay stop` have the warning `router_rule_left` with its `ports`.
 
 After a crash, the relay can reuse a temporary rule that still points here and has the full name "peerdrop relay". If the router shortened or dropped that name, or this machine changed address, the port counts as taken. Wait up to an hour for the rule to expire or check its ports and destination in the router before removing it. Some routers support only permanent rules. These stay after a crash until you remove them.
 
@@ -817,7 +817,11 @@ If the data cap is already used up, the relay waits until the next period before
 
 **When your address changes.** The relay asks the router every half hour. If the router has a new address, the relay gets a certificate for it and starts again inside the program. **That ends the transfers that run through it.** It then prints a `moved` line with the new `url`, which every device needs in place of the old one. With `--no-port-mapping`, or if the router does not tell its address, the relay cannot notice a change: it asks no other service.
 
-**When you take the computer elsewhere.** Approval counts for one place, which the relay recognises by the hardware address of the router. If the router changes or cannot be recognised, the relay stops with `new_yes_needed`. **A place whose router cannot be recognised cannot use this option**, for example one with two routers that share an address. Bring your own certificate there with `--cert`. To approve a new place, give its address with `--address IPV4 --publish-address`.
+**When the router is off, or the computer slept.** If no router answers when the relay looks for it, the relay prints a `waiting` line and waits, without a time limit. **Meanwhile it closes its port, asks for no certificate and carries nothing**, so running transfers end. It looks again after 5 seconds, and then at least once a minute. When the same router answers, it opens the port and prints `ready` again, or `moved` if the address is a new one. No new approval is needed. `relay status` shows `waiting_for` as `router` until then, and `relay stop` works.
+
+It waits in the same way if the router is back but opens no port yet. `port_mapping` in `relay status` then says why, for example `no_port_mapping`. A relay that starts with the saved approval, such as the one of `relay install`, also waits like this. Only the start with `--publish-address` ends with the error at once.
+
+**When you take the computer elsewhere.** Approval counts for one place, which the relay recognises by the hardware address of the router. If another router answers, or one that cannot be recognised, the relay stops with `new_yes_needed`. **A place whose router cannot be recognised cannot use this option**, for example one with two routers that share an address. Bring your own certificate there with `--cert`. To approve a new place, give its address with `--address IPV4 --publish-address`.
 
 The account key, the certificate and its key are secrets. They are in `relay/address-acme` of the home, readable by you alone. This part has been tried only with a certificate server on one computer, not yet with Let's Encrypt or a real router.
 

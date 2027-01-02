@@ -532,6 +532,7 @@ const FACTS: &[Facts] = &[
             ("port", RELAY),
             ("public_port", RELAY),
             ("port_mapping", MAPPING),
+            ("waiting_for", WAITING),
             ("certificate", CERTIFICATE),
             (
                 "problem",
@@ -587,6 +588,7 @@ const FACTS: &[Facts] = &[
             ("set_up", "whether settings are saved"),
             ("reached_by", RELAY),
             ("port_mapping", MAPPING),
+            ("waiting_for", WAITING),
             ("certificate", CERTIFICATE),
             ("address_discovery", DISCOVERY),
             ("limits", RELAY),
@@ -726,7 +728,10 @@ const CERTIFICATE: &str = "with --publish-address: state is valid, renewal_faile
                            or missing. expires_in_s, problem, retry_in_s, and address_changes: how often the \
                            relay started again for a new address, which ends running transfers";
 const MAPPING: &str = "router, by_hand, lost: the router no longer keeps the port, and is asked \
-                       again every minute, or router_port_taken: an existing rule conflicts";
+                       again every minute, or router_port_taken: an existing rule conflicts. With waiting_for \
+                       also no_port_mapping or carrier_nat: what the router last said";
+const WAITING: &str = "router, while a relay with --publish-address waits for its router. It opens no port then, \
+                       and starts again by itself when the same router is ready. Else this field is missing";
 const DISCOVERY: &str = "state is listening, off, no_tls, port_in_use, failed, not_mapped, router_port_taken \
                          or paused; port is its UDP port. Then status has connections and dropped, and ready a message";
 const LAST: &str = "what went wrong last, if that is not the reason";
@@ -930,7 +935,10 @@ const STREAMS: [(&str, &[&str]); 7] = [
     ),
     ("peerdrop wormhole send", &["code", "ended"]),
     ("peerdrop sendme send", &["ready", "ended"]),
-    ("peerdrop relay run", &["ready", "moved", "stopped"]),
+    (
+        "peerdrop relay run",
+        &["ready", "moved", "waiting", "stopped"],
+    ),
 ];
 
 /// All of it, or the command whose name is `only`, with those under it.
