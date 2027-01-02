@@ -828,7 +828,7 @@ The first time, this changes nothing. It tells you that a copy of the home will 
 | --- | --- |
 | `key_store_locked` | Run `peerdrop keys unlock` where you can see the screen, and answer the system. On macOS, choose "Always Allow". An update of `peerdrop` can make macOS ask again |
 | `key_store_unavailable` | No store answers here. Use a session that you signed in to on this computer |
-| `key_missing` | The entry was deleted, or this home is a copy. Restore the entry, or a backup of the home from before the move. Otherwise start in a new home and pair again |
+| `key_missing` | The entry was deleted, this home is a copy, or its file `key` is gone. Restore the entry or that file, or a backup of the home from before the move. Otherwise start in a new home and pair again |
 | `key_move_unfinished` | A move was interrupted. Run `keys move` again, in either direction. Nothing is lost |
 | `home_in_use` | Stop `serve` and wait for the transfers that run |
 
