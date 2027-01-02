@@ -1008,11 +1008,24 @@ fn a_new_attempt_at_a_file_in_ranges_goes_on_though_its_digest_takes_long() {
     let (a, b) = (Machine::new(), Machine::new());
     let serve = a.serve(&[]);
     link(&a, &b, &["--into", "inbox"]);
-    let sending = in_ranges(&b, &[]).stdout(Stdio::piped()).spawn().unwrap();
+    let mut sending = in_ranges(&b, &[]).stdout(Stdio::piped()).spawn().unwrap();
+    let partial = a.path("inbox/.peerdrop-partial");
     let start = std::time::Instant::now();
     // It has its full length at once.
-    while !holds(&a.path("inbox/.peerdrop-partial"), 60_000_000) {
-        assert!(start.elapsed() < SOON);
+    while !holds(&partial, 60_000_000) {
+        if sending.try_wait().unwrap().is_some() {
+            let (_, reply) = ended(&sending.wait_with_output().unwrap());
+            panic!("the send ended early: {reply}");
+        }
+        if start.elapsed() >= SOON {
+            let _ = sending.kill();
+            let _ = sending.wait();
+            panic!(
+                "timed out waiting for a full-length partial: largest partial {} bytes, file saved {}",
+                biggest(&partial),
+                a.path("inbox/big").is_file()
+            );
+        }
         std::thread::sleep(Duration::from_millis(5));
     }
     std::thread::sleep(Duration::from_millis(700));
