@@ -18,7 +18,7 @@ use n0_future::{StreamExt, join_all};
 use crate::ALPN;
 use crate::client::{Probed, Session};
 use crate::control::Error;
-use crate::dial::{Dialer, incompatible, unanswered};
+use crate::dial::{Dialer, Refused, incompatible, unanswered};
 use crate::failover;
 use crate::lan::Lan;
 use crate::link::{Link, Mode, may_share};
@@ -1009,6 +1009,7 @@ impl Node {
         let options = ConnectOptions::new().with_additional_alpns(others);
         let several = addr.relay_urls().nth(1).is_some();
         let dialled = several.then(|| addr.clone());
+        let refused = Refused::default();
         let connecting = async {
             // Its sockets on both sides stay on their own network.
             // shortcut: no address is tried alone; add it if a device on two networks needs it.
@@ -1017,7 +1018,8 @@ impl Node {
                 let connecting = self.endpoint.connect_with_opts(to, alpns[0], options);
                 return Ok(connecting.await?.await?);
             }
-            self.dialer.connect(addr.clone(), alpns[0], options).await
+            let to = addr.clone();
+            self.dialer.dial(to, alpns[0], options, &refused).await
         };
         let conn = match tokio::time::timeout(within, connecting).await {
             Ok(Ok(conn)) => Connection::from(conn),
@@ -1027,11 +1029,13 @@ impl Node {
             })) if no_direct_hint => return Err(NO_DIRECT_HINT),
             Ok(Err(error)) if incompatible(&error) => {
                 // Another way may still lead to the peer, so a retry may help.
-                return Err(if self.dialer.tried_all(&addr, local_only).await {
-                    Error::Incompatible
-                } else {
-                    Error::connection(error)
-                });
+                return Err(
+                    if self.dialer.tried_all(&addr, local_only, &refused).await {
+                        Error::Incompatible
+                    } else {
+                        Error::connection(error)
+                    },
+                );
             }
             Ok(Err(error)) if !nowhere && !unanswered(&error) => {
                 return Err(Error::connection(error));

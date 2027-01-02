@@ -588,7 +588,8 @@ class GrantMachine(RuleBasedStateMachine):
         self.gates, self.breaks, self.meanwhile = {}, set(), None
         self._raced()
         if meanwhile and happened != [meanwhile]:
-            self._fail("else-ask", f"{delivery} was covered, and the peer did not take it")
+            shown = [o.get("not_covered") for o in self.asked[asked:]]
+            self._fail("else-ask", f"{delivery} was covered, and the peer did not take it: asked {shown}, ended {out}")
         if meanwhile and asks:
             # The whole check again. A grant that was only replaced has no word of its own.
             why = self._why(guest, delivery, sizes, by) or "revoked"
@@ -884,6 +885,8 @@ def machine(tmp_path, monkeypatch):
     monkeypatch.setattr(trust, "_account_home", lambda: None)
     monkeypatch.setattr(trust, "_now", lambda: active().now)
     monkeypatch.setattr(route, "is_local", lambda path: active().local)
+    # A busy computer may list no path of a working connection for a while (#634).
+    monkeypatch.setattr(route, "local_now", lambda conn: active().local)
 
 
 TRIALS = settings(
