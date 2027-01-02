@@ -2110,6 +2110,20 @@ What S does after its direct attempt:
 
 **None of this is needed for safety.** H may present the file too early, or after a `stop` that got lost. R still runs one attempt at a time for this item, and gives a file that it has the result `saved` without a question and without bytes ([below](#pick-up-by-the-recipient)). The direct offer needs the `delivery_id`, the item `id`, the name, the size and the time that the envelope names. Otherwise R can't tell that both are one file, and S MUST NOT run both ways at once.
 
+#### Several copies of one file
+
+S may leave one file with several holders, so that it arrives although a holder is gone. Each copy is a placement of its own: its own `hold_id`, `upload_id`, file secret F, reservation, deadline, quota and state, under a permission that covers its holder. No message says that there are other copies. Each one costs a whole upload, so this is for small files. The trial uses three holders and files of up to 25 MB.
+
+- **The app names every holder.** A peer never adds a copy by itself, also not in place of one that was refused, stopped or lost.
+- Every copy is of the same snapshot, and its envelope names the same original delivery, item, name, size and time. Otherwise R can't tell that they are one file. To offer a file anew after R's person refused it, S takes a new `delivery_id`.
+- S may go offline once **one** holder said `held` or `standby`. It may also wait for more.
+- One direct attempt counts for all copies. S renews the standby of each, and after the attempt does what the table above says with each.
+- Once S has R's `saved` or `declined` for one copy, its send is over. It stores a `stop` for every other copy in one step, and sends each when it meets that holder. `withdrawn` ends only its own copy.
+- What one holder says counts only for its own placement. So does a result: it names one `hold_id`, and another holder that shows it proves nothing.
+- R counts every copy as a placement in [its limits for S](#pick-up-by-the-recipient).
+
+**Every holder learns which two devices exchange a file**, its size, and when. With three holders, three devices know it. Holders that compare what they have can also tell that their copies are probably one file, by the two devices, the size and the time.
+
 #### Pick-up by the recipient
 
 S may be off. H and R meet in a session of their own, whichever of the two connected, and both `hello`s list `x-peerdrop-hold`. H starts, on a new control stream:
@@ -2156,6 +2170,8 @@ It stores a result before it replies with it. If it can't, it finishes the strea
 
 **Consent.** R asks its app, which gets S, H, the deadline, and the name, size and time from the envelope. The app says yes with a destination, "no", or "not now". Only "no" from a person, or from a rule that they set, is `declined`. An app that sets no decision says "not now". R signs and stores `declined` before it declines the offer with `user_declined`. Everything else has its usual reason, such as `busy`, `no_answer`, `too_large`, `storage_full` or `route_policy`, and nothing is signed. If the file was accepted before, the app hears that too, so that it doesn't ask again.
 
+**A "no" counts for every copy.** While R's person lets S use a holder, R remembers each single file of S that the person refused, whichever way it came: also when S offered that one file itself and got `user_declined`. It knows the file by the original delivery and item ids, the name, the size and the time. When a holder brings such a file, R asks nobody. It signs and stores `declined` for that placement too, and declines the offer with `user_declined`. This comes after the check for a saved file above. R keeps the note on disk for 30 days, which is the longest that a copy from before the "no" can last. It may forget the oldest beyond 64 for one S. A later direct offer of the file is a question as ever, and accepting it ends the note.
+
 **The bytes.** R writes down the binding and the original ids durably before `accept`. It opens each segment as it comes and writes only authenticated plaintext, to a private partial. To resume, it needs the ciphertext prefix's digest (§7.2) without having kept the ciphertext:
 
 1. As it writes, R stores the BLAKE3 digest of each complete plaintext segment, bound to C.
@@ -2187,7 +2203,7 @@ S checks the result against its own record, and stores it. H's word alone never 
 | Open questions to the app | 1 | Declines the offer with `busy` |
 | Placements that got `ready` and have no result. One stops counting after 15 minutes without a new byte | 8 | `later` |
 | Placements that reach step 7, each counted once in the hour that starts with the first | 60 | `later` |
-| `declined` within 24 hours. One that lies more than 10 minutes ahead is from a wrong clock and doesn't count | 3 | `later` for 24 hours after the last one, also after a restart |
+| Times that the person said "no" to a held file within 24 hours. The `declined` of a further copy of that file doesn't count. One that lies more than 10 minutes ahead is from a wrong clock and doesn't count | 3 | `later` for 24 hours after the last one, also after a restart |
 
 For all H that its person doesn't know: 60 `present` from one address in an hour, counted as for `reserve`. The limits of §9.1 on sessions hold as well.
 

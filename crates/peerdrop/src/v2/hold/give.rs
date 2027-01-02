@@ -14,6 +14,8 @@ use crate::control::Error;
 use crate::now_ms;
 use crate::state::{Result, State, StateError};
 use crate::v2::{PairedPeer, Trust};
+#[cfg(not(target_family = "wasm"))]
+use crate::wire::Item;
 use crate::wire::valid_id;
 
 /// The most holders that a person can name for one sender. With `any`, the
@@ -32,6 +34,12 @@ const GIVEN: &str = "hold-given";
 
 fn taken_from(recipient: &str) -> String {
     format!("hold-from-{recipient}")
+}
+
+/// The files of `sender` that this peer's person refused.
+#[cfg(not(target_family = "wasm"))]
+fn refused_of(sender: &str) -> String {
+    format!("hold-refused-{sender}")
 }
 
 const ALLOW: &str = "allow";
@@ -378,6 +386,22 @@ struct Book {
 const DECLINES: usize = 3;
 #[cfg(not(target_family = "wasm"))]
 const DAY_MS: u64 = 86_400_000;
+/// The most refused files of one sender that are remembered, and for how long:
+/// no copy from before the refusal lasts longer.
+#[cfg(not(target_family = "wasm"))]
+const MAX_REFUSED: usize = 64;
+#[cfg(not(target_family = "wasm"))]
+const REFUSED_MS: u64 = 30 * DAY_MS;
+
+/// Each refused file and until when it is remembered, the oldest first.
+#[cfg(not(target_family = "wasm"))]
+type Refused = Vec<(String, u64)>;
+
+/// One file of a sender, whichever way it comes.
+#[cfg(not(target_family = "wasm"))]
+fn file_of(delivery_id: &str, item: &Item) -> String {
+    format!("{delivery_id} {}", item.identity())
+}
 
 impl Book {
     /// Ends every permission that allows more than the choices do now.
@@ -631,6 +655,46 @@ impl State {
             times.drain(..old);
             Ok(())
         })?;
+        Ok(())
+    }
+
+    /// Whether the person refused this file of `sender`, whichever way it came.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn has_refused(
+        &self,
+        sender: &str,
+        delivery_id: &str,
+        item: &Item,
+        now_ms: u64,
+    ) -> Result<bool> {
+        let files: Refused = self.get(&refused_of(sender))?.unwrap_or_default();
+        let file = file_of(delivery_id, item);
+        Ok(files.iter().any(|(f, until)| *f == file && now_ms < *until))
+    }
+
+    /// Remembers a no of the person for every copy of this file, or that they
+    /// took it after all. Only of a sender that may use a holder. Hold `peers`.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn note_answer(
+        &self,
+        sender: &str,
+        delivery_id: &str,
+        item: &Item,
+        yes: bool,
+        now_ms: u64,
+    ) -> Result<()> {
+        let name = refused_of(sender);
+        let old: Refused = self.get(&name)?.unwrap_or_default();
+        let file = file_of(delivery_id, item);
+        let mut files = old.clone();
+        files.retain(|(f, until)| *f != file && now_ms < *until);
+        if !yes && self.holder_choice(sender)?.is_some() {
+            files.push((file, now_ms.saturating_add(REFUSED_MS)));
+            files.drain(..files.len().saturating_sub(MAX_REFUSED));
+        }
+        if files != old {
+            self.put(&name, &files)?;
+        }
         Ok(())
     }
 
@@ -1017,6 +1081,35 @@ mod tests {
         state.note_declined(&id(S), now + 1).unwrap();
         assert!(state.declines_much(&id(S), now + 1).unwrap());
         assert!(!state.declines_much(&id(S), now).unwrap());
+    }
+
+    /// A sender can't fill this disk with files that the person refused.
+    #[test]
+    #[cfg(not(target_family = "wasm"))]
+    fn the_notes_of_refused_files_are_few_and_end() {
+        let state = State::new(Memory::default());
+        let now = now_ms();
+        let file = |n: usize| Item {
+            id: n.to_string(),
+            ..Item::default()
+        };
+        let note = |n: usize, yes, at| state.note_answer(&id(S), "d", &file(n), yes, at).unwrap();
+        let refused = |sender, delivery, n: usize, at| {
+            let found = state.has_refused(&id(sender), delivery, &file(n), at);
+            found.unwrap()
+        };
+        note(99, false, now);
+        assert!(!refused(S, "d", 99, now), "it may use no holder");
+        let on = Some(choice(&[H], false));
+        state.choose_holders(&id(R), &id(S), on).unwrap();
+        for n in 0..=MAX_REFUSED {
+            note(n, false, now + n as u64);
+        }
+        assert!(!refused(S, "d", 0, now) && refused(S, "d", 1, now));
+        assert!(!refused(S, "other", 1, now) && !refused(OTHER, "d", 1, now));
+        assert!(!refused(S, "d", 1, now + 1 + 30 * DAY));
+        note(1, true, now);
+        assert!(!refused(S, "d", 1, now) && refused(S, "d", 2, now));
     }
 
     #[test]

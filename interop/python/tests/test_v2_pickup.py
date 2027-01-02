@@ -342,7 +342,7 @@ def test_a_recipient_that_restarts_before_the_result_signs_saved(tmp_path, monke
             id, r = await t.hand_off(t.source()), t.r[0]
             real, intents = Holding.settle, []
 
-            def full(*args):
+            def full(*args, **kwargs):
                 raise OSError("no room for the result")
 
             store = type(r.store)
@@ -595,6 +595,169 @@ def test_one_attempt_at_an_item_runs_at_a_time(tmp_path, monkeypatch):
                 assert reply and reply["state"] == "later" and len(t.asked) == 1
                 work.cancel()
                 await asyncio.gather(work, return_exceptions=True)
+
+    run(go())
+
+
+# --- Several copies of one file ---
+
+
+@asynccontextmanager
+async def copies(tmp_path, data=b"held"):
+    """A trio, all its holders with two more, and the ids of the copies that the sender left there."""
+    async with trio(tmp_path) as t, device(tmp_path / "h2") as h2, device(tmp_path / "h3") as h3:
+        for h in (h2, h3):
+            h[0].hold, h[0].hold_free = yes, lambda: 4 << 30
+            h[0].room.open(Totals(3 << 30, 10))
+        path, holders = t.source(data), (t.h, h2, h3)
+        yield t, holders, [await t.hand_off(path, h) for h in holders]
+
+
+async def sender_has(t):
+    async with t.sender() as s:
+        return [p["state"] for p in s[0].placements.copies(t.r[0].id, "album", "1").values()]
+
+
+def test_one_of_three_holders_is_enough(tmp_path, monkeypatch):
+    """The sender is off, and the first holder is gone until the file was saved."""
+
+    async def go():
+        data = os.urandom(B + 5)
+        async with copies(tmp_path, data) as (t, holders, ids):
+            assert await sender_has(t) == ["held"] * 3
+            assert await t.deliver(ids[1], holders[1]) == "saved"
+            seen = opened_segments(monkeypatch)
+            assert await t.deliver(ids[2], holders[2]) == "saved"
+            assert await t.deliver(ids[0]) == "saved"
+            assert not seen and len(t.asked) == 1 and t.saved() == [data]
+            assert not any(t.sealed_files(h) for h in holders)
+
+    run(go())
+
+
+def test_a_holder_lies_and_another_one_has_the_file(tmp_path, monkeypatch):
+    """It shows the result of another copy, and then says that it holds something else."""
+
+    async def go():
+        async with copies(tmp_path) as (t, holders, ids):
+            assert await t.deliver(ids[1], holders[1]) == "saved"
+            async with t.sender() as s:
+                ours, _ = await meet(s, holders[1])
+                assert await ours.settle_hold(ids[1]) == "saved"
+                await ours.end()
+                result = s[0].placements.all()[ids[1]]["result"]
+                answer = t.h[0].room.answer
+                for lie in ({"state": "ended", "result": result}, {"sealed_blake3": "ab" * 32}):
+
+                    async def lying(*args, lie=lie, **more):
+                        reply, reserved = await answer(*args, **more)
+                        return reply | lie, reserved
+
+                    monkeypatch.setattr(t.h[0].room, "answer", lying)
+                    ours, _ = await meet(s, t.h)
+                    assert await ours.settle_hold(ids[0]) is None
+                    await ours.end()
+            assert await sender_has(t) == ["held", "saved", "held"]
+
+    run(go())
+
+
+def test_two_holders_at_once_save_one_file(tmp_path, monkeypatch):
+    async def go():
+        data = os.urandom(2 * B)
+        async with copies(tmp_path, data) as (t, holders, ids):
+            with monkeypatch.context() as patch:
+                hangs = hangs_after(patch, STRIDE)
+                work = asyncio.create_task(t.deliver(ids[0]))
+                await hangs.wait()
+            assert await t.deliver(ids[1], holders[1]) == "later"
+            work.cancel()  # the first one disappears in the middle
+            await asyncio.gather(work, return_exceptions=True)
+            async with asyncio.timeout(20):
+                while (said := await t.deliver(ids[1], holders[1])) == "later":
+                    await asyncio.sleep(0.1)
+            assert said == "saved" and t.saved() == [data]
+            assert [q.accepted_before for q in t.asked] == [False, True]
+
+    run(go())
+
+
+def test_a_no_counts_for_every_copy(tmp_path):
+    async def go():
+        async with copies(tmp_path) as (t, holders, ids):
+            t.says = "no"
+            assert await t.deliver(ids[0]) == "declined"
+            t.says, t.r[0].pickups = "yes", pickup.Pickups(t.r[0])
+            for h, id in zip(holders[1:], ids[1:], strict=True):
+                assert await t.deliver(id, h) == "declined"
+                assert hold.outcome(t.result(id)) == "declined" and not t.sealed_files(h)
+            assert len(t.asked) == 1 and not t.saved()
+            # That was one no and not three, so another file is a question.
+            other = await t.hand_off(t.source(name="other.txt"), delivery="other")
+            assert await t.deliver(other) == "saved" and len(t.asked) == 2
+
+    run(go())
+
+
+def test_a_refusal_is_not_signed_if_the_holder_lost_access_while_waiting(tmp_path, monkeypatch):
+    async def go():
+        async with trio(tmp_path, known=False) as t:
+            path, r = t.source(), t.r[0]
+            first = await t.hand_off(path, any=True)
+            second = await t.hand_off(path, any=True)
+            t.says = "no"
+            assert await t.deliver(first) == "declined"
+            reconcile = r._reconcile
+
+            async def end_access(*args):
+                await reconcile(*args)
+                r.route_policy = "direct_only"
+
+            monkeypatch.setattr(r, "_reconcile", end_access)
+            await t.deliver(second)
+            assert r.route_policy == "direct_only" and not t.result(second)
+
+    run(go())
+
+
+def test_an_unrelated_answer_needs_no_records_lock(tmp_path, monkeypatch):
+    holds = Holding(tmp_path)
+    holds.choose(R, S, Choice((H,), False, GIB))
+    holds.note_answer(S, "d", "one", False)
+
+    def busy():
+        raise BlockingIOError
+
+    monkeypatch.setattr(holds.lock, "_open", busy)
+    holds.note_answer(S, "d", "other", True)
+    holds.note_answer(OTHER, "d", "other", False)
+
+
+def test_the_notes_of_refused_files_are_few_and_end(tmp_path):
+    holds, now = Holding(tmp_path), holding.now_ms()
+    holds.note_answer(S, "d", "stranger", False, now)
+    assert not holds.has_refused(S, "d", "stranger", now)  # it may use no holder
+    holds.choose(R, S, Choice((H,), False, GIB))
+    for n in range(holding.REFUSED + 1):
+        holds.note_answer(S, "d", str(n), False, now + n)
+    assert not holds.has_refused(S, "d", "0", now) and holds.has_refused(S, "d", "1", now)
+    assert not holds.has_refused(S, "other", "1", now) and not holds.has_refused(OTHER, "d", "1", now)
+    assert not holds.has_refused(S, "d", "1", now + 1 + 30 * DAY)
+    holds.note_answer(S, "d", "1", True, now)
+    assert not holds.has_refused(S, "d", "1", now) and holds.has_refused(S, "d", "2", now)
+
+
+def test_a_sender_stops_every_copy_in_one_step(tmp_path):
+    async def go():
+        async with copies(tmp_path) as (t, holders, ids):
+            assert await t.deliver(ids[1], holders[1]) == "saved"
+            assert await t.sender_hears(ids[1], "recipient") == "saved"
+            async with t.sender() as s:
+                assert s[0].placements.stop_copies(t.r[0].id, "other", "1") == 0
+                assert s[0].placements.stop_copies(t.r[0].id, "album", "1") == 2
+            assert await sender_has(t) == ["stopping", "saved", "stopping"]
+            assert await t.sender_hears(ids[0]) == "gone" and not t.sealed_files()
+            assert await sender_has(t) == ["gone", "saved", "stopping"]
 
     run(go())
 

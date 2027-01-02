@@ -83,8 +83,8 @@ class Pickups:
         while self._allowed(verified):
             await asyncio.sleep(1)
 
-    def _settle(self, verified, outcome, now) -> dict:
-        result = self.holds.settle(self.peer.store.secret_key(), verified, outcome, now)
+    def _settle(self, verified, outcome, now, again=False) -> dict:
+        result = self.holds.settle(self.peer.store.secret_key(), verified, outcome, now, again=again)
         self._ready.pop(_key(verified), None)
         record = self.holds._binding(verified)[1]
         if "delivery" in record:  # nothing goes on from a cut attempt; the partial goes with the others
@@ -142,7 +142,7 @@ class Pickups:
             return False
         await self.peer._recover_one(sender, record["delivery"])
         known, results = self.peer._remembered(sender, record["delivery"])
-        if results.get(record["item"], {}).get("status") not in shared.FINAL:
+        if known.get("place") == "fetch" or results.get(record["item"], {}).get("status") not in shared.FINAL:
             return False
         return known["items"][record["item"]][1] == record["blake3"]
 
@@ -269,6 +269,10 @@ class Taking:
                 self._sign("saved")
                 self.result = {"status": "saved"}
                 return None
+        if self.pickups.holds.has_refused(*self.delivery, rules.item_digest(self.item), now_ms()):
+            if not self.pickups._allowed(verified):
+                return "unauthorized"
+            return "user_declined" if self._sign("declined", again=True) else "busy"
         if self.size > (2**64 - 1 if peer.max_bytes is None else peer.max_bytes):
             return "too_large"
         peer._prune_partials(self.root)
@@ -338,13 +342,15 @@ class Taking:
         if who == "stopped" or answer not in ("yes", "no"):
             return "busy"
         if answer == "no":
+            with suppress(OSError):  # then another copy is a question again
+                pickups.holds.note_answer(*self.delivery, rules.item_digest(item), False)
             return "user_declined" if self._sign("declined") else "busy"
         return None
 
-    def _sign(self, outcome) -> bool:
+    def _sign(self, outcome, again=False) -> bool:
         """Whether the result is on the disk. If not, the next `present` finds out again."""
         with suppress(OSError, hold.Invalid):
-            self.pickups._settle(self.verified, outcome, now_ms())
+            self.pickups._settle(self.verified, outcome, now_ms(), again)
             return True
         return False
 

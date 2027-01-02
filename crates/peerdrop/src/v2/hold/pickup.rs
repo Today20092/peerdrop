@@ -27,7 +27,7 @@ use crate::serve::Accepted;
 use crate::state::{Memory, Result, State, StateError, lock};
 use crate::v2::persistent::Hub;
 use crate::v2::route::{CONTROL_PATH, reached};
-use crate::v2::serve::{Asked, Handled, Serving, Ways};
+use crate::v2::serve::{Asked, FETCHED, Handled, Serving, Ways};
 use crate::v2::{Offer, receive as v2_receive};
 use crate::wire::{DeclineReason, FailReason, Item, ItemKind, ItemResult, Status};
 
@@ -198,7 +198,8 @@ impl State {
         self.recover_one(&key).await;
         let record = self.record(&key)?;
         Ok(record.is_some_and(|r| {
-            r.result(&original.item_id).is_some_and(ItemResult::arrived)
+            r.scope.as_deref() != Some(FETCHED)
+                && r.result(&original.item_id).is_some_and(ItemResult::arrived)
                 && r.digest(&original.item_id) == Some(&original.blake3)
         }))
     }
@@ -715,6 +716,9 @@ impl Hub {
         // Whichever way it was accepted, also by another holder.
         let accepted_before = accepted_before || known.is_some();
         if let Some(known) = &known {
+            if known.scope.as_deref() == Some(FETCHED) {
+                return no(DeclineReason::Unauthorized);
+            }
             let arrived = known.result(&item.id).is_some_and(ItemResult::arrived);
             if arrived && known.digest(&item.id) == item.blake3.as_deref() {
                 {
@@ -731,6 +735,25 @@ impl Hub {
             if arrived || known.dropped(&item.id) || !known.matches([&item]) {
                 return no(DeclineReason::Unauthorized);
             }
+        }
+        // `again`: the person said it to another copy of this file, and it counts once.
+        let declined = |again: bool| {
+            let _peers = state.alone()?;
+            let now = crate::now_ms();
+            // The person may have ended all of it meanwhile.
+            if !matches!(v.current(&state, now), Ok(Some(_))) {
+                return no(DeclineReason::Unauthorized);
+            }
+            if !again {
+                state.note_declined(&sender, now)?;
+                state.note_answer(&sender, &delivery, &item, false, now)?;
+            }
+            let record = v.record(&state)?;
+            state.end_accepted(&key, &v, record, Outcome::Declined, now)?;
+            no(DeclineReason::UserDeclined)
+        };
+        if state.has_refused(&sender, &delivery, &item, crate::now_ms())? {
+            return declined(true);
         }
         let accepted = {
             {
@@ -757,18 +780,7 @@ impl Hub {
                 Asked::Yes(accepted) => accepted,
                 Asked::Withdrawn => return Ok(Handled::Refused),
                 Asked::Lost => return Ok(Handled::Lost),
-                Asked::No(DeclineReason::UserDeclined) => {
-                    let _peers = state.alone()?;
-                    let now = crate::now_ms();
-                    // The person may have ended all of it meanwhile.
-                    if !matches!(v.current(&state, now), Ok(Some(_))) {
-                        return no(DeclineReason::Unauthorized);
-                    }
-                    state.note_declined(&sender, now)?;
-                    let record = v.record(&state)?;
-                    state.end_accepted(&key, &v, record, Outcome::Declined, now)?;
-                    return no(DeclineReason::UserDeclined);
-                }
+                Asked::No(DeclineReason::UserDeclined) => return declined(false),
                 Asked::No(reason @ (DeclineReason::NoAnswer | DeclineReason::StorageFull)) => {
                     return no(reason);
                 }

@@ -34,6 +34,8 @@ use crate::wire::{self, DeclineReason, ItemResult, Status};
 /// needs more, and each one can cost a question or a look at the disk.
 pub(super) const OFFERS: usize = 64;
 
+pub(super) const FETCHED: &str = "fetched";
+
 /// Serves `conn`, and keeps its slot once the host took an offer from this peer.
 pub(crate) async fn serve(
     conn: Connection,
@@ -295,6 +297,29 @@ pub(super) fn wire_items(
         out.push(taken);
     }
     out
+}
+
+/// What the person says to one file counts for its copies at holders too (§11.11).
+#[cfg(all(feature = "unstable-hold", not(target_family = "wasm")))]
+fn note_answer(state: &State, sender: &str, offer: &Offer, yes: bool) -> crate::state::Result<()> {
+    let [item] = offer.items.as_slice() else {
+        return Ok(());
+    };
+    if item.bytes().is_none() {
+        return Ok(());
+    }
+    let (item, now) = (wire::Item::from(item), crate::now_ms());
+    // Without the lock, as another process may have it for long and an ordinary
+    // offer has nothing to write here.
+    let writes = match yes {
+        true => state.has_refused(sender, offer.delivery(), &item, now)?,
+        false => state.holder_choice(sender)?.is_some(),
+    };
+    if !writes {
+        return Ok(());
+    }
+    let _peers = state.alone()?;
+    state.note_answer(sender, offer.delivery(), &item, yes, now)
 }
 
 /// How the items of `offer` ended, for the app.
@@ -881,7 +906,7 @@ impl Serving<'_> {
             Err(reason) => return Ok(Handled::Declined(reason)),
         };
         // What was fetched is elsewhere than what the other peer sent by itself.
-        let fetched = self.fetching.then(|| "fetched".to_owned());
+        let fetched = self.fetching.then(|| FETCHED.to_owned());
         let scope = token.as_ref().map(|t| t.grant.digest()).or(fetched);
         let known = state.record(&key)?;
         let other = |k: &Record| {
@@ -960,7 +985,14 @@ impl Serving<'_> {
                     );
                     match taking.await? {
                         Asked::Yes((accepted, take)) => (Some(accepted), None, take),
-                        Asked::No(reason) => return Ok(Handled::Declined(reason)),
+                        Asked::No(reason) => {
+                            // Without the note, a copy at a holder is a question again.
+                            #[cfg(all(feature = "unstable-hold", not(target_family = "wasm")))]
+                            if reason == DeclineReason::UserDeclined && !self.fetching {
+                                let _ = note_answer(&state, &peer, offer, false);
+                            }
+                            return Ok(Handled::Declined(reason));
+                        }
                         Asked::Withdrawn => return Ok(Handled::Over),
                         Asked::Lost => return Ok(Handled::Lost),
                     }
@@ -970,6 +1002,10 @@ impl Serving<'_> {
             answer
         };
         drop(take_idx);
+        #[cfg(all(feature = "unstable-hold", not(target_family = "wasm")))]
+        if !self.fetching && !take.is_empty() {
+            note_answer(&state, &peer, offer, true)?;
+        }
         // On disk before `accept` leaves, so that after a crash a retry matches
         // and the use stays spent (§8.4, §9.3).
         let snapshot = offer.snapshot().map(str::to_owned);

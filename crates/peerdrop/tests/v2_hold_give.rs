@@ -17,7 +17,7 @@ use iroh::endpoint::{Connection, PortmapperConfig, RelayMode, presets};
 use iroh::{Endpoint, EndpointAddr, SecretKey};
 use n0_future::boxed::BoxFuture;
 use peerdrop::link::{Link, Mode};
-use peerdrop::state::{Files, Memory, State};
+use peerdrop::state::{Files, Memory, State, Storage};
 use peerdrop::v2::capability::X_PEERDROP_HOLD;
 use peerdrop::v2::hold::{
     HeldOffer, HoldAnswer, HoldPlacement, HoldRequest, HoldRoom, HoldState, Holder, HolderChoice,
@@ -188,6 +188,14 @@ impl Host for App {
 
     fn received(&self, report: ReceiveReport) {
         self.reports.lock().unwrap().push(report);
+    }
+
+    fn share(
+        &self,
+        _: String,
+        _: Option<peerdrop::token::Token>,
+    ) -> BoxFuture<Result<Vec<Outgoing>, DeclineReason>> {
+        Box::pin(async { Ok(vec![outgoing(b"more")]) })
     }
 
     fn hold_key(&self) -> Option<SecretKey> {
@@ -1315,13 +1323,13 @@ async fn a_no_is_signed_and_a_not_now_is_not() {
     assert_eq!(s.settle(&h, &hold_id).await, HoldState::Declined);
     assert!(r.inbox().is_empty());
 
-    // Three in a day, and the next one waits, also after a restart.
-    for _ in 0..2 {
-        let next = place_file(&s, &h, b"more").await;
+    // Three files in a day, and the next one waits, also after a restart.
+    for name in ["second", "third"] {
+        let next = place_named(&s, &h, name).await;
         let declined = h.deliver(&r, &next).await.unwrap();
         assert_eq!(declined, Some(Outcome::Declined));
     }
-    let next = place_file(&s, &h, b"more").await;
+    let next = place_named(&s, &h, "fourth").await;
     let r = r.restart(None).await;
     assert_eq!(h.deliver(&r, &next).await.unwrap(), None);
     assert!(r.app.brought.lock().unwrap().is_empty());
@@ -1585,7 +1593,7 @@ async fn die_in_a_pick_up(seed: u8, fault: Fault) {
     assert_eq!(s.settle(&h, &hold_id).await, HoldState::Saved, "{what}");
 }
 
-async fn send_over(at_s: &Persistent, bytes: &[u8]) -> SendReport {
+fn outgoing(bytes: &[u8]) -> Outgoing {
     let (bytes, named) = (Bytes::copy_from_slice(bytes), upload_item());
     let item = Item {
         id: named.item_id,
@@ -1598,12 +1606,18 @@ async fn send_over(at_s: &Persistent, bytes: &[u8]) -> SendReport {
         let reader = std::io::Cursor::new(bytes.clone());
         Box::pin(async { Ok(Box::pin(reader) as SourceReader) })
     });
-    let source = Some(source);
+    Outgoing {
+        item,
+        source: Some(source),
+    }
+}
+
+async fn send_over(at_s: &Persistent, bytes: &[u8]) -> SendReport {
     let options = SendOptions {
-        delivery_id: Some(named.delivery_id),
+        delivery_id: Some(upload_item().delivery_id),
         ..Default::default()
     };
-    let sent = at_s.send(vec![Outgoing { item, source }], None, options);
+    let sent = at_s.send(vec![outgoing(bytes)], None, options);
     sent.await.unwrap()
 }
 
@@ -1904,6 +1918,358 @@ async fn hand_over(
     upload.await
 }
 
+// Several copies of one file (§11.11): three holders, each with its own.
+
+const HOLDERS: [u8; 3] = [HOLDER, 10, 11];
+
+/// R, S and three holders, which S may use. R knows none of them.
+async fn with_three_holders() -> (Device, Device, [Device; 3]) {
+    let (r, s, first) = three().await;
+    let (second, third) = (Device::new(HOLDERS[1]).await, Device::new(HOLDERS[2]).await);
+    for h in [&second, &third] {
+        h.pair(S);
+        h.state().open_hold_room(Some(room(1 << 30))).unwrap();
+    }
+    let holders = HOLDERS.map(id).to_vec();
+    r.choose(
+        S,
+        Some(HolderChoice {
+            holders,
+            ..choice(false)
+        }),
+    );
+    let (at_r, _at_s) = r.meet(&s).await;
+    assert!(at_r.settle_holding(r.state(), &key(R)).await.unwrap());
+    (r, s, [first, second, third])
+}
+
+/// S leaves one file with each of these holders at the same time, from one snapshot.
+async fn leave_copies(s: &Device, holders: &[Device], bytes: &[u8], standby: bool) -> Vec<String> {
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(bytes).unwrap();
+    let ids = holders
+        .iter()
+        .map(|h| place_at(s, &id(h.seed), &file).hold_id);
+    let ids: Vec<_> = ids.collect();
+    let (item, sender_key) = (upload_item(), key(S));
+    let snapshot = v2::hold::Snapshot {
+        file: &mut file,
+        version: "v1",
+        item: &item,
+    };
+    let uploads = holders.iter().zip(&ids).map(async |(h, hold_id)| {
+        let (at_s, _at_h) = s.meet(h).await;
+        let never = Cancel::never();
+        let upload = at_s.upload_hold(s.state(), &sender_key, hold_id, &snapshot, standby, never);
+        upload.await.unwrap().unwrap().state
+    });
+    let wanted = match standby {
+        true => HoldState::Standby,
+        false => HoldState::Held,
+    };
+    for state in n0_future::join_all(uploads).await {
+        assert_eq!(state, wanted);
+    }
+    ids
+}
+
+/// S leaves a file of another delivery with this holder.
+async fn place_named(s: &Device, h: &Device, delivery_id: &str) -> String {
+    let item = v2::hold::seal::Item {
+        delivery_id: delivery_id.into(),
+        ..upload_item()
+    };
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(b"more").unwrap();
+    let snapshot = v2::hold::Snapshot {
+        file: &mut file,
+        version: "v1",
+        item: &item,
+    };
+    let ends = now_ms() + 86_400_000;
+    let (at_s, _at_h) = s.meet(h).await;
+    let placed = s.state();
+    let placed = placed.place_hold_file(&id(S), &id(h.seed), &id(R), &snapshot, ends);
+    let hold_id = placed.unwrap().unwrap().hold_id;
+    let (key, never) = (key(S), Cancel::never());
+    let upload = at_s.upload_hold(s.state(), &key, &hold_id, &snapshot, false, never);
+    assert_eq!(upload.await.unwrap().unwrap().state, HoldState::Held);
+    hold_id
+}
+
+impl Device {
+    /// How each copy of the file is, as S knows it.
+    fn copies(&self) -> Vec<HoldState> {
+        let item = upload_item();
+        let copies = self
+            .state()
+            .hold_copies(&id(R), &item.delivery_id, &item.item_id);
+        copies.unwrap().into_iter().map(|copy| copy.state).collect()
+    }
+
+    fn stop_copies(&self) -> usize {
+        let item = upload_item();
+        let stopped = self
+            .state()
+            .stop_hold_copies(&id(R), &item.delivery_id, &item.item_id);
+        stopped.unwrap()
+    }
+}
+
+/// The goal: the sender is off and one of three holders is gone, and the file arrives.
+/// The one that was gone comes back after that.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_of_three_holders_is_enough() {
+    let bytes = content((6 << 20) + 5);
+    let (r, s, [gone, second, third]) = with_three_holders().await;
+    let holders = [gone, second, third];
+    let ids = leave_copies(&s, &holders, &bytes, false).await;
+    assert_eq!(s.copies(), [HoldState::Held; 3]);
+    let [gone, second, third] = holders;
+    for off in [&s, &gone] {
+        off.serving.abort();
+        off.close().await;
+    }
+
+    assert_eq!(
+        second.deliver(&r, &ids[1]).await.unwrap(),
+        Some(Outcome::Saved)
+    );
+    let came = r.app.gate.seen.load(Ordering::SeqCst);
+    assert!(r.inbox() == [("private.txt".into(), bytes)]);
+    // The next one, and the one that was away. Neither brings a byte.
+    let gone = gone.restart(None).await;
+    for (h, hold_id) in [(&third, &ids[2]), (&gone, &ids[0])] {
+        assert_eq!(h.deliver(&r, hold_id).await.unwrap(), Some(Outcome::Saved));
+        assert_eq!((h.held(), h.private_files()), (0, 0));
+    }
+    assert_eq!(r.app.gate.seen.load(Ordering::SeqCst), came);
+    assert_eq!(r.app.brought.lock().unwrap().len(), 1, "asked once");
+    assert_eq!(r.inbox().len(), 1);
+
+    // The sender is back, and hears it from one of them.
+    let s = s.restart(None).await;
+    assert_eq!(s.settle(&second, &ids[1]).await, HoldState::Saved);
+    assert_eq!(
+        s.copies(),
+        [HoldState::Held, HoldState::Saved, HoldState::Held]
+    );
+    // It stops the others. A result wins over that.
+    assert_eq!(s.stop_copies(), 2);
+    assert_eq!(s.copies()[0], HoldState::Stopping);
+    assert_eq!(s.settle(&gone, &ids[0]).await, HoldState::Saved);
+    assert_eq!(s.settle(&third, &ids[2]).await, HoldState::Saved);
+    assert_eq!(
+        (s.stop_copies(), s.copies()),
+        (0, vec![HoldState::Saved; 3])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_holders_at_the_same_time_save_one_file() {
+    let bytes = content(4 << 20);
+    let (r, s, holders) = with_three_holders().await;
+    let ids = leave_copies(&s, &holders[..2], &bytes, false).await;
+    r.app.gate.most.store(2 << 20, Ordering::SeqCst);
+    let meanwhile = async {
+        r.app.gate.reached().await;
+        // Not now: one attempt at this file runs.
+        assert_eq!(holders[1].deliver(&r, &ids[1]).await.unwrap(), None);
+        r.app.gate.open.send_replace(true);
+    };
+    let (said, ()) = tokio::join!(holders[0].deliver(&r, &ids[0]), meanwhile);
+    assert_eq!(said.unwrap(), Some(Outcome::Saved));
+    assert_eq!(
+        holders[1].deliver(&r, &ids[1]).await.unwrap(),
+        Some(Outcome::Saved)
+    );
+    assert_eq!(r.app.gate.seen.load(Ordering::SeqCst), bytes.len() as u64);
+    assert_eq!(r.app.brought.lock().unwrap().len(), 1, "asked once");
+    assert!(r.inbox() == [("private.txt".into(), bytes)]);
+}
+
+/// The next one brings all of the file, and the person need not say yes again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_holder_that_disappears_in_the_middle_leaves_it_to_the_next() {
+    let bytes = content(4 << 20);
+    let (r, s, holders) = with_three_holders().await;
+    let ids = leave_copies(&s, &holders[..2], &bytes, false).await;
+    r.app.gate.most.store(2 << 20, Ordering::SeqCst);
+    let dies = async {
+        r.app.gate.reached().await;
+        holders[0].close().await;
+        r.app.gate.most.store(u64::MAX, Ordering::SeqCst);
+        r.app.gate.open.send_replace(true);
+    };
+    let (said, ()) = tokio::join!(holders[0].deliver(&r, &ids[0]), dies);
+    assert!(said.is_err(), "{said:?}");
+    let mut said = None;
+    for _ in 0..50 {
+        // R may still be at the end of the first attempt.
+        said = holders[1].deliver(&r, &ids[1]).await.unwrap();
+        if said.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(said, Some(Outcome::Saved));
+    let brought = r.app.brought.lock().unwrap();
+    let before: Vec<_> = brought.iter().map(|offer| offer.accepted_before).collect();
+    assert_eq!(before, [false, true]);
+    assert!(r.inbox() == [("private.txt".into(), bytes)]);
+}
+
+/// Whoever brought the file that the person refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_no_counts_for_every_copy() {
+    for direct in [false, true] {
+        let (mut r, s, holders) = with_three_holders().await;
+        let ids = leave_copies(&s, &holders, b"secret", false).await;
+        if direct {
+            r.answers_direct(Err(DeclineReason::UserDeclined));
+            let sent = s.send_direct(&r, b"secret").await;
+            assert_eq!(sent.declined, Some(DeclineReason::UserDeclined));
+        } else {
+            *r.app.refuses.lock().unwrap() = Some(DeclineReason::UserDeclined);
+            let said = holders[0].deliver(&r, &ids[0]).await.unwrap();
+            assert_eq!(said, Some(Outcome::Declined));
+        }
+        // They come when the sender is off, and after a restart. This app would say yes.
+        r = r.restart(None).await;
+        for (h, hold_id) in holders.iter().zip(&ids).skip(usize::from(!direct)) {
+            assert_eq!(
+                h.deliver(&r, hold_id).await.unwrap(),
+                Some(Outcome::Declined)
+            );
+            assert_eq!((h.held(), h.private_files()), (0, 0));
+            assert_eq!(s.settle(h, hold_id).await, HoldState::Declined);
+        }
+        assert!(r.app.brought.lock().unwrap().is_empty(), "asked twice");
+        assert!(r.inbox().is_empty());
+        // That was one no and not three, so another file is still asked about.
+        let next = place_named(&s, &holders[0], "other").await;
+        assert_eq!(
+            holders[0].deliver(&r, &next).await.unwrap(),
+            Some(Outcome::Saved)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_fetch_is_no_answer_to_a_held_copy() {
+    let (r, s, holders) = with_three_holders().await;
+    let (at_r, _at_s) = r.meet(&s).await;
+    let (name, delivery) = oneshot::channel();
+    let declined = at_r.fetch(r.state(), None, Default::default(), move |offer| {
+        name.send(offer.delivery_id).unwrap();
+        Box::pin(async { Err(DeclineReason::UserDeclined) })
+    });
+    assert!(matches!(
+        declined.await,
+        Err(Error::Declined(DeclineReason::UserDeclined))
+    ));
+    let delivery = delivery.await.unwrap();
+    let files = Files::open(r.home.path().join("state")).unwrap();
+    let notes = || files.load(&format!("hold-refused-{}", id(S))).unwrap();
+    assert!(notes().is_none());
+    let first = place_named(&s, &holders[0], &delivery).await;
+    let second = place_named(&s, &holders[1], &delivery).await;
+    *r.app.refuses.lock().unwrap() = Some(DeclineReason::UserDeclined);
+    assert_eq!(
+        holders[0].deliver(&r, &first).await.unwrap(),
+        Some(Outcome::Declined)
+    );
+    let before = notes().unwrap();
+    let options = peerdrop::FetchOptions {
+        delivery_id: Some(delivery.clone()),
+        ..Default::default()
+    };
+    let to = r.app.inbox.delivery(&id(S), &delivery);
+    let fetched = at_r.fetch(r.state(), None, options, move |offer| {
+        Box::pin(async move { Ok((offer.items, Box::new(to) as Box<dyn Destination>)) })
+    });
+    assert!(fetched.await.unwrap().arrived());
+    assert_eq!(notes(), Some(before));
+    assert_eq!(holders[1].deliver(&r, &second).await.unwrap(), None);
+    assert_eq!(r.app.brought.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_directory_takes_no_place_among_refused_files() {
+    let (r, s, _h) = three().await;
+    r.answers_direct(Err(DeclineReason::UserDeclined));
+    let (at_s, _at_r) = s.meet(&r).await;
+    let item = Item {
+        id: "1".into(),
+        kind: ItemKind::Dir,
+        path: Some("folder".into()),
+        ..Default::default()
+    };
+    let sent = at_s.send(
+        vec![Outgoing { item, source: None }],
+        None,
+        Default::default(),
+    );
+    assert_eq!(
+        sent.await.unwrap().declined,
+        Some(DeclineReason::UserDeclined)
+    );
+    let files = Files::open(r.home.path().join("state")).unwrap();
+    assert!(files.list("hold-refused-").unwrap().is_empty());
+}
+
+/// A person may change their mind when the sender itself asks again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_to_the_sender_ends_an_earlier_no() {
+    let (r, s, holders) = with_three_holders().await;
+    let ids = leave_copies(&s, &holders[..1], b"secret", false).await;
+    r.answers_direct(Err(DeclineReason::UserDeclined));
+    assert!(!s.send_direct(&r, b"secret").await.arrived());
+    // It takes the file now, and then its disk refuses the bytes.
+    r.answers_direct(Ok(()));
+    r.app.gate.full.store(true, Ordering::SeqCst);
+    r.app.gate.most.store(0, Ordering::SeqCst);
+    assert!(!s.send_direct(&r, b"secret").await.arrived());
+    r.app.gate.most.store(u64::MAX, Ordering::SeqCst);
+    let said = holders[0].deliver(&r, &ids[0]).await.unwrap();
+    assert_eq!(said, Some(Outcome::Saved));
+}
+
+/// A direct save stops every copy, also one whose holder is away.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_direct_save_stops_every_copy() {
+    let (r, s, holders) = with_three_holders().await;
+    let ids = leave_copies(&s, &holders, b"secret", true).await;
+    r.answers_direct(Ok(()));
+    assert!(s.send_direct(&r, b"secret").await.arrived());
+    assert_eq!(s.stop_copies(), 3);
+    let s = s.restart(None).await;
+    assert_eq!(s.copies(), [HoldState::Stopping; 3]);
+    for (h, hold_id) in holders.iter().zip(&ids) {
+        assert_eq!(s.settle(h, hold_id).await, HoldState::Gone);
+        assert_eq!((h.held(), h.private_files()), (0, 0));
+    }
+    assert!(r.app.brought.lock().unwrap().is_empty(), "asked twice");
+}
+
+/// Only what fits is asked for, and nobody else gets a copy in place of a holder that refuses.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_copy_is_made_that_the_app_did_not_ask_for() {
+    let (_r, s, holders) = with_three_holders().await;
+    holders[1].state().open_hold_room(None).unwrap();
+    let file = tempfile::tempfile().unwrap();
+    let wanted = holders[..2]
+        .iter()
+        .map(|h| (h, place_at(&s, &id(h.seed), &file)));
+    for (h, copy) in wanted.collect::<Vec<_>>() {
+        let (at_s, _at_h) = s.meet(h).await;
+        hand_over(&at_s, &s, &copy.hold_id, &file).await.unwrap();
+    }
+    assert_eq!(s.copies(), [HoldState::Held, HoldState::Denied]);
+    assert_eq!(s.state().hold_placements().unwrap().len(), 2);
+    assert_eq!(holders[2].held(), 0);
+}
+
 /// How many bytes are in the files below `path`.
 fn walk(path: &Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(path) else {
@@ -1939,6 +2305,7 @@ HOLD = "x-peerdrop-hold"
 # What goes wrong next, each once: the connection ends, or the bytes stand still, after so many
 # bytes of a file, and the reply with this state gets lost.
 faults = {"cut": None, "still": None, "lose": None}
+lies = {}  # by operation: what its replies say instead
 still, going = asyncio.Event(), asyncio.Event()
 
 async def main():
@@ -1979,6 +2346,8 @@ async def main():
     async def saying(self, message):
         if loses(message):
             hang_up()
+        if message.get("type") == HOLD and "state" in message:
+            message = message | lies.get(message["op"], {})
         await say(self, message)
 
     async def asking(self, request):
@@ -2043,8 +2412,8 @@ async def main():
             [said] = [p["received"] for p in peer.room._load()[1]]
         elif order in ("place_file", "upload", "push"):
             file = Path(sys.argv[1]) / "private.txt"
-            if order == "place_file":
-                file.write_bytes(b"x" * args.pop())
+            if order == "place_file" and (size := args.pop()) is not None:  # else the same file again
+                file.write_bytes(b"x" * size)
             made = file.stat().st_mtime_ns // 1_000_000
             snapshot = seal.Snapshot("v1", seal.Item("delivery", "1", file.name, made))
             with file.open("rb") as source:
@@ -2085,6 +2454,12 @@ async def main():
             said, opened[0] = opened[0], 0
         elif order == "fault":
             faults[args[0]] = args[1]
+        elif order == "lies":
+            lies[args[0]] = args[1]
+        elif order == "copies":
+            said = [p["state"] for p in peer.placements.copies(args[0], "delivery", "1").values()]
+        elif order == "stop_copies":
+            said = peer.placements.stop_copies(args[0], "delivery", "1")
         elif order == "stands_still":
             await still.wait()
         elif order == "goes_on":
@@ -3014,6 +3389,140 @@ async fn python_hears_a_no() {
         assert_eq!(python.order(&settle), json!(word));
     }
     assert!(r.inbox().is_empty());
+}
+
+// Three holders, with the Python peer in each of the three roles.
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rust_and_python_share_three_holders() {
+    let mut roles = tokio::task::JoinSet::new();
+    roles.spawn(python_picks_up_one_of_three());
+    roles.spawn(python_is_one_of_three_and_lies());
+    roles.spawn(python_leaves_three_copies());
+    all_end(roles).await;
+}
+
+/// Another Rust holder, which takes files of this sender.
+async fn holder_for(seed: u8, python_sender: Option<&mut Python>) -> Device {
+    let h = Device::new(seed).await;
+    match python_sender {
+        Some(python) => python.is_paired_with(&h),
+        None => h.pair(S),
+    }
+    h.state().open_hold_room(Some(room(1 << 30))).unwrap();
+    h
+}
+
+async fn python_picks_up_one_of_three() {
+    for no in [false, true] {
+        let (home, mut python, s, first) = with_python(R, true).await;
+        python.takes(&home);
+        let (second, third) = (holder_for(10, None).await, holder_for(11, None).await);
+        let bytes = content((1 << 20) + 5);
+        let mut ids = Vec::new();
+        for h in [&first, &second, &third] {
+            let (at_s, _at_h) = s.meet(h).await;
+            let there = id(h.seed);
+            ids.push(place_over(&at_s, &s, &there, &python.id, &bytes, false).await);
+        }
+        // The first is gone for good.
+        first.serving.abort();
+        first.close().await;
+        if no {
+            python.order(&json!(["says", "no"]));
+        }
+        let outcome = if no {
+            Outcome::Declined
+        } else {
+            Outcome::Saved
+        };
+        for (h, hold_id) in [(&second, &ids[1]), (&third, &ids[2])] {
+            let at_h = python.meets(h).await;
+            let said = at_h.deliver_hold(h.state(), &id(S), hold_id).await;
+            assert_eq!(said.unwrap(), Some(outcome));
+            assert_eq!((h.held(), h.private_files()), (0, 0));
+        }
+        assert_eq!(python.order(&json!(["asked"])), json!([0, 1]));
+        assert!(saved(&home) == if no { vec![] } else { vec![bytes] });
+    }
+}
+
+/// It says that the file was saved, with a result of another copy. Nobody believes it.
+async fn python_is_one_of_three_and_lies() {
+    let (_home, mut python, r, s) = with_python(HOLDER, true).await;
+    let (second, third) = (holder_for(10, None).await, holder_for(11, None).await);
+    let at_s = python.meets(&s).await;
+    let lying = place_over(&at_s, &s, &python.id, &id(R), b"secret", false).await;
+    let honest = place_file(&s, &second, b"secret").await;
+    let last = place_file(&s, &third, b"secret").await;
+    assert_eq!(s.copies(), [HoldState::Held; 3]);
+
+    assert_eq!(
+        second.deliver(&r, &honest).await.unwrap(),
+        Some(Outcome::Saved)
+    );
+    assert_eq!(s.settle(&second, &honest).await, HoldState::Saved);
+    let result = s.placement(&honest).result;
+    let wrong = [
+        json!({"state": "ended", "result": result}),
+        json!({"state": "held", "sealed_blake3": "ab".repeat(32)}),
+    ];
+    for reply in wrong {
+        python.order(&json!(["lies", "status", reply]));
+        let said = at_s.settle_hold(s.state(), &lying).await.unwrap();
+        assert_eq!(said, None);
+        assert_eq!(s.placement(&lying).state, HoldState::Held);
+    }
+    python.order(&json!(["lies", "status", {}]));
+    python.meets(&r).await;
+    let deliver = json!(["deliver", id(S), lying]);
+    assert_eq!(python.order(&deliver), json!("saved"));
+    assert_eq!(
+        third.deliver(&r, &last).await.unwrap(),
+        Some(Outcome::Saved)
+    );
+    assert_eq!(r.app.brought.lock().unwrap().len(), 1, "asked once");
+    assert_eq!(r.inbox(), [("private.txt".into(), b"secret".to_vec())]);
+    assert_eq!(python.order(&json!(["held"])), json!(0));
+}
+
+async fn python_leaves_three_copies() {
+    let (_home, mut python, r, first) = with_python(S, true).await;
+    let second = holder_for(10, Some(&mut python)).await;
+    let third = holder_for(11, Some(&mut python)).await;
+    let holders = [&first, &second, &third];
+    let mut ids = Vec::new();
+    for h in holders {
+        let ends = now_ms() + 3_600_000;
+        let order = if ids.is_empty() {
+            json!(2048)
+        } else {
+            json!(null)
+        };
+        let placed = python.order(&json!(["place_file", id(h.seed), id(R), ends, order]));
+        ids.push(placed.as_str().unwrap().to_owned());
+        python.meets(h).await;
+        let upload = json!(["upload", ids.last(), false]);
+        assert_eq!(python.order(&upload), json!("held"));
+    }
+    let copies = json!(["copies", id(R)]);
+    assert_eq!(python.order(&copies), json!(["held", "held", "held"]));
+    first.serving.abort();
+    first.close().await;
+
+    let there = python.id.clone();
+    let (at_h, _at_r) = second.meet(&r).await;
+    let said = at_h.deliver_hold(second.state(), &there, &ids[1]).await;
+    assert_eq!(said.unwrap(), Some(Outcome::Saved));
+    python.meets(&r).await;
+    assert_eq!(python.order(&json!(["result", ids[1]])), json!("saved"));
+    // Its app stops the others. The one that is gone may still hear it.
+    assert_eq!(python.order(&json!(["stop_copies", id(R)])), json!(2));
+    python.meets(&third).await;
+    assert_eq!(python.order(&json!(["settle_hold", ids[2]])), json!("gone"));
+    assert_eq!((third.held(), third.private_files()), (0, 0));
+    assert_eq!(python.order(&copies), json!(["stopping", "saved", "gone"]));
+    assert_eq!(r.inbox(), [("private.txt".into(), vec![b'x'; 2048])]);
 }
 
 /// Over a `Node`, which every network can reach.
