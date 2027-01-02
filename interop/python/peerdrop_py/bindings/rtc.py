@@ -329,7 +329,8 @@ class Endpoint:
             return
 
         async def remote_addr():
-            return iroh.IncomingAddr.IP(making.result()._address)
+            paths = making.result().paths()
+            return iroh.IncomingAddr.IP(paths[0].remote_addr if paths else "")
 
         async def refuse():
             making.result().close(0)

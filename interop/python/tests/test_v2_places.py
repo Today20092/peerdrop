@@ -10,11 +10,14 @@ import pytest
 from peerdrop_py.bindings import lan_tcp
 from peerdrop_py.peer import Peer, Store
 from peerdrop_py.rules import Declined, Lost
-from peerdrop_py.v2 import frames, places
+from peerdrop_py.v2 import frames, hello, persistent, places
+from peerdrop_py.v2.manifest import Paged
+from peerdrop_py.v2.negotiated import greet
 from peerdrop_py.v2.pair import pair
 from peerdrop_py.v2.places import Places
 from peerdrop_py.v2.room import address_in
 from peerdrop_py.v2.send import push
+from peerdrop_py.v2.session import Control
 from test_peer import run
 from test_v2_grant_limits import invitation
 from test_v2_pair import Device, until
@@ -123,6 +126,91 @@ def source(tmp_path):
     file = tmp_path / "a.bin"
     file.write_bytes(b"x" * 1_000_000)
     return file
+
+
+@pytest.mark.parametrize("grant", ["push", "pull"])
+def test_v1_refuses_a_spent_token_while_still_a_stranger(tmp_path, grant):
+    async def go():
+        async with devices(tmp_path, "guest") as (host, guest):
+            target = host.home / "in" if grant == "push" else source(tmp_path)
+            link = host.peer.issue(grant, target, max_uses=1)
+            refused = []
+
+            def report(event):
+                if event.get("reason") == "token_used_up":
+                    refused.append(asyncio.current_task() in host.peer._places._strangers)
+
+            host.peer.report = report
+            if grant == "push":
+                await guest.peer.push(link, [], "first")
+                assert (await guest.peer.push(link, [], "second"))["declined"] == "token_used_up"
+            else:
+                await guest.peer.fetch(link, guest.home / "first")
+                with pytest.raises(Declined, match="token_used_up"):
+                    await guest.peer.fetch(link, guest.home / "second")
+            assert refused == [True]
+
+    run(go())
+
+
+@pytest.mark.parametrize("grant", ["push", "pull"])
+@pytest.mark.parametrize("limit", ["max_uses", "max_total_bytes"])
+def test_a_spent_token_earns_no_place_but_a_retry_does(tmp_path, grant, limit):
+    async def go():
+        async with devices(tmp_path, "guest") as (host, guest):
+            target = host.home / "in" if grant == "push" else source(tmp_path)
+            size = 2 if grant == "push" else target.stat().st_size
+            token = host.peer.issue(grant, target, **{limit: 1 if limit == "max_uses" else size}).token
+
+            async def use(session, delivery=None):
+                if grant == "push":
+                    return await session.push(text="hi", token=token, delivery=delivery, digests=True)
+                return await session.fetch(guest.home / "in", token=token, delivery=delivery)
+
+            first = await persistent.connect(guest.peer, host.link)
+            try:
+                sent = await use(first)
+                assert sent["items"][0]["status"] == "saved"
+            finally:
+                await first.end()
+            await until(lambda: not host.peer.serving)
+            again = await persistent.connect(guest.peer, host.link)
+            try:
+                assert (await use(again))["declined"] == "token_used_up"
+                assert host.peer._places._strangers
+                retry = await use(again, sent["delivery_id"])
+                assert retry["items"][0]["status"] == "saved"
+                assert not host.peer._places._strangers
+            finally:
+                await again.end()
+
+    run(go())
+
+
+def test_eviction_discards_a_strangers_unfinished_manifest(tmp_path, monkeypatch):
+    monkeypatch.setattr(places, "CONNECTIONS", 1)
+
+    async def go():
+        async with devices(tmp_path, "guest") as (host, guest):
+            host.peer.contacts_only = False
+            conn = await guest.peer._connect(host.link, frames.ALPN)
+            control = Control(await conn.open_bi())
+            try:
+                ours = hello.ours() | {"capabilities": ["paged_manifest"]}
+                control.greeted(await greet(conn, control, ours))
+                items = [{"id": i, "kind": "file", "path": i, "size": 1} for i in "ab"]
+                offer = {"type": "offer", "transfer_id": "t", "items": items}
+                await control.say(Paged(offer, hello.OURS | {"max_items_per_page": 1}).messages[0])
+                assert (await control.hear(frames.FIRST_MESSAGE))["type"] == "manifest_ack"
+                assert host.peer.store.all("manifests")
+                async with strangers(tmp_path, host.link, 1):
+                    await conn.closed()
+                    assert not host.peer.store.all("manifests")
+            finally:
+                control.drop()
+                conn.close(0, b"")
+
+    run(go())
 
 
 @pytest.mark.parametrize("by", ["pairing", "token"])

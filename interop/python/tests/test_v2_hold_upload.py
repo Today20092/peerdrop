@@ -449,12 +449,13 @@ def test_closing_a_sealed_reader_waits_for_a_read(tmp_path):
     assert s.all()[id]["state"] == "reserved"
 
 
-def connected_room(home, sender, holder):
+def connected_room(home, sender, holder, known=True):
     from test_v2_holding import R, SEED, pair
     from test_v2_hold_room import yes
 
-    pair(holder, sender)
-    holder.room.open(room.Totals(3 << 30, 10))
+    if known:
+        pair(holder, sender)
+    holder.room.open(room.Totals(3 << 30, 10, None if known else 1 << 30))
     holder.hold = yes
     holder.hold_free = lambda: 4 << 30
     recipient = holding.Holding(home / "r")
@@ -574,7 +575,7 @@ def test_an_upload_keeps_to_the_routes_and_caps_of_any_offer(tmp_path, monkeypat
             sender, holder = s[0], h[0]
             sender.route_policy = "direct_only"
             holder.report = events.append
-            connected_room(tmp_path, sender, holder)
+            connected_room(tmp_path, sender, holder, known=False)
             id = sender.placements.place_file(sender.id, holder.id, R, VERSION, source, holding.now_ms() + DAY)
             ours, _ = await meet(s, h)
 
@@ -590,10 +591,12 @@ def test_an_upload_keeps_to_the_routes_and_caps_of_any_offer(tmp_path, monkeypat
                     patch.setattr(receive, "over_a_cap", lambda items, limits: True)
                 assert await ours.upload_hold(id, VERSION, source) is None
             assert [e["reason"] for e in events if e["event"] == "declined"] == [why]
+            assert holder._places._strangers
             [placed] = holder.room._load()[1]
             assert "file" not in placed and not list(holder.room.folder.glob("*.sealed"))
             assert await ours.settle_hold(id) == "reserved"
             assert await ours.upload_hold(id, VERSION, source) == "held"
+            assert not holder._places._strangers
             await ours.end()
 
     with (tmp_path / "source").open("w+b") as source:
@@ -818,13 +821,15 @@ def test_stop_while_waiting_for_the_upload_header(tmp_path):
             if message["type"] == "accept":
                 two.b.free(S, two.id)
 
-        peer = SimpleNamespace(room=two.a, id=H, hold_free=lambda: 2**40, ask=None)
+        admitted = []
+        peer = SimpleNamespace(room=two.a, id=H, hold_free=lambda: 2**40, ask=None, let_in=admitted.append)
         conn = SimpleNamespace(paths=lambda: [], remote_id=lambda: SimpleNamespace(to_bytes=lambda: bytes.fromhex(S)))
         control = SimpleNamespace(say=say, hear=asyncio.Event().wait)
         serving = receive.Serving(peer, conn, control, persistent.Inbox())
         serving.agreed(Negotiated(S, hello.ours(), hello.ours()))
         taking = serving.upload(two.offer | {"transfer_id": "t"}, two.ask)
         assert await asyncio.wait_for(taking, 5) == (False, None)
+        assert admitted == [conn]
         assert two.b.taken(two.now) == (0, 0) and not two.files()
 
     asyncio.run(run())

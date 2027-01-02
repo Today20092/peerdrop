@@ -164,5 +164,6 @@ async def answer(peer, conn, control, number, theirs=None, challenge=None):
         record = peer.trust.pin(from_id, _where(peer, theirs, addrs), name, **said)
     except KeyChanged:
         return await control.say({"type": "decline", "reason": "unauthorized"})
+    peer.let_in(conn)
     peer.report({"event": "paired", "from": from_id, "label": record["label"]})
     await control.say(_yes(peer))

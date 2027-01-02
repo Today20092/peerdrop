@@ -358,9 +358,11 @@ class Serving:
                         if intake.whole():
                             break
                         page = await self._next_page(transfer)
-                except Lost:
+                except (Lost, asyncio.CancelledError) as e:
                     if stranger:
                         store.remove("manifests", key)
+                    if isinstance(e, asyncio.CancelledError):
+                        raise
                     return None, None  # a retry goes on from what is in the store
                 except Invalid:
                     reason = "manifest_invalid"
@@ -417,6 +419,7 @@ class Serving:
         transfer = offer["transfer_id"]
         try:
             with stage(self.peer.room, self.peer.id, self.from_id, grant, offer, self.peer.hold_free) as upload:
+                self.peer.let_in(self.conn)
                 have = upload.offset
                 want = {"id": "0"}
                 prefix = None
@@ -538,7 +541,6 @@ class Serving:
         holder, key = record.get("peer"), rules.token_id(secret)
         if not record.get("first_peer"):
             peer._admit(record, message["type"], theirs=holder in (None, self.from_id))
-            peer.let_in(self.conn)
             return key, record
         with peer.store.lock.where_supported():  # of two first peers one wins, in all processes
             lines = peer.store.read("tokens", key)
@@ -548,7 +550,6 @@ class Serving:
             peer._admit(record, message["type"], theirs=holder in (None, self.from_id))
             if holder is None:
                 peer.store.append("tokens", key, {"holder": self.from_id})
-        peer.let_in(self.conn)
         return key, record
 
     async def _answer(self, offer, take, root, token, delivery, spend) -> str | None:
@@ -567,7 +568,7 @@ class Serving:
         if not here:
             return "delivery_conflict"
         settled, prove = here
-        if known:
+        if known or token:
             peer.let_in(self.conn)
         wanted = take
         take = [i for i in take if i["id"] not in settled and i["id"] not in prove]

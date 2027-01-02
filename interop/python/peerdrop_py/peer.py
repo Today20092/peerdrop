@@ -1052,7 +1052,6 @@ class Peer:
             raise Declined("token_invalid")
         # Restricted grants require v2 proofs.
         self._admit(record, operation, theirs="first_peer" not in record)
-        self.let_in(conn)
         return auth["token_id"], record
 
     @staticmethod
@@ -1381,7 +1380,7 @@ class Peer:
         known, before = self._remembered(peer, delivery)
         if known and not self._same_delivery(known, place, marks):
             raise Declined("delivery_conflict")
-        if known:
+        if known or ways.token:
             self.let_in(conn)
         results = {id: before[id] for id in items if before.get(id, {}).get("status") in FINAL}
 
@@ -1755,6 +1754,7 @@ class Peer:
             async with self._lock("share", peer, delivery):
                 if reason := ways.ended():  # while this read the files and waited
                     raise Declined(reason)
+                self.let_in(conn)
                 if new:
                     self.store.append("shares", key, {"delivery": delivery, "mark": mark})
                 if record["text"] is not None:
