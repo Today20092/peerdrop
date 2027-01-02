@@ -358,8 +358,9 @@ impl Nearby {
             found.retain(|_, (shown, _)| *shown == slot);
             match (found.pop_first(), found.is_empty()) {
                 (Some((_, (_, link))), true) => return Ok(link),
-                // It left, or a refresh just emptied the list: search on.
-                (None, _) => {}
+                // It left, or a refresh just emptied the list. A zero timeout still polls.
+                (None, _) if started.elapsed() < within => continue,
+                (None, _) => return Err(Error::Timeout),
                 _ => {
                     let two = "two devices show a code with this number; make a new code";
                     return Err(Error::Invalid(two.into()));
@@ -827,6 +828,17 @@ mod tests {
         let search = nearby.find_slot(417, Duration::from_secs(30));
         let (found, ()) = tokio::join!(search, refresh);
         assert_eq!(found.unwrap().peer, id.to_string());
+
+        // The peer leaves during the check for others and returns after the deadline.
+        show(vec![seen.clone(), None, seen.clone(), seen]);
+        let search = nearby.find_slot(417, OTHERS / 2);
+        let late_poll = async {
+            tokio::time::sleep(OTHERS / 2).await;
+            // Resume between timer ticks, when a zero timeout can let a ready peer through.
+            tokio::time::advance(OTHERS + Duration::from_micros(500)).await;
+        };
+        let (late, ()) = tokio::join!(search, late_poll);
+        assert!(matches!(late, Err(Error::Timeout)));
         endpoint.close().await;
     }
 
