@@ -13,7 +13,7 @@ from peerdrop_py import peer as peer_module
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer
 from peerdrop_py.rules import Declined, Lost, Malformed
-from peerdrop_py.v2 import capability, frames, hello, meet, messages, route, send
+from peerdrop_py.v2 import capability, frames, hello, meet, messages, receive, route, send
 from peerdrop_py.v2 import link as links
 from peerdrop_py.v2.identity import fingerprint
 from peerdrop_py.v2.negotiated import Unsupported
@@ -446,6 +446,66 @@ def test_what_ends_at_the_yes_brings_nothing(tmp_path, monkeypatch, version, sid
         await guest.stop()
         await host.stop()
 
+    run(play())
+
+
+@pytest.mark.parametrize("how", ["unpair", "revoke"])
+@pytest.mark.parametrize("blocked", ["progress", "cancel"])
+def test_each_way_to_end_a_share_ends_its_bytes(tmp_path, monkeypatch, how, blocked):
+    """Also while a write on stream 0 waits for a receiver that gives no room."""
+    stream, say, take = Sending._stream, Control.say, receive.Serving._take
+    sends, started = [], asyncio.Event()
+
+    async def streams(self, accept):
+        sends.append(self.control)
+        self.board.hashed(accept["items"][0]["id"], 1, 1)  # so that there is progress to tell
+        await stream(self, accept)
+
+    async def stuck(self, message):
+        if self in sends and message["type"] == blocked:
+            self.writing = True
+            await asyncio.Event().wait()
+        await say(self, message)
+
+    class Slow:
+        def __init__(self, stream):
+            self._stream = stream
+
+        async def read(self, n):
+            started.set()
+            await asyncio.sleep(0.02)
+            return await self._stream.read(min(n, 20_000))
+
+        def __getattr__(self, name):
+            return getattr(self._stream, name)
+
+    async def slowly(self, inc, item, header, stream, board):
+        return await take(self, inc, item, header, Slow(stream), board)
+
+    async def play():
+        guest, host = [await Device(name, tmp_path / name).start() for name in ("guest", "host")]
+        host.peer.trust.pin(guest.peer.id, [], "guest")
+        file, got = tmp_path / "big.bin", tmp_path / "got"
+        file.write_bytes(os.urandom(6_000_000))  # it takes at least 6 s
+        link = host.peer.issue("pull", file)
+        for of, name, by in (
+            (Sending, "_stream", streams), (Control, "say", stuck), (receive.Serving, "_take", slowly),
+        ):  # fmt: skip
+            monkeypatch.setattr(of, name, by)
+        fetching = asyncio.create_task(fetch(guest.peer, link, got))
+        async with asyncio.timeout(40):
+            await started.wait()
+            await asyncio.sleep(1)
+            if how == "unpair":
+                host.peer.trust.unpair(guest.peer.id)
+            else:
+                host.peer.revoke(rules.token_id(rules.token_secret(link.token)))
+            out = await fetching
+        assert [i["status"] for i in out["items"]] != ["saved"] and not list(got.glob("*.bin")), out
+        await guest.stop()
+        await host.stop()
+
+    monkeypatch.setattr(frames, "LAST_WORD", 8)
     run(play())
 
 

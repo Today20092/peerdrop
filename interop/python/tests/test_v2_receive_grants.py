@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from peerdrop_py import peer as peer_module
+from peerdrop_py.rules import Lost
 from peerdrop_py.v2 import bao, capability, code, frames, receive, route, session, trust
 from peerdrop_py.v2.pull import fetch
 from peerdrop_py.v2.send import push
@@ -505,7 +506,7 @@ def test_a_persons_yes_ends_the_grant_for_that_delivery(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("how", ["paused", "revoked", "ended", "unpaired"])
 @pytest.mark.parametrize("blocked", ["progress", "cancel"])
-def test_a_sender_that_does_not_read_holds_up_no_stop(tmp_path, monkeypatch, how, blocked):
+def test_each_way_to_stop_ends_a_running_delivery(tmp_path, monkeypatch, how, blocked):
     """The bytes end with the grant (G6), also while a write on stream 0 waits for a sender that gives no room."""
     monkeypatch.setattr(frames, "LAST_WORD", 2)
     waits, say, take = asyncio.Event(), session.Control.say, receive.Serving._take
@@ -554,6 +555,99 @@ def test_a_sender_that_does_not_read_holds_up_no_stop(tmp_path, monkeypatch, how
             assert not dropped(host) and not runs(host)
 
     ends = trust._now() + 60_000
+    run(go())
+
+
+@pytest.mark.parametrize("files", [False, True])
+def test_no_folder_is_made_once_the_device_is_unpaired(tmp_path, monkeypatch, files):
+    """`accept` may wait for room until long after. No grant covers a folder: the person said yes."""
+    say = session.Control.say
+
+    async def go():
+        async with granted(tmp_path) as (host, guest):
+
+            async def late(self, message):
+                if message["type"] == "accept":
+                    host.peer.trust.unpair(guest.peer.id)
+                await say(self, message)
+
+            monkeypatch.setattr(session.Control, "say", late)
+            (tmp_path / "src" / "trip" / "empty").mkdir(parents=True)
+            if files:
+                source(tmp_path, "trip/a.txt")
+            out = await push(guest.peer, host.link, [tmp_path / "src" / "trip"], delivery="d1")
+            assert statuses(out) == {"cancelled"}
+            assert not (host.home / "in" / "trip").exists()
+
+    run(go())
+
+
+def test_a_session_that_ends_leaves_no_word_behind(tmp_path, monkeypatch):
+    """The task that tells how far it is ends with its delivery."""
+    say, waits, room, ended = session.Control.say, asyncio.Event(), asyncio.Event(), []
+    receive_, receiving = receive.Serving._receive, []
+
+    async def stuck(self, message):
+        if message["type"] == "progress":
+            waits.set()
+            try:
+                await room.wait()
+            finally:
+                ended.append(message)
+        await say(self, message)
+
+    async def receives(self, *rest):
+        receiving.append(asyncio.current_task())
+        return await receive_(self, *rest)
+
+    async def slowly(self, inc, item, header, stream, board):
+        board.moved(item["id"], 1)
+        await asyncio.Event().wait()
+
+    async def go():
+        async with granted(tmp_path) as (host, guest):
+            monkeypatch.setattr(session.Control, "say", stuck)
+            monkeypatch.setattr(receive.Serving, "_take", slowly)
+            monkeypatch.setattr(receive.Serving, "_receive", receives)
+            sending = asyncio.create_task(push(guest.peer, host.link, [source(tmp_path)], delivery="d1"))
+            await asyncio.wait_for(waits.wait(), 20)
+            receiving[0].cancel()
+            await asyncio.wait(receiving[:1], timeout=5)
+            await asyncio.sleep(0)
+            assert ended
+            sending.cancel()
+            await asyncio.gather(sending, return_exceptions=True)
+
+    run(go())
+
+
+def test_nothing_follows_half_a_frame():
+    """Behind a write that was given up, any other frame is garbage."""
+    wrote = []
+
+    class Stream:
+        async def write_all(self, data):
+            wrote.append(data)
+            await asyncio.Event().wait()
+
+    class Both:
+        def send(self):
+            return Stream()
+
+        def recv(self):
+            return None
+
+    async def go():
+        control = session.Control(Both())
+        cancel = {"type": "cancel", "transfer_id": "t", "reason": "user_cancelled"}
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05):
+                await control.say(cancel)
+        with pytest.raises(Lost):
+            async with asyncio.timeout(0.05):
+                await control.say(cancel)
+        assert len(wrote) == 1
+
     run(go())
 
 

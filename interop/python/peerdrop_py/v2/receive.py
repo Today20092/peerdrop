@@ -892,12 +892,18 @@ class Serving:
                 })  # fmt: skip
             for fetch in fetches.values():
                 await self._ask_ranges(inc, fetch)
+            # `accept` may have waited for room until long after this was over.
+            if over.is_set() or not peer.trust.stands(self.paired):
+                unsaid = Stop("cancel")
+                stops.add(unsaid)
             for item in take:
+                if stops.halt():
+                    break
                 if item["kind"] == "dir":
                     settle(item["id"], *peer._save_inline(root, item, names[item["id"]]))
                 elif item["kind"] == "x-symlink":
                     settle(item["id"], *peer._save_link(root, item, names[item["id"]]))
-            if files or prove:
+            if (files or prove) and not stops.halt():
                 # shortcut: one clock for all files; give each its own if one that stalls beside
                 # others keeps anyone waiting.
                 payload_on = self.negotiated.routes.payload_on
@@ -919,7 +925,7 @@ class Serving:
                 ]
                 if grant:
                     tasks.append(asyncio.create_task(peer._cancel_ungranted(grant, wishes)))
-            while files or prove:
+            while (files or prove) and not stops.halt():
                 who, stop = await race(
                     done=all_there.wait(),
                     word=self._word(offer),
@@ -960,6 +966,10 @@ class Serving:
             if not accepted:
                 raise
             lost = e
+        except asyncio.CancelledError:
+            if telling:
+                telling.cancel()
+            raise
         finally:
             for task in tasks:
                 task.cancel()

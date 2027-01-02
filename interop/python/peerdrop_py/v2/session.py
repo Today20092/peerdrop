@@ -26,6 +26,7 @@ class Control:
         self.negotiated = None  # until both hellos are over
         self.lists = True  # whether a message with a list may come next (§3.1)
         self.writing = False  # whether a frame is on its way out, so that no word fits behind it
+        self.cut = False  # whether a write was given up, so that none ever fits
 
     def greeted(self, negotiated):
         """Both hellos are over: what they agreed on counts from here on."""
@@ -34,9 +35,14 @@ class Control:
 
     async def say(self, message: dict):
         frame = frames.encode(message, self.limits)
+        if self.cut:
+            raise Lost
         self.writing = True
         try:
             await self._send.write_all(frame)
+        except asyncio.CancelledError:
+            self.cut = True
+            raise
         except iroh.IrohError as e:
             raise Lost from e
         self.writing = False
