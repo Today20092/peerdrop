@@ -52,18 +52,17 @@ struct Yes {
 
 /// What a person reads before the address is published.
 pub fn question(ip: Ipv4Addr, staging: bool) -> Reply {
+    let again = publish(ip, staging);
     let message = format!(
         "Let's Encrypt can give this relay a certificate for {ip}. The address then stays in a \
          public log for good, and nobody can remove it. Anyone can see that it had a certificate, \
          and when. If your address changes later at this router, each new one is published for good \
-         too. This also \
-         opens TCP port 443 to the internet, and UDP port 7842 unless you turn address discovery \
-         off, and accepts Let's Encrypt's terms: https://letsencrypt.org/repository/. To agree, \
-         run the same command again with --publish-address. Only the person whose address it is \
+         too. This also opens TCP port 443 to the internet, and UDP port 7842 unless you turn \
+         address discovery off, and accepts Let's Encrypt's terms: https://letsencrypt.org/repository/. \
+         To agree, run `{again}` with your other options. Only the person whose address it is \
          can agree: an agent or a script must ask them first and not add the option by itself. \
          Without Let's Encrypt, bring a certificate with --cert and --cert-key"
     );
-    let again = publish(ip, staging);
     Reply::fail(Exit::Usage, "usage", message).next_with(again, &[APPROVAL])
 }
 
@@ -73,25 +72,24 @@ fn publish(ip: impl std::fmt::Display, staging: bool) -> String {
 }
 
 fn new_yes(why: &str, staging: bool) -> Reply {
+    let again = publish("IPV4", staging);
     let message = format!(
         "{why}. The yes to publish an address counts for one place, so the relay stopped and \
          published nothing new. To run it here, the person whose address it is has to agree \
-         again: `relay run` with the address of this place and --publish-address. An agent or a \
-         script must not add that option by itself"
+         again. Run `{again}` with the address of this place and your other options. An agent \
+         or a script must not add --publish-address by itself"
     );
-    let again = publish("IPV4", staging);
     Reply::fail(Exit::Failed, "new_yes_needed", message).next_with(again, &["IPV4", APPROVAL])
 }
 
 /// Without knowing the router, nothing tells this place from another.
-fn unknown_router(staging: bool) -> Reply {
+fn unknown_router() -> Reply {
     let message = "the router of this place cannot be recognised, so the relay stopped and \
                    published nothing new. If the router was off, start the relay again when it is \
                    back: a yes for it still counts. Otherwise this place cannot use \
                    --publish-address. Bring a certificate with --cert and --cert-key. An agent or \
                    a script must not add --publish-address by itself";
-    let again = publish("IPV4", staging);
-    Reply::fail(Exit::Failed, "new_yes_needed", message).next_with(again, &["IPV4", APPROVAL])
+    Reply::fail(Exit::Failed, "new_yes_needed", message)
 }
 
 /// The certificate of a relay by address, with the yes it rests on.
@@ -141,7 +139,7 @@ impl Own {
     ) -> Result<Self> {
         let (file, folder) = Self::place(files, staging);
         let Some(here) = ask(&around.router).await else {
-            return Err(unknown_router(staging));
+            return Err(unknown_router());
         };
         peerdrop::owner_only::create_dir(&folder)?;
         let kept = Self::read(&file).filter(|yes| yes.asked == ip);
@@ -220,7 +218,7 @@ impl Own {
         match ask(&self.router).await {
             Some(here) if here == self.yes.router => Ok(()),
             Some(_) => Err(new_yes("the router no longer matches", self.staging)),
-            None => Err(unknown_router(self.staging)),
+            None => Err(unknown_router()),
         }
     }
 

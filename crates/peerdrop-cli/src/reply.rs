@@ -143,7 +143,7 @@ pub const REASONS: [(&str, &str); 60] = [
     ),
     (
         "new_yes_needed",
-        "the yes to publish the relay's address was for another place, or that is not sure; only the person can give a new one",
+        "the router changed or is unknown. Only a person can approve a new router. An unknown router needs a certificate file",
     ),
     (
         "no_checker",

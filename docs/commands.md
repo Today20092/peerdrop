@@ -797,7 +797,7 @@ peerdrop relay run --address IPV4 --publish-address --save
 - TCP port 443 of your router opens to the internet, and UDP port 7842 unless you add `--no-address-discovery`.
 - You accept [Let's Encrypt's terms](https://letsencrypt.org/repository/).
 
-Only the person whose address it is can agree. An agent or a script asks them first and never adds the option by itself. `--save` keeps the yes for this address. If you type another one, it needs a new yes. A yes with `--acme-staging` does not count for the real service.
+Only the person whose address it is can agree. An agent or a script asks them first and never adds the option by itself. `--save` keeps the yes for this address. If you type another one, it needs a new yes. A yes with `--acme-staging` does not count for the real service. To test, give `--acme-staging` every time you give `--publish-address`, even if you saved it earlier. Without it, fresh approval selects the real service.
 
 **What it needs.** Port 443 of the address has to arrive at the relay, as Let's Encrypt connects to it to check the address. If the router reports another public address than the one you typed, the command ends with `other_address` and publishes nothing.
 

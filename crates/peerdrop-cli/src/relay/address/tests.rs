@@ -165,6 +165,14 @@ async fn without_a_yes_nothing_is_asked_and_nothing_opens() {
     place.is_closed().await;
     assert!(!place.file("address-acme").exists());
     assert!(!place.file("settings.json").exists());
+    // A saved test service must be explicit when the person gives fresh approval.
+    std::fs::write(place.file("settings.json"), r#"{"acme_staging":true}"#).unwrap();
+    let (_, line) = refused(place.run(&["--address", NEW])).await;
+    let reply: Value = serde_json::from_str(&line).unwrap();
+    let message = reply["message"].as_str().unwrap();
+    let flags = "--publish-address --acme-staging";
+    assert!(message.contains(flags), "{message}");
+    assert!(reply["next"][0].as_str().unwrap().contains(flags));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -262,7 +270,12 @@ async fn another_or_an_unknown_router_needs_a_new_yes() {
         }
         let (reason, line) = refused(relay).await;
         assert_eq!(reason, "new_yes_needed");
-        assert!(line.contains(r#""approval"#), "{line}");
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        if router.is_some() {
+            assert_eq!(reply["next_steps"][0]["needs"], json!(["IPV4", "approval"]));
+        } else {
+            assert!(reply.get("next_steps").is_none());
+        }
         place.is_closed().await;
         // And at the next start.
         let requests = place.requests();
@@ -295,6 +308,8 @@ async fn a_router_that_nobody_can_recognise_gets_no_relay() {
         let (reason, line) = refused(place.run(&[&YES[..], more].concat())).await;
         assert_eq!(reason, "new_yes_needed");
         assert!(line.contains("cannot be recognised"), "{line}");
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert!(reply.get("next").is_none() && reply.get("next_steps").is_none());
         place.is_closed().await;
     }
     assert!(!place.file("address-acme").exists());
