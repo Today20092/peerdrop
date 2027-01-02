@@ -367,6 +367,8 @@ impl Nearby {
         found: &mut BTreeMap<EndpointId, (u16, Link)>,
         wanted: Option<u16>,
     ) {
+        // A new watch reports departures only for peers it has shown.
+        found.clear();
         let (mdns, mut round) = self.shared.mdns();
         let mut events = mdns.subscribe().await;
         drop(mdns);
@@ -378,6 +380,7 @@ impl Nearby {
                     return;
                 }
                 round = next;
+                found.clear();
                 events = mdns.subscribe().await;
                 continue;
             };
@@ -778,6 +781,21 @@ mod tests {
         assert_eq!(rev_in(&details("ab", Some(417), None)), Some("ab"));
         assert_eq!(slot_in(&details("ab", None, None)), None);
         assert_eq!(slot_in("slot=x"), None);
+    }
+
+    #[tokio::test]
+    async fn a_new_slot_watch_forgets_a_peer_that_left_before_its_first_read() {
+        let builder = Endpoint::builder(iroh::endpoint::presets::Minimal);
+        let builder = builder.relay_mode(iroh::RelayMode::Disabled);
+        let endpoint = crate::lan::hold(builder, 0).unwrap().bind().await.unwrap();
+        let nearby = Nearby::attach(&endpoint, false).unwrap();
+        let gone = iroh::SecretKey::generate().public();
+        let mut found = BTreeMap::from([(gone, (417, Link::new(gone.to_string(), Mode::Push)))]);
+        // The second watch in find_slot never saw this peer, so it sends no expiry.
+        let others = nearby.watch_slots(&mut found, None);
+        let _ = n0_future::time::timeout(Duration::from_millis(50), others).await;
+        assert!(!found.contains_key(&gone));
+        endpoint.close().await;
     }
 
     #[test]
