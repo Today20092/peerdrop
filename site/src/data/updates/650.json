@@ -1,0 +1,11 @@
+{
+  "date": "2027-01-02",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Run a relay without a domain name",
+      "detail": "A relay at a public IPv4 address can now get and renew its own free certificate from Let's Encrypt. Your address then appears in a public log for good, so nothing happens until you agree with --publish-address. At another router, the relay stops and asks you again. New: tested with a local certificate service, not yet with Let's Encrypt itself or a real router.",
+      "href": "/docs/commands#a-certificate-without-a-domain"
+    }
+  ]
+}

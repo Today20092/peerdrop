@@ -523,7 +523,7 @@ const FACTS: &[Facts] = &[
     Facts {
         command: "peerdrop relay run",
         effect: "write",
-        careful: &[],
+        careful: &["--publish-address"],
         undo: "peerdrop relay stop",
         returns: &[
             ("url", "ready: its address"),
@@ -532,6 +532,15 @@ const FACTS: &[Facts] = &[
             ("port", RELAY),
             ("public_port", RELAY),
             ("port_mapping", MAPPING),
+            ("certificate", CERTIFICATE),
+            (
+                "problem",
+                "certificate_failed: not_proven, unreachable, rate_limited, refused or storage",
+            ),
+            (
+                "retry_in_s",
+                "certificate_failed: seconds until it may try again",
+            ),
             ("address_discovery", DISCOVERY),
             ("limits", RELAY),
             (
@@ -578,6 +587,7 @@ const FACTS: &[Facts] = &[
             ("set_up", "whether settings are saved"),
             ("reached_by", RELAY),
             ("port_mapping", MAPPING),
+            ("certificate", CERTIFICATE),
             ("address_discovery", DISCOVERY),
             ("limits", RELAY),
             ("announces", RELAY),
@@ -712,6 +722,9 @@ const EXTERNAL: (&str, &str) = (
     "name, version and version_from: `negotiated`, both sides agreed on it, or `adapter`, PeerDrop spoke it and the other program may have another version. Only once they were connected",
 );
 const RELAY: &str = "how the relay is set up";
+const CERTIFICATE: &str = "with --publish-address: state is valid, renewal_failed: the old one still works, \
+                           or missing. expires_in_s, problem, retry_in_s, and address_changes: how often the \
+                           relay started again for a new address, which ends running transfers";
 const MAPPING: &str = "router, by_hand, lost: the router no longer keeps the port, and is asked \
                        again every minute, or router_port_taken: an existing rule conflicts";
 const DISCOVERY: &str = "state is listening, off, no_tls, port_in_use, failed, not_mapped, router_port_taken \
@@ -917,7 +930,7 @@ const STREAMS: [(&str, &[&str]); 7] = [
     ),
     ("peerdrop wormhole send", &["code", "ended"]),
     ("peerdrop sendme send", &["ready", "ended"]),
-    ("peerdrop relay run", &["ready", "stopped"]),
+    ("peerdrop relay run", &["ready", "moved", "stopped"]),
 ];
 
 /// All of it, or the command whose name is `only`, with those under it.

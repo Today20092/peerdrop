@@ -962,11 +962,14 @@
       ]
     },
     {
-      "careful_with": null,
+      "careful_with": [
+        "--publish-address"
+      ],
       "command": "peerdrop relay run",
       "effect": "write",
       "events": [
         "ready",
+        "moved",
         "stopped"
       ],
       "options": {
@@ -990,6 +993,7 @@
         "--no-port-mapping": {},
         "--port PORT": {},
         "--public-port PORT": {},
+        "--publish-address": {},
         "--rendezvous": {},
         "--rendezvous-access FILE": {},
         "--save": {},
@@ -1001,14 +1005,17 @@
         "access_file",
         "address_discovery",
         "announces",
+        "certificate",
         "group_directory",
         "key",
         "limits",
         "port",
         "port_mapping",
+        "problem",
         "public_port",
         "reached_by",
         "rendezvous",
+        "retry_in_s",
         "suggested_limits",
         "url"
       ]
@@ -1044,6 +1051,7 @@
         "bytes",
         "cap_left",
         "carries",
+        "certificate",
         "connections",
         "devices",
         "entries",
@@ -1225,6 +1233,7 @@
     "busy",
     "cancelled",
     "carrier_nat",
+    "certificate_failed",
     "certificate",
     "closed",
     "code_damaged",
@@ -1246,6 +1255,7 @@
     "key_store_unavailable",
     "link_damaged",
     "link_file_exists",
+    "new_yes_needed",
     "no_checker",
     "no_port_mapping",
     "no_route",
@@ -1257,6 +1267,7 @@
     "not_repeatable",
     "not_serving",
     "nothing_to_send",
+    "other_address",
     "paused",
     "pin_needed",
     "pin_wrong",

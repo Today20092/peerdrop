@@ -22,7 +22,7 @@ iroh = "1.6"
 iroh-relay = "1.6"
 n0-future = "0.3"
 # Exactly this one: a feature that starts with `unstable-` may change in any release.
-peerdrop = { version = "=0.3.3", path = "../peerdrop", features = ["lan-tcp", "relay-server", "unstable-receive-grants"] }
+peerdrop = { version = "=0.3.3", path = "../peerdrop", features = ["lan-tcp", "relay-server", "unstable-receive-grants", "unstable-relay-certificate"] }
 peerdrop-localsend = { version = "0.1.0", path = "../peerdrop-localsend" }
 peerdrop-sendme = { version = "0.1.2", path = "../peerdrop-sendme" }
 peerdrop-wormhole = { version = "0.1.1", path = "../peerdrop-wormhole" }
@@ -63,7 +63,7 @@ bytes = "1"
 # The sender that the test of `sendme` shares with its crate.
 iroh-blobs = { version = "0.105", default-features = false }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
-rcgen = "0.14"
+rcgen = { version = "0.14", features = ["x509-parser"] }
 # The mailbox server that the tests of `wormhole` share with its crate.
 tokio-websockets = { version = "0.13", default-features = false, features = ["server", "getrandom", "ring", "sha1_smol"] }
 

@@ -239,6 +239,15 @@ impl Opened {
         held.unwrap_or(Err(Why::Closed))
     }
 
+    /// The address that the router has outside now.
+    pub async fn outside_address(&self) -> Option<Ipv4Addr> {
+        let asked = tokio::time::timeout(ANSWER, self.gateway.get_external_ip()).await;
+        match asked.ok()?.ok()? {
+            IpAddr::V4(ip) => Some(ip),
+            IpAddr::V6(_) => None,
+        }
+    }
+
     /// Removes the entry if this run made it and it still leads here.
     pub async fn close(mut self) {
         if !self.made || !self.still_here() {
@@ -254,7 +263,7 @@ impl Opened {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     #![allow(clippy::unwrap_used)]
 
     use std::sync::{Arc, Mutex};
@@ -271,7 +280,7 @@ mod tests {
 
     /// What a router holds for one outside port.
     #[derive(Debug, Clone, PartialEq)]
-    struct Entry {
+    pub(in crate::relay) struct Entry {
         protocol: String,
         outside: String,
         to: (String, String),
@@ -312,7 +321,7 @@ mod tests {
 
     /// A router on this computer.
     #[derive(Clone)]
-    struct Fake {
+    pub(in crate::relay) struct Fake {
         told: Arc<Mutex<Told>>,
         ssdp: SocketAddr,
     }
@@ -323,7 +332,7 @@ mod tests {
     }
 
     impl Fake {
-        async fn new(entries: Vec<Entry>) -> Self {
+        pub(in crate::relay) async fn new(entries: Vec<Entry>) -> Self {
             Self::answering_from(HERE, entries).await.unwrap()
         }
 
@@ -505,7 +514,12 @@ mod tests {
             format!("<s:Envelope xmlns:s=\"s\" xmlns:u=\"u\"><s:Body>{body}</s:Body></s:Envelope>")
         }
 
-        fn route(&self) -> Route {
+        /// It has another address outside from now on.
+        pub(in crate::relay) fn moves_to(&self, ip: &'static str) {
+            self.told.lock().unwrap().ip = ip;
+        }
+
+        pub(in crate::relay) fn route(&self) -> Route {
             Route {
                 router: self.ssdp,
                 here: HERE.into(),
@@ -513,11 +527,11 @@ mod tests {
             }
         }
 
-        fn entries(&self) -> Vec<Entry> {
+        pub(in crate::relay) fn entries(&self) -> Vec<Entry> {
             self.told.lock().unwrap().entries.clone()
         }
 
-        fn changes(&self) -> Vec<&'static str> {
+        pub(in crate::relay) fn changes(&self) -> Vec<&'static str> {
             std::mem::take(&mut self.told.lock().unwrap().changes)
         }
     }

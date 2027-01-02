@@ -10,7 +10,9 @@
 //! Bind only the interfaces you intend to serve. The example is local to one
 //! machine. For other devices, arrange a reachable address and a certificate
 //! they trust for the URL they dial. The caller handles DNS, forwarding and
-//! certificate renewal. Use [`Tls::files`] with a PEM chain and key. Keep
+//! certificate renewal. Use [`Tls::files`] with a PEM chain and key. The feature
+//! `unstable-relay-certificate` adds the module `certificate`, which gets and
+//! renews one for a bare IPv4 address. Keep
 //! `Tls::None` for isolated tests. HTTP probes are public even with [`Access::Check`].
 //!
 //! A checked relay asks about the authenticated iroh endpoint ID on every
@@ -84,6 +86,8 @@
 //! }
 //! ```
 
+#[cfg(feature = "unstable-relay-certificate")]
+pub mod certificate;
 mod discovery;
 mod front;
 mod limits;
