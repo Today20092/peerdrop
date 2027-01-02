@@ -6,6 +6,7 @@ import asyncio
 import json
 import secrets
 import time
+import traceback
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from types import SimpleNamespace
 
@@ -275,6 +276,13 @@ def test_the_address_of_a_directory(case):
     assert "made-up" not in str(refused.value)
 
 
+@pytest.mark.parametrize("host", [f"[{ACCESS}]", "192.168.1.256"])
+def test_a_bad_directory_address_stays_out_of_the_traceback(host):
+    with pytest.raises(ValueError, match="bad address of a directory") as refused:
+        rules.directory_address(f"https://{host}/")
+    assert host.strip("[]") not in "".join(traceback.format_exception(refused.value))
+
+
 @pytest.mark.parametrize("access", [None, 4, "", ACCESS[:-1], ACCESS + "0", "AB" * 32, ACCESS + "\n"])
 def test_a_token_that_is_none(access):
     with pytest.raises(ValueError) as refused:
@@ -438,14 +446,14 @@ def test_a_meeting_ends_in_time_when_every_volunteer_is_lost(tmp_path, monkeypat
                 since = time.monotonic()
             assert time.monotonic() - since < rendezvous.ONE + 0.5
             # The clock starts once the code is made, as that takes long on a busy computer.
-            opens, made = a.codes.open, []
+            opens, made = a.codes.open_with_expiry, []
 
             def opened(*args, **more):
                 code = opens(*args, **more)
                 made.append(time.monotonic())
                 return code
 
-            monkeypatch.setattr(a.codes, "open", opened)
+            monkeypatch.setattr(a.codes, "open_with_expiry", opened)
             with pytest.raises(Lost, match="too few"):
                 async with rendezvous.showing(a, entries(volunteers), 300, world):
                     pass
@@ -876,6 +884,7 @@ def test_only_entries_with_the_role_are_asked(tmp_path):
 
 def test_a_code_for_the_ring_has_three_guesses_also_after_a_restart(tmp_path):
     code = Codes(tmp_path).open(capability.X_SHORT_CODE, 60, ring=True)
+    assert code.locator is not None
     assert code.locator.endswith(f"-{code.slot}") and code.text.startswith(f"{code.locator}-")
     for left in (True, True, True, False):
         assert bool(Codes(tmp_path).admit(code.slot)) == left
@@ -939,19 +948,65 @@ def test_who_lost_the_token_hears_so_and_nobody_else_is_asked(tmp_path):
 
 
 @pytest.mark.parametrize("wrong", ["lost", "redirect", "long", {"type": "x-rendezvous_refused", "reason": "busy"}])
-def test_a_directory_that_is_no_help_ends_the_meeting(tmp_path, wrong):
+def test_a_directory_that_is_no_help_ends_the_meeting(listener, wrong):
     async def go():
         there, chosen = directory(wrong)
         volunteers = ring()
         lost = [there.address] if wrong == "lost" else []
-        async with two_peers(tmp_path) as (a, b), World([there, *volunteers], lost=lost).running() as world:
-            with pytest.raises(Lost, match="nobody else was asked"):
-                async with rendezvous.showing(a, chosen, 300, world):
+        async with World([there, *volunteers], lost=lost).running() as world:
+            why = "is busy" if isinstance(wrong, dict) else "did not answer"
+            with pytest.raises(Lost, match=why):
+                async with rendezvous.showing(listener, chosen, 300, world):
                     pass
-            with pytest.raises(Lost, match="nobody else was asked"):
-                await rendezvous.find(b, parse("1-2-3-able-able-able", ring=True), chosen, world)
+            with pytest.raises(Lost, match=why):
+                await rendezvous.find(listener, parse("1-2-3-able-able-able", ring=True), chosen, world)
             assert {*world.asked} == {there.name, there.address}
             assert not any(v.heard for v in volunteers)
+
+    run(go())
+
+
+@pytest.mark.parametrize(
+    ("last", "error", "message"), [("taken", Lost, "taken"), ("denied", ValueError, "refused"), ("busy", Lost, "busy")]
+)
+def test_a_directory_reports_the_last_registration_after_a_collision(listener, last, error, message):
+    async def go():
+        there, chosen = directory()
+        reasons = iter(("taken", last, last))
+        answer = there.answer
+
+        def refuse(message):
+            if message["type"] == "x-rendezvous_register":
+                return {"type": "x-rendezvous_refused", "reason": next(reasons)}
+            return answer(message)
+
+        there.answer = refuse
+        async with World([there]).running() as world:
+            with pytest.raises(error, match=message):
+                async with rendezvous.showing(listener, chosen, 300, world):
+                    pytest.fail("showed a code after refusal")
+            assert sum(m["type"] == "x-rendezvous_register" for m in there.heard) == (3 if last == "taken" else 2)
+
+    run(go())
+
+
+def test_a_failed_directory_renewal_ends_only_that_code(listener):
+    async def go():
+        there, chosen = directory()
+        other = listener.codes.open(capability.X_SHORT_CODE, 600)
+        async with World([there]).running() as world:
+
+            async def rotate(seconds):
+                world.time += seconds
+                there.access = "05" * 32
+
+            world.sleep = rotate
+            async with asyncio.timeout(10):
+                with pytest.raises(ValueError, match="refused the access token"):
+                    async with rendezvous.showing(listener, chosen, 600, world) as code:
+                        await asyncio.Event().wait()
+            assert listener.codes.admit(code.slot) is None
+            assert listener.codes.admit(other.slot) is not None
 
     run(go())
 

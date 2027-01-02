@@ -362,7 +362,6 @@ class Codes(Records):
             self._write(f"slot-{slot}", record | {"password": None})
         return over
 
-    @whole
     def open(self, extension: str, lifetime: float, taken=frozenset(), ring=False) -> Code:
         """Makes a code for one meeting, that works for `lifetime` seconds but at most an hour.
         `taken` are the slots that others show on this network. A used or burnt code keeps its slot
@@ -371,6 +370,11 @@ class Codes(Records):
 
         Experimental: the cryptography has had no outside review.
         """
+        return self.open_with_expiry(extension, lifetime, taken, ring)[0]
+
+    @whole
+    def open_with_expiry(self, extension: str, lifetime: float, taken=frozenset(), ring=False) -> tuple[Code, float]:
+        """Keep the expiry to close just this code, even if its slot is later reused."""
         records = {s: self._read(f"slot-{s}") for s in SLOTS}
         held = {s for s, record in records.items() if record and not self._over(s, record)}
         free = [s for s in SLOTS if s not in taken and s not in held]
@@ -381,11 +385,12 @@ class Codes(Records):
         text = "-".join([locator if ring else str(slot), *(secrets.choice(WORDS) for _ in range(3))])
         code = Code(slot, text, locator if ring else None)
         w = pake.password(extension, code.text)
+        expires = time.time() + min(lifetime, LONGEST)
         self._write(f"slot-{slot}", {
             "extension": extension, "password": w.hex(), "guesses": 0, "redeemed": False,
-            "expires": time.time() + min(lifetime, LONGEST),
+            "expires": expires,
         })  # fmt: skip
-        return code
+        return code, expires
 
     @whole
     def admit(self, slot: int) -> Admitted | None:
@@ -402,15 +407,18 @@ class Codes(Records):
         self._write(f"slot-{slot}", record)
         return Admitted(slot, record["expires"], record["extension"], w)
 
-    @whole
     def redeem(self, admitted: Admitted) -> bool:
         """Uses the code up, durably. False if its time is over, or if another peer was faster."""
-        record = self._read(f"slot-{admitted.slot}")
-        if not record or self._over(admitted.slot, record):
+        return self.close(admitted.slot, admitted.expires)
+
+    @whole
+    def close(self, slot: int, expires: float) -> bool:
+        record = self._read(f"slot-{slot}")
+        if not record or self._over(slot, record):
             return False
-        if record["redeemed"] or record["expires"] != admitted.expires:
+        if record["redeemed"] or record["expires"] != expires:
             return False
-        self._write(f"slot-{admitted.slot}", record | {"redeemed": True, "password": None})
+        self._write(f"slot-{slot}", record | {"redeemed": True, "password": None})
         return True
 
     @staticmethod

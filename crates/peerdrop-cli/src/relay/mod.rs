@@ -551,7 +551,7 @@ impl Running {
             total_rate: limits.total_rate,
             cap_left: counter.state().2,
         });
-        let listed = start.reach.listable().then(|| url.clone());
+        let listed = (start.group.is_none() && start.reach.listable()).then(|| url.clone());
         let mut book = Book::new(
             start.key,
             listed,
@@ -566,8 +566,9 @@ impl Running {
         config.rendezvous = start.rendezvous;
         if let Some(access) = &start.group {
             config.serve_group(access)?;
+        } else {
+            config.directory = Some(book.clone());
         }
-        config.directory = Some(book.clone());
         config.address_discovery = start.discovery;
         let relay = config.start(start.listener)?;
         Ok(Self { url, relay, book })
@@ -836,7 +837,7 @@ async fn close(mappings: impl IntoIterator<Item = Mapping>) {
 
 async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
     let files = Files::of(home)?;
-    let settings = args.settings.over(files.settings()?.unwrap_or_default());
+    let mut settings = args.settings.over(files.settings()?.unwrap_or_default());
     let reach = reach(&settings)?;
     let seed = files.seed(&settings)?;
     let Some(_running_here) = files.claim()? else {
@@ -852,6 +853,11 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
         }
         _ => return Err(usage("--cert needs --cert-key")),
     };
+    if args.save
+        && let Some(path) = &mut settings.rendezvous_access
+    {
+        *path = std::path::absolute(&*path)?;
+    }
     let group = settings.rendezvous_access.as_deref();
     let group = group.map(access).transpose()?;
     if args.save {
@@ -956,7 +962,12 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
         ready["suggested_limits"] = limits_shown(suggested(mbit));
     }
     let stopping = crate::service::asked_to_stop();
-    crate::serve::say("ready", &Reply::ok(ready).next("peerdrop relay check"));
+    let next = if settings.rendezvous_access.is_some() {
+        "peerdrop relay status"
+    } else {
+        "peerdrop relay check"
+    };
+    crate::serve::say("ready", &Reply::ok(ready).next(next));
 
     tokio::pin!(stopping);
     let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -1101,12 +1112,16 @@ async fn check(home: &Home, url: Option<String>, via: Option<String>) -> Result<
     let note = files
         .note()
         .filter(|note| now < note["at"].as_u64().unwrap_or(0) + STALE);
-    if note.is_none() {
+    let Some(note) = note else {
         let message = "no relay runs in this home";
         let reply = Reply::fail(Exit::Failed, "relay_not_running", message);
         return Err(reply
             .next("peerdrop relay run")
             .next("peerdrop relay install"));
+    };
+    if settings.rendezvous_access.is_some() || note["group_directory"] == true {
+        let message = "a group directory has no public entry for another relay to check";
+        return Err(Reply::fail(Exit::Failed, "no_checker", message).next("peerdrop relay status"));
     }
     let fixed = settings
         .public_port
@@ -1290,10 +1305,15 @@ mod tests {
     }
 
     async fn open(place: Place, world: World) -> Named {
-        open_with(place, world, None).await
+        open_with(place, world, None, None).await
     }
 
-    async fn open_with(place: Place, world: World, discovery: Option<UdpSocket>) -> Named {
+    async fn open_with(
+        place: Place,
+        world: World,
+        discovery: Option<UdpSocket>,
+        group: Option<String>,
+    ) -> Named {
         let at = place.listener.local_addr().unwrap();
         let start = Start {
             reach: Reach::Named(place.name),
@@ -1305,9 +1325,9 @@ mod tests {
             key: SecretKey::from_bytes(&crate::home::parse_key(&crate::home::new_key()).unwrap()),
             clock: system_clock(),
             world,
-            announce: true,
+            announce: group.is_none(),
             rendezvous: false,
-            group: None,
+            group,
         };
         Named {
             running: Running::start(start, place.dir.path()).unwrap(),
@@ -1341,6 +1361,27 @@ mod tests {
     fn seed(relays: &[&str]) -> Seed {
         let seed = json!({"type": "x-relay-seed", "version": 1, "made": now(), "relays": relays});
         Seed::parse(seed.to_string().as_bytes()).unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_named_group_directory_has_no_volunteer_entry() {
+        let here = place("group.test").await;
+        let world = around(&[&here]);
+        let token = crate::home::new_key();
+        let group = open_with(here, World::default(), None, Some(token.clone())).await;
+        assert!(group.running.book.own().is_none());
+        let reached = world.reach(&group.running.url, None, now()).await;
+        assert_eq!(reached.unwrap_err(), "not_relay");
+        group.running.relay.stop().await;
+
+        // Even a list that does not announce is a public route.
+        let other = place("other.test").await;
+        let url = "https://other.test/".parse().unwrap();
+        let mut config = Config::new(url, other.tls, Access::Open, other.limits);
+        config.serve_group(&token).unwrap();
+        config.directory = Some(group.running.book);
+        let error = config.start(other.listener).err().unwrap();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1401,7 +1442,7 @@ mod tests {
         let world = around(&[&place]);
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let at = socket.local_addr().unwrap();
-        let a = open_with(place, World::default(), Some(socket)).await;
+        let a = open_with(place, World::default(), Some(socket), None).await;
         assert!(world.tells_address(&a.running.url, at).await);
         // Far away, where the answer comes in time but the goodbye after it does not.
         let far = far(at, Duration::from_millis(125)).await;

@@ -99,11 +99,12 @@ pub enum MeetError {
     #[error("the directory knows no such code; check it, or make a new one")]
     Unknown,
     /// Nobody else was asked.
-    #[error(
-        "the directory gave no answer, or is busy, as in the first ten minutes after its start; \
-         nobody else was asked"
-    )]
+    #[error("the directory gave no answer; nobody else was asked")]
     NoAnswer,
+    #[error("the directory is busy, as in its first ten minutes; nobody else was asked")]
+    Busy,
+    #[error("the code is taken at the directory; make a new one")]
+    Taken,
     /// What the hint of a directory names is forbidden here.
     #[error("the route policy leaves no way to the other device")]
     NoRoute,
@@ -139,6 +140,14 @@ pub enum CodeEnd {
     Guessed,
     #[error("the time of this code is over; make a new one")]
     RanOut,
+    #[error("{}", MeetError::Denied)]
+    DirectoryDenied,
+    #[error("{}", MeetError::Busy)]
+    DirectoryBusy,
+    #[error("{}", MeetError::Taken)]
+    DirectoryTaken,
+    #[error("{}", MeetError::NoAnswer)]
+    DirectoryLost,
 }
 
 /// Who holds the hints for a meeting: the volunteers of a list of §11.8, or the
@@ -360,7 +369,7 @@ impl Volunteers {
             })
             .collect();
         let (mut hint, mut crowded, mut until) = (None, false, end);
-        let (mut denied, mut unknown) = (false, false);
+        let mut failure = MeetError::NoAnswer;
         while let Ok(Some(answer)) = timeout_at(until, asking.next()).await {
             match answer {
                 Some(Answer::Hint { hint: other, .. }) => match &hint {
@@ -373,8 +382,12 @@ impl Volunteers {
                 },
                 Some(Answer::Refused { reason }) => {
                     crowded |= reason == "crowded";
-                    denied |= reason == "denied";
-                    unknown |= reason == "unknown";
+                    failure = match reason.as_str() {
+                        "denied" => MeetError::Denied,
+                        "unknown" => MeetError::Unknown,
+                        "busy" => MeetError::Busy,
+                        _ => MeetError::NoAnswer,
+                    };
                 }
                 Some(Answer::Held { .. }) | None => {}
             }
@@ -383,9 +396,7 @@ impl Volunteers {
             return Err(match &self.group {
                 _ if crowded => MeetError::Crowded,
                 None => MeetError::NotFound,
-                Some(_) if denied => MeetError::Denied,
-                Some(_) if unknown => MeetError::Unknown,
-                Some(_) => MeetError::NoAnswer,
+                Some(_) => failure,
             });
         };
         let mut link = read_hint(&hint, |ip| self.world.public(ip)).ok_or(MeetError::BadHint)?;
@@ -446,8 +457,7 @@ impl Volunteers {
             Some(_) => Relays::default(),
             None => self.relays_of(&hint, names).await,
         };
-        let mut why = MeetError::TooFewVolunteers;
-        for _ in 0..CODES {
+        for attempt in 1..=CODES {
             let ends = self.world.now() + lifetime.min(LONGEST).as_secs();
             let (code, expires_ms) = state
                 .open(X_SHORT_CODE, lifetime, &HashSet::new(), true)
@@ -463,12 +473,28 @@ impl Volunteers {
                 ends,
                 asked: Mutex::default(),
                 taken: AtomicBool::new(false),
-                denied: AtomicBool::new(false),
+                refusal: Mutex::new(MeetError::NoAnswer),
+                ended: Mutex::default(),
             });
             let bucket = self.world.now() / BUCKET;
             if held.register(bucket).await {
                 let renewing = held.clone();
-                let renewing = n0_future::task::spawn(async move { renewing.renew(bucket).await });
+                let withdraw = state.withdrawal(code.slot(), expires_ms);
+                let renewing = n0_future::task::spawn(async move {
+                    if let Some(reason) = renewing.renew(bucket).await {
+                        let held = renewing.clone();
+                        let close = move || {
+                            let mut ended = lock(&held.ended);
+                            *ended = match withdraw() {
+                                Ok(false) => None,
+                                result => Some(result.map(|_| reason)),
+                            };
+                        };
+                        if let Err(error) = tokio::task::spawn_blocking(close).await {
+                            *lock(&renewing.ended) = Some(Err(StateError::new(error)));
+                        }
+                    }
+                });
                 return Ok(Shown {
                     code,
                     expires_ms,
@@ -478,17 +504,19 @@ impl Volunteers {
             }
             // Nobody hears this code, so it just runs out.
             held.release().await;
-            if !held.taken.load(Ordering::Relaxed) {
-                if self.group.is_some() {
-                    why = match held.denied.load(Ordering::Relaxed) {
-                        true => MeetError::Denied,
-                        false => MeetError::NoAnswer,
-                    };
-                }
+            let taken = held.taken.load(Ordering::Relaxed);
+            if self.group.is_some() && (!taken || attempt == CODES) {
+                return Err(if taken {
+                    MeetError::Taken
+                } else {
+                    lock(&held.refusal).clone()
+                });
+            }
+            if !taken {
                 break;
             }
         }
-        Err(why)
+        Err(MeetError::TooFewVolunteers)
     }
 }
 
@@ -518,7 +546,11 @@ impl Shown {
     /// Why the code no longer works. `None` while it does. `state` is the one
     /// that [`Node::show_code`](crate::Node::show_code) got.
     pub fn end(&self, state: &State) -> Result<Option<CodeEnd>, StateError> {
-        state.code_end(self.code.slot(), self.expires_ms)
+        let status = state.code_end(self.code.slot(), self.expires_ms)?;
+        lock(&self.held.ended)
+            .clone()
+            .transpose()
+            .map(|end| end.or(status))
     }
 
     /// Whether the relays of the hint are known to be in other networks than
@@ -576,8 +608,9 @@ struct Held {
     asked: Mutex<HashMap<[u8; 32], Vec<IpAddr>>>,
     /// Whether another device has this locator.
     taken: AtomicBool,
-    /// Whether the directory of a group refused the token.
-    denied: AtomicBool,
+    /// Why the directory refused registration, or the default for silence.
+    refusal: Mutex<MeetError>,
+    ended: Mutex<Option<Result<CodeEnd, StateError>>>,
 }
 
 impl Held {
@@ -616,7 +649,10 @@ impl Held {
                 self.taken.store(true, Ordering::Relaxed);
             }
             Some(Answer::Refused { reason }) if reason == "denied" => {
-                self.denied.store(true, Ordering::Relaxed);
+                *lock(&self.refusal) = MeetError::Denied;
+            }
+            Some(Answer::Refused { reason }) if reason == "busy" => {
+                *lock(&self.refusal) = MeetError::Busy;
             }
             _ => {}
         }
@@ -645,7 +681,7 @@ impl Held {
     }
 
     /// Registers at the volunteers of each new bucket, while the code lasts.
-    async fn renew(&self, mut bucket: u64) {
+    async fn renew(&self, mut bucket: u64) -> Option<CodeEnd> {
         loop {
             // The first answers may already have crossed into the next bucket.
             let next = (bucket + 1) * BUCKET + 1;
@@ -654,10 +690,17 @@ impl Held {
             ))
             .await;
             if self.left() < 1 {
-                return;
+                return None;
             }
             bucket = self.volunteers.world.now() / BUCKET;
-            self.register(bucket).await;
+            if !self.register(bucket).await && self.volunteers.group.is_some() {
+                return Some(match *lock(&self.refusal) {
+                    _ if self.taken.load(Ordering::Relaxed) => CodeEnd::DirectoryTaken,
+                    MeetError::Denied => CodeEnd::DirectoryDenied,
+                    MeetError::Busy => CodeEnd::DirectoryBusy,
+                    _ => CodeEnd::DirectoryLost,
+                });
+            }
         }
     }
 

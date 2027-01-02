@@ -294,8 +294,8 @@ impl Config {
     /// Be the directory of one group (§11.12): hold the hints of whoever sends
     /// `access`, its token of 64 lowercase hex characters, in memory only.
     /// Anybody else is denied. Make the token from 32 random bytes, and serve
-    /// it with TLS only. Not together with [`rendezvous`](Self::rendezvous) or a
-    /// [`directory`](Self::directory) that announces. An experiment without an
+    /// it with TLS only. Not together with [`rendezvous`](Self::rendezvous) or
+    /// the public [`directory`](Self::directory). An experiment without an
     /// outside review.
     pub fn serve_group(&mut self, access: &str) -> std::io::Result<()> {
         let hash = rendezvous::access(access).ok_or_else(|| {
@@ -315,11 +315,12 @@ impl Config {
     pub fn start(self, listener: TcpListener) -> std::io::Result<Relay> {
         let limits = self.limits;
         limits.validate()?;
-        let public = self.rendezvous || self.directory.as_ref().is_some_and(|it| it.announces());
-        if self.group.is_some() && public {
+        if self.group.is_some()
+            && (matches!(self.tls, Tls::None) || self.rendezvous || self.directory.is_some())
+        {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "the directory of a group is no volunteer and announces nothing",
+                "a group directory needs TLS and cannot serve volunteer hints or a relay list",
             ));
         }
         let urls = RelayUrls::new([self.url]).map_err(std::io::Error::other)?;

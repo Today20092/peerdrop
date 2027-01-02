@@ -1414,9 +1414,10 @@ async fn a_directory_that_is_no_help_ends_the_meeting() {
             MeetError::Denied,
             MeetError::Denied,
         ),
+        (says(&refuses("busy")), MeetError::Busy, MeetError::Busy),
         (
-            says(&refuses("busy")),
-            MeetError::NoAnswer,
+            says(&refuses("taken")),
+            MeetError::Taken,
             MeetError::NoAnswer,
         ),
         (
@@ -1441,10 +1442,38 @@ async fn a_directory_that_is_no_help_ends_the_meeting() {
         let (group, names) = (ring.directory(None), Names::default());
         let found = group.find(&code, &OWN, &names).await.unwrap_err();
         let shown = group.show(&home(), &memory(), &OWN, MINUTE, &names).await;
+        if showing == MeetError::Taken {
+            assert_eq!(ring.bodies("register").len(), CODES);
+        }
         assert_eq!((shown.unwrap_err(), &found), (showing, &finding));
         assert!(!found.to_string().contains(ACCESS));
         assert!(ring.asked().iter().all(|n| *n == 0) && !ring.asked().is_empty());
     }
+}
+
+#[tokio::test]
+async fn losing_the_directory_on_renewal_ends_only_that_code() {
+    let mut ring = Ring::of(vec![says(&held())]).await;
+    ring.volunteers.world.test.as_mut().unwrap().clock = late_in_second(NOW + 299);
+    let state = memory();
+    let group = ring.directory(None);
+    let shown = group
+        .show(&home(), &state, &OWN, MINUTE, &Names::default())
+        .await
+        .unwrap();
+    *lock(&ring.lost) = Some(Lost::Gone);
+    let other = state
+        .open_code(X_SHORT_CODE, MINUTE, &HashSet::new())
+        .unwrap();
+    let end = Instant::now() + 3 * ONE;
+    while shown.end(&state).unwrap().is_none() {
+        assert!(Instant::now() < end, "never ended the meeting");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(shown.end(&state).unwrap(), Some(CodeEnd::DirectoryLost));
+    assert!(state.admit(shown.code().slot()).unwrap().is_none());
+    assert!(state.admit(other.slot()).unwrap().is_some());
+    shown.close().await;
 }
 
 /// Each way a node may be set up, each place and each side. Where a policy

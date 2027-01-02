@@ -87,7 +87,6 @@ class _Volunteers:
             raise ValueError("a meeting by volunteers needs a peer with a throwaway key")
         self.world = world
         self._key = blake3(b"peerdrop-py rendezvous" + peer.throwaway).digest()
-        self.denied = self.answered = False
         if self.directory:
             self.entries = {}
             return
@@ -134,7 +133,7 @@ class _Volunteers:
         return places
 
     async def ask(self, key: str, addresses, message: dict) -> dict:
-        """Its answer. None at all counts as `busy`."""
+        """Its answer. A missing answer has no reason."""
         name, port = self.at(key)
         if self.directory:
             message = message | {"access": self.directory.access}
@@ -154,27 +153,27 @@ class _Volunteers:
                         raw += part
                     if len(raw) > rules.MAX_BYTES:
                         raise ValueError("too long")
-                    answer = rules.answer(raw)
-                    if message["type"] != "x-rendezvous_release":  # which says nothing of why a meeting failed
-                        self.denied |= answer.get("reason") == "denied"
-                        self.answered |= answer.get("reason") in (None, "unknown", "crowded", "taken")
-                    return answer
+                    return rules.answer(raw)
                 finally:
                     writer.close()
         except (OSError, EOFError, ValueError, Malformed, asyncio.LimitOverrunError):  # a timeout is an OSError
-            return {"type": "x-rendezvous_refused", "reason": "busy"}
-
-    def why_not(self) -> Exception:
-        """Why the directory was no help. Nobody else is asked."""
-        if self.denied:
-            return ValueError("the directory refused the access token; ask its owner for the one of now")
-        return Lost("the directory did not answer, or is busy, as in its first ten minutes; nobody else was asked")
+            return {"type": "x-rendezvous_refused", "reason": None}
 
     async def _connect(self, addresses, port, name):
         for address in addresses[:-1]:
             with suppress(OSError):
                 return await self.world.connect(address, port, name)
         return await self.world.connect(addresses[-1], port, name)
+
+
+def _directory_error(reason: str | None) -> Exception:
+    if reason == "denied":
+        return ValueError("the directory refused the access token; ask its owner for the one of now")
+    if reason == "taken":
+        return Lost("the code is taken at the directory; make a new one")
+    if reason == "busy":
+        return Lost("the directory is busy, as in its first ten minutes; nobody else was asked")
+    return Lost("the directory did not answer; nobody else was asked")
 
 
 def _place(url: str) -> tuple[str, int]:
@@ -188,6 +187,7 @@ class _Shown:
     def __init__(self, volunteers, code, hint, ends):
         self.volunteers, self.code, self.hint, self.ends = volunteers, code, hint, ends
         self.asked, self.taken = {}, False
+        self.reason = None
 
     async def _hold(self, key, addresses) -> bool:
         seconds = self._left()
@@ -200,6 +200,8 @@ class _Shown:
             "owner": self.volunteers.secret(key, locator), "seconds": seconds,
         })  # fmt: skip
         self.taken |= answer.get("reason") == "taken"
+        if self.volunteers.directory:
+            self.reason = answer.get("reason")
         return answer["type"] == "x-rendezvous_held" and answer["seconds"] > 0
 
     def _left(self) -> int:
@@ -220,7 +222,7 @@ class _Shown:
                 await asyncio.gather(*(hold(*place) for place in places[HOLDERS:][: held.count(False)]))
         return self._left() > 0 and not self.taken and rules.enough(valid, held.count(True))
 
-    async def renew(self):
+    async def renew(self, codes, expires):
         """Registers at the volunteers of each new bucket, while the code works."""
         world = self.volunteers.world
         while True:
@@ -228,7 +230,10 @@ class _Shown:
             await world.sleep(max(0, (self.bucket + 1) * rules.BUCKET + 1 - world.now()))
             if self._left() < 1:
                 return
-            await self.register()
+            if not await self.register() and self.volunteers.directory:
+                if await asyncio.to_thread(codes.close, self.code.slot, expires):
+                    raise _directory_error(self.reason)
+                return
 
     async def release(self):
         locator = self.code.locator
@@ -250,24 +255,32 @@ async def showing(peer, where, lifetime: float = 600, world=None):
     volunteers = _Volunteers(peer, where, world)
     # This peer has no relay, so its hint holds addresses only.
     hint = rules.write_hint(peer.id, [], peer.endpoint.addr().direct_addresses(), world.public)
-    for _ in range(CODES):
+    for attempt in range(CODES):
         ends = world.now() + min(lifetime, LONGEST)
-        code = await asyncio.to_thread(peer.codes.open, capability.X_SHORT_CODE, lifetime, ring=True)
+        code, expires = await asyncio.to_thread(
+            peer.codes.open_with_expiry, capability.X_SHORT_CODE, lifetime, ring=True
+        )
         shown = _Shown(volunteers, code, hint, ends)
         try:
             if await shown.register():
-                renewing = asyncio.create_task(shown.renew())
                 try:
-                    yield code
-                finally:
-                    renewing.cancel()
+                    async with asyncio.TaskGroup() as tasks:
+                        renewing = tasks.create_task(shown.renew(peer.codes, expires))
+                        try:
+                            yield code
+                        finally:
+                            renewing.cancel()
+                except BaseExceptionGroup as errors:
+                    if len(errors.exceptions) == 1:
+                        raise errors.exceptions[0] from None
+                    raise
                 return
         finally:
             await shown.release()
+        if volunteers.directory and (not shown.taken or attempt == CODES - 1):
+            raise _directory_error(shown.reason)
         if not shown.taken:
             break
-    if volunteers.directory and not volunteers.answered:
-        raise volunteers.why_not()
     raise Lost("too few volunteers answered; meet on one network, or send a link")
 
 
@@ -314,7 +327,9 @@ async def find(peer, code: Code, where, world=None):
         if "crowded" in reasons:
             raise Lost("this code was already asked for; make a new one")
         if volunteers.directory:
-            raise Lost("the directory knows no such code") if volunteers.answered else volunteers.why_not()
+            if "unknown" in reasons:
+                raise Lost("the directory knows no such code")
+            raise _directory_error(next(iter(reasons), None))
         raise Lost("no volunteer knows this code")
     link = rules.read_hint(hints.pop(), world.public)
     if volunteers.directory:  # the policy comes before any name; this peer has no relay

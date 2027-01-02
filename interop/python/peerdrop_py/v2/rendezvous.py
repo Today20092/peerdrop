@@ -133,14 +133,13 @@ def directory_address(text: str) -> tuple[str, int]:
     if not found:
         raise ValueError("bad address of a directory")
     six, host, port = found[1], found[2], found[3] or "443"
-    if six:
-        # `ip_address` is strict here: no zone gets past the pattern.
-        six = str(ipaddress.IPv6Address(six))
+    if six or re.fullmatch(r"[0-9.]+", host):
         links._port(port)
-        return six, int(port)
-    if re.fullmatch(r"[0-9.]+", host):
-        links._port(port)
-        return str(ipaddress.IPv4Address(host)), int(port)
+        try:
+            address = ipaddress.IPv6Address(six) if six else ipaddress.IPv4Address(host)
+        except ipaddress.AddressValueError:
+            raise ValueError("bad address of a directory") from None
+        return str(address), int(port)
     links._host(f"{host}:{port}")
     return host, int(port)
 

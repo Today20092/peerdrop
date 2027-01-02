@@ -6037,42 +6037,58 @@ mod execute_bits {
 #[test]
 fn the_directory_of_a_group_makes_its_token_and_never_says_it() {
     let r = Machine::new();
-    let made = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
+    let made = rcgen::generate_simple_self_signed(vec!["group.example".to_owned()]).unwrap();
     std::fs::write(r.path("cert.pem"), made.cert.pem()).unwrap();
     std::fs::write(r.path("key.pem"), made.signing_key.serialize_pem()).unwrap();
+    let cert = r.path("cert.pem");
+    let key = r.path("key.pem");
     let run = [
         "relay",
         "run",
-        "--address",
-        "127.0.0.1",
+        "--name",
+        "group.example",
         "--cert",
-        "cert.pem",
+        cert.to_str().unwrap(),
         "--cert-key",
-        "key.pem",
+        key.to_str().unwrap(),
         "--bind",
         "127.0.0.1",
         "--port",
         "0",
         "--rendezvous-access",
         "group.secret",
+        "--save",
     ];
     let mut tokens = Vec::new();
-    for _ in 0..2 {
-        let mut relay = r.stream(&run);
+    let other = Machine::new();
+    let restart = ["relay", "run"];
+    let mut service = r.command(&restart);
+    service.current_dir(other.0.path());
+    for (command, args) in [(r.command(&run), &run[..]), (service, &restart[..])] {
+        let mut relay = Serve::of(command, args);
         let ready = relay.until("ready");
         assert_eq!(ready["group_directory"], true);
         assert_eq!(ready["rendezvous"], false);
-        assert_eq!(ready["access_file"], "group.secret");
+        let saved = Path::new(ready["access_file"].as_str().unwrap());
+        assert!(saved.is_absolute());
+        assert_eq!(
+            saved.canonicalize().unwrap(),
+            r.path("group.secret").canonicalize().unwrap()
+        );
+        assert!(!other.path("group.secret").exists());
+        assert_eq!(ready["next"][0], "peerdrop relay status");
         let token = std::fs::read_to_string(r.path("group.secret")).unwrap();
         assert!(token.len() == 64 && token.bytes().all(|b| b"0123456789abcdef".contains(&b)));
         assert!(peerdrop::owner_only::is_private(&r.path("group.secret")).unwrap());
         let (_, status) = r.run(&["relay", "status"]);
         assert!(!format!("{ready}{status}").contains(&token));
+        let (_, check) = r.run(&["relay", "check", "--via", "invalid"]);
+        assert_eq!(check["reason"], "no_checker");
         assert_eq!(r.run(&["relay", "stop"]).0, 0);
         tokens.push(token);
     }
     // It is the same one after a restart.
-    assert_eq!(tokens[0], tokens[1]);
+    assert!(tokens[0] == tokens[1]);
     for wrong in ["made-up", "", &tokens[0][1..], &tokens[0].to_uppercase()] {
         std::fs::write(r.path("group.secret"), wrong).unwrap();
         let output = r.command(&run).output().unwrap();
