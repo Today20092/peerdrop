@@ -371,7 +371,7 @@ On Linux and Android, you can also restart `pair open` with `--route-policy loca
 
 ## Let a paired device leave files without a question (experiment)
 
-Nobody has reviewed this, and it builds on pairing, which waits for its last review too. It is off unless you turn it on. One paired device may then leave files in one folder without asking each time. It works on the same local network only.
+Nobody has reviewed this, and it builds on pairing, which waits for its last review too. It is off unless you turn it on. One paired device may then leave files in one folder without asking each time. By default both devices must be on the same local network.
 
 Make the folder first, and choose one that nothing runs files from:
 
@@ -379,13 +379,24 @@ Make the folder first, and choose one that nothing runs files from:
 peerdrop grant add laptop --into ./from-laptop --expires 30d --experimental-grants
 ```
 
-This changes nothing yet. It ends with `approval_first` and shows the device, its `fingerprint`, the folder, the end and the `limits`. If that is what the user wants, run the command in `next_steps`, which has `--approved` at the end. An agent asks the user first, each time. `--expires never` means until you revoke it. A device has one grant, and a new one takes its place.
+This changes nothing yet. It ends with `approval_first` and shows the device, its `fingerprint`, the folder, `routes`, the end and the `limits`. If that is what the user wants, run the command in `next_steps`, which includes `--approved`. An agent asks the user first, each time. `--expires never` means until you revoke it. A device has one grant, and a new one takes its place.
+
+**From anywhere.** Only if you want this device to leave files from other networks too, add `--from-anywhere` to the command above. Read the four warnings in `risks` before you approve it.
+
+- A lost, stolen or taken-over phone can put files on this computer from anywhere.
+- This receiver can be found and reached from outside your network.
+- A relay may carry the files. It cannot read them, but it sees sizes, times and addresses.
+- Large files can arrive on a metered connection and cost you money.
+
+An agent must read the warnings to the user and wait for their own yes to “from anywhere”. A previous yes to a local grant does not count. The reply repeats the warnings when the grant is made. Without `--from-anywhere`, even a replacement grant is local. `grant list` shows `routes` as `local` or `anywhere`.
 
 Then start the receiver with its own switch:
 
 ```sh
 peerdrop serve --experimental-grants
 ```
+
+To restrict the receiver to the local network even for an `anywhere` grant, add `--route-policy local_only`. With `--local` alone, the receiver still accepts direct connections over a VPN or public IP. Changing how you start the receiver never changes a grant.
 
 A delivery that the grant covers comes as `accepted_by_grant` in place of `asked`, and its `received` has `"by_grant": true`. Everything else is asked about as always, and `not_covered` says why, such as `daily_bytes` or `not_local`. Add `--inbox ./inbox` to be asked, and answer with `peerdrop approve ID`. `ready` lists the grants at each start, so that none is forgotten.
 

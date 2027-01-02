@@ -1,0 +1,11 @@
+{
+  "date": "2027-01-02",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Let one device leave files from any network",
+      "detail": "If you let a paired device leave files in a folder without a question, you can now allow that from anywhere too, and not only on your local network. You choose it for each device, after four plain warnings. This is an experiment in the command: it is off by default, and nobody outside the project has reviewed it.",
+      "href": "/docs/commands#let-a-paired-device-leave-files-without-a-question-experiment"
+    }
+  ]
+}

@@ -190,6 +190,7 @@ pub struct GrantStatus {
 #[non_exhaustive]
 pub struct GrantDetails {
     pub folder: PathBuf,
+    pub routes: Routes,
     pub until: Until,
     pub limits: ReceiveLimits,
     pub made_ms: u64,
@@ -201,12 +202,15 @@ pub struct GrantDetails {
     pub running: usize,
 }
 
+/// Where this device may leave files. The receiver's route policy still applies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Routes {
-    /// "From anywhere" comes later. Until then it is a value this program does
-    /// not know, and such a grant covers nothing.
+#[non_exhaustive]
+pub enum Routes {
+    /// A local path must be open now.
     Local,
+    /// Only after the person has seen the four warnings in G8 and agreed.
+    Anywhere,
 }
 
 /// As it is stored. A field or value of a newer program makes it unreadable, so
@@ -381,17 +385,33 @@ pub(crate) struct Covered {
     _slot: File,
 }
 
+impl Covered {
+    pub(super) fn local_only(&self) -> bool {
+        self.grant.routes == Routes::Local
+    }
+}
+
 impl State {
-    /// Allows a paired peer to leave files without a question. Only ever in
+    /// Allows a paired peer to leave files on the local network without a question. Only ever in
     /// answer to a person who chose this peer and this folder. A grant that the
     /// peer had is replaced, and what runs under it stops.
     pub fn grant_receiving(&self, new: &NewGrant) -> std::result::Result<(), GrantError> {
-        self.grant_at(new, Around::now)
+        self.grant_receiving_on(new, Routes::Local)
+    }
+
+    /// Like [`Self::grant_receiving`], with the route the person explicitly chose (G8).
+    pub fn grant_receiving_on(
+        &self,
+        new: &NewGrant,
+        routes: Routes,
+    ) -> std::result::Result<(), GrantError> {
+        self.grant_at(new, routes, Around::now)
     }
 
     fn grant_at<'a>(
         &self,
         new: &NewGrant,
+        routes: Routes,
         now: impl FnOnce() -> Around<'a>,
     ) -> std::result::Result<(), GrantError> {
         let _peers = self.alone()?;
@@ -433,7 +453,7 @@ impl State {
             ends: new.until,
             ended: false,
             revoked: false,
-            routes: Routes::Local,
+            routes,
             files: new.limits.files,
             file_size: new.limits.file_size,
             daily_deliveries: new.limits.daily_deliveries,
@@ -522,6 +542,7 @@ impl State {
                         peer: peer.to_owned(),
                         not_now: why.or_else(folder).or_else(paused),
                         details: Some(GrantDetails {
+                            routes: grant.routes,
                             limits: grant.limits(),
                             folder: grant.folder.into(),
                             until: grant.ends,
@@ -648,7 +669,7 @@ impl State {
         if !ours.fits(&running, still, settings.stay_free, (around.free)(&path)) {
             return Ok(Err(WhyAsked::FreeSpace));
         }
-        if !offer.local {
+        if grant.routes == Routes::Local && !offer.local {
             return Ok(Err(WhyAsked::NotLocal));
         }
 
@@ -740,7 +761,7 @@ impl State {
         {
             return Ok(Some(WhyAsked::FreeSpace));
         }
-        Ok((!local()).then_some(WhyAsked::NotLocal))
+        Ok((covered.local_only() && !local()).then_some(WhyAsked::NotLocal))
     }
 
     /// Why what `covered` runs on does not stand any more (G6).

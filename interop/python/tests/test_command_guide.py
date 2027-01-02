@@ -13,6 +13,14 @@ ROOT = Path(__file__).resolve().parents[3]
 GUIDE = ROOT / "docs/commands.md"
 
 
+def test_grant_guides_name_the_lan_restriction():
+    skill = ROOT / "crates/peerdrop-cli/skill/SKILL.md"
+    rules = ROOT / "docs/protocol/extensions/receive-grants.md"
+    for page in (GUIDE, skill, rules):
+        paragraphs = page.read_text("utf-8").split("\n\n")
+        assert any("anywhere" in p and "--route-policy local_only" in p for p in paragraphs), page
+
+
 def test_each_completed_arrival_is_handled_once(tmp_path, monkeypatch):
     blocks = re.findall(r"```python\n(.*?)```", GUIDE.read_text("utf-8"), re.DOTALL)
     (example,) = [block for block in blocks if "def for_each_arrival" in block]

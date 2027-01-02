@@ -133,7 +133,7 @@ const FACTS: &[Facts] = &[
             ("tokens", "ready: how many tokens there are"),
             (
                 "grants",
-                "ready, with --experimental-grants: who may leave files unasked. peer, label, into, state and unused_90_days of each, or null if that cannot be read",
+                "ready, with --experimental-grants: who may leave files unasked. peer, label, into, routes, state and unused_90_days of each, or null if that cannot be read",
             ),
             ("code", "code: the spoken code, a secret until it is used"),
             ("expires_in_s", "code: how long it works, in seconds"),
@@ -791,7 +791,14 @@ const GRANT: &[(&str, &str)] = &[
     ("label", "what the device is called here"),
     ("fingerprint", "of the device"),
     ("into", "the folder, resolved"),
-    ("routes", "local: only over the local network"),
+    (
+        "routes",
+        "local by default, or anywhere with --from-anywhere. The receiver's route policy still applies",
+    ),
+    (
+        "risks",
+        "with --from-anywhere: read all four warnings to the user before asking for their approval",
+    ),
     ("expires_ms", "when it ends; null: when the user revokes it"),
     (
         "limits",

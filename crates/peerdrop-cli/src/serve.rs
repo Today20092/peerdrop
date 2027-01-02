@@ -820,7 +820,7 @@ pub fn by_name(items: &[Item]) -> HashMap<String, String> {
     items.iter().map(|i| (name(i), i.id.clone())).collect()
 }
 
-const NOT_LOCAL: &str = "a grant covers the local network, and this came another way. If both \
+const NOT_LOCAL: &str = "this grant covers only the local network, and this came another way. If both \
      devices are at home, the connection went over a VPN such as Tailscale: sending again usually helps";
 
 /// What to tell the person about a word of G3, where the word is not enough.

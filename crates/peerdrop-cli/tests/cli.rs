@@ -3348,6 +3348,58 @@ fn grant_revoke_recognizes_the_same_name_as_add_even_when_it_looks_like_an_id() 
 
 #[cfg(debug_assertions)]
 #[test]
+fn a_grant_from_anywhere_needs_its_own_approval() {
+    let (a, peer) = paired_as("laptop");
+    let anywhere = [&ADD[..], &["--from-anywhere"]].concat();
+    assert_eq!(
+        a.run(&[&ADD[..7], &["--from-anywhere", "--approved"]].concat())
+            .0,
+        2
+    );
+    let (code, preview) = a.run(&anywhere);
+    assert_eq!(code, 1);
+    assert_eq!(preview["reason"], "approval_first");
+    assert_eq!(preview["routes"], "anywhere");
+    let risks = preview["risks"].as_array().unwrap();
+    assert_eq!(risks.len(), 4);
+    for (risk, words) in risks.iter().zip([
+        "lost, stolen",
+        "reached from outside",
+        "sizes, times and addresses",
+        "metered",
+    ]) {
+        assert!(risk.as_str().unwrap().contains(words));
+    }
+    assert_eq!(of_grants(&a), json!([]));
+
+    let local = [&ADD[..], &["--approved"]].concat();
+    assert_eq!(a.run(&local).1["routes"], "local");
+    let before = of_grants(&a);
+    let (_, change) = a.run(&anywhere);
+    assert_eq!(change["reason"], "approval_first");
+    assert_eq!(change["replaces"]["routes"], "local");
+    assert_eq!(change["risks"], preview["risks"]);
+    assert_eq!(of_grants(&a), before);
+
+    let step = &change["next_steps"][0];
+    assert_eq!(step["ready"], false);
+    assert_eq!(step["needs"], json!(["approval"]));
+    let args = step["args"].as_array().unwrap().iter().skip(1);
+    let args: Vec<_> = args.map(|arg| arg.as_str().unwrap()).collect();
+    assert!(args.contains(&"--from-anywhere") && args.contains(&peer.as_str()));
+    let (code, made) = a.run(&args);
+    assert_eq!(code, 0, "{made}");
+    assert_eq!(made["risks"], preview["risks"]);
+    assert_eq!(of_grants(&a)[0]["routes"], "anywhere");
+    let serve = a.serve(&["--experimental-grants"]);
+    assert_eq!(serve.ready["grants"][0]["routes"], "anywhere");
+    drop(serve);
+    assert_eq!(a.run(&local).0, 0);
+    assert_eq!(of_grants(&a)[0]["routes"], "local");
+}
+
+#[cfg(debug_assertions)]
+#[test]
 fn a_grant_needs_its_flag_and_a_persons_yes_and_then_takes_files_unasked() {
     let (a, b, a_id, b_id) = with_a_laptop();
     std::fs::write(b.path("one.txt"), "1").unwrap();

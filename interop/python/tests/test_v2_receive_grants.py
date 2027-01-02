@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 from peerdrop_py import peer as peer_module
-from peerdrop_py.v2 import bao, code, receive, route, trust
+from peerdrop_py.v2 import bao, capability, code, receive, route, trust
 from peerdrop_py.v2.pull import fetch
 from peerdrop_py.v2.send import push
 from test_peer import run, statuses
@@ -208,7 +208,7 @@ def test_the_last_use_goes_to_one_of_two(tmp_path, monkeypatch):
     run(go())
 
 
-@pytest.mark.parametrize("way", ["token", "fetch", "v1"])
+@pytest.mark.parametrize("way", ["token", "code", "fetch", "v1"])
 def test_other_ways_in_never_look_at_it(tmp_path, monkeypatch, way):
     def looked(*_):
         raise AssertionError("a grant was looked at")
@@ -216,9 +216,13 @@ def test_other_ways_in_never_look_at_it(tmp_path, monkeypatch, way):
     monkeypatch.setattr(trust.Grants, "take", looked)
 
     async def go():
-        async with granted(tmp_path) as (host, guest):
+        async with granted(tmp_path, routes="anywhere") as (host, guest):
             if way == "token":
                 await push(guest.peer, host.peer.issue("push", host.home / "in"), [source(tmp_path)])
+            elif way == "code":
+                host.peer.short_code = True
+                by = host.peer.codes.open(capability.X_SHORT_CODE, 60)
+                assert statuses(await push(guest.peer, host.link, [source(tmp_path)], code=by)) == {"saved"}
             elif way == "v1":
                 host.peer.contacts_only = False
                 await guest.peer.push(host.link, [source(tmp_path)])
@@ -245,7 +249,7 @@ def test_what_a_holder_brings_never_looks_at_it(tmp_path, monkeypatch):
             drop.mkdir()
             recipient.receive_grants = True
             recipient.trust.pin(t.s_id, [], "sender")
-            recipient.trust.grants.make(t.s_id, drop, "never")
+            recipient.trust.grants.make(t.s_id, drop, "never", routes="anywhere")
             await t.deliver(id)
             assert len(t.asked) == 1 and t.saved() == [b"held"] and not list(drop.iterdir())
 
@@ -598,6 +602,73 @@ def test_the_last_local_path_goes(tmp_path, monkeypatch, pause):
     run(go())
 
 
+def test_anywhere_needs_no_local_path_even_while_writing(tmp_path, monkeypatch):
+    async def go():
+        reached, more = sticks(monkeypatch)
+        async with granted(tmp_path, routes="anywhere") as (host, guest):
+            not_local(monkeypatch)
+            file = source(tmp_path, "big.bin", os.urandom(2_000_000))
+            sending = asyncio.create_task(push(guest.peer, host.link, [file]))
+            await asyncio.wait_for(reached.wait(), 20)
+            await asyncio.sleep(0.3)  # let the path watcher check while the stream waits
+            more.set()
+            assert statuses(await asyncio.wait_for(sending, 20)) == {"saved"}
+            assert not host.asked and dropped(host) == {file.name: file.read_bytes()}
+
+    run(go())
+
+
+@pytest.mark.parametrize("policy", ["auto", "local_only"])
+def test_anywhere_never_widens_the_route_policy(tmp_path, monkeypatch, policy):
+    monkeypatch.setattr(peer_module, "LOCAL_PATH", 0.3)
+    not_local(monkeypatch)
+
+    async def go():
+        async with granted(tmp_path, routes="anywhere") as (host, guest):
+            # This peer cannot promise `local_only` to others. Its check of a path is the same.
+            host.peer.route_policy = policy
+            out = await asyncio.wait_for(push(guest.peer, host.link, [source(tmp_path)]), 30)
+            taken = policy == "auto"
+            assert (statuses(out) == {"saved"}) is taken, out
+            assert len(dropped(host)) == len(uses(host, guest)) == taken and not host.asked
+
+    run(go())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no execute bits")
+@pytest.mark.parametrize("routes", ["local", "anywhere"])
+def test_an_execute_bit_is_asked_about(tmp_path, monkeypatch, routes):
+    """Nobody gets a program onto this disk unasked (G3). With `x-exec-mode` off the bit never arrives."""
+
+    async def go():
+        async with granted(tmp_path, routes=routes) as (host, guest):
+            if routes == "anywhere":
+                not_local(monkeypatch)
+            guest.peer.metadata = {capability.X_EXEC_MODE}
+            for name, on in ("off", False), ("on", True):
+                host.peer.metadata = {capability.X_EXEC_MODE} if on else set()
+                script = source(tmp_path, name)
+                script.chmod(0o755)
+                assert statuses(await push(guest.peer, host.link, [script])) == {"saved"}
+            assert why(host) == ["content"] and list(dropped(host)) == ["off"]
+            assert not (host.drop / "off").stat().st_mode & 0o111
+
+    run(go())
+
+
+def test_pairing_alone_gives_no_grant(tmp_path):
+    async def go():
+        async with granted(tmp_path, routes="anywhere") as (host, guest):
+            other = await Device("other", tmp_path / "other").start()
+            host.peer.trust.pin(other.peer.id, [], "other")
+            await push(other.peer, host.link, [source(tmp_path)])
+            assert why(host) == [None] and not dropped(host)
+            assert host.grants._grant(other.peer.id) is None
+            await other.stop()
+
+    run(go())
+
+
 @pytest.mark.parametrize("comes", [True, False])
 def test_it_waits_a_little_for_a_local_path(tmp_path, monkeypatch, comes):
     async def go():
@@ -618,16 +689,17 @@ def test_it_waits_a_little_for_a_local_path(tmp_path, monkeypatch, comes):
     run(go())
 
 
-def test_pairing_again_gives_no_grant_back(tmp_path):
+@pytest.mark.parametrize("routes", ["local", "anywhere"])
+def test_pairing_again_gives_no_grant_back(tmp_path, routes):
     async def go():
-        async with granted(tmp_path) as (host, guest):
+        async with granted(tmp_path, routes=routes) as (host, guest):
             record = host.peer.trust.paired(guest.peer.id)
             host.peer.receive_grants = False  # unpairing revokes it also while the experiment is off
             assert host.peer.trust.unpair(guest.peer.id)
             host.peer.receive_grants = True
             host.peer.trust._write(guest.peer.id, record)  # a contact that an app brings back
             await push(guest.peer, host.link, [source(tmp_path)])
-            host.grants.make(guest.peer.id, host.drop, "never")
+            host.grants.make(guest.peer.id, host.drop, "never", routes=routes)
             host.peer.trust.pin(guest.peer.id, [], "guest")
             await push(guest.peer, host.link, [source(tmp_path)])
             assert why(host) == ["revoked", "pairing_ended"] and not dropped(host)
@@ -679,6 +751,25 @@ def test_unknown_record_values_ask(store, record, change):
     name = record if record == "settings" else f"{record}-{peer}"
     grants._write(name, grants._read(name) | change)
     assert asks(grants, peer) == "unreadable"
+
+
+def test_a_stored_local_grant_stays_local(store):
+    """As a program from before "from anywhere" wrote it: nothing that receives makes it wider."""
+    grants, peer = store
+    name = f"grant-{peer}"
+    before = grants._read(name)
+    assert before["routes"] == "local"
+    assert asks(grants, peer, local=False) == "not_local"
+    asks(grants, peer).release()
+    grants.pause()
+    grants.pause(False)
+    assert grants._read(name) == before and asks(grants, peer, "d2", local=False) == "not_local"
+    # One that does not say where covers nothing, and a new one is local unless the person chose.
+    grants._write(name, {key: value for key, value in before.items() if key != "routes"})
+    assert asks(grants, peer) == asks(grants, peer, local=False) == "unreadable"
+    for routes, said in ("anywhere", "anywhere"), (None, "local"):
+        grants.make(peer, before["folder"]["path"], "never", **({"routes": routes} if routes else {}))
+        assert grants._read(name)["routes"] == said
 
 
 def test_pairings_in_the_same_millisecond_are_distinct(store, monkeypatch):
@@ -924,7 +1015,7 @@ def test_who_and_what_may_get_a_grant(tmp_path, store):
     ]:  # fmt: skip
         with pytest.raises(ValueError):
             grants.make(*args)
-    for limits in {"files": 0}, {"weekdays": 1}, {"files": True}:
+    for limits in {"files": 0}, {"weekdays": 1}, {"files": True}, {"routes": "other"}:
         with pytest.raises(ValueError):
             grants.make(peer, drop, "never", **limits)
     with pytest.raises(OSError):
