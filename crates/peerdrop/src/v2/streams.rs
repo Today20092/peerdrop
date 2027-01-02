@@ -106,7 +106,7 @@ impl Inboxes {
 pub(crate) struct Reader {
     conn: Connection,
     headers: FuturesUnordered<BoxFuture<Result<Option<Arrived>, WireError>>>,
-    /// How long a stream may take to its first message (§3.4).
+    /// How long a stream may take to its header (§3.4).
     patience: std::time::Duration,
 }
 
@@ -115,7 +115,7 @@ impl Reader {
         Self {
             conn: conn.clone(),
             headers: FuturesUnordered::new(),
-            patience: crate::control::REPLY_TIMEOUT,
+            patience: super::frame::data_deadline(),
         }
     }
 
@@ -172,12 +172,18 @@ mod tests {
     use crate::v2::route::tests::pair;
 
     /// #58: streams that never finish their header hold every place, which
-    /// QUIC also allows no more streams than, until their first-message
+    /// QUIC also allows no more streams than, until the data
     /// deadline stops them (§3.4). Then a data stream with a good header goes
     /// through.
     #[tokio::test]
     async fn places_held_by_unfinished_headers_come_back() {
         let (dialled, accepted, _nodes) = pair().await;
+        // #644: after a cut of 20 s, a lost header took up to 37 s to come.
+        assert_eq!(
+            Reader::new(&accepted).patience,
+            crate::v2::frame::data_deadline()
+        );
+        assert_eq!(UNFINISHED, 16);
         let patience = Duration::from_millis(500);
         let mut reader = Reader {
             patience,
