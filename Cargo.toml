@@ -7,6 +7,10 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.92"
 
+# Only the build in interop/webrtc-trial/README.md sets this.
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(peerdrop_webrtc_trial)'] }
+
 # Guardrails for every workspace crate (each opts in with `[lints] workspace = true`).
 [workspace.lints.clippy]
 todo = "deny"

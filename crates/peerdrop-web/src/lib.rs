@@ -7,19 +7,23 @@
 mod host;
 mod source;
 mod store;
+#[cfg(peerdrop_webrtc_trial)]
+mod trial;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use iroh::endpoint::presets;
+use iroh::endpoint::{Builder, presets};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey};
 use js_sys::{Function, JsString};
 use n0_future::time::timeout;
+#[cfg(not(peerdrop_webrtc_trial))]
+use peerdrop::Server;
 use peerdrop::link::{Link, Mode, may_share};
 use peerdrop::state::State;
 use peerdrop::v2::{self, PauseReason};
 use peerdrop::wire::DeclineReason;
-use peerdrop::{Cancel, Canceller, Error, FetchOptions, Host, SendEnd, SendOptions, Server};
+use peerdrop::{Cancel, Canceller, Error, FetchOptions, Host, SendEnd, SendOptions};
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
 
@@ -63,6 +67,34 @@ pub struct Peer {
     tell: Tell,
 }
 
+/// Gives an endpoint its identity, its ciphers and what PeerDrop asks of QUIC.
+fn identified(builder: Builder, key: SecretKey) -> Builder {
+    let mut provider = Arc::unwrap_or_clone(iroh::tls::default_provider());
+    // WebAssembly has no AES hardware instructions, so software AES-GCM is the main CPU
+    // bottleneck. Prefer ChaCha20-Poly1305 first (picked whenever this browser is the TLS
+    // client, e.g. browser sends or browser-to-browser) and drop TLS13_AES_256_GCM_SHA384
+    // (14 rounds) while keeping TLS13_AES_128_GCM_SHA256 (10 rounds, required by QUIC
+    // Initial packets per RFC 9001; iroh 1.6 leaves ServerConfig::ignore_client_order false).
+    const TLS13_AES_128_GCM_SHA256: u16 = 0x1301;
+    const TLS13_AES_256_GCM_SHA384: u16 = 0x1302;
+    const TLS13_CHACHA20_POLY1305_SHA256: u16 = 0x1303;
+    provider
+        .cipher_suites
+        .retain(|cs| u16::from(cs.suite()) != TLS13_AES_256_GCM_SHA384);
+    provider
+        .cipher_suites
+        .sort_by_key(|cs| match u16::from(cs.suite()) {
+            TLS13_CHACHA20_POLY1305_SHA256 => 0u8,
+            TLS13_AES_128_GCM_SHA256 => 1u8,
+            _ => 2u8,
+        });
+    builder
+        .crypto_provider(Arc::new(provider))
+        .secret_key(key)
+        .alpns(vec![v2::ALPN.to_vec()])
+        .transport_config(v2::transport())
+}
+
 fn wrong(error: impl std::fmt::Display) -> JsError {
     JsError::new(&error.to_string())
 }
@@ -96,10 +128,19 @@ async fn dial(
     cancel: &Cancel,
 ) -> Result<v2::Session, Error> {
     let open = async {
-        let conn = timeout(DIAL, endpoint.connect(addr, v2::ALPN))
-            .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(|e| Error::Connection(e.to_string()))?;
+        let relayed = async {
+            timeout(DIAL, endpoint.connect(addr.clone(), v2::ALPN))
+                .await
+                .map_err(|_| Error::Timeout)?
+                .map_err(|e| Error::Connection(e.to_string()))
+        };
+        #[cfg(peerdrop_webrtc_trial)]
+        let conn = match trial::switched_on() {
+            Some(trial) => trial.dial(endpoint, addr.clone()).await?,
+            None => relayed.await?,
+        };
+        #[cfg(not(peerdrop_webrtc_trial))]
+        let conn = relayed.await?;
         let profile = named.then(|| host.shown());
         let me = endpoint.id().to_string();
         if host.store.durable() {
@@ -137,30 +178,7 @@ impl Peer {
             }
             None => Endpoint::builder(presets::N0),
         };
-        let mut provider = Arc::unwrap_or_clone(iroh::tls::default_provider());
-        // WebAssembly has no AES hardware instructions, so software AES-GCM is the main CPU
-        // bottleneck. Prefer ChaCha20-Poly1305 first (picked whenever this browser is the TLS
-        // client, e.g. browser sends or browser-to-browser) and drop TLS13_AES_256_GCM_SHA384
-        // (14 rounds) while keeping TLS13_AES_128_GCM_SHA256 (10 rounds, required by QUIC
-        // Initial packets per RFC 9001; iroh 1.6 leaves ServerConfig::ignore_client_order false).
-        const TLS13_AES_128_GCM_SHA256: u16 = 0x1301;
-        const TLS13_AES_256_GCM_SHA384: u16 = 0x1302;
-        const TLS13_CHACHA20_POLY1305_SHA256: u16 = 0x1303;
-        provider
-            .cipher_suites
-            .retain(|cs| u16::from(cs.suite()) != TLS13_AES_256_GCM_SHA384);
-        provider
-            .cipher_suites
-            .sort_by_key(|cs| match u16::from(cs.suite()) {
-                TLS13_CHACHA20_POLY1305_SHA256 => 0u8,
-                TLS13_AES_128_GCM_SHA256 => 1u8,
-                _ => 2u8,
-            });
-        let endpoint = builder
-            .crypto_provider(Arc::new(provider))
-            .secret_key(SecretKey::from_bytes(&key))
-            .alpns(vec![v2::ALPN.to_vec()])
-            .transport_config(v2::transport())
+        let endpoint = identified(builder, SecretKey::from_bytes(&key))
             .bind()
             .await
             .map_err(wrong)?;
@@ -171,6 +189,9 @@ impl Peer {
         let host = WebHost::new(state, store, name, open, max_bytes, tell.clone());
         let host = Arc::new(host);
         let (answering, serving) = (endpoint.clone(), host.clone());
+        #[cfg(peerdrop_webrtc_trial)]
+        n0_future::task::spawn(trial::accept(answering, serving));
+        #[cfg(not(peerdrop_webrtc_trial))]
         n0_future::task::spawn(async move { Server::default().accept(&answering, serving).await });
         Ok(Self {
             endpoint,
