@@ -350,6 +350,14 @@ impl Storage for SealedState {
         self.files.exclusive()
     }
 
+    fn run(&self, key: &str) -> peerdrop::state::Result<Option<peerdrop::state::Running>> {
+        self.files.run(key)
+    }
+
+    fn is_running(&self, key: &str) -> peerdrop::state::Result<bool> {
+        self.files.is_running(key)
+    }
+
     fn directory(&self) -> Option<PathBuf> {
         self.files.directory()
     }

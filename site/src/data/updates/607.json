@@ -1,0 +1,10 @@
+{
+  "date": "2027-01-01",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "A second try no longer disturbs the first",
+      "detail": "If two programs receive into the same PeerDrop folder, a second try at the same delivery now waits for the first, or hears that it is busy. Two \"peerdrop fetch\" of one delivery take turns. On a network drive without file locks, still use one program. Apps that wrap the library's \"Files\" store have to pass on two new methods, \"run\" and \"is_running\"."
+    }
+  ]
+}

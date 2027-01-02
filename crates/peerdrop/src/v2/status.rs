@@ -12,7 +12,7 @@ use super::{Limits, Message, Offer};
 use crate::client::Answer;
 use crate::control::Error;
 use crate::delivery::{Key, Side};
-use crate::state::{Result as Stored, State, lock};
+use crate::state::{Result as Stored, State};
 use crate::wire::{DeliveryState, ItemResult, WireError, valid_id};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,7 +240,7 @@ impl State {
                 items,
             })
         };
-        if lock(&self.running).contains_key(key.name()) {
+        if self.runs(&key)? {
             return Ok(vec![answer(DeliveryState::Active, None, None)]);
         }
         let Some(record) = self.record(&key)? else {

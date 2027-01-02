@@ -590,6 +590,46 @@ async fn a_live_sender_that_says_nothing_keeps_its_turn() {
     assert!(receiver.files() == [("big".to_owned(), whole)]);
 }
 
+/// The retry reaches another process that serves the same store: it waits for its
+/// turn there too, and the first attempt goes on (§9.4).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_at_a_second_process_waits_for_the_first() {
+    let (first, second) = (node(Some([27; 32])).await, node(Some([27; 32])).await);
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("big");
+    let whole = noise(1_000_000);
+    std::fs::write(&path, &whole).unwrap();
+    let receiver = Receiver::start(true).await;
+    let other = receiver.beside().await;
+    let (link, other_link) = (
+        receiver.link(Mode::Push, None).await,
+        other.link(Mode::Push, None).await,
+    );
+    let (mut more, rest) = tokio::io::duplex(1024);
+    let start = std::io::Cursor::new(whole[..PART].to_vec());
+    let reader = Mutex::new(Some(start.chain(rest)));
+    let slow = Source::new(move || {
+        let reader: SourceReader = Box::pin(reader.lock().unwrap().take().unwrap());
+        Box::pin(async move { Ok(reader) })
+    });
+    let dial = async |from: &Node, link: &Link| {
+        from.connect_v2(link, SOON, Some(&profile())).await.unwrap()
+    };
+    let retry = async {
+        started(&receiver.host.inbox).await;
+        let mut sending = Box::pin(deliver(dial(&second, &other_link).await, &path, None));
+        let early = tokio::time::timeout(Duration::from_secs(5), &mut sending).await;
+        assert!(early.is_err(), "it ran beside the first: {early:?}");
+        more.write_all(&whole[PART..]).await.unwrap();
+        drop(more);
+        sending.await
+    };
+    let first = deliver(dial(&first, &link).await, &path, Some(slow));
+    let ((sent, _), (retried, _)) = tokio::join!(first, retry);
+    assert!(sent.arrived() && retried.arrived(), "{sent:?} {retried:?}");
+    assert!(receiver.files() == [("big".to_owned(), whole)]);
+}
+
 /// Who dies in the tests below, and comes back.
 const MORTAL: [u8; 32] = [26; 32];
 /// Set for a process that is started to be killed: what it does, the link and
@@ -604,6 +644,72 @@ fn carry_on() -> FetchOptions {
         carry_on: true,
         ..FetchOptions::default()
     }
+}
+
+/// Not a test: a process that serves the store in the folder of [`DOOMED`], and
+/// writes its link there. It never ends by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn doomed_receiver() {
+    let Ok(home) = std::env::var(DOOMED) else {
+        return;
+    };
+    let home = Path::new(&home);
+    let receiver = Receiver::at(home).await;
+    let link = v2::link::expose(&receiver.link(Mode::Push, None).await);
+    std::fs::write(home.join("link.new"), link).unwrap();
+    std::fs::rename(home.join("link.new"), home.join("link")).unwrap();
+    std::future::pending::<()>().await;
+}
+
+/// Stop the receiver even if an assertion fails while it serves.
+struct Doomed(std::process::Child);
+
+impl Drop for Doomed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Two real processes on one store: the retry waits while the first receives.
+/// The system frees the lock of one that is killed, and the retry goes on with
+/// its part (§9.4).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_killed_receiver_leaves_its_turn_to_a_second_process() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("big");
+    let whole = noise(1_000_000);
+    std::fs::write(&path, &whole).unwrap();
+    let receiver = Receiver::start(true).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let process = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "doomed_receiver"])
+        .env(DOOMED, receiver.home())
+        .spawn()
+        .unwrap();
+    let process = Doomed(process);
+    let theirs = receiver.home().join("link");
+    until("the other process serves", || theirs.exists()).await;
+    let theirs = v2::link::parse(&std::fs::read_to_string(theirs).unwrap()).unwrap();
+    let (first, second) = (node(Some(MORTAL)).await, node(Some(MORTAL)).await);
+    let session = first.connect_v2(&theirs, SOON, Some(&profile())).await;
+    let (session, slow) = (session.unwrap(), stuck(path.clone()));
+    let at = path.clone();
+    let cut = tokio::spawn(async move { deliver(session, &at, Some(slow)).await });
+    started(&receiver.host.inbox).await;
+
+    let session = second.connect_v2(&link, SOON, Some(&profile())).await;
+    let mut retry = Box::pin(deliver(session.unwrap(), &path, None));
+    let early = tokio::time::timeout(Duration::from_secs(3), &mut retry).await;
+    assert!(early.is_err(), "it ran beside the first: {early:?}");
+    drop(process);
+    let killed = Instant::now();
+    let (report, resumed) = retry.await;
+    assert!(report.arrived(), "{report:?}");
+    assert!(killed.elapsed() < QUICK, "{:?}", killed.elapsed());
+    assert_eq!(resumed as usize, PART - 32);
+    assert!(receiver.files() == [("big".to_owned(), whole)]);
+    cut.abort();
 }
 
 /// Not a test: the process that [`doom`] starts. It never ends by itself.

@@ -510,6 +510,10 @@ fn prune(state: &State, keep: usize) -> Stored<()> {
     let limit = now.saturating_sub(KEEP_MS);
     for (n, (at, key)) in old.into_iter().enumerate() {
         if n >= keep || at < limit {
+            let (name, _) = key.rsplit_once('-').unwrap_or_default();
+            let Some(_turn) = state.storage().run(name)? else {
+                continue;
+            };
             state.storage().remove(&key)?;
         }
     }
@@ -732,6 +736,18 @@ mod tests {
         let left = state.storage().list("page-").unwrap();
         assert_eq!(left.len(), KEEP);
         assert!(!left.contains(&old) && !left.contains(&keys[0]));
+    }
+
+    #[test]
+    fn opening_a_store_keeps_pages_in_use_by_another_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || State::new(Files::open(dir.path()).unwrap());
+        let first = open();
+        let turn = first.storage().run("page-a").unwrap().unwrap();
+        first.storage().save("page-a-1", "first page").unwrap();
+        assert!(open().storage().load("page-a-1").unwrap().is_some());
+        drop(turn);
+        assert!(open().storage().load("page-a-1").unwrap().is_none());
     }
 
     #[test]

@@ -3,16 +3,24 @@
 
 import asyncio
 import errno
+import json
 import os
+import subprocess
+import sys
+import threading
 from contextlib import suppress
+from pathlib import Path
 from types import SimpleNamespace
+from weakref import WeakValueDictionary
 
+import live
 import pytest
+from iroh import iroh_ffi as iroh
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer, Store
 from peerdrop_py.rules import Lost, Malformed
 from peerdrop_kit.script import play
-from peerdrop_py.v2 import frames, hello, receive, route, send
+from peerdrop_py.v2 import code, frames, hello, pickup, receive, route, send
 from peerdrop_py.v2.pull import fetch
 from test_peer import run, tree
 from test_v2_code import without_a_token
@@ -442,13 +450,292 @@ class Stuck:
         self.file.close()
 
 
+class Slow(Stuck):
+    """Goes on with the rest once `go` is set."""
+
+    def read(self, n=-1):
+        if self.left > 0:
+            return super().read(n)
+        self.go.wait(30)
+        return self.file.read(n)
+
+
+def test_a_retry_at_a_second_process_is_busy_while_the_first_receives(tmp_path, monkeypatch):
+    """§9.4: one attempt at a delivery runs at a time, also if two processes serve one store."""
+    part, size, go_on = 1 << 20, 3 << 20, threading.Event()
+    offering, stuck = send.offering, []
+    monkeypatch.setattr(receive, "TURN", 0.3)
+
+    async def first_is_stuck(*args, **kw):
+        sending = await offering(*args, **kw)
+        if not stuck:
+            stuck.append(True)
+            for id, opener in list(sending.sources.items()):
+                sending.sources[id] = lambda opener=opener: Slow(opener(), part, go_on)
+        return sending
+
+    async def go():
+        content = os.urandom(size)
+        async with Devices(tmp_path) as both:
+            (tmp_path / "src" / "big").write_bytes(content)
+            monkeypatch.setattr(send, "offering", first_is_stuck)
+            # As another process would: its own `Peer`, with a key that tells the two apart.
+            other = await Peer.open(tmp_path / "other", True)
+            other.store, other.inbox, other.ask = Store(both.a.store.home), both.a.inbox, yes
+            serving = asyncio.create_task(other.serve())
+            link = rules.Link(other.id, "push", [], without_a_token(other).addrs, None)
+            try:
+                first = asyncio.create_task(both.push("big"))
+                files = (tmp_path / "in").rglob
+                await until(lambda: any(f.stat().st_size >= part for f in files("*") if f.is_file()))
+                assert (await send.check(both.b, link, "d"))["state"] == "active"
+                out = await send.push(both.b, link, [tmp_path / "src" / "big"], delivery="d")
+                assert out["declined"] == "busy"
+                go_on.set()
+                assert await first == {"big": "saved"}
+                # Now it is free, and the second process knows how the first one ended.
+                again = await send.push(both.b, link, [tmp_path / "src" / "big"], delivery="d")
+                assert [i["status"] for i in again["items"]] == ["saved"]
+            finally:
+                go_on.set()
+                serving.cancel()
+                await asyncio.gather(serving, *other.serving, return_exceptions=True)
+                await other.endpoint.close()
+        assert tree(tmp_path / "in") == {"big": content}
+
+    run(go())
+
+
+async def serve_until_killed(home: Path):
+    """What the second process of the next test does: it serves the store in `home`, by a key of its own."""
+    setattr(iroh, "EndpointOptions", live.loopback_options)  # as conftest.py does
+    me = await Peer.open(home.parent / "other", True)
+    me.store, me.inbox, me.ask = Store(home), home.parent / "in", yes
+    print(json.dumps([me.id, without_a_token(me).addrs]), flush=True)
+    await me.serve()
+
+
+def second_process(*args) -> subprocess.Popen:
+    here = Path(__file__).resolve()
+    env = os.environ | {"PYTHONPATH": os.pathsep.join([str(here.parent), str(here.parents[1])])}
+    return subprocess.Popen([sys.executable, str(here), *map(str, args)], env=env, stdout=subprocess.PIPE)
+
+
+def test_a_killed_process_leaves_its_turn_to_another(tmp_path, monkeypatch):
+    """The system frees its lock. The retry is busy before that, and then goes on with the partial file."""
+    part, never = 1 << 20, threading.Event()
+    offering, offered = send.offering, []
+    monkeypatch.setattr(receive, "TURN", 1)
+
+    async def first_is_stuck(*args, **kw):
+        sending = await offering(*args, **kw)
+        offered.append(sending)
+        if len(offered) == 1:
+            for id, opener in list(sending.sources.items()):
+                sending.sources[id] = lambda opener=opener: Stuck(opener(), part, never)
+        return sending
+
+    async def go():
+        content = os.urandom(3 << 20)
+        async with Devices(tmp_path) as both:
+            (tmp_path / "src" / "big").write_bytes(content)
+            monkeypatch.setattr(send, "offering", first_is_stuck)
+            process = second_process("serve", both.a.store.home)
+            try:
+                assert process.stdout
+                id, addrs = json.loads(await asyncio.to_thread(process.stdout.readline))
+                link = rules.Link(id, "push", [], addrs, None)
+                cut = asyncio.create_task(send.push(both.b, link, [tmp_path / "src" / "big"], delivery="d"))
+                files = (tmp_path / "in").rglob
+                await until(lambda: any(f.stat().st_size >= part for f in files("*") if f.is_file()))
+                assert (await send.check(both.b, both.link, "d"))["state"] == "active"
+                out = await send.push(both.b, both.link, [tmp_path / "src" / "big"], delivery="d")
+                assert out["declined"] == "busy"
+            finally:
+                process.kill()
+                process.communicate()
+            assert (await send.check(both.b, both.link, "d"))["state"] == "ended"
+            again = await send.push(both.b, both.link, [tmp_path / "src" / "big"], delivery="d")
+            assert [i["status"] for i in again["items"]] == ["saved"]
+            assert sum(again["resumed"].values()) >= part // 2
+            never.set()
+            cut.cancel()
+            await asyncio.gather(cut, return_exceptions=True)
+        assert tree(tmp_path / "in") == {"big": content}
+        assert not list((both.a.store.home / "turns").iterdir())
+
+    run(go())
+
+
+def test_a_lock_that_another_process_holds_is_no_drive_without_locks(tmp_path):
+    """On Windows EINVAL counts as "no locks", so a lock that is held has to say something else."""
+    file = tmp_path / "turns" / "a.lock"
+    process = second_process("hold", file)
+    try:
+        assert process.stdout and process.stdout.readline().strip() == b"held"
+        fd = os.open(file, os.O_RDWR)
+        with pytest.raises((BlockingIOError, PermissionError)) as busy:
+            code._try_lock(fd)
+        os.close(fd)
+        assert busy.value.errno == (errno.EACCES if os.name == "nt" else errno.EWOULDBLOCK)
+        # A descriptor of this process that closes frees nothing: the lock is of the open file.
+        assert code.Turn(file).taken() and code.Turn(file).taken()
+        assert code.Turn(file)._claim() is None
+        if os.name == "nt":  # nobody can delete it, so no third one gets a file of its own
+            with pytest.raises(PermissionError):
+                file.unlink()
+    finally:
+        process.kill()
+        process.communicate()
+    assert not code.Turn(file).taken() and file.exists()  # a look lets it be
+    fd = code.Turn(file)._claim()
+    assert fd is not None
+    code.Turn(file)._free(fd)
+    assert not file.exists()
+
+
+def test_turns_end_however_an_attempt_does(tmp_path, monkeypatch):
+    def turn(name="a"):
+        return code.Turn(tmp_path / "turns" / f"{name}.lock")
+
+    async def go():
+        assert not turn().taken() and not (tmp_path / "turns").exists()
+        first, second = turn(), turn()
+        await first.acquire()
+        async with turn("b"):  # another delivery
+            pass
+        waits = asyncio.create_task(second.acquire())
+        await asyncio.sleep(0.15)
+        assert second.locked() and not waits.done()
+        waits.cancel()
+        await asyncio.gather(waits, return_exceptions=True)
+        assert not second.locked()
+        # One time for the attempt of this process, and then for that of another.
+        await asyncio.wait_for(asyncio.Lock.acquire(second), 1)
+        asyncio.get_running_loop().call_later(0.4, asyncio.Lock.release, second)
+        start = asyncio.get_running_loop().time()
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.7):
+                await second.acquire()
+        assert asyncio.get_running_loop().time() - start < 1
+        first.release()
+        # Looks only delay an attempt.
+        over = threading.Event()
+
+        def look():
+            while not over.wait(0.0002):
+                turn().taken()
+
+        looking = asyncio.create_task(asyncio.to_thread(look))
+        try:
+            for _ in range(100):
+                async with asyncio.timeout(pickup.A_LOOK), second:
+                    pass
+        finally:
+            over.set()
+            await looking
+        await first.acquire()
+        first.release()
+        assert not list((tmp_path / "turns").iterdir())
+
+        def fails(_):
+            raise OSError(errno.EIO, "the drive fails")
+
+        monkeypatch.setattr(code, "_try_lock", fails)
+        with pytest.raises(rules.Declined, match="busy"):
+            await first.acquire()
+        assert not first.locked()
+
+    run(go())
+
+
+@pytest.mark.parametrize("says", [errno.ENOLCK, errno.EINVAL])
+def test_a_drive_without_locks_holds_off_this_process_only(tmp_path, monkeypatch, says):
+    def none(_):
+        raise OSError(says, "no locks here")
+
+    async def go():
+        async with Devices(tmp_path) as both:
+            (tmp_path / "src" / "a.txt").write_text("a")
+            monkeypatch.setattr(code, "_try_lock", none)
+            if says == errno.EINVAL and os.name != "nt":  # there it means something else
+                out = await send.push(both.b, both.link, [tmp_path / "src" / "a.txt"], delivery="d")
+                assert out["declined"] == "busy"
+                return
+            assert await both.push("a.txt") == {"a.txt": "saved"}
+            assert (await both.check())["state"] == "ended"
+            assert await both.push("a.txt") == {"a.txt": "saved"}
+            assert tree(tmp_path / "in") == {"a.txt": "a".encode()}
+
+    run(go())
+
+
+def test_an_old_lock_file_goes_unless_its_delivery_runs(tmp_path):
+    (turns := tmp_path / "turns").mkdir()
+    free, held, new = (turns / f"{name}.lock" for name in ("free", "held", "new"))
+    free.touch()
+    new.touch()
+    process = second_process("hold", held)
+    try:
+        assert process.stdout and process.stdout.readline().strip() == b"held"
+        for file in free, held:
+            os.utime(file, (1, 1))
+        Store(tmp_path)
+        assert sorted(turns.iterdir()) == [held, new]
+        assert code.Turn(held).taken()
+    finally:
+        process.kill()
+        process.communicate()
+    Store(tmp_path)
+    assert list(turns.iterdir()) == [new]
+
+
+@pytest.mark.parametrize("kind", ["deliveries", "manifests", "given"])
+def test_what_runs_in_another_process_is_not_forgotten(tmp_path, kind):
+    store = Store(tmp_path)
+    peer = Peer.__new__(Peer)
+    peer.store, peer._locks = Store(tmp_path), WeakValueDictionary()
+    for n in range(3):
+        store.append(kind, ["p", str(n)], {})
+    runs = store.file(kind, ["p", "0"])
+    os.utime(runs, (1, 1))
+
+    async def go():
+        async with peer._lock("p", "0", kind=kind):
+            store.prune(kind, 1)
+            assert runs.exists() and len(store.all(kind)) == 2
+            assert len(list((tmp_path / "turns").iterdir())) == 1
+        store.prune(kind, 1)
+        assert not runs.exists()
+
+    run(go())
+
+
+def test_cleanup_holds_the_turn_and_spares_a_recent_retry(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    for n in range(2):
+        store.append("deliveries", ["p", n], {})
+        os.utime(store.file("deliveries", ["p", n]), (2 - n, 2 - n))
+    old, retried = (store.file("deliveries", ["p", n]) for n in range(2))
+    turn = code.Turn(store.file("turns", ["p", 0]).with_suffix(".lock"))
+    unlink = Path.unlink
+
+    def remove(file, **kwargs):
+        if file == old:
+            assert turn.taken()
+            store.append("deliveries", ["p", 1], {"status": "saved"})
+        unlink(file, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", remove)
+    store.prune("deliveries", 0)
+    assert not old.exists() and retried.exists()
+
+
 @pytest.mark.parametrize("policy, ends", [("direct_only", "paused"), ("private_only", "not_delivered")])
 def test_a_lost_path_pauses_or_closes_and_the_file_goes_on(tmp_path, monkeypatch, policy, ends):
     """§5.2 step 3. The sender sees its paths as relays. Under `direct_only` control may stay
     there, so it pauses with `route_policy`; under `private_only` it may not, so it closes. Both
     have `pause`. The partial file stays, and a retry on a path that both allow finishes it."""
-    import threading
-
     part, size = 1 << 20, 3 << 20
     lost_to, release = [None], threading.Event()  # the receiver, once its paths look lost
     kinds, offering = route._kinds, send.offering
@@ -523,3 +810,12 @@ def test_a_cut_manifest_is_kept_only_for_a_peer_that_may_send(tmp_path, token):
     """#60: a peer with a token goes on from the pages it sent; a stranger's pages are gone once
     its connection is, so declined or broken-off work leaves nothing behind."""
     play(cut_manifest(token), tmp_path, v2=True)
+
+
+if __name__ == "__main__":
+    what, at = sys.argv[1], Path(sys.argv[2])
+    if what == "serve":
+        asyncio.run(serve_until_killed(at))
+    assert code.Turn(at)._claim() is not None
+    print("held", flush=True)
+    threading.Event().wait()
