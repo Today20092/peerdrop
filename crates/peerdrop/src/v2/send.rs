@@ -1063,6 +1063,16 @@ impl Run<'_> {
                 retry: self.retry,
             };
             sent.end = known.claim();
+            // A retry may also report files delivered on an earlier attempt.
+            if item.exec_omitted
+                && known.whole.is_some()
+                && matches!(
+                    sent.end,
+                    SendEnd::Saved | SendEnd::Received | SendEnd::Unconfirmed
+                )
+            {
+                report.exec_not_sent += 1;
+            }
         }
         report.cancelled = ledger.stops.halt() == Some(Halt::Cancel);
         report

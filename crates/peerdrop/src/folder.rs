@@ -898,7 +898,7 @@ impl Delivery {
 /// set-user-ID or set-group-ID (v2 §11.4).
 #[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn executable(mode: u32) -> u32 {
-    let mode = mode & 0o777;
+    let mode = mode & 0o666;
     mode | (mode & 0o444) >> 2
 }
 

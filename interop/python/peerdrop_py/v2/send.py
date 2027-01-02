@@ -289,7 +289,7 @@ class Sending:
         self.turns = asyncio.Queue()  # what is to be sent: an item, and its want or one range
         self.pages = None  # of an offer that does not fit one frame
         self.writing = False  # whether a frame of the offer is on its way out
-        self.exec_not_sent = 0  # files that went without their execute bit
+        self.exec_omitted = set()  # ids offered without their execute bit
         self.left_out = []  # links and special files that were not offered, for the person
 
     async def attempt(self, work) -> int:
@@ -329,11 +329,11 @@ class Sending:
     def leave_out(self):
         """What the other peer does not list and a file is the same without: a hint (§11.10) and
         an execute bit, of which the person hears (§11.4)."""
-        for name, field in (capability.X_TEXT_INTENT, "x-text-intent"), (capability.X_EXEC_MODE, "x-exec"):
-            if not self.negotiated.has(name):
-                lost = [i["path"] for i in self.offer["items"] if i.pop(field, None)]
-                if name == capability.X_EXEC_MODE:
-                    self.exec_not_sent = len(lost)
+        if not self.negotiated.has(capability.X_TEXT_INTENT):
+            for item in self.offer["items"]:
+                item.pop("x-text-intent", None)
+        if not self.negotiated.has(capability.X_EXEC_MODE):
+            self.exec_omitted = {i["id"] for i in self.offer["items"] if i.pop("x-exec", None)}
 
     async def prepare(self, link_token):
         """Makes the offer fit for `control`. Nothing was sent yet."""
@@ -994,7 +994,13 @@ class Sending:
         out = {"delivery_id": self.offer["delivery_id"], "items": items, "cancelled": cancelled}
         more: dict = {"resumed": {k: v for k, v in self.resumed.items() if v}}
         more |= {"declined": self.declined, "error": self.error, "number": self.number}
-        more |= {"left_out": self.left_out, "exec_not_sent": self.exec_not_sent}
+        more["left_out"] = self.left_out
+        if self.exec_omitted:
+            more["exec_not_sent"] = sum(
+                i["id"] in self.whole and i["status"] in ("saved", "received", "unconfirmed")
+                for i in items
+                if i["id"] in self.exec_omitted
+            )
         return out | {k: v for k, v in more.items() if v}
 
 

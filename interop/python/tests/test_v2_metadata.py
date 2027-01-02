@@ -45,6 +45,7 @@ def test_links_and_execute_bits_between_two_peers(tmp_path):
             out = await push(p.b, p.link, [src])
             # The link stopped it before its offer (§4.4).
             assert "does not support x-symlink" in out["error"] and not out.get("declined")
+            assert "exec_not_sent" not in out
             assert not (p.home / "in").exists() or not list((p.home / "in").iterdir())
             # An execute bit alone does not: the file goes without it, and the person hears so.
             out = await push(p.b, p.link, [src / "run"])
@@ -117,13 +118,24 @@ def test_a_share_offers_only_what_the_fetcher_lists(tmp_path):
 
 def test_a_sender_leaves_out_what_the_other_peer_does_not_list():
     def left(listed, *items):
-        sending = SimpleNamespace(negotiated=SimpleNamespace(has=lambda name: name in listed), exec_not_sent=0)
-        sending.offer = {"items": [dict(i) for i in items]}
-        Sending.leave_out(sending)  # ty: ignore[invalid-argument-type]
-        return sending.offer["items"], sending.exec_not_sent
+        offer = {"transfer_id": "t", "delivery_id": "d", "items": [dict(i) for i in items]}
+        sending = Sending(SimpleNamespace(_wishes=lambda: None), offer, {}, retry=False)
+        sending.negotiated = SimpleNamespace(has=lambda name: name in listed)
+        sending.leave_out()
+        assert "exec_not_sent" not in sending.report()
+        sending.whole = {i["id"]: True for i in items if i["id"] in ("2", "3")}
+        sending.results = {id: {"status": "saved"} for id in sending.whole}
+        if "4" in sending.items:
+            sending.results["4"] = {"status": "skipped"}
+        return offer["items"], sending.report().get("exec_not_sent", 0)
 
     plain = {k: v for k, v in RUNS.items() if k != "x-exec"}
-    assert left(set(), LINK, RUNS, {**RUNS, "x-exec": False}) == ([LINK, plain, plain], 1)
+    other = {**plain, "id": "3", "path": "other"}
+    skipped = {**plain, "id": "4", "path": "skipped"}
+    assert left(set(), LINK, RUNS, {**other, "x-exec": False}, {**skipped, "x-exec": True}) == (
+        [LINK, plain, other, skipped],
+        1,
+    )
     assert left({capability.X_EXEC_MODE}, RUNS) == ([RUNS], 0)
 
 

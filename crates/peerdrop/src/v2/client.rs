@@ -333,7 +333,7 @@ impl Hub {
     ) -> Result<SendReport, Error> {
         let stream = control.number();
         let paired = self.paired()?;
-        let (offer, pages, exec_not_sent) =
+        let (offer, pages) =
             self.offer(&items, token, options.delivery_id.clone(), stream, hold_id)?;
         self.claim(&offer.transfer_id);
         let canceller = Canceller::default();
@@ -376,7 +376,6 @@ impl Hub {
         let running = unless(&options.cancel, unpaired, &canceller, running);
         let (mut report, path) = running.await;
         report.path = path;
-        report.exec_not_sent = exec_not_sent;
         Ok(report)
     }
 
@@ -392,8 +391,7 @@ impl Hub {
         .await
     }
 
-    /// The offer, where its pages are if it takes more than one frame, and how
-    /// many files go without their execute bit.
+    /// The offer, and where its pages are if it takes more than one frame.
     fn offer(
         &self,
         items: &[Outgoing],
@@ -401,13 +399,13 @@ impl Hub {
         delivery_id: Option<String>,
         stream: u64,
         hold_id: Option<String>,
-    ) -> Result<(Offer, send::Pages, usize), Error> {
+    ) -> Result<(Offer, send::Pages), Error> {
         let invalid = || Error::Invalid("these items can't be offered as they are".into());
         let items = items.iter().map(|outgoing| Item::try_from(&outgoing.item));
         let items = items.collect::<Result<Vec<_>, ()>>();
         let mut offer = Offer::new(new_id(), delivery_id, items.map_err(|()| invalid())?);
         offer.hold_id = hold_id;
-        let exec_not_sent = offer.leave_out(&self.negotiated);
+        offer.leave_out(&self.negotiated);
         if let Some(token) = token {
             offer.auth = Some(self.proof(token, Operation::Offer, stream, &offer.transfer_id)?);
         }
@@ -419,7 +417,7 @@ impl Hub {
             self.negotiated.require(name)?;
         }
         let pages = send::pages(&mut offer, &self.negotiated)?;
-        Ok((offer, pages, exec_not_sent))
+        Ok((offer, pages))
     }
 
     pub(super) fn proof(

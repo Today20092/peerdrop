@@ -280,7 +280,7 @@ def link_target(path: str, target: str, max_path_bytes: int) -> bool:
 
 def executable(mode: int) -> int:
     """The mode of a file that may run: execute where there is read, never set-user-ID (§11.4)."""
-    mode &= 0o777
+    mode &= 0o666
     return mode | (mode & 0o444) >> 2
 
 

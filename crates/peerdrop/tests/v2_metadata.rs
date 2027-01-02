@@ -82,12 +82,34 @@ async fn without_the_capability_a_link_stops_the_send_and_an_execute_bit_is_left
     let offered = receiver.host.offers.lock().unwrap().pop().unwrap();
     assert!(offered.items.iter().all(|i| !i.exec));
 
+    *receiver.host.takes.lock().unwrap() = Some(vec!["plain".into()]);
+    let report = send(&receiver, None, &BOTH, items()).await.unwrap();
+    assert_eq!(end(&report, "run"), SendEnd::Skipped);
+    assert_eq!(report.exec_not_sent, 0);
+    *receiver.host.takes.lock().unwrap() = None;
+
     *receiver.host.metadata.lock().unwrap() = vec![X_EXEC_MODE];
     let report = send(&receiver, None, &BOTH, items()).await.unwrap();
     assert!(report.arrived(), "{report:?}");
     assert_eq!(report.exec_not_sent, 0);
     let offered = receiver.host.offers.lock().unwrap().pop().unwrap();
     assert_eq!(offered.items.iter().filter(|i| i.exec).count(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_execute_bit_on_a_folder_is_invalid_even_without_the_capability() {
+    let receiver = Receiver::start(true).await;
+    let item = Item {
+        id: "d".into(),
+        kind: ItemKind::Dir,
+        path: Some("d".into()),
+        exec: true,
+        ..Item::default()
+    };
+    let folder = Outgoing { item, source: None };
+    let sent = send(&receiver, None, &BOTH, vec![folder]).await;
+    assert!(matches!(sent, Err(Error::Invalid(_))), "{sent:?}");
+    assert!(receiver.host.offers.lock().unwrap().is_empty());
 }
 
 /// Fetches all of what `sharer` shares, and says what the fetcher's app saw.
