@@ -23,6 +23,8 @@ pub struct Told {
     pub life: (u64, u64),
     /// Answers a new order with this error, its status and `Retry-After`.
     pub refuses: Option<(&'static str, u16, &'static str)>,
+    /// `Retry-After` of its advice on when to renew.
+    pub again: &'static str,
     /// From when to when it advises to renew, in Unix seconds, if it does.
     pub window: Option<(u64, u64)>,
     /// Each request as `METHOD /path`.
@@ -77,6 +79,7 @@ impl Ca {
                 target: None,
                 life: (0, 160),
                 refuses: None,
+                again: "21600",
                 window: None,
                 asked: Vec::new(),
                 orders: Vec::new(),
@@ -267,7 +270,8 @@ impl Ca {
                 };
                 let body =
                     json!({ "suggestedWindow": { "start": rfc3339(start), "end": rfc3339(end) } });
-                (200, "Retry-After: 21600\r\n".into(), body.to_string())
+                let after = self.told().again;
+                (200, format!("Retry-After: {after}\r\n"), body.to_string())
             }
             _ => (404, String::new(), "{}".into()),
         }

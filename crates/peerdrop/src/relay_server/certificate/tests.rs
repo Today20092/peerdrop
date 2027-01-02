@@ -261,6 +261,49 @@ async fn it_waits_as_long_as_the_authority_says() {
     assert!(certificate.status().retry_in.unwrap() >= LONGEST - 60);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_huge_wait_in_the_advice_does_no_harm() {
+    let place = Place::new();
+    let certificate = place.open(ADDRESS);
+    let (relay, _) = place.relay(&certificate).await;
+    certificate.obtain().await.unwrap();
+    place.ca.told().window = Some((now(), now()));
+    place.ca.told().again = "18446744073709551615";
+    place.later(81 * HOUR);
+    certificate.obtain().await.unwrap();
+    assert_eq!(place.orders(), 2);
+    relay.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wait_from_a_wrong_clock_is_ignored() {
+    let place = Place::new();
+    place.later(365 * DAY);
+    assert!(place.open(ADDRESS).obtain().await.is_err());
+    place.ahead.store(0, Ordering::Relaxed);
+    let certificate = place.open(ADDRESS);
+    assert_eq!(certificate.status().retry_in, Some(0));
+    let orders = place.orders();
+    assert!(certificate.obtain().await.is_err());
+    assert_eq!(place.orders(), orders + 1);
+    // The next wait is a usual one.
+    assert!((1..=6 * HOUR).contains(&certificate.status().retry_in.unwrap()));
+}
+
+#[tokio::test]
+async fn lets_encrypt_is_asked_over_https_only() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    for authority in [Authority::LetsEncrypt, Authority::LetsEncryptStaging] {
+        let http = Http::new(&authority, Arc::default()).unwrap();
+        let request = http::Request::get(&url).body(BodyWrapper::default());
+        let asked = http.request(request.unwrap());
+        let _ = tokio::time::timeout(Duration::from_secs(2), asked).await;
+        assert!(listener.accept().is_err(), "{authority:?}");
+    }
+}
+
 #[tokio::test]
 async fn an_authority_that_is_away_costs_no_attempt() {
     let place = Place::new();

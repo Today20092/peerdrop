@@ -177,6 +177,15 @@ struct Notes {
     problem: Option<CertificateProblem>,
 }
 
+impl Notes {
+    /// The seconds until the next try. A longer wait than any that is given
+    /// comes from a clock that was wrong, and does not count.
+    fn wait(&self, now: u64) -> u64 {
+        let left = self.next_try.saturating_sub(now);
+        if left > LONGEST { 0 } else { left }
+    }
+}
+
 /// A certificate with its key, and how long it is valid.
 struct Held {
     key: Arc<CertifiedKey>,
@@ -348,7 +357,7 @@ impl AddressCertificate {
         CertificateStatus {
             expires_in: self.valid_for(now),
             problem: notes.problem,
-            retry_in: notes.problem.map(|_| notes.next_try.saturating_sub(now)),
+            retry_in: notes.problem.map(|_| notes.wait(now)),
         }
     }
 
@@ -363,7 +372,7 @@ impl AddressCertificate {
         let now = (self.clock)();
         let notes = self.notes.lock().expect("notes");
         let wanted = self.valid_for(now).is_none() || now >= notes.renew_at.min(notes.ask_at);
-        wanted && now >= notes.next_try
+        wanted && notes.wait(now) == 0
     }
 
     /// Gets the certificate, or a new one when it is time. Call it every
@@ -381,6 +390,7 @@ impl AddressCertificate {
             return problem.map_or(Ok(()), Err);
         }
         let mut notes = self.notes.lock().expect("notes").clone();
+        notes.next_try = 0;
         let wait = Arc::new(AtomicU64::new(0));
         let done = self.work(now, &mut notes, &wait).await;
         if let Err(problem) = done {
@@ -625,6 +635,7 @@ impl Http {
         let client = reqwest::Client::builder()
             .use_preconfigured_tls(tls.client_config(default_provider())?)
             .redirect(reqwest::redirect::Policy::none())
+            .https_only(!matches!(authority, Authority::Other { .. }))
             .timeout(ANSWER)
             .build()
             .map_err(std::io::Error::other)?;
@@ -647,17 +658,22 @@ impl HttpClient for Http {
             let request = http::Request::from_parts(parts, body);
             let request = request.try_into().map_err(|e| Error::Other(Box::new(e)))?;
             let answer = client.execute(request).await;
-            let answer = answer.map_err(|e| Error::Other(Box::new(e)))?;
+            let mut answer = answer.map_err(|e| Error::Other(Box::new(e)))?;
+            let after = answer.headers().get(http::header::RETRY_AFTER);
+            let after: Option<u64> = after.and_then(|text| {
+                let text = text.to_str().ok()?.trim();
+                text.parse().ok().or_else(|| {
+                    let date = httpdate::parse_http_date(text).ok()?;
+                    let left = date.duration_since(std::time::SystemTime::now()).ok()?;
+                    Some(left.as_secs() + 1)
+                })
+            });
+            // instant-acme adds it to the clock, which panics if it is huge.
+            if after.is_some_and(|after| after > LONGEST) {
+                let headers = answer.headers_mut();
+                headers.insert(http::header::RETRY_AFTER, LONGEST.into());
+            }
             if !answer.status().is_success() {
-                let after = answer.headers().get(http::header::RETRY_AFTER);
-                let after = after.and_then(|text| {
-                    let text = text.to_str().ok()?.trim();
-                    text.parse().ok().or_else(|| {
-                        let date = httpdate::parse_http_date(text).ok()?;
-                        let left = date.duration_since(std::time::SystemTime::now()).ok()?;
-                        Some(left.as_secs() + 1)
-                    })
-                });
                 wait.store(after.unwrap_or(0), Ordering::Relaxed);
             }
             Ok(http::Response::<reqwest::Body>::from(answer).into())

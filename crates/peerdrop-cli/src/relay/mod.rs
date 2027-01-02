@@ -246,7 +246,8 @@ impl Settings {
             cert: self.cert.or(saved.cert),
             cert_key: self.cert_key.or(saved.cert_key),
             insecure_http: self.insecure_http || saved.insecure_http,
-            acme_staging: self.acme_staging || saved.acme_staging,
+            // A yes is for the service that this command names.
+            acme_staging: self.acme_staging || (saved.acme_staging && !self.publish_address),
             port: self.port.or(saved.port),
             public_port: self.public_port.or(saved.public_port),
             bind: self.bind.or(saved.bind),
@@ -2466,6 +2467,18 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(moved.over(saved).name, None);
+        let test = Settings {
+            address: Some("203.0.113.7".into()),
+            publish_address: true,
+            acme_staging: true,
+            ..Settings::default()
+        };
+        let real = Settings {
+            acme_staging: false,
+            ..test.clone()
+        };
+        assert!(Settings::default().over(test.clone()).acme_staging);
+        assert!(!real.over(test).acme_staging);
         assert_eq!(Settings::default().limits().total_rate, Some(4 << 20));
     }
 }

@@ -149,7 +149,7 @@ async fn without_a_yes_nothing_is_asked_and_nothing_opens() {
     assert_eq!(reason, "usage");
     for part in [
         "public log for good",
-        "If your address changes at this place, the new one is published too",
+        "If your address changes later at this router, each new one is published for good too",
         "an agent or a script must ask them first",
         r#""needs":["approval"]"#,
         "--publish-address",
@@ -285,12 +285,29 @@ async fn another_or_an_unknown_router_needs_a_new_yes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_newly_identified_router_cannot_inherit_an_earlier_certificate() {
+async fn a_router_that_nobody_can_recognise_gets_no_relay() {
     let place = Place::new().await;
     *place.router.lock().unwrap() = None;
+    // At one such router and then at another, they would look the same.
+    for more in [&["--save"][..], &["--no-port-mapping"]] {
+        let (reason, line) = refused(place.run(&[&YES[..], more].concat())).await;
+        assert_eq!(reason, "new_yes_needed");
+        assert!(line.contains("cannot be recognised"), "{line}");
+        place.is_closed().await;
+    }
+    assert!(!place.file("address-acme").exists());
+    assert_eq!(place.fake.changes(), [""; 0]);
+    assert_eq!(place.requests(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newly_identified_router_cannot_inherit_an_earlier_certificate() {
+    let place = Place::new().await;
     let relay = place.run(&YES);
     place.valid().await;
     place.stop(relay).await;
+    *place.router.lock().unwrap() = None;
+    assert_eq!(refused(place.run(&YES)).await.0, "new_yes_needed");
     *place.router.lock().unwrap() = Some("b");
     place.fake.moves_to(NEW);
     assert_eq!(refused(place.run(&YES)).await.0, "other_address");

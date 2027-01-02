@@ -45,7 +45,7 @@ struct Yes {
     /// The address now. It can change at the same place.
     now: Ipv4Addr,
     /// The router of the place. Never shown.
-    router: Option<String>,
+    router: String,
     /// Whether a certificate was given since.
     issued: bool,
 }
@@ -55,7 +55,8 @@ pub fn question(ip: Ipv4Addr, staging: bool) -> Reply {
     let message = format!(
         "Let's Encrypt can give this relay a certificate for {ip}. The address then stays in a \
          public log for good, and nobody can remove it. Anyone can see that it had a certificate, \
-         and when. If your address changes at this place, the new one is published too. This also \
+         and when. If your address changes later at this router, each new one is published for good \
+         too. This also \
          opens TCP port 443 to the internet, and UDP port 7842 unless you turn address discovery \
          off, and accepts Let's Encrypt's terms: https://letsencrypt.org/repository/. To agree, \
          run the same command again with --publish-address. Only the person whose address it is \
@@ -78,6 +79,17 @@ fn new_yes(why: &str, staging: bool) -> Reply {
          again: `relay run` with the address of this place and --publish-address. An agent or a \
          script must not add that option by itself"
     );
+    let again = publish("IPV4", staging);
+    Reply::fail(Exit::Failed, "new_yes_needed", message).next_with(again, &["IPV4", APPROVAL])
+}
+
+/// Without knowing the router, nothing tells this place from another.
+fn unknown_router(staging: bool) -> Reply {
+    let message = "the router of this place cannot be recognised, so the relay stopped and \
+                   published nothing new. If the router was off, start the relay again when it is \
+                   back: a yes for it still counts. Otherwise this place cannot use \
+                   --publish-address. Bring a certificate with --cert and --cert-key. An agent or \
+                   a script must not add --publish-address by itself";
     let again = publish("IPV4", staging);
     Reply::fail(Exit::Failed, "new_yes_needed", message).next_with(again, &["IPV4", APPROVAL])
 }
@@ -128,8 +140,10 @@ impl Own {
         around: &Around,
     ) -> Result<Self> {
         let (file, folder) = Self::place(files, staging);
+        let Some(here) = ask(&around.router).await else {
+            return Err(unknown_router(staging));
+        };
         peerdrop::owner_only::create_dir(&folder)?;
-        let here = ask(&around.router).await;
         let kept = Self::read(&file).filter(|yes| yes.asked == ip);
         let yes = match kept {
             Some(yes) if yes.router == here => yes,
@@ -192,13 +206,7 @@ impl Own {
                 Reply::fail(Exit::Failed, "other_address", message).next_with(again, &[APPROVAL])
             );
         }
-        let here = ask(&self.router).await;
-        if here.is_none() || here != self.yes.router {
-            return Err(new_yes(
-                "the address changed, and it is not sure that this is still the same router",
-                self.staging,
-            ));
-        }
+        self.still_here().await?;
         let certificate = AddressCertificate::open(outside, self.authority.clone(), &self.folder)?;
         self.certificate = Arc::new(certificate);
         self.yes.now = outside;
@@ -207,12 +215,13 @@ impl Own {
         Ok(true)
     }
 
-    /// Refuses if this computer was carried to another router.
+    /// Refuses if this is another router, or if nobody can tell.
     pub async fn still_here(&self) -> Result<()> {
-        if self.yes.router != ask(&self.router).await {
-            return Err(new_yes("the router no longer matches", self.staging));
+        match ask(&self.router).await {
+            Some(here) if here == self.yes.router => Ok(()),
+            Some(_) => Err(new_yes("the router no longer matches", self.staging)),
+            None => Err(unknown_router(self.staging)),
         }
-        Ok(())
     }
 
     /// Gets the certificate before the relay says that it is ready. Without
