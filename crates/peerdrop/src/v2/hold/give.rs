@@ -660,7 +660,7 @@ impl State {
 
     /// Whether the person refused this file of `sender`, whichever way it came.
     #[cfg(not(target_family = "wasm"))]
-    pub(super) fn has_refused(
+    pub(crate) fn has_refused(
         &self,
         sender: &str,
         delivery_id: &str,

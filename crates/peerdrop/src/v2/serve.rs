@@ -304,6 +304,15 @@ fn note_answer(state: &State, sender: &str, offer: &Offer, yes: bool) -> crate::
         return Ok(());
     };
     let (item, now) = (wire::Item::from(item), crate::now_ms());
+    // Without the lock, as another process may have it for long and an ordinary
+    // offer has nothing to write here.
+    let writes = match yes {
+        true => state.has_refused(sender, offer.delivery(), &item, now)?,
+        false => state.holder_choice(sender)?.is_some(),
+    };
+    if !writes {
+        return Ok(());
+    }
     let _peers = state.alone()?;
     state.note_answer(sender, offer.delivery(), &item, yes, now)
 }
