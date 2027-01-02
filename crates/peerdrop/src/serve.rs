@@ -479,11 +479,10 @@ pub trait Host: Send + Sync + 'static {
         self.digest(items)
     }
 
-    /// A peer accepted what it fetches from a share, before the first byte
-    /// leaves. Keep the [`Canceller`] to let the person pause or cancel it.
-    /// [`shared`](Self::shared) says how it ended. One that only looked, or took
-    /// nothing, comes there alone. A text of a v1 share is given away with the
-    /// offer, so there this comes before the peer accepts.
+    /// A peer accepted these items, before the first file byte leaves. A v1
+    /// offer already carried any text. Keep the [`Canceller`] to let the person
+    /// pause or cancel the transfer. [`shared`](Self::shared) says how it ended.
+    /// One that only looked, or took nothing, comes there alone.
     fn sharing(&self, sharing: Sharing) {
         let _ = sharing;
     }
@@ -1244,7 +1243,7 @@ impl Serving<'_> {
         };
         let canceller = Canceller::default();
         let mut journal = None;
-        let mut begin = || -> Result<(), Error> {
+        let mut begin = |accepted: Option<HashSet<&str>>| -> Result<(), Error> {
             if ways.withdrawn(&state)?.is_some() {
                 canceller.cancel();
                 return Ok(());
@@ -1257,10 +1256,15 @@ impl Serving<'_> {
                     // items out; count its `accept` once that choice matters.
                     reserved.spend(&items)?;
                 }
+            }
+            if let Some(accepted) = accepted {
+                let taken = items
+                    .iter()
+                    .filter(|item| accepted.contains(item.id.as_str()));
                 self.host.sharing(Sharing {
                     peer: self.peer.clone(),
                     delivery_id: delivery.clone(),
-                    items: items.clone(),
+                    items: taken.cloned().collect(),
                     conn: self.conn.clone(),
                     canceller: canceller.clone(),
                 });
@@ -1280,7 +1284,7 @@ impl Serving<'_> {
         }
         if has_text {
             // The offer itself gives the text away (§3.4).
-            begin()?;
+            begin(None)?;
         }
         let never = Cancel::never();
         let resume = self.can(capability::RESUME);
@@ -1298,7 +1302,7 @@ impl Serving<'_> {
                 cancel: canceller.token(),
                 events: events.clone(),
             }
-            .go(begin);
+            .go(|accepted| begin(Some(accepted)));
             let running = follow(self.conn, &events, running);
             tokio::pin!(running);
             tokio::select! {
@@ -1310,11 +1314,14 @@ impl Serving<'_> {
             }
         };
         let report = SendReport { path, ..report? };
-        if let Some(journal) = &mut journal {
+        let noted = if let Some(journal) = &mut journal {
             journal.record.answered |= report.error.is_none();
-            journal.write()?;
-        }
+            journal.write()
+        } else {
+            Ok(())
+        };
         self.host.shared(self.peer.clone(), report);
+        noted?;
         // The sender ends the connection once it has the results (§3.2).
         self.conn.close(0u32.into(), b"");
         Ok(Ok(()))

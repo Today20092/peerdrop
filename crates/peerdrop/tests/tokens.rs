@@ -292,6 +292,45 @@ async fn a_share_is_fetched_once_per_use_and_carried_on_by_its_id() {
 }
 
 #[tokio::test]
+async fn a_v1_share_reports_only_the_selection_even_when_the_last_write_fails() {
+    let receiver = Receiver::start(false).await;
+    let host = &receiver.host;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a"), "album").unwrap();
+    *host.share.lock().unwrap() = vec![dir.path().join("a")];
+    *host.text.lock().unwrap() = Some("a note".into());
+    let token = receiver.token(Grant::Pull("album".into()), Some(1));
+    let link = receiver.link(Mode::Pull, Some(&token)).await;
+    let me = node(None).await;
+    let session = dial(&me, &link).await;
+    let state = Arc::new(State::new(Memory::default()));
+    let to = tempfile::tempdir().unwrap();
+    let folder = Folder::open(to.path(), FolderOptions::default()).unwrap();
+    let choose = async |offer: &Offer, mut items: Vec<Item>| {
+        // The text in the offer already cost a use. Only the final write remains.
+        assert_eq!(host.state.uses(&token.id()).unwrap(), 1);
+        assert!(host.sharing.lock().unwrap().is_empty());
+        host.dead.store(true, Ordering::SeqCst);
+        items.retain(|i| i.kind == ItemKind::File);
+        let to: Box<dyn Destination> = Box::new(folder.delivery(&link.peer, offer.delivery()));
+        Ok((items, to))
+    };
+    let options = FetchOptions::default();
+    let report = session
+        .fetch(&state, link.token.as_ref(), options, choose)
+        .await
+        .unwrap();
+    let taken = host.sharing.lock().unwrap().clone();
+    assert_eq!(taken.len(), 1);
+    assert_eq!(taken[0].path.as_deref(), Some("a"));
+    until("the watch ends", || !host.shared.lock().unwrap().is_empty()).await;
+    assert_eq!(
+        host.shared.lock().unwrap()[0].delivery_id,
+        report.delivery_id
+    );
+}
+
+#[tokio::test]
 async fn a_text_whose_offer_was_lost_is_fetched_again_on_the_same_use() {
     let receiver = Receiver::start(false).await;
     let dir = tempfile::tempdir().unwrap();
