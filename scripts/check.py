@@ -122,8 +122,13 @@ def told(lines):
         pytests = r"[/\\]site-packages[/\\](_pytest|pluggy|xdist|execnet)[/\\]|Binary file .*/python"
         rest = [line for line in lines[hung[0] :] if not re.search(pytests, line)]
         return rest if len(rest) < 400 else rest[:340] + ["..."] + rest[-60:]
-    panics = [n for n, line in enumerate(lines) if "panicked at" in line][:5]
-    return [line for n in panics for line in lines[n : n + 8]] + lines[-60:]
+    # Each place and message once: a test may cause the same panic many times on purpose, before the one that fails it (#609).
+    panics = {}
+    for n, line in enumerate(lines):
+        if "panicked at" in line:
+            panics.setdefault((line.split("panicked at")[1], *lines[n + 1 : n + 2]), n)
+    shown = {m for n in list(panics.values())[:20] for m in range(n, min(n + 8, len(lines)))}
+    return [lines[n] for n in sorted(shown)] + lines[-60:]
 
 
 def output(*command, cwd=ROOT):

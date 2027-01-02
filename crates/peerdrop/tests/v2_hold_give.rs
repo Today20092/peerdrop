@@ -235,11 +235,27 @@ impl Host for App {
     }
 }
 
+async fn endpoint(seed: u8) -> Endpoint {
+    Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .portmapper_config(PortmapperConfig::Disabled)
+        .clear_ip_transports()
+        .bind_addr("127.0.0.1:0")
+        .unwrap()
+        .secret_key(key(seed))
+        .alpns(vec![v2::ALPN.to_vec()])
+        .bind()
+        .await
+        .unwrap()
+}
+
 /// One process of a device. Its records stay in `home`.
 struct Device {
     seed: u8,
     home: tempfile::TempDir,
     endpoint: Endpoint,
+    /// One for each connection that it made.
+    dialled: Mutex<Vec<Endpoint>>,
     app: Arc<App>,
     dead: Arc<AtomicBool>,
     serving: tokio::task::JoinHandle<()>,
@@ -262,17 +278,7 @@ impl Device {
         holding: bool,
         fault: Option<Fault>,
     ) -> Self {
-        let endpoint = Endpoint::builder(presets::Minimal)
-            .relay_mode(RelayMode::Disabled)
-            .portmapper_config(PortmapperConfig::Disabled)
-            .clear_ip_transports()
-            .bind_addr("127.0.0.1:0")
-            .unwrap()
-            .secret_key(key(seed))
-            .alpns(vec![v2::ALPN.to_vec()])
-            .bind()
-            .await
-            .unwrap();
+        let endpoint = endpoint(seed).await;
         let (state, dead, _) = mortal_state_in(store, fault, Arc::default(), Arc::default());
         let app = Arc::new(App {
             state: Arc::new(state),
@@ -301,16 +307,24 @@ impl Device {
             seed,
             home,
             endpoint,
+            dialled: Mutex::default(),
             app,
             dead,
             serving,
         }
     }
 
+    async fn close(&self) {
+        let dialled = std::mem::take(&mut *self.dialled.lock().unwrap());
+        for endpoint in dialled.iter().chain([&self.endpoint]) {
+            endpoint.close().await;
+        }
+    }
+
     /// The same device after its process died.
     async fn restart(self, fault: Option<Fault>) -> Self {
         self.serving.abort();
-        self.endpoint.close().await;
+        self.close().await;
         // Its tasks run on here, and would write to the same home.
         self.dead.store(true, Ordering::SeqCst);
         Self::on(self.home, self.seed, true, fault).await
@@ -334,7 +348,11 @@ impl Device {
 
     async fn meet_at(&self, seed: u8, at: std::net::SocketAddr) -> Persistent {
         let addr = EndpointAddr::new(key(seed).public()).with_ip_addr(at);
-        let conn = self.endpoint.connect(addr, v2::ALPN).await.unwrap();
+        // An endpoint also dials the address that a peer had before it restarted. Another device
+        // may have that port by now, and answers with its own key. A new one knows no old address (#609).
+        let from = endpoint(self.seed).await;
+        let conn = from.connect(addr, v2::ALPN).await.unwrap();
+        self.dialled.lock().unwrap().push(from);
         let listed: Vec<_> = self.app.experiments.iter().map(String::as_str).collect();
         let me = profile();
         let session = Session::open_with(conn, id(self.seed), Some(&me), &listed);
@@ -1237,7 +1255,7 @@ async fn a_recipient_gets_a_file_while_its_sender_is_away() {
         let bytes = content(len);
         let (r, s, h, hold_id) = a_held_file(&bytes).await;
         s.serving.abort();
-        s.endpoint.close().await;
+        s.close().await;
         let (r, h) = (r.restart(None).await, h.restart(None).await);
         assert_eq!(
             h.state().held_for(&id(R)).unwrap(),
