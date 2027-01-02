@@ -4,7 +4,7 @@
     {
       "kind": "new",
       "title": "Try direct file transfers with AlterSend in a Rust app",
-      "detail": "Build the unreleased peerdrop-altersend crate from source to send or receive files with a 64-character code. Both directions worked with AlterSend 2.2.0’s transfer code on Linux. The released apps are still untested. Transfers need a direct connection.",
+      "detail": "Build the unreleased peerdrop-altersend crate from source to send or receive files with a 64-character code. Both directions worked with AlterSend 2.2.0’s transfer code on Linux. Receiving between two home networks can fail for now, and the released apps are still untested. Transfers need a direct connection.",
       "href": "/docs/packages"
     }
   ]
