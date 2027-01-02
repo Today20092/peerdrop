@@ -403,7 +403,9 @@ impl Nearby {
     }
 
     /// Who is here now, and who comes and goes, until the next
-    /// [`refresh`](Self::refresh).
+    /// [`refresh`](Self::refresh). Read it as slowly as you like: of what you
+    /// have not read, only the newest for each peer is kept, and nothing for one
+    /// that came and left.
     pub async fn watch(&self) -> BoxStream<Sighting> {
         let events = self.shared.mdns().0.subscribe().await;
         Box::pin(events.map(sighting))
