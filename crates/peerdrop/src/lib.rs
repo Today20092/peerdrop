@@ -78,7 +78,7 @@ pub use parts::{Opened, PartReader, PartWriter, Stored};
 pub use private::{Lookup, Private};
 pub use receive::{Destination, ItemWriter, ReceiveReport, Received};
 pub use send::{Outgoing, SendEnd, SendReport, Sent, Source, SourceReader};
-pub use serve::{Accepted, Host, Incoming, Server};
+pub use serve::{Accepted, Host, Incoming, Server, Sharing};
 #[cfg(not(target_family = "wasm"))]
 pub use source::{Keep, LeftOut, Paths, Why, from_paths, from_reader, from_text};
 

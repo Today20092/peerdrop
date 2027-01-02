@@ -776,6 +776,8 @@ peerdrop pause ID
 peerdrop cancel ID --item photos/large.mov
 ```
 
+On the side that runs `serve`, take the `id` from its `receiving` or `sharing` line. When several devices fetch one share, each fetch has its own `sharing` line with its own `id` and `peer`, and only the one you name stops. The device that fetches knows its transfer by another `id`, the one its own command printed. A receiver in the background prints no lines, so there you can't look up a running fetch. `peerdrop token revoke` ends every fetch of that token.
+
 `pause` keeps what arrived. `peerdrop retry ID`, on the device that started the transfer, goes on from there. `cancel` is final. Both stop the whole transfer, or only the files you name with `--item`. A transfer over version 1 can only be cancelled as a whole.
 
 A reply of `"cancelled": true` or `"paused": true` means the running transfer accepted the request. With `--item`, the `items` list repeats the names you gave. **Check the transfer's final reply** to see what stopped. A file that already has its final name or is getting it stays saved.

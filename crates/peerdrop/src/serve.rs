@@ -160,6 +160,22 @@ pub(crate) async fn find_late_path(
     }
 }
 
+/// A share that another peer fetches from now on.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Sharing {
+    /// The peer that fetches, as the transport proved it.
+    pub peer: String,
+    pub delivery_id: String,
+    /// The items it takes.
+    pub items: Vec<Item>,
+    /// The connection, for where the peer is and what it speaks.
+    pub conn: Connection,
+    /// Stops this transfer, or some of its items, and no other fetch of the
+    /// same share.
+    pub canceller: Canceller,
+}
+
 /// A host's yes to an offer.
 #[non_exhaustive]
 pub struct Accepted {
@@ -461,6 +477,15 @@ pub trait Host: Send + Sync + 'static {
     fn digest_again(&self, items: Vec<Outgoing>, within: Duration) -> BoxFuture<Vec<Outgoing>> {
         let _ = within;
         self.digest(items)
+    }
+
+    /// A peer accepted what it fetches from a share, before the first byte
+    /// leaves. Keep the [`Canceller`] to let the person pause or cancel it.
+    /// [`shared`](Self::shared) says how it ended. One that only looked, or took
+    /// nothing, comes there alone. A text of a v1 share is given away with the
+    /// offer, so there this comes before the peer accepts.
+    fn sharing(&self, sharing: Sharing) {
+        let _ = sharing;
     }
 
     /// A share was fetched, or not.
@@ -1232,6 +1257,13 @@ impl Serving<'_> {
                     // items out; count its `accept` once that choice matters.
                     reserved.spend(&items)?;
                 }
+                self.host.sharing(Sharing {
+                    peer: self.peer.clone(),
+                    delivery_id: delivery.clone(),
+                    items: items.clone(),
+                    conn: self.conn.clone(),
+                    canceller: canceller.clone(),
+                });
             }
             Ok(())
         };

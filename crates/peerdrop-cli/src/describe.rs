@@ -150,7 +150,7 @@ const FACTS: &[Facts] = &[
             ("claims", "asked: what the sender calls itself. Not proven"),
             (
                 "items",
-                "asked, accepted_by_grant and receiving: how many. received and shared: how they ended. A whole file sent without a receipt stays unconfirmed even after a cancel",
+                "asked, accepted_by_grant, receiving and sharing: how many. received and shared: how they ended. A whole file sent without a receipt stays unconfirmed even after a cancel",
             ),
             (
                 "bytes",
@@ -162,7 +162,7 @@ const FACTS: &[Facts] = &[
             ),
             (
                 "names",
-                "asked, accepted_by_grant and receiving: the first names",
+                "asked, accepted_by_grant, receiving and sharing: the first names",
             ),
             ("into", "asked, accepted_by_grant and receiving: the folder"),
             ("token", "asked: the id of the token it came with"),
@@ -887,6 +887,7 @@ const STREAMS: [(&str, &[&str]); 7] = [
             "accepted_by_grant",
             "receiving",
             "received",
+            "sharing",
             "shared",
             "stopped",
         ],
