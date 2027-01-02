@@ -1,0 +1,11 @@
+{
+  "date": "2027-01-02",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Stop a device that is fetching your files",
+      "detail": "When you share files with the command, you can now pause or cancel one device's download from your side. Others that fetch the same share go on. Before, the command said that it knew no such transfer, and the download ran to its end.",
+      "href": "/docs/commands#pause-or-cancel"
+    }
+  ]
+}
