@@ -361,6 +361,16 @@ earlier files (§9.6) is off.
 and nothing that exists changes. What of it becomes stable is the
 owner's decision.
 
+**After a pairing**, an app can ask once, "Is this your own device, and may its files arrive
+without asking each time?" Pairing alone gives no grant ([G1](#g1-what-a-grant-is)).
+
+1. Ask when the pairing is stored, at `Host::paired` or when `Pairing::confirm` succeeds. Don't store
+   the answer or guess from the device name.
+2. Only after a clear yes to both, ask for the folder, expiry and whether to allow files only on
+   the local network or from anywhere.
+3. Show the whole grant, with the four warnings of [G8](#g8-the-route) for "from anywhere". Only the
+   yes to this makes it, with `State::grant_receiving` or `State::grant_receiving_on`.
+
 ## Who can do what
 
 | Who | New with grants |
