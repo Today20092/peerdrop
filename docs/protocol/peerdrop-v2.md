@@ -1335,7 +1335,7 @@ Two experiments that carry more than the bytes of a file. Each is separate, and 
 **When a receiver applies them.** Only when all three hold:
 
 1. The capability is negotiated, so its person turned it on. A peer that listed it only to send, and then takes offers on the same connection (§4.2), applies only what it would list as a receiver.
-2. The person said yes to this offer, or the offer is one that needs no question (a paired peer, a token with `auto_accept`). An app that asks shows that the offer holds links or programs.
+2. The person said yes to this offer, or the offer is one that needs no question, such as one that proved a token with `auto_accept`. A paired peer's offer needs one (§11.3), and a receive grant (§11.13) never covers a link, or an execute bit that the receiver would apply. An app that asks shows that the offer holds links or programs.
 3. If the offer proved a token, the token permits this experiment. A token permits none unless its issuer named it at creation.
 
 Otherwise a link is left out of `accept` and its result is `"skipped"`, and a file with `x-exec` is saved without the bit.
