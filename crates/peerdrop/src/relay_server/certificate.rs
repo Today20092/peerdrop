@@ -157,6 +157,9 @@ impl From<Error> for CertificateProblem {
 pub struct CertificateStatus {
     /// Seconds until it ends. `None`: there is none that is valid now.
     pub expires_in: Option<u64>,
+    /// Seconds until the one that is there becomes valid. The clock of this
+    /// computer is then most likely behind.
+    pub starts_in: Option<u64>,
     /// What went wrong the last time, if nothing went right since.
     pub problem: Option<CertificateProblem>,
     /// Seconds until the next attempt is allowed, after a problem.
@@ -354,8 +357,12 @@ impl AddressCertificate {
     pub fn status(&self) -> CertificateStatus {
         let now = (self.clock)();
         let notes = self.notes.lock().expect("notes");
+        let held = self.tls.live.held.read().expect("certificate");
+        let from = held.as_ref().map(|held| held.from);
+        drop(held);
         CertificateStatus {
             expires_in: self.valid_for(now),
+            starts_in: from.filter(|from| *from > now).map(|from| from - now),
             problem: notes.problem,
             retry_in: notes.problem.map(|_| notes.wait(now)),
         }

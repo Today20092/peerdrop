@@ -14,6 +14,9 @@ use super::router::Route;
 use super::{Files, RENEW_EVERY};
 use crate::reply::{APPROVAL, Exit, Reply, Result};
 
+/// Prints one line for one event.
+type Say = Arc<dyn Fn(&str, &Reply) + Send + Sync>;
+
 /// What a relay finds around it. Only tests have another one.
 pub struct Around {
     /// In place of Let's Encrypt.
@@ -24,6 +27,8 @@ pub struct Around {
     pub router: Arc<dyn Fn() -> Option<String> + Send + Sync>,
     /// How often the router is asked again, in seconds.
     pub renew_every: u64,
+    /// How it tells an event.
+    pub say: Say,
 }
 
 impl Default for Around {
@@ -33,6 +38,7 @@ impl Default for Around {
             route: None,
             router: Arc::new(router),
             renew_every: RENEW_EVERY,
+            say: Arc::new(crate::serve::say),
         }
     }
 }
@@ -236,13 +242,7 @@ impl Own {
         }
         // A crash can leave a good certificate and still the note of a failure.
         if self.certificate.status().expires_in.is_none() {
-            return Err(match got {
-                Err(problem) => self.failed(problem),
-                Ok(()) => self.failed(CertificateProblem::Refused).with(
-                    "message",
-                    "the certificate is not valid at this computer's time. Check the clock",
-                ),
-            });
+            return Err(self.failed(got.err().unwrap_or(CertificateProblem::Refused)));
         }
         self.yes.issued = true;
         self.save()
@@ -263,11 +263,16 @@ impl Own {
             }
             _ => "Let's Encrypt refused the certificate",
         };
-        let wait = self.certificate.status().retry_in.unwrap_or(0);
-        let message = format!(
-            "{why}. The relay stopped and its ports are closed. Before {wait} seconds have \
-             passed, `relay run` asks for nothing, as Let's Encrypt limits the attempts"
-        );
+        let status = self.certificate.status();
+        let wait = status.retry_in.unwrap_or(0);
+        let message = if status.starts_in.is_some() {
+            "the certificate is not valid at this computer's time. Check the clock".into()
+        } else {
+            format!(
+                "{why}. The relay stopped and its ports are closed. Before {wait} seconds have \
+                 passed, `relay run` asks for nothing, as Let's Encrypt limits the attempts"
+            )
+        };
         Reply::fail(Exit::Failed, "certificate_failed", message)
             .with("problem", problem.word())
             .with("retry_in_s", wait)

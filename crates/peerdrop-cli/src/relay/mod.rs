@@ -42,7 +42,9 @@ const RENEW_EVERY: u64 = router::LEASE as u64 / 2;
 /// How often the running relay writes down what it carried, in seconds.
 const NOTE_EVERY: u64 = 5;
 /// How long the router has to take out all entries of a relay that stops. With
-/// a renewal that runs just then, it fits in the wait of `relay stop`.
+/// a renewal that hangs just then, 5 seconds, it fits in the wait of `relay
+/// stop`. It does not if the router renews slowly and then hangs when it is
+/// asked for its address outside.
 const CLOSING: Duration = Duration::from_millis(5500);
 /// A note older than this is of a relay that no longer runs, in seconds.
 const STALE: u64 = 30;
@@ -1152,8 +1154,9 @@ impl Round<'_> {
                 }
                 if let Some(own) = own.as_mut() {
                     let outside = match &tcp {
-                        Some(mapping) => mapping.outside().await,
-                        None => None,
+                        // A router that did not renew may hang here too.
+                        Some(mapping) if mapped == "router" => mapping.outside().await,
+                        _ => None,
                     };
                     if let Some(outside) = outside {
                         match own.found(outside).await {
@@ -1166,6 +1169,7 @@ impl Round<'_> {
             }
             // While the cap is used up, the check of Let's Encrypt cannot come in.
             let open = running.relay.usage().open();
+            let mut runs = None;
             if (own.is_none() || open)
                 && let Some(mut line) = ready.take()
             {
@@ -1180,7 +1184,7 @@ impl Round<'_> {
                     }
                     line["certificate"] = own.shown();
                 }
-                crate::serve::say(self.event, &Reply::ok(line).next(next));
+                runs = Some(Reply::ok(line).next(next));
             } else if open
                 && let Some(own) = own.as_ref()
                 && own.certificate.is_due()
@@ -1225,6 +1229,10 @@ impl Round<'_> {
                 "group_directory": settings.rendezvous_access.is_some(),
                 "hints": running.relay.hints(),
             }));
+            // Whoever reads this line may ask for the status at once.
+            if let Some(line) = runs {
+                (around.say)(self.event, &line);
+            }
             if settings.announce && now >= next_round {
                 let took = running.book.announce(seed).await;
                 // Until somebody took the entry, try again soon.

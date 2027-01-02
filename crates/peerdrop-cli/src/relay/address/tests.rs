@@ -40,6 +40,8 @@ struct Place {
     ports: Arc<Mutex<Option<(u16, u16)>>>,
     /// Seconds between two looks at the router.
     renew_every: u64,
+    /// The events it told, and whether the status was there by then.
+    said: Arc<Mutex<Vec<(String, bool)>>>,
 }
 
 type Ended = tokio::task::JoinHandle<Result<Reply>>;
@@ -59,6 +61,7 @@ impl Place {
             discovers: false,
             ports: Arc::default(),
             renew_every: 1,
+            said: Arc::default(),
         }
     }
 
@@ -73,6 +76,7 @@ impl Place {
             unreachable!()
         };
         let (router, fake, ca) = (self.router.clone(), self.fake.clone(), self.ca.clone());
+        let (said, note) = (self.said.clone(), self.file("status.json"));
         let (discovers, ports) = (self.discovers, self.ports.clone());
         let around = Around {
             authority: Some(Authority::Other {
@@ -91,6 +95,9 @@ impl Place {
                 router.lock().unwrap().map(str::to_owned)
             }),
             renew_every: self.renew_every,
+            say: Arc::new(move |event, _| {
+                said.lock().unwrap().push((event.to_owned(), note.exists()));
+            }),
         };
         let home = self.dir.path().to_owned();
         tokio::spawn(async move {
@@ -260,6 +267,8 @@ async fn a_new_address_at_the_same_router_gets_a_certificate() {
     assert_eq!(place.orders(), [ADDRESS, NEW]);
     assert_ne!(place.shown(NEW).await.unwrap(), first);
     place.stop(relay).await;
+    let told = [("ready".to_owned(), true), ("moved".to_owned(), true)];
+    assert_eq!(*place.said.lock().unwrap(), told, "the status comes first");
     // The next run knows the new address. It can also change in between.
     let relay = place.run(&[]);
     place.valid().await;
@@ -429,6 +438,21 @@ async fn address_discovery_shows_the_certificate_and_ends_with_the_relay() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_router_that_hangs_in_a_renewal_does_not_outlast_relay_stop() {
+    let mut place = Place::new().await;
+    place.discovers = true;
+    let relay = place.run(&YES);
+    place.valid().await;
+    place.fake.hangs();
+    while place.fake.left_open() == 0 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let stopped = Files(place.file("")).stop().await.unwrap();
+    assert_eq!(stopped, (true, true));
+    relay.await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_first_certificate_that_fails_closes_both_ports() {
     let mut place = Place::new().await;
     place.discovers = true;
@@ -459,8 +483,9 @@ async fn a_renewal_asks_nothing_behind_another_or_an_unknown_router() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_crash_after_the_first_certificate_orders_no_second_one() {
     // What a crash left: the certificate, and the yes without `issued`. If it
-    // came earlier, also the note from before the order.
-    for earlier in [false, true] {
+    // came earlier, also the note from before the order. With a clock that is
+    // far behind, its wait does not count.
+    for wait in [None, Some(3600), Some(3600 * 24 * 365)] {
         let place = Place::new().await;
         let relay = place.run(&[&YES[..], &["--save"]].concat());
         place.valid().await;
@@ -474,9 +499,11 @@ async fn a_crash_after_the_first_certificate_orders_no_second_one() {
             let before = text.replace(r#""issued":true"#, r#""issued":false"#);
             assert_ne!(before, text);
             std::fs::write(&yes, before).unwrap();
-            if earlier {
-                let note =
-                    json!({"failures": 1, "next_try": acme::now() + 3600, "problem": "refused"});
+            if let Some(wait) = wait {
+                let next = acme::now() + wait;
+                let note = json!({
+                    "failures": 1, "next_try": next, "ask_at": next, "problem": "refused"
+                });
                 std::fs::write(folder.join(format!("{ADDRESS}.json")), note.to_string()).unwrap();
             }
         };
@@ -496,9 +523,7 @@ async fn a_crash_after_the_first_certificate_orders_no_second_one() {
         std::fs::write(&path, key.serialize_pem() + &future.pem()).unwrap();
         let (reason, line) = refused(place.run(&[])).await;
         assert_eq!(reason, "certificate_failed");
-        if !earlier {
-            assert!(line.contains("clock"), "{line}");
-        }
+        assert!(line.contains("Check the clock"), "{line}");
         assert_eq!(place.fake.entries(), []);
         std::fs::write(path, saved).unwrap();
         let relay = place.run(&[]);

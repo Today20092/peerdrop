@@ -4,7 +4,7 @@
     {
       "kind": "fixed",
       "title": "A stopped relay closes its ports at the router",
-      "detail": "When you stopped a relay, one of its two port rules could stay in the router for up to an hour, or for good on some routers. Now the relay removes both. If yours ran with 0.3.3 or earlier, look in the router for rules named \"peerdrop relay\". Tested with a simulated router, not yet with a real one.",
+      "detail": "When you stopped a relay, one of its two port rules could stay in the router for up to an hour, or for good on some routers. Now a relay that stops removes both, if the router answers in time. After a crash, a rule can still stay. If yours ran with 0.3.3 or earlier, look in the router for rules named \"peerdrop relay\". Tested with a simulated router, not yet with a real one.",
       "href": "/docs/commands#run-a-relay-for-others"
     }
   ]

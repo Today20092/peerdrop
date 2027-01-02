@@ -12,9 +12,10 @@ use igd_next::{
     AddPortError, GetGenericPortMappingEntryError as EntryError, PortMappingProtocol, RequestError,
     SearchOptions,
 };
+use tokio::sync::OwnedMutexGuard;
 
-/// How long the router has for everything that one opening, renewal or
-/// closing asks of it.
+/// How long the router has for everything that one renewal or closing asks of
+/// it. An opening has it twice: to find the router, and for the rule.
 const ANSWER: Duration = Duration::from_secs(5);
 /// How long the router keeps an entry that nobody renews, in seconds.
 pub const LEASE: u32 = 3600;
@@ -90,8 +91,7 @@ impl Route {
         outside: u16,
         inside: u16,
     ) -> Result<(Opened, Ipv4Addr), Why> {
-        let mut opened = None;
-        let asked = tokio::time::timeout(ANSWER, async {
+        let found = tokio::time::timeout(ANSWER, async {
             let gateway = self.gateway().await?;
             let Ok(IpAddr::V4(ip)) = gateway.get_external_ip().await else {
                 return Err(Why::Closed);
@@ -99,28 +99,29 @@ impl Route {
             if !super::list::public(ip.into()) {
                 return Err(Why::Shared);
             }
-            let opened = opened.insert(Opened {
-                gateway,
-                entries: self.entries.clone(),
-                protocol,
-                outside,
-                here: (self.here, inside).into(),
-                made: false,
-                name: Some(NAME.into()),
-            });
-            opened.hold().await?;
-            Ok(ip)
+            Ok((gateway, ip))
         });
-        let asked = asked.await.unwrap_or(Err(Why::Closed));
-        match (asked, opened) {
-            (Ok(ip), Some(opened)) => Ok((opened, ip)),
-            (Err(Why::Taken), _) => Err(Why::Taken),
-            (Err(why), Some(opened)) => {
-                opened.close().await;
+        let (gateway, ip) = found.await.unwrap_or(Err(Why::Closed))?;
+        let mut opened = Opened {
+            gateway,
+            entries: self.entries.clone(),
+            protocol,
+            outside,
+            here: (self.here, inside).into(),
+            made: false,
+            name: Some(NAME.into()),
+        };
+        // The time starts when it is this port's turn.
+        let turn = self.entries.clone().lock_owned().await;
+        let held = tokio::time::timeout(ANSWER, opened.hold(turn)).await;
+        match held.unwrap_or(Err(Why::Closed)) {
+            Ok(()) => Ok((opened, ip)),
+            Err(why) => {
+                if why != Why::Taken {
+                    opened.close().await;
+                }
                 Err(why)
             }
-            (Err(why), None) => Err(why),
-            (Ok(_), None) => Err(Why::Closed),
         }
     }
 }
@@ -197,8 +198,7 @@ impl Opened {
         Err(Why::Closed)
     }
 
-    async fn hold(&mut self) -> Result<(), Why> {
-        let entries = self.entries.clone().lock_owned().await;
+    async fn hold(&mut self, entries: OwnedMutexGuard<()>) -> Result<(), Why> {
         let new = match self.holder(false).await? {
             Holder::Other | Holder::Renamed(_) => return Err(Why::Taken),
             Holder::Us(0) => return Ok(()),
@@ -246,7 +246,11 @@ impl Opened {
         if !self.still_here() {
             return Err(Why::Closed);
         }
-        let held = tokio::time::timeout(ANSWER, self.hold()).await;
+        let held = tokio::time::timeout(ANSWER, async {
+            let turn = self.entries.clone().lock_owned().await;
+            self.hold(turn).await
+        })
+        .await;
         held.unwrap_or(Err(Why::Closed))
     }
 
@@ -264,8 +268,9 @@ impl Opened {
         if !self.made || !self.still_here() {
             return;
         }
+        // A removal that hangs before this one takes none of its time.
+        let _turn = self.entries.clone().lock_owned().await;
         let _ = tokio::time::timeout(ANSWER, async {
-            let _entries = self.entries.clone().lock_owned().await;
             if let Ok(Holder::Us(_)) = self.holder(false).await {
                 let _ = self.gateway.remove_port(self.protocol, self.outside).await;
             }
@@ -333,6 +338,10 @@ pub(super) mod tests {
         changes: Vec<&'static str>,
         /// Keeps the entry of this protocol: says so, or never answers.
         clings: Option<(&'static str, bool)>,
+        /// How long it takes to tell one entry.
+        slow: Duration,
+        /// Once it is set, no request gets an answer. Counts them.
+        hangs: Option<usize>,
     }
 
     /// A router on this computer.
@@ -371,6 +380,8 @@ pub(super) mod tests {
                     tells_entries: true,
                     changes: Vec::new(),
                     clings: None,
+                    slow: Duration::ZERO,
+                    hangs: None,
                 })),
                 ssdp: ssdp.local_addr().unwrap(),
             };
@@ -414,7 +425,17 @@ pub(super) mod tests {
                     wait.wait().await;
                 }
             }
-            let clings = self.told.lock().unwrap().clings;
+            let (clings, slow, hangs) = {
+                let mut told = self.told.lock().unwrap();
+                told.hangs = told.hangs.map(|asked| asked + 1);
+                (told.clings, told.slow, told.hangs.is_some())
+            };
+            if hangs {
+                return std::future::pending().await;
+            }
+            if asked.contains("#GetGenericPortMappingEntry") {
+                tokio::time::sleep(slow).await;
+            }
             if asked.contains("#DeletePortMapping")
                 && clings.is_some_and(|(kind, says)| !says && field(&asked, "NewProtocol") == kind)
             {
@@ -544,6 +565,16 @@ pub(super) mod tests {
             self.told.lock().unwrap().ip = ip;
         }
 
+        /// From now on it takes requests and answers none.
+        pub(in crate::relay) fn hangs(&self) {
+            self.told.lock().unwrap().hangs = Some(0);
+        }
+
+        /// How many requests it left without an answer.
+        pub(in crate::relay) fn left_open(&self) -> usize {
+            self.told.lock().unwrap().hangs.unwrap_or(0)
+        }
+
         pub(in crate::relay) fn route(&self) -> Route {
             Route {
                 router: self.ssdp,
@@ -621,6 +652,30 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn a_removal_that_hangs_takes_no_time_from_the_other_one() {
+        let fake = Fake::new(vec![]).await;
+        let route = fake.route();
+        let (tcp, _) = route.open(TCP, 443, 7443).await.unwrap();
+        let (udp, _) = route.open(UDP, 7842, 7842).await.unwrap();
+        fake.told.lock().unwrap().clings = Some(("TCP", false));
+        // The first one gets the first turn.
+        tokio::join!(tcp.close(), udp.close());
+        assert!(fake.inside("TCP").is_some() && fake.inside("UDP").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_slow_router_opens_both_ports() {
+        let fake = Fake::new(vec![entry(80, OTHER, 0)]).await;
+        // It tells 4 entries for the first port and 6 for the second: less
+        // than 5 seconds for each, and more for both.
+        fake.told.lock().unwrap().slow = Duration::from_millis(650);
+        let route = fake.route();
+        let (tcp, udp) = tokio::join!(route.open(TCP, 443, 7443), route.open(UDP, 7842, 7842));
+        assert_eq!((tcp.err(), udp.err()), (None, None));
+        assert_eq!(fake.entries().len(), 3);
+    }
+
+    #[tokio::test]
     async fn rejected_rules_are_removed_before_the_next_is_added() {
         let fake = Fake::new(vec![]).await;
         let route = fake.route();
@@ -648,8 +703,9 @@ pub(super) mod tests {
     async fn an_entry_that_stays_does_not_keep_the_other_one() {
         for says in [true, false] {
             let fake = Fake::new(vec![]).await;
-            let (tcp, _) = fake.route().open(TCP, 443, 7443).await.unwrap();
-            let (udp, _) = fake.route().open(UDP, 7842, 7842).await.unwrap();
+            let route = fake.route();
+            let (tcp, _) = route.open(TCP, 443, 7443).await.unwrap();
+            let (udp, _) = route.open(UDP, 7842, 7842).await.unwrap();
             fake.told.lock().unwrap().clings = Some(("TCP", says));
             let start = std::time::Instant::now();
             close([Mapping::Chosen(tcp.into()), Mapping::Chosen(udp.into())]).await;
