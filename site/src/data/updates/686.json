@@ -1,0 +1,11 @@
+{
+  "date": "2027-01-02",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "A relay waits for your router",
+      "detail": "If your router is off, or your computer wakes up before Wi-Fi is back, a relay with its own certificate for your address now waits. It closes its port and starts again by itself when the same router answers. At another router it still stops and needs your yes. Tested with a simulated router, not yet with a real one.",
+      "href": "/docs/commands#a-certificate-without-a-domain"
+    }
+  ]
+}
