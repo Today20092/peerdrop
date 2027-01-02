@@ -418,7 +418,8 @@ impl Strangers {
     /// Counts `bytes` that `address` reserved.
     fn charge(&mut self, address: Option<IpAddr>, bytes: u64, now_ms: u64) {
         if !self.day.contains_key(&address) && self.day.len() >= ADDRESSES {
-            let least = self.day.iter();
+            // One address must not clear what all unknown ones used.
+            let least = self.day.iter().filter(|(address, _)| address.is_some());
             let least = least.min_by_key(|(_, (start, used))| (is_today(*start, now_ms), *used));
             if let Some(least) = least.map(|(address, _)| *address) {
                 self.day.remove(&least);
