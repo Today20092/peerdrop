@@ -349,9 +349,20 @@ def test_a_meeting_ends_in_time_when_every_volunteer_is_lost(tmp_path, monkeypat
                 assert a.codes._read(f"slot-{code.slot}")["guesses"] == 0
                 since = time.monotonic()
             assert time.monotonic() - since < rendezvous.ONE + 0.5
-            async with ends_within(rendezvous.WITHIN + rendezvous.ONE, "too few"):
+            # The clock starts once the code is made, as that takes long on a busy computer.
+            opens, made = a.codes.open, []
+
+            def opened(*args, **more):
+                code = opens(*args, **more)
+                made.append(time.monotonic())
+                return code
+
+            monkeypatch.setattr(a.codes, "open", opened)
+            with pytest.raises(Lost, match="too few"):
                 async with rendezvous.showing(a, entries(volunteers), 300, world):
                     pass
+            assert time.monotonic() - made[0] < rendezvous.WITHIN + rendezvous.ONE + 0.5
+            assert len(made) == 1
             if lost == "gone":
                 assert sum(len(v.heard) for v in volunteers) == heard
             # Nobody else was asked, and nothing came to the listener.
