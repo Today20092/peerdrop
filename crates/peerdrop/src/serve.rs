@@ -228,6 +228,13 @@ pub trait Host: Send + Sync + 'static {
 
     /// Answers an offer. Dropped when the sender gives up meanwhile. A token
     /// whose policy is `Ask` still needs a person's yes.
+    ///
+    /// Return [`DeclineReason::UserDeclined`] only for a person's no, or for a
+    /// rule that they set. With `unstable-hold`, while this peer remembers a
+    /// refusal of a single file, it declines matching held copies without asking.
+    /// Accepting a later direct offer of that file clears the refusal.
+    /// For a dismissed or closed prompt, return [`DeclineReason::NoAnswer`]
+    /// or [`DeclineReason::Busy`].
     fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>>;
 
     /// Whether a paired peer with a receive grant ([`State::grant_receiving`])

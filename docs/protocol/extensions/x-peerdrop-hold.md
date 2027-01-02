@@ -394,7 +394,7 @@ need no new message: each copy is an ordinary placement.
 | The app | With |
 | --- | --- |
 | Leaves one copy with each holder that the person chose | `State::place_hold_file` once for each, from one snapshot. PeerDrop never adds one |
-| Shows "kept by 2 of 3" | `State::hold_copies`: the holder and the state of each copy. Count `Held` and `Standby` |
+| Shows "kept by 2 of 3" | `State::hold_copies`: the holder and the state of each copy. Count the different holders with `Held` or `Standby` |
 | Lets S go offline | As soon as one copy is `Held` or `Standby`, or later if the person wants more |
 | Ends the send | The first `Saved` or `Declined`, or a direct save. Then `State::stop_hold_copies`, and `settle_hold` when S meets each holder |
 
