@@ -1,0 +1,11 @@
+{
+  "date": "2027-01-02",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Pair a device, then say if it is your own",
+      "detail": "After you pair two devices with the command, it now asks once whether the other one is your own. If you say yes, you choose a folder and how long, see what that allows, and approve it. Its files can then arrive without a question. Without a yes, you are still asked about each file. Pairing and this choice are experiments: both are off by default, and nobody outside the project has reviewed them.",
+      "href": "/docs/commands#pair-two-devices-experiment"
+    }
+  ]
+}
