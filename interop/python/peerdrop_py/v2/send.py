@@ -673,6 +673,10 @@ class Sending:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
+        async def end_stopped():
+            halted = self.stops.halt()
+            await end_jobs([id for id in jobs if halted or id is not None and self.stops.halt_of(id)])
+
         no_route = asyncio.create_task(
             route.lost(
                 self.conn,
@@ -684,7 +688,8 @@ class Sending:
             lambda: (self.moved, self.board.changes), lambda: frames.NO_CHANGE
         ))  # fmt: skip
         over = asyncio.create_task(self._cancel_when_over())
-        deadline = None
+        # What this side tells of itself. Nothing waits for it: a peer that does not read must not hold up a stop.
+        deadline, telling, whole = None, None, False
         try:
             while True:
                 # Only a cancel still goes behind a pause of it all.
@@ -699,20 +704,21 @@ class Sending:
                 if who == "no_route":
                     self.error = NO_ROUTE
                     return
-                if who == "look" and not await self.control.advise(self.board):
-                    who = "late"
+                if who == "look" and (not telling or telling.done()):
+                    if telling and not telling.result():
+                        who = "late"
+                    else:
+                        telling = asyncio.create_task(self.control.advise(self.board))
                 if who == "late":
                     self.error = "timeout"
-                if who == "late" or last is True and who == "word":
+                if who == "late":
                     return
-                if who == "wish" and not await self._wish(deadline is not None):
+                if last is True and who == "word":
+                    whole = True
                     return
-                to_end = (
-                    list(jobs)
-                    if self.stops.halt()
-                    else [id for id in jobs if id is not None and self.stops.halt_of(id)]
-                )
-                await end_jobs(to_end)
+                if who == "wish" and not await self._wish(deadline is not None, end_stopped, telling):
+                    return
+                await end_stopped()
                 if self.stops.halt() and not deadline:
                     deadline = time.monotonic() + frames.LAST_WORD
         finally:
@@ -721,9 +727,14 @@ class Sending:
                 task.cancel()
             await asyncio.gather(*others, return_exceptions=True)
             await end_jobs(jobs)
+            if telling:
+                if not whole:  # else the next transfer of this session needs whole frames
+                    telling.cancel()
+                await asyncio.gather(telling, return_exceptions=True)
 
-    async def _wish(self, stopping) -> bool:
-        """Does what this side's person wants next. False if that ends the connection."""
+    async def _wish(self, stopping, end_stopped, telling) -> bool:
+        """Does what this side's person wants next. False if that ends the connection. The bytes end
+        before the word, which goes behind `telling`."""
         stop = self.wishes.all[self.seen].within(self.offered)
         self.seen += 1
         if not stop or stopping and stop.halt == "pause":
@@ -731,8 +742,11 @@ class Sending:
         whole = stop.ids is None
         if self.control.has("pause") or whole and stop.halt == "cancel":
             self.stops.add(stop)
+            await end_stopped()
             try:
                 async with asyncio.timeout(frames.LAST_WORD):
+                    if telling and not await telling:
+                        raise TimeoutError
                     await self.control.say_stop(self.transfer, stop)
             except TimeoutError:
                 self.error = "timeout"

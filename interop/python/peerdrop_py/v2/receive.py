@@ -847,7 +847,18 @@ class Serving:
             mute = not self.told.total and not hashes.keys().isdisjoint(waiting)
             return frames.HASHING if mute else frames.DATA
 
+        async def say_last(stop, before):
+            """Says `stop` behind what is on its way out. False if the peer does not read it."""
+            with suppress(TimeoutError):
+                async with asyncio.timeout(frames.LAST_WORD):
+                    if (not before or await before) and not self.control.writing:
+                        await self.control.say_stop(transfer, stop)
+                        return True
+            return False
+
         key, who, tasks, accepted, lost = object(), "done", [], False, None
+        # What goes out on stream 0. Nothing here waits for it: a peer that does not read must not hold up a stop.
+        telling, unsaid = None, None
         if grant:  # before its bytes are held, as the check counts them itself
             if why := grant.grants.again(grant, route.local_now(self.conn)):
                 raise NotCovered(why)
@@ -881,12 +892,18 @@ class Serving:
                 })  # fmt: skip
             for fetch in fetches.values():
                 await self._ask_ranges(inc, fetch)
+            # `accept` may have waited for room until long after this was over.
+            if over.is_set() or not peer.trust.stands(self.paired):
+                unsaid = Stop("cancel")
+                stops.add(unsaid)
             for item in take:
+                if stops.halt():
+                    break
                 if item["kind"] == "dir":
                     settle(item["id"], *peer._save_inline(root, item, names[item["id"]]))
                 elif item["kind"] == "x-symlink":
                     settle(item["id"], *peer._save_link(root, item, names[item["id"]]))
-            if files or prove:
+            if (files or prove) and not stops.halt():
                 # shortcut: one clock for all files; give each its own if one that stalls beside
                 # others keeps anyone waiting.
                 payload_on = self.negotiated.routes.payload_on
@@ -908,7 +925,7 @@ class Serving:
                 ]
                 if grant:
                     tasks.append(asyncio.create_task(peer._cancel_ungranted(grant, wishes)))
-            while files or prove:
+            while (files or prove) and not stops.halt():
                 who, stop = await race(
                     done=all_there.wait(),
                     word=self._word(offer),
@@ -917,7 +934,10 @@ class Serving:
                     look=asyncio.sleep(EVERY),
                 )
                 if who == "look":
-                    if await self.control.advise(board):
+                    if telling and not telling.done():
+                        continue
+                    if not telling or telling.result():
+                        telling = asyncio.create_task(self.control.advise(board))
                         continue
                     who = "silent"
                 if who == "wish":
@@ -928,15 +948,13 @@ class Serving:
                 if who not in ("word", "wish"):
                     break
                 stops.add(stop)
-                if who == "wish" and (can_pause or stop == Stop("cancel")):
-                    try:
-                        async with asyncio.timeout(frames.LAST_WORD):
-                            await self.control.say_stop(transfer, stop)
-                    except TimeoutError:
-                        raise Lost from None
+                says = who == "wish" and (can_pause or stop == Stop("cancel"))
                 if stop.ids is None:
+                    unsaid = stop if says else None  # said once nothing is written any more
                     break
                 await halt(stop)
+                if says:
+                    telling = asyncio.create_task(say_last(stop, telling))
             # Also one that is over: only its result tells that it broke the protocol.
             if who == "done" and (batches := jobs.get(None)):
                 done_batches, _ = await asyncio.wait(batches, timeout=0.5)
@@ -948,6 +966,10 @@ class Serving:
             if not accepted:
                 raise
             lost = e
+        except asyncio.CancelledError:
+            if telling:
+                telling.cancel()
+            raise
         finally:
             for task in tasks:
                 task.cancel()
@@ -963,6 +985,13 @@ class Serving:
             if files:
                 with suppress(OSError):  # others are in there, or it is gone
                     (root / rules.PARTIALS).rmdir()
+        try:
+            if telling and lost:
+                telling.cancel()
+            elif unsaid and not await say_last(unsaid, telling) or telling and not await telling:
+                lost = Lost()  # no word fits behind half of one
+        except Lost as e:
+            lost = e
         # Also after a lost connection, so that the sender can ask how each item ended (§9.5).
         taken = {i["id"] for i in take}
         for id in self.offered - settled.keys() - prove.keys() - taken:
