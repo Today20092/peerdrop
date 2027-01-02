@@ -1,0 +1,11 @@
+{
+  "date": "2027-01-02",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "A script can stay a script",
+      "detail": "An experiment, off by default, on Linux and macOS: with \"--experimental-exec\" on both sides, a script that could run before you sent it can still run after it arrives. You see how many such files there are before you say yes. Turn it on only for senders you trust.",
+      "href": "/docs/commands#keep-the-execute-bit-of-a-script-experiment"
+    }
+  ]
+}

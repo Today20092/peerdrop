@@ -12,7 +12,7 @@ use peerdrop::nearby::Nearby;
 use peerdrop::state::State;
 use peerdrop::token::{Grant, Policy, Token, new_id};
 use peerdrop::v2;
-use peerdrop::v2::capability::X_SHORT_CODE;
+use peerdrop::v2::capability::{X_EXEC_MODE, X_SHORT_CODE};
 use peerdrop::v2::grants::{GrantedOffer, WhyAsked};
 use peerdrop::wire::{DeclineReason, Item, Profile};
 use peerdrop::{
@@ -30,7 +30,8 @@ use crate::network::{self, Network};
 use crate::reply::{APPROVAL, Exit, Reply, Result, wire_name};
 use crate::trace::Trace;
 use crate::transfer::{
-    Odd, Protocol, lock, named, profile, received_reply, saved, sent_reply, told, with_saved_gap,
+    Odd, Protocol, keep, lock, named, profile, received_reply, saved, sent_reply, told,
+    with_saved_gap,
 };
 
 /// The time a person has to answer: less than the library gives them, so that
@@ -71,6 +72,8 @@ pub struct ServeArgs {
     pub reuse: network::Reuse,
     #[command(flatten)]
     pub ranges: network::Ranges,
+    #[command(flatten)]
+    pub exec: network::Exec,
     /// Also take offers from peers on this network that hold no token, into
     /// this folder. Each one waits for `approve`. This shows the machine to
     /// everyone on the network; without it only token holders are answered
@@ -93,7 +96,7 @@ pub struct ServeArgs {
     /// reviewed: print a code for one sender, good for ten minutes and three
     /// tries. Say it to them. While this is on, --inbox takes offers from that
     /// sender alone, and each one still waits for `approve`
-    #[arg(long, requires = "inbox")]
+    #[arg(long, requires = "inbox", conflicts_with = "experimental_exec")]
     pub experimental_code: bool,
     /// An experiment that nobody has reviewed: take files without a question from
     /// the devices in `grant list`, each into its own folder and within its
@@ -135,6 +138,7 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
                        --experimental-grants. Limit a device with `grant add --daily-bytes`";
         return Err(Reply::fail(Exit::Usage, "usage", message));
     }
+    let exec = args.exec.on()?;
     args.network.compress = args.compression.experimental_compress;
     let Some(_claim) = home.claim_serving().await? else {
         return Err(already_serving(home));
@@ -162,6 +166,7 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
         name: args.name.clone(),
         by_code: args.experimental_code,
         ranges: args.ranges.experimental_ranges,
+        exec,
         options: FolderOptions {
             reuse: args.reuse.experimental_reuse,
             max_bytes: args.max_bytes,
@@ -471,6 +476,8 @@ struct CliHost {
     /// Only a sender that knows the code may use the inbox.
     by_code: bool,
     ranges: bool,
+    /// Whether execute bits are kept, here and in what is shared.
+    exec: bool,
     options: FolderOptions,
     tell: mpsc::UnboundedSender<(&'static str, Reply)>,
     /// The deliveries whose connection is still there, by peer and delivery.
@@ -523,7 +530,7 @@ impl CliHost {
     fn shares(
         &self,
         token: Option<Token>,
-        collect: fn(&[PathBuf]) -> std::io::Result<Paths>,
+        collect: impl FnOnce(&[PathBuf]) -> std::io::Result<Paths> + Send + 'static,
     ) -> BoxFuture<std::result::Result<Vec<Outgoing>, DeclineReason>> {
         let text = token.as_ref().map(|t| self.home.shared_text(&t.id()));
         let no_events = self.no_events;
@@ -593,6 +600,10 @@ impl Host for CliHost {
         // A paired device may know it also when it hides (v2 §10.2).
         let paired = || matches!(self.state.paired(peer), Ok(Some(_)));
         (shown || paired()).then(|| profile(&self.name))
+    }
+
+    fn metadata(&self) -> Vec<&'static str> {
+        if self.exec { vec![X_EXEC_MODE] } else { vec![] }
     }
 
     fn short_code(&self) -> bool {
@@ -691,6 +702,7 @@ impl Host for CliHost {
         if let Some(delivery) = folder {
             let mut odd = Odd::default();
             odd.note(&delivery, named(&report));
+            odd.bits(&report);
             let count = delivery.saved().len();
             reply = told(reply, saved(&delivery), count);
             reply = odd.tell(reply, delivery.unmarked());
@@ -714,7 +726,8 @@ impl Host for CliHost {
         _: String,
         token: Option<Token>,
     ) -> BoxFuture<std::result::Result<Vec<Outgoing>, DeclineReason>> {
-        self.shares(token, v2::from_paths)
+        let keep = keep(self.exec);
+        self.shares(token, move |paths| v2::from_paths_keeping(paths, keep))
     }
 
     fn digest_first_offer(&self, items: Vec<Outgoing>) -> BoxFuture<Vec<Outgoing>> {
@@ -829,6 +842,7 @@ async fn ask(
         claims: offer.sender.device_name.clone(),
         items: offer.items.len(),
         bytes: total.sum(),
+        executables: offer.items.iter().filter(|item| item.exec).count(),
         names: offer
             .items
             .iter()
@@ -990,9 +1004,13 @@ impl Action {
                 let items = offered.get(offset..).unwrap_or_default().iter().take(50);
                 let entries: Vec<_> = items
                     .map(|item| {
-                        json!({
+                        let mut entry = json!({
                             "kind": item.kind, "path": item.path, "size": item.size,
-                        })
+                        });
+                        if item.exec {
+                            entry["executable"] = true.into();
+                        }
+                        entry
                     })
                     .collect();
                 let end = offset + entries.len();

@@ -548,6 +548,7 @@ def cli_and_live(args, *, wait_for=None) -> bool:
             "rendezvous_relay",
             "sidecar",
             "text_intent",
+            "v2_metadata",
             "v2_invitations",
         )
     ]

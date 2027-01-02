@@ -176,6 +176,8 @@ pub(crate) struct Hub {
     pub(super) me: String,
     pub(super) negotiated: Negotiated,
     pub(super) ours: Ours,
+    /// The experiments of §11.4 and §11.10 to apply to what this side fetches.
+    pub(super) applies: Vec<&'static str>,
     /// What the people may compare, if they met by code.
     pub(super) number: Option<String>,
     /// Whether the code still invites an offer: it lets the other device send
@@ -214,6 +216,7 @@ impl Hub {
             slots: Semaphore::new(most(&negotiated)),
             negotiated,
             ours,
+            applies: Vec::new(),
             number: None,
             // A code invites who typed it, and never who showed it (§11.2).
             invited: AtomicBool::new(!initiator),

@@ -828,8 +828,9 @@ impl Node {
     }
 
     /// Like [`Self::connect_paired_with_profile`], listing experiments as
-    /// [`Self::connect_v2_with`] does.
-    #[cfg(feature = "unstable-hold")]
+    /// [`Self::connect_v2_with`] does. Without the feature `unstable-hold`
+    /// that is [`X_EXEC_MODE`](v2::capability::X_EXEC_MODE) alone, and every
+    /// other name is left out.
     pub async fn connect_paired_with(
         &self,
         state: &Arc<State>,
@@ -838,7 +839,7 @@ impl Node {
         profile: Option<&Profile>,
         experiments: &[&str],
     ) -> Result<v2::Session, Error> {
-        self.reach_paired(state, peer, within, profile, experiments)
+        self.reach_paired(state, peer, within, profile, &for_paired(experiments))
             .await
     }
 
@@ -1337,6 +1338,15 @@ fn pin(endpoint: &Endpoint) -> std::io::Result<()> {
     Err(std::io::Error::other(
         "a socket can't be kept to its local network, as `local_only` needs",
     ))
+}
+
+/// What [`Node::connect_paired_with`] may list.
+fn for_paired<'a>(experiments: &[&'a str]) -> Vec<&'a str> {
+    let all = cfg!(feature = "unstable-hold");
+    let listed = experiments.iter().copied();
+    listed
+        .filter(|name| all || *name == v2::capability::X_EXEC_MODE)
+        .collect()
 }
 
 #[cfg(test)]
@@ -1851,5 +1861,13 @@ mod tests {
         assert!(conn.close_reason().is_some());
         there.close().await;
         accepted.await.unwrap();
+    }
+
+    #[cfg(not(feature = "unstable-hold"))]
+    #[test]
+    fn a_paired_device_hears_only_of_execute_bits() {
+        use crate::v2::capability::{X_EXEC_MODE, X_PEERDROP_HOLD, X_SYMLINK};
+        let all = [X_SYMLINK, X_EXEC_MODE, X_PEERDROP_HOLD];
+        assert_eq!(super::for_paired(&all), [X_EXEC_MODE]);
     }
 }

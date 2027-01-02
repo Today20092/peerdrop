@@ -175,6 +175,20 @@ impl Session {
         Ok(self)
     }
 
+    /// Applies these experiments to what this side [fetches](Self::fetch), as
+    /// [`Host::metadata`](crate::Host::metadata) does for what others send:
+    /// [`X_EXEC_MODE`](capability::X_EXEC_MODE),
+    /// [`X_SYMLINK`](capability::X_SYMLINK) and
+    /// [`X_TEXT_INTENT`](capability::X_TEXT_INTENT). Only those that both peers
+    /// listed have an effect, so name them also to
+    /// [`Node::connect_v2_with`](crate::Node::connect_v2_with). The token of a
+    /// share has no say: who fetches decides.
+    #[must_use]
+    pub fn applying(mut self, experiments: Vec<&'static str>) -> Self {
+        self.hub.applies = experiments;
+        self
+    }
+
     /// The number, such as `064-096`, that both devices show after they met by
     /// code. It is the same on both, and new for every session.
     #[must_use]

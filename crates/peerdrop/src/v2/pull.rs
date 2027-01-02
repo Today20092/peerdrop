@@ -156,6 +156,7 @@ impl Hub {
             events: options.events,
             asked: AtomicBool::new(false),
             report: Mutex::default(),
+            applies: self.applies.clone(),
         };
         let paths = self.conn.paths();
         let nearby = paths.iter().any(|path| is_local(&path.remote));
@@ -264,6 +265,7 @@ struct Choosing {
     /// be put in order.
     asked: AtomicBool,
     report: Mutex<Option<ReceiveReport>>,
+    applies: Vec<&'static str>,
 }
 
 impl Choosing {
@@ -282,6 +284,10 @@ impl Host for Choosing {
 
     fn profile(&self, _: &str, _: bool) -> Option<Profile> {
         None
+    }
+
+    fn metadata(&self) -> Vec<&'static str> {
+        self.applies.clone()
     }
 
     fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>> {

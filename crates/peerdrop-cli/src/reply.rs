@@ -225,6 +225,14 @@ pub const WARNINGS: &[(&str, &str)] = &[
         "the key also stays in the system's store, under `entry`: another home may need it, or the store did not delete it",
     ),
     (
+        "exec_dropped",
+        "`count` files were saved without their execute bit, as the token does not allow it. Only `token create --experimental-exec` does",
+    ),
+    (
+        "exec_not_sent",
+        "`count` files went without their execute bit: the other peer does not take it, or did not turn it on",
+    ),
+    (
         "first_contact",
         "only an address named the device, so nothing shows that it is the one you meant. Next time give `to` from this reply",
     ),

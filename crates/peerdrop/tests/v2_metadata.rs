@@ -97,6 +97,33 @@ async fn without_the_capability_a_link_stops_the_send_and_an_execute_bit_is_left
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_retry_counts_only_new_executables() {
+    let mut receiver = Receiver::start(true).await;
+    *receiver.host.metadata.lock().unwrap() = vec![X_EXEC_MODE];
+    let link = on_the_lan(receiver.link(Mode::Push, None).await);
+    let sender = node(None).await;
+    for selection in [Some(vec!["first".into()]), None] {
+        *receiver.host.takes.lock().unwrap() = selection;
+        let session = sender.connect_v2_with(&link, SOON, None, &[X_EXEC_MODE]);
+        let options = SendOptions {
+            delivery_id: Some("same".into()),
+            ..SendOptions::default()
+        };
+        let items = vec![runnable("first"), runnable("second")];
+        let sent = session
+            .await
+            .unwrap()
+            .send(items, None, options)
+            .await
+            .unwrap();
+        assert_eq!(end(&sent, "first"), SendEnd::Saved);
+        let got = receiver.report().await;
+        assert_eq!((got.executables, got.exec_dropped), (1, 0));
+    }
+    assert_eq!(receiver.files().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_execute_bit_on_a_folder_is_invalid_even_without_the_capability() {
     let receiver = Receiver::start(true).await;
     let item = Item {
@@ -115,14 +142,14 @@ async fn an_execute_bit_on_a_folder_is_invalid_even_without_the_capability() {
 /// Fetches all of what `sharer` shares, and says what the fetcher's app saw.
 async fn fetch(
     sharer: &Receiver,
-    experiments: &[&str],
+    experiments: &[&'static str],
     into: &std::path::Path,
 ) -> (Result<ReceiveReport, Error>, Vec<Item>) {
     let token = sharer.token(Grant::Pull("album".into()), None);
     let link = on_the_lan(sharer.link(Mode::Pull, Some(&token)).await);
     let me = node(None).await;
     let session = me.connect_v2_with(&link, SOON, None, experiments);
-    let session = session.await.unwrap();
+    let session = session.await.unwrap().applying(experiments.to_vec());
     let folder = Folder::open(into, FolderOptions::default()).unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let shown = seen.clone();
@@ -173,6 +200,27 @@ async fn a_share_leaves_out_execute_bits_and_refuses_links_that_the_fetcher_does
     assert!(seen.is_empty());
 }
 
+/// Who fetches decides. The token of the share names nothing here.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fetch_applies_execute_bits_where_its_app_says_so() {
+    let sharer = Receiver::start(false).await;
+    *sharer.host.metadata.lock().unwrap() = vec![X_EXEC_MODE];
+    *sharer.host.extra.lock().unwrap() = vec![runnable("run"), known("plain", 3)];
+    let into = tempfile::tempdir().unwrap();
+    let (got, seen) = fetch(&sharer, &[X_EXEC_MODE], into.path()).await;
+    let got = got.unwrap();
+    assert!(got.arrived(), "{got:?}");
+    assert_eq!((got.executables, got.exec_dropped), (1, 0));
+    let runs: Vec<_> = seen.iter().filter(|i| i.exec).collect();
+    assert!(runs.len() == 1 && runs[0].id == "run", "{seen:?}");
+    #[cfg(unix)]
+    for (name, bits) in [("run", true), ("plain", false)] {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = std::fs::metadata(into.path().join(name)).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o111 != 0, bits, "{name}");
+    }
+}
+
 /// Who asks sees every execute bit before the answer, also one on a later page
 /// (§6.5), and only what was seen gets one.
 #[tokio::test(flavor = "multi_thread")]
@@ -213,7 +261,7 @@ async fn a_token_gives_no_execute_bit_where_the_receiver_did_not_turn_it_on() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_token_applies_only_the_experiments_it_names() {
-    let receiver = Receiver::start(false).await;
+    let mut receiver = Receiver::start(false).await;
     *receiver.host.metadata.lock().unwrap() = BOTH.to_vec();
     let plain = receiver.token(Grant::Push("in".into()), None);
     let mut granted = Token::new(Grant::Push("in".into()), plain.policy);
@@ -229,6 +277,8 @@ async fn a_token_applies_only_the_experiments_it_names() {
     };
 
     let report = send(&receiver, Some(&plain), &BOTH, items()).await.unwrap();
+    let here = receiver.report().await;
+    assert_eq!((here.executables, here.exec_dropped), (0, 1));
     assert_eq!(end(&report, "l"), SendEnd::Skipped, "not permitted");
     assert_eq!(end(&report, "up"), SendEnd::Skipped, "outside");
     assert_eq!(end(&report, "run"), SendEnd::Saved);
@@ -241,6 +291,8 @@ async fn a_token_applies_only_the_experiments_it_names() {
         .await
         .unwrap();
     assert_eq!(end(&report, "up"), SendEnd::Skipped, "outside");
+    let here = receiver.report().await;
+    assert_eq!((here.executables, here.exec_dropped), (1, 0));
     let offered = receiver.host.offers.lock().unwrap().pop().unwrap();
     let run = offered.items.iter().find(|i| i.id == "run").unwrap();
     assert!(run.exec);
@@ -291,6 +343,19 @@ async fn a_kept_session_applies_only_what_its_host_lists() {
     let run = offered.items.iter().find(|i| i.id == "run").unwrap();
     assert!(!run.exec);
     assert!(offered.items.iter().all(|i| i.kind != ItemKind::Link));
+
+    // The side that was connected to fetches over it, as its own host lists.
+    *here.host.extra.lock().unwrap() = vec![runnable("run")];
+    let token = here.token(Grant::Pull("album".into()), None);
+    let into = tempfile::tempdir().unwrap();
+    let folder = Folder::open(into.path(), FolderOptions::default()).unwrap();
+    let choose = move |offer: Incoming| -> BoxFuture<Chosen> {
+        let to = Box::new(folder.delivery(&offer.peer, &offer.delivery_id));
+        Box::pin(async move { Ok((offer.items, to as _)) })
+    };
+    let (state, options) = (&there.host.state, FetchOptions::default());
+    let got = theirs.fetch(state, Some(&token.secret), options, choose);
+    assert_eq!(got.await.unwrap().executables, 1);
     drop(ours);
 }
 

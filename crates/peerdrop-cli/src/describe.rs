@@ -27,6 +27,10 @@ const SAVED_UNLISTED: (&str, &str) = (
     "saved_unlisted",
     "how many saved items have no path in this reply's saved list, if any",
 );
+const EXECUTABLES: (&str, &str) = (
+    "executables",
+    "of a fetch with --experimental-exec: how many saved files can run, or how many would with --dry-run",
+);
 const KEY_STORE: (&str, &str) = (
     "store",
     "where the identity key is: files (in this home) or system",
@@ -153,6 +157,10 @@ const FACTS: &[Facts] = &[
                 "asked and accepted_by_grant: how many, if the sender knows",
             ),
             (
+                "executables",
+                "asked: how many files will be able to run if you say yes. received: how many saved files can",
+            ),
+            (
                 "names",
                 "asked, accepted_by_grant and receiving: the first names",
             ),
@@ -211,6 +219,7 @@ const FACTS: &[Facts] = &[
             ("into", TOKEN),
             ("share", TOKEN),
             ("asks", TOKEN),
+            ("allows_exec", TOKEN),
             ("label", TOKEN),
             ("expires_ms", TOKEN),
             ("max_uses", TOKEN),
@@ -248,7 +257,7 @@ const FACTS: &[Facts] = &[
             ),
             (
                 "entries",
-                "with --id: path, kind and size of up to 50 items",
+                "with --id: path, kind and size of up to 50 items, and executable: true for a file that will be able to run",
             ),
             ("total", "with --id: how many items it has"),
             (
@@ -727,7 +736,7 @@ const FETCHED: &[(&str, &str)] = &[
     ("resumed_bytes", "what was there before this attempt"),
     (
         "entries",
-        "with --dry-run: path and size of up to 50 items, and what each `will` do here: create, rename (its name is taken, so it gets a number), replace or keep (the folder is there)",
+        "with --dry-run: path and size of up to 50 items, executable: true for a file that could run, and what each `will` do here: create, rename (its name is taken, so it gets a number), replace or keep (the folder is there)",
     ),
     ("total", "with --dry-run: how many items it has"),
     ("bytes", "with --dry-run: how many"),
@@ -735,6 +744,7 @@ const FETCHED: &[(&str, &str)] = &[
     ("saved", "where the files are"),
     SAVED_UNLISTED,
     ("unmarked", "a file has no mark as a download"),
+    EXECUTABLES,
 ];
 
 /// Of a send or a fetch.
@@ -749,6 +759,7 @@ const RETRIED: &[(&str, &str)] = &[
     ("saved", "of a fetch: where the files are"),
     SAVED_UNLISTED,
     ("unmarked", "of a fetch: a file has no mark as a download"),
+    EXECUTABLES,
     ("unconfirmed", "of a send: the items that may have arrived"),
     ("unconfirmed_items", "of a send: how many there are"),
     ("last_problem", LAST),

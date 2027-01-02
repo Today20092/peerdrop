@@ -1,13 +1,16 @@
 """Execute bits and links (§11.4): off unless both people turn them on, and a token names them."""
 
+import json
 import os
 import stat
+import subprocess
 from types import SimpleNamespace
 
 import pytest
+from pair_matrix import cli
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer
-from peerdrop_py.v2 import capability, pull
+from peerdrop_py.v2 import capability, link, pull
 from peerdrop_py.v2.receive import Serving
 from peerdrop_py.v2.send import Sending, push
 from test_peer import run
@@ -182,3 +185,69 @@ def test_links_are_not_listed_where_the_system_cannot_make_one_in_a_held_folder(
     assert on({os.symlink}) == [capability.X_EXEC_MODE, capability.X_SYMLINK]
     # `_save_link` needs `dir_fd`: without it a link would end the whole receive.
     assert on(set()) == [capability.X_EXEC_MODE]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no execute bits")
+@pytest.mark.parametrize("on", [True, False])
+def test_a_script_runs_after_the_rust_peer_and_this_one_exchanged_it(on, built_cli, tmp_path, monkeypatch):
+    """Push and fetch, each in both directions. `on`: whether the receiving side turned it on."""
+    monkeypatch.setenv("PEERDROP_TEST_LOOPBACK", "1")
+    exec_ = ["--experimental-exec"]
+    file = tmp_path / "peer.link"
+
+    async def command(home, *args):
+        async with cli(built_cli, tmp_path / home, *args) as process:
+            reply = json.loads((await process.communicate())[0])
+            assert reply["ok"], reply
+            return reply
+
+    async def grant(*args):
+        file.unlink(missing_ok=True)
+        await command("rust", "token", "create", *args, "--link-file", file)
+        return link.parse(file.read_text())
+
+    def check(path):
+        assert bool(path.stat().st_mode & 0o111) is on, path
+        if on:
+            assert subprocess.run([path], capture_output=True, check=True).stdout == b"it runs\n"
+
+    async def go():
+        script = tmp_path / "run"
+        script.write_text("#!/bin/sh\necho it runs\n")
+        script.chmod(0o755)
+        async with Meeting(tmp_path) as p:
+            p.a.short_code = False
+
+            def write(grant, target, **how):
+                issued = p.a.issue(grant, target, **how)
+                there = rules.Link(issued.peer, grant, [], on_the_lan(p.a.endpoint), issued.token)
+                file.unlink(missing_ok=True)
+                file.write_text(link.write(there))
+
+            # Rust sends, and fetches.
+            p.a.metadata = {capability.X_EXEC_MODE} if on else set()
+            write("push", p.home / "pushed", experiments={capability.X_EXEC_MODE})
+            sent = await command("sender", "send", script, "--to", file, "--local", *exec_)
+            assert [w["reason"] for w in sent.get("warnings", ())] == ([] if on else ["exec_not_sent"])
+            check(p.home / "pushed/run")
+            p.a.metadata = {capability.X_EXEC_MODE}
+            write("pull", script)
+            fetch = ["fetch", "--from", file, "--into", tmp_path / "fetched", "--local"]
+            got = await command("fetcher", *fetch, *(exec_ if on else ()))
+            assert got.get("executables") == (1 if on else None)
+            check(tmp_path / "fetched/run")
+
+            # Python sends, and fetches.
+            async with cli(built_cli, tmp_path / "rust", "serve", "--local", *(exec_ if on else ())) as server:
+                assert json.loads(await server.stdout.readline())["event"] == "ready"
+                p.b.metadata = {capability.X_EXEC_MODE}
+                out = await push(p.b, await grant("--into", tmp_path / "in", *exec_), [script])
+                assert out.get("exec_not_sent", 0) == (0 if on else 1)
+                check(tmp_path / "in/run")
+            async with cli(built_cli, tmp_path / "rust", "serve", "--local", *exec_) as server:
+                assert json.loads(await server.stdout.readline())["event"] == "ready"
+                p.b.metadata = {capability.X_EXEC_MODE} if on else set()
+                await pull.fetch(p.b, await grant("--share", script), tmp_path / "back")
+                check(tmp_path / "back/run")
+
+    run(go())

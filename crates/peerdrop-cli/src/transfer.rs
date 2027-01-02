@@ -13,12 +13,13 @@ use peerdrop::link::{Link, Mode};
 use peerdrop::nearby::{Nearby, Sighting};
 use peerdrop::state::State;
 use peerdrop::token::new_id;
+use peerdrop::v2::capability::X_EXEC_MODE;
 use peerdrop::wire::{
     DeclineReason, DeviceKind, Item, ItemKind, ItemResult, Offer, Profile, Status,
 };
 use peerdrop::{
     ActivePath, Answer, Canceller, Error, Event, Events, FetchOptions, Folder, FolderDelivery,
-    FolderOptions, Incoming, LeftOut, Node, Outgoing, ReceiveReport, SendEnd, SendOptions,
+    FolderOptions, Incoming, Keep, LeftOut, Node, Outgoing, ReceiveReport, SendEnd, SendOptions,
     SendReport, Session, from_paths, from_reader, from_text, v2,
 };
 use serde_json::json;
@@ -115,6 +116,8 @@ pub struct SendArgs {
     pub compression: network::Compression,
     #[command(flatten)]
     pub ranges: network::Ranges,
+    #[command(flatten)]
+    pub exec: network::Exec,
     /// Send nothing: say what would be sent, and check that the receiver can be
     /// reached. `retry` with the `id` of the reply then sends exactly that. Only
     /// the receiver can check the permission, when it gets the offer
@@ -136,7 +139,7 @@ pub struct SendArgs {
     /// the other machine. The file that holds the code, or `-` to type it.
     /// Without --to, the other machine is looked for on this network. It speaks
     /// PeerDrop 2, and cannot be retried
-    #[arg(long, value_name = "CODE_FILE")]
+    #[arg(long, value_name = "CODE_FILE", conflicts_with = "experimental_exec")]
     pub experimental_code: Option<String>,
     /// Also send this short text
     #[arg(long)]
@@ -172,6 +175,8 @@ pub struct FetchArgs {
     pub compression: network::Compression,
     #[command(flatten)]
     pub reuse: network::Reuse,
+    #[command(flatten)]
+    pub exec: network::Exec,
     /// Save nothing: say what the share holds, and what would become of each
     /// file here. `retry` with the `id` of the reply then fetches exactly that.
     /// It uses up nothing of the link. Needs a link for PeerDrop 2
@@ -201,6 +206,7 @@ pub async fn send(home: &Home, mut args: SendArgs) -> Result<Reply> {
     args.trying.max_rate = args.max_rate;
     args.network.compress = args.compression.experimental_compress;
     args.network.check()?;
+    let exec = args.exec.on()?;
     let (to, typed) = (args.to.as_deref(), args.experimental_code.as_deref());
     let dashes = [to, typed]
         .iter()
@@ -262,6 +268,7 @@ pub async fn send(home: &Home, mut args: SendArgs) -> Result<Reply> {
     let mut record = Record {
         paired,
         ranges: args.ranges.experimental_ranges,
+        exec,
         paths: absolute(&args.paths)?,
         text: args.text,
         ..Record::new(
@@ -290,6 +297,7 @@ pub async fn send(home: &Home, mut args: SendArgs) -> Result<Reply> {
         let newer = (record.link, record.network.compress, record.ranges);
         record = earlier;
         (record.link, record.network.compress, record.ranges) = newer;
+        record.exec = exec;
     }
     record.labels(args.no_labels)?;
     // Walk the tree once for both the durable record and the first offer.
@@ -415,6 +423,7 @@ pub async fn find_code(code: &v2::Code, network: &Network) -> Result<Link> {
 pub async fn fetch(home: &Home, mut args: FetchArgs) -> Result<Reply> {
     args.network.compress = args.compression.experimental_compress;
     args.network.check()?;
+    let exec = args.exec.on()?;
     let (link, protocol) = read_link(&args.from)?;
     let protocol = protocol.unwrap_or(Protocol::V1);
     if link.mode != Mode::Pull {
@@ -426,6 +435,7 @@ pub async fn fetch(home: &Home, mut args: FetchArgs) -> Result<Reply> {
         into: Some(std::path::absolute(&args.into)?),
         replace: args.replace,
         reuse: args.reuse.experimental_reuse,
+        exec,
         ..Record::new(
             Kind::Fetch,
             args.id.clone(),
@@ -459,6 +469,7 @@ pub async fn fetch(home: &Home, mut args: FetchArgs) -> Result<Reply> {
             record.reuse,
             record.replace,
         ) = newer;
+        record.exec = exec;
     }
     record.labels(args.no_labels)?;
     let earlier = match args.id {
@@ -586,21 +597,37 @@ async fn preview_fetch(home: &Home, mut record: Record, trying: &Trying) -> Resu
         });
     };
     record.delivery = Some(delivery);
+    let replace = record.replace;
+    let reply = previewed(home, record)?;
+    Ok(fetch_listing(reply, &items, &into, replace))
+}
+
+fn fetch_listing(reply: Reply, items: &[Item], into: &std::path::Path, replace: bool) -> Reply {
     let bytes = items.iter().filter_map(|i| i.size).sum();
+    let mut executables = 0_usize;
     let entry = |item: &Item| {
         let taken = |path: &String| std::fs::symlink_metadata(into.join(path)).is_ok();
         let will = match item.path.as_ref().is_some_and(taken) {
             true if item.kind == ItemKind::Dir => "keep",
-            true if record.replace => "replace",
+            true if replace => "replace",
             true => "rename",
             false => "create",
         };
-        json!({ "path": item.path, "size": item.size, "will": will })
+        let mut entry = json!({ "path": item.path, "size": item.size, "will": will });
+        if item.exec {
+            entry["executable"] = true.into();
+            executables += 1;
+        }
+        entry
     };
     let entries = items.iter().map(entry).collect();
-    let reply = listed(previewed(home, record)?, entries, bytes);
-    let reply = reply.with("into", into.display().to_string());
-    Ok(reply.untrusted(&["entries[].path"]))
+    let mut reply = listed(reply, entries, bytes);
+    if executables > 0 {
+        reply = reply.with("executables", executables);
+    }
+    reply
+        .with("into", into.display().to_string())
+        .untrusted(&["entries[].path"])
 }
 
 pub async fn retry(home: &Home, id: &str, accept_copy: bool, trying: &Trying) -> Result<Reply> {
@@ -1030,6 +1057,8 @@ struct Peer {
     on: Mutex<(Node, Option<Nearby>)>,
     key: [u8; 32],
     network: Network,
+    /// The experiments of v2 §11.4 that are on.
+    applies: Vec<&'static str>,
     link: Link,
     protocol: Protocol,
     /// Where a peer with a bare id was seen. With many peers about, mDNS lets
@@ -1062,6 +1091,11 @@ impl Peer {
             on: Mutex::new(Self::on(key, &record.network, &link, port).await?),
             key,
             network: record.network.clone(),
+            applies: if record.exec {
+                vec![X_EXEC_MODE]
+            } else {
+                vec![]
+            },
             link,
             protocol: record.protocol,
             seen: Vec::new(),
@@ -1154,11 +1188,16 @@ impl Peer {
             }
             (None, Some(state)) => {
                 let id = &self.link.peer;
-                node.connect_paired_with_profile(state, id, CONNECT, us.as_ref())
+                node.connect_paired_with(state, id, CONNECT, us.as_ref(), &self.applies)
                     .await
             }
-            (None, None) => node.connect_v2(&self.dialled(), CONNECT, us.as_ref()).await,
+            (None, None) => {
+                let link = self.dialled();
+                node.connect_v2_with(&link, CONNECT, us.as_ref(), &self.applies)
+                    .await
+            }
         }?;
+        let session = session.applying(self.applies.clone());
         self.connected.store(true, Ordering::Relaxed);
         if let Some(attempt) = lock(&self.attempt).as_mut() {
             attempt.connected(session.active_path());
@@ -1658,6 +1697,7 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
                 record.add_saved(saved(delivery));
                 if let Ok(report) = &got {
                     odd.note(delivery, named(report));
+                    odd.bits(report);
                 }
             }
             Ok(got)
@@ -1874,6 +1914,7 @@ fn passes(error: &Error, begun: bool) -> bool {
 }
 
 pub fn sent_reply(report: SendReport) -> Reply {
+    let unsent = report.exec_not_sent;
     if let Some(reason) = report.declined {
         return reply::declined(reason);
     }
@@ -1895,6 +1936,10 @@ pub fn sent_reply(report: SendReport) -> Reply {
         error.into()
     } else {
         Reply::incomplete(&all)
+    };
+    let reply = match unsent {
+        0 => reply,
+        count => reply.warn("exec_not_sent", json!({ "count": count })),
     };
     with_path(reply.with_items(&all), report.path.as_ref())
 }
@@ -2016,9 +2061,17 @@ pub fn named(report: &ReceiveReport) -> impl Iterator<Item = (Option<&String>, &
 pub struct Odd {
     renamed: Vec<serde_json::Value>,
     replaced: Vec<String>,
+    executables: usize,
+    exec_dropped: usize,
 }
 
 impl Odd {
+    /// Counts the execute bits of one attempt.
+    pub fn bits(&mut self, report: &ReceiveReport) {
+        self.executables += report.executables;
+        self.exec_dropped += report.exec_dropped;
+    }
+
     /// Takes in what one attempt saved.
     /// `items` are the path that each was offered with, and its id.
     pub fn note<'a>(
@@ -2058,6 +2111,12 @@ impl Odd {
         }
         if unmarked {
             reply = reply.with("unmarked", true).warn("unmarked", json!({}));
+        }
+        if self.executables > 0 {
+            reply = reply.with("executables", self.executables);
+        }
+        if self.exec_dropped > 0 {
+            reply = reply.warn("exec_dropped", json!({ "count": self.exec_dropped }));
         }
         reply
     }
@@ -2112,6 +2171,14 @@ fn outcomes(record: &Record, results: &[ItemResult]) -> (Vec<reply::Ended>, bool
     (record.files.iter().map(line).collect(), unknown)
 }
 
+/// What to read of files beside their content and time.
+pub fn keep(exec: bool) -> Keep {
+    Keep {
+        exec,
+        ..Keep::default()
+    }
+}
+
 /// What a record sends, and what was left out of it.
 fn collect(record: &Record) -> Result<(Vec<Outgoing>, Vec<LeftOut>)> {
     let mut items = Vec::new();
@@ -2123,7 +2190,7 @@ fn collect(record: &Record) -> Result<(Vec<Outgoing>, Vec<LeftOut>)> {
             }
         }
         let found = match record.protocol {
-            Protocol::V2 => v2::from_paths(&record.paths),
+            Protocol::V2 => v2::from_paths_keeping(&record.paths, keep(record.exec)),
             Protocol::V1 => from_paths(&record.paths),
         };
         let found = found.map_err(nothing)?;
@@ -2301,6 +2368,7 @@ impl Record {
             into: None,
             replace: false,
             reuse: false,
+            exec: false,
             ranges: false,
             saved: Vec::new(),
             delivery: None,
@@ -2324,6 +2392,10 @@ impl Record {
     }
 
     fn labels(&mut self, omit: bool) -> Result<()> {
+        if self.exec && self.protocol != Protocol::V2 {
+            let message = "--experimental-exec needs PeerDrop 2";
+            return Err(Reply::fail(Exit::Usage, "usage", message));
+        }
         if omit && self.protocol != Protocol::V2 {
             return Err(Reply::fail(
                 Exit::Usage,
@@ -2355,6 +2427,20 @@ impl Record {
             Recovery::Check
         }
     }
+}
+
+#[test]
+fn a_fetch_preview_counts_executables_beyond_the_first_page() {
+    let into = tempfile::tempdir().unwrap();
+    let mut items = vec![Item::default(); SAVED + 1];
+    items[0].exec = true;
+    items[SAVED].exec = true;
+    let reply = fetch_listing(Reply::ok(json!({})), &items, into.path(), false);
+    let entries = reply.get("entries").unwrap().as_array().unwrap();
+    assert_eq!(entries.len(), SAVED);
+    assert_eq!(entries[0]["executable"], true);
+    assert!(entries[1].get("executable").is_none());
+    assert_eq!(reply.get("executables"), Some(&json!(2)));
 }
 
 #[cfg(test)]
