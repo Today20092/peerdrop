@@ -954,6 +954,11 @@ class Peer:
         """The peer on `conn` is no stranger any more, so it makes no room for others (v2 §9.1)."""
         self._places.knows(self._place_of.get(conn))
 
+    def made_room(self, conn) -> bool:
+        """Whether `conn` is ending to make room for another one."""
+        place = self._place_of.get(conn)  # none if this side dialled
+        return place is not None and not self._places.has(place)
+
     async def _serve_one(self, incoming):
         conn = watch = None
         try:

@@ -295,7 +295,8 @@ def test_a_device_gets_in_while_handshakes_hang(tmp_path):
                 await until(lambda: len(host.peer._places._handshakes) == MOST)
                 out = await push(guest.peer, host.link, [source(tmp_path)])
                 assert [i["status"] for i in out["items"]] == ["saved"]
-                assert len(host.peer.serving) <= MOST
+                async with asyncio.timeout(5):  # the guest's own may still be closing
+                    await until(lambda: len(host.peer.serving) <= MOST)
             finally:
                 for dial in dials:
                     dial.cancel()

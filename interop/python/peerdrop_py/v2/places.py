@@ -46,6 +46,9 @@ class Places:
             self._end(crowded(self._strangers) if self._strangers else key)
         return key in self._peers
 
+    def has(self, key) -> bool:
+        return key in self._peers
+
     def knows(self, key):
         """It is no stranger any more: it has a token or a code, or the person let it in, now or before."""
         self._strangers.pop(key, None)
