@@ -32,7 +32,7 @@ struct Place {
     fake: Fake,
     dir: tempfile::TempDir,
     /// What tells the router from others.
-    router: Arc<Mutex<Option<&'static str>>>,
+    router: Arc<Mutex<Seen>>,
     port: u16,
     /// Lets it also tell devices their address, on any two free ports.
     discovers: bool,
@@ -42,6 +42,10 @@ struct Place {
     renew_every: u64,
     /// The events it told, and whether the status was there by then.
     said: Arc<Mutex<Vec<(String, bool)>>>,
+}
+
+fn known(router: &str) -> Seen {
+    Seen::Known(router.to_owned())
 }
 
 type Ended = tokio::task::JoinHandle<Result<Reply>>;
@@ -56,7 +60,7 @@ impl Place {
             ca,
             fake: Fake::new(vec![]).await,
             dir: tempfile::tempdir().unwrap(),
-            router: Arc::new(Mutex::new(Some("a"))),
+            router: Arc::new(Mutex::new(known("a"))),
             port: at.port(),
             discovers: false,
             ports: Arc::default(),
@@ -92,7 +96,7 @@ impl Place {
                     *ports.lock().unwrap() = Some((tcp, udp));
                     ca.told().target = Some(([127, 0, 0, 1], tcp).into());
                 }
-                router.lock().unwrap().map(str::to_owned)
+                router.lock().unwrap().clone()
             }),
             renew_every: self.renew_every,
             say: Arc::new(move |event, _| {
@@ -298,10 +302,10 @@ async fn a_new_address_inside_and_outside_at_once_moves_the_relay() {
 #[tokio::test(flavor = "multi_thread")]
 async fn another_or_an_unknown_router_needs_a_new_yes() {
     let cases = [
-        (Some("b"), true),
-        (Some("b"), false),
-        (None, true),
-        (None, false),
+        (known("b"), true),
+        (known("b"), false),
+        (Seen::Unclear, true),
+        (Seen::Unclear, false),
     ];
     let cases = cases.map(|(router, moves)| async move {
         // While it runs.
@@ -309,14 +313,14 @@ async fn another_or_an_unknown_router_needs_a_new_yes() {
         let relay = place.run(&[&YES[..], &["--save"]].concat());
         place.valid().await;
         assert_eq!(place.fake.changes(), ["add"]);
-        *place.router.lock().unwrap() = router;
+        *place.router.lock().unwrap() = router.clone();
         if moves {
             place.fake.moves_to(NEW);
         }
         let (reason, line) = refused(relay).await;
         assert_eq!(reason, "new_yes_needed");
         let reply: Value = serde_json::from_str(&line).unwrap();
-        if router.is_some() {
+        if router != Seen::Unclear {
             assert_eq!(reply["next_steps"][0]["needs"], json!(["IPV4", "approval"]));
         } else {
             assert!(reply.get("next_steps").is_none());
@@ -336,7 +340,7 @@ async fn another_or_an_unknown_router_needs_a_new_yes() {
     let relay = place.run(&YES);
     place.valid().await;
     place.stop(relay).await;
-    *place.router.lock().unwrap() = Some("b");
+    *place.router.lock().unwrap() = known("b");
     place.fake.moves_to(NEW);
     let relay = place.run(&["--address", NEW, "--publish-address"]);
     place.valid().await;
@@ -347,7 +351,7 @@ async fn another_or_an_unknown_router_needs_a_new_yes() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_router_that_nobody_can_recognise_gets_no_relay() {
     let place = Place::new().await;
-    *place.router.lock().unwrap() = None;
+    *place.router.lock().unwrap() = Seen::Unclear;
     // At one such router and then at another, they would look the same.
     for more in [&["--save"][..], &["--no-port-mapping"]] {
         let (reason, line) = refused(place.run(&[&YES[..], more].concat())).await;
@@ -357,6 +361,9 @@ async fn a_router_that_nobody_can_recognise_gets_no_relay() {
         assert!(reply.get("next").is_none() && reply.get("next_steps").is_none());
         place.is_closed().await;
     }
+    // Nor does one that nobody has seen yet.
+    *place.router.lock().unwrap() = Seen::Nobody;
+    assert_eq!(refused(place.run(&YES)).await.0, "new_yes_needed");
     assert!(!place.file("address-acme").exists());
     assert_eq!(place.fake.changes(), [""; 0]);
     assert_eq!(place.requests(), 0);
@@ -368,9 +375,9 @@ async fn a_newly_identified_router_cannot_inherit_an_earlier_certificate() {
     let relay = place.run(&YES);
     place.valid().await;
     place.stop(relay).await;
-    *place.router.lock().unwrap() = None;
+    *place.router.lock().unwrap() = Seen::Unclear;
     assert_eq!(refused(place.run(&YES)).await.0, "new_yes_needed");
-    *place.router.lock().unwrap() = Some("b");
+    *place.router.lock().unwrap() = known("b");
     place.fake.moves_to(NEW);
     assert_eq!(refused(place.run(&YES)).await.0, "other_address");
     assert_eq!(place.orders(), [ADDRESS]);
@@ -417,6 +424,208 @@ async fn a_failed_renewal_shows_in_the_status_and_the_relay_goes_on() {
     assert_eq!(status["certificate"]["problem"], "rate_limited");
     let wait = status["certificate"]["retry_in_s"].as_u64().unwrap();
     assert!((7100..=7200).contains(&wait), "{status}");
+    assert!(place.shown(ADDRESS).await.is_some());
+    place.stop(relay).await;
+}
+
+impl Place {
+    fn sees(&self, router: Seen) {
+        *self.router.lock().unwrap() = router;
+    }
+
+    async fn waits(&self) -> Value {
+        self.until(|s| s["waiting_for"] == "router").await
+    }
+
+    async fn runs(&self) {
+        self.until(|s| s["port_mapping"] == "router").await;
+    }
+
+    fn events(&self) -> Vec<String> {
+        let said = self.said.lock().unwrap();
+        said.iter().map(|(event, _)| event.clone()).collect()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_router_comes_back_and_the_relay_with_it() {
+    let place = Place::new().await;
+    let relay = place.run(&[&YES[..], &["--save"]].concat());
+    place.valid().await;
+    place.sees(Seen::Nobody);
+    let status = place.waits().await;
+    assert_eq!(status["certificate"]["state"], "valid", "{status}");
+    assert!(!status.to_string().contains("\"a\""), "{status}");
+    place.is_closed().await;
+    // It may have another address already, which nobody asks for yet.
+    place.fake.moves_to(NEW);
+    let requests = place.requests();
+    place.fake.changes();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(
+        (place.requests(), place.fake.changes().len()),
+        (requests, 0)
+    );
+    place.sees(known("a"));
+    place.runs().await;
+    assert_eq!(place.events(), ["ready", "waiting", "moved"]);
+    assert_eq!(place.orders(), [ADDRESS, NEW]);
+    // The address stays the next time.
+    place.sees(Seen::Nobody);
+    place.waits().await;
+    place.sees(known("a"));
+    place.runs().await;
+    assert_eq!(place.events()[3..], ["waiting", "ready"]);
+    place.stop(relay).await;
+    assert_eq!(place.orders(), [ADDRESS, NEW]);
+
+    // The computer can be up before the router. This is what a service runs.
+    place.sees(Seen::Nobody);
+    let relay = place.run(&[]);
+    place.waits().await;
+    place.is_closed().await;
+    place.sees(known("a"));
+    place.runs().await;
+    place.stop(relay).await;
+    assert_eq!(place.orders(), [ADDRESS, NEW]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_that_waits_takes_no_other_router_and_can_stop() {
+    let cases = [None, Some(known("b")), Some(Seen::Unclear)];
+    let cases = cases.map(|then| async move {
+        let place = Place::new().await;
+        let relay = place.run(&[&YES[..], &["--save"]].concat());
+        place.valid().await;
+        place.sees(Seen::Nobody);
+        place.waits().await;
+        place.fake.moves_to(NEW);
+        let requests = place.requests();
+        place.fake.changes();
+        match then {
+            Some(other) => {
+                place.sees(other);
+                assert_eq!(refused(relay).await.0, "new_yes_needed");
+                // A yes that comes with the start is not for a router that
+                // answers only later.
+                place.sees(Seen::Nobody);
+                let relay = place.run(&YES);
+                place.waits().await;
+                place.sees(known("b"));
+                assert_eq!(refused(relay).await.0, "new_yes_needed");
+            }
+            None => {
+                let stopped = Files(place.file("")).stop().await.unwrap();
+                assert_eq!(stopped, (true, true));
+                relay.await.unwrap().unwrap();
+            }
+        }
+        place.is_closed().await;
+        assert!(place.fake.changes().is_empty());
+        assert_eq!(place.requests(), requests);
+        assert!(!place.file("status.json").exists());
+    });
+    n0_future::join_all(cases).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_router_that_is_back_can_take_a_while_to_open_the_port() {
+    let place = Place::new().await;
+    let relay = place.run(&YES);
+    place.valid().await;
+    place.sees(Seen::Nobody);
+    place.waits().await;
+    // It has no address of its provider yet.
+    place.fake.moves_to("0.0.0.0");
+    place.sees(known("a"));
+    place.until(|s| s["port_mapping"] == "carrier_nat").await;
+    place.fake.moves_to(ADDRESS);
+    place.runs().await;
+    assert_eq!(place.events(), ["ready", "waiting", "ready"]);
+    place.stop(relay).await;
+    // The same at a start without a person, such as that of a service.
+    let place = Place::new().await;
+    let relay = place.run(&[&YES[..], &["--save"]].concat());
+    place.valid().await;
+    place.stop(relay).await;
+    place.fake.moves_to("0.0.0.0");
+    let relay = place.run(&[]);
+    place.until(|s| s["port_mapping"] == "carrier_nat").await;
+    place.is_closed().await;
+    place.fake.moves_to(ADDRESS);
+    place.runs().await;
+    place.stop(relay).await;
+    assert_eq!(place.orders(), [ADDRESS]);
+}
+
+/// The rule outlasts a router that only this computer did not see.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_that_stays_is_named_and_goes_when_it_can() {
+    let place = Place::new().await;
+    // It gives every rule a name of its own.
+    place.fake.renames();
+    let relay = place.run(&[&YES[..], &["--save"]].concat());
+    place.valid().await;
+    place.fake.clings(Some(("TCP", true)));
+    place.sees(Seen::Nobody);
+    place.waits().await;
+    assert_eq!(place.fake.entries().len(), 1);
+    place.sees(known("a"));
+    place.runs().await;
+    // The relay stops, and the router still keeps it.
+    let files = Files(place.file(""));
+    assert_eq!(files.stop().await.unwrap(), (true, true));
+    let line = relay.await.unwrap().unwrap().line();
+    let reply: Value = serde_json::from_str(&line).unwrap();
+    let left = json!(["TCP 443"]);
+    assert_eq!(reply["warnings"][0]["reason"], "router_rule_left", "{line}");
+    assert_eq!(reply["warnings"][0]["ports"], left);
+    assert_eq!(json!(files.left()), left, "`relay stop` says it too");
+
+    // One that only a later round can take out.
+    let place = Place::new().await;
+    place.fake.renames();
+    let relay = place.run(&YES);
+    place.valid().await;
+    place.fake.clings(Some(("TCP", true)));
+    place.sees(Seen::Nobody);
+    place.waits().await;
+    place.fake.clings(None);
+    place.sees(known("a"));
+    place.runs().await;
+    place.stop(relay).await;
+    assert!(Files(place.file("")).left().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_during_a_slow_start_counts_when_the_start_is_done() {
+    let mut place = Place::new().await;
+    place.discovers = true;
+    // Two entries for TCP, and then UDP hangs: longer than `relay stop` waits.
+    place.fake.slow(Duration::from_secs(2));
+    place.fake.hangs(|request| {
+        request.contains(">UDP<")
+            && (request.contains("#AddPortMapping") || request.contains("#DeletePortMapping"))
+    });
+    let relay = place.run(&YES);
+    place
+        .until(|_| place.file("address-acme/yes.json").exists())
+        .await;
+    let stopped = Files(place.file("")).stop().await.unwrap();
+    assert_eq!(stopped, (true, false));
+    let ended = tokio::time::timeout(Duration::from_secs(30), relay).await;
+    ended.expect("it forgot the stop").unwrap().unwrap();
+    assert_eq!(place.requests(), 0);
+    assert!(place.events().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_runs_without_a_status_that_can_be_written() {
+    let place = Place::new().await;
+    std::fs::create_dir_all(place.file("status.json")).unwrap();
+    let relay = place.run(&YES);
+    place.until(|_| !place.events().is_empty()).await;
+    assert_eq!(place.events(), ["ready"]);
     assert!(place.shown(ADDRESS).await.is_some());
     place.stop(relay).await;
 }
@@ -487,7 +696,7 @@ async fn a_first_certificate_that_fails_closes_both_ports() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_renewal_asks_nothing_behind_another_or_an_unknown_router() {
-    let cases = [Some("b"), None].map(|router| async move {
+    let cases = [known("b"), Seen::Unclear].map(|router| async move {
         let mut place = Place::new().await;
         // The look for the next half hour does not come before the renewal.
         place.renew_every = 3600;
@@ -509,7 +718,14 @@ async fn a_crash_after_the_first_certificate_orders_no_second_one() {
     // What a crash left: the certificate, and the yes without `issued`. If it
     // came earlier, also the note from before the order. With a clock that is
     // far behind, its wait does not count.
-    for wait in [None, Some(3600), Some(3600 * 24 * 365)] {
+    let year = 3600 * 24 * 365;
+    for (wait, ask_at) in [
+        (None, 0),
+        // As the relay writes it: it never asked for advice before.
+        (Some(3600), 0),
+        (Some(year), 0),
+        (Some(year), acme::now() + year),
+    ] {
         let place = Place::new().await;
         let relay = place.run(&[&YES[..], &["--save"]].concat());
         place.valid().await;
@@ -526,7 +742,8 @@ async fn a_crash_after_the_first_certificate_orders_no_second_one() {
             if let Some(wait) = wait {
                 let next = acme::now() + wait;
                 let note = json!({
-                    "failures": 1, "next_try": next, "ask_at": next, "problem": "refused"
+                    "renew_at": 0, "ask_at": ask_at, "failures": 1, "next_try": next,
+                    "problem": "refused"
                 });
                 std::fs::write(folder.join(format!("{ADDRESS}.json")), note.to_string()).unwrap();
             }
@@ -600,4 +817,27 @@ fn the_router_is_known_by_its_hardware_address() {
     ] {
         assert_eq!(telling(shared), None, "{shared:02x?}");
     }
+}
+
+/// Only a relay with its own certificate has a router to wait for.
+#[tokio::test]
+async fn a_relay_with_a_certificate_of_yours_still_ends_without_a_port() {
+    let place = Place::new().await;
+    let made = rcgen::generate_simple_self_signed(vec![ADDRESS.to_owned()]).unwrap();
+    std::fs::create_dir_all(place.file("")).unwrap();
+    let (cert, key) = (place.file("cert.pem"), place.file("key.pem"));
+    std::fs::write(&cert, made.cert.pem()).unwrap();
+    std::fs::write(&key, made.signing_key.serialize_pem()).unwrap();
+    place.fake.moves_to("0.0.0.0");
+    let (cert, key) = (cert.to_str().unwrap(), key.to_str().unwrap());
+    let line = ["--address", ADDRESS, "--cert", cert, "--cert-key", key];
+    let start = std::time::Instant::now();
+    assert_eq!(refused(place.run(&line)).await.0, "no_port_mapping");
+    assert!(
+        start.elapsed() < super::super::MAPPING,
+        "it asked a real router"
+    );
+    let line = [&line[..], &["--public-port", "443"]].concat();
+    assert_eq!(refused(place.run(&line)).await.0, "carrier_nat");
+    place.is_closed().await;
 }

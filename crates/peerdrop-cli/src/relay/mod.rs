@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio_rustls_acme::caches::DirCache;
 
-use self::address::{Around, Own};
+use self::address::{Around, Found, Own};
 use self::list::{Book, Clock, World, system_clock};
 use self::router::{Route, Why};
 use crate::home::Home;
@@ -44,6 +44,9 @@ const NOTE_EVERY: u64 = 5;
 /// A 5-second renewal and this cleanup fit in the 12 seconds of `relay stop`.
 /// The lookup of the outside address can be interrupted.
 const CLOSING: Duration = Duration::from_millis(5500);
+/// The pauses between two looks for a router that is away, in seconds: the
+/// first one, and the longest.
+const LOOK_AGAIN: (u64, u64) = (5, 60);
 /// A note older than this is of a relay that no longer runs, in seconds.
 const STALE: u64 = 30;
 pub(crate) const BUILT_IN_SEED: &str = include_str!("seed.json");
@@ -527,13 +530,32 @@ impl Files {
                 return Ok((true, true));
             }
         }
-        let _ = std::fs::remove_file(self.0.join("stop"));
+        // The wish stays: a relay that is still starting hears it after that.
         Ok((true, false))
+    }
+
+    /// Whether `relay stop` or `relay install` asked, just once.
+    fn is_asked_to_stop(&self) -> bool {
+        std::fs::remove_file(self.0.join("stop")).is_ok()
+    }
+
+    /// Keeps which ports the router still sends here after a relay stopped.
+    fn write_left(&self, ports: &[String]) {
+        let file = self.0.join("left.json");
+        let _ = match ports {
+            [] => std::fs::remove_file(file),
+            _ => std::fs::write(file, json!(ports).to_string()),
+        };
+    }
+
+    fn left(&self) -> Vec<String> {
+        let text = std::fs::read(self.0.join("left.json")).unwrap_or_default();
+        serde_json::from_slice(&text).unwrap_or_default()
     }
 
     /// Waits until `relay stop` or `relay install` asks.
     async fn asked_to_stop(&self) {
-        while std::fs::remove_file(self.0.join("stop")).is_err() {
+        while !self.is_asked_to_stop() {
             tokio::time::sleep(crate::home::POLL).await;
         }
     }
@@ -713,9 +735,17 @@ impl Mapping {
         list::public(ip.into()).then_some(ip)
     }
 
-    async fn close(self) {
+    async fn close(&mut self) {
         if let Self::Chosen(opened) = self {
             opened.close().await;
+        }
+    }
+
+    /// The entry of this run that may still be in the router.
+    fn left(&self) -> Option<&router::Opened> {
+        match self {
+            Self::Chosen(opened) if opened.left().is_some() => Some(opened),
+            _ => None,
         }
     }
 }
@@ -753,6 +783,10 @@ async fn map_port(
         // Over UPnP this asks for any port. Over the others the router often
         // gives the number of this device's own.
         config.enable_upnp = false;
+    }
+    // Only tests have a router on this computer. They ask no real one.
+    if route.is_some_and(Route::is_loopback) {
+        return Err(Why::Closed);
     }
     let client = portmapper::Client::new(config);
     let external = tokio::time::timeout(MAPPING, any_port(&client, port, outside.is_some()))
@@ -885,17 +919,20 @@ fn about_discovery(state: &str) -> Option<&'static str> {
 }
 
 /// One after the other: a router numbers its entries, so taking one out moves
-/// the others, and a search for the next one would miss it.
-async fn close(mappings: impl IntoIterator<Item = Mapping>) {
-    let mappings: Vec<_> = mappings.into_iter().collect();
+/// the others, and a search for the next one would miss it. Gives those that
+/// may still be there.
+async fn close(mappings: impl IntoIterator<Item = Mapping>) -> Vec<Mapping> {
+    let mut mappings: Vec<_> = mappings.into_iter().collect();
     let end = tokio::time::Instant::now() + CLOSING;
     let mut waiting = mappings.len() as u32;
-    for mapping in mappings {
+    for mapping in &mut mappings {
         // A router that does not answer leaves time to try the next one.
         let share = end.saturating_duration_since(tokio::time::Instant::now()) / waiting;
         let _ = tokio::time::timeout(share, mapping.close()).await;
         waiting -= 1;
     }
+    mappings.retain(|mapping| mapping.left().is_some());
+    mappings
 }
 
 /// How one round of a relay ended.
@@ -903,6 +940,18 @@ enum Ended {
     Stopped,
     /// The address changed. The next round serves the new one.
     Moved,
+    /// The router is away, or back and not ready. The next round waits for it.
+    Away {
+        /// Whether this round said that the relay runs.
+        told: bool,
+        /// How the port is, for the status.
+        port: String,
+    },
+}
+
+fn away(told: bool) -> Ended {
+    let port = "lost".to_owned();
+    Ended::Away { told, port }
 }
 
 async fn run_relay(home: &Home, args: RunArgs, around: &Around) -> Result<Reply> {
@@ -915,7 +964,8 @@ async fn run_relay(home: &Home, args: RunArgs, around: &Around) -> Result<Reply>
         return Err(running_already());
     };
     // A wish that no relay heard is not for this one.
-    let _ = std::fs::remove_file(files.0.join("stop"));
+    let _ = files.is_asked_to_stop();
+    files.write_left(&[]);
     let mut own = None;
     let mut tls = match (&reach, &settings.cert, &settings.cert_key) {
         (Reach::Plain(_), ..) => Some(Tls::None),
@@ -952,18 +1002,60 @@ async fn run_relay(home: &Home, args: RunArgs, around: &Around) -> Result<Reply>
         group,
         around,
         event: "ready",
+        ran: false,
+        patient: own.is_some() && !given_now,
+        waits: false,
+        pause: 0,
+        port: "lost".into(),
+        left: std::sync::Mutex::default(),
     };
     let stopping = crate::service::asked_to_stop();
     tokio::pin!(stopping);
-    loop {
+    let ended = loop {
+        if let Some(own) = &own {
+            match round.router_is_here(own, stopping.as_mut()).await {
+                Ok(true) => {}
+                Ok(false) => break Ok(()),
+                Err(reply) => break Err(reply),
+            }
+        }
         let (reach, tls) = match &own {
             Some(own) => (Reach::AddressAcme(own.now()), own.certificate.tls()),
             None => (reach.clone(), tls.take().expect("only an address changes")),
         };
-        match round.run(reach, tls, &mut own, stopping.as_mut()).await? {
-            Ended::Stopped => return Ok(Reply::ok(json!({})).with("event", "stopped")),
-            Ended::Moved => round.event = "moved",
+        match round.run(reach, tls, &mut own, stopping.as_mut()).await {
+            Ok(Ended::Stopped) => break Ok(()),
+            Ok(Ended::Moved) => (round.event, round.pause) = ("moved", 0),
+            Ok(Ended::Away { told, port }) => {
+                if told {
+                    (round.event, round.ran) = ("ready", true);
+                    (round.waits, round.pause) = (false, 0);
+                }
+                round.port = port;
+                round.look_later();
+            }
+            Err(reply) => break Err(reply),
         }
+    };
+    let _ = std::fs::remove_file(files.0.join("status.json"));
+    let left = round.left.into_inner().expect("rules");
+    let ports = left.iter().filter_map(Mapping::left);
+    let ports: Vec<_> = ports.map(router::Opened::port).collect();
+    files.write_left(&ports);
+    match ended {
+        Ok(()) => Ok(with_left(
+            Reply::ok(json!({})).with("event", "stopped"),
+            &ports,
+        )),
+        Err(reply) => Err(with_left(reply, &ports)),
+    }
+}
+
+/// Says which ports the router may still send here.
+fn with_left(reply: Reply, ports: &[String]) -> Reply {
+    match ports {
+        [] => reply,
+        _ => reply.warn("router_rule_left", json!({ "ports": ports })),
     }
 }
 
@@ -978,9 +1070,94 @@ struct Round<'a> {
     around: &'a Around,
     /// The line that says it runs.
     event: &'static str,
+    /// Whether an earlier round said that the relay runs.
+    ran: bool,
+    /// Whether it also waits for a router that is there and opens no port. Not
+    /// at the first start, when a person is there to read why. A service
+    /// starts without a person, and Windows does not start it again.
+    patient: bool,
+    /// Whether it waits now, and said so.
+    waits: bool,
+    /// Seconds until the next look for a router that is away.
+    pause: u64,
+    /// How the port is while the relay waits.
+    port: String,
+    /// What earlier rounds could not take out of the router.
+    left: std::sync::Mutex<Vec<Mapping>>,
 }
 
 impl Round<'_> {
+    /// The next look comes later each time.
+    fn look_later(&mut self) {
+        let first = LOOK_AGAIN.0.min(self.around.renew_every);
+        self.pause = (self.pause * 2).clamp(first, LOOK_AGAIN.1);
+    }
+
+    /// Waits until the router that the yes is for answers. Until then no port
+    /// is open and nobody outside is asked. `false` if the relay is to stop.
+    async fn router_is_here(
+        &mut self,
+        own: &Own,
+        mut stopping: std::pin::Pin<&mut impl Future<Output = ()>>,
+    ) -> Result<bool> {
+        let mut left = self.pause;
+        let mut next_note = left;
+        loop {
+            if left == 0 {
+                if own.still_here().await? {
+                    return Ok(true);
+                }
+                self.look_later();
+                left = self.pause;
+                next_note = left;
+            }
+            if left <= next_note {
+                next_note = left.saturating_sub(NOTE_EVERY);
+                self.files.write_note(&json!({
+                    "at": crate::home::now_ms() / 1000,
+                    "waiting_for": "router",
+                    "certificate": own.shown(),
+                    "reached_by": Reach::AddressAcme(own.now()).kind(),
+                    "port_mapping": self.port,
+                    "carries": false,
+                }));
+            }
+            if !self.waits {
+                (self.waits, self.patient) = (true, true);
+                let message = "the router does not answer or opens no port yet. The relay keeps \
+                               no port open, asks for no certificate and starts again by itself \
+                               when the same router is ready";
+                let line = json!({
+                    "waiting_for": "router", "port_mapping": self.port, "message": message
+                });
+                let line = Reply::ok(line).next("peerdrop relay status");
+                (self.around.say)("waiting", &line);
+            }
+            tokio::select! {
+                () = stopping.as_mut() => break,
+                () = tokio::time::sleep(Duration::from_secs(1)) => left -= 1,
+            }
+            if self.files.is_asked_to_stop() {
+                break;
+            }
+        }
+        Ok(false)
+    }
+
+    /// Takes the rules of this round out of the router, and what earlier ones
+    /// could not.
+    async fn close(&self, mappings: impl IntoIterator<Item = Mapping>) {
+        let mut all: Vec<_> = mappings.into_iter().collect();
+        let mut left = std::mem::take(&mut *self.left.lock().expect("rules"));
+        left.retain(|old| {
+            let mut new = all.iter().filter_map(Mapping::left);
+            old.left()
+                .is_some_and(|old| !new.any(|new| new.is_for(old)))
+        });
+        all.extend(left);
+        *self.left.lock().expect("rules") = close(all).await;
+    }
+
     async fn run(
         &self,
         mut reach: Reach,
@@ -1011,10 +1188,17 @@ impl Round<'_> {
         let fixed = settings.public_port.or(reach.fixed_port());
         let mut public_port = fixed.unwrap_or(port);
         let mut mapped = "by_hand";
+        let mut event = self.event;
+        let mut told = false;
         let key = files.key()?;
         let (mut tcp, mut udp) = (None, None);
         if !settings.no_port_mapping && (!bind.is_loopback() || around.route.is_some()) {
-            let route = around.route.clone().or_else(|| Route::find(bind));
+            let mut route = around.route.clone().or_else(|| Route::find(bind));
+            if let Some(route) = &mut route {
+                let left = self.left.lock().expect("rules");
+                let left = left.iter().filter_map(Mapping::left);
+                route.left = left.filter_map(router::Opened::left).collect();
+            }
             let route = route.as_ref();
             let (relay, discovers) = tokio::join!(
                 map_port(route, fixed, port, PortMappingProtocol::TCP),
@@ -1040,7 +1224,12 @@ impl Round<'_> {
             match outside_port(relay, port, fixed) {
                 Ok((mapping, outside)) => (tcp, public_port) = (Some(mapping), outside),
                 Err(reply) => {
-                    close(udp).await;
+                    self.close(udp).await;
+                    // A router that just started can take a while for this.
+                    if self.patient {
+                        let port = reply.reason().unwrap_or("lost").to_owned();
+                        return Ok(Ended::Away { told: false, port });
+                    }
                     return Err(reply);
                 }
             }
@@ -1048,12 +1237,19 @@ impl Round<'_> {
             // The router may have another address since the last run.
             if let (Some(own), Some(outside)) = (own.as_mut(), outside) {
                 match own.found(outside).await {
-                    Ok(_) => {
+                    Ok(Found::Away) => {
+                        self.close(tcp.into_iter().chain(udp)).await;
+                        return Ok(away(false));
+                    }
+                    Ok(found) => {
+                        if self.ran && matches!(found, Found::New) {
+                            event = "moved";
+                        }
                         reach = Reach::AddressAcme(own.now());
                         tls = own.certificate.tls();
                     }
                     Err(reply) => {
-                        close(tcp.into_iter().chain(udp)).await;
+                        self.close(tcp.into_iter().chain(udp)).await;
                         return Err(reply);
                     }
                 }
@@ -1078,13 +1274,13 @@ impl Round<'_> {
         let running = match Running::start(start, &files.0) {
             Ok(running) => running,
             Err(error) => {
-                close(tcp.into_iter().chain(udp)).await;
+                self.close(tcp.into_iter().chain(udp)).await;
                 return Err(error);
             }
         };
         if discovers == "listening" && running.relay.address_discovery().is_none() {
             discovers = "failed";
-            close(udp.take()).await;
+            self.close(udp.take()).await;
         }
         let mut ready = json!({
             "url": running.url,
@@ -1104,7 +1300,7 @@ impl Round<'_> {
         if let Some(message) = about_discovery(discovers) {
             ready["address_discovery"]["message"] = message.into();
         }
-        if self.event == "moved" {
+        if event == "moved" {
             ready["message"] =
                 "the address changed. The relay started again at the new url, which \
                             ended the transfers that ran through it. Devices that use the old \
@@ -1131,7 +1327,7 @@ impl Round<'_> {
                 _ = tick.tick() => {}
             }
             // `relay stop` and `relay install` ask this way.
-            if std::fs::remove_file(files.0.join("stop")).is_ok() {
+            if files.is_asked_to_stop() {
                 break Ok(Ended::Stopped);
             }
             let now = crate::home::now_ms() / 1000;
@@ -1141,10 +1337,12 @@ impl Round<'_> {
             next_note = now + NOTE_EVERY;
             if now >= next_renewal {
                 next_renewal = now + around.renew_every;
-                if let Some(own) = own.as_ref()
-                    && let Err(reply) = own.still_here().await
-                {
-                    break Err(reply);
+                if let Some(own) = own.as_ref() {
+                    match own.still_here().await {
+                        Ok(true) => {}
+                        Ok(false) => break Ok(away(told)),
+                        Err(reply) => break Err(reply),
+                    }
                 }
                 renew_ports(&mut tcp, &mut udp, &mut mapped, &mut discovers).await;
                 if mapped == "lost" || (udp.is_some() && discovers == "not_mapped") {
@@ -1161,8 +1359,9 @@ impl Round<'_> {
                     };
                     if let Some(outside) = outside {
                         match own.found(outside).await {
-                            Ok(true) => break Ok(Ended::Moved),
-                            Ok(false) => {}
+                            Ok(Found::New) => break Ok(Ended::Moved),
+                            Ok(Found::Same) => {}
+                            Ok(Found::Away) => break Ok(away(told)),
                             Err(reply) => break Err(reply),
                         }
                     }
@@ -1175,8 +1374,10 @@ impl Round<'_> {
                 && let Some(mut line) = ready.take()
             {
                 if let Some(own) = own.as_mut() {
-                    if let Err(reply) = own.still_here().await {
-                        break Err(reply);
+                    match own.still_here().await {
+                        Ok(true) => {}
+                        Ok(false) => break Ok(away(told)),
+                        Err(reply) => break Err(reply),
                     }
                     tokio::select! {
                         got = own.first() => if let Err(reply) = got { break Err(reply) },
@@ -1191,8 +1392,10 @@ impl Round<'_> {
                 && own.certificate.is_due()
                 && renewing.as_ref().is_none_or(|task| task.is_finished())
             {
-                if let Err(reply) = own.still_here().await {
-                    break Err(reply);
+                match own.still_here().await {
+                    Ok(true) => {}
+                    Ok(false) => break Ok(away(told)),
+                    Err(reply) => break Err(reply),
                 }
                 let certificate = own.certificate.clone();
                 renewing = Some(tokio::spawn(async move { certificate.obtain().await }));
@@ -1232,7 +1435,8 @@ impl Round<'_> {
             }));
             // Whoever reads this line may ask for the status at once.
             if let Some(line) = runs {
-                (around.say)(self.event, &line);
+                (around.say)(event, &line);
+                told = true;
             }
             if settings.announce && now >= next_round {
                 let took = running.book.announce(seed).await;
@@ -1247,7 +1451,7 @@ impl Round<'_> {
         if let Some(task) = renewing {
             task.abort();
         }
-        tokio::join!(running.relay.stop(), close(tcp.into_iter().chain(udp)));
+        tokio::join!(running.relay.stop(), self.close(tcp.into_iter().chain(udp)));
         let _ = running.relay.usage().save(&files.0.join("usage.json"));
         let _ = std::fs::remove_file(files.0.join("status.json"));
         ended
@@ -1336,6 +1540,12 @@ async fn check(home: &Home, url: Option<String>, via: Option<String>) -> Result<
             .next("peerdrop relay run")
             .next("peerdrop relay install"));
     };
+    if note["waiting_for"] == "router" {
+        let message = "the relay waits for its router, and nobody can reach it until then";
+        return Err(
+            Reply::fail(Exit::Failed, "relay_not_running", message).next("peerdrop relay status")
+        );
+    }
     if settings.rendezvous_access.is_some() || note["group_directory"] == true {
         let message = "a group directory has no public entry for another relay to check";
         return Err(Reply::fail(Exit::Failed, "no_checker", message).next("peerdrop relay status"));
@@ -1452,14 +1662,23 @@ pub async fn run(home: &Home, command: RelayCommand) -> Result<Reply> {
             Service::Relay.install(&program, &std::path::absolute(home.folder())?)
         }
         RelayCommand::Uninstall => Service::Relay.uninstall(),
-        RelayCommand::Stop => match Files::of(home)?.stop().await? {
-            (true, true) => Ok(Reply::ok(json!({ "stopped": true }))),
-            (true, false) => Err(running_already()),
-            (false, _) => {
-                let message = "no relay runs in this home";
-                Err(Reply::fail(Exit::Failed, "relay_not_running", message))
+        RelayCommand::Stop => {
+            let files = Files::of(home)?;
+            match files.stop().await? {
+                (true, true) => {
+                    let reply = Reply::ok(json!({ "stopped": true }));
+                    Ok(with_left(reply, &files.left()))
+                }
+                (true, false) => Err(running_already().with(
+                    "message",
+                    "the relay did not stop yet. If it is still starting, it stops right after that",
+                )),
+                (false, _) => {
+                    let message = "no relay runs in this home";
+                    Err(Reply::fail(Exit::Failed, "relay_not_running", message))
+                }
             }
-        },
+        }
     }
 }
 
