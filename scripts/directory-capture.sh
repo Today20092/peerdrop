@@ -9,7 +9,7 @@
 # That is an example of the crate `peerdrop`, built with unstable-rendezvous.
 set -euo pipefail
 meet="$(realpath "$1")"
-[ "$(ip -o link | wc -l)" = 1 ] || { echo "run this with unshare --net --mount" >&2; exit 2; }
+[ -z "$(ip -o link show up)" ] || { echo "run this with unshare --net --mount" >&2; exit 2; }
 room="$(mktemp -d)"
 trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$room"' EXIT
 cd "$room"

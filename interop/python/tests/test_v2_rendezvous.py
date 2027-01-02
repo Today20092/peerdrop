@@ -1021,7 +1021,7 @@ def test_a_relay_in_a_hint_of_a_directory_is_never_looked_up(tmp_path):
         ):
             said = {"type": "x-rendezvous_hint", "hint": f"peerdrop://v2/{'03' * 32}?m=push&{ways}", "seconds": 9}
             there, chosen = directory(said)
-            async with two_peers(tmp_path / str(left)) as (_, b), World([there]).running() as world:
+            async with two_peers(tmp_path / str(bool(left))) as (_, b), World([there]).running() as world:
                 finding = rendezvous.find(b, parse("1-2-3-able-able-able", ring=True), chosen, world)
                 if left:
                     link = await finding

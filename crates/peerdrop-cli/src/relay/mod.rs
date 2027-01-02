@@ -50,7 +50,7 @@ pub enum RelayCommand {
     /// what is in a file
     ///
     /// Example: peerdrop relay run --name relay.example.org --save
-    Run(RunArgs),
+    Run(Box<RunArgs>),
     /// Say whether a relay can be reached from outside, and if not, why.
     /// Without a URL: this machine's relay, asked of another relay. With one:
     /// that relay, from here
@@ -1199,7 +1199,7 @@ fn status(home: &Home) -> Result<Reply> {
 
 pub async fn run(home: &Home, command: RelayCommand) -> Result<Reply> {
     match command {
-        RelayCommand::Run(args) => run_relay(home, args).await,
+        RelayCommand::Run(args) => run_relay(home, *args).await,
         RelayCommand::Check { url, via } => check(home, url, via).await,
         RelayCommand::Status => status(home),
         RelayCommand::Install => {
