@@ -1323,9 +1323,13 @@ async fn run_send(
     let files = record.files.iter();
     let files = v2.then(|| files.map(|f| (f.path.clone(), f.id.clone())).collect());
     let stops = (&Mutex::new(files), &canceller);
-    let (tried, late) = bounded(home, id, stops, trying.timeout, &peer, work).await?;
+    let result = bounded(home, id, stops, trying.timeout, &peer, work).await;
     peer.close().await;
-    finish_send(home, record, &peer, doubt, tried, late)
+    // Rechecking the sources or saving the outcome can fail after a file went.
+    let without_exec = doubt.without_exec.len();
+    result
+        .and_then(|(tried, late)| finish_send(home, record, &peer, doubt, tried, late))
+        .map_err(|error| warn_exec(error, without_exec))
 }
 
 fn finish_send(
@@ -2914,7 +2918,11 @@ async fn files_sent_without_their_bit_count_over_all_attempts() {
         &mut digests,
         || false,
     );
-    let (lost, ()) = tokio::join!(sending, cut);
+    let (lost, ()) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(sending, cut)
+    })
+    .await
+    .expect("the first file should arrive while the second is still in progress");
     let lost = lost.unwrap();
     assert!(matches!(&lost, Tried::Sent(report) if !report.arrived()));
     let mut saved = record.clone();
@@ -2943,6 +2951,19 @@ async fn files_sent_without_their_bit_count_over_all_attempts() {
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert_eq!(warnings[0]["reason"], "exec_not_sent");
     assert_eq!(warnings[0]["count"], 2);
+
+    // A local error can replace the reply even after both files arrived.
+    let failed = Home::open(Some(dir.path().join("failed"))).unwrap();
+    std::fs::remove_dir(dir.path().join("failed/transfers")).unwrap();
+    let mut fresh = record.clone();
+    fresh.id = new_id();
+    let files = items();
+    fresh.files = stamps(&files);
+    let args = trying(&[]);
+    let send = run_send(&failed, fresh, Some(files), None, false, &args, vec![]);
+    let error = send.await.unwrap_err();
+    assert_eq!(error.reason(), Some("io"));
+    assert_eq!(error.get("warnings"), reply.get("warnings"));
     node.close().await;
     serving.abort();
 }
