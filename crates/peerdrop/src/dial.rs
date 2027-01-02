@@ -62,8 +62,9 @@ impl Dialer {
     ///
     /// It has no limit of its own beyond that of iroh, about 30 seconds. Once
     /// something at one address answers without the key of the peer, the rest has
-    /// 10 more seconds, or 2 once an answer was that it speaks none of the
-    /// protocols offered. Drop the future to stop earlier.
+    /// 10 more seconds. An answer that refuses every protocol offered shortens
+    /// that to 2 seconds after that answer, unless a try is still waiting for
+    /// a place then. Drop the future to stop earlier.
     ///
     /// # Errors
     ///
@@ -423,6 +424,10 @@ mod alone {
             refused.waiting.fetch_add(1, Ordering::Relaxed);
             let free = self.places.clone().acquire_owned();
             let place = tokio::time::timeout_at(until, free).await.ok()?.ok()?;
+            // When both are ready, timeout_at gives the place first.
+            if Instant::now() >= until {
+                return None;
+            }
             refused.waiting.fetch_sub(1, Ordering::Relaxed);
             Some(place)
         }
@@ -491,6 +496,11 @@ mod alone {
         }
 
         #[cfg(test)]
+        pub(super) fn hold_places(&self) -> tokio::sync::SemaphorePermit<'_> {
+            self.places.try_acquire_many(MOST_TRIES as u32).unwrap()
+        }
+
+        #[cfg(test)]
         pub(super) fn relay_is_free(&self) -> bool {
             self.relays.as_ref().is_some_and(|relays| relays.free())
         }
@@ -537,6 +547,10 @@ mod alone {
             .secret_key(endpoint.secret_key().clone())
             .transport_config(v2::transport());
         let place = place.await?;
+        // The endpoint may have started serving or connected while we waited.
+        if relay.is_some() && !relays?.free() {
+            return None;
+        }
         let mut own = Own(builder.bind().await.ok()?, Some(place));
         let conn = connect(&own.0, to, alpn, options).await;
         let conn = conn.inspect_err(|error| _ = refused.note(error)).ok()?;
@@ -629,6 +643,17 @@ mod alone {
             } => Some(source),
             _ => None,
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_place_must_be_available_before_the_deadline() {
+        let alone = Alone::default();
+        let refused = Refused::default();
+        let until = Instant::now() + LEARN;
+        assert!(alone.place(until, &refused).await.is_some());
+        tokio::time::advance(LEARN).await;
+        assert!(alone.place(until, &refused).await.is_none());
+        assert!(refused.left_out());
     }
 }
 
@@ -896,6 +921,31 @@ pub(crate) mod tests {
         accepted.await.unwrap();
     }
 
+    #[tokio::test]
+    async fn a_refusal_with_no_places_left_is_retryable() {
+        use crate::link::{Link, Mode};
+        use crate::{Error, Node, NodeOptions};
+
+        let stranger = endpoint(MemoryLookup::new()).await;
+        stranger.set_alpns(vec![b"another app".to_vec()]);
+        let answers = accept(&stranger);
+        let silent = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut link = Link::new(stranger.id().to_string(), Mode::Push);
+        link.addrs = vec![v4(&stranger), silent.local_addr().unwrap()];
+        let here = Node::start(NodeOptions::default()).await.unwrap();
+        let _held = here.dialer.alone.hold_places();
+        let start = tokio::time::Instant::now();
+        let error = here
+            .version(&link, Duration::from_secs(20))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Connection(_)), "{error}");
+        assert!(start.elapsed() >= Duration::from_secs(10));
+        here.close().await;
+        stranger.close().await;
+        answers.await.unwrap();
+    }
+
     /// A stranger refuses a try before the lookup finds the peer.
     #[tokio::test]
     async fn a_refused_try_does_not_end_the_search_for_addresses() {
@@ -1061,21 +1111,29 @@ pub(crate) mod tests {
     async fn a_relay_that_came_into_use_meanwhile_is_not_tried() {
         let there = endpoint(MemoryLookup::new()).await;
         let dead = way_to(&there, Duration::ZERO, false).await;
-        for used in [false, true] {
+        for (used, queued) in [(false, false), (true, false), (true, true)] {
             let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}", relay.local_addr().unwrap());
             let url: iroh::RelayUrl = url.parse().unwrap();
             let here = endpoint(MemoryLookup::new()).await;
             let dialer = Dialer::with_relays(here.clone(), Private::default(), None, None);
-            let addr = EndpointAddr::new(there.id()).with_relay_url(url);
+            let mut addr = EndpointAddr::new(there.id()).with_relay_url(url);
+            if queued {
+                addr = addr.with_ip_addr(dead);
+            }
             let (options, refused) = (ConnectOptions::new(), Default::default());
             let alone = &dialer.alone;
+            let held = queued.then(|| alone.hold_places());
             let tries = alone.one_by_one(&here, &addr, v2::ALPN, &options, &refused);
             let found = async {
                 tokio::time::sleep(Duration::from_millis(500)).await;
+                if queued {
+                    assert!(refused.left_out());
+                }
                 if used {
                     dialer.serves();
                 }
+                drop(held);
                 let found = EndpointAddr::new(there.id()).with_ip_addr(dead);
                 let _ = here.connect(found, v2::ALPN).await;
             };
