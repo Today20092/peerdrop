@@ -261,6 +261,11 @@ Test once on one machine with `--local`, once between two machines on one networ
 
 Waft itself is checked this way by `node scripts/peerdrop-app-check.mjs <folder with waft.exe and peerdrop.exe>` (the real desktop app against the command and the Python implementation) by `e2e/peerdrop.spec.ts` (the browser against the command), and by `node scripts/peerdrop-android-check.mjs <path to peerdrop>` (a debug build on a phone or emulator against the command). One recommendation it doesn't follow yet: its endpoint, shared with Waft's own protocol, lets one stream run 16 MiB ahead (8 MiB on phones) where §2.2 recommends 2 MiB, so a burst of loss on a fast, lossy network may end a connection. The transfer then carries on from where it stopped when it is tried again.
 
+### Check an app's choices
+
+- If the app enables [reuse for paired peers](peerdrop-v2.md#96-reusing-what-a-peer-sent-before), do not opt in to reuse separately. Pair a sender and save a file it sends. Unpair the sender, then let it send the unchanged file to the same folder and path with a valid token and a new `delivery_id`. Accept the offer. The receiver must ask for the whole file.
+- If the app enables [experiments](peerdrop-v2.md#11-extensions-outside-v20) for everyone, check the public decision and the warning where each is used. For receive grants, send an ordinary offer from a paired device without a grant. The receiver must ask. Give a grant and send a new offer fully covered by it. The receiver must accept without asking.
+
 ## Take an upload as a holder
 
 A `hold_upload` vector has the input of `hold_room` and `sealed_hex`, the whole sealed file, made with test keys only. Each of `steps` has a `message`, as in `hold_room`, or an `upload`. Answer with `replies`, one for each step.

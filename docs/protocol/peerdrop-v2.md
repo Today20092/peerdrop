@@ -1034,9 +1034,9 @@ Needs `delivery`. The file sender asks what became of a delivery. Asking changes
 
 ### 9.6 Reusing what a peer sent before
 
-A receiver MAY start a file with a copy of one that the **same** peer sent before, so that only what changed crosses the network. It needs no capability and no message: the receiver asks as it would for a partial file (§7.2, §7.4). The sender can still tell that it is a copy: the first attempt of a new `delivery_id` has no partial file, so if it asks with an `offset` or with ranges, it holds a copy. It is off unless the receiver's user turns it on, or an app does so for peers that this user paired with, as below. The name `x-content-reuse` stays reserved in case a measurement shows that a hint on the wire is needed (§11.1).
+A receiver MAY start a file with a copy of one that the **same** peer sent before, so that only what changed crosses the network. It needs no capability and no message: the receiver asks as it would for a partial file (§7.2, §7.4). The sender can still tell that it is a copy: the first attempt of a new `delivery_id` has no partial file, so if it asks with an `offset` or with ranges, it holds a copy. It is off unless the receiver's user turns it on, or an app does so for a currently paired peer as below. The name `x-content-reuse` stays reserved in case a measurement shows that a hint on the wire is needed (§11.1).
 
-An app MAY turn it on for every peer that its user paired with, by §11.3 or by a pairing of the app's own. In such a pairing the user MUST have confirmed this one device, on this device or on another of their own, and the app MUST recognise it by its `peer_id` at every connection. A device that only a paired peer names is not paired. It also MUST tell its user, where it explains what pairing does, that such a peer can tell whether its unchanged file is still there. For every other peer it MUST stay off unless the user turns it on. The rules below hold in both cases. The library and the command of PeerDrop keep it off by default.
+An app MAY turn on reuse only while the peer is paired with the receiver, by §11.3 or by a pairing of the app's own. In either case the user MUST have confirmed this one device, on this device or on another of their own, and the app MUST recognise it by its `peer_id` at every connection. A device that only a paired peer names is not paired. The app MUST tell its user, where it explains what pairing does, that a paired peer can tell whether its unchanged file is still there. For every other peer, including one that was unpaired and returns with a valid token, reuse MUST stay off unless the user turns it on. The rules below hold in both cases. The library and the command of PeerDrop keep it off by default.
 
 What may be a copy is narrow, because each request shows the sender which parts the receiver holds:
 
@@ -1164,15 +1164,15 @@ So a paired peer finds a hidden one without any advertisement: it dials the full
 
 ## 11. Extensions outside v2.0
 
-Nothing here is part of v2.0. A peer leaves all of it off unless its user turns it on, and never claims it in a conformance report.
+Nothing here is part of v2.0. A peer leaves all of it off unless its user or an app as described below turns it on, and never claims it in a conformance report.
 
 **An app may turn an experiment on for everybody who uses it.** Its maintainer then stands in for the person wherever this document says that a person turns an experiment on. All of this MUST hold:
 
 - The maintainer decided it openly, where anybody can read the decision.
 - The app says, where the experiment is used, that it is an experiment and that nobody outside the project has reviewed it.
-- Every pairing, grant and other permission still needs the yes of the person it concerns, and so does every offer that needs one without the experiment. Holding files for others, taking unknown senders (§11.11) and running a relay for others (§11.8, §11.12) are such permissions.
+- Turning on an experiment gives no permission by itself. Every pairing, grant and other permission still needs the yes of the person it concerns. Holding files for others, taking unknown senders (§11.11) and running a relay for others (§11.8, §11.12) are such permissions. The same rules for asking about an offer apply whoever turned the experiment on. For example, only a grant that the person gave and that covers the whole offer can replace the question under §11.13.
 
-Such an app carries the risk of what no review has found: the reviews that §11 names, such as [#169](https://github.com/Today20092/peerdrop/issues/169), stay open. The library and the command of PeerDrop keep every experiment off by default.
+An app that makes this choice takes the risk of using an experiment before review. The requirements for turning it on by default in PeerDrop, including the reviews named below, still apply. The library and the command of PeerDrop keep every experiment off by default.
 
 ### 11.1 Reserved experiments
 
@@ -1188,7 +1188,7 @@ session greeting (§11.8, §11.12). See [how to choose an app name](../extension
 
 Two people say a short code to each other, and their devices prove to each other that both know it. `x-short-code` then lets the device that typed the code (the initiator) send to the one that showed it, once. The code invites no `offer` the other way. Only the first `offer` of the initiator in the session counts as invited by the code, in a session of either kind (§4.2) and also if it is declined. The acceptor treats each later one as a stranger's. The code invites no `fetch` either: the acceptor judges one as if no code had been used, so a revoked peer stays out and a stranger stays a stranger. `x-pake-pair` is for pairing (§11.3). Both share the exchange below.
 
-**Nobody outside this project has reviewed this cryptography.** It stays off by default. Before it is on by default, several AI models from different companies review it, each on its own ([#169](https://github.com/Today20092/peerdrop/issues/169)). An implementation MUST keep it behind a switch that a person, or an app for its people (§11), turns on, and MUST NOT call it reviewed, proven or safe.
+**Nobody outside this project has reviewed this cryptography.** It stays off by default in PeerDrop. Before PeerDrop turns it on by default, several AI models from different companies review it, each on its own ([#169](https://github.com/Today20092/peerdrop/issues/169)). An implementation MUST keep it behind a switch that a person, or an app for its people (§11), turns on, and MUST NOT call it reviewed, proven or safe.
 
 **The code** is a slot, then three secret words:
 
