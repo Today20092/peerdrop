@@ -340,8 +340,9 @@ pub(super) mod tests {
         clings: Option<(&'static str, bool)>,
         /// How long it takes to tell one entry.
         slow: Duration,
-        /// Once it is set, no request gets an answer. Counts them.
-        hangs: Option<usize>,
+        /// Which requests get no answer, and whether one arrived.
+        hangs: fn(&str) -> bool,
+        left_open: bool,
     }
 
     /// A router on this computer.
@@ -381,7 +382,8 @@ pub(super) mod tests {
                     changes: Vec::new(),
                     clings: None,
                     slow: Duration::ZERO,
-                    hangs: None,
+                    hangs: |_| false,
+                    left_open: false,
                 })),
                 ssdp: ssdp.local_addr().unwrap(),
             };
@@ -427,8 +429,9 @@ pub(super) mod tests {
             }
             let (clings, slow, hangs) = {
                 let mut told = self.told.lock().unwrap();
-                told.hangs = told.hangs.map(|asked| asked + 1);
-                (told.clings, told.slow, told.hangs.is_some())
+                let hangs = (told.hangs)(&asked);
+                told.left_open |= hangs;
+                (told.clings, told.slow, hangs)
             };
             if hangs {
                 return std::future::pending().await;
@@ -565,14 +568,12 @@ pub(super) mod tests {
             self.told.lock().unwrap().ip = ip;
         }
 
-        /// From now on it takes requests and answers none.
-        pub(in crate::relay) fn hangs(&self) {
-            self.told.lock().unwrap().hangs = Some(0);
+        pub(in crate::relay) fn hangs(&self, when: fn(&str) -> bool) {
+            self.told.lock().unwrap().hangs = when;
         }
 
-        /// How many requests it left without an answer.
-        pub(in crate::relay) fn left_open(&self) -> usize {
-            self.told.lock().unwrap().hangs.unwrap_or(0)
+        pub(in crate::relay) fn left_open(&self) -> bool {
+            self.told.lock().unwrap().left_open
         }
 
         pub(in crate::relay) fn route(&self) -> Route {

@@ -340,10 +340,15 @@ async fn a_crash_after_the_certificate_was_saved_leads_to_no_second_order() {
         let held = held.as_ref().unwrap();
         (held.from, held.until)
     };
-    assert_eq!(certificate.valid_for(from - 1), None);
-    assert_eq!(certificate.valid_for(from), Some(until - from));
-    assert_eq!(certificate.valid_for(until - 1), Some(1));
-    assert_eq!(certificate.valid_for(until), None);
+    for (at, starts, expires) in [
+        (from - 1, Some(1), None),
+        (from, None, Some(until - from)),
+        (until - 1, None, Some(1)),
+        (until, None, None),
+    ] {
+        let status = certificate.status_at(at);
+        assert_eq!((status.starts_in, status.expires_in), (starts, expires));
+    }
     assert!(certificate.status().expires_in.is_some());
     let requests = place.requests();
     assert!(certificate.obtain().await.is_err());

@@ -355,25 +355,21 @@ impl AddressCertificate {
 
     /// How it stands now.
     pub fn status(&self) -> CertificateStatus {
-        let now = (self.clock)();
+        self.status_at((self.clock)())
+    }
+
+    fn status_at(&self, now: u64) -> CertificateStatus {
         let notes = self.notes.lock().expect("notes");
         let held = self.tls.live.held.read().expect("certificate");
-        let from = held.as_ref().map(|held| held.from);
-        drop(held);
+        let held = held.as_ref();
         CertificateStatus {
-            expires_in: self.valid_for(now),
-            starts_in: from.filter(|from| *from > now).map(|from| from - now),
+            expires_in: held
+                .filter(|h| (h.from..h.until).contains(&now))
+                .map(|h| h.until - now),
+            starts_in: held.filter(|h| h.from > now).map(|h| h.from - now),
             problem: notes.problem,
             retry_in: notes.problem.map(|_| notes.wait(now)),
         }
-    }
-
-    fn valid_for(&self, now: u64) -> Option<u64> {
-        let held = self.tls.live.held.read().expect("certificate");
-        let held = held.as_ref()?;
-        (held.from..held.until)
-            .contains(&now)
-            .then(|| held.until - now)
     }
 
     /// Whether [`obtain`](Self::obtain) would talk to the authority now.

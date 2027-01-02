@@ -439,14 +439,24 @@ async fn address_discovery_shows_the_certificate_and_ends_with_the_relay() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_router_that_hangs_in_a_renewal_does_not_outlast_relay_stop() {
+    // One router goes silent. The other still lists its rules and renews TCP.
+    tokio::join!(
+        stop_during_renewal(|_| true),
+        stop_during_renewal(|request| {
+            request.contains("#GetExternalIPAddress")
+                || request.contains("#DeletePortMapping")
+                || (request.contains("#AddPortMapping") && request.contains(">UDP<"))
+        })
+    );
+}
+
+async fn stop_during_renewal(hangs: fn(&str) -> bool) {
     let mut place = Place::new().await;
     place.discovers = true;
     let relay = place.run(&YES);
     place.valid().await;
-    place.fake.hangs();
-    while place.fake.left_open() == 0 {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    place.fake.hangs(hangs);
+    place.until(|_| place.fake.left_open()).await;
     let stopped = Files(place.file("")).stop().await.unwrap();
     assert_eq!(stopped, (true, true));
     relay.await.unwrap().unwrap();

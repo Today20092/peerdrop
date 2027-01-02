@@ -41,10 +41,8 @@ const MAPPING: Duration = Duration::from_secs(8);
 const RENEW_EVERY: u64 = router::LEASE as u64 / 2;
 /// How often the running relay writes down what it carried, in seconds.
 const NOTE_EVERY: u64 = 5;
-/// How long the router has to take out all entries of a relay that stops. With
-/// a renewal that hangs just then, 5 seconds, it fits in the wait of `relay
-/// stop`. It does not if the router renews slowly and then hangs when it is
-/// asked for its address outside.
+/// A 5-second renewal and this cleanup fit in the 12 seconds of `relay stop`.
+/// The lookup of the outside address can be interrupted.
 const CLOSING: Duration = Duration::from_millis(5500);
 /// A note older than this is of a relay that no longer runs, in seconds.
 const STALE: u64 = 30;
@@ -1152,11 +1150,15 @@ impl Round<'_> {
                 if mapped == "lost" || (udp.is_some() && discovers == "not_mapped") {
                     next_renewal = now + 60;
                 }
-                if let Some(own) = own.as_mut() {
-                    let outside = match &tcp {
-                        // A router that did not renew may hang here too.
-                        Some(mapping) if mapped == "router" => mapping.outside().await,
-                        _ => None,
+                if let Some(own) = own.as_mut()
+                    && mapped == "router"
+                    && let Some(mapping) = &tcp
+                {
+                    let outside = tokio::select! {
+                        biased;
+                        () = stopping.as_mut() => break Ok(Ended::Stopped),
+                        () = files.asked_to_stop() => break Ok(Ended::Stopped),
+                        address = mapping.outside() => address,
                     };
                     if let Some(outside) = outside {
                         match own.found(outside).await {
