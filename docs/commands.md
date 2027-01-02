@@ -361,7 +361,7 @@ peerdrop pair join --experimental-code code.secret --name laptop
 
 Both show the same six-digit `number`. Compare it, then answer with `peerdrop approve ID` on both. `peerdrop pair list` shows the paired devices, and their ids work with `--to`.
 
-**Is it your own device?** Pairing alone still asks you about each file. When it is done, both devices say so in `message`, and the second entry of `next_steps` leads to a [grant](#let-a-paired-device-leave-files-without-a-question-experiment), so that files from your own device can arrive without a question. Fill in the folder and the end. The step only shows what it would allow, until you approve that. For somebody else's device, do nothing. An agent asks you once, and does nothing without a clear yes.
+**Is it your own device, and may its files arrive without asking each time?** Pairing alone gives no such permission. Both devices show this question in `message`. An agent asks once and stops unless you clearly say yes to both. If you agree, choose a folder and an expiry time. The second entry of `next_steps` previews a [grant](#let-a-paired-device-leave-files-without-a-question-experiment). Review it before you approve it.
 
 A device that was set up anew has another key. If a paired device has its name, `pair open` ends with `key_changed` and names that device in `device`, and `pair join` ends with `key_changed` once both said yes, with the name in its `message`. Ask the user whether it is the same device. If so, pair again with `--replace DEVICE`, by its id or name from `pair list`: the question shows it in `replaces`, and only that one is unpaired. `--label` gives the new one another name instead.
 

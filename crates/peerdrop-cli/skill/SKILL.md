@@ -129,7 +129,7 @@ Pass exact authorized paths as separate arguments, for example `peerdrop approve
 
 Spoken codes and pairing (`peerdrop pair --help`) need `--experimental-code`, as nobody outside the project has reviewed their cryptography. Turn them on only if the user asks for them. A code is a secret until it is used: it goes in a file, like a link. The two people compare the `number`; you cannot do that for them.
 
-After a pairing, `message` tells you to ask the user once whether the device is their own. **No is the easy answer:** if they don't clearly say it is theirs, or don't answer, leave it and don't ask again. Never guess from its `label`, which the other device may have chosen. After a clear yes, ask for the folder, the end, and "only on the same local network, or from anywhere?", then start at step 1 below.
+After a successful pairing, ask the question in `message` once. Is this the user's own device, and may its files arrive without asking each time? **Unless the user clearly says yes to both, stop and don't ask again.** Never guess from the `label`, which the other device may have chosen. After a yes to both, ask whether to allow files only on the same local network or from anywhere, then start at step 1 below.
 
 **Files without a question** (`peerdrop grant --help`) is an experiment that nobody has reviewed. A paired device may then leave files in one folder unasked, on the local network by default. Use it only if the user asks for it, or said yes to the question after a pairing.
 

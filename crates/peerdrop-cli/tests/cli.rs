@@ -3327,12 +3327,19 @@ fn a_new_pairing_asks_whose_device_it_is_and_gives_no_grant() {
     assert_eq!(theirs["untrusted"], json!(["label"]));
     assert_eq!(theirs["message"], ours["message"]);
     let message = theirs["message"].as_str().unwrap();
-    assert!(message.starts_with("you are still asked"), "{message}");
+    for words in [
+        "pairing alone gives no permission",
+        "your own device",
+        "without a question?",
+        "clear yes to both",
+    ] {
+        assert!(message.contains(words), "{message}");
+    }
     let step = own_device_step(&theirs);
     own_device_step(&ours);
     assert_eq!((of_grants(&a), of_grants(&b)), (json!([]), json!([])));
 
-    // With grants on and no yes, each file is asked about.
+    // With grants on and no yes, the inbox still asks about the offer.
     std::fs::write(b.path("one.txt"), "1").unwrap();
     let mut serve = a.serve(&["--inbox", "inbox", "--experimental-grants"]);
     let mut sending = sends(&b, ours["peer"].as_str().unwrap(), &["one.txt"]);

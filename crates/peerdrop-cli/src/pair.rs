@@ -373,9 +373,9 @@ fn nobody_agreed(reason: DeclineReason) -> Reply {
     Reply::fail(Exit::Declined, wire_name(reason), message)
 }
 
-const OWN_DEVICE: &str = "you are still asked about each file from this device. Ask the user \
-    once: is it your own device, and may its files arrive without a question? Only a clear yes \
-    leads to the `grant add` step; otherwise leave it";
+const OWN_DEVICE: &str = "pairing alone gives no permission to send files unasked. Ask the user once: \
+    is it your own device, and may its files arrive without a question? Only a clear yes to both \
+    leads to the `grant add` preview. Otherwise leave it";
 
 /// Pairing gives no grant (receive-grants.md, G1). The step names the key and
 /// never the label, which the other device may have chosen.
