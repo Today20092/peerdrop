@@ -234,6 +234,12 @@ mod grants {
     pub(super) enum WhyAsked {}
     pub(super) enum Covered {}
 
+    impl Covered {
+        pub(super) fn local_only(&self) -> bool {
+            match *self {}
+        }
+    }
+
     pub(super) enum Granted {
         Ask(Option<WhyAsked>),
         #[allow(dead_code)]

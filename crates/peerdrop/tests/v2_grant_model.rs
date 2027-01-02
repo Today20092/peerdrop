@@ -13,7 +13,7 @@ use std::time::Duration;
 use common::{Receiver, SOON, files_in, on_the_lan, profile, until};
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::{Files, Storage};
-use peerdrop::v2::grants::{NewGrant, ReceiveLimits, Until, WhyAsked};
+use peerdrop::v2::grants::{NewGrant, ReceiveLimits, Routes, Until, WhyAsked};
 use peerdrop::v2::{PathKind, see_paths_as};
 use peerdrop::wire::DeclineReason;
 use peerdrop::{Canceller, Node, SendOptions, Source, SourceReader, from_paths};
@@ -110,6 +110,7 @@ const WEIGHTS: [(Op, u32); 23] = [
 /// What the person gave a device, in hours of the model.
 struct Given {
     kind: usize,
+    routes: Routes,
     pairing: u64,
     made: i64,
     ended: bool,
@@ -311,10 +312,15 @@ impl Model {
     }
 
     fn grant(&mut self, device: usize, kind: usize) {
-        self.grant_with(device, kind, ReceiveLimits::default().at_once);
+        self.grant_with(
+            device,
+            kind,
+            ReceiveLimits::default().at_once,
+            Routes::Local,
+        );
     }
 
-    fn grant_with(&mut self, device: usize, kind: usize, at_once: u64) {
+    fn grant_with(&mut self, device: usize, kind: usize, at_once: u64, routes: Routes) {
         let (daily_deliveries, daily_bytes, file_size, hours) = KINDS[kind];
         let now = std::time::SystemTime::now();
         let now = now.duration_since(std::time::UNIX_EPOCH).unwrap();
@@ -331,7 +337,7 @@ impl Model {
                 ..ReceiveLimits::default()
             },
         };
-        let made = self.receiver().host.state.grant_receiving(&new);
+        let made = self.receiver().host.state.grant_receiving_on(&new, routes);
         let (hours, folder) = (self.hours, self.folder);
         let one = &mut self.devices[device];
         let Some(pairing) = one.paired else {
@@ -341,6 +347,7 @@ impl Model {
         made.unwrap();
         one.grant = Some(Given {
             kind,
+            routes,
             pairing,
             made: hours,
             ended: false,
@@ -469,10 +476,14 @@ impl Model {
         }
         let files = if op == Op::Part { 1 } else { 2 };
         let breaks = matches!(op, Op::Break | Op::Part);
+        let anywhere = self.devices[device]
+            .grant
+            .as_ref()
+            .is_some_and(|grant| grant.routes == Routes::Anywhere);
         let mut expected = Vec::new();
         for delivery in deliveries {
             let mut one = self.expected(device, *delivery, files);
-            if op == Op::Away && matches!(one, Expected::Covered { .. }) {
+            if op == Op::Away && !anywhere && matches!(one, Expected::Covered { .. }) {
                 one = Expected::Asked(Some(WhyAsked::NotLocal));
             }
             if op == Op::Busy && matches!(one, Expected::Covered { .. }) {
@@ -505,7 +516,10 @@ impl Model {
             }
         }
         let id: iroh::EndpointId = self.senders[device].id().parse().unwrap();
-        see_paths_as(id, (op == Op::Away).then_some(PathKind::OtherDirect));
+        see_paths_as(
+            id,
+            (anywhere || op == Op::Away).then_some(PathKind::OtherDirect),
+        );
         let mut sending = Vec::new();
         for (n, delivery) in deliveries.iter().enumerate() {
             let to = if op == Op::Both { n } else { self.at };
@@ -618,7 +632,7 @@ impl Model {
     async fn busy(&mut self, device: usize, delivery: usize, kill: bool) -> R {
         let grant = self.devices[device].grant.as_ref();
         let kind = grant.map_or(0, |grant| grant.kind);
-        self.grant_with(device, kind, 1);
+        self.grant_with(device, kind, 1, Routes::Local);
         if self.expected(device, delivery, 2) != (Expected::Covered { free: false }) {
             self.grant(device, kind);
             return Ok(());
@@ -736,6 +750,9 @@ impl Model {
                 return Err(self.fail("ended-stays-ended", &what));
             }
             let details = shown.details.as_ref().unwrap();
+            if details.routes != grant.routes {
+                return Err(self.fail("only-its-device", "the route changed"));
+            }
             let (recent, bytes) = self.recent(device);
             let used = (recent.len() as u64, bytes);
             let shown = (details.deliveries, details.bytes);
@@ -784,7 +801,12 @@ impl Model {
         }
         let state = self.receiver().host.state.clone();
         match op {
-            Op::Grant => self.grant(device, pick.kind),
+            Op::Grant => self.grant_with(
+                device,
+                pick.kind,
+                ReceiveLimits::default().at_once,
+                pick.routes,
+            ),
             Op::Revoke => {
                 state.revoke_receiving(&self.senders[device].id()).unwrap();
                 if let Some(grant) = &mut self.devices[device].grant {
@@ -887,10 +909,7 @@ impl Model {
     }
 
     async fn step(&mut self, pick: Pick) -> R {
-        self.trace.push(format!(
-            "{:?} device={} delivery={} kind={} at={}",
-            pick.op, pick.device, pick.delivery, pick.kind, pick.at
-        ));
+        self.trace.push(format!("{pick:?}"));
         match tokio::time::timeout(Duration::from_secs(40), self.apply(pick)).await {
             Ok(done) => done,
             Err(_) => Err(self.fail("else-ask", "this step never ended")),
@@ -901,6 +920,7 @@ impl Model {
 #[derive(Clone, Copy, Debug)]
 struct Pick {
     op: Op,
+    routes: Routes,
     device: usize,
     delivery: usize,
     kind: usize,
@@ -916,9 +936,11 @@ fn picks(steps: usize, long: bool) -> impl Strategy<Value = Vec<Pick>> {
     let op = proptest::strategy::Union::new_weighted(ops.collect());
     // The first device more often, so that its steps meet.
     let device = prop_oneof![3 => Just(0usize), 1 => Just(1usize)];
-    let pick = (op, device, 0..2usize, 0..KINDS.len(), 0..2usize);
-    let pick = pick.prop_map(|(op, device, delivery, kind, at)| Pick {
+    let routes = prop_oneof![Just(Routes::Local), Just(Routes::Anywhere)];
+    let pick = (op, device, 0..2usize, 0..KINDS.len(), 0..2usize, routes);
+    let pick = pick.prop_map(|(op, device, delivery, kind, at, routes)| Pick {
         op,
+        routes,
         device,
         delivery,
         kind,

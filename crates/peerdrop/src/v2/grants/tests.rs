@@ -86,7 +86,9 @@ impl Place {
 
     fn grant(&self, limits: ReceiveLimits) {
         let new = self.new_grant("me/inbox", limits);
-        self.state.grant_at(&new, || self.around(NOW)).unwrap();
+        self.state
+            .grant_at(&new, Routes::Local, || self.around(NOW))
+            .unwrap();
     }
 
     fn around(&self, now_ms: u64) -> Around<'static> {
@@ -398,19 +400,16 @@ fn every_case_of_the_rules_is_decided_as_they_say() {
     let mut wrong = Vec::new();
     for case in table["cases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
-        // Slice 5. Until then such a grant is one of a newer program.
-        let anywhere = name == "from anywhere, by choice";
         let mut all = table["base"].clone();
         merge(&mut all, &case["change"]);
         if let Some(then) = case.get("then") {
             all["then"] = then.clone();
         }
         let wanted = match case["result"].as_str().unwrap() {
-            _ if anywhere => json!({"ask": "unreadable"}),
             "ask" => json!({"ask": case["why"]}),
             other => json!(other),
         };
-        let costs = |key: &str| case["costs"][key].as_u64().filter(|_| !anywhere);
+        let costs = |key: &str| case["costs"][key].as_u64();
         let wanted = (
             wanted,
             costs("deliveries").unwrap_or(0),
@@ -478,7 +477,9 @@ fn every_act_of_the_person_does_what_the_rules_say() {
         let new = place.new_grant("me/inbox", ReceiveLimits::default());
         let lost = case["settings"] != "paused";
         let done = match case["act"].as_str().unwrap() {
-            "grant" => state.grant_at(&new, || place.around(NOW)).is_ok(),
+            "grant" => state
+                .grant_at(&new, Routes::Local, || place.around(NOW))
+                .is_ok(),
             "set" => state.change_grant_settings(|all| all.stay_free = 1).is_ok(),
             "revoke" => state.revoke_receiving(&place.peer).unwrap(),
             "pause" => state.pause_grants(true).unwrap() == lost,
@@ -502,7 +503,11 @@ fn every_act_of_the_person_does_what_the_rules_say() {
 #[test]
 fn a_grant_is_made_only_where_the_rules_allow_one() {
     let place = Place::new();
-    let make = |new: &NewGrant| place.state.grant_at(new, || place.around(NOW));
+    let make = |new: &NewGrant| {
+        place
+            .state
+            .grant_at(new, Routes::Local, || place.around(NOW))
+    };
     let to = |folder: &str| place.new_grant(folder, ReceiveLimits::default());
 
     let missing = make(&to("me/new"));
@@ -524,10 +529,12 @@ fn a_grant_is_made_only_where_the_rules_allow_one() {
         homes: Vec::new(),
         ..place.around(NOW)
     };
-    let nowhere = place.state.grant_at(&to("me/inbox"), || nowhere);
+    let nowhere = place
+        .state
+        .grant_at(&to("me/inbox"), Routes::Local, || nowhere);
     assert!(matches!(nowhere, Err(GrantError::Refused(Refusal::NoHome))));
     let unlocked = open(place.dir.path(), false);
-    let unlocked = unlocked.grant_at(&to("me/inbox"), || place.around(NOW));
+    let unlocked = unlocked.grant_at(&to("me/inbox"), Routes::Local, || place.around(NOW));
     assert!(matches!(unlocked, Err(GrantError::State(_))));
     assert!(place.state.receive_grants().unwrap().is_empty());
 
@@ -555,7 +562,7 @@ fn a_grant_is_found_by_either_spelling_of_the_id() {
     };
     for (made, revoked) in [(&base32, &place.peer), (&place.peer, &base32)] {
         state
-            .grant_at(&spelled(made), || place.around(NOW))
+            .grant_at(&spelled(made), Routes::Local, || place.around(NOW))
             .unwrap();
         let listed = state.receive_grants().unwrap();
         assert_eq!(listed.len(), 1);
@@ -568,7 +575,7 @@ fn a_grant_is_found_by_either_spelling_of_the_id() {
         );
         assert!(!state.revoke_receiving(made).unwrap());
     }
-    let no_id = state.grant_at(&spelled("x"), || place.around(NOW));
+    let no_id = state.grant_at(&spelled("x"), Routes::Local, || place.around(NOW));
     assert!(matches!(no_id, Err(GrantError::NotPaired)));
     assert!(!state.revoke_receiving("x").unwrap());
 }
@@ -688,7 +695,10 @@ fn what_ended_stays_ended_and_counting_brings_nothing_back() {
         ));
         place.around(time)
     };
-    place.state.grant_at(&until, || clock(NOW)).unwrap();
+    place
+        .state
+        .grant_at(&until, Routes::Local, || clock(NOW))
+        .unwrap();
     let running = covered(place.offer(NOW + 9, "d2", &[file(1)]));
     let list = place.state.grants_at(|| clock(NOW + 9)).unwrap();
     assert_eq!(list[0].not_now, None);
@@ -701,6 +711,57 @@ fn what_ended_stays_ended_and_counting_brings_nothing_back() {
     assert_eq!(gone, Some(WhyAsked::Ended));
     let back = place.offer(NOW + 9, "d3", &[file(1)]);
     assert_eq!(why(&back), Some(WhyAsked::Ended));
+}
+
+/// A grant that a program from before "from anywhere" stored never gets wider,
+/// and one that does not say where covers nothing.
+#[test]
+fn a_stored_local_grant_stays_local() {
+    let place = Place::new();
+    place.grant(ReceiveLimits::default());
+    let storage = place.state.storage();
+    let key = grant_key(&place.peer);
+    let before = storage.load(&key).unwrap().unwrap();
+    let says = r#""routes":"local""#;
+    assert!(before.contains(says), "{before}");
+
+    let away = |delivery: &str| {
+        let paired = place.state.peer(&place.peer).unwrap();
+        let offered = Offered {
+            by_pairing: true,
+            paired: paired.as_ref(),
+            delivery,
+            items: &[file(1)],
+            record: None,
+            still_to_write: &|_| 0,
+            local: false,
+        };
+        why(&place.state.charge_at(&offered, || place.around(NOW)))
+    };
+    assert_eq!(away("d1"), Some(WhyAsked::NotLocal));
+    drop(covered(place.offer(NOW, "d1", &[file(1)])));
+    place.state.pause_grants(true).unwrap();
+    place.state.pause_grants(false).unwrap();
+    assert_eq!(storage.load(&key).unwrap().unwrap(), before);
+    assert_eq!(away("d2"), Some(WhyAsked::NotLocal));
+
+    let silent = before.replace(&format!("{says},"), "");
+    assert_ne!(silent, before);
+    storage.save(&key, &silent).unwrap();
+    assert_eq!(away("d2"), Some(WhyAsked::Unreadable));
+    let near = place.offer(NOW, "d2", &[file(1)]);
+    assert_eq!(why(&near), Some(WhyAsked::Unreadable));
+
+    // One from anywhere works away, and ends with its pairing like any other.
+    let new = place.new_grant("me/inbox", ReceiveLimits::default());
+    let anywhere = place
+        .state
+        .grant_at(&new, Routes::Anywhere, || place.around(NOW));
+    anywhere.unwrap();
+    assert_eq!(away("d2"), None);
+    place.state.unpair(&place.peer).unwrap();
+    place.pair(PAIRED);
+    assert_eq!(away("d3"), Some(WhyAsked::Revoked));
 }
 
 #[test]
@@ -746,7 +807,10 @@ fn a_link_above_the_folder_cannot_hide_where_it_is() {
     let place = Place::new();
     std::fs::create_dir_all(place.at("me/a/box")).unwrap();
     let new = place.new_grant("me/a/box", ReceiveLimits::default());
-    place.state.grant_at(&new, || place.around(NOW)).unwrap();
+    place
+        .state
+        .grant_at(&new, Routes::Local, || place.around(NOW))
+        .unwrap();
     std::fs::create_dir(place.at("me/.config")).unwrap();
     std::fs::rename(place.at("me/a"), place.at("me/.config/a")).unwrap();
     assert!(link(&place.at("me/.config/a"), &place.at("me/a")));

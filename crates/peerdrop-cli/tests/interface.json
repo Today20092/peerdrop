@@ -624,6 +624,7 @@
         },
         "--file-bytes BYTES": {},
         "--files COUNT": {},
+        "--from-anywhere": {},
         "--into FOLDER": {
           "required": true
         },
@@ -639,6 +640,7 @@
         "limits",
         "paused",
         "replaces",
+        "risks",
         "routes",
         "why"
       ]

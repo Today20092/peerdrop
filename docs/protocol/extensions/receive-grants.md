@@ -2,9 +2,10 @@
 
 **Design for [#181](https://github.com/Today20092/peerdrop/issues/181) · direction accepted by the maintainer on
 2026-12-27, [rules](#the-rules) on 2026-12-31. The Rust library, the Python peer and the command use
-a grant, on the local network only:** the library behind a feature, the peer in an app that turns it
+a grant on the local network by default, or from anywhere by explicit choice.** The library needs
+the feature `unstable-receive-grants`, the Python peer needs an app that turns it
 on, and [the command](../../commands.md#let-a-paired-device-leave-files-without-a-question-experiment)
-with `--experimental-grants`. A grant is an experiment and off by default.
+needs `--experimental-grants`. A grant is an experiment and off by default.
 Nobody has reviewed it. Line numbers below are from revision [64df092](https://github.com/Today20092/peerdrop/tree/64df092c).
 
 | You want | Read |
@@ -68,15 +69,15 @@ ask. Only a person's answer, or a permission that a person created, can permit a
 row also needs a permitted [route](../peerdrop-v2.md#5-route-policy) and the ordinary storage
 checks. Read the table from the receiver's side.
 
-| Sender | Today | With a grant |
+| Sender | Grants off | Grants on |
 | --- | --- | --- |
 | Stranger on the local network, receiver visible | Ask once per offer | Same |
 | Stranger from elsewhere, or receiver hidden | Refuse | Same |
 | Recognized only: familiar name, subnet, sighting, remembered address, or knowledge of a PIN | Stranger rules | Same. None of these is authority |
 | Another key with a paired peer's name | Stranger rules, and the prompt warns ([§11.3](../peerdrop-v2.md#113-pairing-x-pake-pair)) | Same. No grant follows a name |
 | Paired peer, verified, no grant | May offer from anywhere, still asks | Same |
-| Paired peer with a grant that [covers](#g3-covered-or-asked) the offer | No such record | Accept without asking |
-| Paired peer whose grant does not cover the offer | — | Ask, as without a grant |
+| Paired peer with a grant that [covers](#g3-covered-or-asked) the offer | Ask | Accept without asking |
+| Paired peer whose grant does not cover the offer | Ask | Ask, as without a grant |
 | Unpaired (revoked) peer, no token | Refuse, also on the local network ([v2/serve.rs:575](../../../crates/peerdrop/src/v2/serve.rs#L575)) | Same. Its grant is revoked |
 | Unpaired peer that holds a valid token | The token still admits it, and without a prompt if the token says so | Same. Show those tokens at unpairing |
 | Token-free QR or link invitation | It only says where to connect. The rows above apply | Same |
@@ -257,7 +258,7 @@ one id again and again to pass the daily limits.
 
 - **Just before `accept`** the receiver repeats the whole check of [G3](#g3-covered-or-asked), with
   the same words in the same order. What this offer counted and holds itself does not speak against
-  it, and a retry that was free stays free, also if its 24 hours run out in between. So it asks as `not_local` if no local path is open any more, as `free_space` if the room went,
+  it, and a retry that was free stays free, also if its 24 hours run out in between. So it asks as `not_local` if a local grant lost its last local path, as `free_space` if the room went,
   and as `folder`, `paused`, `ended`, `unreadable` or `revoked`, which is also the word for a grant
   that was replaced. The use is given back and **the person is asked about this same offer**. `"busy"` would not do: the Python peer tries again after it, but the `peerdrop` command
   does not. If the pairing has ended, nobody is asked: the answer is `"unauthorized"`, as without a
@@ -328,6 +329,11 @@ yes:
 - the receiver can be found and reached from outside
 - a relay may carry the bytes. It cannot read them, but it sees sizes, times and addresses
 - large files can arrive on a metered connection
+
+After that choice, use `State::grant_receiving_on` with `Routes::Anywhere` in Rust,
+`grants.make(..., routes="anywhere")` in Python or `grant add --from-anywhere` in the command.
+`State::grant_receiving` and the other two without the option make local grants, even when
+replacing an earlier grant. Older programs that know only `local` treat `anywhere` as unreadable.
 
 ### G9. A saved file is worth no more
 
@@ -450,7 +456,7 @@ between real peers. The
 [tests of the Rust store](../../../crates/peerdrop/src/v2/grants/tests.rs) run the same cases, and two
 programs on one store. [Two Rust peers](../../../crates/peerdrop/tests/v2_grants.rs) then use a grant.
 [`live_v2.py`](../../../interop/python/live_v2.py) has Rust on one side and Python on the other, both ways:
-covered, not covered, and revoked during a transfer.
+covered, not covered, revoked during a transfer, and from anywhere over a simulated nonlocal path.
 
 ### What an existing push token can do
 
@@ -480,7 +486,7 @@ Each is a pull request that can be merged alone.
 | 2c | The [random tests](#what-the-random-tests-check) of the Rust library | `tests/v2_grant_model.rs`, which is new |
 | 3 | The Python peer, from this page. Then Rust and Python together, both ways | `v2/trust.py`, `v2/receive.py` |
 | 4 | The command, only with an experimental option, and the event for apps | `peerdrop-cli` |
-| 5 | "From anywhere", in both peers and the command. Until then that value is one the program does not know, so such a grant covers nothing, and a peer leaves out the case "from anywhere, by choice" | The same |
+| 5 | Both peers run “from anywhere, by choice”. The command shows the four warnings before approval and repeats them when it makes the grant | [G8](#g8-the-route), `grant add --from-anywhere`, `live_v2.py` |
 | 6 | The specification: [§11.13](../peerdrop-v2.md#1113-files-without-a-question-receive-grants), and a pointer to it in §11.3 | `peerdrop-v2.md` |
 
 **Slice 6 comes before slice 4.** Without it, §11.3 says that a paired peer's offers still ask the
@@ -503,8 +509,8 @@ crash between the count and `accept`.
 A second process works on the same store. It revokes, makes and pauses grants, unpairs, and takes
 offers at the same moment as the first one. Together they have the limits of one.
 
-The short run uses a fixed seed. The long run also tries leaving the local network, which the
-Python model does in both. Run it by hand with the seed from a failure to replay that round. The
+The short run uses a fixed seed. Both models try both routes, including offers from another
+network. The long Rust run also waits for a local path that never comes. Run it by hand with the seed from a failure to replay that round. The
 job `model-nightly` runs both long ones for nine minutes. The nightly workflow separately checks
 that a build without the feature still asks.
 

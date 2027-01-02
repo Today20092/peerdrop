@@ -239,7 +239,8 @@ impl Serving<'_> {
             });
         }
         let mut told = self.incoming(offer, negotiated, ways, take.clone(), here)?;
-        told.nearby = true;
+        told.nearby = covered.local_only()
+            || runs_on(self.conn, self.route, |path| path == PathKind::LanDirect);
         let confirm: ConfirmGrant = Box::new(move |host| {
             let (cancel, events) = host.granted(GrantedOffer {
                 offer: told,

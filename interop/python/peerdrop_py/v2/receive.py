@@ -857,10 +857,11 @@ class Serving:
                 # shortcut: one clock for all files; give each its own if one that stalls beside
                 # others keeps anyone waiting.
                 payload_on = self.negotiated.routes.payload_on
+                local = grant and grant.grant["routes"] == "local"
                 works = {
                     "no_route": route.lost(
                         self.conn,
-                        (lambda path: route.is_local(path) and payload_on(path)) if grant else payload_on,
+                        (lambda path: route.is_local(path) and payload_on(path)) if local else payload_on,
                         (self.negotiated.routes, wishes) if can_pause else None,
                     ),
                     "never": self._take_streams(inc, waiting, prove, fetches, jobs, board, stopped_batch, in_batch),

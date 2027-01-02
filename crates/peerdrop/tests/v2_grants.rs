@@ -17,10 +17,14 @@ use peerdrop::{Node, SendEnd, SendOptions, SendReport, v2};
 
 /// A receiver that takes paired devices, and one of them.
 async fn paired() -> (Receiver, Node, Link) {
+    paired_on(v2::RoutePolicy::Auto).await
+}
+
+async fn paired_on(policy: v2::RoutePolicy) -> (Receiver, Node, Link) {
     // Over a VPN of this computer a connection can leave its local path.
     #[cfg(debug_assertions)]
     peerdrop::force_loopback();
-    let receiver = Receiver::start(true).await;
+    let receiver = Receiver::routed(policy, true, peerdrop::FolderOptions::default()).await;
     std::fs::create_dir_all(&receiver.host.inbox).unwrap();
     let sender = node(None).await;
     let state = &receiver.host.state;
@@ -55,7 +59,7 @@ async fn send(
         ..SendOptions::default()
     };
     let session = sender.connect_v2(link, SOON, Some(&profile())).await?;
-    session.send(items, None, options).await
+    session.send(items, link.token.as_ref(), options).await
 }
 
 #[track_caller]
@@ -116,7 +120,7 @@ mod with_the_experiment {
     use std::time::{Duration, Instant};
 
     use peerdrop::state::{Files, Storage};
-    use peerdrop::v2::grants::{GrantDetails, NewGrant, ReceiveLimits, Until, WhyAsked};
+    use peerdrop::v2::grants::{GrantDetails, NewGrant, ReceiveLimits, Routes, Until, WhyAsked};
     use peerdrop::v2::{PathKind, see_paths_as};
     use peerdrop::wire::DeclineReason;
 
@@ -133,6 +137,10 @@ mod with_the_experiment {
     }
 
     fn allow(receiver: &Receiver, sender: &Node) {
+        allow_on(receiver, sender, Routes::Local);
+    }
+
+    fn allow_on(receiver: &Receiver, sender: &Node, routes: Routes) {
         let state = &receiver.host.state;
         let settings = state.change_grant_settings(|all| {
             all.stay_free = 0;
@@ -145,7 +153,7 @@ mod with_the_experiment {
             until: Until::TURNED_OFF,
             limits: ReceiveLimits::default(),
         };
-        state.grant_receiving(&new).unwrap();
+        state.grant_receiving_on(&new, routes).unwrap();
     }
 
     fn details(receiver: &Receiver) -> GrantDetails {
@@ -186,32 +194,38 @@ mod with_the_experiment {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_file_that_would_get_an_execute_bit_is_asked_about() {
         use v2::capability::X_EXEC_MODE;
-        let (receiver, sender, link) = allowed().await;
-        let send = async |delivery: &str| {
-            let mut file = known(delivery, 3);
-            file.item.exec = true;
-            let session = sender.connect_v2_with(&link, SOON, None, &[X_EXEC_MODE]);
-            let options = SendOptions {
-                delivery_id: Some(delivery.into()),
-                ..SendOptions::default()
+        for routes in [Routes::Local, Routes::Anywhere] {
+            let (receiver, sender, link) = allowed().await;
+            if routes == Routes::Anywhere {
+                allow_on(&receiver, &sender, routes);
+                see_paths_as(sender.endpoint().id(), Some(PathKind::OtherDirect));
+            }
+            let send = async |delivery: &str| {
+                let mut file = known(delivery, 3);
+                file.item.exec = true;
+                let session = sender.connect_v2_with(&link, SOON, None, &[X_EXEC_MODE]);
+                let options = SendOptions {
+                    delivery_id: Some(delivery.into()),
+                    ..SendOptions::default()
+                };
+                let sent = session.await.unwrap().send(vec![file], None, options).await;
+                sent.unwrap()
             };
-            let sent = session.await.unwrap().send(vec![file], None, options).await;
-            sent.unwrap()
-        };
-        let report = send("off").await;
-        assert!(report.arrived() && report.exec_not_sent == 1, "{report:?}");
-        assert_eq!((asked(&receiver), granted(&receiver)), (0, 1));
+            let report = send("off").await;
+            assert!(report.arrived() && report.exec_not_sent == 1, "{report:?}");
+            assert_eq!((asked(&receiver), granted(&receiver)), (0, 1));
 
-        *receiver.host.metadata.lock().unwrap() = vec![X_EXEC_MODE];
-        let report = send("on").await;
-        assert!(report.arrived() && report.exec_not_sent == 0, "{report:?}");
-        assert_eq!(whys(&receiver), [Some(WhyAsked::Content)]);
-        assert_eq!(granted(&receiver), 1);
-        #[cfg(unix)]
-        for (name, bits) in [("off", false), ("on", true)] {
-            use std::os::unix::fs::PermissionsExt;
-            let meta = std::fs::metadata(receiver.host.inbox.join(name)).unwrap();
-            assert_eq!(meta.permissions().mode() & 0o111 != 0, bits, "{name}");
+            *receiver.host.metadata.lock().unwrap() = vec![X_EXEC_MODE];
+            let report = send("on").await;
+            assert!(report.arrived() && report.exec_not_sent == 0, "{report:?}");
+            assert_eq!(whys(&receiver), [Some(WhyAsked::Content)]);
+            assert_eq!(granted(&receiver), 1);
+            #[cfg(unix)]
+            for (name, bits) in [("off", false), ("on", true)] {
+                use std::os::unix::fs::PermissionsExt;
+                let meta = std::fs::metadata(receiver.host.inbox.join(name)).unwrap();
+                assert_eq!(meta.permissions().mode() & 0o111 != 0, bits, "{name}");
+            }
         }
     }
 
@@ -255,6 +269,32 @@ mod with_the_experiment {
         saved(send(&other, &link, "d", ("a", b"hi"), false).await);
         assert_eq!(whys(&receiver), [None]);
         assert_eq!(details(&receiver).deliveries, 0);
+    }
+
+    /// A spoken code and a token keep their own rules (G2), also for the device
+    /// that may leave files from anywhere.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_code_or_a_token_never_looks_at_a_grant_from_anywhere() {
+        use peerdrop::state::{Memory, State};
+        use v2::capability::X_SHORT_CODE;
+        let (receiver, sender, link) = allowed().await;
+        allow_on(&receiver, &sender, Routes::Anywhere);
+        receiver.host.short_code.store(true, Relaxed);
+        let host = &receiver.host.state;
+        let none = Default::default();
+        let code = host.open_code(X_SHORT_CODE, SOON, &none).unwrap();
+        let guest = State::new(Memory::default());
+        let session = sender.connect_by_code(&link, SOON, &guest, &code);
+        let items = vec![known("code", 3)];
+        let sent = session.await.unwrap();
+        let sent = sent.send(items, None, SendOptions::default()).await;
+        assert!(sent.unwrap().arrived());
+        assert_eq!(whys(&receiver), [None]);
+
+        let token = receiver.token(peerdrop::token::Grant::Push(String::new()), None);
+        let link = receiver.link(Mode::Push, Some(&token)).await;
+        saved(send(&sender, &link, "d", ("token", b"hi"), false).await);
+        assert_eq!((granted(&receiver), details(&receiver).deliveries), (0, 0));
     }
 
     /// What a person was asked about stays with the person (G3).
@@ -497,6 +537,29 @@ mod with_the_experiment {
         });
         assert!(receiver.files().is_empty());
         drop(held);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn anywhere_still_obeys_the_receivers_route_policy() {
+        v2::grants::see_home_as(env!("CARGO_TARGET_TMPDIR").into());
+        for policy in [v2::RoutePolicy::Auto, v2::RoutePolicy::LocalOnly] {
+            let (receiver, sender, link) = paired_on(policy).await;
+            allow_on(&receiver, &sender, Routes::Anywhere);
+            let id = sender.endpoint().id();
+            see_paths_as(id, Some(PathKind::OtherDirect));
+            let out = send(&sender, &link, "d", ("a", b"hello"), false).await;
+            see_paths_as(id, None);
+            if policy == v2::RoutePolicy::LocalOnly {
+                assert!(out.is_err());
+                assert!(receiver.files().is_empty());
+                assert_eq!((granted(&receiver), details(&receiver).deliveries), (0, 0));
+            } else {
+                saved(out);
+                assert_eq!((granted(&receiver), details(&receiver).deliveries), (1, 1));
+            }
+            assert_eq!(asked(&receiver), 0);
+            assert_eq!(details(&receiver).routes, Routes::Anywhere);
+        }
     }
 
     /// File bytes leave the local network neither at the start nor later (G8).
