@@ -128,7 +128,8 @@ def told(lines):
         if "panicked at" in line:
             panics.setdefault((line.split("panicked at")[1], *lines[n + 1 : n + 2]), n)
     shown = {m for n in list(panics.values())[:20] for m in range(n, min(n + 8, len(lines)))}
-    return [lines[n] for n in sorted(shown)] + lines[-60:]
+    # pytest lists the skipped tests last, which would push the failure out of the end (#660).
+    return [lines[n] for n in sorted(shown)] + [line for line in lines if not line.startswith("SKIPPED [")][-60:]
 
 
 def output(*command, cwd=ROOT):
