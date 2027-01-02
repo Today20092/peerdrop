@@ -954,10 +954,13 @@ class Peer:
         """The peer on `conn` is no stranger any more, so it makes no room for others (v2 §9.1)."""
         self._places.knows(self._place_of.get(conn))
 
-    def made_room(self, conn) -> bool:
-        """Whether `conn` is ending to make room for another one."""
+    def stopped_here(self, conn, error) -> bool:
+        """A local shutdown keeps the connection's place until its task ends. Eviction removes it first."""
         place = self._place_of.get(conn)  # none if this side dialled
-        return place is not None and not self._places.has(place)
+        if place is None:
+            return isinstance(error, asyncio.CancelledError)
+        # On a persistent session the cancelled task closes the connection, so its transfers see Lost.
+        return self._places.has(place) and place.cancelling() > 0
 
     async def _serve_one(self, incoming):
         conn = watch = None

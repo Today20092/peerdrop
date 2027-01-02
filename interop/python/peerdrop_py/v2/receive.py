@@ -359,8 +359,7 @@ class Serving:
                             break
                         page = await self._next_page(transfer)
                 except (Lost, asyncio.CancelledError) as e:
-                    # Not when this peer itself stops: a retry then goes on after its restart.
-                    if stranger and (isinstance(e, Lost) or self.peer.made_room(self.conn)):
+                    if stranger and not self.peer.stopped_here(self.conn, e):
                         store.remove("manifests", key)
                     if isinstance(e, asyncio.CancelledError):
                         raise
