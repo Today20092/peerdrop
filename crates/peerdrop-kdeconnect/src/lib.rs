@@ -62,7 +62,7 @@
 //!
 //! An ID is no proof of who a device is before it is paired. While an unpaired
 //! device is connected, another one with its ID is refused. KDE Connect does the
-//! same. The code would not match, so this cannot end in a wrong pairing.
+//! same. The code would normally not match, so compare it.
 //!
 //! `Debug` of sightings prints names and addresses: keep it out of logs that
 //! leave the device.

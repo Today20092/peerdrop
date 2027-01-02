@@ -30,5 +30,10 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 tempfile = "3"
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 
+# Its prompt has a test.
+[[example]]
+name = "files"
+test = true
+
 [lints]
 workspace = true

@@ -983,7 +983,7 @@ async fn strangers_make_room_for_new_ones_but_a_paired_device_stays() {
     let mut here = Here::start().await;
     let me = Identity::generate().unwrap();
     here.save(&me);
-    let _phone = Phone::connect(&here, &me).await;
+    let mut phone = Phone::connect(&here, &me).await;
     assert!(here.seen().await.paired);
     let mut held = Vec::new();
     for n in 0..=run::STRANGERS {
@@ -998,6 +998,16 @@ async fn strangers_make_room_for_new_ones_but_a_paired_device_stays() {
     assert_eq!(soon(here.told.recv()).await, Some(Told::Lost(oldest)));
     assert_eq!(held[0].1.hear().await, None, "closed");
     here.is_untouched().await;
+
+    // One that asks to pair anew stays for its question.
+    phone.pair(asks()).await;
+    assert_eq!(
+        soon(here.told.recv()).await,
+        Some(Told::Unpaired(me.device_id().into()))
+    );
+    let (.., answer) = soon(here.asked.recv()).await.unwrap();
+    answer.send(false).unwrap();
+    phone.hears_pair(false).await;
 
     // Once unpaired, the oldest connection counts toward the limit again.
     here.kde.unpair(me.device_id()).await.unwrap();

@@ -421,7 +421,8 @@ impl Run<'_> {
         }
     }
 
-    /// Ends the pairing with a device that is connected.
+    /// Ends the pairing with a device that is connected. Who asks to pair anew
+    /// has to stay for its question, so only an unpair applies the limit.
     fn forget(&mut self, id: &str) {
         self.host.unpaired(id);
         let Some(device) = self.devices.get_mut(id) else {
@@ -436,7 +437,6 @@ impl Run<'_> {
             };
             device.slot = Some(slot);
         }
-        self.limit_strangers();
     }
 
     fn order(&mut self, order: Order) {
@@ -465,6 +465,7 @@ impl Run<'_> {
                 }
                 // Again: a yes that was on its way can have saved it since.
                 self.forget(&id);
+                self.limit_strangers();
                 let _ = reply.send(());
             }
             Order::Link(id, reply) => drop(reply.send(self.link(&id))),
@@ -589,7 +590,10 @@ impl Run<'_> {
         let seen = device.seen.clone();
         match packet.body["pair"].as_bool() {
             Some(false) if self.is_asked(id) => self.end(Error::Declined),
-            Some(false) if self.is_paired(&seen) => self.forget(id),
+            Some(false) if self.is_paired(&seen) => {
+                self.forget(id);
+                self.limit_strangers();
+            }
             Some(true) => {
                 if let Some(asking) = &mut self.asking
                     && asking.device.id == id
