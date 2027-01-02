@@ -108,11 +108,16 @@ async def devices(tmp_path, *names):
 
 
 @asynccontextmanager
-async def strangers(tmp_path, link, count=MOST):
+async def strangers(tmp_path, host, count=MOST, *, in_order=False):
     """Connections that say nothing."""
     peers = [await Peer.open(tmp_path / f"stranger-{n}") for n in range(count)]
     try:
-        yield [await peer._connect(link, frames.ALPN) for peer in peers]
+        conns = []
+        for peer in peers:
+            conns.append(await peer._connect(host.link, frames.ALPN))
+            if in_order:  # The host can count connections in a different order than they dialled.
+                await until(lambda: len(host.peer._places._strangers) == len(conns))
+        yield conns
     finally:
         for peer in peers:
             await peer.endpoint.close()
@@ -203,7 +208,7 @@ def test_eviction_discards_a_strangers_unfinished_manifest(tmp_path, monkeypatch
                 await control.say(Paged(offer, hello.OURS | {"max_items_per_page": 1}).messages[0])
                 assert (await control.hear(frames.FIRST_MESSAGE))["type"] == "manifest_ack"
                 assert host.peer.store.all("manifests")
-                async with strangers(tmp_path, host.link, 1):
+                async with strangers(tmp_path, host, 1):
                     await conn.closed()
                     assert not host.peer.store.all("manifests")
             finally:
@@ -220,8 +225,7 @@ def test_a_device_gets_in_while_strangers_hold_every_place(tmp_path, by):
             if by == "pairing":
                 host.peer.trust.pin(guest.peer.id, [], "guest")
             link = host.link if by == "pairing" else invitation(host)
-            async with strangers(tmp_path, host.link) as conns:
-                await until(lambda: len(host.peer._places._strangers) == MOST)
+            async with strangers(tmp_path, host, in_order=True) as conns:
                 out = await push(guest.peer, link, [source(tmp_path)])
                 assert [i["status"] for i in out["items"]] == ["saved"]
                 assert gone(conns) == [True, False, False]
@@ -249,7 +253,7 @@ def test_strangers_do_not_end_a_transfer_that_runs(tmp_path, by):
                 sink.write(b"first" * 800)
                 sending = asyncio.create_task(push(guest.peer, link, pipe=("log", log)))
                 await until(lambda: host.asked if by == "pairing" else written(host))
-                async with strangers(tmp_path, host.link, 2 * MOST) as conns:
+                async with strangers(tmp_path, host, 2 * MOST) as conns:
                     await until(lambda: sum(gone(conns)) == MOST + 1)
                     decided.set()
                     sink.write(b"last")
@@ -379,7 +383,7 @@ def test_strangers_do_not_end_a_delivery_that_goes_on(tmp_path, monkeypatch, ver
             host.peer.ask = ask
             again = send()
             await until(lambda: len(host.asked) == 2)
-            async with strangers(tmp_path, host.link, 2 * MOST) as conns:
+            async with strangers(tmp_path, host, 2 * MOST) as conns:
                 await until(lambda: sum(gone(conns)) == MOST + 1)
                 decided.set()
                 out = await again
