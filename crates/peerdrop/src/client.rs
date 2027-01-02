@@ -230,7 +230,7 @@ impl Session {
             cancel: options.cancel,
             events: options.events,
         }
-        .go(|| Ok(()));
+        .go(|_| Ok(()));
         let (report, path) = follow(&self.conn, &events, running).await;
         self.conn.close(0u32.into(), b"");
         report.map(|report| SendReport { path, ..report })

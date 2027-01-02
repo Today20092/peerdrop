@@ -918,7 +918,7 @@ pub async fn stop(
     }
     Ok(match recovery {
         Some(action) => reply.recover(id, action),
-        None => reply.with("message", "the sender can go on with it"),
+        None => reply.with("message", "the device that started it can go on with it"),
     })
 }
 

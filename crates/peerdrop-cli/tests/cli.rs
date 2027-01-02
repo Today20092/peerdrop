@@ -615,6 +615,120 @@ fn a_fetch_is_paused_stopped_in_part_and_goes_on_later() {
     assert_eq!(a.run(&["token", "list"]).1["tokens"][0]["used"], 1);
 }
 
+/// Fetches a small file and a large one from `peer.link`, and waits until bytes
+/// of the large one are there.
+fn fetching_big(b: &Machine, id: &str) -> Child {
+    let fetch = ["fetch", "--from", "peer.link", "--into", "got", "--local"];
+    wait_for_part(
+        b,
+        &[&fetch[..], &["--id", id]].concat(),
+        &b.path("got/album/small"),
+        &b.path("got/.peerdrop-partial"),
+        1,
+    )
+}
+
+/// #643: each device that fetches one share has an id of its own here.
+#[test]
+fn the_owner_of_a_share_stops_one_fetch_and_not_the_others() {
+    let a = Machine::new();
+    let mut serve = a.serve(&[]);
+    std::fs::create_dir(a.path("album")).unwrap();
+    std::fs::write(a.path("album/small"), "x").unwrap();
+    let big = std::fs::File::create(a.path("album/big")).unwrap();
+    big.set_len(600_000_000).unwrap();
+    let devices = [Machine::new(), Machine::new(), Machine::new()];
+    link(&a, &devices[0], &["--share", "album", "--uses", "3"]);
+    for other in &devices[1..] {
+        std::fs::copy(devices[0].path("peer.link"), other.path("peer.link")).unwrap();
+    }
+    let mut ids = Vec::new();
+    let mut running = Vec::new();
+    for device in &devices {
+        running.push(fetching_big(device, "mine"));
+        let sharing = serve.until("sharing");
+        assert_eq!(sharing["items"], 2, "{sharing}");
+        assert_eq!(sharing["names"].as_array().unwrap().len(), 2);
+        ids.push(sharing["id"].as_str().unwrap().to_owned());
+    }
+    let [paused, cancelled, mut left] = running.try_into().unwrap();
+
+    let (code, reply) = a.run(&["pause", &ids[0]]);
+    assert_eq!((code, &reply["paused"]), (0, &true.into()), "{reply}");
+    let (code, reply) = ended(&paused.wait_with_output().unwrap());
+    assert_eq!((code, &reply["reason"]), (5, &"paused".into()), "{reply}");
+    assert_eq!(reply["recovery"], "retry");
+    let shared = serve.until("shared");
+    assert_eq!(shared["id"], *ids[0]);
+    assert_eq!(shared["reason"], "paused");
+
+    let (code, reply) = a.run(&["cancel", &ids[1]]);
+    assert_eq!((code, &reply["cancelled"]), (0, &true.into()), "{reply}");
+    let (code, reply) = ended(&cancelled.wait_with_output().unwrap());
+    assert_eq!(
+        (code, &reply["reason"]),
+        (7, &"cancelled".into()),
+        "{reply}"
+    );
+    let shared = serve.until("shared");
+    assert_eq!(shared["id"], *ids[1]);
+    assert_eq!(shared["reason"], "cancelled");
+
+    // The third one never heard of it.
+    let partial = devices[2].path("got/.peerdrop-partial");
+    let (then, begun) = (biggest(&partial), Instant::now());
+    while !holds(&partial, then + 1) {
+        assert!(left.try_wait().unwrap().is_none(), "it ended too");
+        assert!(begun.elapsed() < SOON, "it stands still");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(a.run(&["cancel", &ids[2]]).1["cancelled"], true);
+    assert_eq!(ended(&left.wait_with_output().unwrap()).0, 7);
+    assert_eq!(serve.until("shared")["id"], *ids[2]);
+
+    // The first one goes on under the same id, and can be stopped again.
+    let mut again = devices[0].command(&["retry", "mine"]);
+    let again = again.stdout(Stdio::piped()).spawn().unwrap();
+    assert_eq!(serve.until("sharing")["id"], *ids[0]);
+    assert_eq!(a.run(&["cancel", &ids[0]]).1["cancelled"], true);
+    assert_eq!(ended(&again.wait_with_output().unwrap()).0, 7);
+    serve.until("shared");
+    // What ended hears nothing any more.
+    assert_eq!(a.run(&["pause", &ids[0]]).1["reason"], "not_found");
+}
+
+#[test]
+fn the_owner_of_a_share_stops_one_item_and_a_version_1_fetch() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let mut serve = a.serve(&[]);
+    std::fs::create_dir(a.path("album")).unwrap();
+    std::fs::write(a.path("album/small"), "x").unwrap();
+    let big = std::fs::File::create(a.path("album/big")).unwrap();
+    big.set_len(600_000_000).unwrap();
+    for protocol in ["2", "1"] {
+        link(&a, &b, &["--share", "album", "--protocol", protocol]);
+        let fetching = fetching_big(&b, protocol);
+        let sharing = serve.until("sharing");
+        let id = sharing["id"].as_str().unwrap();
+        let part = a.run(&["cancel", id, "--item", "album/big"]);
+        if protocol == "1" {
+            assert_eq!((part.0, &part.1["reason"]), (1, &"not_pausable".into()));
+            assert_eq!(a.run(&["cancel", id]).1["cancelled"], true);
+        } else {
+            assert_eq!((part.0, &part.1["items"][0]), (0, &"album/big".into()));
+        }
+        let (code, reply) = ended(&fetching.wait_with_output().unwrap());
+        assert_eq!(
+            (code, &reply["reason"]),
+            (7, &"cancelled".into()),
+            "{reply}"
+        );
+        assert_eq!(names(&b.path("got/album")), ["small"]);
+        serve.until("shared");
+        std::fs::remove_dir_all(b.path("got")).unwrap();
+    }
+}
+
 #[test]
 fn a_share_can_bring_a_text() {
     let (a, b) = (Machine::new(), Machine::new());
