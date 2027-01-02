@@ -227,6 +227,7 @@ class Serving:
                 await control.say(unauthorized)
                 return True, None
             extension, self.number = met
+            peer.let_in(self.conn)
             if extension == capability.X_PAKE_PAIR:
                 await pair.answer(peer, self.conn, control, self.number)
                 return True, None
@@ -537,6 +538,7 @@ class Serving:
         holder, key = record.get("peer"), rules.token_id(secret)
         if not record.get("first_peer"):
             peer._admit(record, message["type"], theirs=holder in (None, self.from_id))
+            peer.let_in(self.conn)
             return key, record
         with peer.store.lock.where_supported():  # of two first peers one wins, in all processes
             lines = peer.store.read("tokens", key)
@@ -546,6 +548,7 @@ class Serving:
             peer._admit(record, message["type"], theirs=holder in (None, self.from_id))
             if holder is None:
                 peer.store.append("tokens", key, {"holder": self.from_id})
+        peer.let_in(self.conn)
         return key, record
 
     async def _answer(self, offer, take, root, token, delivery, spend) -> str | None:
@@ -622,6 +625,7 @@ class Serving:
             take = [i for i in take if i["id"] in selected]
             if not take:
                 return "user_declined"
+        peer.let_in(self.conn)
         if not root.exists():
             root.mkdir(parents=True, exist_ok=True)
         peer._retry(self.from_id, delivery, known)

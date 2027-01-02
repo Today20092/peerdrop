@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import ifaddr
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from iroh import iroh_ffi as iroh
 from OpenSSL import SSL
 
 from ..v2 import frames, route
@@ -85,6 +86,9 @@ class Channel:
             self._writer.transport.abort()
             what = "another peer answers there" if self._another else f"no connection: {type(e).__name__}"
             raise Gone(what) from e
+        except asyncio.CancelledError:  # it made room for another one
+            self._writer.transport.abort()
+            raise
 
     async def read(self) -> bytes:
         while True:
@@ -197,6 +201,9 @@ class Endpoint:
         if not is_local(_named(writer.get_extra_info("peername"))) or self._arrived.full():
             return writer.transport.abort()
 
+        async def remote_addr():
+            return iroh.IncomingAddr.IP(_named(writer.get_extra_info("peername")))
+
         async def refuse():
             writer.transport.abort()
 
@@ -207,7 +214,7 @@ class Endpoint:
         async def accept():
             return SimpleNamespace(connect=shake)
 
-        self._arrived.put_nowait(SimpleNamespace(accept=accept, refuse=refuse))
+        self._arrived.put_nowait(SimpleNamespace(accept=accept, refuse=refuse, remote_addr=remote_addr))
 
     async def accept_next(self):
         return await self._arrived.get()

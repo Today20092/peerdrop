@@ -258,9 +258,12 @@ class Session:
                 if message["type"] == "offer" and "x-peerdrop-hold" in message:
                     id = message["x-peerdrop-hold"]
                     if placement := self._ready.pop((id, message["delivery_id"]), None):
+                        self.peer.let_in(self.conn)
                         over, reason = await self.peer.pickups.take(serving, message, placement)
                     else:
-                        over, reason = await serving.upload(message, self._reserved.pop(id, None))
+                        if grant := self._reserved.pop(id, None):
+                            self.peer.let_in(self.conn)
+                        over, reason = await serving.upload(message, grant)
                 else:
                     if message["type"] == "offer":
                         self._invited = None

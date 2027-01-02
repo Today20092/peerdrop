@@ -32,7 +32,8 @@ from .v2 import route
 from .v2 import code as locks
 from .v2.code import Codes, Turn, lock_of, patient
 from .v2.holding import Holding
-from .v2.room import Answer, Placements
+from .v2.places import Places
+from .v2.room import RELAYED, Answer, Placements, address_in
 from .v2.session import race
 from .v2.trust import Trust
 from .v2 import receive as receive_v2
@@ -725,6 +726,8 @@ class Peer:
         self.cancelled = asyncio.Event()
         self._stopping = weakref.WeakSet()  # the stops of each transfer that runs over v2
         self.serving = set()
+        self._places = Places()
+        self._place_of = weakref.WeakKeyDictionary()  # connection -> its key there
         self._stops = {}  # token id -> set when that token is revoked
         PEERS.add(self)
         self._room_held = {}  # transfer -> its drive, and `held` of `Incoming`
@@ -936,26 +939,36 @@ class Peer:
 
     async def _accept(self):
         while incoming := await self.endpoint.accept_next():
-            # shortcut: one limit for everybody; make it per peer before facing the internet
-            if len(self.serving) >= 64:
-                await incoming.refuse()
-                continue
+            address = RELAYED
+            with suppress(iroh.IrohError):
+                came_from = await incoming.remote_addr()
+                address = address_in(came_from.addr) if came_from.is_ip() else RELAYED
             task = asyncio.create_task(self._serve_one(incoming))
             self.serving.add(task)
             task.add_done_callback(self.serving.discard)
+            task.add_done_callback(self._places.leaves)
+            self._places.arrives(task, address, task.cancel)
+
+    def let_in(self, conn):
+        """The peer on `conn` is no stranger any more, so it makes no room for others (v2 §9.1)."""
+        self._places.knows(self._place_of.get(conn))
 
     async def _serve_one(self, incoming):
         conn = watch = None
         try:
             async with asyncio.timeout(FIRST_MESSAGE):
                 conn = await (await incoming.accept()).connect()
-                watch = self._watch(conn, conn.remote_id().to_bytes().hex())
+                peer = conn.remote_id().to_bytes().hex()
+                self._place_of[conn] = place = asyncio.current_task()
+                if not self._places.connects(place, peer, bool(self.trust.paired(peer))):
+                    return
+                watch = self._watch(conn, peer)
                 conn.set_max_concurrent_uni_streams(v2.INCOMING_STREAMS)
                 if conn.alpn() != v2.ALPN:
                     control = Control(await conn.accept_bi())
             if conn.alpn() == v2.ALPN:
                 return await receive_v2.serve(self, conn)
-            await self._answer(conn, conn.remote_id().to_bytes().hex(), control)
+            await self._answer(conn, peer, control)
         except (Malformed, Lost, EOFError, TimeoutError, iroh.IrohError) as e:
             self.report({"event": "ended", "by": type(e).__name__, "what": str(e)})
         except Exception as e:
@@ -1038,6 +1051,7 @@ class Peer:
             raise Declined("token_invalid")
         # Restricted grants require v2 proofs.
         self._admit(record, operation, theirs="first_peer" not in record)
+        self.let_in(conn)
         return auth["token_id"], record
 
     @staticmethod
@@ -1432,6 +1446,7 @@ class Peer:
                 return await say_cancel(control, transfer)
             if not yes:
                 raise Declined("user_declined")
+            self.let_in(conn)
             check_room()  # the answer may have taken a while
         key = object()
         self._room_held[key] = root.stat().st_dev, held
