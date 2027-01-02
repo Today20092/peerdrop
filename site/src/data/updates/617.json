@@ -1,0 +1,11 @@
+{
+  "date": "2027-01-02",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Stay on the local network, also when a phone's VPN is on",
+      "detail": "With local_only, files now reach and leave an Android phone whose VPN also covers your home network. Before, such a transfer waited half a minute and failed.",
+      "href": "/docs/support"
+    }
+  ]
+}
