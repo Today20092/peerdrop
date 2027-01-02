@@ -137,6 +137,13 @@ impl<'a> Run<'a> {
             }
             Err(error) => Some(Stop::Lost(error)),
         };
+        // A cancel that found stream 0 blocked is no less a cancel.
+        let stop = match stop {
+            Some(Stop::Silent | Stop::Lost(Error::Timeout)) if self.cancel.is_cancelled() => {
+                Some(Stop::Cancelled)
+            }
+            stop => stop,
+        };
         let cancelled = matches!(stop, Some(Stop::Cancelled));
         let paused = matches!(stop, Some(Stop::Paused | Stop::Left));
         if cancelled {
@@ -185,6 +192,10 @@ impl<'a> Run<'a> {
                 }
             }
         }
+        if cancelled && self.control.writing() {
+            // No word fits behind half of one.
+            lost.get_or_insert(Error::Timeout);
+        }
         Outcome {
             results,
             cancelled,
@@ -199,7 +210,7 @@ impl<'a> Run<'a> {
         }
         for (page, items) in paging::pages(self.offer.delivery(), snapshot, &wants, &self.limits) {
             let accept = Accept::new(&self.offer.transfer_id, items).paged(page);
-            self.control.say(&Message::Accept(accept)).await?;
+            held(&self.cancel, self.control.say(&Message::Accept(accept))).await?;
         }
         Ok(())
     }
@@ -277,7 +288,7 @@ impl<'a> Run<'a> {
             tokio::select! {
                 done = &mut work => break done,
                 // Where it can't be said, `accept` fails next.
-                _ = look.tick() => drop(self.control.advise(board).await),
+                _ = look.tick() => drop(held(&self.cancel, self.control.advise(board)).await),
             }
         };
         board.ended(id);
@@ -373,7 +384,8 @@ impl<'a> Run<'a> {
             let mut ended = None;
             if open {
                 for request in fetches.ask() {
-                    if let Err(error) = self.control.say(&Message::RangeRequest(request)).await {
+                    let request = Message::RangeRequest(request);
+                    if let Err(error) = held(&cancel, self.control.say(&request)).await {
                         ended = Some(Stop::Lost(error));
                         break;
                     }
@@ -599,12 +611,17 @@ impl<'a> Run<'a> {
                     let Some(stop) = stop.within(&offered).filter(|_| !late) else {
                         continue;
                     };
-                    let whole = stop.items.is_none();
                     let mut said = Ok(());
-                    if can_pause || (whole && stop.halt == Halt::Cancel) {
+                    let all = stop.items.is_none() && stop.halt == Halt::Cancel;
+                    if all {
+                        // First of all nothing is written or saved any more.
+                        stops.cancel();
+                    }
+                    if can_pause || all {
                         let saying = self.control.say_stop(&self.offer.transfer_id, &stop);
-                        let saying = n0_future::time::timeout(LAST_WORD, saying).await;
-                        said = saying.map(drop).map_err(|_| Error::Timeout);
+                        let saying = n0_future::time::timeout(LAST_WORD, saying);
+                        let saying = async { saying.await.map(drop).map_err(|_| Error::Timeout) };
+                        said = held(&cancel, saying).await;
                     }
                     match self.halt(stop, (&mut waiting, &mut fetches, &mut stopped_batch), &mut settle).await {
                         Err(error) => Stop::Lost(error),
@@ -632,7 +649,7 @@ impl<'a> Run<'a> {
                     let hashes = waiting.values().any(|plan| plan.offset > 0);
                     let mute = hashes && told.total() == 0;
                     let patience = if mute { HASHING } else { data_deadline() };
-                    let advised = self.control.advise(board).await;
+                    let advised = held(&cancel, self.control.advise(board)).await;
                     let stuck = matches!(advised, Err(Error::Timeout));
                     let items = meter.done() + board.changes();
                     if !stuck && !stall.over(items, turns + told.total(), patience) {
@@ -723,6 +740,22 @@ impl<'a> Run<'a> {
             .results
             .insert(id.to_owned(), ItemResult::new(id, status));
         Ok(())
+    }
+}
+
+/// Writes to stream 0. Once all of the transfer is cancelled, a sender that does
+/// not read holds that up for no longer than [`CROSSING`].
+async fn held(
+    cancel: &Cancel,
+    saying: impl Future<Output = Result<(), Error>>,
+) -> Result<(), Error> {
+    tokio::pin!(saying);
+    tokio::select! {
+        biased;
+        said = &mut saying => said,
+        () = cancel.cancelled() => n0_future::time::timeout(CROSSING, saying)
+            .await
+            .unwrap_or(Err(Error::Timeout)),
     }
 }
 
