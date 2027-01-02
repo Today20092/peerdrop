@@ -24,12 +24,17 @@
 //!   about 30 s. [`KdeConnect::pair`] takes the place of a stranger's.
 //! - Three questions of one address without a yes lock its requests for up to 10
 //!   minutes. After twenty from all together, one more is taken every 30 s.
-//! - 32 connections are set up at once, in 10 s each. One address has 8 at most,
-//!   and 12 new ones in 5 s. Of the unpaired devices that are connected, a new
+//! - 32 connections are set up at once, in 10 s each, and a new one takes the
+//!   place of the oldest. One address has 8 at most, also those that this device
+//!   called, and 12 new ones in 5 s. Of the unpaired devices that are connected, a new
 //!   one takes the place of the oldest after 16.
 //! - An announcement is answered only to the address that it came from, on ports
 //!   1716 to 1764, 8 at once and 3 for one address in 5 s.
 //! - A line has 8 KiB at most before TLS and 64 KiB after.
+//!
+//! An ID is no proof of who a device is before it is paired. While an unpaired
+//! device is connected, another one with its ID is refused. KDE Connect does the
+//! same. The code would not match, so this cannot end in a wrong pairing.
 //!
 //! `Debug` of sightings prints names and addresses: keep it out of logs that
 //! leave the device.
@@ -70,6 +75,7 @@ pub use tls::Identity;
 pub const PORT: u16 = 1716;
 /// The ports that KDE Connect uses, which its users open in a firewall.
 const PORTS: RangeInclusive<u16> = PORT..=1764;
+const QUIET: Duration = Duration::from_secs(30);
 /// How long a pairing may take.
 const ANSWER: Duration = Duration::from_secs(25);
 
@@ -97,7 +103,7 @@ pub struct Seen {
     pub id: String,
     /// The hex SHA-256 of its certificate.
     pub fingerprint: String,
-    /// What it calls itself, cleaned. Display only.
+    /// What it calls itself, cleaned, or the start of its ID. Display only.
     pub info: Profile,
     pub addr: SocketAddr,
     /// Whether [`Host::paired`] gave this ID with this fingerprint.
@@ -173,7 +179,9 @@ pub trait Host: Send + Sync + 'static {
     /// the other device hear so.
     fn save(&self, paired: Paired) -> bool;
 
-    /// The paired device `id` ended the pairing. Forget it.
+    /// The pairing with the device `id` is over. Forget it. Also called when one
+    /// side asks to pair anew, and by [`KdeConnect::unpair`], so perhaps for a
+    /// device that is forgotten already.
     fn unpaired(&self, id: &str);
 
     /// A device connected, connected anew, or is now paired.
@@ -183,8 +191,8 @@ pub trait Host: Send + Sync + 'static {
     fn lost(&self, id: &str);
 
     /// Asks the person whether to pair. They compare the code with the other
-    /// screen, also when they began it here. `gone` is cancelled, and the future
-    /// dropped, when it is too late to answer.
+    /// screen, also when they began it here. `gone` is cancelled once the
+    /// question is over, and the future dropped if it gave no answer by then.
     fn pairing(&self, question: PairQuestion, gone: Cancel) -> BoxFuture<bool>;
 }
 
@@ -203,6 +211,8 @@ struct Net {
     udp: SocketAddr,
     /// Where it sends them.
     announce: u16,
+    /// How often, after the first few.
+    quiet: Duration,
     /// What it calls back.
     ports: RangeInclusive<u16>,
     answer: Duration,
@@ -242,6 +252,7 @@ impl KdeConnect {
                 listen: None,
                 udp: (Ipv4Addr::UNSPECIFIED, PORT).into(),
                 announce: PORT,
+                quiet: QUIET,
                 ports: PORTS,
                 answer: ANSWER,
             },
@@ -280,15 +291,16 @@ impl KdeConnect {
 
     /// Asks the connected device `id` to pair, and the person here through
     /// [`Host::pairing`]. Returns when both said yes and it is saved, or at the
-    /// first no. Dropping the future does not take the request back.
+    /// first no. A pairing that was there is over at once, as it is for the other
+    /// device. Dropping the future does not take the request back.
     pub async fn pair(&self, id: &str) -> Result<Paired, Error> {
         let (reply, answer) = oneshot::channel();
         self.order(Order::Pair(id.to_owned(), reply)).await?;
         answer.await.unwrap_or(Err(Error::NotRunning))
     }
 
-    /// Tells the device `id`, if it is connected, that the pairing is over. Call
-    /// it after the app forgot the device.
+    /// Tells the device `id`, if it is connected, that the pairing is over, and
+    /// calls [`Host::unpaired`].
     pub async fn unpair(&self, id: &str) -> Result<(), Error> {
         let (reply, answer) = oneshot::channel();
         self.order(Order::Unpair(id.to_owned(), reply)).await?;

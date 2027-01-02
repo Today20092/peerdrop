@@ -73,12 +73,16 @@ impl Claim {
         if packet.kind != IDENTITY || !is_id(id) || version < VERSION {
             return None;
         }
+        let mut shown = name(body["deviceName"].as_str().unwrap_or_default());
+        if shown.is_empty() {
+            shown = id.chars().take(8).collect();
+        }
         Some(Self {
             id: id.into(),
             version,
             port: number(&body["tcpPort"]).and_then(|port| port.try_into().ok()),
             profile: Profile {
-                name: name(body["deviceName"].as_str().unwrap_or_default()),
+                name: shown,
                 kind: match body["deviceType"].as_str() {
                     Some("desktop" | "laptop") => DeviceKind::Desktop,
                     Some("phone") => DeviceKind::Phone,
@@ -227,6 +231,8 @@ mod tests {
         assert!(claim(|p| p["body"]["protocolVersion"] = "8".into()).is_some());
         let long = claim(|p| p["body"]["deviceName"] = "n".repeat(99).into());
         assert_eq!(long.unwrap().profile.name.len(), NAME);
+        let none = claim(|p| p["body"]["deviceName"] = ":::".into()).unwrap();
+        assert_eq!(none.profile.name, none.id[..8]);
     }
 
     #[test]

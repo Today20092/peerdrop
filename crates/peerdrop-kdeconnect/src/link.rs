@@ -19,7 +19,7 @@ pub(crate) const SETUP: Duration = Duration::from_secs(10);
 /// How long the other side has to take a line.
 const WRITE: Duration = Duration::from_secs(10);
 /// The most bytes of a line before TLS, and after.
-const OPEN_LINE: usize = 8 * 1024;
+pub(crate) const OPEN_LINE: usize = 8 * 1024;
 const LINE: usize = 64 * 1024;
 
 /// A device that is connected, and its connection.
@@ -27,7 +27,7 @@ pub(crate) struct Linked {
     pub seen: Seen,
     /// Its public key, for the code.
     pub key: Vec<u8>,
-    pub slot: Option<Slot>,
+    pub slot: Slot,
     pub wire: Wire,
 }
 
@@ -60,7 +60,7 @@ pub(crate) async fn answer(
     let name = ServerName::IpAddress(addr.ip().into());
     let stream = TlsConnector::from(config).connect(name, tcp).await;
     let stream = TlsStream::from(stream.map_err(lost)?);
-    meet(local, host, stream, addr, claim, Some(slot)).await
+    meet(local, host, stream, addr, claim, slot).await
 }
 
 /// Calls a device that announced itself.
@@ -69,6 +69,7 @@ pub(crate) async fn call(
     host: &Arc<dyn Host>,
     addr: SocketAddr,
     claim: Claim,
+    slot: Slot,
 ) -> Result<Linked, Error> {
     let mut tcp = TcpStream::connect(addr).await.map_err(lost)?;
     alive(&tcp);
@@ -77,7 +78,7 @@ pub(crate) async fn call(
     tcp.write_all(me.as_bytes()).await.map_err(lost)?;
     let config = local.shared.identity.server_config()?;
     let stream = TlsAcceptor::from(config).accept(tcp).await.map_err(lost)?;
-    meet(local, host, stream.into(), addr, claim, None).await
+    meet(local, host, stream.into(), addr, claim, slot).await
 }
 
 /// A device that left without a word is noticed within about half a minute.
@@ -95,7 +96,7 @@ async fn meet(
     mut stream: TlsStream<TcpStream>,
     addr: SocketAddr,
     claim: Claim,
-    slot: Option<Slot>,
+    slot: Slot,
 ) -> Result<Linked, Error> {
     let cert = stream.get_ref().1.peer_certificates();
     let cert = cert.and_then(|certs| certs.first());

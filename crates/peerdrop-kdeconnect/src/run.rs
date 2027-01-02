@@ -1,7 +1,7 @@
 //! The one task that knows who is connected and what is asked. Connections and
 //! questions run beside it and tell it what happened.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -30,13 +30,12 @@ pub(crate) const STRANGERS: usize = 16;
 /// How far a request to pair may be from this device's clock, in seconds.
 const CLOCK: u64 = 30 * 60;
 /// Announcements right after the start, as UDP loses some. Then one each
-/// `QUIET` while nobody is connected.
+/// `Net::quiet`.
 const SOON: [Duration; 3] = [
     Duration::from_secs(1),
     Duration::from_secs(2),
     Duration::from_secs(4),
 ];
-const QUIET: Duration = Duration::from_secs(30);
 /// For the last lines when it stops.
 const LAST: Duration = Duration::from_secs(1);
 
@@ -50,6 +49,16 @@ struct Device {
     _slot: Option<Slot>,
 }
 
+/// Tells the app that its question is over, also when the run is dropped.
+#[derive(Default)]
+struct Gone(Canceller);
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 /// The one open question. Each side has to say yes.
 struct Asking {
     device: Seen,
@@ -58,7 +67,7 @@ struct Asking {
     here: bool,
     there: bool,
     until: tokio::time::Instant,
-    gone: Canceller,
+    gone: Gone,
     question: AbortHandle,
 }
 
@@ -105,11 +114,13 @@ pub(crate) async fn run(
     let slots = Slots::default();
     let (mut came, mut called) = (Recent::default(), Recent::default());
     let (mut setups, mut calls) = (JoinSet::new(), JoinSet::new());
+    // The oldest first.
+    let mut silent = VecDeque::<AbortHandle>::new();
     let mut announcing = JoinSet::new();
     let mut soon = SOON.into_iter();
     let announce = tokio::time::sleep(Duration::ZERO);
     tokio::pin!(announce);
-    let mut datagram = vec![0; 16 * 1024];
+    let mut datagram = vec![0; 64 * 1024];
     loop {
         let until = run.asking.as_ref().map(|asking| asking.until);
         tokio::select! {
@@ -140,13 +151,20 @@ pub(crate) async fn run(
                     continue;
                 };
                 // Drop what is too much rather than queue it.
-                if setups.len() < SETUPS
-                    && let IpAddr::V4(ip) = addr.ip().to_canonical()
+                if let IpAddr::V4(ip) = addr.ip().to_canonical()
                     && net::is_local(ip)
                     && let Some(slot) = slots.take(ip.into(), PER_IP)
                     && came.take(ip.into(), NEW_PER_IP, Instant::now())
                 {
-                    setups.spawn(answer(local.clone(), host.clone(), tcp, addr, slot));
+                    silent.retain(|setup| !setup.is_finished());
+                    // A new one may be a paired device.
+                    if silent.len() >= SETUPS
+                        && let Some(oldest) = silent.pop_front()
+                    {
+                        oldest.abort();
+                    }
+                    let setup = answer(local.clone(), host.clone(), tcp, addr, slot);
+                    silent.push_back(setups.spawn(setup));
                 }
             }
             Some(linked) = setups.join_next() => run.admit(linked),
@@ -160,14 +178,17 @@ pub(crate) async fn run(
                 // device call that address.
                 let line = datagram[..n].trim_ascii_end();
                 if calls.len() < CALLS
+                    && n <= link::OPEN_LINE
                     && let IpAddr::V4(ip) = from.ip().to_canonical()
                     && net::is_local(ip)
                     && let Some(claim) = Claim::read(line)
                     && claim.id != local.shared.identity.device_id()
                     && let Some(port) = claim.port.filter(|port| local.net.ports.contains(port))
+                    && let Some(slot) = slots.take(ip.into(), PER_IP)
                     && called.take(ip.into(), CALLS_PER_IP, Instant::now())
                 {
-                    calls.spawn(call(local.clone(), host.clone(), (ip, port).into(), claim));
+                    let addr = (ip, port).into();
+                    calls.spawn(call(local.clone(), host.clone(), addr, claim, slot));
                 }
             }
             () = local.shared.announce.notified() => {
@@ -176,9 +197,12 @@ pub(crate) async fn run(
             }
             () = &mut announce => {
                 let burst = soon.next();
-                announce.as_mut().reset(tokio::time::Instant::now() + burst.unwrap_or(QUIET));
+                announce.as_mut().reset(tokio::time::Instant::now() + burst.unwrap_or(local.net.quiet));
                 // To a device that is connected, one more makes it connect anew.
-                if burst.is_some() || run.devices.is_empty() {
+                // For a stranger that is no harm, and it must not keep others out.
+                let busy = run.asking.is_some()
+                    || run.devices.values().any(|device| run.is_paired(&device.seen));
+                if burst.is_some() || !busy {
                     let id = local.shared.identity.device_id();
                     let message = wire::identity(id, &host.profile(), Some(port), None);
                     let called = lock(&local.shared.called).clone();
@@ -223,8 +247,9 @@ async fn call(
     host: Arc<dyn Host>,
     addr: SocketAddr,
     claim: Claim,
+    slot: Slot,
 ) -> Option<Linked> {
-    let setup = link::call(&local, &host, addr, claim);
+    let setup = link::call(&local, &host, addr, claim, slot);
     tokio::time::timeout(link::SETUP, setup).await.ok()?.ok()
 }
 
@@ -300,7 +325,7 @@ impl Run<'_> {
             out,
             number,
             // A paired device does not count against its address.
-            _slot: slot.filter(|_| !seen.paired),
+            _slot: (!seen.paired).then_some(slot),
         };
         self.devices.insert(id, device);
         self.host.seen(seen);
@@ -316,15 +341,28 @@ impl Run<'_> {
         }
     }
 
+    /// Ends the pairing with a device that is connected.
+    fn forget(&mut self, id: &str) {
+        if let Some(device) = self.devices.get_mut(id) {
+            device.seen.paired = false;
+        }
+        self.host.unpaired(id);
+    }
+
     fn order(&mut self, order: Order) {
         match order {
             Order::Pair(id, reply) => {
-                if !self.devices.contains_key(&id) {
+                let Some(device) = self.devices.get(&id) else {
                     let _ = reply.send(Err(Error::NotConnected));
                     return;
-                }
+                };
+                let paired = self.is_paired(&device.seen);
                 // The person here comes before whoever asked them.
                 self.end(Error::Busy);
+                // To the other device this ends the old pairing.
+                if paired {
+                    self.forget(&id);
+                }
                 let timestamp = now();
                 self.say(&id, wire::pair(true, Some(timestamp)));
                 self.ask(&id, timestamp, Some(reply));
@@ -335,9 +373,8 @@ impl Run<'_> {
                 } else {
                     self.say(&id, wire::pair(false, None));
                 }
-                if let Some(device) = self.devices.get_mut(&id) {
-                    device.seen.paired = false;
-                }
+                // Again: a yes that was on its way can have saved it since.
+                self.forget(&id);
                 let _ = reply.send(());
             }
         }
@@ -350,12 +387,7 @@ impl Run<'_> {
         let seen = device.seen.clone();
         match packet.body["pair"].as_bool() {
             Some(false) if self.is_asked(id) => self.end(Error::Declined),
-            Some(false) if self.is_paired(&seen) => {
-                if let Some(device) = self.devices.get_mut(id) {
-                    device.seen.paired = false;
-                }
-                self.host.unpaired(id);
-            }
+            Some(false) if self.is_paired(&seen) => self.forget(id),
             Some(true) => {
                 if let Some(asking) = &mut self.asking
                     && asking.device.id == id
@@ -369,6 +401,10 @@ impl Run<'_> {
                 let Some(timestamp) = wire::number(&packet.body["timestamp"]) else {
                     return;
                 };
+                // Who asks anew is not paired any more, whatever comes of it.
+                if self.is_paired(&seen) {
+                    self.forget(id);
+                }
                 // A second request has another code: the first one is over.
                 if self.is_asked(id) {
                     self.end(Error::Busy);
@@ -406,9 +442,9 @@ impl Run<'_> {
             code: wire::code(&own, &device.key, timestamp),
             asked_here: reply.is_some(),
         };
-        let gone = Canceller::default();
+        let gone = Gone::default();
         let device = device.seen.clone();
-        let asked = self.host.pairing(question, gone.token());
+        let asked = self.host.pairing(question, gone.0.token());
         self.asking = Some(Asking {
             device,
             here: false,
@@ -467,7 +503,7 @@ impl Run<'_> {
         let Some(asking) = self.asking.take() else {
             return;
         };
-        asking.gone.cancel();
+        asking.gone.0.cancel();
         asking.question.abort();
         if why != Error::Declined {
             self.say(&asking.device.id, wire::pair(false, None));

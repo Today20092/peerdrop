@@ -430,6 +430,68 @@ async fn a_question_that_nobody_answers_ends() {
     assert!(!here.knows(&me));
 }
 
+/// As KDE Connect sees it: who asks to pair anew is not paired any more.
+#[tokio::test]
+async fn a_paired_device_that_asks_again_needs_a_new_yes() {
+    for how in 0..5 {
+        let short = |kde: &mut KdeConnect| {
+            if how == 2 {
+                kde.net.answer = Duration::from_millis(200);
+            }
+        };
+        let mut here = Here::with(short, false).await;
+        let me = Identity::generate().unwrap();
+        here.save(&me);
+        let mut phone = Phone::connect(&here, &me).await;
+        assert!(here.seen().await.paired);
+        let id = me.device_id().to_owned();
+        let mut answer = None;
+        if how == 4 {
+            // From here.
+            let (kde, id) = (here.kde.clone(), id.clone());
+            let pairing = tokio::spawn(async move { kde.pair(&id).await });
+            phone.hears_pair(true).await;
+            let _answer = soon(here.asked.recv()).await.unwrap();
+            assert!(!here.knows(&me));
+            phone.pair(json!({ "pair": false })).await;
+            assert_eq!(soon(pairing).await.unwrap(), Err(Error::Declined));
+        } else {
+            let at = if how == 3 { now() - 31 * 60 } else { now() };
+            phone.pair(json!({ "pair": true, "timestamp": at })).await;
+            if how != 3 {
+                answer = soon(here.asked.recv()).await;
+                assert!(!here.knows(&me), "{how}");
+            }
+        }
+        match how {
+            0 => phone.pair(json!({ "pair": false })).await,
+            1 => answer.take().unwrap().2.send(false).unwrap(),
+            _ => {}
+        }
+        // No, no time left, or a request that is too old.
+        if (1..=3).contains(&how) {
+            phone.hears_pair(false).await;
+        }
+        let told = soon(here.told.recv()).await;
+        assert_eq!(told, Some(Told::Unpaired(id)), "{how}");
+        here.is_untouched().await;
+        assert!(!here.knows(&me), "{how}");
+    }
+}
+
+/// The app forgot it, and a yes that was on its way saved it again.
+#[tokio::test]
+async fn an_unpair_from_here_forgets_what_was_saved_meanwhile() {
+    let mut here = Here::start().await;
+    let me = Identity::generate().unwrap();
+    let mut phone = Phone::connect(&here, &me).await;
+    here.seen().await;
+    here.save(&me);
+    here.kde.unpair(me.device_id()).await.unwrap();
+    phone.hears_pair(false).await;
+    assert!(!here.knows(&me));
+}
+
 /// A yes for the first code must not count for the second.
 #[tokio::test]
 async fn an_answer_counts_only_for_its_own_question() {
@@ -702,6 +764,82 @@ async fn an_announcement_is_answered_only_on_the_ports_of_kde_connect() {
     here.is_untouched().await;
 }
 
+/// Announces a device that listens, `bytes` long.
+async fn announces(here: &Here, me: &Identity, bytes: usize) -> TcpListener {
+    let listener = TcpListener::bind((LOCALHOST, 0)).await.unwrap();
+    let mut says = identity(me.device_id());
+    says["body"]["tcpPort"] = listener.local_addr().unwrap().port().into();
+    let mut message = says.to_string();
+    message.extend(std::iter::repeat_n(
+        ' ',
+        bytes.saturating_sub(message.len()),
+    ));
+    let udp = UdpSocket::bind((LOCALHOST, 0)).await.unwrap();
+    udp.send_to(message.as_bytes(), here.udp).await.unwrap();
+    listener
+}
+
+#[tokio::test]
+async fn an_announcement_that_is_too_long_is_not_read() {
+    let here = Here::start().await;
+    let me = Identity::generate().unwrap();
+    let long = announces(&here, &me, 8 * 1024 + 1).await;
+    let called = tokio::time::timeout(NEVER, long.accept()).await;
+    assert!(called.is_err());
+    let right = announces(&here, &me, 8 * 1024).await;
+    soon(right.accept()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_called_device_counts_against_its_address() {
+    let here = Here::start().await;
+    let mut held = Vec::new();
+    for _ in 0..run::PER_IP {
+        held.push(TcpStream::connect(here.addr()).await.unwrap());
+    }
+    // It has taken all of them by then.
+    let mut more = TcpStream::connect(here.addr()).await.unwrap();
+    assert!(!matches!(soon(more.read(&mut [0])).await, Ok(n) if n > 0));
+    let listener = announces(&here, &Identity::generate().unwrap(), 0).await;
+    let called = tokio::time::timeout(NEVER, listener.accept()).await;
+    assert!(called.is_err());
+}
+
+/// More than the first few, so it takes some seconds.
+#[tokio::test]
+async fn only_a_paired_device_or_a_question_ends_the_announcements() {
+    let udp = UdpSocket::bind((LOCALHOST, 0)).await.unwrap();
+    let to = udp.local_addr().unwrap().port();
+    let quiet = Duration::from_millis(100);
+    let often = |kde: &mut KdeConnect| {
+        (kde.net.announce, kde.net.quiet) = (to, quiet);
+    };
+    let mut here = Here::with(often, false).await;
+    let me = Identity::generate().unwrap();
+    let mut phone = Phone::connect(&here, &me).await;
+    here.seen().await;
+    here.kde.call(LOCALHOST);
+    let mut buf = [0; 4096];
+    let none = async |buf: &mut [u8]| {
+        tokio::time::sleep(quiet).await;
+        while udp.try_recv(buf).is_ok() {}
+        let more = tokio::time::timeout(5 * quiet, udp.recv(buf)).await;
+        assert!(more.is_err());
+    };
+    for _ in 0..8 {
+        soon(udp.recv(&mut buf)).await.unwrap();
+    }
+    phone.pair(asks()).await;
+    let (.., answer) = soon(here.asked.recv()).await.unwrap();
+    none(&mut buf).await;
+    answer.send(false).unwrap();
+    for _ in 0..3 {
+        soon(udp.recv(&mut buf)).await.unwrap();
+    }
+    here.save(&me);
+    none(&mut buf).await;
+}
+
 #[tokio::test]
 async fn one_address_has_only_so_many_connections() {
     let here = Here::start().await;
@@ -717,7 +855,35 @@ async fn one_address_has_only_so_many_connections() {
     }
 }
 
-/// Only Linux has all of 127.0.0.0/8.
+/// Connects from another address. Only Linux has all of 127.0.0.0/8.
+#[cfg(target_os = "linux")]
+async fn from(n: usize, here: &Here) -> TcpStream {
+    let socket = TcpSocket::new_v4().unwrap();
+    let from = Ipv4Addr::new(127, 0, 1, n as u8 + 1);
+    socket.bind((from, 0).into()).unwrap();
+    socket.connect(here.addr()).await.unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn silent_connections_do_not_keep_a_paired_device_out() {
+    let mut here = Here::start().await;
+    let me = Identity::generate().unwrap();
+    here.save(&me);
+    let mut held = Vec::new();
+    for n in 0..4 * run::PER_IP {
+        held.push(from(n / run::PER_IP, &here).await);
+    }
+    let _phone = Phone::connect(&here, &me).await;
+    assert!(here.seen().await.paired);
+    // The oldest one made room, and no other.
+    assert!(!matches!(soon(held[0].read(&mut [0])).await, Ok(n) if n > 0));
+    for tcp in &held[1..] {
+        let open = tcp.try_read(&mut [0]).unwrap_err();
+        assert_eq!(open.kind(), std::io::ErrorKind::WouldBlock);
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn strangers_make_room_for_new_ones_but_a_paired_device_stays() {
@@ -728,10 +894,7 @@ async fn strangers_make_room_for_new_ones_but_a_paired_device_stays() {
     assert!(here.seen().await.paired);
     let mut held = Vec::new();
     for n in 0..=run::STRANGERS {
-        let socket = TcpSocket::new_v4().unwrap();
-        let from = Ipv4Addr::new(127, 0, 1, (n / 4) as u8 + 1);
-        socket.bind((from, 0).into()).unwrap();
-        let tcp = socket.connect(here.addr()).await.unwrap();
+        let tcp = from(n / 4, &here).await;
         let other = Identity::generate().unwrap();
         let says = identity(other.device_id());
         let phone = Phone::over(tcp, &other, &says, &says).await.unwrap();
@@ -803,9 +966,12 @@ async fn dropping_it_leaves_nothing_open_either() {
         here.kde.run(host, Cancel::never()).await,
         Err(Error::Running)
     );
+    phone.pair(asks()).await;
+    let (_, gone, _answer) = soon(here.asked.recv()).await.unwrap();
     let (tcp, udp) = (here.addr(), here.udp);
     here.running.abort();
     assert!(soon(&mut here.running).await.unwrap_err().is_cancelled());
+    assert!(gone.is_cancelled());
     TcpStream::connect(tcp).await.unwrap_err();
     std::net::UdpSocket::bind(udp).unwrap();
     assert_eq!(phone.hear().await, None);
