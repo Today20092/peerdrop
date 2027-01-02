@@ -41,8 +41,8 @@ const MAPPING: Duration = Duration::from_secs(8);
 const RENEW_EVERY: u64 = router::LEASE as u64 / 2;
 /// How often the running relay writes down what it carried, in seconds.
 const NOTE_EVERY: u64 = 5;
-/// How long the router has to take out all entries of a relay that stops. With
-/// a renewal that runs just then, it fits in the wait of `relay stop`.
+/// A 5-second renewal and this cleanup fit in the 12 seconds of `relay stop`.
+/// The lookup of the outside address can be interrupted.
 const CLOSING: Duration = Duration::from_millis(5500);
 /// A note older than this is of a relay that no longer runs, in seconds.
 const STALE: u64 = 30;
@@ -1150,10 +1150,14 @@ impl Round<'_> {
                 if mapped == "lost" || (udp.is_some() && discovers == "not_mapped") {
                     next_renewal = now + 60;
                 }
-                if let Some(own) = own.as_mut() {
-                    let outside = match &tcp {
-                        Some(mapping) => mapping.outside().await,
-                        None => None,
+                if let Some(own) = own.as_mut()
+                    && let Some(mapping) = &tcp
+                {
+                    let outside = tokio::select! {
+                        biased;
+                        () = stopping.as_mut() => break Ok(Ended::Stopped),
+                        () = files.asked_to_stop() => break Ok(Ended::Stopped),
+                        address = mapping.outside() => address,
                     };
                     if let Some(outside) = outside {
                         match own.found(outside).await {
@@ -1166,6 +1170,7 @@ impl Round<'_> {
             }
             // While the cap is used up, the check of Let's Encrypt cannot come in.
             let open = running.relay.usage().open();
+            let mut runs = None;
             if (own.is_none() || open)
                 && let Some(mut line) = ready.take()
             {
@@ -1180,7 +1185,7 @@ impl Round<'_> {
                     }
                     line["certificate"] = own.shown();
                 }
-                crate::serve::say(self.event, &Reply::ok(line).next(next));
+                runs = Some(Reply::ok(line).next(next));
             } else if open
                 && let Some(own) = own.as_ref()
                 && own.certificate.is_due()
@@ -1225,6 +1230,10 @@ impl Round<'_> {
                 "group_directory": settings.rendezvous_access.is_some(),
                 "hints": running.relay.hints(),
             }));
+            // Whoever reads this line may ask for the status at once.
+            if let Some(line) = runs {
+                (around.say)(self.event, &line);
+            }
             if settings.announce && now >= next_round {
                 let took = running.book.announce(seed).await;
                 // Until somebody took the entry, try again soon.
