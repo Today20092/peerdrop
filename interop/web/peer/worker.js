@@ -42,6 +42,8 @@ const can = {
     }
     key ??= fresh();
     engine = await loading;
+    // Only the build of interop/webrtc-trial has this.
+    if (Peer.trial) (await import("./trial-worker.js")).begin(Peer);
     const tell = (said) => {
       const event = JSON.parse(said);
       postMessage(event);

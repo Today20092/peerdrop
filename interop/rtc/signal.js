@@ -64,7 +64,7 @@ export async function open(code, kind, to) {
 }
 
 /** Never text of the other device as it came: only fields that were checked. */
-function description({ kind, ufrag, pwd, fingerprint, candidates }) {
+export function description({ kind, ufrag, pwd, fingerprint, candidates }) {
   const pairs = fingerprint.toUpperCase().match(/../g).join(":");
   const lines = [
     "v=0", "o=- 1 1 IN IP4 127.0.0.1", "s=-", "t=0 0", "a=group:BUNDLE 0",
@@ -80,7 +80,7 @@ function description({ kind, ufrag, pwd, fingerprint, candidates }) {
 }
 
 /** What this browser would tell the other one. */
-async function gathered(pc) {
+export async function gathered(pc) {
   await pc.setLocalDescription();
   await Promise.race([
     new Promise((done) => {

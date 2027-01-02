@@ -365,6 +365,8 @@ function hear({ data }) {
   if (said.event === "files") showFiles(said.files);
   if (said.event === "download") handOver(said.download, port);
   if (said.event === "storage_lost") lost();
+  // Only the build of interop/webrtc-trial says this.
+  if (said.event === "trial") import("./trial.js").then((trial) => trial.begin(port, asked.get("route") ?? "auto"));
   report(said);
 }
 
