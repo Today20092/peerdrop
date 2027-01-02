@@ -13,7 +13,7 @@ use peerdrop::{Cancel, Canceller};
 use rustls::pki_types::ServerName;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use tokio::net::TcpSocket;
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::{mpsc, oneshot};
@@ -284,6 +284,7 @@ async fn a_phone_that_asks_is_paired_after_a_yes_here() {
         .await;
     let (question, _, answer) = soon(here.asked.recv()).await.unwrap();
     assert!(!question.asked_here);
+    assert!(format!("{question:?}") == "PairQuestion");
     assert_eq!(question.code, phone.code(&me, at));
     assert!(!here.knows(&me), "not before the yes");
     answer.send(true).unwrap();
@@ -766,7 +767,11 @@ async fn an_announcement_is_answered_only_on_the_ports_of_kde_connect() {
 
 /// Announces a device that listens, `bytes` long.
 async fn announces(here: &Here, me: &Identity, bytes: usize) -> TcpListener {
-    let listener = TcpListener::bind((LOCALHOST, 0)).await.unwrap();
+    announces_from(here, me, bytes, LOCALHOST).await
+}
+
+async fn announces_from(here: &Here, me: &Identity, bytes: usize, ip: Ipv4Addr) -> TcpListener {
+    let listener = TcpListener::bind((ip, 0)).await.unwrap();
     let mut says = identity(me.device_id());
     says["body"]["tcpPort"] = listener.local_addr().unwrap().port().into();
     let mut message = says.to_string();
@@ -774,9 +779,37 @@ async fn announces(here: &Here, me: &Identity, bytes: usize) -> TcpListener {
         ' ',
         bytes.saturating_sub(message.len()),
     ));
-    let udp = UdpSocket::bind((LOCALHOST, 0)).await.unwrap();
+    let udp = UdpSocket::bind((ip, 0)).await.unwrap();
     udp.send_to(message.as_bytes(), here.udp).await.unwrap();
     listener
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[tokio::test]
+async fn pending_calls_make_room_for_a_paired_device() {
+    let mut here = Here::start().await;
+    let me = Identity::generate().unwrap();
+    here.save(&me);
+    let mut held = Vec::new();
+    for n in 0..8 {
+        let ip = Ipv4Addr::new(127, 0, 0, 2 + n / 3);
+        let listener = announces_from(&here, &Identity::generate().unwrap(), 0, ip).await;
+        let (mut tcp, _) = soon(listener.accept()).await.unwrap();
+        while soon(tcp.read_u8()).await.unwrap() != b'\n' {}
+        held.push(tcp);
+    }
+    let listener = announces(&here, &me, 0).await;
+    let _phone = called(&listener, &me, &identity(me.device_id()))
+        .await
+        .unwrap();
+    assert!(here.seen().await.paired);
+    assert!(!matches!(soon(held[0].read(&mut [0])).await, Ok(n) if n > 0));
+    for tcp in &held[1..] {
+        assert_eq!(
+            tcp.try_read(&mut [0]).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
 }
 
 #[tokio::test]
@@ -841,8 +874,30 @@ async fn only_a_paired_device_or_a_question_ends_the_announcements() {
 }
 
 #[tokio::test]
+async fn an_unpaired_connection_counts_against_its_address_again() {
+    let mut here = Here::start().await;
+    let me = Identity::generate().unwrap();
+    here.save(&me);
+    let mut phone = Phone::connect(&here, &me).await;
+    assert!(here.seen().await.paired);
+    here.kde.unpair(me.device_id()).await.unwrap();
+    phone.hears_pair(false).await;
+    let mut held = Vec::new();
+    for _ in 1..run::PER_IP {
+        held.push(TcpStream::connect(here.addr()).await.unwrap());
+    }
+    let other = Identity::generate().unwrap();
+    let says = identity(other.device_id());
+    assert!(Phone::says(&here, &other, &says, &says).await.is_none());
+}
+
+#[tokio::test]
 async fn one_address_has_only_so_many_connections() {
-    let here = Here::start().await;
+    let mut here = Here::start().await;
+    let me = Identity::generate().unwrap();
+    here.save(&me);
+    let mut phone = Phone::connect(&here, &me).await;
+    assert!(here.seen().await.paired);
     let mut held = Vec::new();
     for _ in 0..run::PER_IP {
         held.push(TcpStream::connect(here.addr()).await.unwrap());
@@ -853,10 +908,13 @@ async fn one_address_has_only_so_many_connections() {
         let open = tcp.try_read(&mut [0]).unwrap_err();
         assert_eq!(open.kind(), std::io::ErrorKind::WouldBlock);
     }
+    // There is no room to keep the phone once it ends the pairing.
+    phone.pair(json!({ "pair": false })).await;
+    assert_eq!(phone.hear().await, None);
 }
 
-/// Connects from another address. Only Linux has all of 127.0.0.0/8.
-#[cfg(target_os = "linux")]
+/// Connects from another loopback address.
+#[cfg(any(target_os = "linux", windows))]
 async fn from(n: usize, here: &Here) -> TcpStream {
     let socket = TcpSocket::new_v4().unwrap();
     let from = Ipv4Addr::new(127, 0, 1, n as u8 + 1);
@@ -864,7 +922,7 @@ async fn from(n: usize, here: &Here) -> TcpStream {
     socket.connect(here.addr()).await.unwrap()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn silent_connections_do_not_keep_a_paired_device_out() {
     let mut here = Here::start().await;
@@ -884,7 +942,7 @@ async fn silent_connections_do_not_keep_a_paired_device_out() {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn strangers_make_room_for_new_ones_but_a_paired_device_stays() {
     let mut here = Here::start().await;
@@ -905,6 +963,17 @@ async fn strangers_make_room_for_new_ones_but_a_paired_device_stays() {
     assert_eq!(soon(here.told.recv()).await, Some(Told::Lost(oldest)));
     assert_eq!(held[0].1.hear().await, None, "closed");
     here.is_untouched().await;
+
+    // Once unpaired, the oldest connection counts toward the limit again.
+    here.kde.unpair(me.device_id()).await.unwrap();
+    assert_eq!(
+        soon(here.told.recv()).await,
+        Some(Told::Unpaired(me.device_id().into()))
+    );
+    assert_eq!(
+        soon(here.told.recv()).await,
+        Some(Told::Lost(me.device_id().into()))
+    );
 }
 
 #[tokio::test]

@@ -46,7 +46,7 @@ struct Device {
     out: mpsc::Sender<String>,
     /// Tells this connection from an earlier one of the device.
     number: u64,
-    _slot: Option<Slot>,
+    slot: Option<Slot>,
 }
 
 /// Tells the app that its question is over, also when the run is dropped.
@@ -75,6 +75,7 @@ struct Run<'a> {
     local: &'a KdeConnect,
     host: Arc<dyn Host>,
     devices: HashMap<String, Device>,
+    slots: Slots,
     next: u64,
     asking: Option<Asking>,
     /// The answers of the person here.
@@ -86,6 +87,16 @@ struct Run<'a> {
 fn now() -> u64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     now.map_or(0, |now| now.as_secs())
+}
+
+// A new connection may be a paired device, in either direction.
+fn make_room(pending: &mut VecDeque<AbortHandle>, limit: usize) {
+    pending.retain(|setup| !setup.is_finished());
+    if pending.len() >= limit
+        && let Some(oldest) = pending.pop_front()
+    {
+        oldest.abort();
+    }
 }
 
 pub(crate) async fn run(
@@ -105,17 +116,17 @@ pub(crate) async fn run(
         local,
         host: host.clone(),
         devices: HashMap::new(),
+        slots: Slots::default(),
         next: 0,
         asking: None,
         answers: JoinSet::new(),
         links: JoinSet::new(),
         packets,
     };
-    let slots = Slots::default();
     let (mut came, mut called) = (Recent::default(), Recent::default());
     let (mut setups, mut calls) = (JoinSet::new(), JoinSet::new());
     // The oldest first.
-    let mut silent = VecDeque::<AbortHandle>::new();
+    let (mut silent, mut pending) = (VecDeque::new(), VecDeque::new());
     let mut announcing = JoinSet::new();
     let mut soon = SOON.into_iter();
     let announce = tokio::time::sleep(Duration::ZERO);
@@ -153,16 +164,10 @@ pub(crate) async fn run(
                 // Drop what is too much rather than queue it.
                 if let IpAddr::V4(ip) = addr.ip().to_canonical()
                     && net::is_local(ip)
-                    && let Some(slot) = slots.take(ip.into(), PER_IP)
+                    && let Some(slot) = run.slots.take(ip.into(), PER_IP)
                     && came.take(ip.into(), NEW_PER_IP, Instant::now())
                 {
-                    silent.retain(|setup| !setup.is_finished());
-                    // A new one may be a paired device.
-                    if silent.len() >= SETUPS
-                        && let Some(oldest) = silent.pop_front()
-                    {
-                        oldest.abort();
-                    }
+                    make_room(&mut silent, SETUPS);
                     let setup = answer(local.clone(), host.clone(), tcp, addr, slot);
                     silent.push_back(setups.spawn(setup));
                 }
@@ -177,18 +182,18 @@ pub(crate) async fn run(
                 // Anyone can send one in another's name: it only makes this
                 // device call that address.
                 let line = datagram[..n].trim_ascii_end();
-                if calls.len() < CALLS
-                    && n <= link::OPEN_LINE
+                if n <= link::OPEN_LINE
                     && let IpAddr::V4(ip) = from.ip().to_canonical()
                     && net::is_local(ip)
                     && let Some(claim) = Claim::read(line)
                     && claim.id != local.shared.identity.device_id()
                     && let Some(port) = claim.port.filter(|port| local.net.ports.contains(port))
-                    && let Some(slot) = slots.take(ip.into(), PER_IP)
+                    && let Some(slot) = run.slots.take(ip.into(), PER_IP)
                     && called.take(ip.into(), CALLS_PER_IP, Instant::now())
                 {
-                    let addr = (ip, port).into();
-                    calls.spawn(call(local.clone(), host.clone(), addr, claim, slot));
+                    make_room(&mut pending, CALLS);
+                    let setup = call(local.clone(), host.clone(), (ip, port).into(), claim, slot);
+                    pending.push_back(calls.spawn(setup));
                 }
             }
             () = local.shared.announce.notified() => {
@@ -325,11 +330,14 @@ impl Run<'_> {
             out,
             number,
             // A paired device does not count against its address.
-            _slot: (!seen.paired).then_some(slot),
+            slot: (!seen.paired).then_some(slot),
         };
         self.devices.insert(id, device);
         self.host.seen(seen);
+        self.limit_strangers();
+    }
 
+    fn limit_strangers(&mut self) {
         let strangers = self.devices.values().filter(|d| !self.is_paired(&d.seen));
         let strangers: Vec<_> = strangers.collect();
         if strangers.len() > STRANGERS {
@@ -343,10 +351,20 @@ impl Run<'_> {
 
     /// Ends the pairing with a device that is connected.
     fn forget(&mut self, id: &str) {
-        if let Some(device) = self.devices.get_mut(id) {
-            device.seen.paired = false;
-        }
         self.host.unpaired(id);
+        let Some(device) = self.devices.get_mut(id) else {
+            return;
+        };
+        device.seen.paired = false;
+        if device.slot.is_none() {
+            let ip = device.seen.addr.ip().to_canonical();
+            let Some(slot) = self.slots.take(ip, PER_IP) else {
+                self.drop_device(id);
+                return;
+            };
+            device.slot = Some(slot);
+        }
+        self.limit_strangers();
     }
 
     fn order(&mut self, order: Order) {
@@ -488,7 +506,7 @@ impl Run<'_> {
         lock(&self.local.shared.tries).forget(asking.device.addr.ip());
         if let Some(device) = self.devices.get_mut(&id) {
             device.seen.paired = true;
-            device._slot = None;
+            device.slot = None;
             self.host.seen(device.seen.clone());
         }
         match asking.reply {

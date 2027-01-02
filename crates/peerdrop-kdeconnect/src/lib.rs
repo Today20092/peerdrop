@@ -29,7 +29,8 @@
 //!   called, and 12 new ones in 5 s. Of the unpaired devices that are connected, a new
 //!   one takes the place of the oldest after 16.
 //! - An announcement is answered only to the address that it came from, on ports
-//!   1716 to 1764, 8 at once and 3 for one address in 5 s.
+//!   1716 to 1764, 8 at once and 3 for one address in 5 s. A new call replaces
+//!   the oldest pending call when all 8 are busy.
 //! - A line has 8 KiB at most before TLS and 64 KiB after.
 //!
 //! An ID is no proof of who a device is before it is paired. While an unpaired
@@ -120,7 +121,7 @@ pub struct Paired {
 }
 
 /// Whether to pair with a device.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct PairQuestion {
     pub device: Seen,
@@ -128,6 +129,12 @@ pub struct PairQuestion {
     pub code: String,
     /// [`KdeConnect::pair`] began it, not the other device.
     pub asked_here: bool,
+}
+
+impl std::fmt::Debug for PairQuestion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PairQuestion")
+    }
 }
 
 /// Why something did not work. No variant holds a name, an address or a code.

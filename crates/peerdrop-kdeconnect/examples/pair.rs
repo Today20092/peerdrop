@@ -13,7 +13,6 @@ use peerdrop::wire::DeviceKind;
 use peerdrop_kdeconnect::{
     Host, Identity, KdeConnect, PAIR_ONLY_WHERE_YOU_TRUST, PairQuestion, Paired, Profile, Seen,
 };
-use tokio::io::{AsyncBufReadExt, BufReader};
 
 #[derive(Default)]
 struct App(Mutex<HashMap<String, String>>);
@@ -56,16 +55,33 @@ impl Host for App {
     fn lost(&self, _: &str) {
         println!("disconnected");
     }
-    fn pairing(&self, question: PairQuestion, _: Cancel) -> BoxFuture<bool> {
-        println!("\"{}\" wants to pair.", question.device.info.name);
-        println!("Does its screen show {}? [y/N]", question.code);
-        println!("{PAIR_ONLY_WHERE_YOU_TRUST}");
-        Box::pin(async {
+    fn pairing(&self, question: PairQuestion, gone: Cancel) -> BoxFuture<bool> {
+        Box::pin(prompt(gone, move || {
+            println!("\"{}\" wants to pair.", question.device.info.name);
+            println!("Does its screen show {}? [y/N]", question.code);
+            println!("{PAIR_ONLY_WHERE_YOU_TRUST}");
             let mut line = String::new();
-            let mut input = BufReader::new(tokio::io::stdin());
-            input.read_line(&mut line).await.is_ok() && line.trim() == "y"
-        })
+            std::io::stdin().read_line(&mut line).is_ok() && line.trim() == "y"
+        }))
     }
+}
+
+async fn prompt(gone: Cancel, read: impl FnOnce() -> bool + Send + 'static) -> bool {
+    // A terminal read cannot be cancelled. Keep the prompt until that read ends.
+    static INPUT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let guard = match INPUT.try_lock() {
+        Ok(guard) => guard,
+        Err(_) => {
+            println!("Press Enter to clear the previous question.");
+            INPUT.lock().await
+        }
+    };
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        !gone.is_cancelled() && read()
+    })
+    .await
+    .unwrap_or(false)
 }
 
 #[tokio::main]
@@ -78,4 +94,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .run(Arc::new(App::default()), Cancel::never())
         .await?;
     Ok(())
+}
+
+#[tokio::test]
+async fn a_cancelled_read_finishes_before_the_next_prompt() {
+    use tokio::sync::oneshot;
+
+    let (started, reading) = oneshot::channel();
+    let (enter, line) = oneshot::channel();
+    let first = tokio::spawn(prompt(Cancel::never(), move || {
+        let _ = started.send(());
+        line.blocking_recv().is_ok()
+    }));
+    reading.await.expect("first prompt");
+    first.abort();
+    let _ = first.await;
+    let next = prompt(Cancel::never(), || true);
+    tokio::pin!(next);
+    let wait = std::time::Duration::from_millis(100);
+    assert!(tokio::time::timeout(wait, &mut next).await.is_err());
+    enter.send(()).expect("first read");
+    assert!(next.await);
 }
