@@ -1,5 +1,6 @@
 //! Meeting by code across networks (§11.12, `x-rendezvous`): volunteers hold
-//! where the peer behind a code is, for ten minutes at most.
+//! where the peer behind a code is, for ten minutes at most. A group can have
+//! a directory of its own in their place.
 //!
 //! An experiment that nobody outside the project has reviewed. Use it only
 //! where a person turned it on, beside `x-short-code`.
@@ -24,6 +25,7 @@ use super::code::{Code, LONGEST};
 use super::frame::{code_text, object};
 use super::link;
 use super::relays::{self, Entry, ROLE_RENDEZVOUS};
+use super::route::Services;
 use crate::link::{Link, Mode};
 use crate::now_ms;
 use crate::state::{State, StateError, lock};
@@ -78,8 +80,33 @@ pub enum MeetError {
     /// A code of one network, without a [`locator`](Code::locator).
     #[error("this code works on one network only")]
     OneNetwork,
-    #[error("the route policy allows no public lookup, so no volunteer is asked")]
+    #[error("the route policy allows no such lookup, so nobody is asked")]
     NotAllowed,
+    /// Under `private_only`, the system's DNS is asked for no directory.
+    #[error(
+        "private_only looks up the name of a directory only at a DNS server on its own list; add \
+         one, or give the IP address of the directory"
+    )]
+    NoDns,
+    /// No part of what was given is in here: it may be a secret.
+    #[error(
+        "a directory needs an address like https://meet.example:7443/ and an access token of 64 \
+         characters, 0-9 and a-f, and its certificates are in PEM"
+    )]
+    BadDirectory,
+    #[error("the directory refused the access token; ask its owner for the one of now")]
+    Denied,
+    #[error("the directory knows no such code; check it, or make a new one")]
+    Unknown,
+    /// Nobody else was asked.
+    #[error(
+        "the directory gave no answer, or is busy, as in the first ten minutes after its start; \
+         nobody else was asked"
+    )]
+    NoAnswer,
+    /// What the hint of a directory names is forbidden here.
+    #[error("the route policy leaves no way to the other device")]
+    NoRoute,
     /// Any other node could show who it is, or go where nobody checked.
     /// [`NodeOptions::meeting`](crate::NodeOptions::meeting) makes one.
     #[error("a meeting by volunteers needs a node that was started for it")]
@@ -114,16 +141,33 @@ pub enum CodeEnd {
     RanOut,
 }
 
-/// The volunteers of a list of §11.8 that hold hints. Experimental.
+/// Who holds the hints for a meeting: the volunteers of a list of §11.8, or the
+/// one directory of a group. Never both, and neither stands in for the other: a
+/// person chooses before the code is made or read. Experimental.
 #[derive(Clone)]
 pub struct Volunteers {
     entries: HashMap<[u8; 32], relays::Body>,
+    /// Then `entries` holds this one only.
+    group: Option<Arc<Group>>,
     world: World,
+}
+
+/// The directory of a group, as a person entered it.
+struct Group {
+    host: String,
+    port: u16,
+    ip: Option<IpAddr>,
+    /// A secret.
+    access: String,
+    authorities: Vec<rustls_pki_types::CertificateDer<'static>>,
 }
 
 impl std::fmt::Debug for Volunteers {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Volunteers({})", self.entries.len())
+        match &self.group {
+            Some(_) => f.write_str("Volunteers(directory)"),
+            None => write!(f, "Volunteers({})", self.entries.len()),
+        }
     }
 }
 
@@ -146,7 +190,64 @@ impl Volunteers {
                 Some((key.try_into().ok()?, body))
             })
             .collect();
-        Self { entries, world }
+        Self {
+            entries,
+            group: None,
+            world,
+        }
+    }
+
+    /// The directory of one group, and nobody else. `url` is its `https`
+    /// address, by name or IP address, and `access` the token that its owner
+    /// gave, 64 lowercase hex characters. `authorities` are certificates in PEM
+    /// of who signed its certificate, on top of the well-known ones, or empty.
+    pub fn directory(url: &str, access: &str, authorities: &[u8]) -> Result<Self, MeetError> {
+        use rustls_pki_types::pem::PemObject;
+
+        let (host, port, ip) = directory_address(url).ok_or(MeetError::BadDirectory)?;
+        let fine = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+        let authorities = rustls_pki_types::CertificateDer::pem_slice_iter(authorities)
+            .collect::<Result<Vec<_>, _>>()
+            .ok()
+            .filter(|all| all.is_empty() == authorities.is_empty())
+            .ok_or(MeetError::BadDirectory)?;
+        if access.len() != 64 || !access.bytes().all(fine) {
+            return Err(MeetError::BadDirectory);
+        }
+        let written = match ip {
+            Some(IpAddr::V6(ip)) => format!("https://[{ip}]:{port}/"),
+            _ => format!("https://{host}:{port}/"),
+        };
+        let entry = relays::Body {
+            key: String::new(),
+            url: written,
+            signed: 0,
+            expires: u64::MAX,
+            limits: None,
+        };
+        let key = *blake3::hash(entry.url.as_bytes()).as_bytes();
+        Ok(Self {
+            entries: HashMap::from([(key, entry)]),
+            group: Some(Arc::new(Group {
+                host,
+                port,
+                ip,
+                access: access.to_owned(),
+                authorities,
+            })),
+            world: World::new(),
+        })
+    }
+
+    /// Whether a peer may ask here, with this lookup of its policy (§5.1).
+    /// `dns`: a DNS server is on its own list.
+    pub(crate) fn allowed(&self, lookup: Services, dns: bool) -> Result<(), MeetError> {
+        match (&self.group, lookup) {
+            (_, Services::All) => Ok(()),
+            (Some(group), Services::Private) if dns || group.ip.is_some() => Ok(()),
+            (Some(_), Services::Private) => Err(MeetError::NoDns),
+            _ => Err(MeetError::NotAllowed),
+        }
     }
 
     /// The volunteers whose entry is valid now.
@@ -158,7 +259,26 @@ impl Volunteers {
 
     /// The volunteers for `bucket`, the first to ask first, with the addresses
     /// that were checked.
-    async fn places(&self, locator: &str, bucket: u64) -> Vec<([u8; 32], At)> {
+    async fn places(&self, locator: &str, bucket: u64, names: &Names) -> Vec<([u8; 32], At)> {
+        if let Some(group) = &self.group {
+            // A person entered it, so its address may be private.
+            let all = match group.ip {
+                Some(ip) => vec![ip],
+                None => names.resolve(&self.world, (&group.host, group.port)).await,
+            };
+            let keys = self.entries.keys().filter(|_| !all.is_empty());
+            let at = |key: &[u8; 32]| {
+                let used = all.clone();
+                (
+                    *key,
+                    At {
+                        all: used.clone(),
+                        used,
+                    },
+                )
+            };
+            return keys.map(at).collect();
+        }
         let mut order = ranking(self.live(), locator, bucket);
         order.truncate(NAMES);
         let (mut places, mut networks) = (Vec::new(), HashSet::new());
@@ -188,11 +308,15 @@ impl Volunteers {
         request: &Request<'_>,
     ) -> Option<Answer> {
         let url = &self.entries[key].url;
-        let client = self.world.client(name_of(url).0, addresses)?;
+        let (name, authorities, access) = match &self.group {
+            Some(group) => (&*group.host, &group.authorities[..], Some(&*group.access)),
+            None => (name_of(url).0, &[][..], None),
+        };
+        let client = self.world.client(name, addresses, authorities)?;
         let request = client
             .post(format!("{url}{PATH}"))
             .header("content-type", "application/json")
-            .body(serde_json::to_vec(request).ok()?);
+            .body(serde_json::to_vec(&Asked { request, access }).ok()?);
         let mut answer = request.send().await.ok()?;
         if answer.status() != reqwest::StatusCode::OK {
             return None;
@@ -218,8 +342,14 @@ impl Volunteers {
     ) -> Result<Link, MeetError> {
         let locator = code.locator().ok_or(MeetError::OneNetwork)?;
         let end = Instant::now() + WITHIN;
-        let every = buckets(self.world.now());
-        let every = join_all(every.iter().map(|bucket| self.places(locator, *bucket)));
+        let every = match &self.group {
+            Some(_) => vec![0],
+            None => buckets(self.world.now()),
+        };
+        let every = every
+            .iter()
+            .map(|bucket| self.places(locator, *bucket, names));
+        let every = join_all(every);
         let once: HashMap<_, _> = every.await.into_iter().flatten().collect();
         let mut asking: FuturesUnordered<_> = once
             .iter()
@@ -230,6 +360,7 @@ impl Volunteers {
             })
             .collect();
         let (mut hint, mut crowded, mut until) = (None, false, end);
+        let (mut denied, mut unknown) = (false, false);
         while let Ok(Some(answer)) = timeout_at(until, asking.next()).await {
             match answer {
                 Some(Answer::Hint { hint: other, .. }) => match &hint {
@@ -240,22 +371,35 @@ impl Volunteers {
                         until = end.min(Instant::now() + AFTER_A_HINT);
                     }
                 },
-                Some(Answer::Refused { reason }) => crowded |= reason == "crowded",
+                Some(Answer::Refused { reason }) => {
+                    crowded |= reason == "crowded";
+                    denied |= reason == "denied";
+                    unknown |= reason == "unknown";
+                }
                 Some(Answer::Held { .. }) | None => {}
             }
         }
         let Some(hint) = hint else {
-            return Err(match crowded {
-                true => MeetError::Crowded,
-                false => MeetError::NotFound,
+            return Err(match &self.group {
+                _ if crowded => MeetError::Crowded,
+                None => MeetError::NotFound,
+                Some(_) if denied => MeetError::Denied,
+                Some(_) if unknown => MeetError::Unknown,
+                Some(_) => MeetError::NoAnswer,
             });
         };
         let mut link = read_hint(&hint, |ip| self.world.public(ip)).ok_or(MeetError::BadHint)?;
-        if names.proxied {
+        if self.group.is_some() {
+            // The policy comes before any name here (§11.12).
+            link.relays.retain(|relay| names.may_use(relay));
+        } else if names.proxied {
             link.relays.clear();
-            if link.addrs.is_empty() {
-                return Err(MeetError::Proxy);
-            }
+        }
+        if link.relays.is_empty() && link.addrs.is_empty() {
+            return Err(match names.proxied {
+                true => MeetError::Proxy,
+                false => MeetError::NoRoute,
+            });
         }
         names.check(&link.relays, &self.world).await?;
         Ok(link)
@@ -297,7 +441,12 @@ impl Volunteers {
         names: &Names,
     ) -> Result<Shown, MeetError> {
         let hint = write_hint(link, |ip| self.world.public(ip)).ok_or(MeetError::NoWay)?;
-        let relays = self.relays_of(&hint, names).await;
+        let relays = match &self.group {
+            // There is no other place to put first.
+            Some(_) => Relays::default(),
+            None => self.relays_of(&hint, names).await,
+        };
+        let mut why = MeetError::TooFewVolunteers;
         for _ in 0..CODES {
             let ends = self.world.now() + lifetime.min(LONGEST).as_secs();
             let (code, expires_ms) = state
@@ -310,9 +459,11 @@ impl Volunteers {
                 hint: hint.clone(),
                 near: AtomicBool::new(!relays.known),
                 relays: relays.clone(),
+                names: names.clone(),
                 ends,
                 asked: Mutex::default(),
                 taken: AtomicBool::new(false),
+                denied: AtomicBool::new(false),
             });
             let bucket = self.world.now() / BUCKET;
             if held.register(bucket).await {
@@ -328,10 +479,16 @@ impl Volunteers {
             // Nobody hears this code, so it just runs out.
             held.release().await;
             if !held.taken.load(Ordering::Relaxed) {
+                if self.group.is_some() {
+                    why = match held.denied.load(Ordering::Relaxed) {
+                        true => MeetError::Denied,
+                        false => MeetError::NoAnswer,
+                    };
+                }
                 break;
             }
         }
-        Err(MeetError::TooFewVolunteers)
+        Err(why)
     }
 }
 
@@ -410,6 +567,7 @@ struct Held {
     locator: String,
     hint: String,
     relays: Relays,
+    names: Names,
     /// Whether a volunteer that may have the hint is, or may be, in the network
     /// of a relay of it.
     near: AtomicBool,
@@ -418,6 +576,8 @@ struct Held {
     asked: Mutex<HashMap<[u8; 32], Vec<IpAddr>>>,
     /// Whether another device has this locator.
     taken: AtomicBool,
+    /// Whether the directory of a group refused the token.
+    denied: AtomicBool,
 }
 
 impl Held {
@@ -455,6 +615,9 @@ impl Held {
             Some(Answer::Refused { reason }) if reason == "taken" => {
                 self.taken.store(true, Ordering::Relaxed);
             }
+            Some(Answer::Refused { reason }) if reason == "denied" => {
+                self.denied.store(true, Ordering::Relaxed);
+            }
             _ => {}
         }
     }
@@ -465,7 +628,10 @@ impl Held {
         let valid = self.volunteers.live().count();
         let held = AtomicUsize::new(0);
         let round = async {
-            let mut places = self.volunteers.places(&self.locator, bucket).await;
+            let mut places = self
+                .volunteers
+                .places(&self.locator, bucket, &self.names)
+                .await;
             // Those come last, so they hold the hint only if too few others do.
             places.sort_by_key(|(key, at)| self.is_near(key, &at.all));
             let (first, more) = places.split_at(places.len().min(HOLDERS));
@@ -601,8 +767,13 @@ impl World {
 
     /// A client that reaches `name` only at `addresses`, which were checked:
     /// it does not look the name up again.
-    fn client(&self, name: &str, addresses: &[IpAddr]) -> Option<reqwest::Client> {
-        let trust = iroh::tls::CaTlsConfig::default();
+    fn client(
+        &self,
+        name: &str,
+        addresses: &[IpAddr],
+        authorities: &[rustls_pki_types::CertificateDer<'static>],
+    ) -> Option<reqwest::Client> {
+        let trust = iroh::tls::CaTlsConfig::default().with_extra_roots(authorities.iter().cloned());
         #[cfg(any(test, debug_assertions))]
         let trust = match &self.test {
             Some(test) => trust.with_extra_roots([test.root.clone()]),
@@ -642,6 +813,15 @@ enum Request<'a> {
     },
     #[serde(rename = "x-rendezvous_release")]
     Release { locator: &'a str, owner: String },
+}
+
+/// A request, with the token of a group for its directory.
+#[derive(Serialize)]
+struct Asked<'a> {
+    #[serde(flatten)]
+    request: &'a Request<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    access: Option<&'a str>,
 }
 
 #[derive(Deserialize)]
@@ -840,6 +1020,27 @@ fn relay_host(url: &str) -> Option<(&str, u16)> {
     let bare = name.strip_suffix('.').unwrap_or(name);
     link::host(&format!("{bare}:{port}")).then_some(())?;
     Some((name, port.parse().ok()?))
+}
+
+/// The host, the port, and the IP address if the host is one.
+fn directory_address(text: &str) -> Option<(String, u16, Option<IpAddr>)> {
+    let middle = text.strip_prefix("https://")?;
+    let middle = middle.strip_suffix('/').unwrap_or(middle);
+    let (host, port, ip) = if let Some(rest) = middle.strip_prefix('[') {
+        let (host, port) = rest.split_once(']')?;
+        let port = if port.is_empty() { ":443" } else { port };
+        let ip: Ipv6Addr = host.parse().ok()?;
+        (host, port.strip_prefix(':')?, Some(IpAddr::V6(ip)))
+    } else {
+        let (host, port) = middle.split_once(':').unwrap_or((middle, "443"));
+        let ip = match host.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+            true => Some(IpAddr::V4(host.parse().ok()?)),
+            false => link::host(&format!("{host}:{port}")).then_some(None)?,
+        };
+        (host, port, ip)
+    };
+    link::port(port).then_some(())?;
+    Some((host.to_owned(), port.parse().ok()?, ip))
 }
 
 /// The name and port of an entry's `url`, whose form was checked.

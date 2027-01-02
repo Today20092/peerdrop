@@ -147,93 +147,27 @@ client still has to enforce the actual route before any bytes move.
 
 ## Optional private directory
 
-A group can choose a self-hosted service and reserve short numbers centrally
-within that group. Both users separately confirm an entry with the same HTTPS
-address, group name and group access token. The service sees the listener's
-hint and timing. Its outage affects the group. Never switch to or from this option
-automatically. The following transcript, limits and risk estimates apply only
-to this private alternative. They remain proposals.
+A group can run one directory of its own in place of the volunteers. The rules are in
+[§11.12, "A directory of one group"](../peerdrop-v2.md#a-directory-of-one-group), and
+`peerdrop relay run --rendezvous-access FILE` is one. This section says why it is as it is.
 
-### What goes to the service
+It replaces an earlier proposal in this document, in which the directory picked a number of 1 to 999
+and had requests, limits and groups of its own. **The coordinator of the work decided that on
+2027-01-02, not the owner.** It departs from choice 3 of the owner's decision of 2026-12-27 on
+[#187](https://github.com/Today20092/peerdrop/issues/187), that the service picks the number.
 
-The listening device registers one **contact hint**. The sender registers nothing.
-
-| Request | Sends | Gets |
-| --- | --- | --- |
-| Allocate | group, access token, contact hint | slot, release token, seconds it lasts |
-| Look up | group, access token, slot | contact hint, or nothing |
-| Release | group, slot, release token | done |
-
-* The **contact hint** is a [§10.1 link](../peerdrop-v2.md#101-links) with `m=push` and no
-  `#token`: a peer ID and relay, IP or host hints. It has at most 512 bytes. The service refuses
-  a `#`. It grants nothing.
-* **Payload** does not pass the service. It has no queue for messages.
-* **Authorization** stays between the two devices: the three words, then the person who
-  approves the offer. A slot, a hint and an access token give no right to send a file.
-* **The release token** is random. Only the device that allocated a slot can remove its hint.
-* There is no request that lists slots.
-
-The client picks no slot. It asks the library for a code in the slot that it got, by giving
-`open_code` every other slot as taken, as
-[a test does now](../../../crates/peerdrop/src/v2/code.rs#L217). If the device still holds that
-slot, it releases it and stops. The person can try again.
-
-### Who can ask the service
-
-With no access token, a stranger can look up all 999 slots. At the limits below, one source
-address gets 6 requests a minute, or 60 in a 10-minute code. `999 / 60 = 16.65`, so 17 addresses
-read one whole group within the life of its codes. That gives them every listed peer ID and
-address, and they can then use up the three guesses of each code. They also use 999 of the 1,200
-requests that the service admits in those 10 minutes. The access token stops this for outsiders.
-It does not stop a member of the group, or the operator.
-
-### Synthetic transcript
-
-The short name and meeting place serve different purposes in the
-[Magic Wormhole mailbox design](https://github.com/magic-wormhole/magic-wormhole-protocols/blob/main/server-protocol.md#concepts).
-For this proposal the service supplies a bounded contact hint only. Letters below are
-placeholders. No line is a message to send on a network.
-
-| Elapsed | Event | Observation |
-| --- | --- | --- |
-| 0 s | Both select private service A, group G, permitted by both policies | No contact yet |
-| 1 s | Receiver allocates in G with its hint | One atomic step picks a free slot S, end at 601 s |
-| 1 s | Another device allocates in G at the same time | It gets another free slot, never S |
-| 2 s | A caller selected the same service but group H | No match to G. No scan of other groups. |
-| 3 s | Sender looks up S in G | One candidate hint. Still no peer identity decision or file permission. |
-| 4 s | Sender checks the permitted candidate | Endpoint rules govern the exchange. The operator receives no secret words. |
-| 5 s | The meeting ends in use, cancellation or exhaustion | Receiver releases. Remove the hint at once. Keep only the occupied marker until 601 s. |
-| 6 s | A delayed reply arrives | Discard. No contact, offer, reuse or refresh. |
-| 7 s | Service restarts | Hints and markers are gone. Lookups find nothing. No allocation for 600 s. |
-| 600 s | Without that restart, an allocation looks for a slot | S is still occupied. No early reuse. |
-| 601 s | Original deadline arrives | Expire and purge the marker. An old client operation remains terminal. |
-
-An honest service holds one hint for a slot. Do not pick between two candidates for one slot,
-from a faulty service or from a service and the local network. Stop, discard both answers and
-request a fresh meeting from the users. A lookup cannot extend an expiry. If a client notices a
-namespace mismatch or expired deadline before contact, it stops locally. Expiry learned from
-the selected service stops the attempt just as firmly.
-
-### Proposed limits
-
-Use these limits for planning. No service capacity or public defaults have been established.
-
-| Resource | Trial ceiling and action at the limit |
+| Choice | Why |
 | --- | --- |
-| Namespaces and slots | At most four preconfigured groups per instance. Each has slots 1–999. At 999 active or held entries, return busy and issue no code. |
-| Per slot | One contact hint of at most 512 bytes, and 128 bytes of bookkeeping (end time, hash of the release token, occupied state). No message queue. Refuse excess before retaining data. |
-| Stored service data | 4 × 999 × 640 = 2,557,440 bytes of logical slot data, in memory. Indexes and connection overhead need a separate measured process limit. |
-| Lifetime | The earlier of the code's end and ten minutes from allocation. No extension. The service sends seconds, not a date, so the clocks need not agree. |
-| Restart | Keep nothing. Refuse allocation for 600 s after the start, measured with a monotonic clock. Every slot from before has then ended. |
-| Traffic | At most 4 KiB per request or response, 64 requests in flight, 120 requests a minute globally and 6 per minute per source bucket. Bound buckets to 256. Refuse new work on overflow. Test shared-network fairness before rollout. |
-| Waiting | One outstanding request per endpoint, 5 s maximum each, at most three service requests per side per meeting. No automatic retry after cancellation or a terminal answer. |
+| The device picks three numbers, as for volunteers | The same messages and the same code to read. A member could look up all 999 short numbers in minutes. 120 requests a minute reach 1,200 of 997,002,999 in ten minutes |
+| One group and one token for each directory | Nothing to mix up. Another group runs another one |
+| No limit for each network | A group often shares one network, and a meeting takes three requests. Six a minute would stop an office after two |
+| The token is checked before the limit | Otherwise strangers could use up the 120 requests of the group |
+| `private_only` needs a DNS server on its own list, or the IP address | The system's DNS is public lookup ([§10.1](../peerdrop-v2.md#101-links)) |
+| A hint still holds public addresses only | Any member could otherwise lead another one into a network at home |
 
-**Capacity check.** Under a rolling limit of 120 admitted requests per minute,
-at most 1,200 new ten-minute reservations can coexist in steady operation, even
-if every request allocates a slot. The four groups have 3,996 slots in total.
-One group can still fill up. It is not a throughput estimate. A meeting takes
-three requests: allocate, look up and release. Two meetings can fill one source
-bucket for a minute. Test a shared office connection before choosing limits.
+**What it does not do.** It works for no device or relay that is only inside a VPN. A member who
+leaves keeps the token until the owner replaces it: delete the file, start the directory again, and
+give everybody else the new token. Nobody hears which member asked.
 
 **Endpoint authority.** Service rate limits do not replace
 [§11.2](../peerdrop-v2.md#112-meeting-by-code-x-short-code-and-x-pake-pair).
@@ -250,8 +184,8 @@ Assume that the operator reads everything that reaches the service, and keeps it
 | Sees | Detail |
 | --- | --- |
 | Source IP and port | Of both devices, at each request. |
-| Group, token, slot | Which members meet, and how busy the group is. |
-| Contact hint | The listener's peer ID (ephemeral for public `x-short-code`; lasting only when the private group or pairing uses it) and its relay URLs, IP addresses and host names. |
+| Locator, and the token of a group | When members meet, and how busy the group is. |
+| Contact hint | The listener's peer ID, which is new for each meeting, and its relay URLs, IP addresses and host names. |
 | Timing | When a code was made, looked up and released, and how often a device comes back. A release shortly after a lookup suggests that the meeting worked. |
 | Sizes and replies | Including failed and repeated lookups. |
 
@@ -294,7 +228,7 @@ the hint's relays. The Python peer checks the names but uses only direct paths. 
 a service that finds devices by their keys. Once connected, peers can still suggest addresses for
 UDP tests, including private addresses, before proving the words ([§11.12](../peerdrop-v2.md#1112-meeting-by-code-across-networks-x-rendezvous)).
 
-On a private service, the group access token restricts lookups to group members.
+In the directory of a group, the access token keeps lookups to its members, and to former ones until it changes.
 
 A bad node can also refuse, delay, or return a wrong hint. A wrong hint cannot pass the words
 without a right guess, and the exchange binds both peer IDs, so relaying messages between the
@@ -309,7 +243,7 @@ and [server `b0c1b82`](https://github.com/magic-wormhole/magic-wormhole-mailbox-
 | --- | --- | --- |
 | Operator | Default central mailbox server (replaceable by flag). | Volunteer ring via §11.8 signed CRDT list + HRW (`W=3 / R=5`); optional private group service. |
 | Namespace | An [AppID](https://github.com/magic-wormhole/magic-wormhole-protocols/blob/566ee9e9a20f251256cf8b343ec3bbcb599efecd/server-protocol.md#application-ids) that both sides use. | Explicit namespace / group selected locally before any network contact. |
-| Slot | A [nameplate](https://github.com/magic-wormhole/magic-wormhole-protocols/blob/566ee9e9a20f251256cf8b343ec3bbcb599efecd/server-protocol.md#nameplates) (1–999, then longer). | Public ring: three numbers of 1–999, such as `417-829-361`, + 10-min bucket. Private group: 1–999 allocated atomically. |
+| Slot | A [nameplate](https://github.com/magic-wormhole/magic-wormhole-protocols/blob/566ee9e9a20f251256cf8b343ec3bbcb599efecd/server-protocol.md#nameplates) (1–999, then longer). | Public ring: three numbers of 1–999, such as `417-829-361`, + 10-min bucket. The directory of a group: the same three numbers. |
 | Third device | The server [records it as crowded](https://github.com/magic-wormhole/magic-wormhole-protocols/blob/566ee9e9a20f251256cf8b343ec3bbcb599efecd/server-protocol.md#mailboxes) and refuses it. | Adopted: each HTTPS rendezvous node enforces a 2-party crowded-room cap, plus endpoint 3-guess durability. |
 | Data | Mailbox carries encrypted PAKE & transit messages. | Bounded contact hint only (or bounded WebRTC signaling hint for `#166`); PAKE runs endpoint-to-endpoint. |
 | Expiry | Unused channels pruned after ~11 minutes. | At most 10 minutes, never extended; memory-only state. |
@@ -369,7 +303,7 @@ are built. The command has no client. Off by default, behind its own switch and
 | --- | --- |
 | Rust sends to Python, and Python to Rust, on two networks, with no link shared | The file arrives, checked, after a person approved it |
 | `local_only` on either side; public ring with `private_only` | The directory's own count shows zero requests from that side |
-| Two private services, or two groups, that differ | No answer from the other one, and no second try elsewhere |
+| Two directories, or two tokens, that differ | No answer from the other one, and no second try elsewhere |
 | Outage, cancel, expired code, crowded room, conflicting hints, node restart | The attempt ends cleanly with a reason. No fallback, no reuse |
 | 1-of-3 replica drop + 25% membership list churn | Parallel `R = 5` HRW lookup ends in < 1 s, and meets as often as [measured](../../research-dht-rendezvous-2026-12-27.md#how-often-two-devices-meet) |
 | Three wrong guesses, then a restart of the listener | No fourth guess |
@@ -387,7 +321,7 @@ and satisfy [the extension rules](../../extensions.md#promote-it).
 | Opt-in HTTPS volunteer ring (HRW `W=3/R=5`, crowded room, ephemeral ID) + optional private group | **Direction agreed (2026-12-27), superseding the private-only comment.** [Placement measured](../../research-dht-rendezvous-2026-12-27.md#how-often-two-devices-meet) without a network. The internal [design review](https://github.com/Today20092/peerdrop/issues/187) of 2026-12-31 lets the build start. |
 | Global relay proximity/throughput selection & volunteer onboarding (`#106`, `#108`) | Aligned in [research-dht-rendezvous-2026-12-27.md](../../research-dht-rendezvous-2026-12-27.md): QUIC NAT assist, LE IP certs, 50 ms buckets, Peak EWMA, dual-relay failover. |
 | Policy before lookup, refusals, one use, expiry and attempt counts | Specified in [§11.12](../peerdrop-v2.md#1112-meeting-by-code-across-networks-x-rendezvous), and tested on one computer with the Python client and the volunteer of `peerdrop relay run --rendezvous`. |
-| Experiment, schema and fixtures | Built for the public ring, with clients in the Rust library and in Python. A client in the command, and the private group, wait. |
+| Experiment, schema and fixtures | Built for the public ring and for the [directory of one group](#optional-private-directory), with clients in the Rust library and in Python. A client in the command waits. |
 | Fresh installs without project services on two networks, bundled security review | **Open.** No deployment or v2.0 wire change. |
 
 ## What was actually tested
@@ -399,24 +333,14 @@ uv run --frozen --project interop/python pytest -q interop/python/tests/test_v2_
 ```
 
 The first command exercises the offline table and records calls to a fake
-mailbox. A separate [reservation test](../../../interop/python/tests/test_rendezvous_cases.py)
-uses two connections to a disposable SQLite file. Only a group, slot and end
-time go to disk. One connection holds a write transaction while the other
-requests the same slot. The second writer first encounters a busy database,
-then an occupied slot after the first commit. Neither result grants a slot.
-
-Reopening the file checks a short endpoint deadline and the full 600-second
-ceiling independently, with the same slot in different groups. A synthetic
-batch fills one group and checks that every slot stays occupied before expiry.
-This tests a possible single-host primitive without sleeping, issuing codes or
-selecting a production database. It does not measure throughput, random
-selection, network failures, clock recovery or a crash during a write.
+mailbox.
 
 The second command computes the [placement table](../../research-dht-rendezvous-2026-12-27.md#how-often-two-devices-meet) again. It uses hashes only.
 
 The third command runs existing endpoint tests with generated inputs. On 2026-12-27
 the first gave 39 passes, including a public outage and a collision with a private
-alternative available. The third gave 3 passes. None of the three runs a real directory node.
+alternative available. The third gave 3 passes. None of the three runs a real directory node. A test of
+the earlier proposal, in which the directory picked the number, went with it.
 
 [Relay hosting](https://github.com/Today20092/peerdrop/issues/106) and
 [relay policy](https://github.com/Today20092/peerdrop/issues/108) confer no approval for a

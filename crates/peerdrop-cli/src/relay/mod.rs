@@ -175,6 +175,13 @@ pub struct Settings {
     /// words. An experiment (x-rendezvous) without an outside review
     #[arg(long)]
     pub rendezvous: bool,
+    /// Be the directory of one group: hold such hints only for devices that
+    /// send the access token in FILE, which is made if it is missing. Give it
+    /// to each member in a private way. Needs TLS. Never announced, and not
+    /// with --rendezvous. An experiment (x-rendezvous) without an outside
+    /// review
+    #[arg(long, value_name = "FILE")]
+    pub rendezvous_access: Option<PathBuf>,
     /// The relays and files to ask first, in place of those built in
     #[arg(long, value_name = "FILE")]
     pub seed: Option<PathBuf>,
@@ -235,6 +242,7 @@ impl Settings {
             cap_period: self.cap_period.or(saved.cap_period),
             announce: self.announce || saved.announce,
             rendezvous: self.rendezvous || saved.rendezvous,
+            rendezvous_access: self.rendezvous_access.or(saved.rendezvous_access),
             seed: self.seed.or(saved.seed),
         }
     }
@@ -374,6 +382,19 @@ fn reach(settings: &Settings) -> Result<Reach> {
             "--rendezvous needs --announce: devices find it by the list of relays",
         ));
     }
+    if settings.rendezvous_access.is_some() {
+        if settings.announce || settings.rendezvous {
+            return Err(usage(
+                "--rendezvous-access is for one group: leave --announce and --rendezvous out. They \
+                 may be among the saved settings",
+            ));
+        }
+        if settings.insecure_http {
+            return Err(usage(
+                "--rendezvous-access needs TLS: without it, others can read the access token",
+            ));
+        }
+    }
     if matches!(reach, Reach::Acme(_)) && settings.public_port.is_some_and(|port| port != 443) {
         return Err(usage(
             "Let's Encrypt checks the name on port 443. Leave --public-port out, or bring a \
@@ -381,6 +402,28 @@ fn reach(settings: &Settings) -> Result<Reach> {
         ));
     }
     Ok(reach)
+}
+
+/// The access token of a group, from `file`, which is made on first use. No
+/// error here says what is in the file.
+fn access(file: &Path) -> Result<String> {
+    match crate::home::write_new(file, crate::home::new_key().as_bytes()) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+            return Err(crate::reply::unreadable(file, &e));
+        }
+        _ => {}
+    }
+    let text = std::fs::read_to_string(file).ok();
+    let text = text.filter(|text| crate::home::parse_key(text).is_ok());
+    let Some(text) = text else {
+        return Err(usage(format!(
+            "{} holds no access token, which is 64 characters, 0-9 and a-f. Name a file that is \
+             not there yet, and it is made",
+            file.display()
+        )));
+    };
+    peerdrop::owner_only::protect(file).map_err(|e| crate::reply::unreadable(file, &e))?;
+    Ok(text.trim().to_owned())
 }
 
 /// The files of a relay, in the folder `relay` of the home.
@@ -489,6 +532,8 @@ struct Start {
     announce: bool,
     /// Whether it holds hints for spoken codes.
     rendezvous: bool,
+    /// The access token of the group that it is the directory of.
+    group: Option<String>,
 }
 
 impl Running {
@@ -519,6 +564,9 @@ impl Running {
         book.rendezvous = start.rendezvous;
         let book = Arc::new(book);
         config.rendezvous = start.rendezvous;
+        if let Some(access) = &start.group {
+            config.serve_group(access)?;
+        }
         config.directory = Some(book.clone());
         config.address_discovery = start.discovery;
         let relay = config.start(start.listener)?;
@@ -804,6 +852,8 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
         }
         _ => return Err(usage("--cert needs --cert-key")),
     };
+    let group = settings.rendezvous_access.as_deref();
+    let group = group.map(access).transpose()?;
     if args.save {
         files.save(&settings)?;
     }
@@ -871,6 +921,7 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
         world: World::default(),
         announce: settings.announce,
         rendezvous: settings.rendezvous,
+        group,
     };
     let running = match Running::start(start, &files.0) {
         Ok(running) => running,
@@ -893,7 +944,11 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
         "limits": limits_shown(limits),
         "announces": settings.announce,
         "rendezvous": settings.rendezvous,
+        "group_directory": settings.rendezvous_access.is_some(),
     });
+    if let Some(file) = &settings.rendezvous_access {
+        ready["access_file"] = file.display().to_string().into();
+    }
     if let Some(message) = about_discovery(discovers) {
         ready["address_discovery"]["message"] = message.into();
     }
@@ -955,6 +1010,7 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
             "announced": running.book.announced(),
             "announce_problem": running.book.problem(),
             "rendezvous": settings.rendezvous,
+            "group_directory": settings.rendezvous_access.is_some(),
             "hints": running.relay.hints(),
         }));
         if settings.announce && now >= next_round {
@@ -1251,6 +1307,7 @@ mod tests {
             world,
             announce: true,
             rendezvous: false,
+            group: None,
         };
         Named {
             running: Running::start(start, place.dir.path()).unwrap(),

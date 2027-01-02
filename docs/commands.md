@@ -745,6 +745,16 @@ It is off by default, and `--announce` alone never turns it on. Nobody outside t
 
 It holds at most 1,024 hints and answers at most 120 requests a minute, 6 of them from one network (IPv4 `/24` or IPv6 `/48`). Behind a proxy or tunnel on the same computer, only the limit of 120 works, because all requests come from there. **So one address can use up those 120 for everybody: make the proxy itself limit how often each client address may ask.** `relay status` shows `rendezvous`, and `hints` with how many it holds now. The command itself cannot look for a code at volunteers yet.
 
+**A directory for one group (experiment).** With `--rendezvous-access`, the relay holds such hints only for devices that have the access token of your group ([specification](protocol/peerdrop-v2.md#a-directory-of-one-group)). No volunteer is asked then, and the relay is on no list:
+
+```sh
+peerdrop relay run --name meet.example.org --rendezvous-access group.secret --save
+```
+
+If `group.secret` is missing, the command makes it with a random token that only you can read, and says only where it is. Give the token to each member in a private way, with the address of the relay. **Whoever has it can look up codes and use up the limit of 120 requests a minute.** When somebody leaves, stop the relay, delete the file and start again: everybody needs the new token then, and no code works in the first ten minutes.
+
+It needs TLS, so it does not start with `--insecure-http`, and it does not go together with `--announce` or `--rendezvous`. The access token guards the hints only, and not the relay beside them, which carries traffic for anybody who knows its address. Nobody outside the project has reviewed this. Devices that are only inside a VPN cannot meet here, and only apps with the Rust library or the Python peer can use it yet.
+
 **Using such relays (experiment).** A device that sends, fetches or serves with `--experimental-volunteer-relays` takes its relays from the list in place of the public ones:
 
 ```sh

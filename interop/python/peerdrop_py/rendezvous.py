@@ -1,7 +1,8 @@
 """Finding the peer behind a code on another network, by volunteers (v2 §11.12).
 
-An experiment without an outside review: only a person turns it on. `entries` is always the merged list
-of §11.8 that this peer holds.
+An experiment without an outside review: only a person turns it on. `where` is what the person chose
+before the code: the merged list of §11.8 that this peer holds, or the `Directory` of a group. Nothing
+here goes from one to the other.
 """
 
 import asyncio
@@ -11,11 +12,12 @@ import socket
 import ssl
 import time
 from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass, field
 
 from blake3 import blake3
 
 from .rules import Lost, Malformed
-from .v2 import capability, relays, route
+from .v2 import capability, relays
 from .v2 import rendezvous as rules
 from .v2.code import LONGEST, Code
 
@@ -25,6 +27,19 @@ NAME = 2  # seconds for one name: one without an answer in each of the three gro
 AFTER_A_HINT = 2  # seconds that other volunteers have to say something else
 HOLDERS = 3  # volunteers that shall hold a hint
 CODES = 3  # that a listener makes before it gives up
+
+
+@dataclass(frozen=True)
+class Directory:
+    """The one of a group. Its token stays out of the repr and of every error."""
+
+    url: str
+    access: str = field(repr=False)
+
+    def __post_init__(self):
+        rules.directory_address(self.url)
+        if not isinstance(self.access, str) or not re.fullmatch("[0-9a-f]{64}", self.access):
+            raise ValueError("bad access token")
 
 
 class World:
@@ -59,22 +74,37 @@ class World:
 
 
 class _Volunteers:
-    def __init__(self, peer, entries, world):
-        policy = route.POLICIES[peer.route_policy]
-        if "public" not in policy.public_lookup:
+    def __init__(self, peer, where, world):
+        self.directory = where if isinstance(where, Directory) else None
+        if self.directory:
+            host, _ = rules.directory_address(self.directory.url)
+            # This peer has no DNS server of its own, so no other policy but `private_only` needs one.
+            if not rules.asks_directory(peer.route_policy, host, dns=False):
+                raise ValueError("this route policy allows no directory there; private_only needs its IP address")
+        elif not rules.asks_volunteers(peer.route_policy):
             raise ValueError("this route policy allows no volunteers")
         if not peer.throwaway:
             raise ValueError("a meeting by volunteers needs a peer with a throwaway key")
         self.world = world
         self._key = blake3(b"peerdrop-py rendezvous" + peer.throwaway).digest()
+        self.denied = self.answered = False
+        if self.directory:
+            self.entries = {}
+            return
         now = int(world.now())
-        read = [relays.read(entry, now) for entry in relays.merge([entries], now)]
+        read = [relays.read(entry, now) for entry in relays.merge([where], now)]
         self.entries = {entry.key: entry for entry in read if "rendezvous" in entry.roles}
 
     def valid(self) -> list[str]:
         """The keys of those whose entry is valid now: one may end while a code is shown."""
+        if self.directory:
+            return [self.directory.url]
         now = self.world.now()
         return [key for key, entry in self.entries.items() if now < entry.expires]
+
+    def at(self, key: str) -> tuple[str, int]:
+        """The host and port of a volunteer, or of the directory."""
+        return rules.directory_address(self.directory.url) if self.directory else _place(self.entries[key].url)
 
     def secret(self, key: str, locator: str) -> str:
         """Another one at each volunteer, and the same again at the same one."""
@@ -83,6 +113,10 @@ class _Volunteers:
     async def places(self, locator: str, bucket: int, names: dict[str, asyncio.Task]) -> dict[str, list[str]]:
         """The volunteers for this bucket, the first first, with their addresses. The buckets of one search
         share `names`, the lookups by key: one that hangs keeps a thread, so each name gets one only."""
+        if self.directory:
+            host, port = self.at(self.directory.url)
+            addresses = [host] if rules.is_address(host) else await self.world.resolve(host, port)
+            return {self.directory.url: addresses} if addresses else {}
         order = rules.ranking(self.valid(), locator, bucket)[: rules.NAMES]
         places, networks = {}, set()
         for at in range(0, len(order), rules.PLACES):
@@ -101,9 +135,12 @@ class _Volunteers:
 
     async def ask(self, key: str, addresses, message: dict) -> dict:
         """Its answer. None at all counts as `busy`."""
-        name, port = _place(self.entries[key].url)
+        name, port = self.at(key)
+        if self.directory:
+            message = message | {"access": self.directory.access}
+        host = f"[{name}]" if ":" in name else name
         body = json.dumps(message, separators=(",", ":")).encode()
-        head = f"POST /{rules.PATH} HTTP/1.0\r\nHost: {name}:{port}\r\nContent-Type: application/json\r\n"
+        head = f"POST /{rules.PATH} HTTP/1.0\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\n"
         try:
             async with asyncio.timeout(ONE):
                 reader, writer = await self._connect(addresses, port, name)
@@ -117,11 +154,21 @@ class _Volunteers:
                         raw += part
                     if len(raw) > rules.MAX_BYTES:
                         raise ValueError("too long")
-                    return rules.answer(raw)
+                    answer = rules.answer(raw)
+                    if message["type"] != "x-rendezvous_release":  # which says nothing of why a meeting failed
+                        self.denied |= answer.get("reason") == "denied"
+                        self.answered |= answer.get("reason") in (None, "unknown", "crowded", "taken")
+                    return answer
                 finally:
                     writer.close()
         except (OSError, EOFError, ValueError, Malformed, asyncio.LimitOverrunError):  # a timeout is an OSError
             return {"type": "x-rendezvous_refused", "reason": "busy"}
+
+    def why_not(self) -> Exception:
+        """Why the directory was no help. Nobody else is asked."""
+        if self.denied:
+            return ValueError("the directory refused the access token; ask its owner for the one of now")
+        return Lost("the directory did not answer, or is busy, as in its first ten minutes; nobody else was asked")
 
     async def _connect(self, addresses, port, name):
         for address in addresses[:-1]:
@@ -195,11 +242,12 @@ class _Shown:
 
 
 @asynccontextmanager
-async def showing(peer, entries, lifetime: float = 600, world=None):
-    """Makes a code for `peer`, which listens with `short_code` on, and has volunteers hold where it is
-    until this ends. Gives the code. Raises `Lost` if too few volunteers take it."""
+async def showing(peer, where, lifetime: float = 600, world=None):
+    """Makes a code for `peer`, which listens with `short_code` on, and has `where` hold where it is
+    until this ends. Gives the code. Raises `Lost` if too few take it, and `ValueError` if this peer may
+    not ask there."""
     world = world or World()
-    volunteers = _Volunteers(peer, entries, world)
+    volunteers = _Volunteers(peer, where, world)
     # This peer has no relay, so its hint holds addresses only.
     hint = rules.write_hint(peer.id, [], peer.endpoint.addr().direct_addresses(), world.public)
     for _ in range(CODES):
@@ -218,17 +266,19 @@ async def showing(peer, entries, lifetime: float = 600, world=None):
             await shown.release()
         if not shown.taken:
             break
+    if volunteers.directory and not volunteers.answered:
+        raise volunteers.why_not()
     raise Lost("too few volunteers answered; meet on one network, or send a link")
 
 
-async def find(peer, code: Code, entries, world=None):
-    """The link of the one peer that shows `code` at the volunteers. If they name two, one of them may
+async def find(peer, code: Code, where, world=None):
+    """The link of the one peer that shows `code` at `where`. If they name two, one of them may
     be after the code, so it is neither. Raises `ValueError` then, and `Lost` if nobody is found."""
     locator = code.locator
     if not locator:
         raise ValueError("a code with one number works on one network only")
     world = world or World()
-    volunteers = _Volunteers(peer, entries, world)
+    volunteers = _Volunteers(peer, where, world)
     hints, reasons = set(), set()
     asking = []
 
@@ -239,7 +289,7 @@ async def find(peer, code: Code, entries, world=None):
 
     try:
         async with asyncio.timeout(WITHIN) as limit:
-            every = rules.buckets(world.now())
+            every = [0] if volunteers.directory else rules.buckets(world.now())
             names = {}
             found = await asyncio.gather(*(volunteers.places(locator, bucket, names) for bucket in every))
             once = {key: addresses for places in found for key, addresses in places.items()}
@@ -263,8 +313,14 @@ async def find(peer, code: Code, entries, world=None):
     if not hints:
         if "crowded" in reasons:
             raise Lost("this code was already asked for; make a new one")
+        if volunteers.directory:
+            raise Lost("the directory knows no such code") if volunteers.answered else volunteers.why_not()
         raise Lost("no volunteer knows this code")
     link = rules.read_hint(hints.pop(), world.public)
+    if volunteers.directory:  # the policy comes before any name; this peer has no relay
+        link = rules.usable(link, peer.route_policy, relays=False, own=(), dns=False)
+        if not link.addrs:
+            raise ValueError("the hint leaves no way that this peer may use")
     # This peer never dials a relay. It only needs the names to avoid another lookup on a retry (§11.12).
     async with peer._checking_relays:
         checked = set()

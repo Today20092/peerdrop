@@ -3667,9 +3667,102 @@ def hint_with(*parts, mode="m=push", peer=A):
 LATE = 1000  # seconds after a start, when a volunteer takes registrations
 OTHER, OTHER_HINT = "03" * 32, hint_with("a=1.2.3.5:4000")
 SOURCES = [f"5.6.{n}.1" for n in range(20)]
+ACCESS, OLD_ACCESS = "04" * 32, "05" * 32
+
+
+def member(message, access=ACCESS):
+    return message | {"access": access}
+
+
+def group_hint(name, *parts, left, policy="auto", relays=True, own=(), dns=False, looked_up=(), addresses=None, taken):
+    """A hint of a directory. `left` are its relays and addresses after the policy, or none if its form is refused."""
+    return {
+        "name": name,
+        "policy": policy,
+        "relays": relays,
+        "own": list(own),
+        "dns": dns,
+        "hint": hint_with(*parts),
+        "left": left,
+        "looked_up": list(looked_up),
+        "addresses": addresses or {},
+        "taken": taken,
+    }
+
+
+def group_hints():
+    one, two, way = "https://one.example/", "https://two.example/", "1.2.3.4:4000"
+    both = (f"r={one}", f"r={two}", f"a={way}")
+    fine, home = {"one.example": ["5.6.7.8"]}, {"one.example": ["5.6.7.8", "10.0.0.5"]}
+    all_left, only_way, nothing = [[one], [way]], [[], [way]], [[], []]
+    private = {"policy": "private_only", "own": [one], "dns": True}
+    return [
+        group_hint("auto keeps a relay", *both[::2], left=all_left, looked_up=fine, addresses=fine, taken=True),
+        group_hint(
+            "auto, and the relay is at home", *both[::2], left=all_left, looked_up=fine, addresses=home, taken=False
+        ),
+        group_hint(
+            "auto, and the name of the relay is not found", *both[::2], left=all_left, looked_up=fine, taken=False
+        ),
+        group_hint("auto in a peer without relays", *both, relays=False, left=only_way, taken=True),
+        group_hint(
+            "direct_only looks up no relay", *both, policy="direct_only", relays=False, left=only_way, taken=True
+        ),
+        group_hint(
+            "direct_only, and only relays", *both[:2], policy="direct_only", relays=False, left=nothing, taken=False
+        ),
+        group_hint(
+            "private_only keeps its own relay",
+            *both,
+            **private,
+            left=all_left,
+            looked_up=fine,
+            addresses=fine,
+            taken=True,
+        ),
+        group_hint(
+            "private_only, and its own relay is at home",
+            *both,
+            **private,
+            left=all_left,
+            looked_up=fine,
+            addresses=home,
+            taken=False,
+        ),
+        group_hint("private_only, and only a relay of others", both[1], **private, left=nothing, taken=False),
+        group_hint("private_only without a DNS server", *both, **private | {"dns": False}, left=only_way, taken=True),
+        group_hint(
+            "private_only without a relay",
+            *both,
+            policy="private_only",
+            relays=False,
+            dns=True,
+            left=only_way,
+            taken=True,
+        ),
+        group_hint(
+            "a private address, whatever the policy drops",
+            both[0],
+            "a=192.168.1.4:4000",
+            policy="direct_only",
+            relays=False,
+            left=None,
+            taken=False,
+        ),
+        group_hint(
+            "a relay by its address, whatever the policy drops",
+            "r=https://10.0.0.5/",
+            both[2],
+            policy="direct_only",
+            relays=False,
+            left=None,
+            taken=False,
+        ),
+    ]
+
 
 FILES["rendezvous-v2.json"] = {
-    "about": "Meeting by code across networks (§11.12), an experiment that is off unless a person turns it on. `codes` are texts that a person typed, with what they read as, or `code` null. `addresses` say whether an IP address is public. `rankings` give each volunteer by its key with the `addresses` behind its name (none: the name is not found), all volunteers in order for the bucket of `now`, and the `places` that a device takes. `holders` give the addresses of the places of a listener and of the `relays` in its hint, and the `order` in which it registers at the places, by their number from 0. `reached` gives the `addresses` of a name and those where a device reaches the volunteer, or none if it is passed over. `enough` says whether a listener shows a code when `held` volunteers hold the hint and its merged list has `valid` ones. `buckets` are those that a caller asks at `now`, in seconds since 1970. `hints` are links with whether a caller takes them, before it looks up a name. `requests` and `answers` are messages, well formed or malformed. `volunteer` are rows of requests to one volunteer that starts at second 0: `at` is the time, `from` the address that asks, and `answer` the message, or the status if the answer is none.",
+    "about": "Meeting by code across networks (§11.12), an experiment that is off unless a person turns it on. `codes` are texts that a person typed, with what they read as, or `code` null. `addresses` say whether an IP address is public. `rankings` give each volunteer by its key with the `addresses` behind its name (none: the name is not found), all volunteers in order for the bucket of `now`, and the `places` that a device takes. `holders` give the addresses of the places of a listener and of the `relays` in its hint, and the `order` in which it registers at the places, by their number from 0. `reached` gives the `addresses` of a name and those where a device reaches the volunteer, or none if it is passed over. `enough` says whether a listener shows a code when `held` volunteers hold the hint and its merged list has `valid` ones. `buckets` are those that a caller asks at `now`, in seconds since 1970. `hints` are links with whether a caller takes them, before it looks up a name. `requests` and `answers` are messages, well formed or malformed. `volunteer` are rows of requests to one volunteer that starts at second 0: `at` is the time, `from` the address that asks, and `answer` the message, or the status if the answer is none. `directory` is about the directory of one group: `addresses` are texts that a person entered for it, with the `host` and `port` they read as, or `host` null. `policies` say whether a peer asks `volunteers` and a directory `by_name` or `by_address`, and `dns` whether a DNS server is on its own list. `requests` go to a directory with the token `access` that holds nothing and takes registrations. `hints` are what a caller does with a hint: `relays` says whether it has relays at all, `own` are those on its own list, `left` the relays and the addresses after the policy or null if the form is refused, `looked_up` the names that it then resolves, `addresses` what these give, and `taken` whether it goes on with the hint. `rows` are like `volunteer`.",
     "codes": [
         {"typed": typed, "code": code, "locator": code and PLACE, "slot": code and 361}
         for typed, code in (
@@ -3998,6 +4091,140 @@ FILES["rendezvous-v2.json"] = {
             (LATE + 60, lookup(), refused_as("unknown"), "5.6.200.1"),
         ),
     ],
+    "directory": {
+        "access": ACCESS,
+        "addresses": [
+            {"address": address, "host": host, "port": port}
+            for address, host, port in (
+                ("https://meet.example", "meet.example", 443),
+                ("https://meet.example/", "meet.example", 443),
+                ("https://meet.example:7443/", "meet.example", 7443),
+                ("https://nas:7443", "nas", 7443),
+                ("https://192.168.1.4:7443/", "192.168.1.4", 7443),
+                ("https://[fd00::4]:7443/", "fd00::4", 7443),
+                ("https://[2606:1:2::4]", "2606:1:2::4", 443),
+                *(
+                    (address, None, None)
+                    for address in (
+                        "http://meet.example/",
+                        "HTTPS//meet.example/",
+                        "meet.example",
+                        "https://",
+                        "https:///",
+                        "https://me@meet.example/",
+                        "https://me:made-up@meet.example/",
+                        "https://meet.example/group",
+                        "https://meet.example//",
+                        "https://meet.example?group",
+                        "https://meet.example/?group",
+                        "https://meet.example/#",
+                        "https://meet.example#made-up",
+                        "https://meet.example:0/",
+                        "https://meet.example:65536/",
+                        "https://meet.example:07443/",
+                        "https://meet.example:+443/",
+                        "https://meet.example:/",
+                        "https://meet.example:7443:7443/",
+                        "https://-meet.example/",
+                        "https://meet..example/",
+                        "https://meet_here.example/",
+                        "https://me\u00e9t.example/",
+                        "https://meet.example /",
+                        " https://meet.example/",
+                        "https://meet.example/\n",
+                        "https://192.168.1/",
+                        "https://192.168.1.256/",
+                        "https://192.168.1.04/",
+                        "https://0x7f000001/",
+                        "https://2130706433/",
+                        "https://fd00::4/",
+                        "https://[fd00::4%25eth0]/",
+                        "https://[fd00::4/",
+                        "https://[192.168.1.4]/",
+                        "",
+                    )
+                ),
+            )
+        ],
+        "policies": [
+            dict(zip(("policy", "dns", "volunteers", "by_name", "by_address"), row))
+            for row in (
+                ("auto", False, True, True, True),
+                ("direct_only", False, True, True, True),
+                ("private_only", False, False, False, True),
+                ("private_only", True, False, True, True),
+                ("local_only", False, False, False, False),
+            )
+        ],
+        "requests": [
+            {"name": name, "text": text if isinstance(text, str) else compact(text).decode(), "answer": answer}
+            for name, text, answer in (
+                ("the token", member(lookup()), refused_as("unknown")),
+                ("no token", lookup(), refused_as("denied")),
+                ("another token", member(lookup(), OLD_ACCESS), refused_as("denied")),
+                ("null", member(lookup(), None), refused_as("denied")),
+                ("a number", member(lookup(), 4), refused_as("denied")),
+                ("a list with the token", member(lookup(), [ACCESS]), refused_as("denied")),
+                ("63 characters", member(lookup(), ACCESS[:-1]), refused_as("denied")),
+                ("65 characters", member(lookup(), ACCESS + "0"), refused_as("denied")),
+                ("another token of letters, in capitals", member(lookup(), "AB" * 32), refused_as("denied")),
+                ("nothing in it", member(lookup(), ""), refused_as("denied")),
+                ("another name for it", lookup() | {"Access": ACCESS}, refused_as("denied")),
+                ("no token, and the rest is malformed too", lookup(locator="417"), refused_as("denied")),
+                ("another token and no type", {"access": OLD_ACCESS}, refused_as("denied")),
+                ("the token, and no type", {"access": ACCESS}, 400),
+                ("the token, and a locator of one number", member(lookup(locator="417")), 400),
+                ("the token twice", compact(member(lookup())).decode()[:-1] + f',"access":"{ACCESS}"}}', 400),
+                ("another token first", f'{{"access":"{OLD_ACCESS}",' + compact(member(lookup())).decode()[1:], 400),
+                ("a list", [member(lookup())], 400),
+                ("not JSON", "<html>", 400),
+            )
+        ],
+        "hints": group_hints(),
+        "rows": [
+            asked_of(
+                "a meeting",
+                (LATE, member(register()), held_for(600)),
+                (LATE + 10, member(lookup()), hint_for(590)),
+                (LATE + 20, member(release()), held_for(0)),
+                (LATE + 30, member(lookup()), refused_as("unknown")),
+            ),
+            asked_of(
+                "somebody without the token changes nothing",
+                (LATE, member(register()), held_for(600)),
+                (LATE + 1, lookup(OTHER), refused_as("denied")),
+                (LATE + 2, member(lookup(OTHER), OLD_ACCESS), refused_as("denied")),
+                (LATE + 3, member(release(), OLD_ACCESS), refused_as("denied")),
+                (LATE + 4, member(lookup()), hint_for(596)),
+            ),
+            asked_of(
+                "one caller and one owner, also in a group",
+                (LATE, member(register()), held_for(600)),
+                (LATE + 1, member(lookup()), hint_for(599)),
+                (LATE + 2, member(lookup(OTHER)), refused_as("crowded")),
+                (LATE + 3, member(register(OTHER_HINT, OTHER)), refused_as("taken")),
+            ),
+            asked_of(
+                "nothing is taken in the first 600 s, and a token is checked before that",
+                (0, member(register()), refused_as("busy")),
+                (1, member(register(), OLD_ACCESS), refused_as("denied")),
+                (599, member(register()), refused_as("busy")),
+                (600, member(register()), held_for(600)),
+            ),
+            asked_of(
+                "120 requests a minute, all from one network",
+                *((1020, member(lookup()), refused_as("unknown")) for _ in range(120)),
+                (1021, member(lookup()), refused_as("busy")),
+                (1022, lookup(), refused_as("denied")),
+                (1080, member(lookup()), refused_as("unknown")),
+            ),
+            asked_of(
+                "requests without the token use up no limit",
+                *((1020, member(lookup(), OLD_ACCESS), refused_as("denied")) for _ in range(121)),
+                (1021, member(lookup()), refused_as("unknown")),
+            ),
+        ],
+    },
 }
 
 

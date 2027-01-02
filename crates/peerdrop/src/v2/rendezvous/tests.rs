@@ -247,7 +247,9 @@ struct Ring {
 impl Ring {
     async fn of(all: Vec<Does>) -> Self {
         let name = |n: usize| format!("v{n}.example");
-        let names: Vec<String> = (0..all.len()).map(name).collect();
+        // The last is for the directory of a group, which can be at an address.
+        let names = (0..all.len()).map(name).chain(["127.0.0.1".into()]);
+        let names: Vec<String> = names.collect();
         let made = rcgen::generate_simple_self_signed(names).unwrap();
         let root = made.cert.der().clone();
         let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(made.signing_key.serialize_der()));
@@ -604,13 +606,27 @@ async fn a_node_for_a_meeting_has_no_lookup_service_and_only_a_new_key() {
         meeting: true,
         ..NodeOptions::default()
     };
+    // The directory of a group needs no more than DNS, and another service could
+    // name a relay that nobody checked.
+    let looks_up = |service: &str| {
+        let mut options = meeting(RoutePolicy::PrivateOnly);
+        options.private.lookup = vec![service.parse().unwrap()];
+        options
+    };
+    looks_up("dns://192.0.2.1").check().unwrap();
     for wrong in [
         meeting(RoutePolicy::LocalOnly),
-        meeting(RoutePolicy::PrivateOnly),
         NodeOptions {
             internet: false,
             ..meeting(RoutePolicy::Auto)
         },
+        NodeOptions {
+            internet: false,
+            ..meeting(RoutePolicy::PrivateOnly)
+        },
+        looks_up("dht"),
+        looks_up("https://dns.example/pkarr"),
+        looks_up("dns://192.0.2.1/peers.example"),
         NodeOptions {
             key: Some([9; 32]),
             ..meeting(RoutePolicy::Auto)
@@ -1189,4 +1205,319 @@ async fn names_that_never_answer_do_not_cost_the_volunteers_that_were_found() {
     let ring = with_names_that_hang(says(&held())).await;
     ring.show(&memory(), MINUTE).await.unwrap();
     assert_eq!(ring.bodies("register").len(), HOLDERS);
+}
+
+// --- the directory of a group ---
+
+fn group() -> Value {
+    vectors()["directory"].take()
+}
+
+#[test]
+fn the_address_of_a_directory() {
+    let all = group();
+    let access = text(&all["access"]);
+    for case in all["addresses"].as_array().unwrap() {
+        let address = text(&case["address"]);
+        let read = directory_address(address).map(|(host, port, _)| json!([host, port]));
+        let wanted = [&case["host"], &case["port"]];
+        let wanted = wanted[0].is_string().then(|| json!(wanted));
+        assert_eq!(read, wanted, "{address:?}");
+        match Volunteers::directory(address, access, &[]) {
+            Ok(made) => assert_eq!(format!("{made:?}"), "Volunteers(directory)"),
+            Err(error) => {
+                assert!(wanted.is_none(), "{address:?}");
+                assert_eq!(error, MeetError::BadDirectory);
+                assert!(!format!("{error} {error:?}").contains("made-up"));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_directory_needs_a_whole_token_and_repeats_none() {
+    let fine = "a1".repeat(32);
+    let url = "https://meet.example/";
+    for wrong in [
+        "",
+        &fine[1..],
+        &format!("{fine}0"),
+        &fine.to_uppercase(),
+        &format!("{fine}\n"),
+    ] {
+        let error = Volunteers::directory(url, wrong, &[]).unwrap_err();
+        assert_eq!(error, MeetError::BadDirectory);
+        assert!(wrong.is_empty() || !format!("{error} {error:?}").contains(wrong));
+    }
+    let error = Volunteers::directory(url, &fine, b"no certificate").unwrap_err();
+    assert_eq!(error, MeetError::BadDirectory);
+}
+
+#[test]
+fn a_policy_says_who_may_be_asked() {
+    use crate::v2::RoutePolicy;
+
+    let all = group();
+    let access = text(&all["access"]);
+    let directory = |url| Volunteers::directory(url, access, &[]).unwrap();
+    for case in all["policies"].as_array().unwrap() {
+        let policy: RoutePolicy = serde_json::from_value(case["policy"].clone()).unwrap();
+        let (lookup, dns) = (policy.permissions().public_lookup, case["dns"] == true);
+        for (who, name) in [
+            (Volunteers::new(&[]), "volunteers"),
+            (directory("https://meet.example/"), "by_name"),
+            (directory("https://192.168.1.4/"), "by_address"),
+            (directory("https://[fd00::4]/"), "by_address"),
+        ] {
+            let may = who.allowed(lookup, dns).is_ok();
+            assert_eq!(json!(may), case[name], "{case} {name}");
+        }
+    }
+}
+
+/// Answers every question for an IPv4 address with 192.168.1.4, and counts.
+async fn dns() -> (SocketAddr, Arc<AtomicUsize>) {
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let (at, asked) = (socket.local_addr().unwrap(), Arc::new(AtomicUsize::new(0)));
+    let count = asked.clone();
+    tokio::spawn(async move {
+        let mut question = [0; 512];
+        while let Ok((len, from)) = socket.recv_from(&mut question).await {
+            count.fetch_add(1, Ordering::Relaxed);
+            // The one name ends with a zero byte, and its type and class follow.
+            let end = 12 + question[12..len].iter().position(|b| *b == 0).unwrap() + 5;
+            let v4 = question[end - 3] == 1;
+            let mut answer = question[..end].to_vec();
+            answer[2..12].copy_from_slice(&[0x81, 0x80, 0, 1, 0, v4.into(), 0, 0, 0, 0]);
+            if v4 {
+                answer.extend([0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 9, 0, 4, 192, 168, 1, 4]);
+            }
+            let _ = socket.send_to(&answer, from).await;
+        }
+    });
+    (at, asked)
+}
+
+#[tokio::test]
+async fn what_a_policy_leaves_of_a_hint() {
+    let list = crate::Private {
+        lookup: vec!["dns://192.0.2.1".parse().unwrap()],
+        ..Default::default()
+    };
+    for case in group()["hints"].as_array().unwrap() {
+        let name = text(&case["name"]);
+        let Some(mut link) = read_hint(text(&case["hint"]), public) else {
+            assert!(case["left"].is_null() && case["taken"] == false, "{name}");
+            continue;
+        };
+        let own = case["own"].as_array().unwrap().iter();
+        let own: Arc<[iroh::RelayUrl]> = own.map(|url| text(url).parse().unwrap()).collect();
+        let mut names = Names::default();
+        if case["relays"] == false {
+            names = names.without_relays();
+        }
+        if case["policy"] == "private_only" {
+            let none = crate::Private::default();
+            names = names.private(&own, if case["dns"] == true { &list } else { &none });
+        }
+        link.relays.retain(|relay| names.may_use(relay));
+        assert_eq!(json!([link.relays, link.addrs]), case["left"], "{name}");
+        // What is checked then is the same for every policy, with a resolver of this test.
+        let ring = Ring::of(Vec::new()).await;
+        let mut world = ring.volunteers.world.clone();
+        let found = case["addresses"].as_object().unwrap().iter();
+        let found =
+            found.map(|(name, at)| (name.clone(), serde_json::from_value(at.clone()).unwrap()));
+        world.test.as_mut().unwrap().names = Some(found.collect());
+        let checked = Names::default().check(&link.relays, &world).await;
+        let some = !link.relays.is_empty() || !link.addrs.is_empty();
+        assert_eq!(json!(some && checked.is_ok()), case["taken"], "{name}");
+        let looked_up = world.test.unwrap().looked_up.lock().unwrap().clone();
+        assert_eq!(json!(looked_up), case["looked_up"], "{name}");
+    }
+}
+
+const ACCESS: &str = "0404040404040404040404040404040404040404040404040404040404040404";
+
+impl Ring {
+    /// The first of these is the directory of a group, and the others are
+    /// volunteers that could be asked. By its name, or else by `ip`.
+    fn directory(&self, ip: Option<&str>) -> Volunteers {
+        let first = SecretKey::from_bytes(&[1; 32]);
+        let url = &self.volunteers.entries[first.public().as_bytes()].url;
+        let url = url.replace("v0.example", ip.unwrap_or("v0.example"));
+        let mut made = Volunteers::directory(&url, ACCESS, &[]).unwrap();
+        made.world = self.volunteers.world.clone();
+        made
+    }
+
+    fn looked_up(&self) -> usize {
+        let test = self.volunteers.world.test.as_ref().unwrap();
+        test.looked_up.lock().unwrap().len()
+    }
+}
+
+#[tokio::test]
+async fn a_group_asks_its_directory_and_no_volunteer() {
+    let does = Does::Hold(hints("a=1.2.3.4:4000"));
+    let ring = Ring::of(vec![does; 4]).await;
+    let mut group = ring.directory(None);
+    // A person entered it, so it may be at home.
+    let world = group.world.test.as_mut().unwrap();
+    let private = vec!["192.168.1.4".parse().unwrap()];
+    world
+        .names
+        .as_mut()
+        .unwrap()
+        .insert("v0.example".into(), private);
+    let (state, names) = (memory(), Names::default());
+    let shown = group.show(&home_link(), &state, &OWN, MINUTE, &names).await;
+    let shown = shown.unwrap();
+    assert!(!shown.relay_on_another_network());
+    assert_eq!(
+        group.find(shown.code(), &OWN, &names).await.unwrap().peer,
+        PEER
+    );
+    shown.close().await;
+    assert_eq!(ring.asked(), [0, 0, 0]);
+    for kind in ["register", "lookup", "release"] {
+        let bodies = ring.bodies(kind);
+        assert!(bodies.len() == 1 && bodies[0]["access"] == ACCESS, "{kind}");
+    }
+    // The other way round, with the directory in reach.
+    let others = Ring::of(vec![Does::Hold(hints("a=1.2.3.4:4000")); 4]).await;
+    let mut volunteers = others.volunteers.clone();
+    let first = SecretKey::from_bytes(&[1; 32]);
+    volunteers.entries.remove(first.public().as_bytes());
+    let shown = volunteers.show(&home(), &state, &OWN, MINUTE, &names).await;
+    let shown = shown.unwrap();
+    volunteers.find(shown.code(), &OWN, &names).await.unwrap();
+    shown.close().await;
+    assert!(!others.asked().contains(&0));
+    let heard = others.heard.lock().unwrap();
+    assert!(!heard.is_empty() && heard.iter().all(|(_, all)| !all.contains("access")));
+}
+
+fn home_link() -> Link {
+    let mut link = home();
+    link.relays = vec!["https://relay.example/".into()];
+    link
+}
+
+#[tokio::test]
+async fn a_directory_that_is_no_help_ends_the_meeting() {
+    let redirect = "HTTP/1.1 302 Found\r\nlocation: https://v1.example/\r\n\r\n";
+    let code = Code::parse_ring("417-829-361-abandon-zebra-useful").unwrap();
+    for (does, showing, finding) in [
+        (
+            says(&refuses("denied")),
+            MeetError::Denied,
+            MeetError::Denied,
+        ),
+        (
+            says(&refuses("busy")),
+            MeetError::NoAnswer,
+            MeetError::NoAnswer,
+        ),
+        (
+            Does::Say(Duration::ZERO, redirect.into()),
+            MeetError::NoAnswer,
+            MeetError::NoAnswer,
+        ),
+        (Does::Nothing, MeetError::NoAnswer, MeetError::NoAnswer),
+        (
+            says(&refuses("unknown")),
+            MeetError::NoAnswer,
+            MeetError::Unknown,
+        ),
+        (
+            says(&refuses("crowded")),
+            MeetError::NoAnswer,
+            MeetError::Crowded,
+        ),
+    ] {
+        let good = says(&hints("a=1.2.3.4:4000"));
+        let ring = Ring::of(vec![does, good.clone(), good]).await;
+        let (group, names) = (ring.directory(None), Names::default());
+        let found = group.find(&code, &OWN, &names).await.unwrap_err();
+        let shown = group.show(&home(), &memory(), &OWN, MINUTE, &names).await;
+        assert_eq!((shown.unwrap_err(), &found), (showing, &finding));
+        assert!(!found.to_string().contains(ACCESS));
+        assert!(ring.asked().iter().all(|n| *n == 0) && !ring.asked().is_empty());
+    }
+}
+
+/// Each way a node may be set up, each place and each side. Where a policy
+/// says yes the same counters move, so their zeros mean something.
+#[tokio::test]
+async fn a_policy_is_checked_before_any_name_or_request() {
+    use crate::v2::RoutePolicy;
+    use crate::{Node, NodeOptions};
+
+    let (server, questions) = dns().await;
+    let code = Code::parse_ring("417-829-361-abandon-zebra-useful").unwrap();
+    let all = group();
+    for case in all["policies"].as_array().unwrap() {
+        let policy: RoutePolicy = serde_json::from_value(case["policy"].clone()).unwrap();
+        let mut options = NodeOptions {
+            internet: true,
+            route_policy: policy,
+            // A node under `local_only` can't even be made for a meeting.
+            meeting: policy != RoutePolicy::LocalOnly,
+            ..NodeOptions::default()
+        };
+        if case["dns"] == true {
+            options.private.lookup = vec![crate::Lookup::Dns {
+                server,
+                domain: None,
+            }];
+        }
+        let node = Node::start(options).await.unwrap();
+        for (place, by) in [
+            ("volunteers", None),
+            ("by_name", None),
+            ("by_address", Some("127.0.0.1")),
+        ] {
+            for side in ["find", "show"] {
+                let ring = Ring::of(vec![says(&refuses("unknown")); 3]).await;
+                let whom = match place {
+                    "volunteers" => ring.volunteers.clone(),
+                    _ => ring.directory(by),
+                };
+                questions.store(0, Ordering::Relaxed);
+                let error = match side {
+                    "find" => node.find_code(&code, &whom).await.unwrap_err(),
+                    _ => match node.show_code(&memory(), &whom, MINUTE).await {
+                        // This computer may have no public address to show. With
+                        // one, the same node goes on.
+                        Err(MeetError::NoWay) => {
+                            let (own, names) = node.may_meet(&whom).unwrap();
+                            let (link, state) = (home(), memory());
+                            let shown = whom.show(&link, &state, &own, MINUTE, names);
+                            shown.await.unwrap_err()
+                        }
+                        shown => shown.unwrap_err(),
+                    },
+                };
+                let asked = questions.load(Ordering::Relaxed);
+                let counts = (ring.looked_up(), asked, ring.asked().len());
+                let what = format!("{case} {place} {side}: {error}, {counts:?}");
+                let own_dns = case["dns"] == true;
+                if case[place] == false {
+                    let wanted = match (policy, place) {
+                        (RoutePolicy::PrivateOnly, "by_name") => MeetError::NoDns,
+                        _ => MeetError::NotAllowed,
+                    };
+                    assert_eq!((&error, counts), (&wanted, (0, 0, 0)), "{what}");
+                } else if place == "by_address" {
+                    assert_eq!((counts.0, counts.1), (0, 0), "{what}");
+                    assert!(counts.2 > 0, "{what}");
+                } else {
+                    assert_eq!((counts.0 > 0, asked > 0), (!own_dns, own_dns), "{what}");
+                    assert!(counts.2 > 0, "{what}");
+                }
+            }
+        }
+        node.close().await;
+    }
 }

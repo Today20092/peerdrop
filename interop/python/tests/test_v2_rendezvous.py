@@ -37,7 +37,8 @@ LEXICAL = {"not JSON", "seconds with a point", "a field given twice"}  # beyond 
 class Volunteer:
     """One that follows the rules, without their limits on a minute and a start. `wrong` breaks them."""
 
-    def __init__(self, number, wrong=None):
+    def __init__(self, number, wrong=None, access=None):
+        self.access = access  # of the group, if this is its directory
         self.signer = SigningKey(blake3(f"volunteer {number}".encode()).digest())
         self.key = self.signer.verify_key.encode().hex()
         self.name, self.address = f"v{number}.example", f"5.6.{number}.1"
@@ -48,6 +49,8 @@ class Volunteer:
         return relays.sign(self.signer.encode(), body | {"roles": list(roles)})
 
     def answer(self, said):
+        if self.access and said.get("access") != self.access:
+            return {"type": "x-rendezvous_refused", "reason": "denied"}
         now, place = self.clock(), said["locator"]
         held = self.held.get(place)
         if held and held["until"] <= now:
@@ -118,7 +121,7 @@ class World(rendezvous.World):
 
     async def connect(self, address, port, name):
         self.asked.append(address)
-        if self.names[name] in self.lost:
+        if address in self.lost:
             raise ConnectionRefusedError
         return await asyncio.open_connection("127.0.0.1", self.ports[address], limit=4096)
 
@@ -158,6 +161,16 @@ def ring(size=8, wrong=None):
 
 def entries(volunteers):
     return [v.entry() for v in volunteers]
+
+
+ACCESS = ALL["directory"]["access"]
+
+
+def directory(wrong=None, address="5.6.9.1"):
+    """The one of a group, as the volunteer that it also is, and as a person enters it."""
+    there = Volunteer(9, wrong, ACCESS)
+    there.address = address
+    return there, rendezvous.Directory(f"https://{there.name}/", ACCESS)
 
 
 # --- the vectors ---
@@ -249,6 +262,71 @@ def test_what_a_volunteer_answers(case):
             continue
         volunteer.clock = lambda at=step["at"]: at
         assert volunteer.answer(step["send"]) == step["answer"], step
+
+
+@cases([{"name": repr(case["address"]), **case} for case in ALL["directory"]["addresses"]])
+def test_the_address_of_a_directory(case):
+    if case["host"]:
+        assert rules.directory_address(case["address"]) == (case["host"], case["port"])
+        assert ACCESS not in repr(rendezvous.Directory(case["address"], ACCESS))
+        return
+    with pytest.raises(ValueError) as refused:
+        rendezvous.Directory(case["address"], ACCESS)
+    assert "made-up" not in str(refused.value)
+
+
+@pytest.mark.parametrize("access", [None, 4, "", ACCESS[:-1], ACCESS + "0", "AB" * 32, ACCESS + "\n"])
+def test_a_token_that_is_none(access):
+    with pytest.raises(ValueError) as refused:
+        rendezvous.Directory("https://meet.example/", access)
+    assert str(refused.value) == "bad access token"
+
+
+def test_which_policy_asks_whom():
+    for case in ALL["directory"]["policies"]:
+        policy, dns = case["policy"], case["dns"]
+        assert rules.asks_volunteers(policy) == case["volunteers"], case
+        assert rules.asks_directory(policy, "meet.example", dns) == case["by_name"], case
+        assert rules.asks_directory(policy, "192.168.1.4", dns) == case["by_address"], case
+        assert rules.asks_directory(policy, "fd00::4", dns) == case["by_address"], case
+
+
+@cases(ALL["directory"]["hints"])
+def test_a_hint_of_a_directory(case):
+    try:
+        link = rules.read_hint(case["hint"])
+    except ValueError:
+        assert case["left"] is None and not case["taken"]
+        return
+    link = rules.usable(link, case["policy"], case["relays"], case["own"], case["dns"])
+    assert [link.relays, link.addrs] == case["left"]
+    names = [rules.relay_name(url)[0] for url in link.relays]
+    assert names == case["looked_up"]
+    found = [case["addresses"].get(name, []) for name in names]
+    fine = all(addresses and all(map(rules.public, addresses)) for addresses in found)
+    assert (bool(link.relays + link.addrs) and fine) == case["taken"]
+
+
+@cases(ALL["directory"]["requests"])
+def test_requests_to_a_directory(case):
+    form = Draft202012Validator(
+        {"$schema": SCHEMA["$schema"], "$ref": "#/$defs/directory_request", "$defs": SCHEMA["$defs"]}
+    )
+    if isinstance(case["answer"], dict):
+        ANSWER.validate(case["answer"])
+        assert Volunteer(1, access=ACCESS).answer(json.loads(case["text"])) == case["answer"]
+        # A schema can't know the token itself.
+        other = case["name"] in ("another token",)
+        assert form.is_valid(json.loads(case["text"])) == (other or case["answer"]["reason"] == "unknown")
+
+
+@cases(ALL["directory"]["rows"])
+def test_what_a_directory_answers(case):
+    there = Volunteer(1, access=ACCESS)
+    for step in case["steps"]:
+        if step["answer"] != {"type": "x-rendezvous_refused", "reason": "busy"}:
+            there.clock = lambda at=step["at"]: at
+            assert there.answer(step["send"]) == step["answer"], step
 
 
 # --- what each side does ---
@@ -801,3 +879,156 @@ def test_a_code_for_the_ring_has_three_guesses_also_after_a_restart(tmp_path):
     assert code.locator.endswith(f"-{code.slot}") and code.text.startswith(f"{code.locator}-")
     for left in (True, True, True, False):
         assert bool(Codes(tmp_path).admit(code.slot)) == left
+
+
+# --- the directory of a group ---
+
+
+@pytest.mark.parametrize("address", ["5.6.9.1", "192.168.1.4"])
+def test_a_group_meets_at_its_directory_and_asks_no_volunteer(tmp_path, address):
+    """Also at an address that is not public: a person entered it. The volunteers could be reached."""
+
+    async def go():
+        there, chosen = directory(address=address)
+        volunteers = ring()
+        async with two_peers(tmp_path) as (a, b), World([there, *volunteers]).running() as world:
+            async with rendezvous.showing(a, chosen, 300, world) as code:
+                link = await rendezvous.find(b, code, chosen, world)
+                out = await push(b, link, text="hi", code=code)
+                assert out["items"][0]["status"] == "saved"
+            assert [said["type"].removeprefix("x-rendezvous_") for said in there.heard] == [
+                "register", "lookup", "release",
+            ]  # fmt: skip
+            assert all(said["access"] == ACCESS for said in there.heard)
+            assert {*world.asked} == {there.name, there.address}
+            assert not any(v.heard for v in volunteers)
+
+    run(go())
+
+
+def test_a_code_of_the_ring_never_goes_to_the_directory(tmp_path):
+    async def go():
+        there, _ = directory()
+        volunteers = ring()
+        async with two_peers(tmp_path) as (a, b), World([there, *volunteers]).running() as world:
+            async with rendezvous.showing(a, entries(volunteers), 300, world) as code:
+                assert (await rendezvous.find(b, code, entries(volunteers), world)).peer == a.id
+            assert not there.heard and there.name not in world.asked
+            assert all("access" not in said for v in volunteers for said in v.heard)
+
+    run(go())
+
+
+def test_who_lost_the_token_hears_so_and_nobody_else_is_asked(tmp_path):
+    async def go():
+        there, chosen = directory()
+        old = rendezvous.Directory(chosen.url, "05" * 32)
+        volunteers = ring()
+        async with two_peers(tmp_path) as (a, b), World([there, *volunteers]).running() as world:
+            async with rendezvous.showing(a, chosen, 300, world) as code:
+                with pytest.raises(ValueError, match="refused the access token") as refused:
+                    await rendezvous.find(b, code, old, world)
+                assert "05" * 32 not in str(refused.value)
+                assert next(iter(there.held.values()))["caller"] is None
+            with pytest.raises(ValueError, match="refused the access token"):
+                async with rendezvous.showing(a, old, 300, world):
+                    pass
+            assert not any(v.heard for v in volunteers)
+
+    run(go())
+
+
+@pytest.mark.parametrize("wrong", ["lost", "redirect", "long", {"type": "x-rendezvous_refused", "reason": "busy"}])
+def test_a_directory_that_is_no_help_ends_the_meeting(tmp_path, wrong):
+    async def go():
+        there, chosen = directory(wrong)
+        volunteers = ring()
+        lost = [there.address] if wrong == "lost" else []
+        async with two_peers(tmp_path) as (a, b), World([there, *volunteers], lost=lost).running() as world:
+            with pytest.raises(Lost, match="nobody else was asked"):
+                async with rendezvous.showing(a, chosen, 300, world):
+                    pass
+            with pytest.raises(Lost, match="nobody else was asked"):
+                await rendezvous.find(b, parse("1-2-3-able-able-able", ring=True), chosen, world)
+            assert {*world.asked} == {there.name, there.address}
+            assert not any(v.heard for v in volunteers)
+
+    run(go())
+
+
+def test_an_unknown_or_crowded_code_at_a_directory(tmp_path):
+    async def go():
+        there, chosen = directory()
+        async with two_peers(tmp_path) as (a, b), World([there]).running() as world:
+            with pytest.raises(Lost, match="knows no such code"):
+                await rendezvous.find(b, parse("1-2-3-able-able-able", ring=True), chosen, world)
+            async with rendezvous.showing(a, chosen, 300, world) as code:
+                await rendezvous.find(b, code, chosen, world)
+                with pytest.raises(Lost, match="already asked for"):
+                    await rendezvous.find(a, code, chosen, world)  # another member
+
+    run(go())
+
+
+@pytest.mark.parametrize("case", ALL["directory"]["policies"], ids=lambda case: f"{case['policy']}-{case['dns']}")
+def test_a_policy_is_checked_before_anything_is_sent(tmp_path, case):
+    """This peer has no DNS server of its own. Where a policy allows it, the same counts are not 0."""
+    if case["dns"]:
+        pytest.skip("this peer has no DNS server on a list of its own")
+
+    async def go():
+        there, by_name = directory()
+        by_address = rendezvous.Directory(f"https://{there.address}/", ACCESS)
+        code = parse("1-2-3-able-able-able", ring=True)
+        volunteers = ring()
+        async with two_peers(tmp_path) as (a, b), World([there, *volunteers]).running() as world:
+            a.route_policy = b.route_policy = case["policy"]
+            for where, allowed in (
+                (entries(volunteers), case["volunteers"]),
+                (by_name, case["by_name"]),
+                (by_address, case["by_address"]),
+            ):
+                for side in ("show", "find"):
+                    world.asked.clear()
+                    there.heard.clear()
+                    try:
+                        if side == "find":
+                            await rendezvous.find(b, code, where, world)
+                        async with rendezvous.showing(a, where, 300, world):
+                            pass
+                    except ValueError as refused:
+                        assert not allowed and "policy" in str(refused)
+                    except Lost:
+                        assert allowed
+                    if allowed:
+                        assert world.asked
+                        assert bool(there.heard) == isinstance(where, rendezvous.Directory)
+                    else:
+                        assert world.asked == [] == there.heard
+                    if where is by_address:
+                        assert there.name not in world.asked
+
+    run(go())
+
+
+def test_a_relay_in_a_hint_of_a_directory_is_never_looked_up(tmp_path):
+    """This peer has no relay, so it may use none."""
+
+    async def go():
+        for ways, left in (
+            ("r=https://home.example/&a=1.2.3.4:4000", ["1.2.3.4:4000"]),
+            ("r=https://home.example/", None),
+        ):
+            said = {"type": "x-rendezvous_hint", "hint": f"peerdrop://v2/{'03' * 32}?m=push&{ways}", "seconds": 9}
+            there, chosen = directory(said)
+            async with two_peers(tmp_path / str(left)) as (_, b), World([there]).running() as world:
+                finding = rendezvous.find(b, parse("1-2-3-able-able-able", ring=True), chosen, world)
+                if left:
+                    link = await finding
+                    assert (link.relays, link.addrs) == ([], left)
+                else:
+                    with pytest.raises(ValueError, match="no way"):
+                        await finding
+                assert "home.example" not in world.asked
+
+    run(go())

@@ -1,9 +1,7 @@
 """Offline proposed rendezvous outcomes. No endpoint or real invitation exists here."""
 
 import asyncio
-from contextlib import closing
 from pathlib import Path
-import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -109,47 +107,3 @@ def test_the_stricter_policy_applies_before_contact_and_to_the_candidate(left, r
     local = Mailbox("online")
     assert meet(left, "A,local", "local,A", local, remote=right) == ("local", "found", "lan_direct")
     assert not local.contacts
-
-
-def test_two_writers_and_a_restart_in_the_proposed_slot_timeline(tmp_path):
-    """One possible local reservation primitive. No service, hints, accounts or endpoint data."""
-    path = tmp_path / "markers.db"
-
-    def writer():
-        return closing(sqlite3.connect(path, timeout=0, autocommit=True))
-
-    def reserve(db, group, slot, now, deadline):
-        # One atomic statement. A conflict can replace an expired marker only.
-        statement = """
-            INSERT INTO held VALUES(?, ?, ?)
-            ON CONFLICT(namespace, slot) DO UPDATE SET until = excluded.until
-            WHERE held.until <= ?
-        """
-        assert now < deadline and 1 <= slot <= 999
-        return db.execute(statement, (group, slot, min(now + 600, deadline), now)).rowcount == 1
-
-    with writer() as one, writer() as two:
-        one.execute("CREATE TABLE held(namespace TEXT, slot INTEGER, until INTEGER, PRIMARY KEY(namespace,slot))")
-        one.execute("BEGIN IMMEDIATE")
-        assert reserve(one, "G", 1, 1, 900)
-        with pytest.raises(sqlite3.OperationalError) as second:
-            reserve(two, "G", 1, 1, 900)
-        assert second.value.sqlite_errorcode == sqlite3.SQLITE_BUSY
-        one.execute("COMMIT")
-        assert not reserve(two, "G", 1, 1, 900)
-        assert reserve(two, "H", 1, 2, 12)
-        # Dropping the separate, ephemeral hints on cancellation does not
-        # delete occupancy. Closing both connections simulates a restart.
-
-    with writer() as reopened:
-        assert not reserve(reopened, "H", 1, 11, 700)
-        assert reserve(reopened, "H", 1, 12, 700)
-        assert not reserve(reopened, "G", 1, 600, 900)
-        assert reserve(reopened, "G", 1, 601, 900)
-        # Fill the remaining slots with synthetic markers in a single batch.
-        reopened.execute("BEGIN")
-        for slot in range(2, 1000):
-            assert reserve(reopened, "G", slot, 601, 900)
-        assert not any(reserve(reopened, "G", slot, 602, 950) for slot in range(1, 1000))
-        assert reopened.execute("SELECT count(*) FROM held WHERE namespace = 'G'").fetchone() == (999,)
-        reopened.execute("COMMIT")
