@@ -14,7 +14,7 @@ use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{DigitallySignedStruct, DistinguishedName, SignatureScheme};
 use sha2::{Digest, Sha256};
 
-use crate::{Error, wire};
+use crate::{Error, Seen, wire};
 
 /// What this device proves itself with. The app stores all three parts with its
 /// other secrets: to a paired device, another one is a stranger.
@@ -126,6 +126,12 @@ impl Identity {
 /// The lowercase hex SHA-256 of a certificate, as an app stores it.
 pub(crate) fn fingerprint_of(cert: &[u8]) -> String {
     HEXLOWER.encode(&Sha256::digest(cert))
+}
+
+/// Whether the other side of a connection showed the certificate of `device`.
+pub(crate) fn is_from(shown: Option<&[CertificateDer<'_>]>, device: &Seen) -> bool {
+    let cert = shown.and_then(|certs| certs.first());
+    cert.is_some_and(|cert| fingerprint_of(cert) == device.fingerprint)
 }
 
 /// The public key in a certificate, as DER SubjectPublicKeyInfo.

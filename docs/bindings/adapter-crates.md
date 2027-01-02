@@ -57,6 +57,9 @@ foreign protocol proves.
    A destination that is private itself, such as an app's store, may take the files directly by their
    numbers instead, so they need room once: it hears the names in that one `prepare`, and shows
    nothing before the receive has ended. Then it keeps only the files reported as arrived.
+   KDE Connect names each file only when its turn comes, with the number and size of all beforehand.
+   Its adapter needs no staging: it checks each name, tells the app, and calls `prepare` for that
+   file alone before it fetches it. The yes ends at the number and the size that were shown.
 8. **Keep secrets out of errors and logs:** codes, tickets, tokens, file names and addresses.
 9. **Leave out what the crate does not support** in its own documentation: protocol versions,
    platforms (none of them builds for a browser) and directions.

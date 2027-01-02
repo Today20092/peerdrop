@@ -14,8 +14,11 @@ use tokio::task::{AbortHandle, Id, JoinSet};
 
 use crate::gate::{Recent, Slot, Slots};
 use crate::link::{self, Linked};
-use crate::wire::{self, Claim, Packet};
-use crate::{Error, Host, KdeConnect, Order, PairQuestion, Paired, Seen, lock, net, tls};
+use crate::receive::{self, Batch};
+use crate::wire::{self, Claim, Packet, Share};
+use crate::{
+    Error, Host, KdeConnect, Link, Order, PairQuestion, Paired, Seen, lock, net, send, tls,
+};
 
 /// Connections that are being set up.
 const SETUPS: usize = 32;
@@ -38,6 +41,12 @@ const SOON: [Duration; 3] = [
 ];
 /// For the last lines when it stops.
 const LAST: Duration = Duration::from_secs(1);
+/// Devices that are sent files at once.
+const SENDS: usize = 8;
+/// Offered files that wait for their turn. KDE Connect has fewer ports.
+const WAITING: usize = 64;
+/// Files left at the device at once after a no. One that offers more waits.
+const REFUSALS: usize = 8;
 
 struct Device {
     seen: Seen,
@@ -46,16 +55,46 @@ struct Device {
     out: mpsc::Sender<String>,
     /// Tells this connection from an earlier one of the device.
     number: u64,
+    at: IpAddr,
+    gone: Gone,
     slot: Option<Slot>,
 }
 
-/// Tells the app that its question is over, also when the run is dropped.
+/// Tells the app that its question is over, or transfers that the connection is
+/// not used any more, however it ends.
 #[derive(Default)]
 struct Gone(Canceller);
 
 impl Drop for Gone {
     fn drop(&mut self) {
         self.0.cancel();
+    }
+}
+
+/// The one receive, from its question to its end.
+struct Receiving {
+    task: Id,
+    of: Together,
+    more: mpsc::Sender<Share>,
+}
+
+/// Files that a device sends together, as far as its packets show it.
+struct Together {
+    id: String,
+    number: u64,
+    /// The first one: with it, the device begins again.
+    first: String,
+    count: usize,
+    total: u64,
+    /// How many of them were named.
+    named: usize,
+}
+
+impl Together {
+    fn has(&self, id: &str, number: u64, share: &Share) -> bool {
+        self.id == id
+            && self.number == number
+            && (self.count, self.total) == (share.count, share.total)
     }
 }
 
@@ -82,6 +121,17 @@ struct Run<'a> {
     answers: JoinSet<bool>,
     links: JoinSet<(String, u64)>,
     packets: mpsc::Sender<(String, u64, Packet)>,
+    /// Receives and sends, which `over` stops.
+    transfers: JoinSet<()>,
+    over: Canceller,
+    /// Who is being sent files.
+    sending: HashMap<Id, String>,
+    receiving: Option<Receiving>,
+    /// Offers for a different batch, or while the last one is finishing.
+    later: VecDeque<(String, u64, Share)>,
+    /// The last receive, if it ended before all its files were named. The rest
+    /// of them is refused, and not asked about again.
+    ended: Option<Together>,
 }
 
 fn now() -> u64 {
@@ -90,7 +140,7 @@ fn now() -> u64 {
 }
 
 // A new connection may be a paired device, in either direction.
-fn make_room(pending: &mut VecDeque<AbortHandle>, limit: usize) {
+pub(crate) fn make_room(pending: &mut VecDeque<AbortHandle>, limit: usize) {
     pending.retain(|setup| !setup.is_finished());
     if pending.len() >= limit
         && let Some(oldest) = pending.pop_front()
@@ -122,6 +172,12 @@ pub(crate) async fn run(
         answers: JoinSet::new(),
         links: JoinSet::new(),
         packets,
+        transfers: JoinSet::new(),
+        over: Canceller::default(),
+        sending: HashMap::new(),
+        receiving: None,
+        later: VecDeque::new(),
+        ended: None,
     };
     let (mut came, mut called) = (Recent::default(), Recent::default());
     let (mut setups, mut calls) = (JoinSet::new(), JoinSet::new());
@@ -137,6 +193,9 @@ pub(crate) async fn run(
         tokio::select! {
             () = stop.cancelled() => break,
             Some(order) = orders.recv() => run.order(order),
+            Some(done) = run.transfers.join_next_with_id() => {
+                run.transferred(done.map_or_else(|broke| broke.id(), |(id, ())| id));
+            }
             Some(answer) = run.answers.join_next_with_id() => match answer {
                 Ok((question, yes)) => run.answered(question, yes),
                 // The app's code broke, or the question was taken back.
@@ -187,6 +246,7 @@ pub(crate) async fn run(
                     && net::is_local(ip)
                     && let Some(claim) = Claim::read(line)
                     && claim.id != local.shared.identity.device_id()
+                    && !run.transfers_with(&claim.id)
                     && let Some(port) = claim.port.filter(|port| local.net.ports.contains(port))
                     && let Some(slot) = run.slots.take(ip.into(), PER_IP)
                     && called.take(ip.into(), CALLS_PER_IP, Instant::now())
@@ -204,10 +264,11 @@ pub(crate) async fn run(
                 let burst = soon.next();
                 announce.as_mut().reset(tokio::time::Instant::now() + burst.unwrap_or(local.net.quiet));
                 // To a device that is connected, one more makes it connect anew.
-                // For a stranger that is no harm, and it must not keep others out.
+                // For a stranger that is no harm, and it must not keep others out. It
+                // would end a receive, so there is none while a transfer runs.
                 let busy = run.asking.is_some()
                     || run.devices.values().any(|device| run.is_paired(&device.seen));
-                if burst.is_some() || !busy {
+                if run.transfers.is_empty() && (burst.is_some() || !busy) {
                     let id = local.shared.identity.device_id();
                     let message = wire::identity(id, &host.profile(), Some(port), None);
                     let called = lock(&local.shared.called).clone();
@@ -220,6 +281,9 @@ pub(crate) async fn run(
     }
     // No new ones, then the last lines, then nothing is open.
     drop((listener, udp));
+    run.over.cancel();
+    drop(orders);
+    while run.transfers.join_next().await.is_some() {}
     run.end(Error::NotRunning);
     for (id, _) in run.devices.drain() {
         host.lost(&id);
@@ -263,6 +327,11 @@ impl Run<'_> {
         self.host.paired(&seen.id).as_ref() == Some(&seen.fingerprint)
     }
 
+    fn transfers_with(&self, id: &str) -> bool {
+        self.receiving.as_ref().is_some_and(|r| r.of.id == id)
+            || self.sending.values().any(|to| to == id)
+    }
+
     fn is_asked(&self, id: &str) -> bool {
         self.asking.as_ref().is_some_and(|a| a.device.id == id)
     }
@@ -299,6 +368,7 @@ impl Run<'_> {
         let Linked {
             mut seen,
             key,
+            at,
             slot,
             wire,
         } = linked;
@@ -329,6 +399,8 @@ impl Run<'_> {
             key,
             out,
             number,
+            at,
+            gone: Gone::default(),
             // A paired device does not count against its address.
             slot: (!seen.paired).then_some(slot),
         };
@@ -349,7 +421,8 @@ impl Run<'_> {
         }
     }
 
-    /// Ends the pairing with a device that is connected.
+    /// Ends the pairing with a device that is connected. Who asks to pair anew
+    /// has to stay for its question, so apply the limit after the answer.
     fn forget(&mut self, id: &str) {
         self.host.unpaired(id);
         let Some(device) = self.devices.get_mut(id) else {
@@ -364,7 +437,6 @@ impl Run<'_> {
             };
             device.slot = Some(slot);
         }
-        self.limit_strangers();
     }
 
     fn order(&mut self, order: Order) {
@@ -393,8 +465,126 @@ impl Run<'_> {
                 }
                 // Again: a yes that was on its way can have saved it since.
                 self.forget(&id);
+                self.limit_strangers();
                 let _ = reply.send(());
             }
+            Order::Link(id, reply) => drop(reply.send(self.link(&id))),
+            Order::Send(mut job) => {
+                let busy =
+                    self.sending.len() >= SENDS || self.sending.values().any(|to| *to == job.id);
+                let link = self.link(&job.id);
+                match link.and_then(|link| if busy { Err(Error::Busy) } else { Ok(link) }) {
+                    Ok(link) => {
+                        let (local, id) = (self.local.clone(), job.id.clone());
+                        let (host, stop) = (self.host.clone(), self.over.token());
+                        let sent = send::run(local, host, link, stop, job);
+                        self.sending.insert(self.transfers.spawn(sent).id(), id);
+                    }
+                    Err(error) => {
+                        job.report.error = Some(error);
+                        let _ = job.reply.send(job.report);
+                    }
+                }
+            }
+        }
+    }
+
+    /// What a transfer needs of a connection. Files go to paired devices only.
+    fn link(&self, id: &str) -> Result<Link, Error> {
+        let device = self.devices.get(id).ok_or(Error::NotConnected)?;
+        if !self.is_paired(&device.seen) {
+            return Err(Error::NotPaired);
+        }
+        Ok(Link {
+            seen: device.seen.clone(),
+            at: device.at,
+            out: device.out.clone(),
+            gone: device.gone.0.token(),
+        })
+    }
+
+    /// A device offers a file. It belongs to the receive that runs, or begins
+    /// one with a question.
+    fn share(&mut self, id: &str, number: u64, share: Share) {
+        let known = self.devices.get(id).is_some_and(|d| d.number == number);
+        let Some(link) = self.link(id).ok().filter(|_| known) else {
+            return;
+        };
+        if let Some(receiving) = &mut self.receiving {
+            if receiving.of.id != id && !receiving.more.is_closed() {
+                return;
+            }
+            let next = if receiving.of.has(id, number, &share) {
+                match receiving.more.try_send(share) {
+                    Ok(()) => {
+                        receiving.of.named += 1;
+                        return;
+                    }
+                    Err(mpsc::error::TrySendError::Full(_)) => return,
+                    Err(mpsc::error::TrySendError::Closed(share)) => share,
+                }
+            } else {
+                share
+            };
+            if self.later.len() < WAITING {
+                self.later.push_back((id.to_owned(), number, next));
+            }
+            return;
+        }
+        if let Some(ended) = self.ended.as_mut().filter(|e| e.has(id, number, &share)) {
+            ended.named += 1;
+            if ended.named <= ended.count && ended.first != share.name {
+                // A device offers them one after the other.
+                if self.transfers.len() < REFUSALS {
+                    let (local, over) = (self.local.clone(), self.over.token());
+                    let host = self.host.clone();
+                    self.transfers.spawn(async move {
+                        tokio::select! {
+                            biased;
+                            () = over.cancelled() => {}
+                            () = link.gone.cancelled() => {}
+                            () = receive::unpaired(&host, &link.seen) => {}
+                            () = receive::refuse(&local, &link.seen, &share) => {}
+                        }
+                    });
+                }
+                return;
+            }
+        }
+        self.ended = None;
+        let of = Together {
+            id: id.to_owned(),
+            number,
+            first: share.name.clone(),
+            count: share.count,
+            total: share.total,
+            named: 1,
+        };
+        let (more, next) = mpsc::channel(WAITING);
+        let task = self.transfers.spawn(receive::run(Batch {
+            local: self.local.clone(),
+            host: self.host.clone(),
+            device: link.seen,
+            first: share,
+            more: next,
+            gone: link.gone,
+            stop: self.over.token(),
+        }));
+        self.receiving = Some(Receiving {
+            task: task.id(),
+            of,
+            more,
+        });
+    }
+
+    fn transferred(&mut self, task: Id) {
+        self.sending.remove(&task);
+        let Some(done) = self.receiving.take_if(|r| r.task == task) else {
+            return;
+        };
+        self.ended = (done.of.named < done.of.count).then_some(done.of);
+        for (id, number, share) in std::mem::take(&mut self.later) {
+            self.share(&id, number, share);
         }
     }
 
@@ -402,10 +592,19 @@ impl Run<'_> {
         let Some(device) = self.devices.get(id).filter(|d| d.number == number) else {
             return;
         };
+        if packet.kind == wire::SHARE {
+            if let Some(share) = Share::read(packet, &self.local.net.ports) {
+                self.share(id, number, share);
+            }
+            return;
+        }
         let seen = device.seen.clone();
         match packet.body["pair"].as_bool() {
             Some(false) if self.is_asked(id) => self.end(Error::Declined),
-            Some(false) if self.is_paired(&seen) => self.forget(id),
+            Some(false) if self.is_paired(&seen) => {
+                self.forget(id);
+                self.limit_strangers();
+            }
             Some(true) => {
                 if let Some(asking) = &mut self.asking
                     && asking.device.id == id
@@ -433,6 +632,7 @@ impl Run<'_> {
                     || lock(&self.local.shared.tries).locked(ip, Instant::now())
                 {
                     self.say(id, wire::pair(false, None));
+                    self.limit_strangers();
                     return;
                 }
                 self.ask(id, timestamp, None);
@@ -526,6 +726,7 @@ impl Run<'_> {
         if why != Error::Declined {
             self.say(&asking.device.id, wire::pair(false, None));
         }
+        self.limit_strangers();
         match asking.reply {
             Some(reply) => drop(reply.send(Err(why))),
             None => {

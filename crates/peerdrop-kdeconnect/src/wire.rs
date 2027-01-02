@@ -1,17 +1,19 @@
 //! What KDE Connect says: one JSON object on a line.
 
-use peerdrop::path::clean_text;
+use std::ops::RangeInclusive;
+
+use peerdrop::path::{check, clean_text};
 use peerdrop::wire::DeviceKind;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use crate::{Error, Profile};
+use crate::{Error, MAX_FILES, Profile};
 
 pub(crate) const IDENTITY: &str = "kdeconnect.identity";
 pub(crate) const PAIR: &str = "kdeconnect.pair";
-const SHARE: &str = "kdeconnect.share.request";
+pub(crate) const SHARE: &str = "kdeconnect.share.request";
 pub(crate) const VERSION: u64 = 8;
 /// How long a name may be.
 const NAME: usize = 32;
@@ -22,6 +24,10 @@ pub(crate) struct Packet {
     pub kind: String,
     #[serde(default)]
     pub body: Value,
+    #[serde(default, rename = "payloadSize")]
+    size: Value,
+    #[serde(default, rename = "payloadTransferInfo")]
+    transfer: Value,
 }
 
 impl Packet {
@@ -138,6 +144,69 @@ pub(crate) fn pair(yes: bool, timestamp: Option<u64>) -> String {
         body["timestamp"] = timestamp.into();
     }
     line(PAIR, &body)
+}
+
+/// An empty file has no payload, as in KDE Connect 25.12.3.
+pub(crate) fn share(name: &str, size: u64, port: Option<u16>, count: usize, total: u64) -> String {
+    let mut packet = json!({
+        "id": 0,
+        "type": SHARE,
+        "body": { "filename": name, "numberOfFiles": count, "totalPayloadSize": total },
+    });
+    if let Some(port) = port {
+        packet["payloadSize"] = size.into();
+        packet["payloadTransferInfo"] = json!({ "port": port });
+    }
+    format!("{packet}\n")
+}
+
+/// A file that a device offers. All of it is the device's word.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Share {
+    /// One checked name, not a path.
+    pub name: String,
+    pub size: u64,
+    /// Where it waits. Only an empty file can have none.
+    pub port: Option<u16>,
+    /// How many files the device sends together, and their size.
+    pub count: usize,
+    pub total: u64,
+}
+
+impl Share {
+    /// `None`: no file, such as a text or a link, or an offer that breaks a rule.
+    pub(crate) fn read(packet: &Packet, ports: &RangeInclusive<u16>) -> Option<Self> {
+        let body = &packet.body;
+        let name = body["filename"].as_str()?;
+        let port = &packet.transfer["port"];
+        // KDE Connect 25.12.3 says neither for an empty file.
+        let size = match &packet.size {
+            Value::Null if port.is_null() => 0,
+            size => number(size)?,
+        };
+        let port = match number(port) {
+            Some(port) => Some(port.try_into().ok().filter(|port| ports.contains(port))?),
+            None if size == 0 && port.is_null() => None,
+            None => return None,
+        };
+        if packet.kind != SHARE || check(name).is_err() || name.contains('/') {
+            return None;
+        }
+        // Without both numbers a file stands for itself.
+        let claims = (&body["numberOfFiles"], &body["totalPayloadSize"]);
+        let (count, total) = if claims.0.is_null() || claims.1.is_null() {
+            (1, size)
+        } else {
+            (number(claims.0)?.try_into().ok()?, number(claims.1)?)
+        };
+        ((1..=MAX_FILES).contains(&count) && total >= size).then(|| Self {
+            name: name.into(),
+            size,
+            port,
+            count,
+            total,
+        })
+    }
 }
 
 fn line(kind: &str, body: &Value) -> String {
@@ -281,6 +350,72 @@ mod tests {
             assert_eq!(packet.body[field], json!(["kdeconnect.share.request"]));
         }
         assert_eq!(packet.body["deviceName"], "PeerDrop");
+    }
+
+    fn offer(change: impl FnOnce(&mut Value)) -> Option<Share> {
+        let mut packet = serde_json::from_str(&share("a.txt", 5, Some(1739), 2, 9)).unwrap();
+        change(&mut packet);
+        let packet = Packet::read(packet.to_string().as_bytes()).unwrap();
+        Share::read(&packet, &crate::PORTS)
+    }
+
+    #[test]
+    fn a_file_is_read() {
+        let read = offer(|_| ()).unwrap();
+        assert_eq!((read.name.as_str(), read.size), ("a.txt", 5));
+        assert_eq!((read.port, read.count, read.total), (Some(1739), 2, 9));
+        let text = offer(|p| {
+            p["payloadSize"] = "5".into();
+            p["body"]["numberOfFiles"] = "2".into();
+        });
+        assert_eq!(text, Some(read));
+        for claim in ["numberOfFiles", "totalPayloadSize"] {
+            let alone = offer(|p| p["body"][claim] = Value::Null).unwrap();
+            assert_eq!((alone.count, alone.total), (1, 5));
+        }
+        let empty = offer(|p| {
+            p["payloadSize"] = 0.into();
+            p["payloadTransferInfo"] = Value::Null;
+        });
+        assert_eq!(empty.unwrap().port, None);
+        let bare = offer(|p| {
+            let packet = p.as_object_mut().unwrap();
+            packet.remove("payloadSize");
+            packet.remove("payloadTransferInfo");
+        });
+        let bare = bare.unwrap();
+        assert_eq!((bare.size, bare.port), (0, None));
+    }
+
+    #[test]
+    fn a_wrong_file_is_refused() {
+        for name in [
+            "", ".", "..", "../a", "a/b", "/a", "a\\b", "C:a", "a\nb", "a\0",
+        ] {
+            assert!(offer(|p| p["body"]["filename"] = name.into()).is_none());
+        }
+        assert!(offer(|p| p["body"]["filename"] = "a".repeat(1025).into()).is_none());
+        for size in [json!(-1), json!(1.5), json!("x"), Value::Null, json!(10)] {
+            assert!(offer(|p| p["payloadSize"] = size).is_none());
+        }
+        for port in [
+            json!(22),
+            json!(1715),
+            json!(1765),
+            json!(67_275),
+            Value::Null,
+        ] {
+            assert!(offer(|p| p["payloadTransferInfo"]["port"] = port).is_none());
+        }
+        for count in [json!(0), json!(-1), json!(MAX_FILES + 1), json!("two")] {
+            assert!(offer(|p| p["body"]["numberOfFiles"] = count).is_none());
+        }
+        for total in [json!(4), json!(-1), json!("x")] {
+            assert!(offer(|p| p["body"]["totalPayloadSize"] = total).is_none());
+        }
+        // A text and a link have no file name.
+        let text = |p: &mut Value| p["body"] = json!({ "text": "hello", "url": "http://a" });
+        assert!(offer(text).is_none());
     }
 
     #[tokio::test]

@@ -2,14 +2,16 @@
 //! real program shows that both understand each other: see #564.
 #![allow(clippy::unwrap_used)]
 
+mod files;
+
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use n0_future::boxed::BoxFuture;
-use peerdrop::wire::DeviceKind;
-use peerdrop::{Cancel, Canceller};
+use peerdrop::wire::{DeclineReason, DeviceKind, Item};
+use peerdrop::{Accepted, Cancel, Canceller};
 use rustls::pki_types::ServerName;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -22,7 +24,8 @@ use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 
 use crate::wire::{self, Lines};
 use crate::{
-    Error, Host, Identity, KdeConnect, PairQuestion, Paired, Profile, Seen, lock, run, tls,
+    Error, Host, Identity, KdeConnect, Offer, PairQuestion, Paired, Profile, ReceiveReport, Seen,
+    lock, run, tls,
 };
 
 const LOCALHOST: Ipv4Addr = Ipv4Addr::LOCALHOST;
@@ -42,11 +45,21 @@ enum Told {
     Unpaired(String),
 }
 
+type Answer = Result<Accepted, DeclineReason>;
+
+/// What happened to files that came.
+enum Files {
+    Asked(Offer, Cancel, oneshot::Sender<Answer>),
+    Arriving(String),
+    Finished(ReceiveReport),
+}
+
 struct App {
     saved: Mutex<HashMap<String, String>>,
     full: bool,
     told: mpsc::UnboundedSender<Told>,
     asked: mpsc::UnboundedSender<(PairQuestion, Cancel, oneshot::Sender<bool>)>,
+    files: mpsc::UnboundedSender<Files>,
 }
 
 impl Host for App {
@@ -89,6 +102,23 @@ impl Host for App {
             }
         })
     }
+    fn incoming(&self, offer: Offer, gone: Cancel) -> BoxFuture<Answer> {
+        let (answer, answered) = oneshot::channel();
+        let _ = self.files.send(Files::Asked(offer, gone, answer));
+        Box::pin(async {
+            match answered.await {
+                Ok(answer) => answer,
+                Err(_) => std::future::pending().await,
+            }
+        })
+    }
+    fn arriving(&self, _: &str, item: &Item) {
+        let name = item.path.clone().unwrap();
+        let _ = self.files.send(Files::Arriving(name));
+    }
+    fn finished(&self, _: String, report: ReceiveReport) {
+        let _ = self.files.send(Files::Finished(report));
+    }
 }
 
 /// This crate, running.
@@ -97,6 +127,7 @@ struct Here {
     app: Arc<App>,
     told: mpsc::UnboundedReceiver<Told>,
     asked: mpsc::UnboundedReceiver<(PairQuestion, Cancel, oneshot::Sender<bool>)>,
+    files: mpsc::UnboundedReceiver<Files>,
     stop: Canceller,
     running: JoinHandle<Result<(), Error>>,
     udp: SocketAddr,
@@ -118,14 +149,17 @@ impl Here {
         kde.net.listen = Some((LOCALHOST, 0).into());
         kde.net.udp = udp;
         kde.net.ports = 1..=u16::MAX;
+        kde.net.payload = 0..=0;
         change(&mut kde);
         let (told, heard) = mpsc::unbounded_channel();
         let (asked, questions) = mpsc::unbounded_channel();
+        let (files, offered) = mpsc::unbounded_channel();
         let app = Arc::new(App {
             saved: Mutex::default(),
             full,
             told,
             asked,
+            files,
         });
         let stop = Canceller::default();
         let (ours, host, token) = (kde.clone(), app.clone(), stop.token());
@@ -141,6 +175,7 @@ impl Here {
             app,
             told: heard,
             asked: questions,
+            files: offered,
             stop,
             running,
             udp,
@@ -948,7 +983,7 @@ async fn strangers_make_room_for_new_ones_but_a_paired_device_stays() {
     let mut here = Here::start().await;
     let me = Identity::generate().unwrap();
     here.save(&me);
-    let _phone = Phone::connect(&here, &me).await;
+    let mut phone = Phone::connect(&here, &me).await;
     assert!(here.seen().await.paired);
     let mut held = Vec::new();
     for n in 0..=run::STRANGERS {
@@ -964,12 +999,17 @@ async fn strangers_make_room_for_new_ones_but_a_paired_device_stays() {
     assert_eq!(held[0].1.hear().await, None, "closed");
     here.is_untouched().await;
 
-    // Once unpaired, the oldest connection counts toward the limit again.
-    here.kde.unpair(me.device_id()).await.unwrap();
+    // One that asks to pair anew stays for its question.
+    phone.pair(asks()).await;
     assert_eq!(
         soon(here.told.recv()).await,
         Some(Told::Unpaired(me.device_id().into()))
     );
+    let (.., answer) = soon(here.asked.recv()).await.unwrap();
+    answer.send(false).unwrap();
+    phone.hears_pair(false).await;
+
+    // The limit applies as soon as the question ends.
     assert_eq!(
         soon(here.told.recv()).await,
         Some(Told::Lost(me.device_id().into()))

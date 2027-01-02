@@ -1,6 +1,6 @@
 //! Find and pair with [KDE Connect](https://kdeconnect.kde.org) devices on the
-//! local network, protocol version 8. Files come next (#564). The rules this
-//! crate keeps are in `docs/bindings/adapter-crates.md`.
+//! local network, protocol version 8, and exchange files with them. The rules
+//! this crate keeps are in `docs/bindings/adapter-crates.md`.
 //!
 //! [`KdeConnect::run`] listens, announces and answers, and nothing is open
 //! before it starts or after it ends. Every connection is TLS and direct.
@@ -13,6 +13,34 @@
 //! Connect's protocol makes the code short, so it is no proof against everybody
 //! on that network. The app then saves a [`Paired`]. From then on a device with
 //! its ID has to prove that it has the same certificate, or it is refused.
+//!
+//! # Files
+//!
+//! Only with a paired device that is connected. [`KdeConnect::send`] offers one
+//! file after the other. Each nonempty file waits on its own port, where only
+//! that device gets it. An empty file needs only the offer.
+//! KDE Connect has no receipt: a file that went out whole is
+//! [`SendEnd::Unconfirmed`](peerdrop::SendEnd::Unconfirmed), never more.
+//!
+//! A device that sends several files names one at a time, with the number and
+//! the size of all. So [`Host::incoming`] asks once, about an [`Offer`] that
+//! knows the first name only. The yes is for that many files with that many
+//! bytes in all from this connection, and ends at whichever comes first. What
+//! comes past it is refused. [`Host::arriving`] hears each name, and
+//! [`Destination::prepare`](peerdrop::Destination::prepare) is called for each
+//! selected file, when its turn comes.
+//!
+//! - One receive at a time. An offer of another device meanwhile is not taken.
+//! - A name is one checked part without a folder, the size is known, and the
+//!   port is one from 1716 to 1764. Anything else is passed over.
+//! - Each file comes over TLS from the address and with the certificate of that
+//!   device. No more is read than was offered, a shorter or longer one is
+//!   discarded, and so is one that stalls for 30 s.
+//! - A refused file is left where it is: this side connects to it and leaves
+//!   before its first byte. Without that KDE Connect offers nothing else.
+//! - An empty file is made from its offer, as KDE Connect does. KDE Connect
+//!   25.12.3 offers no file after an empty one of its own: put it last there.
+//! - The wish of a device that a file is opened here is not looked at.
 //!
 //! # Limits on strangers
 //!
@@ -35,13 +63,14 @@
 //!
 //! An ID is no proof of who a device is before it is paired. While an unpaired
 //! device is connected, another one with its ID is refused. KDE Connect does the
-//! same. The code would not match, so this cannot end in a wrong pairing.
+//! same. The code would normally not match, so compare it.
 //!
 //! `Debug` of sightings prints names and addresses: keep it out of logs that
 //! leave the device.
 //!
 //! # Not supported
 //!
+//! - Folders, texts and links.
 //! - Any other feature of KDE Connect, and protocol version 7.
 //! - Discovery by mDNS or Bluetooth, IPv6, and a device that is not on a local
 //!   network of this one. [`KdeConnect::call`] reaches one that hears no
@@ -53,23 +82,27 @@
 mod gate;
 mod link;
 mod net;
+mod receive;
 mod run;
+mod send;
 #[cfg(test)]
 mod tests;
 mod tls;
 mod wire;
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use n0_future::boxed::BoxFuture;
-use peerdrop::Cancel;
-use peerdrop::wire::DeviceKind;
+use peerdrop::wire::{DeclineReason, DeviceKind, Item};
+use peerdrop::{Accepted, Cancel, Events, Outgoing};
 use tokio::sync::{Notify, mpsc, oneshot};
 
+pub use receive::{ReceiveReport, Received};
+pub use send::{SendReport, Sent};
 pub use tls::Identity;
 
 /// The protocol's port, for announcements (UDP) and connections (TCP).
@@ -79,6 +112,13 @@ const PORTS: RangeInclusive<u16> = PORT..=1764;
 const QUIET: Duration = Duration::from_secs(30);
 /// How long a pairing may take.
 const ANSWER: Duration = Duration::from_secs(25);
+/// How long a question about files stays open.
+const ASK: Duration = Duration::from_secs(3 * 60);
+/// How long a transfer may go without progress.
+const IDLE: Duration = Duration::from_secs(30);
+const PROGRESS_EVERY: Duration = Duration::from_millis(200);
+/// The most files together.
+const MAX_FILES: usize = 32 * 1024;
 
 /// What an app shows beside the code of a [`PairQuestion`].
 pub const PAIR_ONLY_WHERE_YOU_TRUST: &str = "Pair only on a network you trust.";
@@ -137,24 +177,51 @@ impl std::fmt::Debug for PairQuestion {
     }
 }
 
+/// Files that a paired device wants to send.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Offer {
+    pub id: String,
+    pub device: Seen,
+    /// The first file, with a checked name as its `path` and a `size`. The name
+    /// is still the sender's word, and hidden characters can make a program look
+    /// like a picture: show it through [`peerdrop::path::visible`].
+    pub first: Item,
+    /// How many files the device says it sends, with the first. Say that the
+    /// other names are not known yet.
+    pub count: usize,
+    /// The bytes of all of them, as the device says.
+    pub total: u64,
+}
+
 /// Why something did not work. No variant holds a name, an address or a code.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
     #[error("no such device is connected")]
     NotConnected,
+    #[error("the device is not paired")]
+    NotPaired,
     #[error("the other device said no")]
     Declined,
     #[error("the person here said no")]
     Refused,
-    #[error("another pairing took its place")]
+    #[error("another pairing took its place, or a transfer runs already")]
     Busy,
-    #[error("nobody answered in time")]
+    #[error("the other device took too long, or nobody answered in time")]
     Timeout,
     #[error("the connection was lost")]
     Network,
     #[error("the pairing could not be saved")]
     NotSaved,
+    #[error("the certificate is not that of the device")]
+    WrongDevice,
+    #[error("KDE Connect cannot carry this: {0}")]
+    Unsupported(&'static str),
+    #[error("a file could not be read, or is not what was offered")]
+    Source,
+    #[error("the device sent more than it said")]
+    TooMuch,
     #[error("the other side's message is unreadable")]
     Unreadable,
     #[error("the identity is unusable")]
@@ -167,8 +234,9 @@ pub enum Error {
     NotRunning,
 }
 
-/// What an app decides and keeps. All but [`pairing`](Self::pairing) are
-/// called between other work and have to return soon.
+/// What an app decides and keeps. All but [`pairing`](Self::pairing) and
+/// [`incoming`](Self::incoming) are called between other work and have to return
+/// soon.
 pub trait Host: Send + Sync + 'static {
     /// How this device shows itself. Asked for each message that says it.
     fn profile(&self) -> Profile;
@@ -179,7 +247,8 @@ pub trait Host: Send + Sync + 'static {
     /// it.
     fn interfaces(&self) -> Vec<(Ipv4Addr, u8)>;
 
-    /// The fingerprint saved for the device `id`. `None`: not paired.
+    /// The fingerprint saved for the device `id`. `None`: not paired. Also asked
+    /// twice a second during a transfer, which ends with the pairing.
     fn paired(&self, id: &str) -> Option<String>;
 
     /// Both sides said yes. Returns whether it is saved for good: only then does
@@ -201,6 +270,19 @@ pub trait Host: Send + Sync + 'static {
     /// screen, also when they began it here. `gone` is cancelled once the
     /// question is over, and the future dropped if it gave no answer by then.
     fn pairing(&self, question: PairQuestion, gone: Cancel) -> BoxFuture<bool>;
+
+    /// Asks the person about files of a paired device. Nothing is fetched
+    /// without a yes. `gone` is cancelled, and the future dropped, when the
+    /// device or this side gives up meanwhile. [`Accepted::items`] selects files
+    /// by zero-based decimal ID in arrival order. [`Accepted::cancel`] stops the transfer.
+    fn incoming(&self, offer: Offer, gone: Cancel) -> BoxFuture<Result<Accepted, DeclineReason>>;
+
+    /// The next file of an accepted offer, also the first one: its name was not
+    /// known at the yes.
+    fn arriving(&self, offer: &str, item: &Item);
+
+    /// A receive that was accepted is over. Called once for each.
+    fn finished(&self, offer: String, report: ReceiveReport);
 }
 
 /// This device as a KDE Connect device. Clones share it.
@@ -223,6 +305,10 @@ struct Net {
     /// What it calls back.
     ports: RangeInclusive<u16>,
     answer: Duration,
+    /// Where files wait to be fetched.
+    payload: RangeInclusive<u16>,
+    ask: Duration,
+    idle: Duration,
 }
 
 struct Shared {
@@ -241,6 +327,18 @@ struct Shared {
 enum Order {
     Pair(String, oneshot::Sender<Result<Paired, Error>>),
     Unpair(String, oneshot::Sender<()>),
+    Link(String, oneshot::Sender<Result<Link, Error>>),
+    Send(send::Job),
+}
+
+/// The connection to a paired device, for a transfer.
+struct Link {
+    seen: Seen,
+    /// This device's own address on it.
+    at: IpAddr,
+    out: mpsc::Sender<String>,
+    /// It closed.
+    gone: Cancel,
 }
 
 impl KdeConnect {
@@ -262,6 +360,10 @@ impl KdeConnect {
                 quiet: QUIET,
                 ports: PORTS,
                 answer: ANSWER,
+                // The protocol names 1739 as the first one for files.
+                payload: 1739..=*PORTS.end(),
+                ask: ASK,
+                idle: IDLE,
             },
         }
     }
@@ -314,6 +416,48 @@ impl KdeConnect {
         answer.await.map_err(|_| Error::NotRunning)
     }
 
+    /// Sends `items` to the paired and connected device `id`, one after the
+    /// other. Only files with a single name and a known size: the rest is refused
+    /// before anybody is contacted. One send at a time to a device. Dropping the
+    /// future stops it. Events: `Offered`, then `Path`, `Accepted`, `Progress`
+    /// and `AllSent`.
+    pub async fn send(
+        &self,
+        id: &str,
+        items: Vec<Outgoing>,
+        cancel: Cancel,
+        events: Events,
+    ) -> SendReport {
+        let mut report = SendReport::new(&items);
+        let sent = async {
+            let files = send::files(&items)?;
+            let (reply, answer) = oneshot::channel();
+            let job = send::Job {
+                id: id.to_owned(),
+                files,
+                report: report.clone(),
+                cancel,
+                events,
+                reply,
+            };
+            self.order(Order::Send(job)).await?;
+            answer.await.map_err(|_| Error::NotRunning)
+        };
+        match sent.await {
+            Ok(report) => report,
+            Err(error) => {
+                report.error = Some(error);
+                report
+            }
+        }
+    }
+
+    async fn link(&self, id: &str) -> Result<Link, Error> {
+        let (reply, answer) = oneshot::channel();
+        self.order(Order::Link(id.to_owned(), reply)).await?;
+        answer.await.unwrap_or(Err(Error::NotRunning))
+    }
+
     async fn order(&self, order: Order) -> Result<(), Error> {
         let orders = lock(&self.shared.orders).clone();
         let orders = orders.ok_or(Error::NotRunning)?;
@@ -321,8 +465,10 @@ impl KdeConnect {
     }
 
     /// Listens, announces and answers until `stop` is cancelled. Then it takes
-    /// an open question back, says so to the other device, and closes every
-    /// connection and port before it returns. Dropping it closes them too.
+    /// an open question back, says so to the other device, ends the transfers,
+    /// waits until their unfinished files are discarded, and closes every
+    /// connection and port before it returns. Dropping it closes them too, but
+    /// can leave an unfinished file to the destination.
     pub async fn run(&self, host: Arc<dyn Host>, stop: Cancel) -> Result<(), Error> {
         let (orders, taken) = mpsc::channel(8);
         {
