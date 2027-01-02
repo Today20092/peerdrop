@@ -43,7 +43,7 @@ An app can add a Rust crate that speaks another program's protocol ([rules for t
 
 Keep the [command's home](../crates/peerdrop-cli/src/home.rs) private, including transfer records. The Rust [`owner_only` helper](../crates/peerdrop/src/owner_only.rs) uses Unix permissions or Windows access lists for secrets such as keys, tokens, secret links and their replacement files. Use a filesystem that enforces permissions. FAT lacks them. These controls cannot exclude an administrator or a program running as you.
 
-When restoring a home, restore the identity file before starting the peer. The command creates a new identity if the file is missing. Existing links and pairings still point to the old identity.
+When restoring a home, restore the file `key` before starting the peer. If the file is missing, PeerDrop checks for an unfinished key move and for sealed token and transfer records. It stops with `key_missing` if it finds any. Otherwise it can create a new identity. Existing links and pairings still point to the old identity.
 
 For a bug report, use `doctor` or `--trace-out`. The [diagnostic allowlist](../crates/peerdrop-cli/src/trace.rs) admits numbers, flags and fixed words. It numbers peers and transfers and excludes raw error text. Other command output can reveal names and secrets.
 
@@ -78,4 +78,4 @@ These stay owner-only files in every home: the key of a relay, the certificate t
 
 Android Keystore and the Keychain of iOS are for the app to use: the library leaves the identity key and the [storage](https://docs.rs/peerdrop/latest/peerdrop/state/trait.Storage.html) of its state to the app.
 
-**What was tested.** Moves in both directions that stop after each step, a store that is locked, missing, silent, wrong or read-only, and damaged and swapped files, all with a store in memory. A real entry is written, read, replaced and deleted by a test on Windows, macOS and Linux with GNOME Keyring in CI. Not tested: a Windows session over SSH with a key, which often has no credential store, KDE Wallet and KeePassXC, and the dialogs that `keys unlock` opens. An outside review is still open.
+**What was tested.** Moves in both directions that stop after each step, a store that is locked, missing, silent, wrong or read-only, and damaged and swapped files, all with a store in memory. A real entry is written, read, replaced and deleted by a test on Windows, macOS and Linux with GNOME Keyring in CI. Not tested: a Windows session over SSH with a key, which often has no credential store, KDE Wallet and KeePassXC (a locked KeePassXC is only imitated), and the dialogs that `keys unlock` opens. An outside review is still open.

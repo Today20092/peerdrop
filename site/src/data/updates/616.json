@@ -1,0 +1,11 @@
+{
+  "date": "2027-01-02",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "PeerDrop detects a missing key file during a move or when records are sealed",
+      "detail": "Using the system key store is an experiment that is off by default. If the file \"key\" goes missing, PeerDrop now stops when it finds an unfinished move or a sealed token or transfer. It tells you what to restore. On Linux, PeerDrop should now recognize a locked KeePassXC. The command \"peerdrop keys unlock\" also helps after an interrupted move.",
+      "href": "/docs/commands#keep-the-key-in-the-systems-store-experiment"
+    }
+  ]
+}

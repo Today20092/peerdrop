@@ -118,7 +118,7 @@ pub const REASONS: [(&str, &str); 57] = [
     ),
     (
         "key_missing",
-        "the system's store does not have the identity key of this home; no new one is made",
+        "the file `key` is missing or the system's store lacks this home's identity key. No new identity is made",
     ),
     (
         "key_move_unfinished",

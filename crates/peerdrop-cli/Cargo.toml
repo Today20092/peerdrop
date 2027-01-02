@@ -52,6 +52,10 @@ security-framework = "3.7"
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "6.11", default-features = false, features = ["proxy", "tokio"] }
 
+# A store that the tests of `src/keys/system.rs` serve to themselves.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "6.11", default-features = false, features = ["p2p", "service"] }
+
 [dev-dependencies]
 # For `examples/kit_vectors.rs` alone. The command itself does without it.
 peerdrop = { version = "=0.3.3", path = "../peerdrop", features = ["unstable-hold"] }

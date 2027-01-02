@@ -312,6 +312,27 @@ fn unlocking_is_what_makes_a_locked_store_work() {
     a.whole(Place::System);
 }
 
+/// The key is still in its file, so only the note names the entry.
+#[test]
+fn unlocking_after_a_broken_move_opens_its_entry_and_names_the_move() {
+    let a = setup();
+    // The entry is written, and the key is still in its file.
+    STEPS.set(Some(2));
+    let broken = a.move_to(Place::System);
+    STEPS.set(None);
+    assert!(broken.is_err() && marker(&a.dir()).unwrap().is_none());
+    a.fake.lock().unwrap().refuses = Some(Refused::Locked);
+    assert_eq!(refused(a.move_to(Place::System)), "key_store_locked");
+    let reply = unlock(&a.dir(), &a.store).unwrap();
+    assert_eq!(reply.get("store").unwrap(), "files");
+    let next = &reply.get("next_steps").unwrap()[0]["args"];
+    assert_eq!(next[4], Place::System.name());
+    a.move_to(Place::System).unwrap();
+    a.whole(Place::System);
+    let reply = unlock(&a.dir(), &a.store).unwrap();
+    assert!(reply.get("next_steps").is_none());
+}
+
 #[test]
 fn a_store_that_does_not_give_the_key_back_keeps_no_entry() {
     for (lies, reason) in [(true, "key_store_unavailable"), (false, "key_store_locked")] {
@@ -422,6 +443,63 @@ fn a_missing_or_other_key_is_an_error_and_never_a_new_identity() {
     fake.entries.insert("entry-1".into(), key);
     drop(fake);
     a.whole(Place::System);
+}
+
+#[test]
+fn a_broken_move_without_its_key_file_keeps_the_stored_identity() {
+    let a = setup();
+    // The store has the key, but no file has been sealed yet.
+    STEPS.set(Some(2));
+    let broken = a.move_to(Place::System);
+    STEPS.set(None);
+    assert!(broken.is_err());
+    std::fs::remove_file(a.file(KEY)).unwrap();
+    for to in [Place::Files, Place::System] {
+        assert_eq!(refused(a.move_to(to)), "key_missing");
+    }
+    assert_eq!(refused(a.open()), "key_missing");
+    assert_eq!(refused(unlock(&a.dir(), &a.store)), "key_missing");
+    assert!(!a.file(KEY).exists() && a.file(MOVING).exists());
+    let stored = a.store.read("entry-1", false).unwrap().unwrap();
+    assert!(stored == write_key(&a.id).as_bytes());
+}
+
+#[test]
+fn a_sealed_home_without_its_key_file_never_gets_a_new_identity() {
+    let transfer = |a: &Setup| a.file("transfers/t-one.json");
+    for left_out in [None, Some(Setup::token_file as fn(&_) -> _), Some(transfer)] {
+        let a = setup();
+        a.move_to(Place::System).unwrap();
+        // One sealed file of either kind is enough.
+        if let Some(path) = left_out {
+            std::fs::remove_file(path(&a)).unwrap();
+        }
+        let key = std::fs::read(a.file(KEY)).unwrap();
+        std::fs::remove_file(a.file(KEY)).unwrap();
+        let before = everything(&a.dir());
+        assert_eq!(refused(a.open()), "key_missing");
+        assert_eq!(refused(status(&a.dir(), &a.store)), "key_missing");
+        assert_eq!(refused(unlock(&a.dir(), &a.store)), "key_missing");
+        for to in [Place::Files, Place::System] {
+            assert_eq!(refused(a.move_to(to)), "key_missing");
+            let started = start(&a.dir(), &a.store, to, false, "entry-2".into());
+            assert_eq!(refused(started), "key_missing");
+        }
+        assert_eq!(everything(&a.dir()), before);
+        std::fs::write(a.file(KEY), key).unwrap();
+        assert_eq!(a.open().unwrap().key().unwrap(), a.id);
+    }
+}
+
+/// The temporary file can hold the key in plain text.
+#[test]
+fn a_swap_that_fails_leaves_no_temporary_file() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join(KEY);
+    // A file cannot replace a folder.
+    std::fs::create_dir(&path).unwrap();
+    assert!(swap(&path, b"a key").is_err());
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
 }
 
 #[test]

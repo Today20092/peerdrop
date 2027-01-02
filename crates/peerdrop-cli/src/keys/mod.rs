@@ -279,10 +279,11 @@ impl Keys {
             // What worked before there was a lock still works.
             Ok((Err(TryLockError::Error(_)), _)) | Err(_) => None,
         };
+        let marker = marker(dir)?;
         if let Some(moving) = read_json::<Moving>(&dir.join(MOVING))? {
             return Err(unfinished(moving.to));
         }
-        let held = match marker(dir)? {
+        let held = match marker {
             Some(marker) => Some(Held::new(fetch(store, &marker, false)?)),
             None => None,
         };
@@ -479,12 +480,28 @@ fn damaged() -> Reply {
     Reply::fail(Exit::Failed, "io", message)
 }
 
-/// `None` if the file holds the key itself or is not there.
+/// `None` if the file holds the key itself, or is not there in a home that may
+/// get a new one. Sealed files or an unfinished move need the original key.
 fn marker(dir: &Path) -> Result<Option<Marker>> {
-    Ok(match read_key(dir)? {
-        Some(KeyFile::Marker(marker)) => Some(marker),
-        _ => None,
-    })
+    match read_key(dir)? {
+        Some(KeyFile::Marker(marker)) => return Ok(Some(marker)),
+        Some(KeyFile::Key(_)) => return Ok(None),
+        None if dir.join(MOVING).try_exists()? => {
+            let message = "the file `key` is missing after an interrupted move. Restore it before \
+                           retrying the move. No new identity is made";
+            return Err(Reply::fail(Exit::Failed, "key_missing", message));
+        }
+        None => {}
+    }
+    for path in files_in(dir, SECRETS, ".json")? {
+        if is_sealed(&std::fs::read(path)?) {
+            let message = "the file `key` is gone from this home, and files here are sealed with \
+                           the key that it held or pointed to. No new identity is made: put that \
+                           file back, or start again in a new home and pair again";
+            return Err(Reply::fail(Exit::Failed, "key_missing", message));
+        }
+    }
+    Ok(None)
 }
 
 /// The key in its file, made on first use.
@@ -517,11 +534,15 @@ fn fetch(store: &Store, marker: &Marker, ask: bool) -> Result<[u8; 32]> {
         })
 }
 
+/// The command that finishes a move.
+fn finish(to: Place) -> String {
+    format!("peerdrop keys move --to {}", to.name())
+}
+
 fn unfinished(to: Place) -> Reply {
     let message = "a `keys move` of this home did not finish. Nothing is lost: run it again, in \
                    either direction";
-    Reply::fail(Exit::Failed, "key_move_unfinished", message)
-        .next(format!("peerdrop keys move --to {}", to.name()))
+    Reply::fail(Exit::Failed, "key_move_unfinished", message).next(finish(to))
 }
 
 fn in_use(by: &str) -> Reply {
@@ -559,13 +580,20 @@ fn alone(dir: &Path) -> Result<[File; 2]> {
 /// were read back.
 fn swap(path: &Path, bytes: &[u8]) -> Result<()> {
     let temporary = path.with_extension(format!("{}.tmp", peerdrop::token::new_id()));
-    write_new(&temporary, bytes)?;
-    if std::fs::read(&temporary)? != bytes {
-        let differs = "a file did not read back as it was written";
-        return Err(io::Error::other(differs).into());
-    }
+    // It can hold the key in plain text.
+    let discard = |_: &io::Error| {
+        let _ = std::fs::remove_file(&temporary);
+    };
+    let written = write_new(&temporary, bytes).and_then(|()| {
+        if std::fs::read(&temporary)? != bytes {
+            let differs = "a file did not read back as it was written";
+            return Err(io::Error::other(differs));
+        }
+        Ok(())
+    });
+    written.inspect_err(discard)?;
     step()?;
-    std::fs::rename(&temporary, path)?;
+    std::fs::rename(&temporary, path).inspect_err(discard)?;
     // The new name has to last too: what comes next may delete another copy.
     #[cfg(windows)]
     File::options().write(true).open(path)?.sync_all()?;
@@ -702,7 +730,7 @@ fn relocate(dir: &Path, store: &Store, to: Place, entry: String) -> Result<Moved
         Ok(Moved { files, kept })
     };
     done().map_err(|error| match dir.join(MOVING).exists() {
-        true => error.next(format!("peerdrop keys move --to {}", to.name())),
+        true => error.next(finish(to)),
         false => error,
     })
 }
@@ -799,12 +827,20 @@ fn start(dir: &Path, store: &Store, to: Place, accepted: bool, entry: String) ->
 
 fn unlock(dir: &Path, store: &Store) -> Result<Reply> {
     let marker = marker(dir)?;
-    store.unlock(marker.as_ref().map_or("", |marker| &marker.entry))?;
+    // Until a move has made the marker, only its note names the entry.
+    let moving = read_json::<Moving>(&dir.join(MOVING))?;
+    let entry = marker.as_ref().map(|marker| &marker.entry);
+    let entry = entry.or(moving.as_ref().map(|moving| &moving.entry));
+    store.unlock(entry.map_or("", String::as_str))?;
     if let Some(marker) = &marker {
         // The Keychain asks for each program too.
         fetch(store, marker, true)?;
     }
-    Ok(placed(marker.as_ref()))
+    let reply = placed(marker.as_ref());
+    Ok(match moving {
+        Some(moving) => reply.next(finish(moving.to)),
+        None => reply,
+    })
 }
 
 #[cfg(test)]
