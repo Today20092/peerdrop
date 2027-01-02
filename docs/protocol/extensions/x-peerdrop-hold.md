@@ -262,12 +262,13 @@ They are an example. Without them the library keeps to the numbers of §11.11.
 | --- | --- | --- | --- |
 | All together | 200, so 400 placements in the room | 1 GB | – |
 | One sender | 20 | 51 MB | – |
-| One address | 20 | 51 MB | 100 MB |
+| One address | 20 | 51 MB | 102 MB |
 | Everybody over a relay or from an unknown address | 40 | 200 MB | 400 MB |
 
 - **25 MB for one file, and 48 hours:** the app checks these when H asks it. It compares with the sealed
   size of a 25 MB file, 25,000,384 bytes, so that a file of exactly 25 MB fits.
-- **51 MB and not 50:** two such files need 50,000,768 bytes.
+- **51 MB and not 50:** two such files need 50,000,768 bytes. For the same reason 102 MB in a
+  day, for four of them.
 - **The fair share is on.** Past half of the room, a sender with a file here gets no second one, and a
   whole network counts as one address.
 - **To keep room for the senders that H knows,** the app sets the bytes for strangers below the bytes of the room.

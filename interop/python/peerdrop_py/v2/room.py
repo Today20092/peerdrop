@@ -188,7 +188,7 @@ class PerAddress:
 
 class PerDay:
     """The bytes that each address reserved in its day. A table of fixed size too. It forgets a day that is
-    over first, and then the address with the fewest bytes."""
+    over first, and then the address with the fewest bytes. Never RELAYED."""
 
     def __init__(self):
         self.days = {}  # address -> [when its day started, bytes since]
@@ -206,7 +206,8 @@ class PerDay:
         if not day or not self._runs(day, now):
             self.days.pop(address, None)
             if len(self.days) >= ADDRESSES:
-                del self.days[min(self.days, key=lambda a: (self._runs(self.days[a], now), self.days[a][1]))]
+                others = self.days.keys() - {RELAYED}  # one address must not clear what all of those used
+                del self.days[min(others, key=lambda a: (self._runs(self.days[a], now), self.days[a][1]))]
             day = self.days[address] = [now, 0]
         day[1] += size
 

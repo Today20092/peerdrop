@@ -84,7 +84,7 @@ pub struct HoldRoom {
 /// strangers.sender_bytes = Some(51 * MB);
 /// strangers.address_placements = 20;
 /// strangers.address_bytes = Some(51 * MB);
-/// strangers.address_bytes_per_day = Some(100 * MB);
+/// strangers.address_bytes_per_day = Some(102 * MB);
 /// strangers.unknown_placements = 40;
 /// strangers.unknown_bytes = Some(200 * MB);
 /// strangers.unknown_bytes_per_day = Some(400 * MB);
@@ -1299,6 +1299,47 @@ mod tests {
         seen.charge(other(5000), 1, NOW + DAY_MS);
         assert!(!seen.day.contains_key(&busy));
         assert_eq!(seen.day.len(), ADDRESSES);
+    }
+
+    #[test]
+    fn a_full_table_of_days_never_forgets_the_entry_of_all_unknown_addresses() {
+        let mut seen = Strangers::default();
+        seen.charge(None, 1, NOW);
+        for n in 0..ADDRESSES as u32 + 5 {
+            let other = IpAddr::from((0x0a00_0000 + n).to_be_bytes());
+            seen.charge(Some(other), 2, NOW);
+        }
+        assert_eq!(seen.day.len(), ADDRESSES);
+        assert_eq!(seen.day.get(&None), Some(&(NOW, 1)));
+    }
+
+    #[test]
+    fn a_clock_that_was_set_back_starts_another_day() {
+        let state = limited(|r| r.strangers.address_bytes_per_day = Some(100));
+        let from = ip("192.0.2.1");
+        assert_eq!(ask(&state, &reserve(10, "a"), from, NOW), RESERVED);
+        assert_eq!(ask(&state, &reserve(11, "a"), from, NOW), FULL);
+        assert_eq!(ask(&state, &reserve(11, "a"), from, NOW - 1), RESERVED);
+        assert_eq!(ask(&state, &reserve(12, "a"), from, NOW - 1), FULL);
+    }
+
+    #[test]
+    fn an_ipv4_address_in_an_ipv6_one_has_the_limits_of_the_ipv4_address() {
+        let state = limited(|r| r.strangers.address_bytes = Some(100));
+        let (plain, mapped) = (ip("192.0.2.1"), ip("::ffff:192.0.2.1"));
+        assert_eq!(ask(&state, &reserve(10, "a"), plain, NOW), RESERVED);
+        assert_eq!(ask(&state, &reserve(11, "a"), mapped, NOW), FULL);
+    }
+
+    #[test]
+    fn a_bad_signature_over_a_limit_of_the_app_is_not_read() {
+        let state = limited(|r| r.strangers.address_bytes = Some(100));
+        let from = ip("192.0.2.1");
+        let mut bad = reserve(11, "a");
+        bad.permission.as_mut().unwrap().sig = "no signature".into();
+        assert_eq!(ask(&state, &bad, from, NOW), DENIED);
+        assert_eq!(ask(&state, &reserve(10, "a"), from, NOW), RESERVED);
+        assert_eq!(ask(&state, &bad, from, NOW), FULL);
     }
 
     #[test]

@@ -1911,12 +1911,12 @@ The first two rows count every placement that the holder still has, not only res
 
 - All bytes are those of the sealed files. A file fits if the sum with it is at most the limit.
 - A limit for one address doesn't hold for the unknown address, which has its own.
-- **A day's bytes are never given back**, neither when a placement is stopped nor when its reservation ends unused. They are counted in the same step as the reservation (check 6), so a request that gets `full` or `denied` adds nothing, and neither does a repeat that gets the state of its placement. They don't count the bytes that an interrupted upload sends again, for which the retry budget of the placement holds.
-- The day's bytes are in memory only too, in a table of fixed size. It forgets a day that is over first, and then the address with the fewest bytes. **They start again at zero with the holder's process**, and each process on one store has its own. The limits in all and for one sender come from the stored placements, so a restart changes nothing about them.
+- **A day's bytes are never given back**, neither when a placement is stopped nor when its reservation ends unused. They are counted in the same step as the reservation (check 6), so a request that gets `full` or `denied` adds nothing, and neither does a repeat that gets the state of its placement. They don't count the bytes that an interrupted upload sends again, for which the retry budget of the placement holds. Because reserved bytes count for the 24 hours even when the placement is stopped, a few senders can use up the day's bytes of the unknown address, and so of all senders that share it.
+- The day's bytes are in memory only too, in a table of fixed size. It forgets a day that is over first, and then the address with the fewest bytes. It never forgets the entry of the unknown address. **They start again at zero with the holder's process**, and each process on one store has its own. The limits in all and for one sender come from the stored placements, so a restart changes nothing about them.
 - **The fair share** holds while unknown senders have, without the new placement, more than half of their bytes, or more than half of their placements in all. Then a sender that has a placement gets no other one, and the limits for one address, also those for a day, count a whole network as one address: an IPv4 one by its first 24 bits, an IPv6 one by its first 48. It changes nothing for the unknown address.
 - Limits that become lower end no placement. They hold for the next request.
 
-Over any of these limits the reply is `full`, like for a holder without room. It never says which limit it was, or how much is taken or left.
+Over any of these limits the reply is `full`, like for a holder without room. It doesn't name the limit. Repeated requests of different sizes can still show what fits at that time.
 
 **One person can fill the places for unknown senders**, with keys and addresses made for it. The limits protect the holder's disk and the room of the senders that it knows. They don't protect unknown senders from each other.
 

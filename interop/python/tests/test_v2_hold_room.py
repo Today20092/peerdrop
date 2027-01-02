@@ -181,6 +181,35 @@ def test_a_full_table_of_days_keeps_the_address_with_the_most_bytes():
     assert len(day.days) == room.ADDRESSES and "busy" not in day.days
 
 
+def test_a_full_table_of_days_never_forgets_the_entry_of_all_unknown_addresses():
+    day = PerDay()
+    day.charge(room.RELAYED, 1, NOW)
+    for n in range(room.ADDRESSES + 5):
+        day.charge(f"other {n}", 2, NOW)
+    assert len(day.days) == room.ADDRESSES and day.days[room.RELAYED] == [NOW, 1]
+
+
+def test_a_clock_that_was_set_back_starts_another_day(tmp_path):
+    kept = limited(tmp_path, address_bytes_per_day=100)
+    asked = [(10, NOW), (11, NOW), (11, NOW - 1), (12, NOW - 1)]
+    assert [ask(kept, reserve(peer_id(n)), now=at) for n, at in asked] == ["reserved", "full", "reserved", "full"]
+
+
+def test_an_ipv4_address_in_an_ipv6_one_has_the_limits_of_the_ipv4_address(tmp_path):
+    kept = limited(tmp_path, address_bytes=100)
+    assert ask(kept, reserve(peer_id(10)), room.address_in("192.0.2.1:1")) == "reserved"
+    assert ask(kept, reserve(peer_id(11)), room.address_in("[::ffff:192.0.2.1]:1")) == "full"
+
+
+def test_a_bad_signature_over_a_limit_of_the_app_is_not_read(tmp_path):
+    kept = limited(tmp_path, address_bytes=100)
+    bad = reserve(peer_id(11))
+    bad["permission"] = bad["permission"] | {"sig": "0" * 128}
+    assert ask(kept, bad) == "denied"
+    assert ask(kept, reserve(peer_id(10))) == "reserved"
+    assert ask(kept, bad) == "full"
+
+
 def test_old_and_new_readers_share_the_same_room_totals(tmp_path):
     kept = limited(tmp_path, sender_bytes=300)
     record = kept._read("room")
