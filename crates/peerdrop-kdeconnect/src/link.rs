@@ -1,6 +1,6 @@
 //! One connection: who speaks first, TLS, and who it turns out to be.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,6 +27,8 @@ pub(crate) struct Linked {
     pub seen: Seen,
     /// Its public key, for the code.
     pub key: Vec<u8>,
+    /// This device's own address on it.
+    pub at: IpAddr,
     pub slot: Slot,
     pub wire: Wire,
 }
@@ -102,6 +104,7 @@ async fn meet(
     let cert = cert.and_then(|certs| certs.first());
     let cert = cert.ok_or(Error::Unreadable)?;
     let (fingerprint, key) = (tls::fingerprint_of(cert), tls::public_key_of(cert)?);
+    let at = stream.get_ref().0.local_addr().map_err(lost)?.ip();
     let id = local.shared.identity.device_id();
     let saved = host.paired(&claim.id);
     if claim.id == id || saved.as_ref().is_some_and(|saved| *saved != fingerprint) {
@@ -126,6 +129,7 @@ async fn meet(
             paired: saved.is_some(),
         },
         key,
+        at,
         slot,
         wire: Wire {
             stream: Box::new(stream),
@@ -135,7 +139,7 @@ async fn meet(
 }
 
 impl Wire {
-    /// Passes on what is about pairing and drops the rest, until the other side
+    /// Passes on what is about pairing and files, and drops the rest, until the other side
     /// is gone, breaks a rule, or `out` is closed and empty.
     pub(crate) async fn run(
         mut self,
@@ -150,7 +154,7 @@ impl Wire {
                 line = self.lines.next(stream, LINE) => {
                     let Ok(Some(line)) = line else { return };
                     let Ok(packet) = Packet::read(&line) else { return };
-                    if packet.kind == wire::PAIR {
+                    if [wire::PAIR, wire::SHARE].contains(&&*packet.kind) {
                         let _ = heard.send((id.to_owned(), number, packet)).await;
                     }
                 }

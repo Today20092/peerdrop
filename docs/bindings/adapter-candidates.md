@@ -3,8 +3,8 @@
 Try these two next:
 
 1. **KDE Connect.** Being built ([#564](https://github.com/Today20092/peerdrop/issues/564)) as
-   [`peerdrop-kdeconnect`](../../crates/peerdrop-kdeconnect/README.md), which pairs so far. It is on
-   Linux desktops and Android. The trial exchanged files both ways with the Linux and Android apps.
+   [`peerdrop-kdeconnect`](../../crates/peerdrop-kdeconnect/README.md), which pairs
+   and exchanges files. The command does not use it yet. It is on Linux desktops and Android. The trial exchanged files both ways with the Linux and Android apps.
 2. **Quick Share.** It reaches the most people, as Android has it built in. [The trial](../../interop/quickshare/README.md)
    exchanged files both ways with one Samsung phone. Next: a phone of another make, because the
    protocol is reverse-engineered and Google can change it.

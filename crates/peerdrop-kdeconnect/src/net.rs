@@ -1,6 +1,6 @@
 //! Ports, and announcements by UDP broadcast.
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use tokio::net::{TcpListener, UdpSocket};
 
@@ -18,6 +18,18 @@ pub(crate) async fn listen(local: &KdeConnect) -> std::io::Result<TcpListener> {
     let mut last = std::io::ErrorKind::AddrInUse.into();
     for port in PORTS {
         match TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await {
+            Ok(listener) => return Ok(listener),
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
+}
+
+/// A port for one file, at the address of this device that the other one knows.
+pub(crate) async fn payload(local: &KdeConnect, at: IpAddr) -> std::io::Result<TcpListener> {
+    let mut last = std::io::ErrorKind::AddrInUse.into();
+    for port in local.net.payload.clone() {
+        match TcpListener::bind((at, port)).await {
             Ok(listener) => return Ok(listener),
             Err(error) => last = error,
         }
