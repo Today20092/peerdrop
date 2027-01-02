@@ -64,6 +64,7 @@ pub(crate) async fn serve(
             let (number, nearby) = (serving.number.take(), serving.nearby.clone());
             let mut hub = Hub::new(conn, me.into(), negotiated, route.clone(), false);
             (hub.number, hub.slot) = (number, slot.share());
+            hub.applies = host.metadata();
             if host.keeps(&hub.negotiated.peer().to_string()) {
                 hub.slot.keep();
             }
@@ -311,6 +312,8 @@ fn report(peer: String, offer: &Offer, results: &[ItemResult]) -> ReceiveReport 
         cancelled: false,
         error: None,
         path: None,
+        executables: 0,
+        exec_dropped: 0,
     }
 }
 
@@ -1015,6 +1018,17 @@ impl Serving<'_> {
         };
         let (outcome, path) = unless(&cancel, over, &canceller, running).await;
         drop(take);
+        let marked = offer.items.iter().filter(|item| {
+            let saved = outcome.results.get(&item.id);
+            // One that is only proved came in an earlier attempt.
+            let new = here.prove.iter().all(|(proved, _)| proved.id != item.id);
+            new && item.exec == Some(true) && saved.is_some_and(ItemResult::arrived)
+        });
+        let marked = marked.count();
+        let (executables, exec_dropped) = match applies.exec {
+            true => (marked, 0),
+            false => (0, marked),
+        };
         // Saved, remembered, then told (§9.3).
         let results = here.results(offer, outcome.results);
         let written = journal.close(&results);
@@ -1026,6 +1040,8 @@ impl Serving<'_> {
                 cancelled: outcome.cancelled,
                 error: lost.clone(),
                 path,
+                executables,
+                exec_dropped,
                 ..report(peer, offer, &results)
             });
         }

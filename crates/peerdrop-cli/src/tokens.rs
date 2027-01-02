@@ -5,11 +5,13 @@ use std::time::Duration;
 
 use peerdrop::link::{Link, Mode};
 use peerdrop::token::{Grant, Policy, Token};
+use peerdrop::v2::capability::X_EXEC_MODE;
 use serde_json::{Value, json};
 
 use crate::home::{Home, now_ms, write_secret};
 use crate::links::{RELAY_LEFT_OUT, write_link};
 use crate::reply::{Exit, Reply, Result, unreadable};
+use crate::transfer::Protocol;
 
 #[derive(Debug, clap::Subcommand)]
 pub enum TokenCommand {
@@ -54,6 +56,11 @@ pub struct CreateArgs {
     /// Ask before each transfer; see `pending`
     #[arg(long, conflicts_with = "share")]
     pub ask: bool,
+    /// Let files keep their execute bit, so that a script of the holder can run
+    /// here. `serve` needs this option too, and so does the sender. An
+    /// experiment (x-exec-mode), not on Windows
+    #[arg(long, conflicts_with = "share")]
+    pub experimental_exec: bool,
     /// When it stops working, for example 30m, 24h or 7d. `never` is allowed
     #[arg(long, default_value = "24h", value_parser = expiry, value_name = "TIME")]
     pub expires: Expiry,
@@ -77,7 +84,7 @@ pub struct CreateArgs {
     /// The PeerDrop version of the link: 1 for a program that cannot read links
     /// of version 2
     #[arg(long, default_value = "2", value_parser = crate::transfer::protocol())]
-    pub protocol: crate::transfer::Protocol,
+    pub protocol: Protocol,
     /// A note for yourself
     #[arg(long)]
     pub label: Option<String>,
@@ -143,6 +150,14 @@ pub fn run(home: &Home, command: TokenCommand) -> Result<Reply> {
 }
 
 fn create(home: &Home, args: CreateArgs) -> Result<Reply> {
+    let exec = crate::network::Exec {
+        experimental_exec: args.experimental_exec,
+    };
+    let exec = exec.on()?;
+    if exec && args.protocol != Protocol::V2 {
+        let message = "--experimental-exec needs PeerDrop 2";
+        return Err(Reply::fail(Exit::Usage, "usage", message));
+    }
     if let Some(text) = &args.text {
         // Says now what it would say at the first fetch.
         peerdrop::from_text(text)
@@ -166,6 +181,9 @@ fn create(home: &Home, args: CreateArgs) -> Result<Reply> {
     };
     let mut token = Token::new(grant, policy);
     token.label = args.label;
+    if exec {
+        token.experiments.push(X_EXEC_MODE.into());
+    }
     token.max_uses = args.uses;
     token.max_total_bytes = args.max_total_bytes;
     token.allowed_peer = args.peer;
@@ -222,6 +240,9 @@ fn describe(token: &Token) -> Value {
     };
     if token.policy == Policy::Ask {
         line["asks"] = true.into();
+    }
+    if token.experiments.iter().any(|name| name == X_EXEC_MODE) {
+        line["allows_exec"] = true.into();
     }
     if let Some(label) = &token.label {
         line["label"] = label.clone().into();

@@ -897,6 +897,9 @@ impl Hub {
             cancelled: outcome.cancelled,
             error: lost.clone(),
             path,
+            // The sealed description has no field for it (§11.11).
+            executables: 0,
+            exec_dropped: 0,
         });
         if let Some(error) = lost {
             return Err(error);

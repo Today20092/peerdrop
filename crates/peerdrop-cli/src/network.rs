@@ -5,7 +5,8 @@ use std::path::PathBuf;
 
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use peerdrop::v2::RoutePolicy;
-use peerdrop::{Lookup, Node, NodeOptions, Private};
+use peerdrop::v2::capability::X_EXEC_MODE;
+use peerdrop::{Folder, Lookup, Node, NodeOptions, Private};
 use serde::de::IntoDeserializer;
 use serde::de::value::Error as ValueError;
 use serde::{Deserialize, Serialize};
@@ -35,6 +36,27 @@ pub struct Ranges {
     /// previous copy can request changed ranges. May delay the first byte
     #[arg(long)]
     pub experimental_ranges: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct Exec {
+    /// Keep the execute bit of files, so that a script can run where it
+    /// arrives. An experiment (x-exec-mode): both sides need this option, and
+    /// neither can be on Windows. Without it on the other side, the files
+    /// arrive without the bit
+    #[arg(long)]
+    pub experimental_exec: bool,
+}
+
+impl Exec {
+    /// Whether it was asked for. An error where the system has no execute bits.
+    pub fn on(&self) -> Result<bool> {
+        if self.experimental_exec && !Folder::metadata().contains(&X_EXEC_MODE) {
+            let message = "this system has no execute bits, so leave --experimental-exec out";
+            return Err(Reply::fail(Exit::Usage, "usage", message));
+        }
+        Ok(self.experimental_exec)
+    }
 }
 
 /// Where a transfer may go.

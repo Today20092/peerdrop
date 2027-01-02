@@ -114,6 +114,12 @@ pub struct ReceiveReport {
     pub error: Option<Error>,
     /// The way the connection took, at last.
     pub path: Option<ActivePath>,
+    /// How many files this attempt saved that their sender marked as ones to
+    /// run, where the destination was told so (v2 §11.4).
+    pub executables: usize,
+    /// How many it saved without that mark: what let the sender in, such as a
+    /// token, did not allow it.
+    pub exec_dropped: usize,
 }
 
 impl ReceiveReport {
@@ -132,6 +138,8 @@ impl ReceiveReport {
             cancelled: false,
             error: None,
             path: None,
+            executables: 0,
+            exec_dropped: 0,
         }
     }
 

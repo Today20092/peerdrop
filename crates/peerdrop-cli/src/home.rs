@@ -72,6 +72,9 @@ pub struct Record {
     /// Receiver consent to reuse a previous copy from this peer.
     #[serde(default)]
     pub reuse: bool,
+    /// Keep execute bits, with a peer that does too.
+    #[serde(default)]
+    pub exec: bool,
     /// Prepare digests even before the first v2 send.
     #[serde(default)]
     pub ranges: bool,
@@ -120,6 +123,11 @@ impl Record {
     }
 }
 
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde asks for a reference
+fn none(count: &usize) -> bool {
+    *count == 0
+}
+
 fn version_1() -> Protocol {
     Protocol::V1
 }
@@ -165,6 +173,9 @@ pub struct Pending {
     pub claims: String,
     pub items: usize,
     pub bytes: Option<u64>,
+    /// How many of the files will be able to run.
+    #[serde(default, skip_serializing_if = "none")]
+    pub executables: usize,
     /// The first names, as the sender gave them.
     pub names: Vec<String>,
     pub into: String,

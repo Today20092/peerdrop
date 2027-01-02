@@ -16,6 +16,7 @@
         "--dry-run": {},
         "--experimental-code CODE_FILE": {},
         "--experimental-compress": {},
+        "--experimental-exec": {},
         "--experimental-lan-tcp": {},
         "--experimental-ranges": {},
         "--experimental-volunteer-relays": {},
@@ -86,6 +87,7 @@
         "--ca FILE": {},
         "--dry-run": {},
         "--experimental-compress": {},
+        "--experimental-exec": {},
         "--experimental-lan-tcp": {},
         "--experimental-reuse": {},
         "--experimental-volunteer-relays": {},
@@ -121,6 +123,7 @@
       "returns": [
         "bytes",
         "entries",
+        "executables",
         "into",
         "items",
         "path",
@@ -178,6 +181,7 @@
         }
       },
       "returns": [
+        "executables",
         "into",
         "items",
         "last_problem",
@@ -265,6 +269,7 @@
         "--ca FILE": {},
         "--experimental-code": {},
         "--experimental-compress": {},
+        "--experimental-exec": {},
         "--experimental-grants": {},
         "--experimental-lan-tcp": {},
         "--experimental-ranges": {},
@@ -300,6 +305,7 @@
         "can_select",
         "claims",
         "code",
+        "executables",
         "expires_in_s",
         "grants",
         "into",
@@ -361,6 +367,7 @@
       "events": null,
       "options": {
         "--ask": {},
+        "--experimental-exec": {},
         "--expires TIME": {
           "default": "24h"
         },
@@ -385,6 +392,7 @@
       },
       "returns": [
         "allows",
+        "allows_exec",
         "asks",
         "expires_ms",
         "first_peer",
@@ -1285,6 +1293,8 @@
   "warning_reasons": [
     "earlier_unfinished",
     "entry_kept",
+    "exec_dropped",
+    "exec_not_sent",
     "first_contact",
     "grant_receiver_unknown",
     "grant_settings_lost",

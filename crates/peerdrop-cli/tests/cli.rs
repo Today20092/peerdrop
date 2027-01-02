@@ -5635,3 +5635,247 @@ fn the_loopback_switch_refuses_what_it_cannot_hold() {
         );
     }
 }
+
+/// A system without execute bits cannot keep the promise of the option.
+#[cfg(windows)]
+#[test]
+fn a_system_without_execute_bits_refuses_the_option_everywhere() {
+    let a = Machine::new();
+    std::fs::write(a.path("x.link"), "not read").unwrap();
+    for args in [
+        &["serve", "--experimental-exec"][..],
+        &["send", "x", "--to", "x.link", "--experimental-exec"],
+        &[
+            "fetch",
+            "--from",
+            "x.link",
+            "--into",
+            "got",
+            "--experimental-exec",
+        ],
+        &[
+            "token",
+            "create",
+            "--into",
+            "in",
+            "--link-file",
+            "new.link",
+            "--experimental-exec",
+        ],
+    ] {
+        let (code, reply) = a.run(args);
+        assert_eq!((code, &reply["reason"]), (2, &json!("usage")), "{reply}");
+        let message = reply["message"].as_str().unwrap();
+        assert!(message.contains("no execute bits"), "{reply}");
+    }
+    assert!(!a.path("new.link").exists() && !a.path("in").exists());
+}
+
+/// `--experimental-exec` (v2 §11.4), in both directions and every way in.
+#[cfg(unix)]
+mod execute_bits {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    const EXEC: &str = "--experimental-exec";
+
+    fn mode(path: PathBuf) -> u32 {
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
+    }
+
+    fn script(machine: &Machine, name: &str, mode: u32) {
+        std::fs::write(machine.path(name), "#!/bin/sh\necho it runs\n").unwrap();
+        std::fs::set_permissions(machine.path(name), PermissionsExt::from_mode(mode)).unwrap();
+    }
+
+    fn runs(path: PathBuf) {
+        let output = Command::new(path).output().unwrap();
+        assert_eq!(output.stdout, b"it runs\n");
+    }
+
+    fn warned(reply: &Value, reason: &str) -> Option<u64> {
+        let all = reply["warnings"].as_array();
+        let found = all.into_iter().flatten().find(|w| w["reason"] == reason)?;
+        found["count"].as_u64()
+    }
+
+    fn send(b: &Machine, what: &[&str]) -> Value {
+        let how = ["--to", "peer.link", "--local", "--protocol", "2"];
+        let (code, reply) = b.run(&[&["send"], what, &how].concat());
+        assert_eq!(code, 0, "{reply}");
+        reply
+    }
+
+    fn fetch(b: &Machine, into: &str, more: &[&str]) -> Value {
+        let how = ["fetch", "--from", "peer.link", "--local", "--into", into];
+        let (code, reply) = b.run(&[&how[..], more].concat());
+        assert_eq!(code, 0, "{reply}");
+        reply
+    }
+
+    #[test]
+    fn a_token_has_to_name_it_and_serve_has_to_turn_it_on() {
+        let (a, b) = (Machine::new(), Machine::new());
+        script(&b, "run.sh", 0o755);
+        {
+            let mut serve = a.serve(&[EXEC]);
+            let plain = link(&a, &b, &["--into", "plain"]);
+            assert_eq!(plain["allows_exec"], Value::Null);
+            let sent = send(&b, &["run.sh", EXEC]);
+            assert_eq!(sent["warnings"], Value::Null, "{sent}");
+            let received = serve.until("received");
+            assert_eq!(warned(&received, "exec_dropped"), Some(1), "{received}");
+            assert_eq!(received["executables"], Value::Null);
+            assert_eq!(mode(a.path("plain/run.sh")) & 0o111, 0);
+
+            let named = link(&a, &b, &["--into", "named", EXEC]);
+            assert_eq!(named["allows_exec"], true);
+            let all = a.run(&["token", "list"]).1;
+            let allow = all["tokens"].as_array().unwrap().iter();
+            assert_eq!(allow.filter(|t| t["allows_exec"] == true).count(), 1);
+            send(&b, &["run.sh", EXEC]);
+            let received = serve.until("received");
+            assert_eq!(received["executables"], 1, "{received}");
+            assert_eq!(received["warnings"], Value::Null, "{received}");
+            runs(a.path("named/run.sh"));
+
+            // A sender who did not ask for it sends no bit.
+            link(&a, &b, &["--into", "unasked", EXEC]);
+            let sent = send(&b, &["run.sh"]);
+            assert_eq!(sent["warnings"], Value::Null, "{sent}");
+            assert_eq!(mode(a.path("unasked/run.sh")) & 0o111, 0);
+        }
+        let mut serve = a.serve(&[]);
+        link(&a, &b, &["--into", "off", EXEC]);
+        let sent = send(&b, &["run.sh", EXEC]);
+        assert_eq!(warned(&sent, "exec_not_sent"), Some(1), "{sent}");
+        let received = serve.until("received");
+        assert_eq!(received["warnings"], Value::Null, "{received}");
+        assert_eq!(mode(a.path("off/run.sh")) & 0o111, 0);
+    }
+
+    #[test]
+    fn the_person_sees_how_many_files_will_run_also_on_a_later_page() {
+        let (a, b) = (Machine::new(), Machine::new());
+        let mut serve = a.serve(&[EXEC]);
+        std::fs::create_dir(b.path("many")).unwrap();
+        // One more than a page of an offer holds. An offer goes by the ids of
+        // its items, and the id of this name is the last of them.
+        for i in 0..10_001 {
+            std::fs::write(b.path(&format!("many/f{i:05}")), "").unwrap();
+        }
+        let last = "many/f09475";
+        script(&b, last, 0o755);
+        link(&a, &b, &["--into", "in", "--ask", EXEC]);
+        let sending = b
+            .command(&["send", "many", "--to", "peer.link", "--local", EXEC])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let asked = serve.until("asked");
+        assert_eq!(asked["executables"], 1, "{asked}");
+        let pending = a.run(&["pending"]).1;
+        assert_eq!(pending["pending"][0]["executables"], 1, "{pending}");
+        let id = asked["id"].as_str().unwrap();
+        let page = a.run(&["pending", "--id", id, "--offset", "10000"]).1;
+        assert_eq!(page["entries"][0]["path"], last, "{page}");
+        assert_eq!(page["entries"][0]["executable"], true, "{page}");
+        let first = a.run(&["pending", "--id", id]).1;
+        assert_eq!(first["entries"][0]["executable"], Value::Null, "{first}");
+        let chosen = ["--item=many/f00000", "--item=many/f09475"];
+        let (code, reply) = a.run(&[&["approve", id], &chosen[..]].concat());
+        assert_eq!(code, 0, "{reply}");
+        let received = serve.until("received");
+        assert_eq!(received["executables"], 1, "{received}");
+        runs(a.path("in/many/f09475"));
+        assert_eq!(mode(a.path("in/many/f00000")) & 0o111, 0);
+        ended(&sending.wait_with_output().unwrap());
+    }
+
+    #[test]
+    fn who_fetches_decides_and_a_retry_remembers_it() {
+        let (a, b) = (Machine::new(), Machine::new());
+        let mut serve = a.serve(&[EXEC]);
+        script(&a, "run.sh", 0o755);
+        link(&a, &b, &["--share", "run.sh"]);
+        let plain = fetch(&b, "plain", &[]);
+        assert_eq!(plain["executables"], Value::Null, "{plain}");
+        assert_eq!(mode(b.path("plain/run.sh")) & 0o111, 0);
+        let shared = serve.until("shared");
+        assert_eq!(warned(&shared, "exec_not_sent"), Some(1), "{shared}");
+
+        let kept = fetch(&b, "kept", &[EXEC]);
+        assert_eq!(kept["executables"], 1, "{kept}");
+        assert_eq!(serve.until("shared")["warnings"], Value::Null);
+        runs(b.path("kept/run.sh"));
+
+        fetch(&b, "later", &[EXEC, "--dry-run", "--id", "job"]);
+        let (code, later) = b.run(&["retry", "job"]);
+        assert_eq!((code, &later["executables"]), (0, &json!(1)), "{later}");
+        runs(b.path("later/run.sh"));
+
+        link(&a, &b, &["--into", "in", EXEC]);
+        script(&b, "mine.sh", 0o755);
+        send(&b, &["mine.sh", EXEC, "--dry-run", "--id", "put"]);
+        let (code, put) = b.run(&["retry", "put"]);
+        assert_eq!(code, 0, "{put}");
+        runs(a.path("in/mine.sh"));
+    }
+
+    /// The umask of the receiver rules, and setuid and setgid never come.
+    #[test]
+    fn the_read_bits_here_limit_who_may_run_it() {
+        let (a, b) = (Machine::new(), Machine::new());
+        let masked = |machine: &Machine, args: &[&str]| {
+            let inner = machine.command(args);
+            let mut outer = Command::new("sh");
+            outer.args(["-c", "umask 077; exec \"$0\" \"$@\""]);
+            outer.arg(inner.get_program()).args(inner.get_args());
+            outer.current_dir(machine.0.path());
+            outer.env("PEERDROP_HOME", machine.path("home"));
+            outer
+        };
+        let args = ["serve", "--local", EXEC];
+        let mut serve = Serve::of(masked(&a, &args), &args);
+        serve.until("ready");
+        script(&b, "run.sh", 0o6755);
+        link(&a, &b, &["--into", "in", EXEC]);
+        send(&b, &["run.sh", EXEC]);
+        assert_eq!(mode(a.path("in/run.sh")), 0o700);
+
+        script(&a, "share.sh", 0o6755);
+        link(&a, &b, &["--share", "share.sh"]);
+        let args = [
+            "fetch",
+            "--from",
+            "peer.link",
+            "--local",
+            "--into",
+            "got",
+            EXEC,
+        ];
+        let (code, got) = ended(&masked(&b, &args).output().unwrap());
+        assert_eq!(code, 0, "{got}");
+        assert_eq!(mode(b.path("got/share.sh")), 0o700);
+    }
+
+    #[test]
+    fn a_paired_device_sends_it_after_a_yes() {
+        let (a, b) = (Machine::new(), Machine::new());
+        let (a_id, _) = pair(&a, &b);
+        let mut serve = a.serve(&["--inbox", "inbox", EXEC]);
+        script(&b, "run.sh", 0o755);
+        let sending = b
+            .command(&["send", "run.sh", "--to", &a_id, "--local", EXEC])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let asked = serve.until("asked");
+        assert_eq!(asked["paired"], "laptop", "{asked}");
+        assert_eq!(asked["executables"], 1, "{asked}");
+        a.run(&["approve", asked["id"].as_str().unwrap()]);
+        let (code, reply) = ended(&sending.wait_with_output().unwrap());
+        assert_eq!(code, 0, "{reply}");
+        runs(a.path("inbox/run.sh"));
+    }
+}
