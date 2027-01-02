@@ -48,6 +48,18 @@ def test_browser_check_uses_the_headless_shell(monkeypatch, error, ci, passed, s
     assert ("browser tests" in ran) == (not error)
 
 
+def test_a_panic_on_purpose_does_not_hide_the_one_that_failed_the_test():
+    wanted = [line for n in range(30) for line in (f"thread 'w' ({n}) panicked at common.rs:1:", "as the test wants")]
+    failed = [
+        "thread 'w' (7) panicked at test.rs:2:",
+        "this is why",
+        "thread 'w' (8) panicked at folder.rs:3:",
+        "cancelled",
+    ]
+    told = check.told([*wanted, *failed, *["    PASS [   0.1s] other"] * 100])
+    assert "this is why" in told and len(told) < 90
+
+
 @pytest.mark.parametrize("failing", ["build cli", "build examples"])
 def test_a_failed_build_fails_the_rust_steps_without_the_live_exchange(monkeypatch, failing):
     ran = steps(monkeypatch, failing)
