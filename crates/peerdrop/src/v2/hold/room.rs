@@ -1408,10 +1408,12 @@ mod tests {
     #[test]
     fn two_hundred_small_files_fit_and_one_more_does_not() {
         let state = State::new(Memory::default());
-        let mut strangers = StrangerLimits::default();
-        strangers.placements = 200;
-        strangers.sender_placements = 20;
-        strangers.address_placements = 20;
+        let strangers = StrangerLimits {
+            placements: 200,
+            sender_placements: 20,
+            address_placements: 20,
+            ..StrangerLimits::default()
+        };
         let room = HoldRoom {
             max_bytes: 1_000_000_000,
             max_placements: 400,
