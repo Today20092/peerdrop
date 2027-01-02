@@ -112,9 +112,12 @@ async def strangers(tmp_path, host, count=MOST, *, in_order=False):
     """Connections that say nothing."""
     peers = [await Peer.open(tmp_path / f"stranger-{n}") for n in range(count)]
     try:
+        link = host.link
+        if in_order:  # Eviction picks the busiest address before it picks the oldest connection.
+            link = replace(link, addrs=link.addrs[:1])
         conns = []
         for peer in peers:
-            conns.append(await peer._connect(host.link, frames.ALPN))
+            conns.append(await peer._connect(link, frames.ALPN))
             if in_order:  # The host can count connections in a different order than they dialled.
                 await until(lambda: len(host.peer._places._strangers) == len(conns))
         yield conns
