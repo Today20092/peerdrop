@@ -361,6 +361,15 @@ earlier files (§9.6) is off.
 and nothing that exists changes. What of it becomes stable is the
 owner's decision.
 
+**After a pairing**, an app can ask its person once: "Is this your own device?" Pairing still gives
+nothing ([G1](#g1-what-a-grant-is)).
+
+1. Ask when the pairing is stored: at `Host::paired`, or when `Pairing::confirm` returns. No answer
+   counts as no. Store neither answer, and don't guess from the name of the device.
+2. After a yes, ask for the folder, the end, and the local network or from anywhere.
+3. Show the whole grant, with the four warnings of [G8](#g8-the-route) for "from anywhere". Only the
+   yes to this makes it, with `State::grant_receiving` or `State::grant_receiving_on`.
+
 ## Who can do what
 
 | Who | New with grants |

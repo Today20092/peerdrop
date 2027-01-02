@@ -373,11 +373,23 @@ fn nobody_agreed(reason: DeclineReason) -> Reply {
     Reply::fail(Exit::Declined, wire_name(reason), message)
 }
 
+const OWN_DEVICE: &str = "you are still asked about each file from this device. Ask the user \
+    once: is it your own device, and may its files arrive without a question? Only a clear yes \
+    leads to the `grant add` step; otherwise leave it";
+
+/// Pairing gives no grant (receive-grants.md, G1). The step names the key and
+/// never the label, which the other device may have chosen.
 fn paired(peer: &PairedPeer) -> Reply {
     let send = format!("peerdrop send PATHS --to {}", peer.peer);
+    let grant = format!(
+        "peerdrop grant add {} --into FOLDER --expires TIME --experimental-grants",
+        peer.peer
+    );
     Reply::ok(describe(peer))
         .untrusted(&["label"])
+        .with("message", OWN_DEVICE)
         .next_with(send, &["PATHS"])
+        .next_with(grant, &["FOLDER", "TIME", APPROVAL])
 }
 
 fn describe(peer: &PairedPeer) -> Value {
