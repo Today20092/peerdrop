@@ -10,6 +10,7 @@ on:
       - ".github/workflows/routes.yml"
       - "scripts/route-capture.sh"
       - "scripts/network-change.sh"
+      - "scripts/vpn-pairing.sh"
       - "scripts/ipv6-only.sh"
       - "scripts/lost-answers.sh"
       - "scripts/far-copy.sh"

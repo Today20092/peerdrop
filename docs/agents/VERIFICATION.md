@@ -28,7 +28,7 @@ Useful flags in [scripts/check.py](../../scripts/check.py):
 ## Hold model tests
 
 The §11.11 holder and sender model tests use fixed seeds for normal runs and
-random seeds for the nightly job. Their shared rules are in
+random seeds for the weekly job. Their shared rules are in
 [hold-model-rules.md](hold-model-rules.md).
 
 ```sh
@@ -40,14 +40,14 @@ uv run --frozen --project interop/python pytest interop/python/tests/test_v2_hol
 cargo build --locked -p peerdrop --features unstable-hold --example hold
 cargo test --locked -p peerdrop --features unstable-hold --test hold_example
 
-# Long random runs (nightly job hold-model-nightly in check.yml). Set
+# Long random runs (weekly job hold-model in weekly.yml). Set
 # HOLD_MODEL_SECONDS=540 to repeat rounds with the next seeds for 9 minutes;
 # leave it unset for one round.
 HOLD_MODEL_SEED=123456 cargo test --locked -p peerdrop --features unstable-hold --lib v2::hold::room::upload::model::holder_state_machine_long -- --ignored --exact --nocapture
 HOLD_MODEL_SEED=123456 uv run --frozen --project interop/python pytest interop/python/tests/test_v2_hold_model.py::test_hold_model_long -q -s
 ```
 
-The nightly job sets a random `HOLD_MODEL_SEED` and `HOLD_MODEL_SECONDS=540`,
+The weekly job sets a random `HOLD_MODEL_SEED` and `HOLD_MODEL_SECONDS=540`,
 prints both replay commands, and runs both long tests side by side. Each long
 test ends by itself; the job's outer `timeout` (840 s) is a failure, not a pass,
 and the job also fails unless each log has `1 passed`. A failing round prints its
@@ -68,7 +68,7 @@ To add a rule:
 ## Delivery model tests
 
 The resuming-delivery model tests use fixed seeds for normal runs and random
-seeds for the nightly job. Their shared rules are in
+seeds for the weekly job. Their shared rules are in
 [delivery-model-rules.md](delivery-model-rules.md).
 
 ```sh
@@ -76,14 +76,14 @@ seeds for the nightly job. Their shared rules are in
 cargo test --locked -p peerdrop-cli --test v2_delivery_model delivery_model
 uv run --frozen --project interop/python pytest interop/python/tests/test_v2_delivery_model.py -q
 
-# Long random runs (nightly job model-nightly in check.yml). Set
+# Long random runs (weekly job model in weekly.yml). Set
 # DELIVERY_MODEL_SECONDS=540 to repeat rounds with the next seeds for 9
 # minutes; leave it unset for one round.
 DELIVERY_MODEL_SEED=123456 DELIVERY_MODEL_SECONDS=540 cargo test --locked -p peerdrop-cli --test v2_delivery_model delivery_model_long -- --ignored --exact --nocapture
 DELIVERY_MODEL_SEED=123456 DELIVERY_MODEL_SECONDS=540 uv run --frozen --project interop/python pytest interop/python/tests/test_v2_delivery_model.py::test_delivery_model_long -q -s
 ```
 
-The nightly job sets a random `DELIVERY_MODEL_SEED` and
+The weekly job sets a random `DELIVERY_MODEL_SEED` and
 `DELIVERY_MODEL_SECONDS=540`, prints both replay commands, and runs both long
 tests side by side. Each long test ends by itself; the job's outer `timeout`
 (840 s) is a failure, not a pass, and the job also fails unless each log has
@@ -94,8 +94,11 @@ fixed runs do not run the long tests.
 
 A scheduled run of `check`, `package`, `soak` or `weekly` that does not succeed
 opens the issue "Scheduled run of ... failed", or adds a comment to it, with the
-seed, the steps and the command (`nightly-issue.yml`). Close it when the cause is fixed, not when a later night
+seed, the steps and the command (`nightly-issue.yml`). Close it when the cause is fixed, not when a later run
 passes: that one searched with other seeds.
+
+Start the long random runs by hand with `gh workflow run weekly.yml --ref BRANCH`.
+It starts the other weekly tests too.
 
 To add a rule:
 
@@ -111,8 +114,8 @@ To add a rule:
 ## Permission model tests
 
 The model tests of tokens work like the delivery model tests above, with
-`PERMISSION_MODEL_SEED` and `PERMISSION_MODEL_SECONDS`, and the nightly job
-`model-nightly`. Their rules are in
+`PERMISSION_MODEL_SEED` and `PERMISSION_MODEL_SECONDS`, and the weekly job
+`model`. Their rules are in
 [permission-model-rules.md](permission-model-rules.md). Add a rule in the same
 four steps.
 
@@ -129,7 +132,7 @@ PERMISSION_MODEL_SEED=123456 PERMISSION_MODEL_SECONDS=540 uv run --frozen --proj
 ## Pairing model tests
 
 These work the same way, with `PAIRING_MODEL_SEED`, `PAIRING_MODEL_SECONDS` and
-the nightly job `model-nightly`. Their rules are in
+the weekly job `model`. Their rules are in
 [pairing-model-rules.md](pairing-model-rules.md). The Rust model is a module of
 `v2_pair.rs`, because it uses the devices of those tests. Three devices spread a
 random search thin, so both models also play a few fixed lists of steps
@@ -148,7 +151,7 @@ PAIRING_MODEL_SEED=123456 PAIRING_MODEL_SECONDS=540 uv run --frozen --project in
 ## Receive grant model tests
 
 These work the same way, with `GRANT_MODEL_SEED`, `GRANT_MODEL_SECONDS` and the
-nightly job `model-nightly`. Their rules are in
+weekly job `model`. Their rules are in
 [receive-grants.md](../protocol/extensions/receive-grants.md#what-the-random-tests-check).
 Each was written without reading the other. Lost settings are not in the Python
 model: the shared cases cover them.

@@ -505,7 +505,7 @@ offers at the same moment as the first one. Together they have the limits of one
 
 The short run uses a fixed seed. The long run also tries leaving the local network, which the
 Python model does in both. Run it by hand with the seed from a failure to replay that round. The
-job `model-nightly` runs both long ones for nine minutes. The nightly workflow separately checks
+weekly job `model` runs both long ones for nine minutes. The nightly workflow separately checks
 that a build without the feature still asks.
 
 ```sh

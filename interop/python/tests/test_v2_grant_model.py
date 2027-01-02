@@ -1040,7 +1040,7 @@ def test_it_ends_around_accept(when, what):
         machine.teardown()
 
 
-@pytest.mark.skipif("GRANT_MODEL_SEED" not in os.environ, reason="nightly long random search")
+@pytest.mark.skipif("GRANT_MODEL_SEED" not in os.environ, reason="weekly long random search")
 def test_grant_model_long():
     class Long(GrantMachine):
         pass

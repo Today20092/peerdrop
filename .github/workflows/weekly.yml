@@ -1,5 +1,6 @@
 # Once a week, what a pull request does not run: the page in Firefox and WebKit too, the pair tests
-# against earlier releases, and the pair reports (#175, #168). check.yml runs the rest each night.
+# against earlier releases, the pair reports (#175, #168), and the long random model tests (#418).
+# check.yml runs the rest each night.
 name: weekly
 
 on:
@@ -97,3 +98,103 @@ jobs:
           name: pair-reports
           path: ${{ runner.temp }}/reports/*.json
           if-no-files-found: ignore
+
+  hold-model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+        shell: bash
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: check-linux
+          save-if: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Build the long Rust hold model
+        run: cargo test --locked -p peerdrop --features unstable-hold --lib v2::hold::room::upload::model::holder_state_machine_long --no-run
+      - name: Long random hold models (9 minutes each, side by side)
+        shell: bash
+        run: |
+          set -euo pipefail
+          export HOLD_MODEL_SEED=$(( (RANDOM << 15) ^ RANDOM )) HOLD_MODEL_SECONDS=540
+          echo "Replay the last HOLD_MODEL_SEED that a log shows:"
+          echo "HOLD_MODEL_SEED=<seed> cargo test --locked -p peerdrop --features unstable-hold --lib v2::hold::room::upload::model::holder_state_machine_long -- --ignored --exact --nocapture"
+          echo "HOLD_MODEL_SEED=<seed> uv run --frozen --project interop/python pytest interop/python/tests/test_v2_hold_model.py::test_hold_model_long -q -s"
+          # Both end by themselves after 9 minutes. Exit 124, the timeout, is a hang.
+          timeout 840s cargo test --locked -p peerdrop --features unstable-hold --lib v2::hold::room::upload::model::holder_state_machine_long -- --ignored --exact --nocapture > rust.log 2>&1 &
+          rust_pid=$!
+          timeout 840s uv run --frozen --project interop/python pytest interop/python/tests/test_v2_hold_model.py::test_hold_model_long -q -s > py.log 2>&1 &
+          py_pid=$!
+          rust_code=0 py_code=0
+          wait "$rust_pid" || rust_code=$?
+          wait "$py_pid" || py_code=$?
+          cat rust.log py.log
+          echo "exit codes: rust=$rust_code python=$py_code"
+          [ "$rust_code$py_code" = 00 ]
+          # A renamed or skipped test exits 0 too.
+          grep -q "1 passed" rust.log
+          grep -q "1 passed" py.log
+
+  model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - model: delivery
+            rust: -p peerdrop-cli --test v2_delivery_model delivery_model_long
+          - model: permission
+            rust: -p peerdrop --test v2_permission_model permission_model_long
+          - model: pairing
+            rust: -p peerdrop --test v2_pair model::pairing_model_long
+          - model: grant
+            rust: -p peerdrop --features unstable-receive-grants --test v2_grant_model grant_model_long
+    env:
+      CARGO_INCREMENTAL: "0"
+      PEERDROP_TEST_LOOPBACK: "1"
+      MODEL: ${{ matrix.model }}
+      RUST_TEST: ${{ matrix.rust }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+        shell: bash
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: check-linux
+          save-if: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Build the long Rust model
+        shell: bash
+        run: cargo test --locked $RUST_TEST --no-run
+      - name: Long random models (9 minutes each, side by side)
+        shell: bash
+        run: |
+          set -euo pipefail
+          seed="${MODEL^^}_MODEL_SEED" seconds="${MODEL^^}_MODEL_SECONDS"
+          export "$seed=$(( (RANDOM << 15) ^ RANDOM ))" "$seconds=540"
+          python_test="interop/python/tests/test_v2_${MODEL}_model.py::test_${MODEL}_model_long"
+          echo "Replay the last $seed that a log shows:"
+          echo "$seed=<seed> $seconds=540 PEERDROP_TEST_LOOPBACK=1 cargo test --locked $RUST_TEST -- --ignored --exact --nocapture"
+          echo "$seed=<seed> $seconds=540 uv run --frozen --project interop/python pytest $python_test -q -s"
+          # Both end by themselves after 9 minutes. Exit 124, the timeout, is a hang.
+          timeout 840s cargo test --locked $RUST_TEST -- --ignored --exact --nocapture > rust.log 2>&1 &
+          rust_pid=$!
+          timeout 840s uv run --frozen --project interop/python pytest "$python_test" -q -s > py.log 2>&1 &
+          py_pid=$!
+          rust_code=0 py_code=0
+          wait "$rust_pid" || rust_code=$?
+          wait "$py_pid" || py_code=$?
+          cat rust.log py.log
+          echo "exit codes: rust=$rust_code python=$py_code"
+          [ "$rust_code$py_code" = 00 ]
+          # A renamed or skipped test exits 0 too.
+          grep -q "1 passed" rust.log
+          grep -q "1 passed" py.log

@@ -956,9 +956,9 @@ fn a_pairing_keeps_the_name_until_it_is_saved() {
 /// `PAIRING_MODEL_SECONDS` (one round without it). It ends by itself, so that a
 /// timeout is a failure.
 #[test]
-#[ignore = "nightly long random search"]
+#[ignore = "weekly long random search"]
 fn pairing_model_long() {
-    // The nightly model runs without the hold and receive grant features.
+    // The weekly model runs without the hold and receive grant features.
     a_pairing_keeps_the_name_until_it_is_saved();
     let number = |name| std::env::var(name).map_or(0, |v| v.parse::<u64>().expect(name));
     let end = std::time::Instant::now() + Duration::from_secs(number("PAIRING_MODEL_SECONDS"));
