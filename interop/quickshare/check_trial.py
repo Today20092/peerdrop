@@ -34,7 +34,8 @@ def free_port() -> int:
 def case(
     name: str, reason="", *, typed=lambda pin: pin, peer="127.0.0.1", expect_size=1_048_577, sender=None, existing=None
 ):
-    with tempfile.TemporaryDirectory() as folder, ExitStack() as cleanup:
+    # On Windows a killed process may hold its log a moment longer.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder, ExitStack() as cleanup:
         at, port = Path(folder), free_port()
         (at / "peer").write_text(peer)
         (at / "self").write_text("127.0.0.1")

@@ -17,6 +17,9 @@ In all seven transfers the four digits were equal on both sides and so was the S
 three in each row with Bluetooth on ran with the phone's VPN on. In one more run nobody tapped Accept,
 and the phone answered `TIMED_OUT` after 30 seconds. [The full table](https://github.com/Today20092/peerdrop/issues/565#issuecomment-8298556133).
 
+The phone ran against [commit 7470af9a](https://github.com/Today20092/peerdrop/commit/7470af9a). Later the
+review changed how the program saves a file and when it confirms one. Only the self-check has run since.
+
 ## What a person does on the phone
 
 - **To receive:** open Quick Share, choose "Everyone", compare the digits and tap Accept within
