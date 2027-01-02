@@ -1020,7 +1020,11 @@ fn a_new_attempt_at_a_file_in_ranges_goes_on_though_its_digest_takes_long() {
         if start.elapsed() >= SOON {
             let _ = sending.kill();
             let _ = sending.wait();
-            panic!("{} bytes arrived", biggest(&partial));
+            panic!(
+                "timed out waiting for a full-length partial: largest partial {} bytes, file saved {}",
+                biggest(&partial),
+                a.path("inbox/big").is_file()
+            );
         }
         std::thread::sleep(Duration::from_millis(5));
     }
