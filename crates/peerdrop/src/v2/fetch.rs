@@ -100,11 +100,14 @@ enum How {
     /// What to ask for, and what to check again once it is here.
     Missing(Vec<GroupRange>, Vec<GroupRange>),
     Saved(ItemResult),
+    /// Stopped before it was given its name.
+    Stopped,
 }
 
 pub(super) async fn work(
     job: Job<'_>,
     intents: &Arc<Intents>,
+    stop: Cancel,
     meter: &Meter,
     board: &Board,
 ) -> Done {
@@ -130,6 +133,7 @@ pub(super) async fn work(
             How::Missing(want, again)
         }
         (Work::Check(ranges), None) => How::Missing(ranges, Vec::new()),
+        (Work::Commit, Some(_)) if stop.halt_of(&item.id).is_some() => How::Stopped,
         (Work::Commit, Some(file)) => How::Saved(file.commit(intents.of(&item.id, claim.0)).await),
         (Work::Commit, None) => How::Saved(ItemResult::failed(&item.id, FailReason::NotSaved)),
     };
@@ -405,7 +409,7 @@ impl<'a> Fetches<'a> {
         let Some(fetch) = self.files.get_mut(&done.id) else {
             return Next::Nothing;
         };
-        if fetch.halted && !matches!(done.how, How::Saved(_)) {
+        if fetch.halted && !matches!(done.how, How::Saved(_) | How::Stopped) {
             fetch.running = fetch.running.saturating_sub(1);
             if fetch.running > 0 {
                 return Next::Nothing;
@@ -414,6 +418,10 @@ impl<'a> Fetches<'a> {
             return Next::Stopped(done.id);
         }
         let give_up = match done.how {
+            How::Stopped => {
+                self.files.remove(&done.id);
+                return Next::Stopped(done.id);
+            }
             How::Saved(mut result) => {
                 let digest = result.arrived().then_some(fetch.claim.0);
                 self.files.remove(&done.id);
@@ -713,5 +721,43 @@ mod tests {
         // the returned proof pairs.
         assert_eq!(want.ranges, Some(vec![(all - 1, all)]));
         assert!(fetches.ask().is_empty());
+    }
+
+    /// The last range can arrive just before the stop, while nothing polls the
+    /// work that gives the file its name.
+    #[tokio::test]
+    async fn a_whole_file_gets_no_name_after_a_stop() {
+        let size = 2 * GROUP;
+        let item = item("1", size, blake3::hash(b"whole"));
+        let state = Arc::new(crate::state::State::new(crate::state::Memory::default()));
+        let key = crate::delivery::Key::new(crate::delivery::Side::Receiver, "p", "d");
+        let items = std::slice::from_ref(&item);
+        let journal = state.journal(&key, "p", "d", items, None).unwrap();
+        let meter = Meter::new(crate::Events::default(), None);
+        for by_name in [false, true] {
+            let dest = MockDest { old: Some(vec![]) };
+            let mut fetches = Fetches::new("t1", &Limits::OURS);
+            let mut want = AcceptItem::whole(&item.id);
+            let board = Board::new("t1");
+            let planned = fetches.plan(&dest, &item, (false, false), &mut want, &|_| {});
+            assert!(planned.await);
+            let fetch = fetches.files.get_mut("1").unwrap();
+            fetch.want.clear();
+            fetch.open.clear();
+            let Next::Work(commit) = fetch.next() else {
+                panic!("it is whole");
+            };
+            let stops = Canceller::default();
+            let work = work(commit, &journal.intents, stops.token(), &meter, &board);
+            if by_name {
+                stops.cancel_items(["1".to_owned()]);
+                assert!(!fetches.halt("1"), "its work still runs");
+            } else {
+                stops.cancel();
+            }
+            let next = fetches.done(work.await);
+            assert!(matches!(next, Next::Stopped(id) if id == "1"), "{by_name}");
+            assert!(fetches.is_empty());
+        }
     }
 }

@@ -106,6 +106,10 @@ impl Control {
     }
 
     async fn write_frame(&mut self, frame: &[u8]) -> Result<(), Error> {
+        if self.writing {
+            // Behind half a frame any other one is garbage.
+            return Err(Error::Timeout);
+        }
         self.writing = true;
         let said = self.send.write_all(frame).await;
         self.writing = false;

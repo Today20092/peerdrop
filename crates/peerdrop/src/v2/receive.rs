@@ -131,18 +131,23 @@ impl<'a> Run<'a> {
                     there => self.events.emit(Event::Resumed(there)),
                 }
                 match self.folders(&mut results).await {
-                    Ok(()) => self.files(plans, fetches, &board, &mut results).await,
+                    Ok(None) => self.files(plans, fetches, &board, &mut results).await,
+                    Ok(stop) => stop,
                     Err(error) => Some(Stop::Lost(error)),
                 }
             }
             Err(error) => Some(Stop::Lost(error)),
         };
-        // A cancel that found stream 0 blocked is no less a cancel.
-        let stop = match stop {
-            Some(Stop::Silent | Stop::Lost(Error::Timeout)) if self.cancel.is_cancelled() => {
-                Some(Stop::Cancelled)
+        // A cancel that found stream 0 blocked, or the connection gone, is no
+        // less a cancel.
+        let (stop, why) = match stop {
+            Some(Stop::Silent) if self.cancel.is_cancelled() => (Some(Stop::Cancelled), None),
+            Some(Stop::Lost(error @ (Error::Timeout | Error::Connection(_))))
+                if self.cancel.is_cancelled() =>
+            {
+                (Some(Stop::Cancelled), Some(error))
             }
-            stop => stop,
+            stop => (stop, None),
         };
         let cancelled = matches!(stop, Some(Stop::Cancelled));
         let paused = matches!(stop, Some(Stop::Paused | Stop::Left));
@@ -162,7 +167,7 @@ impl<'a> Run<'a> {
         let mut lost = match stop {
             Some(Stop::Lost(error)) => Some(why_closed(self.conn, self.ours, error)),
             Some(Stop::Left) => Some(Error::Paused),
-            _ => None,
+            _ => why.map(|error| why_closed(self.conn, self.ours, error)),
         };
         let proved = self.prove.iter().map(|(item, _)| item);
         for item in self.take.iter().chain(proved) {
@@ -299,13 +304,25 @@ impl<'a> Run<'a> {
     /// syncs: one by one, 249,000 folders outlast the sender's patience
     /// (§3.4). A group is told only when all of it is on disk, as one of them
     /// may have made the folder another one is in.
-    async fn folders(&mut self, results: &mut HashMap<String, ItemResult>) -> Result<(), Error> {
+    async fn folders(
+        &mut self,
+        results: &mut HashMap<String, ItemResult>,
+    ) -> Result<Option<Stop>, Error> {
         let Some(destination) = self.destination else {
-            return Ok(());
+            return Ok(None);
         };
         let empty = |item: &&Item| matches!(item.kind, ItemKind::Dir | ItemKind::Link);
         let empty: Vec<&Item> = self.take.iter().filter(empty).collect();
         for group in empty.chunks(FOLDERS_AT_ONCE) {
+            if self.cancel.is_cancelled() {
+                let stop = control::Stop {
+                    halt: Halt::Cancel,
+                    items: None,
+                };
+                let saying = self.control.say_stop(&self.offer.transfer_id, &stop);
+                held(&self.cancel, saying).await?;
+                return Ok(Some(Stop::Cancelled));
+            }
             let making = group.iter().map(|item| match item.kind {
                 ItemKind::Dir => destination.dir(item),
                 _ => destination.link(item),
@@ -316,7 +333,7 @@ impl<'a> Run<'a> {
                 results.insert(item.id.clone(), made);
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Takes the files' streams until each one has ended, or something stops
@@ -378,7 +395,9 @@ impl<'a> Run<'a> {
                 && batch_headers.is_empty()
                 && batch_bodies.is_empty()
                 && batch_drains.is_empty();
-            if idle && (!open || waiting.is_empty() && fetches.is_empty()) {
+            // It came while the word of a pause was on its way, and still counts.
+            let owed = matches!(stopped, Some(Stop::Paused)) && cancel.is_cancelled();
+            if idle && !owed && (!open || waiting.is_empty() && fetches.is_empty()) {
                 return stopped;
             }
             let mut ended = None;
@@ -402,7 +421,9 @@ impl<'a> Run<'a> {
                         let stop = crate::control::Stop { halt: Halt::Pause(super::PauseReason::RoutePolicy), items: None };
                         stops.stop(stop.clone());
                         let saying = self.control.say_stop(&self.offer.transfer_id, &stop);
-                        let _ = n0_future::time::timeout(LAST_WORD, saying).await;
+                        let saying = n0_future::time::timeout(LAST_WORD, saying);
+                        let saying = async { saying.await.map_err(|_| Error::Timeout)? };
+                        let _ = held(&cancel, saying).await;
                         Stop::Paused
                     } else {
                         Stop::Lost(error)
@@ -431,7 +452,7 @@ impl<'a> Run<'a> {
                         }
                         if ours && arrived.header.mode == Mode::Range {
                             match fetches.arrived(arrived, stops.token()) {
-                                Ok(job) => pieces.push(work(job, &intents, &meter, board)),
+                                Ok(job) => pieces.push(work(job, &intents, stops.token(), &meter, board)),
                                 Err(arrived) => arrived.refuse(),
                             }
                             continue;
@@ -574,7 +595,7 @@ impl<'a> Run<'a> {
                     let ended = match fetches.done(done) {
                         // After a stop, nothing new starts.
                         Next::Work(job) if open => {
-                            pieces.push(work(job, &intents, &meter, board));
+                            pieces.push(work(job, &intents, stops.token(), &meter, board));
                             continue;
                         }
                         Next::Work(_) | Next::Nothing => continue,
@@ -658,7 +679,7 @@ impl<'a> Run<'a> {
                     Stop::Silent
                 }
             };
-            // A file that is being given its name still gets it.
+            // Only a file that is being given its name already still gets it.
             stops.cancel();
             stopped = Some(now);
         }
