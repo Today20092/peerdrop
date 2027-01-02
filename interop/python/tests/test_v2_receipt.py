@@ -11,6 +11,7 @@ import threading
 from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
+from weakref import WeakValueDictionary
 
 import live
 import pytest
@@ -689,22 +690,45 @@ def test_an_old_lock_file_goes_unless_its_delivery_runs(tmp_path):
     assert list(turns.iterdir()) == [new]
 
 
-def test_what_runs_in_another_process_is_not_forgotten(tmp_path):
+@pytest.mark.parametrize("kind", ["deliveries", "manifests", "given"])
+def test_what_runs_in_another_process_is_not_forgotten(tmp_path, kind):
     store = Store(tmp_path)
+    peer = Peer.__new__(Peer)
+    peer.store, peer._locks = Store(tmp_path), WeakValueDictionary()
     for n in range(3):
-        store.append("deliveries", ["p", str(n)], {})
-    runs = store.file("deliveries", ["p", "0"])
+        store.append(kind, ["p", str(n)], {})
+    runs = store.file(kind, ["p", "0"])
     os.utime(runs, (1, 1))
 
     async def go():
-        async with code.Turn(store.file("turns", ["p", "0"]).with_suffix(".lock")):
-            store.prune("deliveries", 1)
-            assert runs.exists() and len(store.all("deliveries")) == 2
+        async with peer._lock("p", "0", kind=kind):
+            store.prune(kind, 1)
+            assert runs.exists() and len(store.all(kind)) == 2
             assert len(list((tmp_path / "turns").iterdir())) == 1
-        store.prune("deliveries", 1)
+        store.prune(kind, 1)
         assert not runs.exists()
 
     run(go())
+
+
+def test_cleanup_holds_the_turn_and_spares_a_recent_retry(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    for n in range(2):
+        store.append("deliveries", ["p", n], {})
+        os.utime(store.file("deliveries", ["p", n]), (2 - n, 2 - n))
+    old, retried = (store.file("deliveries", ["p", n]) for n in range(2))
+    turn = code.Turn(store.file("turns", ["p", 0]).with_suffix(".lock"))
+    unlink = Path.unlink
+
+    def remove(file, **kwargs):
+        if file == old:
+            assert turn.taken()
+            store.append("deliveries", ["p", 1], {"status": "saved"})
+        unlink(file, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", remove)
+    store.prune("deliveries", 0)
+    assert not old.exists() and retried.exists()
 
 
 @pytest.mark.parametrize("policy, ends", [("direct_only", "paused"), ("private_only", "not_delivered")])

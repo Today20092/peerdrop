@@ -319,7 +319,7 @@ class Serving:
         # before is no stranger.
         known = self.peer.store.read("deliveries", [self.from_id, page.get("delivery_id", transfer)])
         stranger = not (token or self.number or self.paired or self.into or known)
-        lock = self.peer._lock(*key)
+        lock = self.peer._lock(*key, kind="manifests")
         if self.peer._manifests.locked():
             return None, "busy"
         try:  # an attempt that broke off may not have noticed yet

@@ -1131,15 +1131,25 @@ impl State {
             let mut kept = 0;
             for (touched, key) in old {
                 if touched < limit || kept >= KEEP {
-                    if self.storage().is_running(&key)? {
-                        continue; // in another process
-                    }
-                    self.storage().remove(&Key(key.clone()).intents())?;
-                    self.storage().remove(&key)?;
+                    self.forget_if_unchanged(Key(key), touched)?;
                 } else {
                     kept += 1;
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn forget_if_unchanged(&self, key: Key, touched: u64) -> Result<()> {
+        // A retry may have started or finished since we listed the records.
+        let Some(_turn) = self.storage().run(&key.0)? else {
+            return Ok(());
+        };
+        if let Ok(Some(text)) = self.storage().load(&key.0)
+            && Record::read(&text).map_or(0, |r| r.touched_ms) == touched
+        {
+            self.storage().remove(&key.intents())?;
+            self.storage().remove(&key.0)?;
         }
         Ok(())
     }
@@ -1591,10 +1601,15 @@ mod tests {
             journal.record.touched_ms = 1;
             one.put(&got(&id).0, &journal.record).unwrap();
         }
-        let _turn = two.attempt(&got("d0"), Duration::ZERO, None).await.unwrap();
+        let turn = two.attempt(&got("d0"), Duration::ZERO, None).await.unwrap();
         one.prune().unwrap();
         assert!(one.record(&got("d0")).unwrap().is_some());
         assert_eq!(one.storage().list("got-").unwrap().len(), 1);
+        // A retry finished between listing the records and taking the turn.
+        two.journal(&got("d0"), "p", "d0", &items, None).unwrap();
+        drop(turn);
+        one.forget_if_unchanged(got("d0"), 1).unwrap();
+        assert!(one.record(&got("d0")).unwrap().is_some());
     }
 
     /// A person may take minutes to answer a retry, and many other deliveries

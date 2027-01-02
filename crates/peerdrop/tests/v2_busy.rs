@@ -661,6 +661,16 @@ async fn doomed_receiver() {
     std::future::pending::<()>().await;
 }
 
+/// Stop the receiver even if an assertion fails while it serves.
+struct Doomed(std::process::Child);
+
+impl Drop for Doomed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// Two real processes on one store: the retry waits while the first receives.
 /// The system frees the lock of one that is killed, and the retry goes on with
 /// its part (§9.4).
@@ -672,11 +682,12 @@ async fn a_killed_receiver_leaves_its_turn_to_a_second_process() {
     std::fs::write(&path, &whole).unwrap();
     let receiver = Receiver::start(true).await;
     let link = receiver.link(Mode::Push, None).await;
-    let mut process = std::process::Command::new(std::env::current_exe().unwrap())
+    let process = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "doomed_receiver"])
         .env(DOOMED, receiver.home())
         .spawn()
         .unwrap();
+    let process = Doomed(process);
     let theirs = receiver.home().join("link");
     until("the other process serves", || theirs.exists()).await;
     let theirs = v2::link::parse(&std::fs::read_to_string(theirs).unwrap()).unwrap();
@@ -691,8 +702,7 @@ async fn a_killed_receiver_leaves_its_turn_to_a_second_process() {
     let mut retry = Box::pin(deliver(session.unwrap(), &path, None));
     let early = tokio::time::timeout(Duration::from_secs(3), &mut retry).await;
     assert!(early.is_err(), "it ran beside the first: {early:?}");
-    process.kill().unwrap();
-    process.wait().unwrap();
+    drop(process);
     let killed = Instant::now();
     let (report, resumed) = retry.await;
     assert!(report.arrived(), "{report:?}");

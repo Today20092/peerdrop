@@ -159,6 +159,16 @@ class Turn(asyncio.Lock):
         os.close(fd)
         return False
 
+    @contextmanager
+    def if_free(self):
+        """Take the turn for cleanup without waiting for a running attempt."""
+        fd = self._claim()
+        try:
+            yield fd is not None
+        finally:
+            if fd is not None:
+                self._free(fd)
+
     def _claim(self, flags=os.O_RDWR | os.O_CREAT) -> int | None:
         """None: another process has it, or is deleting the file, so try again."""
         if flags & os.O_CREAT:

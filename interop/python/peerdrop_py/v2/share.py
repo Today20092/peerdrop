@@ -63,7 +63,7 @@ async def answer(serving, fetch) -> bool:
     except ValueError:
         raise Declined("too_large") from None
     # One attempt at a delivery runs at a time (§9.4).
-    lock = peer._lock("given", holder, delivery)
+    lock = peer._lock(holder, delivery, kind="given")
     try:
         async with asyncio.timeout(TURN):
             await lock.acquire()

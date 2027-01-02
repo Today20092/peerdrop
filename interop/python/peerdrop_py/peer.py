@@ -501,6 +501,11 @@ class Store:
     def file(self, kind, key) -> Path:
         return self.home / kind / f"{short_hash(key)}.jsonl"
 
+    def turn(self, file: Path) -> Turn:
+        # A share and an incoming delivery can have the same peer and id.
+        prefix = "" if file.parent.name == "deliveries" else f"{file.parent.name}-"
+        return Turn(self.home / "turns" / f"{prefix}{file.stem}.lock")
+
     def append(self, kind, key, value):
         file = self.file(kind, key)
         file.parent.mkdir(exist_ok=True)
@@ -544,12 +549,17 @@ class Store:
         return self._look(kind, lambda: [self._lines(f) for f in (self.home / kind).glob("*.jsonl")])
 
     def prune(self, kind, keep: int, spared=frozenset()):
-        files = [f for f in (self.home / kind).glob("*.jsonl") if f not in spared]
         now = time.time()
-        for file in sorted(files, key=lambda f: _modified(f, now), reverse=True)[keep:]:
-            # The lock of a delivery has the name of its record.
-            if kind != "deliveries" or not Turn(self.home / "turns" / f"{file.stem}.lock").taken():
-                file.unlink(missing_ok=True)
+        files = {}
+        for file in (self.home / kind).glob("*.jsonl"):
+            if file not in spared:
+                with suppress(FileNotFoundError):
+                    files[file] = _modified(file, now)
+        for file in sorted(files, key=files.__getitem__, reverse=True)[keep:]:
+            # A retry may have started or finished since we listed the records.
+            with self.turn(file).if_free() as free, suppress(FileNotFoundError):
+                if free and _modified(file, now) == files[file]:
+                    file.unlink()
 
     @staticmethod
     def _lines(file) -> list:
@@ -761,10 +771,10 @@ class Peer:
         port_file.write_text(endpoint.bound_sockets()[0].rpartition(":")[2])
         return cls(endpoint, store, report)
 
-    def _lock(self, *key) -> Turn:
+    def _lock(self, *key, kind="deliveries") -> Turn:
         """Held by the one attempt that may run for a delivery (§3.7)."""
-        file = self.store.file("turns", list(key)).with_suffix(".lock")
-        return self._locks.setdefault(key, Turn(file))
+        file = self.store.file(kind, key)
+        return self._locks.setdefault(file, self.store.turn(file))
 
     def _runs(self, *key) -> bool:
         """Whether an attempt at a delivery runs, in any process."""
@@ -1262,9 +1272,9 @@ class Peer:
             raise Declined("busy")
         # A person may still be asked about one that runs. A spent use needs its delivery for as
         # long as the token exists.
-        runs = [key for key, lock in self._locks.items() if lock.locked()]
+        runs = {file for file, lock in self._locks.items() if lock.locked()}
         uses = [line["use"] for token in self.store.all("tokens") for line in token[1:] if "use" in line]
-        self.store.prune("deliveries", 500, {self.store.file("deliveries", k) for k in uses + runs})
+        self.store.prune("deliveries", 500, runs | {self.store.file("deliveries", k) for k in uses})
 
     def _intend(self, inc: "Incoming", id, digest):
         """Stores each name that a finished file is about to get. Only this tells, after a crash,
