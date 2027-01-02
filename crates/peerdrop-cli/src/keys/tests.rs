@@ -446,6 +446,25 @@ fn a_missing_or_other_key_is_an_error_and_never_a_new_identity() {
 }
 
 #[test]
+fn a_broken_move_without_its_key_file_keeps_the_stored_identity() {
+    let a = setup();
+    // The store has the key, but no file has been sealed yet.
+    STEPS.set(Some(2));
+    let broken = a.move_to(Place::System);
+    STEPS.set(None);
+    assert!(broken.is_err());
+    std::fs::remove_file(a.file(KEY)).unwrap();
+    for to in [Place::Files, Place::System] {
+        assert_eq!(refused(a.move_to(to)), "key_missing");
+    }
+    assert_eq!(refused(a.open()), "key_missing");
+    assert_eq!(refused(unlock(&a.dir(), &a.store)), "key_missing");
+    assert!(!a.file(KEY).exists() && a.file(MOVING).exists());
+    let stored = a.store.read("entry-1", false).unwrap().unwrap();
+    assert!(stored == write_key(&a.id).as_bytes());
+}
+
+#[test]
 fn a_sealed_home_without_its_key_file_never_gets_a_new_identity() {
     let transfer = |a: &Setup| a.file("transfers/t-one.json");
     for left_out in [None, Some(Setup::token_file as fn(&_) -> _), Some(transfer)] {

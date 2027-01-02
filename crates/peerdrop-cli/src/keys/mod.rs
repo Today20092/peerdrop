@@ -279,10 +279,11 @@ impl Keys {
             // What worked before there was a lock still works.
             Ok((Err(TryLockError::Error(_)), _)) | Err(_) => None,
         };
+        let marker = marker(dir)?;
         if let Some(moving) = read_json::<Moving>(&dir.join(MOVING))? {
             return Err(unfinished(moving.to));
         }
-        let held = match marker(dir)? {
+        let held = match marker {
             Some(marker) => Some(Held::new(fetch(store, &marker, false)?)),
             None => None,
         };
@@ -480,11 +481,16 @@ fn damaged() -> Reply {
 }
 
 /// `None` if the file holds the key itself, or is not there in a home that may
-/// get a new one: not one with sealed files, whose key it was.
+/// get a new one. Sealed files or an unfinished move need the original key.
 fn marker(dir: &Path) -> Result<Option<Marker>> {
     match read_key(dir)? {
         Some(KeyFile::Marker(marker)) => return Ok(Some(marker)),
         Some(KeyFile::Key(_)) => return Ok(None),
+        None if dir.join(MOVING).try_exists()? => {
+            let message = "the file `key` is missing after an interrupted move. Restore it before \
+                           retrying the move. No new identity is made";
+            return Err(Reply::fail(Exit::Failed, "key_missing", message));
+        }
         None => {}
     }
     for path in files_in(dir, SECRETS, ".json")? {
