@@ -235,8 +235,14 @@ impl Own {
             return Ok(());
         }
         // A crash can leave a good certificate and still the note of a failure.
-        if let (Err(problem), None) = (got, self.certificate.status().expires_in) {
-            return Err(self.failed(problem));
+        if self.certificate.status().expires_in.is_none() {
+            return Err(match got {
+                Err(problem) => self.failed(problem),
+                Ok(()) => self.failed(CertificateProblem::Refused).with(
+                    "message",
+                    "the certificate is not valid at this computer's time. Check the clock",
+                ),
+            });
         }
         self.yes.issued = true;
         self.save()

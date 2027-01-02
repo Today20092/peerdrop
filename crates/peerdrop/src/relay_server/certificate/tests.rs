@@ -335,6 +335,15 @@ async fn a_crash_after_the_certificate_was_saved_leads_to_no_second_order() {
     });
     std::fs::write(note, before.to_string()).unwrap();
     let certificate = place.open(ADDRESS);
+    let (from, until) = {
+        let held = certificate.tls.live.held.read().unwrap();
+        let held = held.as_ref().unwrap();
+        (held.from, held.until)
+    };
+    assert_eq!(certificate.valid_for(from - 1), None);
+    assert_eq!(certificate.valid_for(from), Some(until - from));
+    assert_eq!(certificate.valid_for(until - 1), Some(1));
+    assert_eq!(certificate.valid_for(until), None);
     assert!(certificate.status().expires_in.is_some());
     let requests = place.requests();
     assert!(certificate.obtain().await.is_err());

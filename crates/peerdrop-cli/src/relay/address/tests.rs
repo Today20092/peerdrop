@@ -466,15 +466,15 @@ async fn a_crash_after_the_first_certificate_orders_no_second_one() {
         place.valid().await;
         place.stop(relay).await;
         let yes = place.file("address-acme/yes.json");
+        let folders = std::fs::read_dir(place.file("address-acme")).unwrap();
+        let mut folders = folders.map(|one| one.unwrap().path());
+        let folder = folders.find(|path| path.is_dir()).unwrap();
         let crash = || {
             let text = std::fs::read_to_string(&yes).unwrap();
             let before = text.replace(r#""issued":true"#, r#""issued":false"#);
             assert_ne!(before, text);
             std::fs::write(&yes, before).unwrap();
             if earlier {
-                let folders = std::fs::read_dir(place.file("address-acme")).unwrap();
-                let mut folders = folders.map(|one| one.unwrap().path());
-                let folder = folders.find(|path| path.is_dir()).unwrap();
                 let note =
                     json!({"failures": 1, "next_try": acme::now() + 3600, "problem": "refused"});
                 std::fs::write(folder.join(format!("{ADDRESS}.json")), note.to_string()).unwrap();
@@ -486,6 +486,21 @@ async fn a_crash_after_the_first_certificate_orders_no_second_one() {
         let (reason, line) = refused(place.run(&[])).await;
         assert_eq!(reason, "other_address", "{line}");
         place.fake.moves_to(ADDRESS);
+        // The clock can be behind the start of the saved certificate.
+        let path = folder.join(format!("{ADDRESS}.pem"));
+        let saved = std::fs::read(&path).unwrap();
+        let mut params = rcgen::CertificateParams::new(vec![ADDRESS.to_owned()]).unwrap();
+        params.not_before = rcgen::date_time_ymd(2100, 1, 1);
+        let key = rcgen::KeyPair::generate().unwrap();
+        let future = params.self_signed(&key).unwrap();
+        std::fs::write(&path, key.serialize_pem() + &future.pem()).unwrap();
+        let (reason, line) = refused(place.run(&[])).await;
+        assert_eq!(reason, "certificate_failed");
+        if !earlier {
+            assert!(line.contains("clock"), "{line}");
+        }
+        assert_eq!(place.fake.entries(), []);
+        std::fs::write(path, saved).unwrap();
         let relay = place.run(&[]);
         place
             .until(|s| s["certificate"]["expires_in_s"].is_u64())

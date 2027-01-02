@@ -363,15 +363,20 @@ impl AddressCertificate {
 
     fn valid_for(&self, now: u64) -> Option<u64> {
         let held = self.tls.live.held.read().expect("certificate");
-        let until = held.as_ref()?.until;
-        until.checked_sub(now).filter(|left| *left > 0)
+        let held = held.as_ref()?;
+        (held.from..held.until)
+            .contains(&now)
+            .then(|| held.until - now)
     }
 
     /// Whether [`obtain`](Self::obtain) would talk to the authority now.
     pub fn is_due(&self) -> bool {
         let now = (self.clock)();
         let notes = self.notes.lock().expect("notes");
-        let wanted = self.valid_for(now).is_none() || now >= notes.renew_at.min(notes.ask_at);
+        // A clock before the start of the certificate is no reason to order another.
+        let held = self.tls.live.held.read().expect("certificate");
+        let wanted = held.as_ref().is_none_or(|held| now >= held.until)
+            || now >= notes.renew_at.min(notes.ask_at);
         wanted && notes.wait(now) == 0
     }
 

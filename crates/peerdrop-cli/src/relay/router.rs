@@ -3,6 +3,7 @@
 //! device that asks for its address needs exactly one.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::sync::Arc;
 use std::time::Duration;
 
 use igd_next::aio::Gateway;
@@ -42,6 +43,8 @@ pub struct Route {
     /// The addresses that igd-next trusts besides those it trusts anyway:
     /// none, but loopback in tests.
     trusted: Vec<IpAddr>,
+    /// Removing a rejected rule renumbers the entries being read for the other port.
+    entries: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Route {
@@ -59,6 +62,7 @@ impl Route {
             router,
             here: socket.local_addr().ok()?.ip(),
             trusted: Vec::new(),
+            entries: Arc::default(),
         })
     }
 
@@ -97,6 +101,7 @@ impl Route {
             }
             let opened = opened.insert(Opened {
                 gateway,
+                entries: self.entries.clone(),
                 protocol,
                 outside,
                 here: (self.here, inside).into(),
@@ -133,6 +138,7 @@ enum Holder {
 /// An outside port that leads here.
 pub struct Opened {
     gateway: Gateway<Tokio>,
+    entries: Arc<tokio::sync::Mutex<()>>,
     protocol: PortMappingProtocol,
     outside: u16,
     here: SocketAddr,
@@ -192,10 +198,15 @@ impl Opened {
     }
 
     async fn hold(&mut self) -> Result<(), Why> {
+        let entries = self.entries.clone().lock_owned().await;
         let new = match self.holder(false).await? {
             Holder::Other | Holder::Renamed(_) => return Err(Why::Taken),
             Holder::Us(0) => return Ok(()),
-            Holder::Us(_) => false,
+            Holder::Us(_) => {
+                // Renewing an existing rule cannot remove it.
+                drop(entries);
+                false
+            }
             Holder::Nobody => true,
         };
         self.made |= new;
@@ -254,6 +265,7 @@ impl Opened {
             return;
         }
         let _ = tokio::time::timeout(ANSWER, async {
+            let _entries = self.entries.clone().lock_owned().await;
             if let Ok(Holder::Us(_)) = self.holder(false).await {
                 let _ = self.gateway.remove_port(self.protocol, self.outside).await;
             }
@@ -537,6 +549,7 @@ pub(super) mod tests {
                 router: self.ssdp,
                 here: HERE.into(),
                 trusted: vec![HERE.into()],
+                entries: Arc::default(),
             }
         }
 
@@ -581,8 +594,9 @@ pub(super) mod tests {
     #[tokio::test]
     async fn both_renewals_share_one_wait() {
         let fake = Fake::new(vec![]).await;
-        let (tcp, _) = fake.route().open(TCP, 443, 7443).await.unwrap();
-        let (udp, _) = fake.route().open(UDP, 7842, 7842).await.unwrap();
+        let route = fake.route();
+        let (tcp, _) = route.open(TCP, 443, 7443).await.unwrap();
+        let (udp, _) = route.open(UDP, 7842, 7842).await.unwrap();
         fake.told.lock().unwrap().wait_for_both = Some(Arc::new(tokio::sync::Barrier::new(2)));
         let (mut mapped, mut discovers) = ("lost", "not_mapped");
         renew_ports(
@@ -593,6 +607,41 @@ pub(super) mod tests {
         )
         .await;
         assert_eq!((mapped, discovers), ("router", "listening"));
+    }
+
+    #[tokio::test]
+    async fn both_opens_can_roll_back_at_once() {
+        let fake = Fake::new(vec![]).await;
+        let route = fake.route();
+        let (tcp, _) = route.open(TCP, 443, 7443).await.unwrap();
+        let (udp, _) = route.open(UDP, 7842, 7842).await.unwrap();
+        // Route::open calls close directly on a failed read, outside the relay's close.
+        tokio::join!(tcp.close(), udp.close());
+        assert!(fake.entries().is_empty());
+    }
+
+    #[tokio::test]
+    async fn rejected_rules_are_removed_before_the_next_is_added() {
+        let fake = Fake::new(vec![]).await;
+        let route = fake.route();
+        let (mut tcp, _) = route.open(TCP, 443, 7443).await.unwrap();
+        let (mut udp, _) = route.open(UDP, 7842, 7842).await.unwrap();
+        // After a reset the router forgets both rules and replaces their names.
+        {
+            let mut told = fake.told.lock().unwrap();
+            told.entries.clear();
+            told.changes.clear();
+            told.keeps = |entry| entry.name = "UPnP".into();
+        }
+        let (a, b) = tokio::join!(tcp.renew(), udp.renew());
+        assert_eq!((a, b), (Err(Why::Taken), Err(Why::Taken)));
+        assert_eq!(fake.changes(), ["add", "delete", "add", "delete"]);
+        assert!(fake.entries().is_empty());
+
+        let (a, b) = tokio::join!(route.open(TCP, 443, 7443), route.open(UDP, 7842, 7842));
+        assert_eq!((a.err(), b.err()), (Some(Why::Taken), Some(Why::Taken)));
+        assert_eq!(fake.changes(), ["add", "delete", "add", "delete"]);
+        assert!(fake.entries().is_empty());
     }
 
     #[tokio::test]
