@@ -1,0 +1,10 @@
+{
+  "date": "2027-01-02",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "A delivery ends when you take its permission back",
+      "detail": "You can let a paired device leave files without a question. This is an experiment, and off until you turn it on. When you paused or revoked that, when it ended, or when you unpaired the device, a running delivery could go on for a while. It now stops within a few seconds, and its unfinished files are removed. The device that receives needs this update."
+    }
+  ]
+}
