@@ -269,6 +269,7 @@ pub const WARNINGS: &[(&str, &str)] = &[
         "unmarked",
         "this disk cannot mark a file as downloaded, so the system will not warn before it runs",
     ),
+    ("vpn_takes_over", crate::pair::VPN_TAKES_OVER),
 ];
 
 /// The fields that any reply can have, beside those of its command.

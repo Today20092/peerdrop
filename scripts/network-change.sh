@@ -10,6 +10,7 @@
 # Usage: scripts/network-change.sh path/to/peerdrop
 set -euo pipefail
 peerdrop="$(realpath "$1")"
+scripts="$(dirname "$(realpath "$0")")"
 room="$(mktemp -d)"
 cd "$room"
 failed=0
@@ -258,6 +259,10 @@ vpn="$(ip_bytes auto-wifi.pcap 'ip proto 4')"
 echo "      a sent $eth bytes over eth, $wifi over wifi and $vpn over the VPN"
 check "auto: each network carried a part" [ "$eth" -gt 5000000 -a "$wifi" -gt 5000000 -a "$vpn" -gt 5000000 ]
 check "auto: what had arrived was not sent again" [ $((eth + wifi + vpn)) -lt $((size * 13 / 10)) ]
+
+# Here because the workflow that runs this one is the place for it.
+echo "== pairing beside a VPN, in namespaces of its own"
+bash "$scripts/vpn-pairing.sh" "$peerdrop" || failed=1
 
 [ $failed = 0 ] && echo "all network changes passed"
 exit $failed

@@ -1296,6 +1296,7 @@
     "relay_left_out",
     "renamed",
     "replaced",
-    "unmarked"
+    "unmarked",
+    "vpn_takes_over"
   ]
 }

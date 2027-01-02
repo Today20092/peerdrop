@@ -13,6 +13,7 @@ use iroh::address_lookup::{
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayUrl, TransportAddr};
 use n0_future::StreamExt;
 use n0_future::boxed::BoxStream;
+use netdev::ipnet::IpNet;
 use socket2::{Domain, Socket, Type};
 use tokio::net::TcpStream;
 
@@ -36,6 +37,10 @@ const OTHERS: Duration = Duration::from_secs(2);
 /// on the endpoint: after a network change, call [`refresh`](Self::refresh)
 /// instead of attaching again. Peers are not told: they see this one leave as
 /// after [`set_advertise(false)`](Self::set_advertise).
+///
+/// A VPN that takes over the local network keeps peers here from connecting to
+/// this device, though they see it. Before you wait for one, such as for a
+/// pairing, ask [`vpn_takes_over`].
 #[must_use = "dropping it stops finding peers and showing this one"]
 pub struct Nearby {
     shared: Arc<Shared>,
@@ -458,6 +463,47 @@ pub async fn dial(addr: SocketAddr) -> std::io::Result<TcpStream> {
     socket.connect(addr).await
 }
 
+/// Whether a VPN takes what this device sends to the devices on its own local
+/// network, as one of Tailscale with a route to that network can. Nothing is
+/// sent to find out.
+///
+/// A peer that sees this device through [`Nearby`] may then get no answer.
+/// Try opening the pairing on the other device. On Linux and Android,
+/// `local_only` keeps the [`Node`](crate::Node)'s UDP replies on the local
+/// interface. On macOS the VPN can still take them with that policy.
+/// Don't change the policy for them, as `local_only` ends all ways from elsewhere.
+///
+/// Always false on Windows, which answers by the network that a call came from.
+///
+/// shortcut: IPv4 only, and a VPN that looks like a network card, such as
+/// ZeroTier, is not noticed; look at the card in place of the address if that
+/// matters.
+#[must_use]
+pub fn vpn_takes_over() -> bool {
+    if cfg!(windows) {
+        return false;
+    }
+    let (lan, cards) = (Lan::now(), netdev::get_interfaces());
+    // Nobody is nearby on a card for mobile data, which has no multicast.
+    let nearby = |net: &IpNet| {
+        let mut cards = cards.iter().filter(|card| card.is_multicast());
+        cards.any(|card| card.ip_addrs().contains(&net.addr()))
+    };
+    let mut networks = lan.networks().filter(nearby);
+    networks.any(|net| taken_over(&lan, net, |to| usual(to).ok()))
+}
+
+/// Whether the system reaches another device on `net` from an address that is on
+/// no local network. Of two cards on one network it may choose either.
+fn taken_over(lan: &Lan, net: IpNet, usual: impl Fn(SocketAddr) -> Option<IpAddr>) -> bool {
+    let IpNet::V4(net) = net else { return false };
+    // The last address, as the first is often the router, which can have a route
+    // of its own.
+    let other = net.hosts().rfind(|ip| *ip != net.addr());
+    let from = other.and_then(|ip| usual((ip, 9).into()));
+    from.is_some_and(|from| !lan.networks().any(|net| net.addr() == from))
+}
+
 /// The address that the system would connect to `addr` from. Nothing is sent.
 fn usual(addr: SocketAddr) -> std::io::Result<IpAddr> {
     let any: IpAddr = match addr {
@@ -702,6 +748,26 @@ mod tests {
     fn the_system_says_where_it_would_connect_from() {
         let own = IpAddr::from([127, 0, 0, 1]);
         assert_eq!(usual(([127, 0, 0, 1], 9).into()).unwrap(), own);
+    }
+
+    #[test]
+    fn a_vpn_takes_over_only_if_the_way_to_this_network_starts_elsewhere() {
+        let net = "192.168.1.2/24";
+        let lan = crate::lan::lan(&[(net, 2), ("192.168.1.3/24", 3), ("10.0.0.2/32", 4)]);
+        let taken = |net: &str, from: Option<&str>| {
+            taken_over(&lan, net.parse().unwrap(), |to| {
+                assert_eq!(to, ([192, 168, 1, 254], 9).into());
+                from.map(|ip| ip.parse().unwrap())
+            })
+        };
+        assert!(taken(net, Some("100.64.0.1")));
+        assert!(!taken(net, Some("192.168.1.2")));
+        assert!(!taken(net, Some("192.168.1.3")), "two cards, one network");
+        assert!(!taken(net, None), "no way at all");
+        assert!(
+            !taken("10.0.0.2/32", Some("100.64.0.1")),
+            "nobody else there"
+        );
     }
 
     #[test]

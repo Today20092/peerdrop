@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use n0_future::boxed::BoxFuture;
 use peerdrop::link::Mode;
+use peerdrop::nearby::vpn_takes_over;
 use peerdrop::state::State;
 use peerdrop::token::new_id;
 use peerdrop::v2::capability::X_PAKE_PAIR;
-use peerdrop::v2::{self, CodeError, PairAs, PairBy, PairRequest, PairedPeer, Trust};
+use peerdrop::v2::{self, CodeError, PairAs, PairBy, PairRequest, PairedPeer, RoutePolicy, Trust};
 use peerdrop::wire::{DeclineReason, Profile};
 use peerdrop::{Accepted, Error, Host, Incoming, ReceiveReport};
 use serde_json::{Value, json};
@@ -126,6 +127,27 @@ pub async fn run(home: &Home, command: PairCommand) -> Result<Reply> {
     Ok(reply.with("event", "ended"))
 }
 
+// Only these targets run keep_pinned for a local_only UDP endpoint.
+const LOCAL_ONLY_PINS_UDP: bool = cfg!(any(target_os = "linux", target_os = "android"));
+
+pub const VPN_TAKES_OVER: &str = if LOCAL_ONLY_PINS_UDP {
+    "a VPN may block replies to nearby devices. Open the pairing again with `--route-policy local_only`, or open it on the other device"
+} else {
+    "a VPN may block replies to nearby devices. Open the pairing on the other device"
+};
+
+fn check_vpn(route: RoutePolicy) -> bool {
+    route != RoutePolicy::LocalOnly || !LOCAL_ONLY_PINS_UDP
+}
+
+#[test]
+fn the_vpn_warning_matches_whether_local_only_pins_replies() {
+    assert!(check_vpn(RoutePolicy::Auto));
+    let pinned = matches!(std::env::consts::OS, "linux" | "android");
+    assert_eq!(check_vpn(RoutePolicy::LocalOnly), !pinned);
+    assert_eq!(VPN_TAKES_OVER.contains("--route-policy local_only"), pinned);
+}
+
 async fn open(home: &Home, how: How) -> Result<Reply> {
     let Some(_claim) = home.claim_serving().await? else {
         return Err(already_serving(home));
@@ -159,10 +181,11 @@ async fn open(home: &Home, how: How) -> Result<Reply> {
         tell,
     });
     let ready = json!({ "peer": link.peer, "link": write_link(&link, Protocol::V2) });
-    say(
-        "ready",
-        &Reply::ok(ready).with_relay_warning(relay_left_out),
-    );
+    let mut ready = Reply::ok(ready).with_relay_warning(relay_left_out);
+    if check_vpn(how.network.route) && vpn_takes_over() {
+        ready = ready.warn("vpn_takes_over", json!({}));
+    }
+    say("ready", &ready);
     let shown = json!({ "code": code.expose(), "expires_in_s": CODE.as_secs() });
     say("code", &Reply::ok(shown));
     let waiting = async {
