@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 from peerdrop_py import peer as peer_module
-from peerdrop_py.v2 import bao, capability, code, receive, route, trust
+from peerdrop_py.v2 import bao, capability, code, frames, receive, route, session, trust
 from peerdrop_py.v2.pull import fetch
 from peerdrop_py.v2.send import push
 from test_peer import run, statuses
@@ -500,6 +500,60 @@ def test_a_persons_yes_ends_the_grant_for_that_delivery(tmp_path, monkeypatch):
             assert statuses(await push(guest.peer, host.link, [files[0]], delivery="d2")) == {"saved"}
             assert len(host.asked) == 2
 
+    run(go())
+
+
+@pytest.mark.parametrize("how", ["paused", "revoked", "ended", "unpaired"])
+@pytest.mark.parametrize("blocked", ["progress", "cancel"])
+def test_a_sender_that_does_not_read_holds_up_no_stop(tmp_path, monkeypatch, how, blocked):
+    """The bytes end with the grant (G6), also while a write on stream 0 waits for a sender that gives no room."""
+    monkeypatch.setattr(frames, "LAST_WORD", 2)
+    waits, say, take = asyncio.Event(), session.Control.say, receive.Serving._take
+
+    async def stuck(self, message):
+        if message["type"] == blocked:
+            self.writing = True
+            waits.set()
+            await asyncio.Event().wait()
+        await say(self, message)
+
+    class Slow:
+        def __init__(self, stream):
+            self._stream = stream
+
+        async def read(self, n):
+            await asyncio.sleep(0.02)
+            return await self._stream.read(min(n, 20_000))
+
+        def __getattr__(self, name):
+            return getattr(self._stream, name)
+
+    async def slowly(self, inc, item, header, stream, board):
+        return await take(self, inc, item, header, Slow(stream), board)
+
+    async def go():
+        async with granted(tmp_path, ends) as (host, guest):
+            monkeypatch.setattr(session.Control, "say", stuck)
+            monkeypatch.setattr(receive.Serving, "_take", slowly)
+            file = source(tmp_path, "big.bin", os.urandom(2_000_000))  # it takes at least 2 s
+            sending = asyncio.create_task(push(guest.peer, host.link, [file], delivery="d1"))
+            await until(lambda: any(dropped(host).values()))
+            if blocked == "progress":
+                await asyncio.wait_for(waits.wait(), 20)
+            if how == "paused":
+                host.grants.pause()
+            elif how == "revoked":
+                host.grants.revoke(guest.peer.id)
+            elif how == "unpaired":
+                host.peer.trust.unpair(guest.peer.id)
+            else:
+                monkeypatch.setattr(trust, "_now", lambda: ends + 1)
+            await asyncio.sleep(1.5)  # it looks at least once a second
+            assert not dropped(host)
+            await asyncio.wait_for(sending, 20)
+            assert not dropped(host) and not runs(host)
+
+    ends = trust._now() + 60_000
     run(go())
 
 
