@@ -8,6 +8,7 @@ import gc
 import json
 import os
 
+import iroh
 import pytest
 from peerdrop_py import peer as peer_module
 from peerdrop_py import rules
@@ -454,7 +455,7 @@ def test_what_ends_at_the_yes_brings_nothing(tmp_path, monkeypatch, version, sid
 def test_each_way_to_end_a_share_ends_its_bytes(tmp_path, monkeypatch, how, blocked):
     """Also while a write on stream 0 waits for a receiver that gives no room."""
     stream, say, take = Sending._stream, Control.say, receive.Serving._take
-    sends, started = [], asyncio.Event()
+    sends, started, waits, cut, room = [], *(asyncio.Event() for _ in range(4))
 
     async def streams(self, accept):
         sends.append(self.control)
@@ -464,7 +465,8 @@ def test_each_way_to_end_a_share_ends_its_bytes(tmp_path, monkeypatch, how, bloc
     async def stuck(self, message):
         if self in sends and message["type"] == blocked:
             self.writing = True
-            await asyncio.Event().wait()
+            waits.set()
+            await room.wait()
         await say(self, message)
 
     class Slow:
@@ -474,7 +476,11 @@ def test_each_way_to_end_a_share_ends_its_bytes(tmp_path, monkeypatch, how, bloc
         async def read(self, n):
             started.set()
             await asyncio.sleep(0.02)
-            return await self._stream.read(min(n, 20_000))
+            try:
+                return await self._stream.read(min(n, 1000))
+            except iroh.IrohError:
+                cut.set()
+                raise
 
         def __getattr__(self, name):
             return getattr(self._stream, name)
@@ -486,26 +492,27 @@ def test_each_way_to_end_a_share_ends_its_bytes(tmp_path, monkeypatch, how, bloc
         guest, host = [await Device(name, tmp_path / name).start() for name in ("guest", "host")]
         host.peer.trust.pin(guest.peer.id, [], "guest")
         file, got = tmp_path / "big.bin", tmp_path / "got"
-        file.write_bytes(os.urandom(6_000_000))  # it takes at least 6 s
+        file.write_bytes(os.urandom(6_000_000))  # it takes at least 120 s
         link = host.peer.issue("pull", file)
         for of, name, by in (
             (Sending, "_stream", streams), (Control, "say", stuck), (receive.Serving, "_take", slowly),
         ):  # fmt: skip
             monkeypatch.setattr(of, name, by)
         fetching = asyncio.create_task(fetch(guest.peer, link, got))
-        async with asyncio.timeout(40):
-            await started.wait()
-            await asyncio.sleep(1)
+        async with asyncio.timeout(60):
+            await (waits if blocked == "progress" else started).wait()
             if how == "unpair":
                 host.peer.trust.unpair(guest.peer.id)
             else:
                 host.peer.revoke(rules.token_id(rules.token_secret(link.token)))
+            await cut.wait()  # while the write still waits
+            room.set()
             out = await fetching
         assert [i["status"] for i in out["items"]] != ["saved"] and not list(got.glob("*.bin")), out
         await guest.stop()
         await host.stop()
 
-    monkeypatch.setattr(frames, "LAST_WORD", 8)
+    monkeypatch.setattr(frames, "LAST_WORD", 90)
     run(play())
 
 

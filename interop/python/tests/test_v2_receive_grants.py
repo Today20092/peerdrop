@@ -510,13 +510,7 @@ def test_each_way_to_stop_ends_a_running_delivery(tmp_path, monkeypatch, how, bl
     """The bytes end with the grant (G6), also while a write on stream 0 waits for a sender that gives no room."""
     monkeypatch.setattr(frames, "LAST_WORD", 2)
     waits, say, take = asyncio.Event(), session.Control.say, receive.Serving._take
-
-    async def stuck(self, message):
-        if message["type"] == blocked:
-            self.writing = True
-            waits.set()
-            await asyncio.Event().wait()
-        await say(self, message)
+    left = []  # what was there when the blocked write was given up
 
     class Slow:
         def __init__(self, stream):
@@ -524,7 +518,7 @@ def test_each_way_to_stop_ends_a_running_delivery(tmp_path, monkeypatch, how, bl
 
         async def read(self, n):
             await asyncio.sleep(0.02)
-            return await self._stream.read(min(n, 20_000))
+            return await self._stream.read(min(n, 1000))
 
         def __getattr__(self, name):
             return getattr(self._stream, name)
@@ -534,9 +528,20 @@ def test_each_way_to_stop_ends_a_running_delivery(tmp_path, monkeypatch, how, bl
 
     async def go():
         async with granted(tmp_path, ends) as (host, guest):
+
+            async def stuck(self, message):
+                if message["type"] == blocked:
+                    self.writing = True
+                    waits.set()
+                    try:
+                        await asyncio.Event().wait()
+                    finally:
+                        left.append(dropped(host))
+                await say(self, message)
+
             monkeypatch.setattr(session.Control, "say", stuck)
             monkeypatch.setattr(receive.Serving, "_take", slowly)
-            file = source(tmp_path, "big.bin", os.urandom(2_000_000))  # it takes at least 2 s
+            file = source(tmp_path, "big.bin", os.urandom(2_000_000))  # it takes at least 40 s
             sending = asyncio.create_task(push(guest.peer, host.link, [file], delivery="d1"))
             await until(lambda: any(dropped(host).values()))
             if blocked == "progress":
@@ -549,9 +554,8 @@ def test_each_way_to_stop_ends_a_running_delivery(tmp_path, monkeypatch, how, bl
                 host.peer.trust.unpair(guest.peer.id)
             else:
                 monkeypatch.setattr(trust, "_now", lambda: ends + 1)
-            await asyncio.sleep(1.5)  # it looks at least once a second
-            assert not dropped(host)
-            await asyncio.wait_for(sending, 20)
+            await asyncio.wait_for(sending, 60)
+            assert left == [{}]  # so the file ended first
             assert not dropped(host) and not runs(host)
 
     ends = trust._now() + 60_000
