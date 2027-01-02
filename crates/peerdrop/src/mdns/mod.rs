@@ -8,7 +8,7 @@ mod swarm;
 use crate::state::lock;
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     net::{IpAddr, SocketAddr},
     str::FromStr,
     sync::{Arc, Mutex},
@@ -73,51 +73,87 @@ enum Message {
     Subscribe(oneshot::Sender<BoxStream<DiscoveryEvent>>),
 }
 
+/// What one watch has yet to hear: at most one event for each endpoint, its
+/// newest. Strangers cannot fill it, as one that comes and goes unread leaves
+/// nothing.
+#[derive(Debug, Default)]
+struct Waiting {
+    events: VecDeque<DiscoveryEvent>,
+    /// Those the watch last heard are here, so it has to hear that they left.
+    told: HashSet<EndpointId>,
+}
+
+impl Waiting {
+    fn push(&mut self, event: DiscoveryEvent) {
+        let id = event.endpoint_id();
+        let at = self.events.iter().position(|e| e.endpoint_id() == id);
+        let unheard = matches!(event, DiscoveryEvent::Expired { .. }) && !self.told.contains(&id);
+        match at {
+            Some(at) if unheard => drop(self.events.remove(at)),
+            Some(at) => self.events[at] = event,
+            None if unheard => {}
+            None => self.events.push_back(event),
+        }
+    }
+
+    fn pop(&mut self) -> Option<DiscoveryEvent> {
+        let event = self.events.pop_front()?;
+        match &event {
+            DiscoveryEvent::Discovered { endpoint_info, .. } => {
+                self.told.insert(endpoint_info.endpoint_id)
+            }
+            DiscoveryEvent::Expired { endpoint_id } => self.told.remove(endpoint_id),
+        };
+        Some(event)
+    }
+}
+
 /// Manages the list of subscribers that are subscribed to this Address Lookup.
+/// Each has what it has yet to hear, and a bell that says there is more.
 #[derive(Debug)]
-struct Subscribers(Vec<mpsc::Sender<DiscoveryEvent>>);
+struct Subscribers(Vec<(Arc<Mutex<Waiting>>, mpsc::Sender<()>)>);
 
 impl Subscribers {
     fn new() -> Self {
         Self(vec![])
     }
 
-    /// Take the snapshot and register for changes in the same turn. The
-    /// snapshot never competes with new events for the 20 live slots.
+    /// Take the snapshot and register for changes in the same turn.
     fn listen(&mut self, cache: &HashMap<PublicKey, Cached>) -> BoxStream<DiscoveryEvent> {
         use futures_util::StreamExt;
 
-        self.0.retain(|sender| !sender.is_closed());
-        let (subscriber, events) = mpsc::channel(20);
-        self.0.push(subscriber);
-        let current: Vec<_> = cache
-            .values()
-            .filter(|entry| entry.passive)
-            .map(|entry| discovered(&entry.item))
-            .collect();
-        let live = tokio_stream::wrappers::ReceiverStream::new(events);
-        Box::pin(tokio_stream::iter(current).chain(live))
+        self.0.retain(|(_, bell)| !bell.is_closed());
+        let current = cache.values().filter(|entry| entry.passive);
+        let waiting = Arc::new(Mutex::new(Waiting {
+            events: current.map(|entry| discovered(&entry.item)).collect(),
+            told: HashSet::new(),
+        }));
+        let (bell, rings) = mpsc::channel(1);
+        self.0.push((waiting.clone(), bell));
+        let events =
+            futures_util::stream::unfold((waiting, rings), |(waiting, mut rings)| async move {
+                loop {
+                    let next = lock(&waiting).pop();
+                    if let Some(event) = next {
+                        return Some((event, (waiting, rings)));
+                    }
+                    rings.recv().await?;
+                }
+            });
+        // An app may ask again after the end, where a bare `unfold` panics.
+        Box::pin(events.fuse())
     }
 
-    /// Sends the `endpoint_id` and `item` to each subscriber.
+    /// Leaves `event` for each subscriber, in place of an older one for the same
+    /// endpoint.
     ///
     /// Cleans up any subscribers that have been dropped.
-    fn send(&mut self, item: DiscoveryEvent) {
-        let mut clean_up = vec![];
-        for (i, subscriber) in self.0.iter().enumerate() {
-            // assume subscriber was dropped
-            if let Err(err) = subscriber.try_send(item.clone()) {
-                match err {
-                    TrySendError::Full(_) => {
-                        warn!(?item, idx = i, "mdns subscriber is blocked, dropping item")
-                    }
-                    TrySendError::Closed(_) => clean_up.push(i),
-                }
-            }
-        }
-        for i in clean_up.into_iter().rev() {
-            self.0.swap_remove(i);
-        }
+    fn send(&mut self, event: DiscoveryEvent) {
+        self.0.retain(|(waiting, bell)| {
+            lock(waiting).push(event.clone());
+            // A full bell has yet to be heard, and then all is read.
+            !matches!(bell.try_send(()), Err(TrySendError::Closed(())))
+        });
     }
 }
 
@@ -242,6 +278,15 @@ pub enum DiscoveryEvent {
         /// The id of the endpoint that expired.
         endpoint_id: EndpointId,
     },
+}
+
+impl DiscoveryEvent {
+    fn endpoint_id(&self) -> EndpointId {
+        match self {
+            Self::Discovered { endpoint_info, .. } => endpoint_info.endpoint_id,
+            Self::Expired { endpoint_id } => *endpoint_id,
+        }
+    }
 }
 
 impl MdnsAddressLookup {
@@ -651,6 +696,34 @@ impl AddressLookup for MdnsAddressLookup {
 }
 
 #[cfg(test)]
+impl MdnsAddressLookup {
+    /// Shows each new watch the next of `peers`, without a network.
+    pub(crate) fn showing(peers: Vec<Option<EndpointInfo>>) -> Self {
+        let (sender, mut recv) = mpsc::channel(64);
+        let task = task::spawn(async move {
+            let mut subscribers = Subscribers::new();
+            let mut peers = peers.into_iter();
+            while let Some(message) = recv.recv().await {
+                let Message::Subscribe(subscriber) = message else {
+                    continue;
+                };
+                let mut cache = HashMap::new();
+                if let Some(info) = peers.next().flatten() {
+                    cache_discovery(&mut cache, AddressLookupItem::new(info, NAME, None), true);
+                }
+                subscriber.send(subscribers.listen(&cache)).ok();
+            }
+        });
+        Self {
+            handle: Arc::new(AbortOnDropHandle::new(task)),
+            sender,
+            advertise: Arc::new(Mutex::new(false)),
+            local_addrs: Watchable::default(),
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use futures_util::{FutureExt, StreamExt};
@@ -660,7 +733,7 @@ mod tests {
         let mut cache = HashMap::new();
         let mut subscribers = Subscribers::new();
         let mut expected = BTreeSet::new();
-        // More endpoints than the live channel holds. No network is needed.
+        // No network is needed.
         for _ in 0..32 {
             let id = iroh::SecretKey::generate().public();
             let info = EndpointInfo::from_parts(id, EndpointData::default());
@@ -672,16 +745,14 @@ mod tests {
         let events = subscribers.listen(&cache);
         let gone = expected.first().copied().unwrap();
         cache.remove(&gone);
-        let expired = DiscoveryEvent::Expired { endpoint_id: gone };
-        subscribers.send(expired.clone());
+        subscribers.send(DiscoveryEvent::Expired { endpoint_id: gone });
         drop(subscribers.listen(&cache));
         let later = subscribers.listen(&cache);
         assert_eq!(subscribers.0.len(), 2);
         drop(subscribers);
 
-        let mut first: Vec<_> = events.collect().await;
-        assert_eq!(first.pop(), Some(expired));
-        for seen in [first, later.collect().await] {
+        expected.remove(&gone);
+        for seen in [events.collect::<Vec<_>>().await, later.collect().await] {
             let mut missing = expected.clone();
             for event in seen {
                 let DiscoveryEvent::Discovered { endpoint_info, .. } = event else {
@@ -690,8 +761,84 @@ mod tests {
                 assert!(missing.remove(&endpoint_info.endpoint_id));
             }
             assert!(missing.is_empty(), "a known peer was missed");
-            expected.remove(&gone);
         }
+    }
+
+    #[tokio::test]
+    async fn a_watch_that_falls_behind_ends_with_who_is_here() {
+        let mut subscribers = Subscribers::new();
+        let mut events = subscribers.listen(&HashMap::new());
+        let new = || {
+            let id = iroh::SecretKey::generate().public();
+            let info = EndpointInfo::from_parts(id, EndpointData::default());
+            (id, discovered(&AddressLookupItem::new(info, NAME, None)))
+        };
+        let left = |endpoint_id| DiscoveryEvent::Expired { endpoint_id };
+        let (gone, seen) = new();
+        let (back, seen_again) = new();
+        // The watch waits already when the first one comes.
+        let (first, ()) = tokio::join!(events.next(), async { subscribers.send(seen.clone()) });
+        assert_eq!(first, Some(seen));
+        subscribers.send(seen_again.clone());
+        assert_eq!(events.next().await, Some(seen_again.clone()));
+
+        // Now it reads nothing, while more come than a queue would hold.
+        let mut here = BTreeSet::from([back]);
+        for _ in 0..30 {
+            let (id, seen) = new();
+            subscribers.send(seen);
+            here.insert(id);
+        }
+        for _ in 0..1000 {
+            let (id, seen) = new();
+            subscribers.send(seen);
+            subscribers.send(left(id));
+        }
+        subscribers.send(left(gone));
+        subscribers.send(left(back));
+        subscribers.send(seen_again);
+        drop(subscribers);
+
+        let rest: Vec<_> = events.collect().await;
+        assert_eq!(rest.len(), 32, "one for each that is here or was told of");
+        let mut shown = BTreeSet::from([gone, back]);
+        for event in rest {
+            match event {
+                DiscoveryEvent::Discovered { endpoint_info, .. } => {
+                    shown.insert(endpoint_info.endpoint_id);
+                }
+                DiscoveryEvent::Expired { endpoint_id } => {
+                    assert!(shown.remove(&endpoint_id));
+                }
+            }
+        }
+        assert_eq!(shown, here);
+    }
+
+    #[tokio::test]
+    async fn a_watch_that_ended_can_be_asked_again() {
+        let mut subscribers = Subscribers::new();
+        let mut events = subscribers.listen(&HashMap::new());
+        drop(subscribers);
+        assert_eq!(events.next().await, None);
+        assert_eq!(events.next().await, None);
+    }
+
+    #[tokio::test]
+    async fn of_two_unread_changes_only_the_newer_is_told() {
+        let mut subscribers = Subscribers::new();
+        let events = subscribers.listen(&HashMap::new());
+        let id = iroh::SecretKey::generate().public();
+        let saying = |text: &str| {
+            let mut data = EndpointData::default();
+            data.set_user_data(Some(text.parse().unwrap()));
+            let info = EndpointInfo::from_parts(id, data);
+            discovered(&AddressLookupItem::new(info, NAME, None))
+        };
+        subscribers.send(saying("old"));
+        subscribers.send(saying("new"));
+        drop(subscribers);
+        assert_eq!(events.collect::<Vec<_>>().await, [saying("new")]);
     }
 
     #[tokio::test]
