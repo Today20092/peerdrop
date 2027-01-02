@@ -1,0 +1,28 @@
+#!/usr/bin/env sh
+# Gives this checkout its own debug build of the workspace crates in a shared build directory.
+# Cargo names those crates by their path inside the workspace and compares only file times, so
+# without this one worktree's tests can pass with another worktree's build. A distinct
+# codegen-units value changes only these crates' names; dependencies stay shared. Release builds
+# are left alone, because the value would change their speed.
+# Runs on `git worktree add`. In any other checkout: sh .githooks/post-checkout
+set -eu
+
+root="$(git rev-parse --show-toplevel)"
+file="$root/.cargo/config.toml"
+[ -e "$file" ] && exit 0
+
+# The whole 32-bit checksum of the path, so that separate clones differ too. Kept above Cargo's
+# default of 256, so it never matches a checkout without this file.
+units=$(($(printf %s "$root" | cksum | cut -d ' ' -f 1) % 4294967039 + 257))
+
+mkdir -p "$root/.cargo"
+# Ignored from here, not from the root, so a config.toml that somebody wrote is never ignored.
+printf '%s\n' /.gitignore /config.toml >>"$root/.cargo/.gitignore"
+cat >"$file" <<END
+# Written by .githooks/post-checkout for $root; not tracked.
+[profile.dev]
+codegen-units = $units
+# Dependencies only: what rustc uses for them by default.
+[profile.dev.package."*"]
+codegen-units = 16
+END
