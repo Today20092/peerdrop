@@ -1,0 +1,11 @@
+{
+  "date": "2027-01-02",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "A lost key file no longer gives your device a new identity",
+      "detail": "Using the system key store is an experiment that is off by default. If the file \"key\" was gone from a home that used it, PeerDrop started again as a new device. It now stops and tells you what to put back. On Linux, a locked KeePassXC should now count as locked, not as a missing key, and \"peerdrop keys unlock\" also helps after a move that broke off.",
+      "href": "/docs/commands#keep-the-key-in-the-systems-store-experiment"
+    }
+  ]
+}
