@@ -1,0 +1,11 @@
+{
+  "date": "2027-01-02",
+  "notes": [
+    {
+      "kind": "improved",
+      "title": "Hear at once when your VPN blocks pairing",
+      "detail": "If a VPN takes over your home network, other devices there can't pair with yours. On Linux, macOS and Android, pair open now tells you so, and what works instead. Pairing by code is an experiment.",
+      "href": "/docs/support"
+    }
+  ]
+}
