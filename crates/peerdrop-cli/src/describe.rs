@@ -29,7 +29,7 @@ const SAVED_UNLISTED: (&str, &str) = (
 );
 const EXECUTABLES: (&str, &str) = (
     "executables",
-    "of a fetch with --experimental-exec: how many saved files can run",
+    "of a fetch with --experimental-exec: how many saved files can run, or how many would with --dry-run",
 );
 const KEY_STORE: (&str, &str) = (
     "store",
@@ -736,7 +736,7 @@ const FETCHED: &[(&str, &str)] = &[
     ("resumed_bytes", "what was there before this attempt"),
     (
         "entries",
-        "with --dry-run: path and size of up to 50 items, and what each `will` do here: create, rename (its name is taken, so it gets a number), replace or keep (the folder is there)",
+        "with --dry-run: path and size of up to 50 items, executable: true for a file that could run, and what each `will` do here: create, rename (its name is taken, so it gets a number), replace or keep (the folder is there)",
     ),
     ("total", "with --dry-run: how many items it has"),
     ("bytes", "with --dry-run: how many"),

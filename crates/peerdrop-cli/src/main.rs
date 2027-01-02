@@ -591,6 +591,18 @@ mod tests {
     }
 
     #[test]
+    fn spoken_codes_exclude_execute_bits() {
+        for line in [
+            "peerdrop serve --inbox in --experimental-code --experimental-exec",
+            "peerdrop send file --experimental-code code --experimental-exec",
+        ] {
+            let args = line.split_whitespace();
+            let error = Cli::command().try_get_matches_from(args).unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+        }
+    }
+
+    #[test]
     fn times_need_a_unit_and_an_end() {
         assert_eq!(duration("90s"), Ok(Duration::from_secs(90)));
         assert_eq!(duration("7d"), Ok(Duration::from_secs(604_800)));

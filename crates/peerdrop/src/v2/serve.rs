@@ -1019,10 +1019,13 @@ impl Serving<'_> {
         let (outcome, path) = unless(&cancel, over, &canceller, running).await;
         drop(take);
         let marked = offer.items.iter().filter(|item| {
-            let saved = outcome.results.get(&item.id);
             // One that is only proved came in an earlier attempt.
-            let new = here.prove.iter().all(|(proved, _)| proved.id != item.id);
-            new && item.exec == Some(true) && saved.is_some_and(ItemResult::arrived)
+            item.exec == Some(true)
+                && !here.proved_ids.contains(&item.id)
+                && outcome
+                    .results
+                    .get(&item.id)
+                    .is_some_and(ItemResult::arrived)
         });
         let marked = marked.count();
         let (executables, exec_dropped) = match applies.exec {

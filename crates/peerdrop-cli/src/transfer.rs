@@ -597,21 +597,37 @@ async fn preview_fetch(home: &Home, mut record: Record, trying: &Trying) -> Resu
         });
     };
     record.delivery = Some(delivery);
+    let replace = record.replace;
+    let reply = previewed(home, record)?;
+    Ok(fetch_listing(reply, &items, &into, replace))
+}
+
+fn fetch_listing(reply: Reply, items: &[Item], into: &std::path::Path, replace: bool) -> Reply {
     let bytes = items.iter().filter_map(|i| i.size).sum();
+    let mut executables = 0_usize;
     let entry = |item: &Item| {
         let taken = |path: &String| std::fs::symlink_metadata(into.join(path)).is_ok();
         let will = match item.path.as_ref().is_some_and(taken) {
             true if item.kind == ItemKind::Dir => "keep",
-            true if record.replace => "replace",
+            true if replace => "replace",
             true => "rename",
             false => "create",
         };
-        json!({ "path": item.path, "size": item.size, "will": will })
+        let mut entry = json!({ "path": item.path, "size": item.size, "will": will });
+        if item.exec {
+            entry["executable"] = true.into();
+            executables += 1;
+        }
+        entry
     };
     let entries = items.iter().map(entry).collect();
-    let reply = listed(previewed(home, record)?, entries, bytes);
-    let reply = reply.with("into", into.display().to_string());
-    Ok(reply.untrusted(&["entries[].path"]))
+    let mut reply = listed(reply, entries, bytes);
+    if executables > 0 {
+        reply = reply.with("executables", executables);
+    }
+    reply
+        .with("into", into.display().to_string())
+        .untrusted(&["entries[].path"])
 }
 
 pub async fn retry(home: &Home, id: &str, accept_copy: bool, trying: &Trying) -> Result<Reply> {
@@ -2411,6 +2427,20 @@ impl Record {
             Recovery::Check
         }
     }
+}
+
+#[test]
+fn a_fetch_preview_counts_executables_beyond_the_first_page() {
+    let into = tempfile::tempdir().unwrap();
+    let mut items = vec![Item::default(); SAVED + 1];
+    items[0].exec = true;
+    items[SAVED].exec = true;
+    let reply = fetch_listing(Reply::ok(json!({})), &items, into.path(), false);
+    let entries = reply.get("entries").unwrap().as_array().unwrap();
+    assert_eq!(entries.len(), SAVED);
+    assert_eq!(entries[0]["executable"], true);
+    assert!(entries[1].get("executable").is_none());
+    assert_eq!(reply.get("executables"), Some(&json!(2)));
 }
 
 #[cfg(test)]

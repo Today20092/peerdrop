@@ -5809,7 +5809,9 @@ mod execute_bits {
         assert_eq!(serve.until("shared")["warnings"], Value::Null);
         runs(b.path("kept/run.sh"));
 
-        fetch(&b, "later", &[EXEC, "--dry-run", "--id", "job"]);
+        let preview = fetch(&b, "later", &[EXEC, "--dry-run", "--id", "job"]);
+        assert_eq!(preview["executables"], 1, "{preview}");
+        assert_eq!(preview["entries"][0]["executable"], true, "{preview}");
         let (code, later) = b.run(&["retry", "job"]);
         assert_eq!((code, &later["executables"]), (0, &json!(1)), "{later}");
         runs(b.path("later/run.sh"));

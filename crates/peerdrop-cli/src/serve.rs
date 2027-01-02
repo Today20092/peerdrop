@@ -96,7 +96,7 @@ pub struct ServeArgs {
     /// reviewed: print a code for one sender, good for ten minutes and three
     /// tries. Say it to them. While this is on, --inbox takes offers from that
     /// sender alone, and each one still waits for `approve`
-    #[arg(long, requires = "inbox")]
+    #[arg(long, requires = "inbox", conflicts_with = "experimental_exec")]
     pub experimental_code: bool,
     /// An experiment that nobody has reviewed: take files without a question from
     /// the devices in `grant list`, each into its own folder and within its

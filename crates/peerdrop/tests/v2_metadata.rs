@@ -97,6 +97,33 @@ async fn without_the_capability_a_link_stops_the_send_and_an_execute_bit_is_left
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_retry_counts_only_new_executables() {
+    let mut receiver = Receiver::start(true).await;
+    *receiver.host.metadata.lock().unwrap() = vec![X_EXEC_MODE];
+    let link = on_the_lan(receiver.link(Mode::Push, None).await);
+    let sender = node(None).await;
+    for selection in [Some(vec!["first".into()]), None] {
+        *receiver.host.takes.lock().unwrap() = selection;
+        let session = sender.connect_v2_with(&link, SOON, None, &[X_EXEC_MODE]);
+        let options = SendOptions {
+            delivery_id: Some("same".into()),
+            ..SendOptions::default()
+        };
+        let items = vec![runnable("first"), runnable("second")];
+        let sent = session
+            .await
+            .unwrap()
+            .send(items, None, options)
+            .await
+            .unwrap();
+        assert_eq!(end(&sent, "first"), SendEnd::Saved);
+        let got = receiver.report().await;
+        assert_eq!((got.executables, got.exec_dropped), (1, 0));
+    }
+    assert_eq!(receiver.files().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_execute_bit_on_a_folder_is_invalid_even_without_the_capability() {
     let receiver = Receiver::start(true).await;
     let item = Item {

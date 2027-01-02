@@ -319,13 +319,14 @@ To fetch one, the owner runs `peerdrop serve --experimental-exec`, and you add t
 **Turn it on only for senders you trust: their programs can then run on your device.** PeerDrop itself never starts one. You see it before you say yes:
 
 - `asked` and `pending` have `executables`, the number of files that will be able to run. `peerdrop pending --id ID` marks each one with `"executable": true`. To take the files without the bit, leave the option out of `serve`.
+- `fetch --dry-run` counts all `executables` in the current offer and marks each one it shows with `"executable": true`. A retry uses the execute bits the sender offers then, which can change after the preview.
 - `received` and the reply of `fetch` have `executables` too: how many saved files can run.
 - A token allows no execute bit unless it was created with the option, and then `token list` shows `allows_exec`. Without it the file is still saved, and `received` warns with `exec_dropped`. A token made without `--ask` is then never asked about, so its holder can leave a program that runs.
 - A [receive grant](#let-a-paired-device-leave-files-without-a-question-experiment) never takes such a file by itself. While `serve` has the option on, you are asked.
 
 If the other side is on Windows, runs an older version or did not turn it on, the file arrives without the bit, and `send` warns with `exec_not_sent`. A `fetch` cannot tell: its reply has no `executables`, as if no file had the mark. On Windows the commands refuse the option with `usage`, as there are no execute bits. Only people who may read a file there may run it, and setuid and setgid never travel.
 
-Held files, spoken codes, PeerDrop 1 and the adapters for LocalSend, Magic Wormhole and sendme carry no execute bit. [How it works](protocol/peerdrop-v2.md#114-metadata-x-exec-mode-and-x-symlink).
+Neither `send` nor `serve` accepts `--experimental-exec` together with `--experimental-code`. Held files, PeerDrop 1 and the adapters for LocalSend, Magic Wormhole and sendme carry no execute bit. [How it works](protocol/peerdrop-v2.md#114-metadata-x-exec-mode-and-x-symlink).
 
 ## Send with a spoken code (experiment)
 
