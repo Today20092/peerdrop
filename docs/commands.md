@@ -337,7 +337,7 @@ Both show the same six-digit `number`. Compare it, then answer with `peerdrop ap
 
 A device that was set up anew has another key. If a paired device has its name, `pair open` ends with `key_changed` and names that device in `device`, and `pair join` ends with `key_changed` once both said yes, with the name in its `message`. Ask the user whether it is the same device. If so, pair again with `--replace DEVICE`, by its id or name from `pair list`: the question shows it in `replaces`, and only that one is unpaired. `--label` gives the new one another name instead.
 
-If a VPN on the first device also takes over the local network, such as Tailscale with a route to it, the second device gets no answer and ends with `timeout`. `pair open` then has `vpn_takes_over` in the `warnings` of `ready`. Stop it and open the pairing again with `--route-policy local_only`, which pairs on this network only, or open it on the other device.
+If a VPN on the first device also takes over the local network, such as Tailscale with a route to it, the second device gets no answer and ends with `timeout`. `pair open` then has `vpn_takes_over` in the `warnings` of `ready`. Stop it and open the pairing again with `--route-policy local_only`, which pairs on this network only, or open it on the other device. The VPN also keeps later files from arriving there: start `peerdrop serve` with `--route-policy local_only` too, or turn the VPN off.
 
 `peerdrop unpair ID` ends it on this device, with the device's [grant](#let-a-paired-device-leave-files-without-a-question-experiment) if it has one. A link that you gave the device is a permission of its own and still works. The reply names those links, and `--revoke-tokens` ends them too.
 
