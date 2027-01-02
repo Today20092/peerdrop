@@ -204,7 +204,7 @@ pub struct Node {
     #[cfg(feature = "lan-tcp")]
     tcp: Option<crate::lan_tcp::LanTcp>,
     /// Ends with the last clone of this node.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pinned: Option<Arc<n0_future::task::AbortOnDropHandle<()>>>,
 }
 
@@ -419,7 +419,7 @@ impl Node {
         let doubt = Arc::<tokio::sync::Notify>::default();
         let map = RelayMap::from_iter(named.iter().cloned());
         Ok(Self {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             pinned: lan.is_some().then(|| keep_pinned(&endpoint)).transpose()?,
             lan: lan.map(|networks| (networks, options.port)),
             #[cfg(feature = "lan-tcp")]
@@ -1122,7 +1122,7 @@ impl Node {
             follow.abort();
         }
         // It holds the sockets, and the next node may want the same port.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         if let Some(pinned) = &self.pinned {
             pinned.abort();
         }
@@ -1243,13 +1243,14 @@ fn on_the_lan(builder: Builder, lan: &Lan, port: u16) -> Result<Builder, Error> 
 
 /// Keeps each socket of a `local_only` endpoint to the network it is on, and to
 /// what it reaches there without a router. Linux would send by any other that
-/// leads to the address, such as a VPN, once that one is gone. Windows does
-/// not: it sends only by the interface that has the address of the socket.
+/// leads to the address, such as a VPN, once that one is gone. Android does so
+/// at once when its VPN has a route to that network (#358). Windows does not:
+/// it sends only by the interface that has the address of the socket.
 ///
 /// shortcut: macOS may do as Linux does, and then a few packets leave before
 /// [`route::lost`] sees the change; set `IP_BOUND_IF` there too once a real Mac
 /// can show it.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn keep_pinned(endpoint: &Endpoint) -> Result<Arc<n0_future::task::AbortOnDropHandle<()>>, Error> {
     pin(endpoint).map_err(Error::connection)?;
     let endpoint = endpoint.clone();
@@ -1264,7 +1265,7 @@ fn keep_pinned(endpoint: &Endpoint) -> Result<Arc<n0_future::task::AbortOnDropHa
     Ok(Arc::new(n0_future::task::AbortOnDropHandle::new(again)))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn pin(endpoint: &Endpoint) -> std::io::Result<()> {
     use std::mem::size_of;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
