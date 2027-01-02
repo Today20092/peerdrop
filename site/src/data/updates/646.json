@@ -1,0 +1,10 @@
+{
+  "date": "2027-01-02",
+  "notes": [
+    {
+      "kind": "improved",
+      "title": "Hear sooner that the other device needs another version",
+      "detail": "If the other device answers that it does not speak this version, you now hear it about 2 seconds later, even when one of its addresses stays silent. Before, that could take 10. Apps that use the library's Dialer get this too, and all their connection attempts together now open at most 64 extra sockets."
+    }
+  ]
+}
