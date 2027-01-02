@@ -12,6 +12,11 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+# Before the imports: --help works without this folder's own environment.
+if __name__ == "__main__" and {"-h", "--help"} & set(sys.argv[1:]):
+    print(__doc__)
+    sys.exit(0)
+
 from quickshare import receive, send
 from quickshare.proto import wire_format_pb2 as wf
 

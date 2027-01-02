@@ -21,6 +21,11 @@ import sys
 import time
 from pathlib import Path
 
+# Before the imports: --help works without this folder's own environment.
+if __name__ == "__main__" and {"-h", "--help"} & set(sys.argv[1:]):
+    print(__doc__)
+    sys.exit(0)
+
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from quickshare import discover, framing, mdns, receive, send, server
