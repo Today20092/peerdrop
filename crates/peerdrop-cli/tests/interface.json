@@ -262,6 +262,7 @@
         "accepted_by_grant",
         "receiving",
         "received",
+        "sharing",
         "shared",
         "stopped"
       ],

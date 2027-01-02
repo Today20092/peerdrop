@@ -129,8 +129,8 @@ enum Command {
         #[arg(long = "item", value_name = "PATH")]
         items: Vec<String>,
     },
-    /// Stop a running transfer, and keep what arrived: `retry` on the sending
-    /// side goes on from there
+    /// Stop a running transfer, and keep what arrived: `retry` on the side
+    /// that started it goes on from there
     ///
     /// Example: peerdrop pause nightly-report-3
     Pause {
