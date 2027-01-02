@@ -120,6 +120,8 @@ impl Subscribers {
 
     /// Take the snapshot and register for changes in the same turn.
     fn listen(&mut self, cache: &HashMap<PublicKey, Cached>) -> BoxStream<DiscoveryEvent> {
+        use futures_util::StreamExt;
+
         self.0.retain(|(_, bell)| !bell.is_closed());
         let current = cache.values().filter(|entry| entry.passive);
         let waiting = Arc::new(Mutex::new(Waiting {
@@ -128,9 +130,8 @@ impl Subscribers {
         }));
         let (bell, rings) = mpsc::channel(1);
         self.0.push((waiting.clone(), bell));
-        Box::pin(futures_util::stream::unfold(
-            (waiting, rings),
-            |(waiting, mut rings)| async move {
+        let events =
+            futures_util::stream::unfold((waiting, rings), |(waiting, mut rings)| async move {
                 loop {
                     let next = lock(&waiting).pop();
                     if let Some(event) = next {
@@ -138,8 +139,9 @@ impl Subscribers {
                     }
                     rings.recv().await?;
                 }
-            },
-        ))
+            });
+        // An app may ask again after the end, where a bare `unfold` panics.
+        Box::pin(events.fuse())
     }
 
     /// Leaves `event` for each subscriber, in place of an older one for the same
@@ -694,6 +696,34 @@ impl AddressLookup for MdnsAddressLookup {
 }
 
 #[cfg(test)]
+impl MdnsAddressLookup {
+    /// Shows each new watch the next of `peers`, without a network.
+    pub(crate) fn showing(peers: Vec<Option<EndpointInfo>>) -> Self {
+        let (sender, mut recv) = mpsc::channel(64);
+        let task = task::spawn(async move {
+            let mut subscribers = Subscribers::new();
+            let mut peers = peers.into_iter();
+            while let Some(message) = recv.recv().await {
+                let Message::Subscribe(subscriber) = message else {
+                    continue;
+                };
+                let mut cache = HashMap::new();
+                if let Some(info) = peers.next().flatten() {
+                    cache_discovery(&mut cache, AddressLookupItem::new(info, NAME, None), true);
+                }
+                subscriber.send(subscribers.listen(&cache)).ok();
+            }
+        });
+        Self {
+            handle: Arc::new(AbortOnDropHandle::new(task)),
+            sender,
+            advertise: Arc::new(Mutex::new(false)),
+            local_addrs: Watchable::default(),
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use futures_util::{FutureExt, StreamExt};
@@ -783,6 +813,32 @@ mod tests {
             }
         }
         assert_eq!(shown, here);
+    }
+
+    #[tokio::test]
+    async fn a_watch_that_ended_can_be_asked_again() {
+        let mut subscribers = Subscribers::new();
+        let mut events = subscribers.listen(&HashMap::new());
+        drop(subscribers);
+        assert_eq!(events.next().await, None);
+        assert_eq!(events.next().await, None);
+    }
+
+    #[tokio::test]
+    async fn of_two_unread_changes_only_the_newer_is_told() {
+        let mut subscribers = Subscribers::new();
+        let events = subscribers.listen(&HashMap::new());
+        let id = iroh::SecretKey::generate().public();
+        let saying = |text: &str| {
+            let mut data = EndpointData::default();
+            data.set_user_data(Some(text.parse().unwrap()));
+            let info = EndpointInfo::from_parts(id, data);
+            discovered(&AddressLookupItem::new(info, NAME, None))
+        };
+        subscribers.send(saying("old"));
+        subscribers.send(saying("new"));
+        drop(subscribers);
+        assert_eq!(events.collect::<Vec<_>>().await, [saying("new")]);
     }
 
     #[tokio::test]

@@ -343,20 +343,27 @@ impl Nearby {
     /// The one peer here that shows a code in `slot`. If two do, one of them
     /// may be after the code, so it is neither.
     pub async fn find_slot(&self, slot: u16, within: Duration) -> Result<Link, Error> {
-        let mut found = BTreeMap::new();
-        let first = self.watch_slots(&mut found, Some(slot));
-        n0_future::time::timeout(within, first)
-            .await
-            .map_err(|_| Error::Timeout)?;
-        let others = self.watch_slots(&mut found, None);
-        let _ = n0_future::time::timeout(OTHERS, others).await;
-        found.retain(|_, (shown, _)| *shown == slot);
-        match (found.pop_first(), found.is_empty()) {
-            (Some((_, (_, link))), true) => Ok(link),
-            (None, _) => Err(Error::Timeout),
-            _ => {
-                let two = "two devices show a code with this number; make a new code";
-                Err(Error::Invalid(two.into()))
+        let started = n0_future::time::Instant::now();
+        loop {
+            let mut found = BTreeMap::new();
+            let first = self.watch_slots(&mut found, Some(slot));
+            n0_future::time::timeout(within.saturating_sub(started.elapsed()), first)
+                .await
+                .map_err(|_| Error::Timeout)?;
+            if found.is_empty() {
+                return Err(Error::Timeout); // The watch ended for good.
+            }
+            let others = self.watch_slots(&mut found, None);
+            let _ = n0_future::time::timeout(OTHERS, others).await;
+            found.retain(|_, (shown, _)| *shown == slot);
+            match (found.pop_first(), found.is_empty()) {
+                (Some((_, (_, link))), true) => return Ok(link),
+                // It left, or a refresh just emptied the list: search on.
+                (None, _) => {}
+                _ => {
+                    let two = "two devices show a code with this number; make a new code";
+                    return Err(Error::Invalid(two.into()));
+                }
             }
         }
     }
@@ -795,6 +802,31 @@ mod tests {
         let others = nearby.watch_slots(&mut found, None);
         let _ = n0_future::time::timeout(Duration::from_millis(50), others).await;
         assert!(!found.contains_key(&gone));
+        endpoint.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_refresh_late_in_a_slot_search_does_not_end_it() {
+        let builder = Endpoint::builder(iroh::endpoint::presets::Minimal);
+        let builder = builder.relay_mode(iroh::RelayMode::Disabled);
+        let endpoint = crate::lan::hold(builder, 0).unwrap().bind().await.unwrap();
+        let nearby = Nearby::attach(&endpoint, false).unwrap();
+        let id = iroh::SecretKey::generate().public();
+        let mut data = EndpointData::default();
+        data.set_user_data(Some("v=2 slot=417".parse().unwrap()));
+        let seen = Some(EndpointInfo::from_parts(id, data));
+        tokio::time::pause();
+        let show = |peers| lock(&nearby.shared.now).mdns = MdnsAddressLookup::showing(peers);
+        show(vec![seen.clone(), seen.clone()]);
+        let refresh = async {
+            tokio::time::sleep(OTHERS * 3 / 4).await;
+            // Nobody is seen yet in what is left of the check for others.
+            show(vec![None, seen.clone(), seen.clone()]);
+            lock(&nearby.shared.now).round += 1;
+        };
+        let search = nearby.find_slot(417, Duration::from_secs(30));
+        let (found, ()) = tokio::join!(search, refresh);
+        assert_eq!(found.unwrap().peer, id.to_string());
         endpoint.close().await;
     }
 
