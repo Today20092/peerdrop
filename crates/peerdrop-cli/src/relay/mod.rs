@@ -655,7 +655,7 @@ fn limits_shown(limits: Chosen) -> Value {
 
 /// A port that the router sends here.
 enum Mapping {
-    Chosen(router::Opened),
+    Chosen(Box<router::Opened>),
     /// Any port the router gave. This keeps it, until it is dropped.
     Any(portmapper::Client),
 }
@@ -741,7 +741,10 @@ async fn map_port(
         if let Some(route) = route {
             match route.open(protocol, outside, port).await {
                 Ok((opened, ip)) => {
-                    return Ok((Mapping::Chosen(opened), SocketAddrV4::new(ip, outside)));
+                    return Ok((
+                        Mapping::Chosen(opened.into()),
+                        SocketAddrV4::new(ip, outside),
+                    ));
                 }
                 Err(Why::Closed) => {}
                 Err(why) => return Err(why),

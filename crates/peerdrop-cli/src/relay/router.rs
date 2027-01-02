@@ -600,8 +600,8 @@ pub(super) mod tests {
         fake.told.lock().unwrap().wait_for_both = Some(Arc::new(tokio::sync::Barrier::new(2)));
         let (mut mapped, mut discovers) = ("lost", "not_mapped");
         renew_ports(
-            &mut Some(Mapping::Chosen(tcp)),
-            &mut Some(Mapping::Chosen(udp)),
+            &mut Some(Mapping::Chosen(tcp.into())),
+            &mut Some(Mapping::Chosen(udp.into())),
             &mut mapped,
             &mut discovers,
         )
@@ -652,7 +652,7 @@ pub(super) mod tests {
             let (udp, _) = fake.route().open(UDP, 7842, 7842).await.unwrap();
             fake.told.lock().unwrap().clings = Some(("TCP", says));
             let start = std::time::Instant::now();
-            close([Mapping::Chosen(tcp), Mapping::Chosen(udp)]).await;
+            close([Mapping::Chosen(tcp.into()), Mapping::Chosen(udp.into())]).await;
             assert!(start.elapsed() < CLOSING + Duration::from_secs(1));
             assert!(fake.inside("TCP").is_some() && fake.inside("UDP").is_none());
         }
@@ -852,7 +852,7 @@ pub(super) mod tests {
         // It got the port while the relay ran.
         let fake = Fake::new(vec![]).await;
         let (opened, _) = fake.route().open(TCP, 443, 7443).await.unwrap();
-        let mut mapping = Some(Mapping::Chosen(opened));
+        let mut mapping = Some(Mapping::Chosen(opened.into()));
         assert_eq!(keep(&mut mapping, "router", "lost").await, "router");
         fake.told.lock().unwrap().tells_entries = false;
         assert_eq!(keep(&mut mapping, "router", "lost").await, "lost");
