@@ -491,8 +491,9 @@ impl State {
     /// The copies of one file, oldest first: each placement of
     /// [`place_hold_file`](Self::place_hold_file) for this recipient with this
     /// [`Item`]. [`HoldState::Held`] and [`HoldState::Standby`] are the ones that a
-    /// holder keeps, so an app can say "kept by 2 of 3". One that ended stays in
-    /// the list for a while.
+    /// holder keeps, so an app can say "kept by 2 of 3". Count different
+    /// [`holder`](HoldPlacement::holder) values: two copies at one holder are no
+    /// second safety. One that ended stays in the list for a while.
     pub fn hold_copies(
         &self,
         recipient: &str,
@@ -506,7 +507,9 @@ impl State {
     /// returns: after a direct delivery, after the recipient's `Saved` or
     /// `Declined` for one of them, or because the person says so. Then
     /// [`Persistent::settle_hold`](crate::v2::Persistent::settle_hold) tells each
-    /// holder. Returns how many still have to hear it.
+    /// holder. Returns how many still have to hear it. A holder that is gone for
+    /// good can keep counting: after the deadline, use
+    /// [`forget_hold`](Self::forget_hold) for its copy.
     pub fn stop_hold_copies(
         &self,
         recipient: &str,

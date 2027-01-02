@@ -2117,12 +2117,13 @@ S may leave one file with several holders, so that it arrives although a holder 
 - **The app names every holder.** A peer never adds a copy by itself, also not in place of one that was refused, stopped or lost.
 - Every copy is of the same snapshot, and its envelope names the same original delivery, item, name, size and time. Otherwise R can't tell that they are one file. To offer a file anew after R's person refused it, S takes a new `delivery_id`.
 - S may go offline once **one** holder said `held` or `standby`. It may also wait for more.
+- R runs one attempt at a time for the file ([below](#pick-up-by-the-recipient)). So a holder that sends very slowly can hold up the other copies and a direct offer from S until its deadline.
 - One direct attempt counts for all copies. S renews the standby of each, and after the attempt does what the table above says with each.
 - Once S has R's `saved` or `declined` for one copy, its send is over. It stores a `stop` for every other copy in one step, and sends each when it meets that holder. `withdrawn` ends only its own copy.
 - What one holder says counts only for its own placement. So does a result: it names one `hold_id`, and another holder that shows it proves nothing.
 - R counts every copy as a placement in [its limits for S](#pick-up-by-the-recipient).
 
-**Every holder learns which two devices exchange a file**, its size, and when. With three holders, three devices know it. Holders that compare what they have can also tell that their copies are probably one file, by the two devices, the size and the time.
+**Every holder learns which two devices exchange a file**, its size, and when. With three holders, three devices know it. Holders that compare what they have can also tell that their copies are probably one file, by the two devices, the size and the time. A single holder can sometimes tell that R got or refused the file another way, such as through another copy, because R's result comes at once.
 
 #### Pick-up by the recipient
 
