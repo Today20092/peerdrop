@@ -755,7 +755,9 @@ If `group.secret` is missing, the command makes it with a random token that only
 
 Give the token to each member in a private way, with the address of the relay. **Whoever has it can look up codes and use up the limit of 120 requests a minute.** When somebody leaves, stop the relay, delete the file and start again. Everybody needs the new token then, and no code works in the first ten minutes.
 
-It needs TLS, so it does not start with `--insecure-http`, and it does not go together with `--announce` or `--rendezvous`. The access token guards the hints only, and not the relay beside them, which carries traffic for anybody who knows its address. Nobody outside the project has reviewed this. Devices that are only inside a VPN cannot meet here, and only apps with the Rust library or the Python peer can use it yet.
+It needs TLS, so it does not start with `--insecure-http`, and it does not go together with `--announce` or `--rendezvous`. The access token guards the hints only, and not the relay beside them, which carries traffic for anybody who knows its address. Requests without the right token are refused, but they count as traffic of the relay. **So a stranger who can reach the port can use up the data cap, and then the directory stops until the next period.** Limit who can reach its listening port, for example with a firewall.
+
+A device that shows a code must leave out a relay that works only at home or inside a VPN. With such a relay in the hint, the other device refuses the whole hint, the public address too. Nobody outside the project has reviewed this. Devices that are only inside a VPN cannot meet here, and only apps with the Rust library or the Python peer can use it yet.
 
 **Using such relays (experiment).** A device that sends, fetches or serves with `--experimental-volunteer-relays` takes its relays from the list in place of the public ones:
 

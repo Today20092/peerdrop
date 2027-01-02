@@ -1337,6 +1337,40 @@ async fn what_a_policy_leaves_of_a_hint() {
     }
 }
 
+/// What a caller with these `names` takes of a hint with a relay and an address.
+async fn taken_from_a_directory(names: &Names, ip: Option<&str>) -> (Value, Vec<String>) {
+    let does = says(&hints("r=https://home.example/&a=1.2.3.4:4000"));
+    let ring = Ring::of(vec![does]).await;
+    let code = Code::parse_ring("417-829-361-abandon-zebra-useful").unwrap();
+    let found = ring.directory(ip).find(&code, &OWN, names).await;
+    let taken = found.map(|link| json!([link.relays, link.addrs]));
+    let world = ring.volunteers.world.test.as_ref().unwrap();
+    let looked_up = world.looked_up.lock().unwrap().clone();
+    (json!(taken.map_err(|e| e.to_string())), looked_up)
+}
+
+#[tokio::test]
+async fn a_caller_without_relays_looks_up_none_of_a_hint() {
+    let names = Names::default().without_relays();
+    let (taken, looked_up) = taken_from_a_directory(&names, None).await;
+    assert_eq!(looked_up, ["v0.example"]);
+    assert_eq!(taken, json!({ "Ok": [[], ["1.2.3.4:4000"]] }));
+}
+
+#[tokio::test]
+async fn a_private_caller_asks_its_dns_for_no_relay_off_its_list() {
+    let (at, asked) = dns().await;
+    let list = crate::Private {
+        lookup: vec![format!("dns://{at}").parse().unwrap()],
+        ..Default::default()
+    };
+    let own = Arc::from(["https://own.example/".parse().unwrap()]);
+    let names = Names::default().private(&own, &list);
+    let (taken, looked_up) = taken_from_a_directory(&names, Some("127.0.0.1")).await;
+    assert_eq!((asked.load(Ordering::Relaxed), looked_up.len()), (0, 0));
+    assert_eq!(taken, json!({ "Ok": [[], ["1.2.3.4:4000"]] }));
+}
+
 const ACCESS: &str = "0404040404040404040404040404040404040404040404040404040404040404";
 
 impl Ring {
