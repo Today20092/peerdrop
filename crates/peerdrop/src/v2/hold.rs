@@ -71,7 +71,7 @@ pub use pickup::HeldOffer;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use pickup::{Pickups, is_present};
 pub use place::{HoldPlacement, HoldState, Snapshot};
-pub use room::{HoldAnswer, HoldRequest, HoldRoom, HoldUsage, RESERVE_MS};
+pub use room::{HoldAnswer, HoldRequest, HoldRoom, HoldUsage, RESERVE_MS, StrangerLimits};
 pub(crate) use room::{Step, Strangers, Uploads};
 
 /// What a recipient signs before the bytes of a permission.

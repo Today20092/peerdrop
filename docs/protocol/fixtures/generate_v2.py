@@ -3057,6 +3057,22 @@ strangers = hold_statement(permission_body(sender=key_of(HO)))
 TOTALS = {"bytes": 10_000, "placements": 4, "strangers_bytes": None}
 
 
+MANY = [SigningKey(hashlib.sha256(f"peerdrop hold stranger {n}".encode()).digest()) for n in range(4)]
+
+
+def asks(n, id, size, address=None, *, says, after=0):
+    """A step of `room`: the stranger number `n` sends a `reserve` from `address`. None: over a relay."""
+    sender, ends = MANY[n], 2 * DAY_MS
+    permission = hold_statement(permission_body(sender=key_of(sender), max_sealed_bytes=10_000))
+    message = reserve(id, sender, sealed_bytes=size, expires_at_ms=HOLD_NOW + ends, permission=permission)
+    reply = reserved(id, after, ends, sender) if says == "reserved" else answered("reserve", says, id, sender)
+    return message, reply, after, {"from": key_of(sender)} | ({"address": address} if address else {})
+
+
+def stops(n, id, *, says):
+    return about("stop", id, MANY[n]), answered("stop", says, id, MANY[n]), 0, {"from": key_of(MANY[n])}
+
+
 def room(name, *steps, totals=TOTALS, **more):
     """Each step is a message, the reply, how long after HOLD_NOW it comes, and what differs from the usual."""
     all_steps = []
@@ -3331,7 +3347,7 @@ FILES["hold-v2.json"] = {
     "sealing": sealed,
     "upload_frames": upload_frames(sealed),
     "proof_label_hex": PROOF_LABEL.hex(),
-    "about": "The three signed statements (permission, result and sender proof) of x-peerdrop-hold (§11.11), an experiment that is off unless a person turns it on. `keys` are test peers with the secret seeds of their Ed25519 keys. `permissions` are statements with whether each is a valid permission of `recipient`, and, if so, the object that its body `reads` as. `placements` are valid permissions with whether each `allows` one placement. `results` are statements with the `outcome` that each gives for the file `held`, or null for no result. In `signs` are bodies that a peer signs itself: with the fields in this order and no spaces it gets exactly this statement. `conversations` are requests that the paired `recipient` sends to the `sender`, who begins each conversation with nothing stored: `reply` is its answer at `now_ms` by its clock, null if it finishes the stream without one, or the text `malformed`. `usable` are the ids of the permissions that it may use after the last step. `rooms` are requests to the `holder`, who begins with nothing reserved and `totals` for what it takes (null: it holds nothing for others; `strangers_bytes` null: no senders that its person does not know). It knows only the `sender`. In each step `from` is the peer at the other end, `app` what its app says if it is asked (`yes`, `full` or `denied`, and for a yes maybe an earlier deadline), `free` the bytes that are free on its disk, or null if it can not tell, and `reply` as above. All come over a relay. `pickups` are requests to the `recipient`, who begins with nothing saved or bound: `live` are the permissions that it gave and that have not ended, `known` and `blocked` the peers that its person knows or unpaired, `auto` whether its route policy is `auto`, and `steps` as in `rooms`. No offer follows a `ready`. `uploads` are for the `holder`, with `totals` and `steps` as in `rooms`. Its process starts again before each step, with what it has on disk. A step with `upload` in place of a `message` is an offer on the session of the last `reserve` before it. Of the file `upload_sealed_hex` (test keys only, sealed like the one in `sealing`) the bytes from the offset that the holder accepts to `until` arrive, then the stream ends cleanly (at the full size behind the §7.2 digest of all that arrived). With `inverted` each of these bytes arrives with all its bits flipped. The `reply` has that offset and how many bytes are `kept` on disk, or `declined`. A case with `needs` is only for a holder that has what it names.",
+    "about": "The three signed statements (permission, result and sender proof) of x-peerdrop-hold (§11.11), an experiment that is off unless a person turns it on. `keys` are test peers with the secret seeds of their Ed25519 keys. `permissions` are statements with whether each is a valid permission of `recipient`, and, if so, the object that its body `reads` as. `placements` are valid permissions with whether each `allows` one placement. `results` are statements with the `outcome` that each gives for the file `held`, or null for no result. In `signs` are bodies that a peer signs itself: with the fields in this order and no spaces it gets exactly this statement. `conversations` are requests that the paired `recipient` sends to the `sender`, who begins each conversation with nothing stored: `reply` is its answer at `now_ms` by its clock, null if it finishes the stream without one, or the text `malformed`. `usable` are the ids of the permissions that it may use after the last step. `rooms` are requests to the `holder`, who begins with nothing reserved and `totals` for what it takes (null: it holds nothing for others; `strangers_bytes` null: no senders that its person does not know; `strangers`, where it is there, has the limits that its app sets for those, and one that is missing is as without an app: `placements` in all, `sender_placements`, `address_placements` and `unknown_placements`, the same with `_bytes`, `address_bytes_per_day`, `unknown_bytes_per_day`, and `spread_when_half_full` for the fair share). It knows only the `sender`. In each step `from` is the peer at the other end, `app` what its app says if it is asked (`yes`, `full` or `denied`, and for a yes maybe an earlier deadline), `free` the bytes that are free on its disk, or null if it can not tell, and `reply` as above. A step with an `address` comes from there, and every other over a relay. One process answers all steps of a case with `strangers`. `pickups` are requests to the `recipient`, who begins with nothing saved or bound: `live` are the permissions that it gave and that have not ended, `known` and `blocked` the peers that its person knows or unpaired, `auto` whether its route policy is `auto`, and `steps` as in `rooms`. No offer follows a `ready`. `uploads` are for the `holder`, with `totals` and `steps` as in `rooms`. Its process starts again before each step, with what it has on disk. A step with `upload` in place of a `message` is an offer on the session of the last `reserve` before it. Of the file `upload_sealed_hex` (test keys only, sealed like the one in `sealing`) the bytes from the offset that the holder accepts to `until` arrive, then the stream ends cleanly (at the full size behind the §7.2 digest of all that arrived). With `inverted` each of these bytes arrives with all its bits flipped. The `reply` has that offset and how many bytes are `kept` on disk, or `declined`. A case with `needs` is only for a holder that has what it names.",
     "permission_label_hex": PERMISSION_LABEL.hex(),
     "result_label_hex": RESULT_LABEL.hex(),
     "keys": {
@@ -3535,6 +3551,16 @@ FILES["hold-v2.json"] = {
         room("strangers have their part of the bytes", (reserve(sender=HO, sealed_bytes=5001), answered("reserve", "full", sender=HO), 0, BY_STRANGER), (reserve(sender=HO, sealed_bytes=5000), reserved(sender=HO), 0, BY_STRANGER), (reserve(sealed_bytes=5000), reserved()), strangers_bytes=5000),
         room("a stranger has one placement, and its repeat is no second one", (reserve(sender=HO), reserved(sender=HO), 0, BY_STRANGER), (reserve("trial-02", sender=HO), answered("reserve", "full", "trial-02", HO), 0, BY_STRANGER), (reserve(sender=HO), reserved(sender=HO), 1, BY_STRANGER), strangers_bytes=5000),
         room("strangers have at most half of the placements", (reserve(sender=HO), answered("reserve", "full", sender=HO), 0, BY_STRANGER), (reserve(), reserved()), strangers_bytes=5000, placements=1),
+        room("limits of the app: two placements and 3000 bytes for one sender", asks(0, "a", 1000, says="reserved"), asks(0, "b", 2001, says="full"), asks(0, "b", 2000, says="reserved"), asks(0, "c", 1, says="full"), asks(1, "a", 1, says="reserved"), strangers_bytes=10_000, placements=100, strangers={"sender_placements": 2, "sender_bytes": 3000, "unknown_placements": 9}),
+        room("limits of the app: an address, and the first 64 bits of an IPv6 one", asks(0, "a", 1000, "2001:db8::1", says="reserved"), asks(1, "a", 1001, "2001:db8::ffff:2", says="full"), asks(1, "a", 1000, "2001:db8::ffff:2", says="reserved"), asks(2, "a", 1, "2001:db8::1", says="full"), asks(2, "a", 1, "2001:db8:0:1::1", says="reserved"), asks(3, "a", 2001, says="reserved"), strangers_bytes=10_000, placements=100, strangers={"address_placements": 9, "address_bytes": 2000}),
+        room("limits of the app: all unknown addresses together", asks(0, "a", 1000, says="reserved"), asks(1, "a", 1001, says="full"), asks(1, "a", 999, says="reserved"), asks(2, "a", 1, says="reserved"), asks(3, "a", 1, says="full"), asks(3, "a", 2001, "192.0.2.1", says="reserved"), strangers_bytes=10_000, placements=100, strangers={"unknown_placements": 3, "unknown_bytes": 2000}),
+        room("limits of the app: no more than half of all placements", asks(0, "a", 1, says="reserved"), asks(0, "b", 1, says="reserved"), asks(0, "c", 1, says="full"), strangers_bytes=10_000, strangers={"placements": 50, "sender_placements": 50, "unknown_placements": 50}),
+        room("the bytes of a day: a stop gives none back, and a repeat takes none", asks(0, "a", 1000, "192.0.2.1", says="reserved"), asks(0, "a", 1000, "192.0.2.1", says="reserved"), stops(0, "a", says="stopped"), asks(1, "a", 1001, "192.0.2.1", says="full"), asks(1, "a", 1000, "192.0.2.1", says="reserved"), asks(2, "a", 1, "192.0.2.1", says="full"), asks(2, "a", 1, "192.0.2.2", says="reserved"), asks(3, "a", 1, "192.0.2.1", says="full", after=DAY_MS - 1), asks(3, "a", 1, "192.0.2.1", says="reserved", after=DAY_MS), strangers_bytes=10_000, placements=100, strangers={"address_placements": 9, "address_bytes_per_day": 2000}),
+        room("the bytes of a day for all unknown addresses together", asks(0, "a", 2000, says="reserved"), stops(0, "a", says="stopped"), asks(1, "a", 1, says="full"), asks(1, "a", 1, "192.0.2.1", says="reserved"), asks(2, "a", 1, says="reserved", after=DAY_MS), strangers_bytes=10_000, placements=100, strangers={"unknown_bytes_per_day": 2000}),
+        *(room(f"the fair share past half of the bytes, for {name}", asks(0, "a", 1000, one, says="reserved"), asks(0, "b", 1000, one, says="reserved"), asks(1, "a", 1, near, says="reserved"), asks(1, "b", 1, far, says="full"), asks(2, "a", 1, near, says="full"), asks(2, "a", 1, far, says="reserved"), asks(3, "a", 1, says="reserved"), strangers_bytes=4000, placements=100, strangers={"sender_placements": 9, "spread_when_half_full": True}) for name, one, near, far in (
+            ("IPv4", "192.0.2.1", "192.0.2.200", "192.0.3.1"), ("IPv6", "2001:db8::1", "2001:db8:0:ff::1", "2001:db8:1::1"),
+        )),
+        room("the fair share past half of the placements", asks(0, "a", 1, says="reserved"), asks(0, "b", 1, says="reserved"), asks(1, "a", 1, "192.0.2.1", says="reserved"), asks(1, "b", 1, "192.0.2.1", says="full"), strangers_bytes=10_000, strangers={"sender_placements": 9, "spread_when_half_full": True}, placements=8),
         room("an op that this version does not know", (about("later"), None)),
         room("fields that this version does not know, and null ones", (reserve(later=[1], state=None), reserved())),
         room("malformed messages change nothing", (reserve(), reserved()), *((m, "malformed") for m in (
@@ -3667,9 +3693,102 @@ def hint_with(*parts, mode="m=push", peer=A):
 LATE = 1000  # seconds after a start, when a volunteer takes registrations
 OTHER, OTHER_HINT = "03" * 32, hint_with("a=1.2.3.5:4000")
 SOURCES = [f"5.6.{n}.1" for n in range(20)]
+ACCESS, OLD_ACCESS = "04" * 32, "05" * 32
+
+
+def member(message, access=ACCESS):
+    return message | {"access": access}
+
+
+def group_hint(name, *parts, left, policy="auto", relays=True, own=(), dns=False, looked_up=(), addresses=None, taken):
+    """A hint of a directory. `left` are its relays and addresses after the policy, or none if its form is refused."""
+    return {
+        "name": name,
+        "policy": policy,
+        "relays": relays,
+        "own": list(own),
+        "dns": dns,
+        "hint": hint_with(*parts),
+        "left": left,
+        "looked_up": list(looked_up),
+        "addresses": addresses or {},
+        "taken": taken,
+    }
+
+
+def group_hints():
+    one, two, way = "https://one.example/", "https://two.example/", "1.2.3.4:4000"
+    both = (f"r={one}", f"r={two}", f"a={way}")
+    fine, home = {"one.example": ["5.6.7.8"]}, {"one.example": ["5.6.7.8", "10.0.0.5"]}
+    all_left, only_way, nothing = [[one], [way]], [[], [way]], [[], []]
+    private = {"policy": "private_only", "own": [one], "dns": True}
+    return [
+        group_hint("auto keeps a relay", *both[::2], left=all_left, looked_up=fine, addresses=fine, taken=True),
+        group_hint(
+            "auto, and the relay is at home", *both[::2], left=all_left, looked_up=fine, addresses=home, taken=False
+        ),
+        group_hint(
+            "auto, and the name of the relay is not found", *both[::2], left=all_left, looked_up=fine, taken=False
+        ),
+        group_hint("auto in a peer without relays", *both, relays=False, left=only_way, taken=True),
+        group_hint(
+            "direct_only looks up no relay", *both, policy="direct_only", relays=False, left=only_way, taken=True
+        ),
+        group_hint(
+            "direct_only, and only relays", *both[:2], policy="direct_only", relays=False, left=nothing, taken=False
+        ),
+        group_hint(
+            "private_only keeps its own relay",
+            *both,
+            **private,
+            left=all_left,
+            looked_up=fine,
+            addresses=fine,
+            taken=True,
+        ),
+        group_hint(
+            "private_only, and its own relay is at home",
+            *both,
+            **private,
+            left=all_left,
+            looked_up=fine,
+            addresses=home,
+            taken=False,
+        ),
+        group_hint("private_only, and only a relay of others", both[1], **private, left=nothing, taken=False),
+        group_hint("private_only without a DNS server", *both, **private | {"dns": False}, left=only_way, taken=True),
+        group_hint(
+            "private_only without a relay",
+            *both,
+            policy="private_only",
+            relays=False,
+            dns=True,
+            left=only_way,
+            taken=True,
+        ),
+        group_hint(
+            "a private address, whatever the policy drops",
+            both[0],
+            "a=192.168.1.4:4000",
+            policy="direct_only",
+            relays=False,
+            left=None,
+            taken=False,
+        ),
+        group_hint(
+            "a relay by its address, whatever the policy drops",
+            "r=https://10.0.0.5/",
+            both[2],
+            policy="direct_only",
+            relays=False,
+            left=None,
+            taken=False,
+        ),
+    ]
+
 
 FILES["rendezvous-v2.json"] = {
-    "about": "Meeting by code across networks (§11.12), an experiment that is off unless a person turns it on. `codes` are texts that a person typed, with what they read as, or `code` null. `addresses` say whether an IP address is public. `rankings` give each volunteer by its key with the `addresses` behind its name (none: the name is not found), all volunteers in order for the bucket of `now`, and the `places` that a device takes. `holders` give the addresses of the places of a listener and of the `relays` in its hint, and the `order` in which it registers at the places, by their number from 0. `reached` gives the `addresses` of a name and those where a device reaches the volunteer, or none if it is passed over. `enough` says whether a listener shows a code when `held` volunteers hold the hint and its merged list has `valid` ones. `buckets` are those that a caller asks at `now`, in seconds since 1970. `hints` are links with whether a caller takes them, before it looks up a name. `requests` and `answers` are messages, well formed or malformed. `volunteer` are rows of requests to one volunteer that starts at second 0: `at` is the time, `from` the address that asks, and `answer` the message, or the status if the answer is none.",
+    "about": "Meeting by code across networks (§11.12), an experiment that is off unless a person turns it on. `codes` are texts that a person typed, with what they read as, or `code` null. `addresses` say whether an IP address is public. `rankings` give each volunteer by its key with the `addresses` behind its name (none: the name is not found), all volunteers in order for the bucket of `now`, and the `places` that a device takes. `holders` give the addresses of the places of a listener and of the `relays` in its hint, and the `order` in which it registers at the places, by their number from 0. `reached` gives the `addresses` of a name and those where a device reaches the volunteer, or none if it is passed over. `enough` says whether a listener shows a code when `held` volunteers hold the hint and its merged list has `valid` ones. `buckets` are those that a caller asks at `now`, in seconds since 1970. `hints` are links with whether a caller takes them, before it looks up a name. `requests` and `answers` are messages, well formed or malformed. `volunteer` are rows of requests to one volunteer that starts at second 0: `at` is the time, `from` the address that asks, and `answer` the message, or the status if the answer is none. `directory` is about the directory of one group: `addresses` are texts that a person entered for it, with the `host` and `port` they read as, or `host` null. `policies` say whether a peer asks `volunteers` and a directory `by_name` or `by_address`, and `dns` whether a DNS server is on its own list. `requests` go to a directory with the token `access` that holds nothing and takes registrations. `hints` are what a caller does with a hint: `relays` says whether it has relays at all, `own` are those on its own list, `left` the relays and the addresses after the policy or null if the form is refused, `looked_up` the names that it then resolves, `addresses` what these give, and `taken` whether it goes on with the hint. `rows` are like `volunteer`.",
     "codes": [
         {"typed": typed, "code": code, "locator": code and PLACE, "slot": code and 361}
         for typed, code in (
@@ -3998,6 +4117,140 @@ FILES["rendezvous-v2.json"] = {
             (LATE + 60, lookup(), refused_as("unknown"), "5.6.200.1"),
         ),
     ],
+    "directory": {
+        "access": ACCESS,
+        "addresses": [
+            {"address": address, "host": host, "port": port}
+            for address, host, port in (
+                ("https://meet.example", "meet.example", 443),
+                ("https://meet.example/", "meet.example", 443),
+                ("https://meet.example:7443/", "meet.example", 7443),
+                ("https://nas:7443", "nas", 7443),
+                ("https://192.168.1.4:7443/", "192.168.1.4", 7443),
+                ("https://[fd00::4]:7443/", "fd00::4", 7443),
+                ("https://[2606:1:2::4]", "2606:1:2::4", 443),
+                *(
+                    (address, None, None)
+                    for address in (
+                        "http://meet.example/",
+                        "HTTPS//meet.example/",
+                        "meet.example",
+                        "https://",
+                        "https:///",
+                        "https://me@meet.example/",
+                        "https://me:made-up@meet.example/",
+                        "https://meet.example/group",
+                        "https://meet.example//",
+                        "https://meet.example?group",
+                        "https://meet.example/?group",
+                        "https://meet.example/#",
+                        "https://meet.example#made-up",
+                        "https://meet.example:0/",
+                        "https://meet.example:65536/",
+                        "https://meet.example:07443/",
+                        "https://meet.example:+443/",
+                        "https://meet.example:/",
+                        "https://meet.example:7443:7443/",
+                        "https://-meet.example/",
+                        "https://meet..example/",
+                        "https://meet_here.example/",
+                        "https://me\u00e9t.example/",
+                        "https://meet.example /",
+                        " https://meet.example/",
+                        "https://meet.example/\n",
+                        "https://192.168.1/",
+                        "https://192.168.1.256/",
+                        "https://192.168.1.04/",
+                        "https://0x7f000001/",
+                        "https://2130706433/",
+                        "https://fd00::4/",
+                        "https://[fd00::4%25eth0]/",
+                        "https://[fd00::4/",
+                        "https://[192.168.1.4]/",
+                        "",
+                    )
+                ),
+            )
+        ],
+        "policies": [
+            dict(zip(("policy", "dns", "volunteers", "by_name", "by_address"), row))
+            for row in (
+                ("auto", False, True, True, True),
+                ("direct_only", False, True, True, True),
+                ("private_only", False, False, False, True),
+                ("private_only", True, False, True, True),
+                ("local_only", False, False, False, False),
+            )
+        ],
+        "requests": [
+            {"name": name, "text": text if isinstance(text, str) else compact(text).decode(), "answer": answer}
+            for name, text, answer in (
+                ("the token", member(lookup()), refused_as("unknown")),
+                ("no token", lookup(), refused_as("denied")),
+                ("another token", member(lookup(), OLD_ACCESS), refused_as("denied")),
+                ("null", member(lookup(), None), refused_as("denied")),
+                ("a number", member(lookup(), 4), refused_as("denied")),
+                ("a list with the token", member(lookup(), [ACCESS]), refused_as("denied")),
+                ("63 characters", member(lookup(), ACCESS[:-1]), refused_as("denied")),
+                ("65 characters", member(lookup(), ACCESS + "0"), refused_as("denied")),
+                ("another token of letters, in capitals", member(lookup(), "AB" * 32), refused_as("denied")),
+                ("nothing in it", member(lookup(), ""), refused_as("denied")),
+                ("another name for it", lookup() | {"Access": ACCESS}, refused_as("denied")),
+                ("no token, and the rest is malformed too", lookup(locator="417"), refused_as("denied")),
+                ("another token and no type", {"access": OLD_ACCESS}, refused_as("denied")),
+                ("the token, and no type", {"access": ACCESS}, 400),
+                ("the token, and a locator of one number", member(lookup(locator="417")), 400),
+                ("the token twice", compact(member(lookup())).decode()[:-1] + f',"access":"{ACCESS}"}}', 400),
+                ("another token first", f'{{"access":"{OLD_ACCESS}",' + compact(member(lookup())).decode()[1:], 400),
+                ("a list", [member(lookup())], 400),
+                ("not JSON", "<html>", 400),
+            )
+        ],
+        "hints": group_hints(),
+        "rows": [
+            asked_of(
+                "a meeting",
+                (LATE, member(register()), held_for(600)),
+                (LATE + 10, member(lookup()), hint_for(590)),
+                (LATE + 20, member(release()), held_for(0)),
+                (LATE + 30, member(lookup()), refused_as("unknown")),
+            ),
+            asked_of(
+                "somebody without the token changes nothing",
+                (LATE, member(register()), held_for(600)),
+                (LATE + 1, lookup(OTHER), refused_as("denied")),
+                (LATE + 2, member(lookup(OTHER), OLD_ACCESS), refused_as("denied")),
+                (LATE + 3, member(release(), OLD_ACCESS), refused_as("denied")),
+                (LATE + 4, member(lookup()), hint_for(596)),
+            ),
+            asked_of(
+                "one caller and one owner, also in a group",
+                (LATE, member(register()), held_for(600)),
+                (LATE + 1, member(lookup()), hint_for(599)),
+                (LATE + 2, member(lookup(OTHER)), refused_as("crowded")),
+                (LATE + 3, member(register(OTHER_HINT, OTHER)), refused_as("taken")),
+            ),
+            asked_of(
+                "nothing is taken in the first 600 s, and a token is checked before that",
+                (0, member(register()), refused_as("busy")),
+                (1, member(register(), OLD_ACCESS), refused_as("denied")),
+                (599, member(register()), refused_as("busy")),
+                (600, member(register()), held_for(600)),
+            ),
+            asked_of(
+                "120 requests a minute, all from one network",
+                *((1020, member(lookup()), refused_as("unknown")) for _ in range(120)),
+                (1021, member(lookup()), refused_as("busy")),
+                (1022, lookup(), refused_as("denied")),
+                (1080, member(lookup()), refused_as("unknown")),
+            ),
+            asked_of(
+                "requests without the token use up no limit",
+                *((1020, member(lookup(), OLD_ACCESS), refused_as("denied")) for _ in range(121)),
+                (1021, member(lookup()), refused_as("unknown")),
+            ),
+        ],
+    },
 }
 
 

@@ -14,7 +14,7 @@
 //! which offer a grant accepted, and which one it asked its person about and why:
 //!
 //! ```text
-//! cargo run --features unstable-receive-grants --example pair -- HOME grant PEER FOLDER [files=N]
+//! cargo run --features unstable-receive-grants --example pair -- HOME grant PEER FOLDER [files=N|anywhere]
 //! cargo run --features unstable-receive-grants --example pair -- HOME revoke PEER
 //! {"granted":PEER,"delivery":ID}
 //! {"asked":PEER,"delivery":ID,"not_covered":WORD or null}
@@ -168,7 +168,7 @@ fn grants(
     verb: &str,
     rest: &[String],
 ) -> Result<Option<serde_json::Value>, Box<dyn std::error::Error>> {
-    use v2::grants::{NewGrant, ReceiveLimits, Until};
+    use v2::grants::{NewGrant, ReceiveLimits, Routes, Until};
 
     // A test has its folders among the temporary ones, which on Windows are among
     // the settings below the real home folder.
@@ -178,21 +178,26 @@ fn grants(
     }
     let _ = home;
     Ok(match (verb, rest) {
-        ("grant", [peer, folder, files @ ..]) => {
-            if files.len() > 1 {
-                return Err("expected at most one files=N".into());
-            }
+        ("grant", [peer, folder, options @ ..]) => {
             let mut limits = ReceiveLimits::default();
-            if let Some(files) = files.first() {
-                let files = files.strip_prefix("files=").ok_or("expected files=N")?;
-                limits.files = files.parse()?;
-            }
-            state.grant_receiving(&NewGrant {
-                peer: peer.clone(),
-                folder: folder.into(),
-                until: Until::TURNED_OFF,
-                limits,
-            })?;
+            let routes = match options {
+                [] => Routes::Local,
+                [how] if how == "anywhere" => Routes::Anywhere,
+                [files] if files.starts_with("files=") => {
+                    limits.files = files["files=".len()..].parse()?;
+                    Routes::Local
+                }
+                _ => return Err("expected files=N or anywhere".into()),
+            };
+            state.grant_receiving_on(
+                &NewGrant {
+                    peer: peer.clone(),
+                    folder: folder.into(),
+                    until: Until::TURNED_OFF,
+                    limits,
+                },
+                routes,
+            )?;
             // Only a successful grant lowers the reserve for tests on nearly full drives.
             state
                 .change_grant_settings(|all| all.stay_free = 0)
@@ -244,6 +249,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 [] => Some(TEN_MINUTES),
                 [how] if how == "expired" => Some(Duration::ZERO),
                 [how] if how == "resume" => None,
+                #[cfg(debug_assertions)]
+                [how] if how.starts_with("away=") => {
+                    let peer = how["away=".len()..].parse()?;
+                    v2::see_paths_as(peer, Some(v2::PathKind::OtherDirect));
+                    Some(TEN_MINUTES)
+                }
                 _ => return Err("expected expired or resume".into()),
             };
             let short_code = by == "short";

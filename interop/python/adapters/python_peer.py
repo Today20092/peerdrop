@@ -70,10 +70,13 @@ async def hold_room(home, case) -> list:
     """The replies to the steps of a vector of `rooms` or `uploads` (hold-v2.json)."""
     replies, reserved = [], {}
     trust.Trust(home).pin(case["known"], [], "a phone")
-    room.Room(home).open(case["totals"] and room.Totals(**case["totals"]))
+    room.Room(home).open(case["totals"] and room.Totals.of(case["totals"]))
+    kept = None
     for step in case["steps"]:
-        kept = room.Room(home)  # a new process each time: all it knows is on the disk
-        kept.trust = trust.Trust(home)
+        # A new process each time, so that all it knows is on the disk. But addresses are only in memory.
+        if kept is None or "strangers" not in (case["totals"] or {}):
+            kept = room.Room(home)
+            kept.trust = trust.Trust(home)
 
         async def decide(_, step=step):
             return room.Answer(**step["app"])
@@ -86,7 +89,9 @@ async def hold_room(home, case) -> list:
             asked = messages.decode(json.dumps(step["message"]).encode(), frames.GREETING)
             reply, clock = None, lambda step=step: step["now_ms"]
             if asked["op"] in room.OPS:
-                args = (asked, case["holder"], step["from"], room.RELAYED, decide, lambda step=step: step["free"])
+                ip = step.get("address")
+                address = room.address_in(f"[{ip}]:1" if ip and ":" in ip else f"{ip}:1") if ip else room.RELAYED
+                args = (asked, case["holder"], step["from"], address, decide, lambda step=step: step["free"])
                 reply, _ = await kept.answer(*args, clock)
                 if reply and reply["state"] in ("reserved", "partial") and asked["op"] == "reserve":
                     reserved[step["from"], asked["hold_id"]] = asked

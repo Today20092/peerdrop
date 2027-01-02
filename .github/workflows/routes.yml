@@ -9,6 +9,7 @@ on:
     paths:
       - ".github/workflows/routes.yml"
       - "scripts/route-capture.sh"
+      - "scripts/directory-capture.sh"
       - "scripts/network-change.sh"
       - "scripts/vpn-pairing.sh"
       - "scripts/ipv6-only.sh"
@@ -101,6 +102,11 @@ jobs:
         run: |
           cargo build --locked -p peerdrop --example private-servers
           sudo bash scripts/route-capture.sh target/debug/peerdrop target/debug/examples/private-servers
+      - if: matrix.test == 'route-capture'
+        name: A route policy comes before the directory of a group
+        run: |
+          cargo build --locked -p peerdrop --features unstable-rendezvous --example meet
+          sudo unshare --net --mount bash scripts/directory-capture.sh target/debug/examples/meet
       - if: matrix.test == 'network-change'
         run: sudo bash scripts/network-change.sh target/debug/peerdrop
       - if: matrix.test == 'network-change'

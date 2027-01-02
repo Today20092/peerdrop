@@ -17,11 +17,11 @@ use peerdrop::v2::grants::{GrantedOffer, WhyAsked};
 use peerdrop::wire::{DeclineReason, Item, Profile};
 use peerdrop::{
     Accepted, Budget, Cancel, Canceller, Events, Folder, FolderDelivery, FolderOptions, Host,
-    Incoming, Node, Outgoing, Paths, ReceiveReport, SendReport, from_paths, from_text,
+    Incoming, Node, Outgoing, Paths, ReceiveReport, SendReport, Sharing, from_paths, from_text,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::grant;
 use crate::home::{Home, Items, POLL, Pending, Serving, now_ms};
@@ -175,6 +175,7 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
         },
         tell,
         running: Arc::default(),
+        sharing: Mutex::default(),
         deciding: Arc::default(),
         reporting: Arc::default(),
     });
@@ -482,6 +483,9 @@ struct CliHost {
     tell: mpsc::UnboundedSender<(&'static str, Reply)>,
     /// The deliveries whose connection is still there, by peer and delivery.
     running: Arc<Mutex<HashMap<(String, String), Running>>>,
+    /// The fetches that run, by peer and delivery. Dropping one ends its watch:
+    /// the connection can outlast it, and the same delivery can come again.
+    sharing: Mutex<HashMap<(String, String), oneshot::Sender<()>>>,
     /// Each offer holds a copy from its arrival until it is in `running`.
     deciding: Arc<()>,
     /// Keeps shutdown waiting between taking a folder and queuing its report.
@@ -756,8 +760,37 @@ impl Host for CliHost {
         self.digests(items, within)
     }
 
+    fn sharing(&self, sharing: Sharing) {
+        let key = (sharing.peer, sharing.delivery_id);
+        let begun = Reply::ok(json!({
+            "id": key.1,
+            "peer": key.0,
+            "items": sharing.items.len(),
+            "names": first_names(&sharing.items),
+        }));
+        let items = (sharing.conn.alpn() == v2::ALPN).then(|| by_name(&sharing.items));
+        let _ = self.home.forget_words(&key.1);
+        self.tell("sharing", begun);
+        let (home, id) = (self.home.clone(), key.1.clone());
+        let (running, mut over) = oneshot::channel();
+        lock(&self.sharing).insert(key, running);
+        tokio::spawn(async move {
+            let (items, gone) = (Mutex::new(items), sharing.conn.closed());
+            tokio::pin!(gone);
+            loop {
+                tokio::select! {
+                    _ = &mut over => break,
+                    _ = &mut gone => break,
+                    () = tokio::time::sleep(POLL) => {}
+                }
+                home.hear_stop(&id, &items, &sharing.canceller);
+            }
+        });
+    }
+
     fn shared(&self, peer: String, report: SendReport) {
         let id = report.delivery_id.clone();
+        lock(&self.sharing).remove(&(peer.clone(), id.clone()));
         self.tell(
             "shared",
             sent_reply(report).with("id", id).with("peer", peer),
@@ -820,7 +853,7 @@ pub fn by_name(items: &[Item]) -> HashMap<String, String> {
     items.iter().map(|i| (name(i), i.id.clone())).collect()
 }
 
-const NOT_LOCAL: &str = "a grant covers the local network, and this came another way. If both \
+const NOT_LOCAL: &str = "this grant covers only the local network, and this came another way. If both \
      devices are at home, the connection went over a VPN such as Tailscale: sending again usually helps";
 
 /// What to tell the person about a word of G3, where the word is not enough.

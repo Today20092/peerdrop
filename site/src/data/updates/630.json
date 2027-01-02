@@ -1,0 +1,11 @@
+{
+  "date": "2027-01-02",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Pair a device, then say if it is your own",
+      "detail": "After pairing, the command asks whether the other device is yours and whether its files may arrive without asking each time. If you say yes to both, choose a folder and how long to allow this. You can review the permission before you approve it. Pairing alone gives no such permission. Both features are experiments, off by default, with no outside review.",
+      "href": "/docs/commands#pair-two-devices-experiment"
+    }
+  ]
+}

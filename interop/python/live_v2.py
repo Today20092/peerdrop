@@ -728,6 +728,13 @@ async def the_peer_gives_own_a_grant():
     out = await push(me, kept, paths=[one])
     good = said()[4:] == ["revoked"] and set(ends(out).values()) == {"saved"}
     check(f"{what}: asked again", good and files_in(drop) == ["one.txt"], out)
+    serve.stop()
+    serve = example(home, "listen", "off", f"away={me.id}", **ALONE)
+    link = links.parse((await asyncio.to_thread(until, serve.lines, "a link"))[0]["link"])
+    made = await says(home, "grant", me.id, drop, "anywhere", **ALONE)
+    out = await push(me, link, paths=[two])
+    good = made == {"made": me.id} and said() == ["granted"] and set(ends(out).values()) == {"saved"}
+    check(f"{what}: from anywhere", good and (drop / two.name).read_bytes() == two.read_bytes(), out)
     await me.endpoint.close()
     serve.stop()
 
@@ -782,6 +789,11 @@ async def own_gives_the_peer_a_grant():
         out = await says(home, "send", own.id, one, **ALONE)
         good = said[4:] == ["revoked"] and out == saved
         check(f"{what}: asked again", good and files_in(drop) == ["one.txt"], out)
+        grants.make(peer, drop, "never", routes="anywhere")
+        with mock.patch.object(route, "kind", return_value="other_direct"):
+            out = await says(home, "send", own.id, two, **ALONE)
+        good = said[5:] == ["granted"] and out == saved
+        check(f"{what}: from anywhere", good and (drop / two.name).read_bytes() == two.read_bytes(), out)
     serving.cancel()
     await asyncio.gather(serving, *own.serving, return_exceptions=True)
     await own.endpoint.close()

@@ -799,7 +799,7 @@ mod tests {
                 .answer_hold_at(
                     m,
                     &h,
-                    &sender,
+                    (&sender, None),
                     (
                         HoldAnswer::Allow {
                             expires_at_ms: None,
@@ -822,6 +822,7 @@ mod tests {
                 max_bytes: 1000,
                 max_placements: 4,
                 strangers_max_bytes: Some(500),
+                strangers: StrangerLimits::default(),
             }))
             .unwrap();
         assert_eq!(answer(&state, &commit, now), UNKNOWN);
@@ -1058,6 +1059,7 @@ mod tests {
                 max_bytes: 1000,
                 max_placements: 4,
                 strangers_max_bytes: Some(500),
+                strangers: StrangerLimits::default(),
             }))
             .unwrap();
             let two = Self {
@@ -1082,7 +1084,13 @@ mod tests {
             let yes = HoldAnswer::Allow {
                 expires_at_ms: None,
             };
-            let reply = state.answer_hold_at(m, &self.h, &self.sender, (yes, Some(1000)), self.now);
+            let reply = state.answer_hold_at(
+                m,
+                &self.h,
+                (&self.sender, None),
+                (yes, Some(1000)),
+                self.now,
+            );
             reply.unwrap().unwrap().state.unwrap()
         }
         fn stage(&self, state: &Arc<State>) -> std::result::Result<Stage, Error> {

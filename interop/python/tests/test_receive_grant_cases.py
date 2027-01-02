@@ -148,10 +148,9 @@ class Played:
 
 
 # Version 1 and a holder have their own ways in, which never ask for a grant: test_v2_receive_grants.py
-# plays both. "From anywhere" is a later slice.
+# plays both.
 ELSEWHERE = [c["name"] for c in CASES if c["change"].get("offer", {}).get("by") in ("v1", "holder")]
-LATER = ["from anywhere, by choice"]
-HERE = [case for case in CASES if case["name"] not in ELSEWHERE + LATER]
+HERE = [case for case in CASES if case["name"] not in ELSEWHERE]
 
 
 @pytest.mark.parametrize("case", HERE, ids=[case["name"] for case in HERE])

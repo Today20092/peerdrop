@@ -157,6 +157,7 @@ class Trust(Records):
 DAY = 24 * 60 * 60 * 1000
 GB = 1_000_000_000
 LIMITS = {"files": 500, "file_size": 10 * GB, "daily_deliveries": 20, "daily_bytes": 20 * GB, "at_once": 4}
+GRANT_ROUTES = ("local", "anywhere")
 SETTINGS = {"v": 1, "paused": False, "must_stay_free": 10 * GB}
 FIELDS = {"v", "paired", "made_ms", *LIMITS, "id", "ends", "ended", "revoked", "routes", "folder"}
 UNKNOWN_ROOM = 2**64  # what `peer.free_space` says when the system does not tell
@@ -382,15 +383,17 @@ class Grants(Records):
     # What the person does. Only this makes, changes or ends a grant.
 
     @whole
-    def make(self, peer: str, folder, ends, **limits) -> dict:
-        """Lets a paired peer leave files in a folder that exists, from the local network. `ends`: a
-        time in ms, or "never". `limits`: those of `LIMITS` that the person changed. It takes the place
-        of the grant that this peer had."""
+    def make(self, peer: str, folder, ends, *, routes="local", **limits) -> dict:
+        """Lets a paired peer leave files in an existing folder, replacing any previous grant.
+        Use "anywhere" only after the person sees the warnings in G8 and agrees. `ends`: a time
+        in ms, or "never". `limits`: those of `LIMITS` that the person changed."""
         now = _now()
         if not (pairing := self.trust.paired(peer)):
             raise ValueError("that peer is not paired")
         if ends != "never" and not (_count(ends) and ends > now):
             raise ValueError("a grant ends at a later time, or never")
+        if routes not in GRANT_ROUTES:
+            raise ValueError("a grant takes local or anywhere")
         if limits.keys() - LIMITS.keys() or not all(_count(n) and n for n in limits.values()):
             raise ValueError("not a limit of a grant")
         settings = self._settings_or_lost()
@@ -410,7 +413,7 @@ class Grants(Records):
         self._write(f"uses-{peer}", uses | {"last_use_ms": min(uses["last_use_ms"], now), "uses": moved})
         grant = {
             "v": 1, "id": secrets.token_hex(8), "paired": pairing["paired"], "made_ms": now,
-            "ends": ends, "ended": False, "revoked": False, "routes": "local", "folder": opened.kept,
+            "ends": ends, "ended": False, "revoked": False, "routes": routes, "folder": opened.kept,
             **LIMITS, **limits,
         }  # fmt: skip
         self._write(f"grant-{peer}", grant)
@@ -483,7 +486,7 @@ class Grants(Records):
         if found is None:
             return None
         found = _record(found, FIELDS)
-        _check(isinstance(found["id"], str) and found["id"] and found["routes"] == "local")
+        _check(isinstance(found["id"], str) and found["id"] and found["routes"] in GRANT_ROUTES)
         _check(type(found["paired"]) in (int, float) and _count(found["made_ms"]))
         _check(all(_count(found[name]) and found[name] for name in LIMITS))
         _check(type(found["ended"]) is bool and type(found["revoked"]) is bool)
@@ -662,7 +665,7 @@ class Grants(Records):
         why: str | None = "free_space"
         try:
             if self._room(asked, folder, running, settings, run):
-                why = None if asked.local else "not_local"
+                why = None if asked.local or grant["routes"] == "anywhere" else "not_local"
         finally:
             if why:
                 folder.close()

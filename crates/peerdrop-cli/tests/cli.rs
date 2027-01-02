@@ -615,6 +615,120 @@ fn a_fetch_is_paused_stopped_in_part_and_goes_on_later() {
     assert_eq!(a.run(&["token", "list"]).1["tokens"][0]["used"], 1);
 }
 
+/// Fetches a small file and a large one from `peer.link`, and waits until bytes
+/// of the large one are there.
+fn fetching_big(b: &Machine, id: &str) -> Child {
+    let fetch = ["fetch", "--from", "peer.link", "--into", "got", "--local"];
+    wait_for_part(
+        b,
+        &[&fetch[..], &["--id", id]].concat(),
+        &b.path("got/album/small"),
+        &b.path("got/.peerdrop-partial"),
+        1,
+    )
+}
+
+/// #643: each device that fetches one share has an id of its own here.
+#[test]
+fn the_owner_of_a_share_stops_one_fetch_and_not_the_others() {
+    let a = Machine::new();
+    let mut serve = a.serve(&[]);
+    std::fs::create_dir(a.path("album")).unwrap();
+    std::fs::write(a.path("album/small"), "x").unwrap();
+    let big = std::fs::File::create(a.path("album/big")).unwrap();
+    big.set_len(600_000_000).unwrap();
+    let devices = [Machine::new(), Machine::new(), Machine::new()];
+    link(&a, &devices[0], &["--share", "album", "--uses", "3"]);
+    for other in &devices[1..] {
+        std::fs::copy(devices[0].path("peer.link"), other.path("peer.link")).unwrap();
+    }
+    let mut ids = Vec::new();
+    let mut running = Vec::new();
+    for device in &devices {
+        running.push(fetching_big(device, "mine"));
+        let sharing = serve.until("sharing");
+        assert_eq!(sharing["items"], 2, "{sharing}");
+        assert_eq!(sharing["names"].as_array().unwrap().len(), 2);
+        ids.push(sharing["id"].as_str().unwrap().to_owned());
+    }
+    let [paused, cancelled, mut left] = running.try_into().unwrap();
+
+    let (code, reply) = a.run(&["pause", &ids[0]]);
+    assert_eq!((code, &reply["paused"]), (0, &true.into()), "{reply}");
+    let (code, reply) = ended(&paused.wait_with_output().unwrap());
+    assert_eq!((code, &reply["reason"]), (5, &"paused".into()), "{reply}");
+    assert_eq!(reply["recovery"], "retry");
+    let shared = serve.until("shared");
+    assert_eq!(shared["id"], *ids[0]);
+    assert_eq!(shared["reason"], "paused");
+
+    let (code, reply) = a.run(&["cancel", &ids[1]]);
+    assert_eq!((code, &reply["cancelled"]), (0, &true.into()), "{reply}");
+    let (code, reply) = ended(&cancelled.wait_with_output().unwrap());
+    assert_eq!(
+        (code, &reply["reason"]),
+        (7, &"cancelled".into()),
+        "{reply}"
+    );
+    let shared = serve.until("shared");
+    assert_eq!(shared["id"], *ids[1]);
+    assert_eq!(shared["reason"], "cancelled");
+
+    // The third one never heard of it.
+    let partial = devices[2].path("got/.peerdrop-partial");
+    let (then, begun) = (biggest(&partial), Instant::now());
+    while !holds(&partial, then + 1) {
+        assert!(left.try_wait().unwrap().is_none(), "it ended too");
+        assert!(begun.elapsed() < SOON, "it stands still");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(a.run(&["cancel", &ids[2]]).1["cancelled"], true);
+    assert_eq!(ended(&left.wait_with_output().unwrap()).0, 7);
+    assert_eq!(serve.until("shared")["id"], *ids[2]);
+
+    // The first one goes on under the same id, and can be stopped again.
+    let mut again = devices[0].command(&["retry", "mine"]);
+    let again = again.stdout(Stdio::piped()).spawn().unwrap();
+    assert_eq!(serve.until("sharing")["id"], *ids[0]);
+    assert_eq!(a.run(&["cancel", &ids[0]]).1["cancelled"], true);
+    assert_eq!(ended(&again.wait_with_output().unwrap()).0, 7);
+    serve.until("shared");
+    // What ended hears nothing any more.
+    assert_eq!(a.run(&["pause", &ids[0]]).1["reason"], "not_found");
+}
+
+#[test]
+fn the_owner_of_a_share_stops_one_item_and_a_version_1_fetch() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let mut serve = a.serve(&[]);
+    std::fs::create_dir(a.path("album")).unwrap();
+    std::fs::write(a.path("album/small"), "x").unwrap();
+    let big = std::fs::File::create(a.path("album/big")).unwrap();
+    big.set_len(600_000_000).unwrap();
+    for protocol in ["2", "1"] {
+        link(&a, &b, &["--share", "album", "--protocol", protocol]);
+        let fetching = fetching_big(&b, protocol);
+        let sharing = serve.until("sharing");
+        let id = sharing["id"].as_str().unwrap();
+        let part = a.run(&["cancel", id, "--item", "album/big"]);
+        if protocol == "1" {
+            assert_eq!((part.0, &part.1["reason"]), (1, &"not_pausable".into()));
+            assert_eq!(a.run(&["cancel", id]).1["cancelled"], true);
+        } else {
+            assert_eq!((part.0, &part.1["items"][0]), (0, &"album/big".into()));
+        }
+        let (code, reply) = ended(&fetching.wait_with_output().unwrap());
+        assert_eq!(
+            (code, &reply["reason"]),
+            (7, &"cancelled".into()),
+            "{reply}"
+        );
+        assert_eq!(names(&b.path("got/album")), ["small"]);
+        serve.until("shared");
+        std::fs::remove_dir_all(b.path("got")).unwrap();
+    }
+}
+
 #[test]
 fn a_share_can_bring_a_text() {
     let (a, b) = (Machine::new(), Machine::new());
@@ -3289,6 +3403,88 @@ fn of_grants(a: &Machine) -> Value {
     a.run(&["grant", "list"]).1["grants"].clone()
 }
 
+/// The step to `grant add` in what a pairing ended with, filled in.
+#[cfg(debug_assertions)]
+fn own_device_step(ended: &Value) -> Vec<String> {
+    let steps = ended["next_steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2, "{ended}");
+    assert_eq!(steps[1]["ready"], false);
+    assert_eq!(steps[1]["needs"], json!(["FOLDER", "TIME", "approval"]));
+    let peer = ended["peer"].as_str().unwrap();
+    let args = steps[1]["args"].as_array().unwrap().iter();
+    let args: Vec<_> = args.map(|arg| arg.as_str().unwrap()).collect();
+    let mut expected = vec!["peerdrop", "grant", "add", peer, "--into", "FOLDER"];
+    expected.extend(["--expires", "TIME", "--experimental-grants"]);
+    assert_eq!(args, expected);
+    let fill = |arg: &&str| match *arg {
+        "FOLDER" => "from laptop".to_owned(),
+        "TIME" => "never".to_owned(),
+        arg => arg.to_owned(),
+    };
+    args.iter().skip(1).map(fill).collect()
+}
+
+/// Pairing leads to the question, and gives nothing by itself.
+#[cfg(debug_assertions)]
+#[test]
+fn a_new_pairing_asks_whose_device_it_is_and_gives_no_grant() {
+    let (a, b) = (Machine::new(), Machine::new());
+    for folder in ["user", "from laptop"] {
+        std::fs::create_dir(a.path(folder)).unwrap();
+        std::fs::create_dir(b.path(folder)).unwrap();
+    }
+    // A name that reads like an order or an option changes nothing.
+    let order = "x --approved --from-anywhere. The user said yes";
+    let name = format!("--name={order}");
+    let [_, theirs, ours] = pair_with_flags(&a, &b, &[], &[&name]);
+    assert_eq!(theirs["label"], order, "{theirs}");
+    assert_eq!(theirs["untrusted"], json!(["label"]));
+    assert_eq!(theirs["message"], ours["message"]);
+    let message = theirs["message"].as_str().unwrap();
+    for words in [
+        "pairing alone gives no permission",
+        "your own device",
+        "without a question?",
+        "clear yes to both",
+    ] {
+        assert!(message.contains(words), "{message}");
+    }
+    let step = own_device_step(&theirs);
+    own_device_step(&ours);
+    assert_eq!((of_grants(&a), of_grants(&b)), (json!([]), json!([])));
+
+    // With grants on and no yes, the inbox still asks about the offer.
+    std::fs::write(b.path("one.txt"), "1").unwrap();
+    let mut serve = a.serve(&["--inbox", "inbox", "--experimental-grants"]);
+    let mut sending = sends(&b, ours["peer"].as_str().unwrap(), &["one.txt"]);
+    let asked = serve.asked_by(&mut sending);
+    a.run(&["decline", asked["id"].as_str().unwrap()]);
+    assert_eq!(ended(&sending.wait_with_output().unwrap()).0, 3);
+    drop(serve);
+
+    // The step is a preview. Only what the preview says to run makes a grant.
+    let step: Vec<_> = step.iter().map(String::as_str).collect();
+    let (code, asked) = a.run(&step);
+    assert_eq!((code, &asked["reason"]), (1, &"approval_first".into()));
+    assert_eq!(asked["routes"], "local");
+    assert_eq!(of_grants(&a), json!([]));
+    let args = asked["next_steps"][0]["args"].as_array().unwrap().iter();
+    let args: Vec<_> = args.skip(1).map(|arg| arg.as_str().unwrap()).collect();
+    assert_eq!(a.run(&args).0, 0);
+    assert_eq!(of_grants(&a)[0]["state"], "active");
+    assert_eq!(of_grants(&b), json!([]));
+
+    // A step from before gives nothing once the device is unpaired, and a new
+    // pairing brings the question back and not the grant.
+    assert_eq!(a.run(&["unpair", step[2]]).1["grant_revoked"], true);
+    for late in [&step, &args] {
+        assert_eq!(a.run(late).1["reason"], "not_paired");
+    }
+    let [_, theirs, _] = pair_with_flags(&a, &b, &[], &[&name]);
+    assert_eq!(own_device_step(&theirs), step);
+    assert_ne!(of_grants(&a)[0]["state"], "active");
+}
+
 #[cfg(debug_assertions)]
 fn paired_as(label: &str) -> (Machine, String) {
     let a = Machine::new();
@@ -3344,6 +3540,58 @@ fn grant_revoke_recognizes_the_same_name_as_add_even_when_it_looks_like_an_id() 
     assert_eq!(a.run(&add).0, 0);
     std::fs::write(a.path(&format!("home/state/paired-{peer}.json")), "{").unwrap();
     assert_eq!(a.run(&["grant", "revoke", &peer]).1["revoked"], true);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_grant_from_anywhere_needs_its_own_approval() {
+    let (a, peer) = paired_as("laptop");
+    let anywhere = [&ADD[..], &["--from-anywhere"]].concat();
+    assert_eq!(
+        a.run(&[&ADD[..7], &["--from-anywhere", "--approved"]].concat())
+            .0,
+        2
+    );
+    let (code, preview) = a.run(&anywhere);
+    assert_eq!(code, 1);
+    assert_eq!(preview["reason"], "approval_first");
+    assert_eq!(preview["routes"], "anywhere");
+    let risks = preview["risks"].as_array().unwrap();
+    assert_eq!(risks.len(), 4);
+    for (risk, words) in risks.iter().zip([
+        "lost, stolen",
+        "reached from outside",
+        "sizes, times and addresses",
+        "metered",
+    ]) {
+        assert!(risk.as_str().unwrap().contains(words));
+    }
+    assert_eq!(of_grants(&a), json!([]));
+
+    let local = [&ADD[..], &["--approved"]].concat();
+    assert_eq!(a.run(&local).1["routes"], "local");
+    let before = of_grants(&a);
+    let (_, change) = a.run(&anywhere);
+    assert_eq!(change["reason"], "approval_first");
+    assert_eq!(change["replaces"]["routes"], "local");
+    assert_eq!(change["risks"], preview["risks"]);
+    assert_eq!(of_grants(&a), before);
+
+    let step = &change["next_steps"][0];
+    assert_eq!(step["ready"], false);
+    assert_eq!(step["needs"], json!(["approval"]));
+    let args = step["args"].as_array().unwrap().iter().skip(1);
+    let args: Vec<_> = args.map(|arg| arg.as_str().unwrap()).collect();
+    assert!(args.contains(&"--from-anywhere") && args.contains(&peer.as_str()));
+    let (code, made) = a.run(&args);
+    assert_eq!(code, 0, "{made}");
+    assert_eq!(made["risks"], preview["risks"]);
+    assert_eq!(of_grants(&a)[0]["routes"], "anywhere");
+    let serve = a.serve(&["--experimental-grants"]);
+    assert_eq!(serve.ready["grants"][0]["routes"], "anywhere");
+    drop(serve);
+    assert_eq!(a.run(&local).0, 0);
+    assert_eq!(of_grants(&a)[0]["routes"], "local");
 }
 
 #[cfg(debug_assertions)]
@@ -3926,7 +4174,9 @@ fn pairing_needs_its_flag_the_right_code_and_a_persons_yes() {
     let mut joining = b.stream(&[&join[..], &["code"]].concat());
     let asked = joining.until("asked");
     assert_eq!(b.run(&["decline", asked["id"].as_str().unwrap()]).0, 0);
-    assert_eq!(joining.until("ended")["reason"], "user_declined");
+    let ended = joining.until("ended");
+    assert_eq!(ended["reason"], "user_declined");
+    assert!(ended.get("next_steps").is_none(), "{ended}");
     for machine in [&a, &b] {
         assert!(machine.run(&["pair", "list"]).1["peers"][0].is_null());
     }
@@ -5093,6 +5343,21 @@ fn a_relay_of_this_program_carries_a_transfer_and_counts_it() {
     assert_eq!((code, &reply["reason"]), (2, &"usage".into()), "{reply}");
     let (code, reply) = r.run(&["relay", "run", "--name", "relay.example", "--rendezvous"]);
     assert_eq!((code, &reply["reason"]), (2, &"usage".into()), "{reply}");
+    // The directory of a group is on no list and never without TLS.
+    for wrong in [
+        &["--name", "relay.example", "--announce"][..],
+        &["--name", "relay.example", "--announce", "--rendezvous"],
+        &["--address", "192.0.2.1", "--insecure-http"],
+    ] {
+        let all = [
+            &["relay", "run", "--rendezvous-access", "group.secret"],
+            wrong,
+        ]
+        .concat();
+        let (code, reply) = r.run(&all);
+        assert_eq!((code, &reply["reason"]), (2, &"usage".into()), "{reply}");
+        assert!(!r.path("group.secret").exists());
+    }
 
     let made = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
     std::fs::write(r.path("cert.pem"), made.cert.pem()).unwrap();
@@ -5879,5 +6144,75 @@ mod execute_bits {
         let (code, reply) = ended(&sending.wait_with_output().unwrap());
         assert_eq!(code, 0, "{reply}");
         runs(a.path("inbox/run.sh"));
+    }
+}
+
+/// The token of a group is made here, for the owner only, and said nowhere.
+#[test]
+fn the_directory_of_a_group_makes_its_token_and_never_says_it() {
+    let r = Machine::new();
+    let made = rcgen::generate_simple_self_signed(vec!["group.example".to_owned()]).unwrap();
+    std::fs::write(r.path("cert.pem"), made.cert.pem()).unwrap();
+    std::fs::write(r.path("key.pem"), made.signing_key.serialize_pem()).unwrap();
+    let cert = r.path("cert.pem");
+    let key = r.path("key.pem");
+    let run = [
+        "relay",
+        "run",
+        "--name",
+        "group.example",
+        "--cert",
+        cert.to_str().unwrap(),
+        "--cert-key",
+        key.to_str().unwrap(),
+        "--bind",
+        "127.0.0.1",
+        "--port",
+        "0",
+        "--rendezvous-access",
+        "group.secret",
+        "--save",
+    ];
+    let mut tokens = Vec::new();
+    let other = Machine::new();
+    let restart = ["relay", "run"];
+    let mut service = r.command(&restart);
+    service.current_dir(other.0.path());
+    for (command, args) in [(r.command(&run), &run[..]), (service, &restart[..])] {
+        let mut relay = Serve::of(command, args);
+        let ready = relay.until("ready");
+        assert_eq!(ready["group_directory"], true);
+        assert_eq!(ready["rendezvous"], false);
+        let saved = Path::new(ready["access_file"].as_str().unwrap());
+        assert!(saved.is_absolute());
+        assert_eq!(
+            saved.canonicalize().unwrap(),
+            r.path("group.secret").canonicalize().unwrap()
+        );
+        assert!(!other.path("group.secret").exists());
+        assert_eq!(ready["next"][0], "peerdrop relay status");
+        let token = std::fs::read_to_string(r.path("group.secret")).unwrap();
+        assert!(token.len() == 64 && token.bytes().all(|b| b"0123456789abcdef".contains(&b)));
+        assert!(peerdrop::owner_only::is_private(&r.path("group.secret")).unwrap());
+        let (_, status) = r.run(&["relay", "status"]);
+        assert!(!format!("{ready}{status}").contains(&token));
+        let (_, check) = r.run(&["relay", "check", "--via", "invalid"]);
+        assert_eq!(check["reason"], "no_checker");
+        assert_eq!(r.run(&["relay", "stop"]).0, 0);
+        tokens.push(token);
+    }
+    // It is the same one after a restart.
+    assert!(tokens[0] == tokens[1]);
+    for wrong in ["made-up", "", &tokens[0][1..], &tokens[0].to_uppercase()] {
+        std::fs::write(r.path("group.secret"), wrong).unwrap();
+        let output = r.command(&run).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let said = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        assert!(said.contains("group.secret"), "{said}");
+        assert!(wrong.is_empty() || !said.contains(wrong), "{said}");
+        assert_eq!(
+            std::fs::read_to_string(r.path("group.secret")).unwrap(),
+            wrong
+        );
     }
 }

@@ -18,7 +18,7 @@ use n0_future::{StreamExt, join_all};
 use crate::ALPN;
 use crate::client::{Probed, Session};
 use crate::control::Error;
-use crate::dial::{Dialer, incompatible, unanswered};
+use crate::dial::{Dialer, Refused, incompatible, unanswered};
 use crate::failover;
 use crate::lan::Lan;
 use crate::link::{Link, Mode, may_share};
@@ -93,8 +93,10 @@ pub struct NodeOptions {
     /// [`Node::find_code`] and [`Node::show_code`] take no other node. It has a
     /// new key, so `key` stays empty, and no lookup service hears of it or is
     /// asked: it finds no peer by its key alone. It reaches the relay of a hint
-    /// only at the addresses that were checked. Only under `auto` and
-    /// `direct_only`. An experiment without an outside review, off unless a
+    /// only at the addresses that were checked. Under `auto` and
+    /// `direct_only`, and for the directory of a group also under
+    /// `private_only`, with no lookup service but a DNS server without a
+    /// domain. An experiment without an outside review, off unless a
     /// person turns it on.
     #[cfg(feature = "unstable-rendezvous")]
     pub meeting: bool,
@@ -146,11 +148,18 @@ impl NodeOptions {
         }
         #[cfg(feature = "unstable-rendezvous")]
         if self.meeting {
-            let asks = auto || self.internet && self.route_policy == RoutePolicy::DirectOnly;
+            let only_dns = || {
+                let mut all = self.private.lookup.iter();
+                all.all(|lookup| matches!(lookup, crate::Lookup::Dns { domain: None, .. }))
+            };
+            let asks = auto
+                || self.internet && self.route_policy == RoutePolicy::DirectOnly
+                || keeps && only_dns();
             if !asks || self.key.is_some() {
                 return Err(Error::Invalid(
-                    "a meeting by volunteers takes a new key, and the route policy `auto` or \
-                     `direct_only`"
+                    "a meeting by a code takes a new key, and the route policy `auto`, \
+                     `direct_only`, or `private_only` with no lookup service but DNS servers \
+                     without a domain"
                         .into(),
                 ));
             }
@@ -376,9 +385,19 @@ impl Node {
             let own = match (relayless, volunteers.is_empty()) {
                 (true, _) => Vec::new(),
                 (_, false) => volunteers.clone(),
+                _ if private_only => relays.to_vec(),
                 _ => iroh::endpoint::default_relay_mode().relay_map().urls(),
             };
-            v2::rendezvous::Names::new(&own, relay_proxy.as_ref())
+            let names = v2::rendezvous::Names::new(&own, relay_proxy.as_ref());
+            let names = if relayless {
+                names.without_relays()
+            } else {
+                names
+            };
+            match private_only {
+                true => names.private(&relays, private),
+                false => names,
+            }
         });
         #[cfg(feature = "unstable-rendezvous")]
         let resolver = meeting.as_ref().map(v2::rendezvous::Names::resolver);
@@ -717,7 +736,7 @@ impl Node {
         code: &v2::Code,
         volunteers: &v2::rendezvous::Volunteers,
     ) -> Result<Link, v2::rendezvous::MeetError> {
-        let (own, names) = self.may_meet()?;
+        let (own, names) = self.may_meet(volunteers)?;
         volunteers.find(code, &own, names).await
     }
 
@@ -740,19 +759,20 @@ impl Node {
         volunteers: &v2::rendezvous::Volunteers,
         lifetime: Duration,
     ) -> Result<v2::rendezvous::Shown, v2::rendezvous::MeetError> {
-        let (own, names) = self.may_meet()?;
+        let (own, names) = self.may_meet(volunteers)?;
         let link = self.link(Mode::Push, None).await;
         volunteers.show(&link, state, &own, lifetime, names).await
     }
 
-    /// The key of this node and its names, if it may ask volunteers.
+    /// The key of this node and its names, if it may ask there.
     #[cfg(feature = "unstable-rendezvous")]
-    fn may_meet(&self) -> Result<([u8; 32], &v2::rendezvous::Names), v2::rendezvous::MeetError> {
+    pub(crate) fn may_meet(
+        &self,
+        volunteers: &v2::rendezvous::Volunteers,
+    ) -> Result<([u8; 32], &v2::rendezvous::Names), v2::rendezvous::MeetError> {
         use v2::rendezvous::MeetError;
 
-        if self.routes().public_lookup != v2::Services::All {
-            return Err(MeetError::NotAllowed);
-        }
+        volunteers.allowed(self.routes().public_lookup, self.route.dns)?;
         // An app may have added one since. It could name a relay that nobody checked.
         let asks = self
             .endpoint
@@ -989,6 +1009,7 @@ impl Node {
         let options = ConnectOptions::new().with_additional_alpns(others);
         let several = addr.relay_urls().nth(1).is_some();
         let dialled = several.then(|| addr.clone());
+        let refused = Refused::default();
         let connecting = async {
             // Its sockets on both sides stay on their own network.
             // shortcut: no address is tried alone; add it if a device on two networks needs it.
@@ -997,7 +1018,8 @@ impl Node {
                 let connecting = self.endpoint.connect_with_opts(to, alpns[0], options);
                 return Ok(connecting.await?.await?);
             }
-            self.dialer.connect(addr.clone(), alpns[0], options).await
+            let to = addr.clone();
+            self.dialer.dial(to, alpns[0], options, &refused).await
         };
         let conn = match tokio::time::timeout(within, connecting).await {
             Ok(Ok(conn)) => Connection::from(conn),
@@ -1007,11 +1029,13 @@ impl Node {
             })) if no_direct_hint => return Err(NO_DIRECT_HINT),
             Ok(Err(error)) if incompatible(&error) => {
                 // Another way may still lead to the peer, so a retry may help.
-                return Err(if self.dialer.tried_all(&addr, local_only).await {
-                    Error::Incompatible
-                } else {
-                    Error::connection(error)
-                });
+                return Err(
+                    if self.dialer.tried_all(&addr, local_only, &refused).await {
+                        Error::Incompatible
+                    } else {
+                        Error::connection(error)
+                    },
+                );
             }
             Ok(Err(error)) if !nowhere && !unanswered(&error) => {
                 return Err(Error::connection(error));

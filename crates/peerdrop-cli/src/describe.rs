@@ -133,7 +133,7 @@ const FACTS: &[Facts] = &[
             ("tokens", "ready: how many tokens there are"),
             (
                 "grants",
-                "ready, with --experimental-grants: who may leave files unasked. peer, label, into, state and unused_90_days of each, or null if that cannot be read",
+                "ready, with --experimental-grants: who may leave files unasked. peer, label, into, routes, state and unused_90_days of each, or null if that cannot be read",
             ),
             ("code", "code: the spoken code, a secret until it is used"),
             ("expires_in_s", "code: how long it works, in seconds"),
@@ -150,7 +150,7 @@ const FACTS: &[Facts] = &[
             ("claims", "asked: what the sender calls itself. Not proven"),
             (
                 "items",
-                "asked, accepted_by_grant and receiving: how many. received and shared: how they ended. A whole file sent without a receipt stays unconfirmed even after a cancel",
+                "asked, accepted_by_grant, receiving and sharing: how many. received and shared: how they ended. A whole file sent without a receipt stays unconfirmed even after a cancel",
             ),
             (
                 "bytes",
@@ -162,7 +162,7 @@ const FACTS: &[Facts] = &[
             ),
             (
                 "names",
-                "asked, accepted_by_grant and receiving: the first names",
+                "asked, accepted_by_grant, receiving and sharing: the first names",
             ),
             ("into", "asked, accepted_by_grant and receiving: the folder"),
             ("token", "asked: the id of the token it came with"),
@@ -540,6 +540,15 @@ const FACTS: &[Facts] = &[
             ),
             ("announces", RELAY),
             ("rendezvous", RELAY),
+            (
+                "group_directory",
+                "whether it is the directory of one group",
+            ),
+            (
+                "access_file",
+                "ready, with --rendezvous-access: the file with the access token of the group, \
+                 a secret for each member",
+            ),
         ],
     },
     Facts {
@@ -587,8 +596,13 @@ const FACTS: &[Facts] = &[
             ("entries", "how many relays it knows"),
             ("rendezvous", RELAY),
             (
+                "group_directory",
+                "whether it is the directory of one group",
+            ),
+            (
                 "hints",
-                "how many hints for spoken codes it holds now. null without --rendezvous",
+                "how many hints for spoken codes it holds now. null without --rendezvous or \
+                 --rendezvous-access",
             ),
         ],
     },
@@ -791,7 +805,14 @@ const GRANT: &[(&str, &str)] = &[
     ("label", "what the device is called here"),
     ("fingerprint", "of the device"),
     ("into", "the folder, resolved"),
-    ("routes", "local: only over the local network"),
+    (
+        "routes",
+        "local by default, or anywhere with --from-anywhere. The receiver's route policy still applies",
+    ),
+    (
+        "risks",
+        "with --from-anywhere: read all four warnings to the user before asking for their approval",
+    ),
     ("expires_ms", "when it ends; null: when the user revokes it"),
     (
         "limits",
@@ -880,6 +901,7 @@ const STREAMS: [(&str, &[&str]); 7] = [
             "accepted_by_grant",
             "receiving",
             "received",
+            "sharing",
             "shared",
             "stopped",
         ],

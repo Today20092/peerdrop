@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use peerdrop::state::State;
 use peerdrop::v2::fingerprint;
 use peerdrop::v2::grants::{
-    GrantError, GrantStatus, NewGrant, ReceiveLimits, Refusal, Until, WhyAsked,
+    GrantError, GrantStatus, NewGrant, ReceiveLimits, Refusal, Routes, Until, WhyAsked,
 };
 use serde_json::{Value, json};
 
@@ -18,12 +18,18 @@ use crate::tokens::{Expiry, expiry};
 
 const SETTINGS_LOST: &str = "grant_settings_lost";
 const DAYS_90_MS: u64 = 90 * 24 * 60 * 60 * 1000;
+const ANYWHERE_RISKS: [&str; 4] = [
+    "A lost, stolen or taken-over phone can put files on this computer from anywhere.",
+    "This receiver can be found and reached from outside your network.",
+    "A relay may carry the files. It cannot read them, but it sees sizes, times and addresses.",
+    "Large files can arrive on a metered connection and cost you money.",
+];
 
 #[derive(Debug, clap::Subcommand)]
 pub enum GrantCommand {
     /// Let one paired device leave files in one folder without a question
     ///
-    /// It works on the local network, while `serve --experimental-grants` runs.
+    /// It works on the local network by default, while `serve --experimental-grants` runs.
     /// Without --approved it changes nothing, and shows what it would allow. A
     /// grant that the device has is replaced.
     ///
@@ -71,6 +77,10 @@ pub struct AddArgs {
     /// When it ends, for example 7d or 30d, or `never`: until you revoke it
     #[arg(long, value_parser = expiry, value_name = "TIME")]
     expires: Expiry,
+    /// Allow this device from anywhere. Read the four risks to the user and
+    /// wait for their explicit yes. A local grant's approval does not count
+    #[arg(long)]
+    from_anywhere: bool,
     /// The most items in one delivery [default: 500]
     #[arg(long, value_name = "COUNT", value_parser = clap::value_parser!(u64).range(1..))]
     files: Option<u64>,
@@ -198,16 +208,24 @@ fn add(home: &Home, state: &State, args: AddArgs) -> Result<Reply> {
     };
     let before = state.receive_grants()?;
     let before = before.iter().find(|grant| grant.peer == device.peer);
-    let allows = json!({
+    let routes = if args.from_anywhere {
+        Routes::Anywhere
+    } else {
+        Routes::Local
+    };
+    let mut allows = json!({
         "peer": device.peer,
         "label": device.label,
         "fingerprint": shown_as(&device.peer),
         "into": shown(&into),
-        "routes": "local",
+        "routes": routes,
         "expires_ms": end,
         "limits": in_words(&limits),
         "replaces": before.map(|grant| describe(state, grant)),
     });
+    if args.from_anywhere {
+        allows["risks"] = json!(ANYWHERE_RISKS);
+    }
     let theirs = ["label", "replaces.label"];
     if !args.approved {
         let message = "nothing was changed. This would let the device write into the folder \
@@ -236,6 +254,9 @@ fn add(home: &Home, state: &State, args: AddArgs) -> Result<Reply> {
         for (option, number) in numbers {
             again.extend([option.to_owned(), number.to_string()]);
         }
+        if args.from_anywhere {
+            again.push("--from-anywhere".into());
+        }
         again.extend(["--approved".into(), "--experimental-grants".into()]);
         return Err(reply.next_args(&again, &[APPROVAL]));
     }
@@ -246,18 +267,20 @@ fn add(home: &Home, state: &State, args: AddArgs) -> Result<Reply> {
         until: end.map_or(Until::TURNED_OFF, Until::Ms),
         limits,
     };
-    state.grant_receiving(&new).map_err(|error| match error {
-        GrantError::NotPaired => not_paired(),
-        GrantError::Refused(why) => {
-            let message = format!("a grant may not reach this folder: {why}");
-            Reply::fail(Exit::Failed, "folder_refused", message)
-                .with("file", shown(&new.folder))
-                .with("why", refused_as(why))
-        }
-        GrantError::Folder(error) => unreadable(&new.folder, &error),
-        GrantError::State(error) => unchanged(error, "nothing was changed"),
-        error => Reply::fail(Exit::Failed, "failed", error.to_string()),
-    })?;
+    state
+        .grant_receiving_on(&new, routes)
+        .map_err(|error| match error {
+            GrantError::NotPaired => not_paired(),
+            GrantError::Refused(why) => {
+                let message = format!("a grant may not reach this folder: {why}");
+                Reply::fail(Exit::Failed, "folder_refused", message)
+                    .with("file", shown(&new.folder))
+                    .with("why", refused_as(why))
+            }
+            GrantError::Folder(error) => unreadable(&new.folder, &error),
+            GrantError::State(error) => unchanged(error, "nothing was changed"),
+            error => Reply::fail(Exit::Failed, "failed", error.to_string()),
+        })?;
     let paused = state.grant_settings().ok().map(|all| all.paused);
     let reply = Reply::ok(allows)
         .with("paused", json!(paused))
@@ -345,7 +368,7 @@ fn describe(state: &State, grant: &GrantStatus) -> Value {
     if let Some(is) = &grant.details {
         let used = is.last_use_ms.unwrap_or(0).max(is.made_ms);
         line["into"] = shown(&is.folder).into();
-        line["routes"] = "local".into();
+        line["routes"] = json!(is.routes);
         line["expires_ms"] = match is.until {
             Until::Ms(end) => end.into(),
             Until::TurnedOff(_) => Value::Null,
@@ -366,7 +389,7 @@ pub fn reminder(state: &State) -> Option<Vec<Value>> {
     let all = state.receive_grants().ok()?;
     let lines = all.iter().map(|grant| {
         let all = describe(state, grant);
-        let kept = ["peer", "label", "into", "state", "unused_90_days"];
+        let kept = ["peer", "label", "into", "routes", "state", "unused_90_days"];
         kept.map(|field| (field.to_owned(), all[field].clone()))
             .into_iter()
             .collect()

@@ -7,7 +7,7 @@
 
 use n0_future::time::Instant;
 use std::collections::{HashMap, HashSet};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 #[cfg(not(target_family = "wasm"))]
 mod deliver;
 mod upload;
@@ -28,16 +28,12 @@ const STANDBY: std::time::Duration = std::time::Duration::from_secs(60);
 /// The latest deadline of a placement from its reservation: 30 days.
 const MAX_DEADLINE_MS: u64 = 2_592_000_000;
 
-/// The most placements of senders that the person does not know: for one
-/// sender, for one address, and in all. In all also at most half of the room.
-const OF_SENDER: usize = 1;
-const OF_ADDRESS: usize = 2;
-const OF_STRANGERS: usize = 8;
 /// The most open questions to the app about strangers.
 const QUESTIONS: usize = 8;
 /// The most requests of strangers from one address in an hour.
 const REQUESTS: u32 = 60;
 const HOUR_MS: u64 = 3_600_000;
+const DAY_MS: u64 = 24 * HOUR_MS;
 /// The most addresses whose requests are counted.
 const ADDRESSES: usize = 1024;
 
@@ -51,10 +47,108 @@ pub struct HoldRoom {
     pub max_bytes: u64,
     pub max_placements: usize,
     /// Also takes senders that the person does not know, whose files together
-    /// have at most this many bytes of `max_bytes`. They get 8 placements, or
-    /// half of `max_placements` if that is less. Ask for this with a switch of
-    /// its own, that is off: one person can fill all of it.
+    /// have at most this many bytes of `max_bytes`. Keep it below `max_bytes` to
+    /// leave room for the senders that the person knows. Ask for this with a
+    /// switch of its own, that is off: one person can fill all of it.
     pub strangers_max_bytes: Option<u64>,
+    /// How those senders share it.
+    #[serde(default)]
+    pub strangers: StrangerLimits,
+}
+
+/// What senders that the person does not know may keep here, besides
+/// [`HoldRoom::strangers_max_bytes`]. All bytes are those of sealed files, which
+/// are a little larger than the originals. `None` is no limit of its own.
+///
+/// An address is an IPv4 address, or the first 64 bits of an IPv6 one. All
+/// senders over a relay, or without a known address, share the `unknown` limits.
+///
+/// Addresses are in memory only, and so are the bytes of a day: **both start
+/// again with the process**, and each process on one store has its own. The
+/// limits in all and for one sender hold over a restart.
+///
+/// The numbers of the trial in
+/// [#637](https://github.com/Today20092/peerdrop/issues/637), for a computer that
+/// holds only for others. The app itself refuses larger files and longer times:
+///
+/// ```
+/// use peerdrop::v2::hold::{HoldAnswer, HoldRequest, HoldRoom, StrangerLimits, seal};
+///
+/// const MB: u64 = 1_000_000;
+/// const HOURS_48: u64 = 48 * 3_600_000;
+///
+/// let mut strangers = StrangerLimits::default();
+/// strangers.placements = 200;
+/// strangers.sender_placements = 20;
+/// // 51 and not 50, so that two sealed files of 25 MB fit.
+/// strangers.sender_bytes = Some(51 * MB);
+/// strangers.address_placements = 20;
+/// strangers.address_bytes = Some(51 * MB);
+/// strangers.address_bytes_per_day = Some(102 * MB);
+/// strangers.unknown_placements = 40;
+/// strangers.unknown_bytes = Some(200 * MB);
+/// strangers.unknown_bytes_per_day = Some(400 * MB);
+/// strangers.spread_when_half_full = true;
+/// let room = HoldRoom {
+///     max_bytes: 1000 * MB,
+///     // Strangers get at most half of these.
+///     max_placements: 400,
+///     strangers_max_bytes: Some(1000 * MB),
+///     strangers,
+/// };
+///
+/// // What `Host::hold` answers, with the time now.
+/// fn hold(request: &HoldRequest, now_ms: u64) -> HoldAnswer {
+///     match seal::sealed_bytes(25 * MB) {
+///         Ok(most) if request.sealed_bytes <= most => HoldAnswer::Allow {
+///             expires_at_ms: Some(now_ms + HOURS_48),
+///         },
+///         _ => HoldAnswer::Denied,
+///     }
+/// }
+/// # let _ = (room, hold);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct StrangerLimits {
+    /// Placements of all of them together. Never more than half of
+    /// [`HoldRoom::max_placements`]. 8 by default.
+    pub placements: usize,
+    /// Placements of one sender. 1 by default.
+    pub sender_placements: usize,
+    pub sender_bytes: Option<u64>,
+    /// Placements from one address. 2 by default.
+    pub address_placements: usize,
+    pub address_bytes: Option<u64>,
+    /// Bytes that one address may reserve in the 24 hours that start with the
+    /// first. A stop or an unused reservation gives none back.
+    pub address_bytes_per_day: Option<u64>,
+    /// Placements of all without a known address together. 2 by default.
+    pub unknown_placements: usize,
+    pub unknown_bytes: Option<u64>,
+    pub unknown_bytes_per_day: Option<u64>,
+    /// While strangers have more than half of their bytes or placements, a
+    /// sender that has a placement gets no other one, and the limits for an
+    /// address hold for its whole network: IPv4 `/24`, IPv6 `/48`. Off by default.
+    pub spread_when_half_full: bool,
+}
+
+impl Default for StrangerLimits {
+    fn default() -> Self {
+        Self {
+            placements: 8,
+            sender_placements: 1,
+            sender_bytes: None,
+            address_placements: 2,
+            address_bytes: None,
+            address_bytes_per_day: None,
+            unknown_placements: 2,
+            unknown_bytes: None,
+            unknown_bytes_per_day: None,
+            spread_when_half_full: false,
+        }
+    }
 }
 
 /// What some placements take.
@@ -296,6 +390,8 @@ pub(crate) struct Strangers {
     /// When the hour of each kind of request from each address started, and how
     /// many came since.
     asked: HashMap<(&'static str, Option<IpAddr>), (u64, u32)>,
+    /// When the day of each address started, and the bytes reserved since.
+    day: HashMap<Option<IpAddr>, (u64, u64)>,
     /// The senders about which the app is asked now.
     asking: HashSet<String>,
 }
@@ -317,6 +413,36 @@ impl Strangers {
         }
         *requests = requests.saturating_add(1);
         *requests <= REQUESTS
+    }
+
+    /// Counts `bytes` that `address` reserved.
+    fn charge(&mut self, address: Option<IpAddr>, bytes: u64, now_ms: u64) {
+        if !self.day.contains_key(&address) && self.day.len() >= ADDRESSES {
+            // One address must not clear what all unknown ones used.
+            let least = self.day.iter().filter(|(address, _)| address.is_some());
+            let least = least.min_by_key(|(_, (start, used))| (is_today(*start, now_ms), *used));
+            if let Some(least) = least.map(|(address, _)| *address) {
+                self.day.remove(&least);
+            }
+        }
+        let (start, used) = self.day.entry(address).or_insert((now_ms, 0));
+        if !is_today(*start, now_ms) {
+            (*start, *used) = (now_ms, 0);
+        }
+        *used = used.saturating_add(bytes);
+    }
+}
+
+/// Whether a day that began at `start` goes on. Not if the clock was set back.
+fn is_today(start: u64, now_ms: u64) -> bool {
+    start <= now_ms && now_ms - start < DAY_MS
+}
+
+/// The network of an address: IPv4 `/24`, IPv6 `/48`.
+fn network(address: IpAddr) -> IpAddr {
+    match address {
+        IpAddr::V4(ip) => Ipv4Addr::from_bits(ip.to_bits() >> 8 << 8).into(),
+        IpAddr::V6(ip) => Ipv6Addr::from_bits(ip.to_bits() >> 80 << 80).into(),
     }
 }
 
@@ -590,26 +716,67 @@ impl State {
         asked: &Asked<'_>,
         address: Option<IpAddr>,
         shelf: &Shelf,
+        now_ms: u64,
     ) -> Result<bool> {
+        let Some((room, most)) = shelf
+            .room
+            .and_then(|room| Some((room, room.strangers_max_bytes?)))
+        else {
+            return Ok(false);
+        };
+        let limits = room.strangers;
         let known = self.known_senders(shelf)?;
         let theirs = |p: &&Placed| !known.contains(&p.sender);
         let theirs: Vec<_> = shelf.charged().filter(theirs).collect();
-        let of_sender = theirs.iter().filter(|p| p.sender == asked.sender).count();
+        let fits = |used: u64, most: Option<u64>| {
+            most.is_none_or(|most| used.saturating_add(asked.sealed_bytes) <= most)
+        };
+
+        let all = usage(theirs.iter().copied());
+        let places = limits.placements.min(room.max_placements / 2);
+        let spread =
+            limits.spread_when_half_full && (all.bytes > most / 2 || all.placements > places / 2);
+
+        let of_sender = usage(theirs.iter().copied().filter(|p| p.sender == asked.sender));
+        let sender_places = match spread {
+            true => limits.sender_placements.min(1),
+            false => limits.sender_placements,
+        };
+
+        let place = |from: Option<IpAddr>| if spread { from.map(network) } else { from };
+        let here = place(address);
         let seen = lock(&self.strangers);
         // One from before this process started counts for no address.
-        let of_address = theirs.iter().filter(|p| {
-            let place = (p.sender.clone(), p.hold_id.clone());
-            seen.placed.get(&place) == Some(&address)
-        });
-        let of_address = of_address.count();
-        let used = usage(theirs.into_iter());
-        let most = shelf.room.and_then(|room| room.strangers_max_bytes);
-        let half = shelf.room.map_or(0, |room| room.max_placements / 2);
-        let bytes = used.bytes.saturating_add(asked.sealed_bytes);
-        Ok(of_sender < OF_SENDER
-            && of_address < OF_ADDRESS
-            && used.placements < OF_STRANGERS.min(half)
-            && most.is_some_and(|most| bytes <= most))
+        let of_address = usage(theirs.iter().copied().filter(|p| {
+            let key = (p.sender.clone(), p.hold_id.clone());
+            seen.placed
+                .get(&key)
+                .is_some_and(|from| place(*from) == here)
+        }));
+        let today = seen.day.iter();
+        let today =
+            today.filter(|(from, (start, _))| place(**from) == here && is_today(*start, now_ms));
+        let today = today.fold(0, |sum: u64, (_, (_, used))| sum.saturating_add(*used));
+        let (address_places, address_bytes, a_day) = match address {
+            Some(_) => (
+                limits.address_placements,
+                limits.address_bytes,
+                limits.address_bytes_per_day,
+            ),
+            None => (
+                limits.unknown_placements,
+                limits.unknown_bytes,
+                limits.unknown_bytes_per_day,
+            ),
+        };
+
+        Ok(all.placements < places
+            && fits(all.bytes, Some(most))
+            && of_sender.placements < sender_places
+            && fits(of_sender.bytes, limits.sender_bytes)
+            && of_address.placements < address_places
+            && fits(of_address.bytes, address_bytes)
+            && fits(today, a_day))
     }
 
     /// The first part of the answer of `me` to `from`, which connected from
@@ -648,7 +815,7 @@ impl State {
         if !known {
             // Before the signature, so that a refused one costs next to nothing.
             let counted = lock(&self.strangers).count(RESERVE, address, now_ms);
-            let may = counted && self.stranger_fits(&asked, address, &shelf)?;
+            let may = counted && self.stranger_fits(&asked, address, &shelf, now_ms)?;
             let mut seen = lock(&self.strangers);
             if !may || seen.asking.len() >= QUESTIONS || !seen.asking.insert(from.into()) {
                 return Ok(Step::Say(Box::new(asked.say(FULL))));
@@ -719,7 +886,7 @@ impl State {
             .room
             .is_some_and(|room| used.placements < room.max_placements && bytes <= room.max_bytes)
             && free.is_some_and(|free| needed <= free)
-            && (known || self.stranger_fits(&asked, address, &shelf)?);
+            && (known || self.stranger_fits(&asked, address, &shelf, now_ms)?);
         if !fits {
             return no(FULL);
         }
@@ -741,9 +908,10 @@ impl State {
         shelf.placed.push(placed);
         self.save_shelf(&mut shelf)?;
         if !known {
-            lock(&self.strangers)
-                .placed
+            let mut seen = lock(&self.strangers);
+            seen.placed
                 .insert((from.into(), asked.hold_id.into()), address);
+            seen.charge(address, asked.sealed_bytes, now_ms);
         }
         Ok((reply, true))
     }
@@ -796,24 +964,25 @@ impl State {
         }))
     }
 
-    /// One whole answer at `now_ms` with the app's `answer` and the `free` bytes
-    /// of the disk given: for test vectors.
+    /// One whole answer at `now_ms` to `from`, which came from `address`, with the
+    /// app's `answer` and the `free` bytes of the disk given: for test vectors.
     #[doc(hidden)]
     pub fn answer_hold_at(
         &self,
         message: &HoldMessage,
         me: &str,
-        from: &str,
+        (from, address): (&str, Option<IpAddr>),
         (answer, free): (HoldAnswer, Option<u64>),
         now_ms: u64,
     ) -> std::result::Result<Option<HoldMessage>, Error> {
         if !super::is_for_a_holder(message) {
             return Ok(None);
         }
-        match self.hold_asked(message, me, from, None, || now_ms)? {
+        let address = crate::serve::came_from(address);
+        match self.hold_asked(message, me, from, address, || now_ms)? {
             Step::Say(reply) => Ok(Some(*reply)),
             Step::Ask(..) => self
-                .hold_decided(message, me, (from, None), answer, free, || now_ms)
+                .hold_decided(message, me, (from, address), answer, free, || now_ms)
                 .map(|(reply, _)| Some(reply)),
         }
     }
@@ -849,6 +1018,7 @@ mod tests {
             max_bytes: 10_000,
             max_placements: 100,
             strangers_max_bytes,
+            strangers: StrangerLimits::default(),
         };
         state.open_hold_room(Some(room)).unwrap();
         state
@@ -935,6 +1105,371 @@ mod tests {
         assert_eq!(ask(&state, &reserve(20, "a"), from, NOW), RESERVED);
         let later = NOW + RESERVE_MS;
         assert_eq!(ask(&state, &reserve(21, "a"), from, later), RESERVED);
+    }
+
+    /// A room for strangers with limits that no test reaches, but for `change`.
+    fn limited(change: impl FnOnce(&mut HoldRoom)) -> State {
+        let state = open(Some(10_000));
+        let mut room = state.hold_room().unwrap().unwrap();
+        room.strangers.placements = 50;
+        room.strangers.sender_placements = 50;
+        room.strangers.address_placements = 50;
+        room.strangers.unknown_placements = 50;
+        change(&mut room);
+        state.open_hold_room(Some(room)).unwrap();
+        state
+    }
+
+    fn sized(sender: u8, hold_id: &str, bytes: u64) -> HoldMessage {
+        HoldMessage {
+            sealed_bytes: Some(bytes),
+            ..reserve(sender, hold_id)
+        }
+    }
+
+    fn stop(state: &State, sender: u8, hold_id: &str, now: u64) -> String {
+        let stop = HoldMessage::ask(STOP, hold_id, &id(sender));
+        ask(state, &stop, None, now)
+    }
+
+    /// The bytes that count today for every address together.
+    fn charged(state: &State) -> u64 {
+        lock(&state.strangers)
+            .day
+            .values()
+            .map(|(_, used)| used)
+            .sum()
+    }
+
+    #[test]
+    fn one_byte_over_any_limit_of_the_app_is_refused_and_leaves_nothing() {
+        type Change = fn(&mut HoldRoom);
+        let a = ip("192.0.2.1");
+        // The limit, where both come from, and whether the same sender asks.
+        let cases: [(Change, _, bool); 6] = [
+            (|r| r.strangers_max_bytes = Some(300), a, false),
+            (|r| r.strangers.sender_bytes = Some(300), a, true),
+            (|r| r.strangers.address_bytes = Some(300), a, false),
+            (|r| r.strangers.address_bytes_per_day = Some(300), a, false),
+            (|r| r.strangers.unknown_bytes = Some(300), None, false),
+            (
+                |r| r.strangers.unknown_bytes_per_day = Some(300),
+                None,
+                false,
+            ),
+        ];
+        for (n, (change, from, same)) in cases.into_iter().enumerate() {
+            let state = limited(change);
+            let second = if same { 10 } else { 11 };
+            assert_eq!(ask(&state, &sized(10, "a", 200), from, NOW), RESERVED);
+            assert_eq!(
+                ask(&state, &sized(second, "b", 101), from, NOW),
+                FULL,
+                "{n}"
+            );
+            assert_eq!(state.shelf().unwrap().placed.len(), 1);
+            assert_eq!(charged(&state), 200);
+            assert_eq!(
+                ask(&state, &sized(second, "b", 100), from, NOW),
+                RESERVED,
+                "{n}"
+            );
+        }
+    }
+
+    #[test]
+    fn one_placement_over_any_limit_of_the_app_is_refused() {
+        type Change = fn(&mut HoldRoom);
+        let a = ip("192.0.2.1");
+        let cases: [(Change, _, bool); 5] = [
+            (|r| r.strangers.placements = 3, a, false),
+            (|r| r.max_placements = 7, a, false),
+            (|r| r.strangers.sender_placements = 3, a, true),
+            (|r| r.strangers.address_placements = 3, a, false),
+            (|r| r.strangers.unknown_placements = 3, None, false),
+        ];
+        for (n, (change, from, same)) in cases.into_iter().enumerate() {
+            let state = limited(change);
+            let said = (0..4).map(|k| {
+                let sender = if same { 10 } else { 10 + k };
+                ask(&state, &reserve(sender, &format!("{k}")), from, NOW)
+            });
+            let said: Vec<_> = said.collect();
+            assert_eq!(said, [RESERVED, RESERVED, RESERVED, FULL], "{n}");
+        }
+    }
+
+    #[test]
+    fn many_senders_behind_one_address_leave_room_for_others() {
+        let state = limited(|r| {
+            r.strangers.address_placements = 20;
+            r.strangers.unknown_placements = 5;
+        });
+        let taken = |from: Option<IpAddr>, senders: std::ops::Range<u8>| {
+            let said = senders.map(|n| ask(&state, &reserve(n, "a"), from, NOW));
+            said.filter(|said| said == RESERVED).count()
+        };
+        assert_eq!(taken(ip("2001:db8::1"), 40..65), 20);
+        assert_eq!(taken(ip("2001:db8::2:1"), 65..70), 0);
+        assert_eq!(taken(None, 70..80), 5);
+        assert_eq!(taken(ip("2001:db8:0:1::1"), 80..83), 3);
+        // The senders that the person knows have all of the other places.
+        pair(&state, 30);
+        let known = (0..80).filter(|n| {
+            let request = reserve(30, &format!("known-{n}"));
+            ask(&state, &request, None, NOW) == RESERVED
+        });
+        assert_eq!(known.count(), 100 - 28);
+    }
+
+    #[test]
+    fn of_two_requests_at_once_one_gets_the_last_place_and_the_last_bytes_of_a_day() {
+        let changes: [fn(&mut HoldRoom); 2] = [
+            |r| r.strangers.placements = 1,
+            |r| r.strangers.address_bytes_per_day = Some(150),
+        ];
+        for change in changes {
+            let state = limited(change);
+            let from = ip("192.0.2.1");
+            let both = [reserve(10, "a"), reserve(11, "a")];
+            let senders = [id(10), id(11)];
+            // The app is asked about both before it says yes to either.
+            let asked = [0, 1].map(|n| {
+                let step = state.hold_asked(&both[n], &id(H), &senders[n], from, || NOW);
+                step.unwrap()
+            });
+            assert!(asked.iter().all(|step| matches!(step, Step::Ask(..))));
+            let said = [0, 1].map(|n| {
+                let who = (senders[n].as_str(), from);
+                let free = Some(u64::MAX);
+                let said = state.hold_decided(&both[n], &id(H), who, YES, free, || NOW);
+                said.unwrap().0.state.unwrap()
+            });
+            assert_eq!(said, [RESERVED, FULL]);
+            assert_eq!(charged(&state), 100);
+        }
+    }
+
+    #[test]
+    fn a_stop_gives_no_bytes_of_the_day_back_and_a_repeat_takes_none() {
+        let state = limited(|r| r.strangers.address_bytes_per_day = Some(300));
+        let from = ip("192.0.2.1");
+        for n in 0..3 {
+            let request = reserve(10, &format!("{n}"));
+            // As after a lost reply or a broken connection.
+            for _ in 0..5 {
+                assert_eq!(ask(&state, &request, from, NOW + n), RESERVED);
+            }
+            assert_eq!(charged(&state), 100 * (n + 1));
+            assert_eq!(stop(&state, 10, &format!("{n}"), NOW + n), STOPPED);
+        }
+        assert!(state.shelf().unwrap().placed.is_empty());
+        for (sender, now) in [(10, NOW + 3), (11, NOW + DAY_MS - 1)] {
+            assert_eq!(ask(&state, &reserve(sender, "x"), from, now), FULL);
+        }
+        assert_eq!(
+            ask(&state, &reserve(12, "x"), ip("192.0.2.2"), NOW),
+            RESERVED
+        );
+        assert_eq!(ask(&state, &reserve(12, "y"), None, NOW), RESERVED);
+        let mut next = reserve(10, "x");
+        next.expires_at_ms = Some(NOW + 2 * DAY_MS);
+        assert_eq!(ask(&state, &next, from, NOW + DAY_MS), RESERVED);
+    }
+
+    #[test]
+    fn an_unused_reservation_gives_no_bytes_of_the_day_back() {
+        let state = limited(|r| r.strangers.unknown_bytes_per_day = Some(100));
+        assert_eq!(ask(&state, &reserve(10, "a"), None, NOW), RESERVED);
+        let later = NOW + RESERVE_MS;
+        assert_eq!(ask(&state, &reserve(10, "a"), None, later), FULL);
+    }
+
+    #[test]
+    fn a_full_table_of_days_keeps_the_address_with_the_most_bytes() {
+        let mut seen = Strangers::default();
+        let other = |n: u32| Some(IpAddr::from((0x0a00_0000 + n).to_be_bytes()));
+        let busy = ip("192.0.2.1");
+        seen.charge(busy, 1000, NOW);
+        for n in 0..ADDRESSES as u32 + 5 {
+            seen.charge(other(n), 1, NOW + 1);
+        }
+        assert_eq!(seen.day.len(), ADDRESSES);
+        assert_eq!(seen.day.get(&busy), Some(&(NOW, 1000)));
+        // One whose day is over goes first.
+        seen.charge(other(5000), 1, NOW + DAY_MS);
+        assert!(!seen.day.contains_key(&busy));
+        assert_eq!(seen.day.len(), ADDRESSES);
+    }
+
+    #[test]
+    fn a_full_table_of_days_never_forgets_the_entry_of_all_unknown_addresses() {
+        let mut seen = Strangers::default();
+        seen.charge(None, 1, NOW);
+        for n in 0..ADDRESSES as u32 + 5 {
+            let other = IpAddr::from((0x0a00_0000 + n).to_be_bytes());
+            seen.charge(Some(other), 2, NOW);
+        }
+        assert_eq!(seen.day.len(), ADDRESSES);
+        assert_eq!(seen.day.get(&None), Some(&(NOW, 1)));
+    }
+
+    #[test]
+    fn a_clock_that_was_set_back_starts_another_day() {
+        let state = limited(|r| r.strangers.address_bytes_per_day = Some(100));
+        let from = ip("192.0.2.1");
+        assert_eq!(ask(&state, &reserve(10, "a"), from, NOW), RESERVED);
+        assert_eq!(ask(&state, &reserve(11, "a"), from, NOW), FULL);
+        assert_eq!(ask(&state, &reserve(11, "a"), from, NOW - 1), RESERVED);
+        assert_eq!(ask(&state, &reserve(12, "a"), from, NOW - 1), FULL);
+    }
+
+    #[test]
+    fn an_ipv4_address_in_an_ipv6_one_has_the_limits_of_the_ipv4_address() {
+        let state = limited(|r| r.strangers.address_bytes = Some(100));
+        let (plain, mapped) = (ip("192.0.2.1"), ip("::ffff:192.0.2.1"));
+        assert_eq!(ask(&state, &reserve(10, "a"), plain, NOW), RESERVED);
+        assert_eq!(ask(&state, &reserve(11, "a"), mapped, NOW), FULL);
+    }
+
+    #[test]
+    fn a_bad_signature_over_a_limit_of_the_app_is_not_read() {
+        let state = limited(|r| r.strangers.address_bytes = Some(100));
+        let from = ip("192.0.2.1");
+        let mut bad = reserve(11, "a");
+        bad.permission.as_mut().unwrap().sig = "no signature".into();
+        assert_eq!(ask(&state, &bad, from, NOW), DENIED);
+        assert_eq!(ask(&state, &reserve(10, "a"), from, NOW), RESERVED);
+        assert_eq!(ask(&state, &bad, from, NOW), FULL);
+    }
+
+    #[test]
+    fn past_half_of_the_room_a_sender_has_one_placement_and_a_network_one_address() {
+        for (near, far) in [
+            ("192.0.2.200", "192.0.3.1"),
+            ("2001:db8:0:ff::1", "2001:db8:1::1"),
+        ] {
+            let first = match near.contains(':') {
+                true => ip("2001:db8::1"),
+                false => ip("192.0.2.1"),
+            };
+            for on in [true, false] {
+                let state = limited(|r| {
+                    r.strangers_max_bytes = Some(1000);
+                    r.strangers.address_placements = 2;
+                    r.strangers.spread_when_half_full = on;
+                });
+                // Exactly half is not more than half.
+                assert_eq!(ask(&state, &sized(10, "a", 400), first, NOW), RESERVED);
+                assert_eq!(ask(&state, &sized(10, "b", 100), first, NOW), RESERVED);
+                assert_eq!(ask(&state, &sized(11, "a", 1), ip(near), NOW), RESERVED);
+                let said = if on { FULL } else { RESERVED };
+                assert_eq!(ask(&state, &sized(11, "b", 1), ip(far), NOW), said);
+                assert_eq!(ask(&state, &sized(12, "a", 1), ip(near), NOW), said);
+                assert_eq!(ask(&state, &sized(13, "a", 1), ip(far), NOW), RESERVED);
+                assert_eq!(ask(&state, &sized(14, "a", 1), None, NOW), RESERVED);
+            }
+        }
+    }
+
+    #[test]
+    fn past_half_of_the_places_the_bytes_of_a_day_count_for_the_network() {
+        let state = limited(|r| {
+            r.strangers.placements = 4;
+            r.strangers.address_bytes_per_day = Some(300);
+            r.strangers.spread_when_half_full = true;
+        });
+        for n in 1..4 {
+            let from = ip(&format!("192.0.2.{n}"));
+            assert_eq!(ask(&state, &reserve(10 + n, "a"), from, NOW), RESERVED);
+        }
+        let near = ip("192.0.2.4");
+        assert_eq!(ask(&state, &reserve(20, "a"), near, NOW), FULL);
+        assert_eq!(
+            ask(&state, &reserve(20, "a"), ip("192.0.3.4"), NOW),
+            RESERVED
+        );
+        for n in 1..3 {
+            assert_eq!(stop(&state, 10 + n, "a", NOW), STOPPED);
+        }
+        assert_eq!(ask(&state, &reserve(21, "a"), near, NOW), RESERVED);
+    }
+
+    #[test]
+    fn over_a_restart_the_limits_in_all_and_for_a_sender_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = || State::new(crate::state::Files::open(dir.path()).unwrap());
+        let mut room = HoldRoom {
+            max_bytes: 10_000,
+            max_placements: 100,
+            strangers_max_bytes: Some(400),
+            strangers: StrangerLimits::default(),
+        };
+        room.strangers.sender_placements = 5;
+        room.strangers.sender_bytes = Some(200);
+        room.strangers.address_bytes_per_day = Some(200);
+        let from = ip("192.0.2.1");
+        let state = start();
+        state.open_hold_room(Some(room)).unwrap();
+        assert_eq!(ask(&state, &sized(10, "a", 200), from, NOW), RESERVED);
+        assert_eq!(ask(&state, &sized(11, "a", 1), from, NOW), FULL);
+        drop(state);
+        let state = start();
+        assert_eq!(state.hold_room().unwrap(), Some(room));
+        assert_eq!(ask(&state, &sized(10, "b", 1), from, NOW), FULL);
+        // The bytes of the day start again, as no address is on the disk.
+        assert_eq!(ask(&state, &sized(11, "a", 200), from, NOW), RESERVED);
+        assert_eq!(ask(&state, &sized(12, "a", 1), None, NOW), FULL);
+    }
+
+    #[test]
+    fn lower_limits_keep_what_is_there() {
+        let state = limited(|_| ());
+        for n in 0..3 {
+            let request = reserve(10, &format!("{n}"));
+            assert_eq!(ask(&state, &request, None, NOW), RESERVED);
+        }
+        let mut room = state.hold_room().unwrap().unwrap();
+        room.strangers = StrangerLimits::default();
+        state.open_hold_room(Some(room)).unwrap();
+        assert_eq!(state.shelf().unwrap().placed.len(), 3);
+        assert_eq!(ask(&state, &reserve(10, "x"), None, NOW), FULL);
+    }
+
+    #[test]
+    fn a_room_of_0_3_3_opens_with_the_limits_of_then() {
+        let state = open(None);
+        let old =
+            r#"{"room":{"max_bytes":9,"max_placements":4,"strangers_max_bytes":5},"placed":[]}"#;
+        state.storage().save(ROOM, old).unwrap();
+        let room = state.hold_room().unwrap().unwrap();
+        assert_eq!((room.max_bytes, room.strangers_max_bytes), (9, Some(5)));
+        assert_eq!(room.strangers, StrangerLimits::default());
+    }
+
+    #[test]
+    fn two_hundred_small_files_fit_and_one_more_does_not() {
+        let state = State::new(Memory::default());
+        let strangers = StrangerLimits {
+            placements: 200,
+            sender_placements: 20,
+            address_placements: 20,
+            ..StrangerLimits::default()
+        };
+        let room = HoldRoom {
+            max_bytes: 1_000_000_000,
+            max_placements: 400,
+            strangers_max_bytes: Some(1_000_000_000),
+            strangers,
+        };
+        state.open_hold_room(Some(room)).unwrap();
+        for n in 0..200u8 {
+            let from = ip(&format!("192.0.{}.1", n / 20));
+            let request = reserve(40 + n / 20, &format!("{n}"));
+            assert_eq!(ask(&state, &request, from, NOW), RESERVED, "{n}");
+        }
+        let more = reserve(90, "a");
+        assert_eq!(ask(&state, &more, ip("198.51.100.1"), NOW), FULL);
     }
 
     #[test]
@@ -1151,6 +1686,7 @@ mod tests {
                 max_bytes: 10_000,
                 max_placements: 2,
                 strangers_max_bytes: Some(10_000),
+                strangers: StrangerLimits::default(),
             }))
             .unwrap();
         let mut shelf = state.shelf().unwrap();
@@ -1175,6 +1711,7 @@ mod tests {
             max_bytes: 10_000,
             max_placements: 2,
             strangers_max_bytes: Some(10_000),
+            strangers: StrangerLimits::default(),
         };
         state.open_hold_room(Some(room)).unwrap();
         let mut shelf = state.shelf().unwrap();

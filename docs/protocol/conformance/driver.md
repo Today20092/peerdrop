@@ -36,7 +36,7 @@ Both drivers also cover these stream cases.
 | Case | Required observation |
 | --- | --- |
 | Simultaneous control streams | Two from the initiator and one from the other side keep independent bytes and numbers 0, 4 and 1. |
-| Late data header | Another file can pass it. Stop the late stream at the first-message deadline. |
+| Late data header | Another file can pass it. Stop the late stream at the data deadline. |
 | Reset before the header | Forget that stream. A clean end partway through a header is malformed. |
 | Receiver stop | The writer sees stop code 0. |
 
@@ -45,7 +45,7 @@ single and persistent transfers. It bounds unfinished headers and ready results
 to 32 each, even if the transport releases its own stream credit early. A
 socketless test reduces the limit to two and checks that a reset frees space
 for a third. The [Rust reader](../../../crates/peerdrop/src/v2/streams.rs)
-tests the deadline on real loopback streams. Both tests shorten the 30 s clock.
+tests the deadline on real loopback streams. Both tests shorten the 60 s clock.
 
 The simulation has no path migration, relay, packet loss, endpoint authentication
 or congestion window. It tests queue pressure separately from real transport

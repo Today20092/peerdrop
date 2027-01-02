@@ -1,6 +1,6 @@
 //! The sender's side of a transfer (spec §3.2, §3.3), whoever connected.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -162,6 +162,8 @@ pub struct Sent {
     /// The item's path, or `None` for a text.
     pub path: Option<String>,
     pub end: SendEnd,
+    /// Whether it is one of [`SendReport::exec_not_sent`].
+    pub exec_not_sent: bool,
 }
 
 /// How a send ended, item by item.
@@ -240,7 +242,7 @@ impl Run<'_> {
     /// leaves; its error ends the transfer.
     pub(crate) async fn go(
         mut self,
-        accepted: impl FnOnce() -> Result<(), Error>,
+        accepted: impl FnOnce(HashSet<&str>) -> Result<(), Error>,
     ) -> Result<SendReport, Error> {
         self.control
             .say(&Message::Offer(self.offer.clone()))
@@ -264,8 +266,7 @@ impl Run<'_> {
             }
             Err(error) => return Ok(self.nothing_sent(Some(error))),
         };
-        self.check(&wanted)?;
-        accepted()?;
+        accepted(self.check(&wanted)?)?;
         self.events.emit(Event::Accepted);
         self.stream(wanted).await
     }
@@ -320,14 +321,14 @@ impl Run<'_> {
         let _ = n0_future::time::timeout(Duration::from_secs(1), said).await;
     }
 
-    /// Whether `accept` keeps its rules: offered items only, once each, and a
-    /// resume only where it was agreed.
-    fn check(&self, wanted: &[AcceptItem]) -> Result<(), Error> {
+    /// The accepted ids: offered items only, once each, and a resume only
+    /// where it was agreed.
+    fn check<'a>(&self, wanted: &'a [AcceptItem]) -> Result<HashSet<&'a str>, Error> {
         if wanted.is_empty() {
             return Err(Error::Unexpected);
         }
         let offered: HashMap<_, _> = self.offer.items.iter().map(|i| (&i.id, i)).collect();
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         for want in wanted {
             let item = offered.get(&want.id).ok_or(Error::Unexpected)?;
             let offset = want.offset.unwrap_or(0);
@@ -336,11 +337,11 @@ impl Run<'_> {
                 && item.kind == ItemKind::File
                 && item.size.is_some_and(|size| offset <= size)
                 && digest.is_some_and(crate::wire::valid_digest);
-            if !seen.insert(&want.id) || (offset > 0 && !resumable) {
+            if !seen.insert(want.id.as_str()) || (offset > 0 && !resumable) {
                 return Err(WireError::Malformed.into());
             }
         }
-        Ok(())
+        Ok(seen)
     }
 
     async fn stream(mut self, wanted: Vec<AcceptItem>) -> Result<SendReport, Error> {
@@ -474,6 +475,7 @@ impl Run<'_> {
                 id: item.id.clone(),
                 path: item.path.clone(),
                 end,
+                exec_not_sent: false,
             }
         });
         SendReport {

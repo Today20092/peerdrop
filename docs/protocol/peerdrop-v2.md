@@ -116,17 +116,19 @@ Every wait needs an end. These are separate clocks; one does not reset another.
 
 | Wait | Recommended |
 | --- | --- |
-| Connection open to `hello`, and any stream open to its first message | 30 s |
+| Connection open to `hello`, and any control stream open to its first message | 30 s |
 | In a single session (§4.2), the `hello`s, a `decline` or a `delivery_status` to the next operation | 30 s |
 | `offer` to `accept` or `decline`, or `fetch` to `offer` or `decline`: a person decides. The side of that person then answers `"no_answer"` (§6.4) | 10 min |
 | The same, for the side that waits for this answer. It is longer, so that `"no_answer"` still arrives | 11 min |
 | Hashing of existing bytes on either side, while that side sends no `progress` about it | 5 min |
 | The same, once it sent one: no `progress` that shows more `bytes_verified` than before | 60 s for the file sender, whose stream is due; 5 min for the receiver, before `accept` |
-| Data that should arrive but does not, also the next page of an offer or its `manifest_ack` (§6.5) | 60 s |
+| Data that should arrive but does not, also the header of an open data stream (§7.6), and the next page of an offer or its `manifest_ack` (§6.5) | 60 s |
 | No change in any item, whatever `progress` says | 10 min |
 | `cancel` or `pause` to `complete` | 15 s |
 
 Sending or receiving more bytes of the same file counts as a change. One clock covers all items in the transfer. A `progress` message alone does not restart it.
+
+A data stream can open long before its header is there: QUIC opens it when a later stream arrives, and sends a lost header again only after growing waits. A receiver that stops the stream too early loses a file that was still on its way.
 
 After the data deadline, a receiver settles the items that wait as `"not_received"` and sends `complete`.
 
@@ -242,7 +244,7 @@ A minimal peer checks for these fields too. In `hello`, `challenge` and `max_con
 
 **A missing feature never weakens a request.** If an operation needs a token, a destination, confidentiality or a route policy and the peer cannot honour it, the caller MUST stop **before** it sends `offer` or `fetch`, and tell its user why. It MUST NOT send the operation without the requirement. A `decline` is no reason to try again without it either.
 
-**Experiments** use capability strings that start with `x-`. They are not part of v2.0, stay off unless a person turns them on, and never change how a peer without them behaves. Message types of an experiment start with `x-` too, as does a field that it adds to a message of this document, and both need that capability to be negotiated. Fields inside an `x-` message need no such start. The names in §11 are reserved. All other strings without `x-` are reserved for later versions of this document. A peer ignores strings it does not know. A peer that does not implement an experiment applies the core rules to what it adds: it ignores an unknown field (§3.2), leaves out an item of an unknown kind (§6.1), and reads an unknown message `type` as malformed (§3.3). Only a peer that implements the experiment reads its fields and kinds as malformed when the capability is not negotiated (§4.3).
+**Experiments** use capability strings that start with `x-`. They are not part of v2.0, stay off unless a person, or an app for its people (§11), turns them on, and never change how a peer without them behaves. Message types of an experiment start with `x-` too, as does a field that it adds to a message of this document, and both need that capability to be negotiated. Fields inside an `x-` message need no such start. The names in §11 are reserved. All other strings without `x-` are reserved for later versions of this document. A peer ignores strings it does not know. A peer that does not implement an experiment applies the core rules to what it adds: it ignores an unknown field (§3.2), leaves out an item of an unknown kind (§6.1), and reads an unknown message `type` as malformed (§3.3). Only a peer that implements the experiment reads its fields and kinds as malformed when the capability is not negotiated (§4.3).
 
 ### 4.5 Limits
 
@@ -1034,7 +1036,9 @@ Needs `delivery`. The file sender asks what became of a delivery. Asking changes
 
 ### 9.6 Reusing what a peer sent before
 
-A receiver MAY start a file with a copy of one that the **same** peer sent before, so that only what changed crosses the network. It needs no capability and no message: the receiver asks as it would for a partial file (§7.2, §7.4). The sender can still tell that it is a copy: the first attempt of a new `delivery_id` has no partial file, so if it asks with an `offset` or with ranges, it holds a copy. It is off unless the receiver's user turns it on. The name `x-content-reuse` stays reserved in case a measurement shows that a hint on the wire is needed (§11.1).
+A receiver MAY start a file with a copy of one that the **same** peer sent before, so that only what changed crosses the network. It needs no capability and no message: the receiver asks as it would for a partial file (§7.2, §7.4). The sender can still tell that it is a copy: the first attempt of a new `delivery_id` has no partial file, so if it asks with an `offset` or with ranges, it holds a copy. It is off unless the receiver's user turns it on, or an app does so for a currently paired peer as below. The name `x-content-reuse` stays reserved in case a measurement shows that a hint on the wire is needed (§11.1).
+
+An app MAY turn on reuse only while the peer is paired with the receiver, by §11.3 or by a pairing of the app's own. In either case the user MUST have confirmed this one device, on this device or on another of their own, and the app MUST recognise it by its `peer_id` at every connection. A device that only a paired peer names is not paired. The app MUST tell its user, where it explains what pairing does, that a paired peer can tell whether its unchanged file is still there. For every other peer, including one that was unpaired and returns with a valid token, reuse MUST stay off unless the user turns it on. The rules below hold in both cases. The library and the command of PeerDrop keep it off by default.
 
 What may be a copy is narrow, because each request shows the sender which parts the receiver holds:
 
@@ -1162,7 +1166,15 @@ So a paired peer finds a hidden one without any advertisement: it dials the full
 
 ## 11. Extensions outside v2.0
 
-Nothing here is part of v2.0. A peer leaves all of it off unless its user turns it on, and never claims it in a conformance report.
+Nothing here is part of v2.0. A peer leaves all of it off unless its user or an app as described below turns it on, and never claims it in a conformance report.
+
+**An app may turn an experiment on for everybody who uses it.** Its maintainer then stands in for the person wherever this document says that a person turns an experiment on. All of this MUST hold:
+
+- The maintainer decided it openly, where anybody can read the decision.
+- The app says, where the experiment is used, that it is an experiment and that nobody outside the project has reviewed it.
+- Turning on an experiment gives no permission by itself. Every pairing, grant and other permission still needs the yes of the person it concerns. Holding files for others, taking unknown senders (§11.11) and running a relay for others (§11.8, §11.12) are such permissions. The same rules for asking about an offer apply whoever turned the experiment on. For example, only a grant that the person gave and that covers the whole offer can replace the question under §11.13.
+
+An app that makes this choice takes the risk of using an experiment before review. The requirements for turning it on by default in PeerDrop, including the reviews named below, still apply. The library and the command of PeerDrop keep every experiment off by default.
 
 ### 11.1 Reserved experiments
 
@@ -1178,7 +1190,7 @@ session greeting (§11.8, §11.12). See [how to choose an app name](../extension
 
 Two people say a short code to each other, and their devices prove to each other that both know it. `x-short-code` then lets the device that typed the code (the initiator) send to the one that showed it, once. The code invites no `offer` the other way. Only the first `offer` of the initiator in the session counts as invited by the code, in a session of either kind (§4.2) and also if it is declined. The acceptor treats each later one as a stranger's. The code invites no `fetch` either: the acceptor judges one as if no code had been used, so a revoked peer stays out and a stranger stays a stranger. `x-pake-pair` is for pairing (§11.3). Both share the exchange below.
 
-**Nobody outside this project has reviewed this cryptography.** It stays off by default. Before it is on by default, several AI models from different companies review it, each on its own ([#169](https://github.com/Today20092/peerdrop/issues/169)). An implementation MUST keep it behind a switch that a person turns on, and MUST NOT call it reviewed, proven or safe.
+**Nobody outside this project has reviewed this cryptography.** It stays off by default in PeerDrop. Before PeerDrop turns it on by default, several AI models from different companies review it, each on its own ([#169](https://github.com/Today20092/peerdrop/issues/169)). An implementation MUST keep it behind a switch that a person, or an app for its people (§11), turns on, and MUST NOT call it reviewed, proven or safe.
 
 **The code** is a slot, then three secret words:
 
@@ -1335,7 +1347,7 @@ Two experiments that carry more than the bytes of a file. Each is separate, and 
 **When a receiver applies them.** Only when all three hold:
 
 1. The capability is negotiated, so its person turned it on. A peer that listed it only to send, and then takes offers on the same connection (§4.2), applies only what it would list as a receiver.
-2. The person said yes to this offer, or the offer is one that needs no question (a paired peer, a token with `auto_accept`). An app that asks shows that the offer holds links or programs.
+2. The person said yes to this offer, or the offer is one that needs no question, such as one that proved a token with `auto_accept`. A paired peer's offer needs one (§11.3), and a receive grant (§11.13) never covers a link, or an execute bit that the receiver would apply. An app that asks shows that the offer holds links or programs.
 3. If the offer proved a token, the token permits this experiment. A token permits none unless its issuer named it at creation.
 
 Otherwise a link is left out of `accept` and its result is `"skipped"`, and a file with `x-exec` is saved without the bit.
@@ -1894,11 +1906,29 @@ It stores nothing for `full`, `denied` or no reply.
 | For senders that the holder's person doesn't know | Limit |
 | --- | --- |
 | Bytes of all of them together | Set by the person or the app, as a part of the total. There is no default, and without one none is taken |
-| Placements | 1 for one sender, 2 for one address. In all 8, or half of the total number of placements if that is less, rounded down |
+| Placements | 1 for one sender, 2 for one address, 2 for all unknown addresses together. In all 8, or half of the total number of placements if that is less, rounded down |
 | Questions to the app at one time | 1 for one sender, 8 in all |
 | `reserve` that reaches check 3 | 60 for one address in the hour that starts with the first |
 
-The first two rows count every placement that the holder still has, not only reservations. The address is that of the path in use when the `reserve` comes, an IPv6 one by its first 64 bits. All senders that come over a relay, or whose address isn't known, share one address. The holder keeps addresses in memory only: that of each placement as long as it has the placement, and those of the last row in a table of fixed size, which forgets the oldest. After a restart, the address of an earlier placement isn't known, and that placement counts for no address. A reservation gives a stranger's session no longer life (§9.1).
+The first two rows count every placement that the holder still has, not only reservations. The address is that of the path in use when the `reserve` comes, an IPv6 one by its first 64 bits. All senders that come over a relay, or whose address isn't known, share one address, the **unknown address**. The holder keeps addresses in memory only: that of each placement as long as it has the placement, and those of the last row in a table of fixed size, which forgets the oldest. After a restart, the address of an earlier placement isn't known, and that placement counts for no address. A reservation gives a stranger's session no longer life (§9.1).
+
+**An app may set other limits for unknown senders.** The numbers of placements in the table are what holds without that. Half of the total number of placements stays the most in all, whatever the app sets. Each of these has no limit of its own unless the app sets one:
+
+| For senders that the holder's person doesn't know | Counts |
+| --- | --- |
+| Bytes of one sender | Every placement that the holder still has, as above |
+| Bytes of one address, and bytes of the unknown address | The same |
+| Bytes of one address in a day, and bytes of the unknown address in a day | The `sealed_bytes` of every reservation made, in the 24 hours that start with the first |
+| A fair share, on or off | Below |
+
+- All bytes are those of the sealed files. A file fits if the sum with it is at most the limit.
+- A limit for one address doesn't hold for the unknown address, which has its own.
+- **A day's bytes are never given back**, neither when a placement is stopped nor when its reservation ends unused. They are counted in the same step as the reservation (check 6), so a request that gets `full` or `denied` adds nothing, and neither does a repeat that gets the state of its placement. They don't count the bytes that an interrupted upload sends again, for which the retry budget of the placement holds. Because reserved bytes count for the 24 hours even when the placement is stopped, a few senders can use up the day's bytes of the unknown address, and so of all senders that share it.
+- The day's bytes are in memory only too, in a table of fixed size. It forgets a day that is over first, and then the address with the fewest bytes. It never forgets the entry of the unknown address. **They start again at zero with the holder's process**, and each process on one store has its own. The limits in all and for one sender come from the stored placements, so a restart changes nothing about them.
+- **The fair share** holds while unknown senders have, without the new placement, more than half of their bytes, or more than half of their placements in all. Then a sender that has a placement gets no other one, and the limits for one address, also those for a day, count a whole network as one address: an IPv4 one by its first 24 bits, an IPv6 one by its first 48. It changes nothing for the unknown address.
+- Limits that become lower end no placement. They hold for the next request.
+
+Over any of these limits the reply is `full`, like for a holder without room. It doesn't name the limit. Repeated requests of different sizes can still show what fits at that time.
 
 **One person can fill the places for unknown senders**, with keys and addresses made for it. The limits protect the holder's disk and the room of the senders that it knows. They don't protect unknown senders from each other.
 
@@ -2177,9 +2207,9 @@ The 15 minutes without a new byte may be counted with the clock of the device or
 
 §11.2 finds the device that shows a code on the local network, or by a link. This experiment finds it on another network, with no server of this project. Volunteers of the list in §11.8 each hold a short-lived **hint** that says where the device is. Both people say one code. Both devices work out from it which volunteers to ask.
 
-**Off by default, on both sides and at the volunteer.** A device uses it only when its person turned on both `x-short-code` and this. A relay that announces itself holds hints only when its owner turned that on too. It is no capability of a `hello`. **Nobody outside this project has reviewed it** ([#169](https://github.com/Today20092/peerdrop/issues/169)). An implementation MUST keep it behind a switch that a person turns on, and MUST NOT call it reviewed, proven or safe.
+**Off by default, on both sides and at the volunteer.** A device uses it only when its person turned on both `x-short-code` and this. A relay that announces itself holds hints only when its owner turned that on too. It is no capability of a `hello`. **Nobody outside this project has reviewed it** ([#169](https://github.com/Today20092/peerdrop/issues/169)). An implementation MUST keep it behind a switch that a person, or an app for its people (§11), turns on, and MUST NOT call it reviewed, proven or safe.
 
-**Policy comes first.** Asking a volunteer is public lookup (§5.1). A `local_only` or `private_only` peer refuses this before it resolves a name or sends anything. No peer falls back from here to another service.
+**Policy comes first.** Asking a volunteer is public lookup (§5.1). A `local_only` or `private_only` peer refuses this before it resolves a name or sends anything. No peer falls back from here to another service. A group can run a [directory of its own](#a-directory-of-one-group) in place of the volunteers.
 
 **The code** has two numbers more than in §11.2:
 
@@ -2245,7 +2275,7 @@ So a name with addresses in two data centres still gets a place, and a name that
 | --- | --- | --- |
 | `x-rendezvous_held` | `seconds` | The hint is held for so long. 0 after a release |
 | `x-rendezvous_hint` | `hint`, `seconds` | The hint, and how long it is still held |
-| `x-rendezvous_refused` | `reason` | `"taken"`: another device has this locator. `"crowded"`: another caller asked for it first. `"unknown"`: no hint is held here. `"busy"`: a limit is reached. It counts as no answer (the fallback for an unknown code) |
+| `x-rendezvous_refused` | `reason` | `"taken"`: another device has this locator. `"crowded"`: another caller asked for it first. `"unknown"`: no hint is held here. `"denied"`: the access token is missing or wrong, only from a [directory of one group](#a-directory-of-one-group). `"busy"`: a limit is reached. It counts as no answer (the fallback for an unknown code) |
 
 ```json
 { "type": "x-rendezvous_refused", "reason": "crowded" }
@@ -2273,7 +2303,7 @@ So a name with addresses in two data centres still gets a place, and a name that
 
 **The relay in another network.** A volunteer that holds the hint and also carries the files learns more than either job needs. So the listener puts those of its five places last that are a relay of its hint, or that have an address in the same IPv4 `/24` or IPv6 `/48` as such a relay. Here all addresses of the volunteer's name count, also those that it is not reached at. One shared network is enough. The others keep their order. So a volunteer near the relay gets the hint only if fewer than three others hold it, and a meeting does not fail for this.
 
-- The listener looks up the name of each relay of its hint once for this (recommended: for 2 s at most). If the address of any of them is not found, or if it uses a proxy for relays or its policy forbids the lookup, it asks nobody else and goes on without the rule, for all of them.
+- The listener looks up the name of each relay of its hint once for this (recommended: for 2 s at most). If the address of any of them is not found, or if it uses a proxy for relays or its policy forbids the lookup, it asks nobody else and goes on without the rule, for all of them. If it finds only one of two, it uses neither for the order.
 - It can then tell its person whether the relay is **known to be in another network** than every volunteer that may have the hint. If it does not know, it MUST NOT say so. The caller is told nothing.
 - **Another network is not another operator.** One party with servers in two networks passes, and nobody can prove that two volunteers are independent.
 - **Whoever controls the DNS name of that relay decides which volunteers look near it.** They can have chosen ones put last, or hide that one is near. They cannot add a volunteer or bring one in from outside the five places, and the listener chose that relay itself.
@@ -2302,20 +2332,70 @@ So a name with addresses in two data centres still gets a place, and a name that
 
 **Once two devices are connected, each can name more addresses for a direct path, also private ones, and the transport of the other one sends UDP test packets there.** That happens before the words are proven, and it holds for every connection of this protocol.
 
-**Schema and vectors.** [`x-rendezvous.schema.json`](schema/x-rendezvous.schema.json) holds the requests and the answers. [`rendezvous-v2.json`](fixtures/rendezvous-v2.json) holds codes, addresses, rankings, where a volunteer is reached, orders of holders, how many holders are enough, buckets, hints and messages to take and to refuse, and rows of requests with what a volunteer answers to each.
+#### A directory of one group
+
+A group that wants no strangers in between runs one **directory** of its own. It answers the requests above, for whoever holds the **access token** of the group. All of this section holds here too, except for what follows. This is the same experiment, off by default, and nobody outside this project has reviewed it.
+
+**One meeting, one way.** A person chooses the volunteers or one directory before the code is made or read. Both kinds of code look alike, so a program shows which one it uses. A device asks the chosen one only. It never sends a code, a token or a hint of a directory to a volunteer, or the other way round, also not when one fails.
+
+**What a person enters** is the address of the directory and the access token. They come from the owner of the directory by a way that the group trusts, never from a code, a hint or another device's message.
+
+- The address is `https://`, a host name as in §10.1, an IPv4 address or an IPv6 address in `[` and `]` without a zone, then at most a port and one `/`. There is no user name, path, query or fragment.
+- The token is 32 random bytes, as 64 lowercase hex characters. A program makes it and lets nobody choose it. It is a secret like that of a link (§8.2): it stands in no command line, log, status or error.
+
+**Which policy allows it.** A directory on the person's own list is private lookup (§5.1). A device decides this from its own settings, before it resolves a name or sends anything:
+
+| Policy | Volunteers | Directory |
+| --- | --- | --- |
+| `auto`, `direct_only` | Yes | Yes. The system's DNS finds its name |
+| `private_only` | No | At an IP address: yes. By name: only with a DNS server on the peer's own list, and only that one is asked. Without one the device refuses, because the system's DNS is public lookup (§10.1) |
+| `local_only` | No | No, also at an address on the local network |
+
+**Its address may be private**, because the person entered it. The name is resolved once for each round, and the request goes to an address that this gave. The certificate is one for the name or the address, from an authority that the device trusts for the web or that the person added for this directory.
+
+**Requests.** Each of the three has one more field, `access`, with the token. A device sends it only to the chosen directory, after TLS with a valid certificate, and follows no redirect.
+
+```json
+{ "type": "x-rendezvous_lookup", "locator": "417-829-361", "caller": "0202020202020202020202020202020202020202020202020202020202020202", "access": "0404040404040404040404040404040404040404040404040404040404040404" }
+```
+
+**The directory** follows the rules of a volunteer, with these changes:
+
+1. It looks at a request in this order: `Origin` and `Content-Type`, the size, whether the body is one JSON object, `access`, the limit, and then all the rest. So a wrong token gets the same answer whatever else the body holds.
+2. If `access` is missing, is no text or is another token, it answers `x-rendezvous_refused` with `"denied"`, and does not count the request. It compares hashes of the tokens, in a time that does not depend on them. Given twice, `access` makes the body malformed (400).
+3. Its one limit is 120 requests a minute in all. There is none for each network, because a group often shares one.
+4. It serves one group with one token. It is no volunteer: it signs no entry and is on no list (§11.8).
+5. A new token takes a restart. That forgets every hint, and for 600 s no new one is taken. Whoever left the group and still has the old token is `denied` from then on.
+
+It also bounds how many connections are open and how long each may take, which holds for requests that are `denied` too.
+
+**Both sides** know one place, so there is no ranking, no bucket to choose and no second place to go on with. The listener shows the code once the directory holds the hint. It registers again in each new bucket. `"denied"`, `"busy"` or no answer ends the meeting, and the device says which. Three codes after `taken`, one caller for each locator, the deadline of 10 s, the three guesses and the single use stay as they are.
+
+**The hint** keeps every rule above: its addresses are public, and the key is a new one for the meeting, also in a group. What the caller's policy forbids goes first here:
+
+1. The caller refuses a hint whose form breaks a rule, or that holds an `a` which is not public. It resolves nothing for this.
+2. It drops each `r` that it may not use: all of them under `direct_only`, without relays or through a proxy, and under `private_only` each that is not on its own list. Without a DNS server on its list, a `private_only` peer drops every `r`, because it may not resolve the name.
+3. With nothing left it stops and says so.
+4. It resolves the name of each `r` that is left, and refuses the hint if one of the addresses is not public, also for a relay on its own list.
+
+**A relay or a device that is only inside a VPN or a private network does not work here**: no hint can lead there. A listener with such a relay SHOULD leave it out. On one network, devices find each other as in §11.2.
+
+**Who learns what.** The directory sees the token, the locator, the hint, both IP addresses and the times. It can stop a meeting or give a false hint, and it never sees the words. No volunteer learns anything. Whoever runs the DNS that is asked learns the name of the directory. Somebody outside the group learns that a directory is there. Their requests are `denied`, but they still take its connections and count as traffic of its relay. **So a stranger who can reach the port can use up the data cap and stop the directory until the next period.** Whoever runs one SHOULD limit who can reach its port. **Every member can do what strangers can do at a volunteer:** ask for a locator first, or use up the limits. So can a former member until the token changes.
+
+**Schema and vectors.** [`x-rendezvous.schema.json`](schema/x-rendezvous.schema.json) holds the requests and the answers. [`rendezvous-v2.json`](fixtures/rendezvous-v2.json) holds codes, addresses, rankings, where a volunteer is reached, orders of holders, how many holders are enough, buckets, hints and messages to take and to refuse, and rows of requests with what a volunteer answers to each. `directory` in it holds the same for a directory of one group: addresses, policies, tokens, hints and rows of requests.
 
 ### 11.13 Files without a question: receive grants
 
 A person may let one chosen, paired device leave files in one folder without a question each time. That is a **receive grant**: a record that only the receiver keeps. It adds no message, field, capability or reason, so it has no `x-` name, and the sender is told nothing about it.
 
-**Off by default.** A receiver looks at a grant only where its person turned the experiment on. Otherwise every offer is handled as in §9.1 and §11.3. **Nobody outside this project has reviewed it** ([#181](https://github.com/Today20092/peerdrop/issues/181)), and it stands on pairing, which waits for its review too ([#169](https://github.com/Today20092/peerdrop/issues/169)). An implementation MUST keep it behind a switch that a person turns on, and MUST NOT call it reviewed, proven or safe.
+**Off by default.** A receiver looks at a grant only where its person turned the experiment on. Otherwise every offer is handled as in §9.1 and §11.3. **Nobody outside this project has reviewed it** ([#181](https://github.com/Today20092/peerdrop/issues/181)), and it stands on pairing, which waits for its review too ([#169](https://github.com/Today20092/peerdrop/issues/169)). An implementation MUST keep it behind a switch that a person, or an app for its people (§11), turns on, and MUST NOT call it reviewed, proven or safe.
 
 [The rules](extensions/receive-grants.md#the-rules) say exactly what a grant covers, and [`receive-grants.json`](extensions/receive-grants.json) holds the same decisions as cases. A receiver that uses grants MUST follow them. In short:
 
 - **Who makes one.** Only the receiver's person, in an action of its own, for the full `peer_id` of a device that is paired now. No offer, pairing, peer or default makes or widens one. It names one folder that exists, limits for files, bytes and deliveries, and an end, which may be "until I turn it off".
 - **When it is looked at.** Only where the receiver would ask its person about an `offer` from that peer, after every other check. Never for an offer that proves a token, comes after a spoken code or comes from a holder, nor for files that the receiver asked for.
 - **What it does.** If it covers the whole offer, the receiver accepts it. If not, or if that cannot be told, the receiver MUST ask its person as without a grant. It MUST NOT decline an offer or take a part of it because of a grant.
-- **Where from.** The local network (§9.1), over a path that is open now. "From anywhere" is a choice that the person makes for one device. A sender SHOULD keep to a local path that is not much slower than one over a VPN. Otherwise the person is asked, although both devices are at home.
+- **Where from.** By default, the local network (§9.1), over a path that is open now. Only when the person explicitly chooses "from anywhere" for this device after the [four warnings](extensions/receive-grants.md#g8-the-route) may the grant cover an offer without a local path. The route policy (§5) still applies. A sender SHOULD keep to a local path that is not much slower than one over a VPN. Otherwise a local grant can leave the person to answer even when both devices are at home.
 - **How it ends.** The person ends it, or pauses all of them, and its end or the end of the pairing ends it too. What runs under it is then cancelled (§6.7). Pairing again brings no grant back.
 - **What it never does.** It replaces no file, opens or runs nothing, and gives no access to a share.
 

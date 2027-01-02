@@ -33,6 +33,7 @@ LIMITS = (
     {"files": 3, "file_size": 1000, "daily_deliveries": 3, "daily_bytes": 2000, "at_once": 1},
     {"files": 3, "file_size": 1000, "daily_deliveries": 2, "daily_bytes": 5000, "at_once": 2},
     {"files": 2, "file_size": 1000, "daily_deliveries": 9, "daily_bytes": 1500, "at_once": 2},
+    {"files": 3, "file_size": 1000, "daily_deliveries": 2, "daily_bytes": 5000, "at_once": 2, "routes": "anywhere"},
 )
 MEANWHILE = (
     "revoke", "pause", "unpair", "replace", "smaller", "end", "crash", "swap", "space", "leave", "clock_back",
@@ -320,7 +321,7 @@ class GrantMachine(RuleBasedStateMachine):
             return "folder"
         if self._room() - sum(sizes.values()) < FLOOR:  # of every item, also one that was saved
             return "free_space"
-        return None if self.local else "not_local"
+        return None if self.local or limits.get("routes") == "anywhere" else "not_local"
 
     def _ended(self, guest: Guest) -> str | None:
         """The rows that also end what runs. Who looks sees an end that passed, and that stays."""
@@ -488,6 +489,9 @@ class GrantMachine(RuleBasedStateMachine):
         counts = granted and not self._is_free(guest, delivery, by)
         use = Use(delivery, self.now, sum(sizes.values()), not known or sizes.keys() == known.names)
         meanwhile = offer.meanwhile if granted else None
+        anywhere = grant and grant.limits.get("routes") == "anywhere"
+        if meanwhile == "leave" and anywhere:
+            meanwhile = None  # leaving does not interrupt this grant
         if meanwhile == "end" and grant and grant.ends is None:
             meanwhile = None
         if meanwhile == "clock_back" and not counts:
@@ -535,6 +539,8 @@ class GrantMachine(RuleBasedStateMachine):
                 self._count(guest, [use])
             known = guest.known.setdefault(delivery, Delivery(frozenset(sizes), "grant" if granted else "person"))
         during = offer.during if runs and granted and last in takes else None
+        if during == "leave" and anywhere:
+            during = None
         if during == "end" and grant and grant.ends is None:
             during = None
         held = Runs(guest, delivery, sum(takes.values()), granted)
@@ -582,7 +588,8 @@ class GrantMachine(RuleBasedStateMachine):
         self.gates, self.breaks, self.meanwhile = {}, set(), None
         self._raced()
         if meanwhile and happened != [meanwhile]:
-            self._fail("else-ask", f"{delivery} was covered, and the peer did not take it")
+            shown = [o.get("not_covered") for o in self.asked[asked:]]
+            self._fail("else-ask", f"{delivery} was covered, and the peer did not take it: asked {shown}, ended {out}")
         if meanwhile and asks:
             # The whole check again. A grant that was only replaced has no word of its own.
             why = self._why(guest, delivery, sizes, by) or "revoked"
@@ -639,6 +646,8 @@ class GrantMachine(RuleBasedStateMachine):
             if got != want:
                 self._fail("limits-hold", f"{guest.device.name} has the uses {got}, not {want}")
             stored = grants._read(f"grant-{id}")
+            if stored["routes"] != guest.grant.limits.get("routes", "local"):
+                self._fail("only-its-device", f"the route of {guest.device.name} changed")
             if (stored["revoked"], stored["ended"]) != (guest.grant.revoked, guest.grant.ended):
                 self._fail("ended-stays-ended", f"the grant of {guest.device.name} is {stored}, not {guest.grant}")
 
@@ -788,7 +797,7 @@ class GrantMachine(RuleBasedStateMachine):
         ),
         second=st.lists(st.sampled_from(SIZES), min_size=1, max_size=2).map(tuple),
         slot=st.sampled_from((0, 0, 1)),
-        limits=st.sampled_from((0, 1, 2, 2)),
+        limits=st.sampled_from((0, 1, 2, 2, 3)),
         ends=st.sampled_from(ENDS),
         by=st.sampled_from((HOUR, 23 * HOUR, 25 * HOUR, "edge", "edge", -HOUR)),
         free=st.sampled_from((10**6, 10**6, 2500, 1600)),
@@ -876,6 +885,8 @@ def machine(tmp_path, monkeypatch):
     monkeypatch.setattr(trust, "_account_home", lambda: None)
     monkeypatch.setattr(trust, "_now", lambda: active().now)
     monkeypatch.setattr(route, "is_local", lambda path: active().local)
+    # A busy computer may list no path of a working connection for a while (#634).
+    monkeypatch.setattr(route, "local_now", lambda conn: active().local)
 
 
 TRIALS = settings(
@@ -896,6 +907,13 @@ def test_grant_model():
 
 TWO = (600, 300)
 FIXED = {
+    "only_the_grant_chosen_for_anywhere_works_away": [
+        ("grant", dict(limits=3)),
+        ("leave", {}),
+        ("offer", {}),
+        ("grant", {}),
+        ("offer", {}),
+    ],
     # After 24 hours a retry names one file, and costs only that. The next one names both.
     "a_retry_of_a_part_makes_no_other_free": [
         ("grant", dict(limits=2)),

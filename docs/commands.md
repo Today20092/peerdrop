@@ -361,6 +361,8 @@ peerdrop pair join --experimental-code code.secret --name laptop
 
 Both show the same six-digit `number`. Compare it, then answer with `peerdrop approve ID` on both. `peerdrop pair list` shows the paired devices, and their ids work with `--to`.
 
+**Is it your own device, and may its files arrive without asking each time?** Pairing alone gives no such permission. Both devices show this question in `message`. An agent asks once and stops unless you clearly say yes to both. If you agree, choose a folder and an expiry time. The second entry of `next_steps` previews a [grant](#let-a-paired-device-leave-files-without-a-question-experiment). Review it before you approve it.
+
 A device that was set up anew has another key. If a paired device has its name, `pair open` ends with `key_changed` and names that device in `device`, and `pair join` ends with `key_changed` once both said yes, with the name in its `message`. Ask the user whether it is the same device. If so, pair again with `--replace DEVICE`, by its id or name from `pair list`: the question shows it in `replaces`, and only that one is unpaired. `--label` gives the new one another name instead.
 
 If a VPN on the first device routes traffic for the local network, the second device may find it but get no answer and end with `timeout`. When `pair open` detects this, it adds `vpn_takes_over` to the `warnings` of `ready`. Stop it and open the pairing on the other device.
@@ -371,7 +373,7 @@ On Linux and Android, you can also restart `pair open` with `--route-policy loca
 
 ## Let a paired device leave files without a question (experiment)
 
-Nobody has reviewed this, and it builds on pairing, which waits for its last review too. It is off unless you turn it on. One paired device may then leave files in one folder without asking each time. It works on the same local network only.
+Nobody has reviewed this, and it builds on pairing, which waits for its last review too. It is off unless you turn it on. One paired device may then leave files in one folder without asking each time. By default both devices must be on the same local network.
 
 Make the folder first, and choose one that nothing runs files from:
 
@@ -379,13 +381,24 @@ Make the folder first, and choose one that nothing runs files from:
 peerdrop grant add laptop --into ./from-laptop --expires 30d --experimental-grants
 ```
 
-This changes nothing yet. It ends with `approval_first` and shows the device, its `fingerprint`, the folder, the end and the `limits`. If that is what the user wants, run the command in `next_steps`, which has `--approved` at the end. An agent asks the user first, each time. `--expires never` means until you revoke it. A device has one grant, and a new one takes its place.
+This changes nothing yet. It ends with `approval_first` and shows the device, its `fingerprint`, the folder, `routes`, the end and the `limits`. If that is what the user wants, run the command in `next_steps`, which includes `--approved`. An agent asks the user first, each time. `--expires never` means until you revoke it. A device has one grant, and a new one takes its place.
+
+**From anywhere.** Only if you want this device to leave files from other networks too, add `--from-anywhere` to the command above. Read the four warnings in `risks` before you approve it.
+
+- A lost, stolen or taken-over phone can put files on this computer from anywhere.
+- This receiver can be found and reached from outside your network.
+- A relay may carry the files. It cannot read them, but it sees sizes, times and addresses.
+- Large files can arrive on a metered connection and cost you money.
+
+An agent must read the warnings to the user and wait for their own yes to “from anywhere”. A previous yes to a local grant does not count. The reply repeats the warnings when the grant is made. Without `--from-anywhere`, even a replacement grant is local. `grant list` shows `routes` as `local` or `anywhere`.
 
 Then start the receiver with its own switch:
 
 ```sh
 peerdrop serve --experimental-grants
 ```
+
+To restrict the receiver to the local network even for an `anywhere` grant, add `--route-policy local_only`. With `--local` alone, the receiver still accepts direct connections over a VPN or public IP. Changing how you start the receiver never changes a grant.
 
 A delivery that the grant covers comes as `accepted_by_grant` in place of `asked`, and its `received` has `"by_grant": true`. Everything else is asked about as always, and `not_covered` says why, such as `daily_bytes` or `not_local`. Add `--inbox ./inbox` to be asked, and answer with `peerdrop approve ID`. `ready` lists the grants at each start, so that none is forgotten.
 
@@ -712,7 +725,7 @@ Probes and failed connections count toward the total rate and data cap. Anyone w
 
 `relay status` shows the limits, the bytes of this period, the connected devices and whether the relay carries traffic now. It prints numbers and fixed words only, so it is safe to pass on. Stopping with `relay stop` and restarting in the same home keeps the counter for the current period. A local HTTPS check also counts towards that total.
 
-**Whether it works.** `relay check URL` reaches any relay from the machine it runs on. The URL starts with `https://`. `address_discovery` in the answer is `answered` or `silent`, and `silent` does not stop the relay. `relay check` without a URL asks another relay to reach yours from outside and gives the reason if it cannot: `closed`, `certificate`, `not_relay`, `wrong_key` or `private`. Many routers do not lead a home's own public address back inside, so a check from the same network proves nothing. With no other relay to ask, the reason is `no_checker`: run `relay check URL` on a machine elsewhere.
+**Whether it works.** `relay check URL` checks a relay that serves a signed entry from the machine you run the command on. The URL starts with `https://`. `address_discovery` in the answer is `answered` or `silent`, and `silent` does not stop the relay. `relay check` without a URL asks another relay to reach yours from outside and gives the reason if it cannot: `closed`, `certificate`, `not_relay`, `wrong_key` or `private`. Many routers do not lead a home's own public address back inside, so a check from the same network proves nothing. With no other relay to ask, the reason is `no_checker`. For a relay with a signed entry, run `relay check URL` on a machine elsewhere.
 
 **Being found (experiment).** With `--announce`, the relay signs an entry with its key, address and limits, lists it, sends it to the relays it knows, and passes on theirs ([specification, §11.8](protocol/peerdrop-v2.md)). A relay that receives an entry first reaches that relay itself. It is off by default: nobody outside the project has reviewed the signing yet, and a device uses the list only when you ask it to (see below). `--seed FILE` names the first relays to ask.
 
@@ -731,6 +744,20 @@ peerdrop relay run --name relay.example.org --announce --rendezvous --save
 It is off by default, and `--announce` alone never turns it on. Nobody outside the project has reviewed it. The relay sees the three numbers of a code, the hint with the addresses of one device, and the address of whoever asks. It never sees the words. It keeps this in memory for ten minutes at most and writes none of it down. It takes no hint in the first ten minutes after a start.
 
 It holds at most 1,024 hints and answers at most 120 requests a minute, 6 of them from one network (IPv4 `/24` or IPv6 `/48`). Behind a proxy or tunnel on the same computer, only the limit of 120 works, because all requests come from there. **So one address can use up those 120 for everybody: make the proxy itself limit how often each client address may ask.** `relay status` shows `rendezvous`, and `hints` with how many it holds now. The command itself cannot look for a code at volunteers yet.
+
+**A directory for one group (experiment).** With `--rendezvous-access`, the relay holds such hints only for devices that have the access token of your group ([specification](protocol/peerdrop-v2.md#a-directory-of-one-group)). No volunteer is asked then, and the relay is on no list:
+
+```sh
+peerdrop relay run --name meet.example.org --rendezvous-access group.secret --save
+```
+
+If `group.secret` is missing, the command makes it with a random token that only you can read, and says only where it is. With `--save`, it keeps the full path so the background relay uses the same file. Use `relay status` to check it. A group directory has no public entry for `relay check` to verify.
+
+Give the token to each member in a private way, with the address of the relay. **Whoever has it can look up codes and use up the limit of 120 requests a minute.** When somebody leaves, stop the relay, delete the file and start again. Everybody needs the new token then, and no code works in the first ten minutes.
+
+It needs TLS, so it does not start with `--insecure-http`, and it does not go together with `--announce` or `--rendezvous`. The access token guards the hints only, and not the relay beside them, which carries traffic for anybody who knows its address. Requests without the right token are refused, but they count as traffic of the relay. **So a stranger who can reach the port can use up the data cap, and then the directory stops until the next period.** Limit who can reach its listening port, for example with a firewall.
+
+A device that shows a code should leave out a relay that works only at home or inside a VPN. If the caller looks up that relay and gets a private address, it rejects the whole hint, including any public address. Nobody outside the project has reviewed this. Devices that are only inside a VPN cannot meet here, and only apps with the Rust library or the Python peer can use it yet.
 
 **Using such relays (experiment).** A device that sends, fetches or serves with `--experimental-volunteer-relays` takes its relays from the list in place of the public ones:
 
@@ -762,6 +789,8 @@ While a transfer runs, use another terminal, on either device:
 peerdrop pause ID
 peerdrop cancel ID --item photos/large.mov
 ```
+
+On the side that runs `serve`, take the `id` from its `receiving` or `sharing` line. When several devices fetch one share, each fetch has its own `sharing` line with its own `id` and `peer`, and only the one you name stops. The device that fetches knows its transfer by another `id`, the one its own command printed. A receiver in the background prints no lines, so there you can't look up a running fetch. `peerdrop token revoke ID` with the id of its token ends every fetch that uses it.
 
 `pause` keeps what arrived. `peerdrop retry ID`, on the device that started the transfer, goes on from there. `cancel` is final. Both stop the whole transfer, or only the files you name with `--item`. A transfer over version 1 can only be cancelled as a whole.
 

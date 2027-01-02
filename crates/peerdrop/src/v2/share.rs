@@ -15,7 +15,7 @@ use crate::control::{Cancel, Canceller, Error, Events, follow, unless};
 use crate::counted::counted_source;
 use crate::delivery::{Key, Reservation, Side};
 use crate::send::{Outgoing, SendEnd, sources};
-use crate::serve::{ANSWER, TURN};
+use crate::serve::{ANSWER, Sharing, TURN};
 use crate::token::{Operation, new_id};
 use crate::wire::{self, DeclineReason, ItemResult, Status};
 
@@ -162,13 +162,20 @@ impl Serving<'_> {
                 canceller.cancel();
                 return Ok(());
             }
-            let Some(reserved) = &mut reserved else {
-                return Ok(());
-            };
             let accepted: HashSet<_> = accepted.iter().map(|a| a.id.as_str()).collect();
             let mut taken = items;
             taken.retain(|item| accepted.contains(item.id.as_str()));
-            Ok(reserved.spend(&taken)?)
+            if let Some(reserved) = &mut reserved {
+                reserved.spend(&taken)?;
+            }
+            self.host.sharing(Sharing {
+                peer: peer.clone(),
+                delivery_id: delivery.clone(),
+                items: taken,
+                conn: self.conn.clone(),
+                canceller: canceller.clone(),
+            });
+            Ok(())
         };
         let events = Events::default();
         // Both said so, and its own person turned it on (§11.5).

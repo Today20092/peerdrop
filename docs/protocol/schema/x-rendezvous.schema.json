@@ -32,6 +32,12 @@
         }
       ]
     },
+    "directory_request": {
+      "description": "To the directory of one group. It answers a missing or wrong `access` with `denied`, before it looks at the rest.",
+      "$ref": "#/$defs/request",
+      "required": ["access"],
+      "properties": {"access": {"$ref": "#/$defs/secret"}}
+    },
     "answer": {
       "type": "object",
       "required": ["type"],
@@ -56,7 +62,7 @@
           "properties": {
             "type": {"const": "x-rendezvous_refused"},
             "reason": {
-              "description": "Known: taken, crowded, unknown, busy. A later one reads as busy.",
+              "description": "Known: taken, crowded, unknown, denied, busy. A later one reads as busy.",
               "type": "string",
               "minLength": 1,
               "maxLength": 64,

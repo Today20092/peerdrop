@@ -290,7 +290,7 @@ def test_a_late_or_reset_header_does_not_block_another_file(driver, monkeypatch)
         async with connection(driver()) as (a, b):
             streams = Streams(b)
             try:
-                monkeypatch.setattr(frames, "FIRST_MESSAGE", 0.5)
+                monkeypatch.setattr(frames, "DATA", 0.5)
                 late = await a.open_uni()
                 await late.write_all(b"P")
                 reset = await a.open_uni()
@@ -310,6 +310,28 @@ def test_a_late_or_reset_header_does_not_block_another_file(driver, monkeypatch)
                 await short.finish()
                 with pytest.raises(Malformed, match="ended inside"):
                     await streams.next()
+            finally:
+                streams.drop()
+
+    asyncio.run(bounded(check()))
+
+
+@pytest.mark.parametrize("driver", [Simulation, IrohDriver])
+def test_a_header_may_take_longer_than_a_first_message(driver, monkeypatch):
+    """#644: a header that is lost in a cut comes late, and its file with it (§3.4)."""
+
+    async def check():
+        async with connection(driver()) as (a, b):
+            monkeypatch.setattr(frames, "FIRST_MESSAGE", 0.1)
+            streams = Streams(b)
+            try:
+                late = await a.open_uni()
+                header = Header("t", "i", 0, 3).encode()
+                await late.write_all(header[:1])
+                await asyncio.sleep(0.5)
+                await late.write_all(header[1:] + b"abc")
+                _, body = await streams.next()
+                assert await body.read(3) == b"abc"
             finally:
                 streams.drop()
 

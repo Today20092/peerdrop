@@ -1016,8 +1016,7 @@ impl Serving<'_> {
             destination: counted.as_ref().map(|c| c as &dyn Destination),
             journal: &mut journal,
             resume: known.is_some(),
-            // So far every grant is for the local network alone.
-            local: covered.is_some(),
+            local: covered.as_deref().is_some_and(grants::Covered::local_only),
             cancel: canceller.token(),
             events,
         }

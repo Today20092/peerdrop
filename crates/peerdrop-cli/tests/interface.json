@@ -262,6 +262,7 @@
         "accepted_by_grant",
         "receiving",
         "received",
+        "sharing",
         "shared",
         "stopped"
       ],
@@ -624,6 +625,7 @@
         },
         "--file-bytes BYTES": {},
         "--files COUNT": {},
+        "--from-anywhere": {},
         "--into FOLDER": {
           "required": true
         },
@@ -639,6 +641,7 @@
         "limits",
         "paused",
         "replaces",
+        "risks",
         "routes",
         "why"
       ]
@@ -988,14 +991,17 @@
         "--port PORT": {},
         "--public-port PORT": {},
         "--rendezvous": {},
+        "--rendezvous-access FILE": {},
         "--save": {},
         "--seed FILE": {},
         "--total-rate RATE": {},
         "--upload-mbit MBIT": {}
       },
       "returns": [
+        "access_file",
         "address_discovery",
         "announces",
+        "group_directory",
         "key",
         "limits",
         "port",
@@ -1041,6 +1047,7 @@
         "connections",
         "devices",
         "entries",
+        "group_directory",
         "hints",
         "limits",
         "period_ends_in_s",

@@ -93,6 +93,7 @@ pub struct TestHost {
     pub extra: Mutex<Vec<Outgoing>>,
     /// Answers requests for previews (v2 §11.5).
     pub previews: AtomicBool,
+    pub sharing: Mutex<Vec<Item>>,
     pub shared: Mutex<Vec<SendReport>>,
     pub refused: Mutex<Vec<DeclineReason>>,
     /// Those that can carry several transfers.
@@ -257,6 +258,10 @@ impl Host for TestHost {
         let ids = items.iter().map(|o| o.item.id.clone()).collect();
         self.read_again.lock().unwrap().push((ids, within));
         self.digested(items, within)
+    }
+
+    fn sharing(&self, sharing: peerdrop::Sharing) {
+        *self.sharing.lock().unwrap() = sharing.items;
     }
 
     fn shared(&self, _: String, report: SendReport) {
@@ -533,6 +538,7 @@ impl Receiver {
             shares_openly: AtomicBool::default(),
             extra: Mutex::default(),
             previews: AtomicBool::default(),
+            sharing: Mutex::default(),
             shared: Mutex::default(),
             refused: Mutex::default(),
             sessions: Mutex::default(),

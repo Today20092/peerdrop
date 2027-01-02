@@ -13,7 +13,7 @@ signaling, on each path and after both hellos.
 
 ## Proposed examples
 
-A and B are optional, owner-listed private services. A2 is a different namespace at A.
+A and B are optional, owner-listed private services. A2 is the address of A with another access token.
 P represents the whole public volunteer directory. Two devices can choose P through
 different starting contacts. An outage of P means no usable copy remains.
 Both lists are known locally. Prefer a shared local option, which contacts no service.
