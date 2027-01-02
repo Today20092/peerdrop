@@ -1,0 +1,10 @@
+{
+  "date": "2027-01-02",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Folders arrive whole after a short break in the connection",
+      "detail": "When the connection was dead for about 20 seconds in the middle of a folder, one or more files could be missing at the end. The receiver now waits longer for files that are still on their way. The device that receives needs this update."
+    }
+  ]
+}

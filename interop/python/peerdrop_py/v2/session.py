@@ -158,7 +158,7 @@ class Streams:
 
     async def _read(self, stream):
         try:
-            async with asyncio.timeout(frames.FIRST_MESSAGE):
+            async with asyncio.timeout(frames.DATA):
                 header = await read_header(stream.read)
         except TimeoutError:
             await stop(stream)

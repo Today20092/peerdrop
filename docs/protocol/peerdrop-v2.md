@@ -116,17 +116,19 @@ Every wait needs an end. These are separate clocks; one does not reset another.
 
 | Wait | Recommended |
 | --- | --- |
-| Connection open to `hello`, and any stream open to its first message | 30 s |
+| Connection open to `hello`, and any control stream open to its first message | 30 s |
 | In a single session (§4.2), the `hello`s, a `decline` or a `delivery_status` to the next operation | 30 s |
 | `offer` to `accept` or `decline`, or `fetch` to `offer` or `decline`: a person decides. The side of that person then answers `"no_answer"` (§6.4) | 10 min |
 | The same, for the side that waits for this answer. It is longer, so that `"no_answer"` still arrives | 11 min |
 | Hashing of existing bytes on either side, while that side sends no `progress` about it | 5 min |
 | The same, once it sent one: no `progress` that shows more `bytes_verified` than before | 60 s for the file sender, whose stream is due; 5 min for the receiver, before `accept` |
-| Data that should arrive but does not, also the next page of an offer or its `manifest_ack` (§6.5) | 60 s |
+| Data that should arrive but does not, also the header of an open data stream (§7.6), and the next page of an offer or its `manifest_ack` (§6.5) | 60 s |
 | No change in any item, whatever `progress` says | 10 min |
 | `cancel` or `pause` to `complete` | 15 s |
 
 Sending or receiving more bytes of the same file counts as a change. One clock covers all items in the transfer. A `progress` message alone does not restart it.
+
+A data stream can open long before its header is there: QUIC opens it when a later stream arrives, and sends a lost header again only after growing waits. A receiver that stops the stream too early loses a file that was still on its way.
 
 After the data deadline, a receiver settles the items that wait as `"not_received"` and sends `complete`.
 
