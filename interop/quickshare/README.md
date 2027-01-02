@@ -75,9 +75,10 @@ devices", scanning the QR code with a camera (`adb` opened the link), and Quick 
 
 ## Run again
 
-Use generated files only. `phone` holds the phone's Wi-Fi address, and no other device is served or
-contacted. `code` must not exist yet: write the phone's four digits into it. No file byte moves before
-they match.
+Use generated files only. Put the phone's Wi-Fi address in `phone`. Discovery uses multicast on the
+local network. Only the chosen address can exchange a file. Start with unused paths for `code`, `qr`,
+`got.bin` and `got.bin.part`. When prompted, write the phone's four digits into `code`. The trial
+waits for a match before sending or accepting a file.
 
 ```sh
 uv run --frozen check_trial.py  # the program against itself, on loopback
@@ -86,5 +87,6 @@ uv run --frozen trial.py receive --peer-file phone --code-file code --expect exp
 uv run --frozen trial.py send --peer-file phone --code-file code --qr-file qr expected.bin
 ```
 
-For `receive`, first put `expected.bin` on the phone. It accepts one file of that size, never text or
-Wi-Fi passwords. An incoming connection needs a firewall that allows it.
+For `receive`, first put `expected.bin` on the phone. The trial accepts one file of that size, never text
+or Wi-Fi passwords. It saves `got.bin` and sends a receipt only after the SHA-256 matches. An incoming
+connection needs a firewall that allows it.

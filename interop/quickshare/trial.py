@@ -4,8 +4,8 @@
     trial.py receive --peer-file P --code-file C --expect FILE --out FILE
     trial.py send    --peer-file P --code-file C [--qr-file Q] FILE
 
-P holds the phone's Wi-Fi address: no other device is answered or contacted. C starts out absent. Write
-the four digits that the phone shows into it: file bytes move only if they equal the ones made here.
+P holds the phone's Wi-Fi address. Discovery uses multicast. Use fresh paths for C, Q and the output.
+Write the phone's four digits into C when prompted. The trial waits for a match before transferring.
 Output names no device and no address.
 """
 
@@ -183,11 +183,12 @@ def check_offer(intro, size: int):
     return offered
 
 
-def take_file(link: Link, offered, out: Path) -> None:
+def take_file(link: Link, offered, out: Path, expect: Path) -> None:
     done = 0
     part = out.with_name(out.name + ".part")
+    file = part.open("xb")
     try:
-        with part.open("xb") as file:
+        with file:
             quiet = time.monotonic()
             while True:
                 got = link.payload(1)
@@ -212,7 +213,14 @@ def take_file(link: Link, offered, out: Path) -> None:
                     break
         if done != offered.size:
             raise Refused(f"ended after {done} of {offered.size} bytes")
-        part.rename(out)  # fails on Windows if the name is taken
+        digest = sha256(part)
+        say(f"SHA-256 {digest}")
+        if digest != sha256(expect):
+            raise Refused("other bytes than expected")
+        if os.name == "nt":
+            part.rename(out)
+        else:
+            out.hardlink_to(part)  # Unlike rename on Unix, never replace an existing file.
     finally:
         part.unlink(missing_ok=True)
 
@@ -237,17 +245,13 @@ def serve(sock: socket.socket, args) -> None:
         raise
     for frame in receive.build_connection_response_frame(True):
         link.send(frame)
-    take_file(link, offered, args.out)
+    take_file(link, offered, args.out, args.expect)
+    say("RECEIVED, SHA-256 equal")
     try:
         link.send(receive.build_payload_received_ack(offered.payload_id, offered.size))
         finish(link)
     except OSError:
         say("the phone closed the connection first")
-    same = sha256(args.out) == sha256(args.expect)
-    say(f"SHA-256 {sha256(args.out)}")
-    say("RECEIVED, SHA-256 equal" if same else "RECEIVED, SHA-256 DIFFERENT")
-    if not same:
-        raise Refused("other bytes than expected")
 
 
 def run_receive(args) -> None:
@@ -262,9 +266,10 @@ def run_receive(args) -> None:
         port=listener.getsockname()[1],
         properties={"n": mdns.build_endpoint_info_txt_value(NAME, mdns.ShareTargetType.LAPTOP), "IPv4": address},
     )
-    zeroconf = Zeroconf(interfaces=[address], ip_version=IPVersion.V4Only)
+    zeroconf = None if args.port else Zeroconf(interfaces=[address], ip_version=IPVersion.V4Only)
     try:
-        zeroconf.register_service(info)
+        if zeroconf:
+            zeroconf.register_service(info)
         say(f'READY: choose "{NAME}" on the phone')
         listener.settimeout(5)
         end = time.monotonic() + WAIT
@@ -272,7 +277,8 @@ def run_receive(args) -> None:
             try:
                 sock, (source, _) = listener.accept()
             except TimeoutError:
-                zeroconf.update_service(info)  # says it again on the network
+                if zeroconf:
+                    zeroconf.update_service(info)  # says it again on the network
                 continue
             with sock:
                 if source != peer:
@@ -285,8 +291,9 @@ def run_receive(args) -> None:
                     say("the phone only looked whether this answers")
         raise Refused("no phone connected")
     finally:
-        zeroconf.unregister_service(info)
-        zeroconf.close()
+        if zeroconf:
+            zeroconf.unregister_service(info)
+            zeroconf.close()
         listener.close()
 
 
@@ -330,7 +337,8 @@ def run_send(args) -> None:
     if size > LIMIT:
         raise Refused("too large for this trial")
     if args.qr_file:
-        args.qr_file.write_text(qr_link())
+        with args.qr_file.open("x") as qr:
+            qr.write(qr_link())
         say("QR link written")
     say("READY: make the phone visible to everyone")
     port = args.port or find(peer, args.address or server.pick_ipv4_address(None))
@@ -404,9 +412,9 @@ def main() -> int:
             command.add_argument("--qr-file", type=Path)
             command.add_argument("file", type=Path)
     args = parser.parse_args()
-    if hasattr(args, "code_file"):
-        args.code_file.unlink(missing_ok=True)
     try:
+        if hasattr(args, "code_file") and args.code_file.exists(follow_symlinks=False):
+            raise FileExistsError
         args.run(args)
     except (Refused, framing.FrameError, OSError) as error:
         # An OSError may hold an address.
