@@ -63,8 +63,9 @@ impl Dialer {
     /// It has no limit of its own beyond that of iroh, about 30 seconds. Once
     /// something at one address answers without the key of the peer, the rest has
     /// 10 more seconds. An answer that refuses every protocol offered shortens
-    /// that to 2 seconds after that answer, unless a try is still waiting for
-    /// a place then. Drop the future to stop earlier.
+    /// that to 4 seconds after that answer, unless a try had to wait for a
+    /// place. A peer that is slower than that at its other addresses is missed.
+    /// Drop the future to stop earlier.
     ///
     /// # Errors
     ///
@@ -113,7 +114,7 @@ impl Dialer {
         together: bool,
         refused: &Refused,
     ) -> bool {
-        !refused.left_out() && self.alone.tried_all(&self.endpoint, addr, together).await
+        !refused.waited() && self.alone.tried_all(&self.endpoint, addr, together).await
     }
 
     /// Lets the last messages out, then ends the connections that were made to
@@ -158,7 +159,7 @@ impl Dialer {
 mod alone {
     use std::collections::BTreeSet;
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -189,6 +190,9 @@ mod alone {
     /// often to look for them.
     const LEARN: Duration = Duration::from_secs(10);
     const LOOK: Duration = Duration::from_secs(1);
+    /// How long the rest has once an answer was [`incompatible`]. After two lost
+    /// packets, QUIC sends the third at about 3 s.
+    pub(super) const REFUSED: Duration = Duration::from_secs(4);
 
     type BoxFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -264,14 +268,16 @@ mod alone {
         usual: AtomicBool,
         /// One of the answers was [`incompatible`].
         version: SetOnce<()>,
-        /// How many tries got no place (yet).
-        waiting: AtomicUsize,
+        /// A try had to wait for a place. That stays, as one that got its place
+        /// late may have had no time to connect.
+        waited: AtomicBool,
     }
 
     impl Refused {
-        /// Whether a way was not tried, as other dials had all places.
-        pub(super) fn left_out(&self) -> bool {
-            self.waiting.load(Ordering::Relaxed) > 0
+        /// Whether a way was tried late or not at all, as other dials had all
+        /// places.
+        pub(super) fn waited(&self) -> bool {
+            self.waited.load(Ordering::Relaxed)
         }
 
         /// Notes `error` if the peer did not prove its key, and not because
@@ -346,11 +352,11 @@ mod alone {
             let limit = async {
                 let why = refused.why.wait().await;
                 // Most likely that was the peer. Another program at an old address
-                // of it says the same, so each other address still gets its try.
+                // of it says the same, so the other addresses have some time left.
                 let short = async {
                     refused.version.wait().await;
-                    tokio::time::sleep(ALONE).await;
-                    if refused.left_out() {
+                    tokio::time::sleep(REFUSED).await;
+                    if refused.waited() {
                         std::future::pending::<()>().await;
                     }
                 };
@@ -421,15 +427,16 @@ mod alone {
 
         /// Waits for a place for one try. `None` if there is none before `until`.
         async fn place(&self, until: Instant, refused: &Refused) -> Option<OwnedSemaphorePermit> {
-            refused.waiting.fetch_add(1, Ordering::Relaxed);
+            if let Ok(place) = self.places.clone().try_acquire_owned()
+                && Instant::now() < until
+            {
+                return Some(place);
+            }
+            refused.waited.store(true, Ordering::Relaxed);
             let free = self.places.clone().acquire_owned();
             let place = tokio::time::timeout_at(until, free).await.ok()?.ok()?;
             // When both are ready, timeout_at gives the place first.
-            if Instant::now() >= until {
-                return None;
-            }
-            refused.waiting.fetch_sub(1, Ordering::Relaxed);
-            Some(place)
+            (Instant::now() < until).then_some(place)
         }
 
         /// `None` if it cannot ask.
@@ -653,7 +660,7 @@ mod alone {
         assert!(alone.place(until, &refused).await.is_some());
         tokio::time::advance(LEARN).await;
         assert!(alone.place(until, &refused).await.is_none());
-        assert!(refused.left_out());
+        assert!(refused.waited());
     }
 }
 
@@ -668,7 +675,7 @@ pub(crate) mod tests {
     use iroh::endpoint::{IncomingAddr, presets};
     use iroh::{RelayMode, TransportAddr};
 
-    use super::alone::{ALONE, MOST_TRIES};
+    use super::alone::{ALONE, MOST_TRIES, REFUSED};
     use super::*;
     use crate::private::Private;
     use crate::v2;
@@ -829,8 +836,8 @@ pub(crate) mod tests {
         let dialer = Dialer::new(here.clone());
         let addr = EndpointAddr::from_parts(stranger.id(), [late, silent].map(TransportAddr::Ip));
         let refused = dialer.connect(addr, v2::ALPN, ConnectOptions::new());
-        // It comes after 5 seconds, and the other address then has 2 more (#636).
-        let refused = tokio::time::timeout(Duration::from_secs(11), refused).await;
+        // It comes after 5 seconds, and the other address then has 4 more (#636).
+        let refused = tokio::time::timeout(Duration::from_secs(12), refused).await;
         assert!(incompatible(&refused.unwrap().unwrap_err()));
         dialer.close().await;
         here.close().await;
@@ -861,8 +868,8 @@ pub(crate) mod tests {
         let addr = EndpointAddr::from_parts(stranger.id(), ways.map(TransportAddr::Ip));
         let dialer = Dialer::new(here.clone());
         let refused = dialer.connect(addr, v2::ALPN, ConnectOptions::new());
-        // It comes after 2 seconds, and the other address then has 2 more (#636).
-        let refused = tokio::time::timeout(Duration::from_secs(8), refused).await;
+        // It comes after 2 seconds, and the other address then has 4 more (#636).
+        let refused = tokio::time::timeout(Duration::from_secs(9), refused).await;
         assert!(incompatible(&refused.unwrap().unwrap_err()));
         dialer.close().await;
         here.close().await;
@@ -944,6 +951,41 @@ pub(crate) mod tests {
         here.close().await;
         stranger.close().await;
         answers.await.unwrap();
+    }
+
+    /// A program at an old address refuses at once. The peer takes 3 seconds to
+    /// answer, or gets its place just before the short wait ends (#655).
+    #[tokio::test]
+    async fn a_refusal_leaves_time_for_a_slow_or_late_try() {
+        let there = endpoint(MemoryLookup::new()).await;
+        let accepted = accept(&there);
+        let stranger = endpoint(MemoryLookup::new()).await;
+        stranger.set_alpns(vec![b"another app".to_vec()]);
+        let answers = accept(&stranger);
+        for (delay, waits) in [(3000, false), (500, true)] {
+            let slow = way_to(&there, Duration::from_millis(delay), true).await;
+            let ways = [v4(&stranger), slow].map(TransportAddr::Ip);
+            let addr = EndpointAddr::from_parts(there.id(), ways);
+            let here = endpoint(MemoryLookup::new()).await;
+            let dialer = Dialer::new(here.clone());
+            let held = waits.then(|| dialer.alone.hold_places());
+            let (options, refused) = (ConnectOptions::new(), Refused::default());
+            let conn = dialer.dial(addr.clone(), v2::ALPN, options, &refused);
+            let frees = async {
+                tokio::time::sleep(REFUSED - Duration::from_millis(100)).await;
+                drop(held);
+            };
+            let (conn, ()) = tokio::join!(conn, frees);
+            assert_eq!(conn.unwrap().remote_id(), there.id(), "waits: {waits}");
+            // A refusal is not final after a try that waited.
+            assert_eq!(dialer.tried_all(&addr, false, &refused).await, !waits);
+            dialer.close().await;
+            here.close().await;
+        }
+        stranger.close().await;
+        there.close().await;
+        answers.await.unwrap();
+        accepted.await.unwrap();
     }
 
     /// A stranger refuses a try before the lookup finds the peer.
@@ -1128,7 +1170,7 @@ pub(crate) mod tests {
             let found = async {
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 if queued {
-                    assert!(refused.left_out());
+                    assert!(refused.waited());
                 }
                 if used {
                     dialer.serves();
