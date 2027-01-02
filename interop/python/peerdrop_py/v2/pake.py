@@ -28,6 +28,11 @@ def password(extension: str, code: str) -> bytes:
     return curve.crypto_core_ed25519_scalar_reduce(long)
 
 
+def good_point(share: bytes) -> bool:
+    """In its one right spelling, in the subgroup of the base point, and not of a small order."""
+    return curve.crypto_core_ed25519_is_valid_point(share)
+
+
 class Exchange:
     """One side of one exchange. It is good for one answer. The initiator is A in the RFC."""
 
@@ -51,7 +56,7 @@ class Exchange:
         return Unconfirmed(own, other, number(ke, initiator_id, acceptor_id))
 
     def _shared(self, theirs):
-        if not curve.crypto_core_ed25519_is_valid_point(theirs):
+        if not good_point(theirs):
             return None
         try:
             blind = curve.crypto_scalarmult_ed25519_noclamp(self._w, N if self.initiator else M)

@@ -165,7 +165,8 @@ impl LinkProof {
     }
 
     /// Whether the other peer knows `secret`. Compares in constant time. A
-    /// secret for one pairing is the app's to forget once it proved one.
+    /// secret for one pairing is the app's to use up: do that in one step with
+    /// this check, before the yes, or two connections at once both pair.
     #[must_use]
     pub fn proves(&self, secret: &Secret) -> bool {
         proof(&self.challenge, &self.issuer, &self.holder).proved_by(&self.auth, secret)
@@ -206,7 +207,9 @@ impl Pairing {
     /// this endpoint's own id. `state` counts how often this peer tried the
     /// code, so keep it over restarts.
     ///
-    /// [`Error::Invalid`] if `conn` leads to another peer than `link`.
+    /// [`Error::Invalid`] if `conn` leads to another peer than `link`, and
+    /// [`Error::Unsupported`] if that peer gives nothing to prove the secret of
+    /// `link` with.
     ///
     /// The route policy of this side is `auto`, as for
     /// [`Session::open`](super::Session::open).
@@ -247,7 +250,12 @@ impl Pairing {
                 let challenge = negotiated.theirs().challenge.as_deref().unwrap_or("");
                 let issuer = conn.remote_id().to_string();
                 let proof = proof(challenge, &issuer, me);
-                let auth = link.token.as_ref().and_then(|secret| proof.auth(secret));
+                // Never without the proof: that would be another request (§4.4).
+                let prove = |secret| {
+                    let none = Error::Unsupported("links with a secret");
+                    proof.auth(secret).ok_or(none)
+                };
+                let auth = link.token.as_ref().map(prove).transpose()?;
                 return Ok((control, None, auth));
             };
             let password = code.password(capability::X_PAKE_PAIR);

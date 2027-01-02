@@ -43,6 +43,9 @@ impl Proof<'_> {
     /// `None` without a good challenge.
     fn mac(&self, secret: &Secret) -> Option<blake3::Hash> {
         let challenge = HEXLOWER.decode(self.challenge.as_bytes()).ok()?;
+        if challenge.len() != 32 {
+            return None;
+        }
         let direction = match self.direction {
             Direction::InitiatorToAcceptor => "initiator_to_acceptor",
             Direction::AcceptorToInitiator => "acceptor_to_initiator",
@@ -143,6 +146,26 @@ mod tests {
                 });
             }
         });
+    }
+
+    #[test]
+    fn nothing_is_proved_without_a_whole_challenge() {
+        let secret = Secret::generate();
+        let proof = |challenge| Proof {
+            challenge,
+            issuer: "issuer",
+            holder: "holder",
+            direction: Direction::InitiatorToAcceptor,
+            operation: Operation::Pair,
+            stream: 0,
+            transfer_id: "",
+        };
+        let whole = "5f".repeat(32);
+        let auth = proof(&whole).auth(&secret).unwrap();
+        for short in ["", "5f", &whole[2..]] {
+            assert!(proof(short).auth(&secret).is_none(), "{short:?}");
+            assert!(!proof(short).proved_by(&auth, &secret), "{short:?}");
+        }
     }
 
     #[test]

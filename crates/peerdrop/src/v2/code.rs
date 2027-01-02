@@ -613,9 +613,12 @@ mod tests {
         let state = State::new(Memory::default());
         let slot = open(&state, Duration::ZERO).slot();
         assert!(state.admit(slot).unwrap().is_none());
-        let slot = open(&state, Duration::from_millis(300)).slot();
-        let admitted = state.admit(slot).unwrap().unwrap();
-        std::thread::sleep(Duration::from_millis(400));
+        let slot = open(&state, MINUTE).slot();
+        let mut admitted = state.admit(slot).unwrap().unwrap();
+        // Its time ends now. In both, so that it is still the same code.
+        let mut expired = kept(&state, slot);
+        (expired.expires_ms, admitted.expires_ms) = (0, 0);
+        state.put(&slot_key(slot), &expired).unwrap();
         assert!(!state.redeem(&admitted).unwrap());
         assert!(state.admit(slot).unwrap().is_none());
     }

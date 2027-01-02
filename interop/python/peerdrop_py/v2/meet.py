@@ -28,6 +28,7 @@ async def join(control, codes, me: str, acceptor: str, code, w: bytes) -> str:
     """The initiator's side. Returns the number that the people may compare."""
     if not codes.may_try(w):
         raise ValueError("this code was tried too often, or used already; ask for a new one")
+    control.lists = False  # no frame of the exchange is as long as a list (§3.1)
     exchange = pake.Exchange(True, w)
     own = {"type": "x-pake-share", "slot": code.slot, "share": exchange.share.hex()}
     await control.say(own)
@@ -41,6 +42,7 @@ async def join(control, codes, me: str, acceptor: str, code, w: bytes) -> str:
     if not number:
         raise Malformed("a proof that proves nothing")
     codes.tried_enough(w)
+    control.lists = True
     return number
 
 
@@ -49,11 +51,15 @@ async def answer(control, codes, me: str, negotiated, theirs: dict) -> tuple | N
     if the code is wrong, or may not be tried: the other peer does not hear which."""
     if "slot" not in theirs:
         raise Malformed("no slot")
+    point = bytes.fromhex(theirs["share"])
+    if not pake.good_point(point):  # it costs no guess, and shows nothing about the slot
+        raise Malformed("no good share")
+    control.lists = False
     admitted = codes.admit(theirs["slot"])
     if not admitted or not negotiated.has(admitted.extension):
         return None
     exchange = pake.Exchange(False, admitted.password)
-    finished = exchange.finish(bytes.fromhex(theirs["share"]), negotiated.peer_id, me)
+    finished = exchange.finish(point, negotiated.peer_id, me)
     if not finished:
         raise Malformed("no good share")
     await control.say({"type": "x-pake-share", "share": exchange.share.hex()})

@@ -31,6 +31,23 @@ and [test_v2_pair](../../interop/python/tests/test_v2_pair.py).
 | A separate grant, §8.2 and §11.3 | `a_pairing_and_a_token_are_two_ways_in` | `test_a_pairing_and_a_token_are_two_ways_in` |
 | Pairing alone cannot fetch a share, §11.3 | No equivalent isolated Rust case recorded here | `test_a_pairing_opens_no_share` |
 
+## What the second AI review found
+
+An AI model that had not written this code reviewed both peers and §11.2 and §11.3 on
+2027-01-01, for [#169](https://github.com/Today20092/peerdrop/issues/169). It is no review by
+a person outside the project, and both experiments stay off by default. Every row is fixed in
+both peers where both had it.
+
+| Finding | Rule now | Rust test | Python test |
+| --- | --- | --- | --- |
+| A session that met by code could also `fetch` what the host shares without a token | A code invites one `offer` and no `fetch`, §11.2 | `a_code_invites_no_fetch` | `test_a_code_invites_no_fetch`, `test_a_code_takes_no_token_away_from_a_fetch` |
+| A link's secret was proved over an empty challenge (Rust), or left out (Python), when the acceptor gave no `challenge` | The initiator stops before `x-pair`, §11.3 | `a_link_with_a_secret_needs_a_challenge`, `nothing_is_proved_without_a_whole_challenge` | `test_a_link_with_a_secret_needs_a_challenge` |
+| In the Python peer, the code also invited an offer from the device that showed it | Only who typed the code is invited, §11.2 | `a_code_invites_no_offer_from_the_device_that_showed_it` | `test_a_code_invites_no_offer_from_the_device_that_showed_it` |
+| A share that is no good point used up a guess, and its answer differed by slot | It is checked first, and is malformed for every slot, §11.2 rule 1 | `a_bad_share_costs_no_guess_and_tells_nothing` | `test_a_bad_share_costs_no_guess_and_tells_nothing` |
+| The exchange had the frame limit of a `hello` or of a list | Effective `max_control_bytes`, §11.2 | `no_long_frame_is_read_in_the_exchange` | `test_the_exchange_has_the_frame_limit_of_both_hellos`, `test_an_acceptor_reads_no_long_frame_in_the_exchange` |
+| The text did not say what an initiator keeps of a code | A hash of `w`, for 24 hours, §11.2 rule 3. Both peers did this already | `a_joiner_gives_a_false_host_three_guesses_at_most` | `test_a_joiner_stops` |
+| The text did not say how an acceptor without a person uses up a link's secret | In one atomic step with the check, §11.3. The app does this: neither peer keeps these secrets | None, it is in the app | None, it is in the app |
+
 ## Rust and Python together
 
 The columns name the **joiner** who enters the code and sends the offer. The other peer

@@ -3,6 +3,7 @@
 import asyncio
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from blake3 import blake3
@@ -10,7 +11,7 @@ from peerdrop_py import nearby, rules
 from peerdrop_py.rules import Malformed
 from peerdrop_py.v2 import capability, frames, hello, meet, messages, pake, persistent
 from peerdrop_py.v2.code import WORDS, Code, Codes, parse
-from peerdrop_py.v2.negotiated import greet
+from peerdrop_py.v2.negotiated import Negotiated, greet
 from peerdrop_py.v2.send import push
 from peerdrop_py.v2.session import Control
 from peerdrop_kit.script import on_the_lan
@@ -347,5 +348,197 @@ def test_a_code_works_once_for_one_of_two_and_also_if_its_transfer_fails(tmp_pat
             assert (await push(c, p.link, text="hi", code=code))["declined"] == "unauthorized"
             assert len(list((tmp_path / "in").iterdir())) == 1
             await c.endpoint.close()
+
+    run(go())
+
+
+async def met_by_code(p, code, several=True):
+    """A session of `p.b` that proved `code`, before anything else is said in it."""
+    w = await asyncio.to_thread(pake.password, FOR, code.text)
+    conn = await p.b._connect(p.link, frames.ALPN)
+    control = Control(await conn.open_bi())
+    ours = meet.greeting(hello.ours())
+    if not several:
+        ours["capabilities"] = [c for c in ours["capabilities"] if c != "multi_transfer"]
+    negotiated = await greet(conn, control, ours)
+    control.greeted(negotiated)
+    number = await meet.join(control, p.b.codes, p.b.id, negotiated.peer_id, code, w)
+    return conn, control, negotiated, number
+
+
+@pytest.mark.parametrize("several", [True, False])
+@pytest.mark.parametrize("who", ["stranger", "revoked"])
+def test_a_code_invites_no_fetch(tmp_path, several, who):
+    """Review for #169: a `fetch` is judged as if no code had been used, in both kinds of session,
+    and the one offer that the code invites stays good (§11.2)."""
+
+    async def go():
+        async with Meeting(tmp_path) as p:
+            p.a.shared = tmp_path / "private.txt"
+            p.a.shared.write_text("private")
+            if who == "revoked":
+                p.a.trust.pin(p.b.id, [], "b")
+                p.a.trust.unpair(p.b.id)
+            conn, zero, negotiated, _ = await met_by_code(p, p.a.codes.open(FOR, 60), several)
+
+            async def first_answer(message):
+                control = zero
+                if several:
+                    control = Control(await conn.open_bi())
+                    control.greeted(negotiated)
+                await control.say(message)
+                return await control.hear(10)
+
+            fetched = await first_answer({"type": "fetch", "transfer_id": "one"})
+            assert (fetched["type"], fetched.get("reason")) == ("decline", "unauthorized")
+            items = [{"id": "1", "kind": "file", "path": "a", "size": 1}]
+            offered = await first_answer({"type": "offer", "transfer_id": "two", "items": items})
+            assert offered["type"] == "accept"
+            conn.close(0, b"")
+
+    run(go())
+
+
+def test_a_held_offer_uses_the_invitation(tmp_path):
+    """Even a declined private upload counts as the first offer (§11.2)."""
+
+    async def go():
+        peer = Mock(inbox=tmp_path, open_to=AsyncMock(return_value=False))
+        peer.trust.paired.return_value = None
+        # A file too large to accept even if invited, so nobody has to answer.
+        limits = hello.OURS | {"max_file_bytes": 15}
+        session = persistent.Session(peer, Mock(), None, SimpleNamespace(limits=limits), False, "met")
+        items = [{"id": "0", "kind": "file", "path": "0", "size": 16}]
+        for transfer in ("held", "ordinary"):
+            offer = {"type": "offer", "transfer_id": transfer, "items": items}
+            if transfer == "held":
+                offer.update({"x-peerdrop-hold": "hold", "delivery_id": "upload"})
+            control = Mock(hear=AsyncMock(return_value=offer), say=AsyncMock())
+            await session._handle(control)
+            control.say.assert_awaited_once_with({"type": "decline", "transfer_id": transfer, "reason": "unauthorized"})
+
+    run(go())
+
+
+def test_a_code_takes_no_token_away_from_a_fetch(tmp_path):
+    async def go():
+        async with Meeting(tmp_path) as p:
+            (tmp_path / "share.txt").write_text("shared")
+            token = p.a.issue("pull", tmp_path / "share.txt").token
+            conn, control, negotiated, number = await met_by_code(p, p.a.codes.open(FOR, 60))
+            session = persistent.Session(p.b, conn, control, negotiated, True, number)
+            session.start()
+            out = await session.fetch(tmp_path / "got", token)
+            await session.end()
+            assert [i["status"] for i in out["items"]] == ["saved"]
+
+    run(go())
+
+
+def test_a_code_invites_no_offer_from_the_device_that_showed_it(tmp_path, monkeypatch):
+    """Only who typed the code was invited (§11.2)."""
+
+    async def go():
+        async with Meeting(tmp_path) as p:
+            p.b.inbox, p.b.ask, p.b.contacts_only = tmp_path / "back", p.a.ask, True
+            sessions, run_it = [], persistent.Session.run
+
+            def seen(session, first=None):
+                sessions.append(session)
+                return run_it(session, first)
+
+            monkeypatch.setattr(persistent.Session, "run", seen)
+            conn, control, negotiated, number = await met_by_code(p, p.a.codes.open(FOR, 60))
+            here = persistent.Session(p.b, conn, control, negotiated, True, number)
+            here.start()
+            async with asyncio.timeout(10):
+                while len(sessions) < 2:
+                    await asyncio.sleep(0.01)
+            (there,) = (s for s in sessions if not s.initiator)
+            assert (await there.push(text="hi"))["declined"] == "unauthorized"
+            await here.end()
+            assert not (tmp_path / "back").exists()
+
+    run(go())
+
+
+def test_a_bad_share_costs_no_guess_and_tells_nothing(tmp_path):
+    """Review for #169: it is malformed for a slot with a code and for one without (§11.2)."""
+
+    async def go():
+        async with Meeting(tmp_path) as p:
+            code = p.a.codes.open(FOR, 60)
+            hi, other = meet.greeting(hello.ours()), code.slot % 999 + 1
+            for case in ALL["bad_shares"]["cases"]:
+                for slot in (code.slot, other):
+                    heard = await p.raw(hi, {"type": "x-pake-share", "slot": slot, "share": case["share"]})
+                    assert heard[1] is None, case["name"]
+            out = await push(p.b, p.link, text="hi", code=code)
+            assert [i["status"] for i in out["items"]] == ["saved"]
+
+    run(go())
+
+
+@pytest.mark.parametrize("size, fits", [(5000, True), (hello.OURS["max_control_bytes"] + 1, False)])
+def test_the_exchange_has_the_frame_limit_of_both_hellos(tmp_path, size, fits):
+    """Not the 4,096 bytes of a hello, and not those of a list (§11.2)."""
+
+    async def go():
+        async with Meeting(tmp_path) as p:
+            offered = []
+
+            async def host(self, conn):
+                control = Control(await conn.accept_bi())
+                theirs, ours = await control.hear(10), meet.greeting(hello.ours())
+                await control.say(ours)
+                control.greeted(Negotiated(p.b.id, ours, theirs))
+                share = await control.hear(10)
+                exchange = pake.Exchange(False, pake.password(FOR, code.text))
+                finished = exchange.finish(bytes.fromhex(share["share"]), p.b.id, p.a.id)
+                answer = {"type": "x-pake-share", "share": exchange.share.hex(), "pad": ""}
+                answer["pad"] = "a" * (size - len(json.dumps(answer, separators=(",", ":"))))
+                payload = json.dumps(answer, separators=(",", ":")).encode()
+                assert len(payload) == size
+                # Of a frame that is too long the length alone has to be enough.
+                await control._send.write_all(size.to_bytes(4, "big") + (payload if fits else b""))
+                assert finished
+                offered.append(await control.hear(10))
+                await control.say({"type": "x-pake-confirm", "mac": finished.proof.hex()})
+                await conn.closed()
+
+            code = parse("1-able-able-able")
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr("peerdrop_py.peer.receive_v2.serve", host)
+                sending = asyncio.create_task(push(p.b, p.link, text="hi", code=code))
+                async with asyncio.timeout(10):
+                    while not offered and not sending.done():
+                        await asyncio.sleep(0.01)
+                if fits:
+                    assert offered[0]["type"] == "x-pake-confirm"
+                    sending.cancel()
+                    await asyncio.gather(sending, return_exceptions=True)
+                else:
+                    assert "broken protocol" in (await sending)["error"]
+
+    run(go())
+
+
+@pytest.mark.parametrize("several", [True, False])
+def test_an_acceptor_reads_no_long_frame_in_the_exchange(tmp_path, several):
+    async def go():
+        async with Meeting(tmp_path) as p:
+            code = p.a.codes.open(FOR, 60)
+            conn = await p.b._connect(p.link, frames.ALPN)
+            control = Control(await conn.open_bi())
+            ours = meet.greeting(hello.ours())
+            if not several:
+                ours["capabilities"] = [c for c in ours["capabilities"] if c != "multi_transfer"]
+            control.greeted(await greet(conn, control, ours))
+            if not several:  # which may start with an offer, so only what follows is short
+                await control.say({"type": "x-pake-share", "slot": code.slot, "share": BASE.hex()})
+                assert (await control.hear(10))["type"] == "x-pake-share"
+            await control._send.write_all((hello.OURS["max_control_bytes"] + 1).to_bytes(4, "big"))
+            async with asyncio.timeout(5):
+                await conn.closed()
 
     run(go())

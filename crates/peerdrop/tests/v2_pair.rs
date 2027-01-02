@@ -1535,6 +1535,41 @@ async fn a_host_without_a_person_pairs_only_with_who_knows_its_secret() {
     assert_eq!(proof.token_id(), v2::token_id(&secret));
 }
 
+/// Review for #169: without a `challenge` there is no proof, and the initiator
+/// says nothing more in place of it (§11.3).
+#[tokio::test]
+async fn a_link_with_a_secret_needs_a_challenge() {
+    let host = Node::start(NodeOptions::default()).await.unwrap();
+    let guest = Device::new("guest").await;
+    let mut link = host.link(Mode::Push, None).await;
+    link.token = Some(Secret::generate());
+    let limits = FrameLimits::of(&Limits::OURS);
+    let hosting = async {
+        let conn = host.endpoint().accept().await.unwrap().await.unwrap();
+        let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+        let mut hello = Hello::ours(None);
+        hello.capabilities = vec![X_PAKE_PAIR.into()];
+        hello.challenge = None;
+        let hello = Message::Hello(hello).frame(limits).unwrap();
+        send.write_all(&hello).await.unwrap();
+        let (mut frames, mut heard) = (Frames::default(), Vec::new());
+        while let Ok(Some(chunk)) = recv.read_chunk(1 << 16).await {
+            frames.push(&chunk);
+            while let Some(message) = frames.next(limits).unwrap() {
+                heard.push(message);
+            }
+        }
+        heard
+    };
+    let (heard, paired) = tokio::join!(
+        tokio::time::timeout(SOON, hosting),
+        pair_over_own_connection(&guest, &link)
+    );
+    assert!(matches!(paired, Err(Error::Unsupported(_))));
+    assert!(matches!(heard.unwrap()[..], [Message::Hello(_)]));
+    assert!(guest.trusts().is_empty());
+}
+
 #[tokio::test]
 async fn a_pairing_refuses_a_connection_to_another_peer_than_the_link() {
     let (host, guest) = (Device::new("host").await, Device::new("guest").await);

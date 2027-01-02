@@ -570,6 +570,20 @@ impl Raw2 {
         next
     }
 
+    async fn first_answer(&mut self, message: &Message, several: bool) -> Option<Message> {
+        // Keep stream 0 open for the lifetime of a persistent session.
+        let mut operation;
+        let stream = if several {
+            let (send, recv) = self.conn.open_bi().await.unwrap();
+            operation = Self::new(self._node.clone(), self.conn.clone(), send, recv);
+            &mut operation
+        } else {
+            self
+        };
+        stream.say(message).await;
+        stream.hear().await
+    }
+
     async fn greet(&mut self, capabilities: &[&str]) {
         let mut hello = Hello::ours(None);
         hello.capabilities = capabilities.iter().map(ToString::to_string).collect();
@@ -607,4 +621,143 @@ async fn a_spoken_code_works_over_a_connection_of_the_app() {
     let report = session.send(items, None, SendOptions::default()).await;
     assert!(report.unwrap().arrived());
     assert!(receiver.report().await.arrived());
+}
+
+/// Review for #169: a `fetch` is judged as if no code had been used, in both
+/// kinds of session (§4.2), and the one offer that the code invites stays good.
+#[tokio::test]
+async fn a_code_invites_no_fetch() {
+    for several in [true, false] {
+        let receiver = listening().await;
+        receiver.host.shares_openly.store(true, Ordering::Relaxed);
+        *receiver.host.text.lock().unwrap() = Some("private".into());
+        let no = Some(Err(DeclineReason::UserDeclined));
+        receiver.host.answer.send_replace(no);
+        let link = receiver.link(Mode::Push, None).await;
+        let mut raw = Raw2::dial(&link).await;
+        let (me, state) = (raw._node.id(), &receiver.host.state);
+        state
+            .import_paired(Link::new(me.clone(), Mode::Push), "Former", 1_000)
+            .unwrap();
+        assert!(state.unpair(&me).unwrap());
+        let capabilities = [X_SHORT_CODE, "fetch", "multi_transfer"];
+        raw.greet(&capabilities[..if several { 3 } else { 2 }])
+            .await;
+        let code = open_code(&receiver, MINUTE);
+        join_by_hand(&mut raw, &code, &link.peer).await;
+        let fetch = serde_json::json!({"type": "fetch", "transfer_id": "one"});
+        let folder = serde_json::json!({"id": "1", "kind": "dir", "path": "a"});
+        let items = vec![serde_json::from_value(folder).unwrap()];
+        for (message, id, reason) in [
+            (
+                serde_json::from_value(fetch).unwrap(),
+                "one",
+                DeclineReason::Unauthorized,
+            ),
+            (
+                Message::Offer(v2::Offer::new("two".into(), None, items)),
+                "two",
+                DeclineReason::UserDeclined,
+            ),
+        ] {
+            let decline = v2::Decline {
+                transfer_id: Some(id.into()),
+                reason,
+            };
+            let heard = raw.first_answer(&message, several).await;
+            assert_eq!(heard, Some(Message::Decline(decline)), "{several}");
+        }
+        assert!(receiver.host.shared.lock().unwrap().is_empty());
+    }
+}
+
+/// Even a declined private upload counts as the first offer (§11.2).
+#[cfg(feature = "unstable-hold")]
+#[tokio::test]
+async fn a_held_offer_uses_the_invitation() {
+    let receiver = listening().await;
+    let hold = v2::capability::X_PEERDROP_HOLD;
+    receiver.host.experiments.lock().unwrap().push(hold.into());
+    let link = receiver.link(Mode::Push, None).await;
+    let mut raw = Raw2::dial(&link).await;
+    raw.greet(&[X_SHORT_CODE, "multi_transfer", hold]).await;
+    join_by_hand(&mut raw, &open_code(&receiver, MINUTE), &link.peer).await;
+    for id in ["held", "ordinary"] {
+        let file = serde_json::json!({"id": "0", "kind": "file", "path": "0", "size": 16});
+        let items = vec![serde_json::from_value(file).unwrap()];
+        let mut offer = v2::Offer::new(id.into(), None, items);
+        if id == "held" {
+            offer.hold_id = Some("hold".into());
+            offer.delivery_id = Some("upload".into());
+        }
+        let heard = raw.first_answer(&Message::Offer(offer), true).await;
+        let decline = v2::Decline {
+            transfer_id: Some(id.into()),
+            reason: DeclineReason::Unauthorized,
+        };
+        assert_eq!(heard, Some(Message::Decline(decline)));
+    }
+}
+
+/// Review for #169: a bad share is malformed for a slot with a code and for one
+/// without, and it uses no guess (§11.2).
+#[tokio::test]
+async fn a_bad_share_costs_no_guess_and_tells_nothing() {
+    let receiver = listening().await;
+    let link = receiver.link(Mode::Push, None).await;
+    let code = open_code(&receiver, MINUTE);
+    for slot in [code.slot(), code.slot() % 999 + 1] {
+        for _ in 0..3 {
+            let mut raw = Raw2::dial(&link).await;
+            raw.greet(&[X_SHORT_CODE]).await;
+            raw.say(&Message::PakeShare(PakeShare {
+                slot: Some(slot),
+                share: format!("01{}", "00".repeat(31)),
+            }))
+            .await;
+            assert_eq!(raw.hear().await, None);
+            assert_eq!(raw.closed().await, 1);
+        }
+    }
+    assert!(join(&link, &code).await.is_ok(), "no guess was counted");
+}
+
+/// The exchange has the limit of a control message, not that of a list (§11.2).
+/// The length alone ends the connection.
+#[tokio::test]
+async fn no_long_frame_is_read_in_the_exchange() {
+    let long = (Limits::OURS.max_control_bytes as u32 + 1).to_be_bytes();
+    let receiver = listening().await;
+    let link = receiver.link(Mode::Push, None).await;
+    for several in [true, false] {
+        let code = open_code(&receiver, MINUTE);
+        let mut raw = Raw2::dial(&link).await;
+        if several {
+            raw.greet(&[X_SHORT_CODE, "multi_transfer"]).await;
+        } else {
+            // It may start with an offer, so only what follows is short.
+            raw.greet(&[X_SHORT_CODE]).await;
+            raw.say(&share(code.slot())).await;
+            assert!(matches!(raw.hear().await, Some(Message::PakeShare(_))));
+        }
+        raw.send.write_all(&long).await.unwrap();
+        assert_eq!(raw.closed().await, 1, "{several}");
+    }
+
+    let host = node(None).await;
+    let link = host.link(Mode::Push, None).await;
+    let hosting = async {
+        let mut raw = Raw2::accept(&host).await;
+        raw.hear().await;
+        raw.say(&greeting()).await;
+        raw.hear().await;
+        raw.send.write_all(&long).await.unwrap();
+        raw.closed().await
+    };
+    let code = Code::parse("1-able-able-zoo").unwrap();
+    let (joiner, state) = (node(None).await, State::new(Memory::default()));
+    let joining = joiner.connect_by_code(&link, SOON, &state, &code);
+    let (closed, joined) = tokio::join!(hosting, joining);
+    assert_eq!(closed, 1);
+    assert!(joined.is_err());
 }

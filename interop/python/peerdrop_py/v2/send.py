@@ -313,11 +313,11 @@ class Sending:
         if self.code:
             ours = meet.greeting(ours)
         negotiated = await greet(conn, self.control, ours)
+        self.control.greeted(negotiated)
         if self.code:
             negotiated.require(capability.X_SHORT_CODE)
             them, codes = negotiated.peer_id, self.peer.codes
             self.number = await meet.join(self.control, codes, self.peer.id, them, self.code, self.w)
-        self.control.greeted(negotiated)
         self.use(conn, negotiated, True)
         return negotiated
 

@@ -6,7 +6,7 @@
 use crate::connection::Connection;
 use serde::{Deserialize, Serialize};
 
-use super::pake::{Exchange, Ids, Password, Role, Unconfirmed};
+use super::pake::{Exchange, Ids, Password, Role, Unconfirmed, good_point};
 use super::session::Control;
 use super::{Message, Negotiated};
 use crate::control::Error;
@@ -57,7 +57,7 @@ fn bytes(hex: &str) -> Result<[u8; 32], Error> {
 
 /// The other side's next message. The acceptor may decline in place of it.
 async fn hear(control: &mut Control) -> Result<Message, Error> {
-    match control.reply().await? {
+    match control.reply_short().await? {
         Message::Decline(d) if d.transfer_id.is_none() => Err(Error::Declined(d.reason)),
         message => Ok(message),
     }
@@ -108,6 +108,9 @@ pub(super) async fn answer(
     theirs: &PakeShare,
 ) -> Result<Option<(String, String)>, Error> {
     let slot = theirs.slot.ok_or(Error::Unexpected)?;
+    // It costs no guess, and shows nothing about the slot.
+    let point = bytes(&theirs.share)?;
+    good_point(&point).ok_or(Error::Unexpected)?;
     let Some(admitted) = state.admit(slot)? else {
         return Ok(None);
     };
@@ -121,11 +124,9 @@ pub(super) async fn answer(
         initiator: &initiator,
         acceptor: me,
     };
-    let finished: Unconfirmed = exchange
-        .finish(&bytes(&theirs.share)?, ids)
-        .ok_or(Error::Unexpected)?;
+    let finished: Unconfirmed = exchange.finish(&point, ids).ok_or(Error::Unexpected)?;
     control.say(&own).await?;
-    let Message::PakeConfirm(PakeConfirm { mac }) = control.reply().await? else {
+    let Message::PakeConfirm(PakeConfirm { mac }) = control.reply_short().await? else {
         return Err(Error::Unexpected);
     };
     let proof = finished.proof();

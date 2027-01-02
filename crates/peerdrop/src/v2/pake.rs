@@ -183,7 +183,7 @@ fn constants(role: Role) -> (EdwardsPoint, EdwardsPoint) {
 
 /// A point in its one right spelling, in the subgroup that the base point
 /// makes, and not the identity. Both implementations refuse the same ones.
-fn good_point(bytes: &[u8; 32]) -> Option<EdwardsPoint> {
+pub(super) fn good_point(bytes: &[u8; 32]) -> Option<EdwardsPoint> {
     let point = CompressedEdwardsY(*bytes).decompress()?;
     let good =
         point.compress().to_bytes() == *bytes && point.is_torsion_free() && !point.is_small_order();
