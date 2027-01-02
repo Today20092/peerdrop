@@ -3,11 +3,12 @@
 import asyncio
 import os
 import secrets
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 
 import pytest
-from peerdrop_py.peer import Peer
+from peerdrop_py.bindings import lan_tcp
+from peerdrop_py.peer import Peer, Store
 from peerdrop_py.rules import Declined, Lost
 from peerdrop_py.v2 import frames, places
 from peerdrop_py.v2.pair import pair
@@ -215,6 +216,38 @@ def test_a_device_gets_in_while_handshakes_hang(tmp_path):
                     await peer.endpoint.close()
                 for way in ways:
                     way.close()
+
+    run(go())
+
+
+def test_a_burst_of_handshakes_leaves_no_socket_open(tmp_path, monkeypatch):
+    """They all wait before the first one is served, and most of them end at once."""
+    # The garbage collector closes a forgotten socket too, at a time of its own.
+    monkeypatch.delattr(asyncio.StreamWriter, "__del__", raising=False)
+
+    async def go():
+        endpoint = await lan_tcp.Endpoint.bind(secrets.token_bytes(32))
+        peer = Peer(endpoint, Store(tmp_path / "host"))
+        host, _, port = endpoint.bound_sockets()[0].rpartition(":")
+        conns = [await asyncio.open_connection(host, int(port)) for _ in range(3 * MOST)]
+        await until(lambda: endpoint._arrived.qsize() == len(conns))
+
+        async def ends(reader):
+            with suppress(ConnectionError):
+                await reader.read()
+
+        reads = [asyncio.create_task(ends(reader)) for reader, _ in conns]
+        accepting = asyncio.create_task(peer._accept())
+        try:
+            await until(lambda: len(peer.serving) == MOST and endpoint._arrived.empty())
+            await asyncio.wait(reads, timeout=2)
+            assert [read.done() for read in reads] == [True] * 2 * MOST + [False] * MOST
+        finally:
+            for task in (accepting, *peer.serving, *reads):
+                task.cancel()
+            for _, writer in conns:
+                writer.transport.abort()
+            await endpoint.close()
 
     run(go())
 

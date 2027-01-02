@@ -948,6 +948,7 @@ class Peer:
             task.add_done_callback(self.serving.discard)
             task.add_done_callback(self._places.leaves)
             self._places.arrives(task, address, task.cancel)
+            await asyncio.sleep(0)  # it begins before another one can end it, so it closes its connection
 
     def let_in(self, conn):
         """The peer on `conn` is no stranger any more, so it makes no room for others (v2 §9.1)."""
