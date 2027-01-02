@@ -340,6 +340,36 @@ impl State {
         })
     }
 
+    /// Let a background renewal withdraw only the code it was started for.
+    #[cfg(all(feature = "unstable-rendezvous", not(target_family = "wasm")))]
+    pub(super) fn withdrawal(
+        &self,
+        slot: u16,
+        expires_ms: u64,
+    ) -> impl FnOnce() -> Result<bool> + use<> {
+        let (storage, codes) = (self.shared_storage(), self.codes.clone());
+        move || {
+            let mut codes = lock(&codes);
+            let _alone = storage.exclusive()?;
+            let key = slot_key(slot);
+            let Some(json) = storage.load(&key)? else {
+                return Ok(false);
+            };
+            let mut record: Slot = serde_json::from_str(&json).map_err(StateError::new)?;
+            if record.expires_ms != expires_ms || record.redeemed || expires_ms <= now_ms() {
+                return Ok(false);
+            }
+            record.redeemed = true;
+            record.password = None;
+            storage.save(
+                &key,
+                &serde_json::to_string(&record).map_err(StateError::new)?,
+            )?;
+            codes.remove(&slot);
+            Ok(true)
+        }
+    }
+
     /// Ends every code of `extension` that still works.
     pub fn close_codes(&self, extension: &str) -> Result<()> {
         let (mut codes, _alone) = self.counting()?;

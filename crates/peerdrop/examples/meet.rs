@@ -9,7 +9,9 @@
 //! cargo run --features unstable-rendezvous --example meet -- ENTRIES send FILE
 //! ```
 //!
-//! `ENTRIES` is a file with a JSON list of entries (§11.8). `look` and `send`
+//! `ENTRIES` is a file with a JSON list of entries (§11.8). For the directory
+//! of a group it is an object with its `url`, the files `access` and `ca`, and
+//! the route policy of this device as `policy`. `look` and `send`
 //! read the code from standard input. Run `show` with its own home for one
 //! meeting. `new` replaces the code, `end` says why it ended, and anything
 //! else stops it.
@@ -75,12 +77,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let [entries, verb, rest @ ..] = &args[..] else {
         return Err("see the top of examples/meet.rs".into());
     };
-    let volunteers = Volunteers::new(&serde_json::from_slice::<Vec<_>>(&std::fs::read(entries)?)?);
+    let whom: Value = serde_json::from_slice(&std::fs::read(entries)?)?;
+    let volunteers = match whom["url"].as_str() {
+        Some(url) => {
+            let file = |name: &str| std::fs::read(whom[name].as_str().unwrap_or_default());
+            let access = String::from_utf8(file("access")?)?;
+            Volunteers::directory(url, access.trim(), &file("ca")?)?
+        }
+        None => Volunteers::new(&serde_json::from_value::<Vec<_>>(whom.clone())?),
+    };
+    let policy = match &whom["policy"] {
+        Value::Null => RoutePolicy::DirectOnly,
+        policy => serde_json::from_value(policy.clone())?,
+    };
     // A new key for this meeting, and no relay, so the hint holds addresses.
     let options = NodeOptions {
         internet: true,
-        meeting: true,
-        route_policy: RoutePolicy::DirectOnly,
+        // No node for a meeting starts under `local_only`. One without a meeting
+        // shows that nobody is asked.
+        meeting: policy != RoutePolicy::LocalOnly,
+        route_policy: policy,
         ..NodeOptions::default()
     };
     let node = Node::start(options).await?;

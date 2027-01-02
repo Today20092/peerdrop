@@ -6,10 +6,12 @@ connection.
 
 import ipaddress
 import re
+from dataclasses import replace
 
 from blake3 import blake3
 
 from . import link as links
+from . import route
 from .frames import Malformed, fields, parse
 
 PATH = ".well-known/peerdrop/rendezvous"
@@ -30,6 +32,7 @@ _NOT_PUBLIC = [
 ]  # fmt: skip
 _GIVEN = ipaddress.ip_network("2000::/3")
 _RELAY = re.compile(r"https://([^/:]+?)\.?(?::([0-9]+))?/?")
+_DIRECTORY = re.compile(r"https://(?:\[([0-9A-Fa-f:.]+)\]|([A-Za-z0-9.-]+))(?::([0-9]+))?/?")
 
 
 def _lp(text: str) -> bytes:
@@ -121,6 +124,51 @@ def relay_name(url: str) -> tuple[str, int]:
         raise ValueError("bad relay in the hint")
     links._host(f"{found[1]}:{found[2] or 443}")
     return found[1], int(found[2] or 443)
+
+
+def directory_address(text: str) -> tuple[str, int]:
+    """The host and port of the directory of a group. Raises `ValueError`, without the text: a person may
+    have put a secret in it."""
+    found = _DIRECTORY.fullmatch(text)
+    if not found:
+        raise ValueError("bad address of a directory")
+    six, host, port = found[1], found[2], found[3] or "443"
+    if six or re.fullmatch(r"[0-9.]+", host):
+        links._port(port)
+        try:
+            address = ipaddress.IPv6Address(six) if six else ipaddress.IPv4Address(host)
+        except ipaddress.AddressValueError:
+            raise ValueError("bad address of a directory") from None
+        return str(address), int(port)
+    links._host(f"{host}:{port}")
+    return host, int(port)
+
+
+def is_address(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
+def asks_volunteers(policy: str) -> bool:
+    return "public" in route.POLICIES[policy].public_lookup
+
+
+def asks_directory(policy: str, host: str, dns: bool) -> bool:
+    """Whether the policy lets this peer ask a directory at `host`. `dns`: a DNS server is on its own list."""
+    lookup = route.POLICIES[policy].public_lookup
+    return "public" in lookup or ("private" in lookup and (dns or is_address(host)))
+
+
+def usable(link: links.Link, policy: str, relays: bool, own, dns: bool) -> links.Link:
+    """The hint of a directory without the relays that this peer may not use. `relays`: it has any at all."""
+    allowed = route.POLICIES[policy].signaling_relay if relays and policy != "direct_only" else ()
+    if "public" in allowed:
+        return link
+    mine = {relay_name(url) for url in own} if "private" in allowed and dns else set()
+    return replace(link, relays=[url for url in link.relays if relay_name(url) in mine])
 
 
 def _seconds(v):

@@ -1,0 +1,11 @@
+{
+  "date": "2027-01-02",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Your relay can be the meeting place of one group",
+      "detail": "Start a relay with --rendezvous-access FILE. Only people who have the access token in that file can then use it to find each other by a spoken code, and no public volunteer is asked. An experiment, off by default, that nobody outside the project has reviewed. The peerdrop command cannot use such codes to send or receive yet.",
+      "href": "/docs/commands#run-a-relay-for-others"
+    }
+  ]
+}
