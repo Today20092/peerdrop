@@ -10,7 +10,8 @@ use iroh::RelayUrl;
 use iroh::dns::{BoxIter, DnsError, DnsResolver, Resolver, TxtRecordData};
 use n0_future::boxed::BoxFuture;
 
-use super::{MeetError, World, relay_host};
+use super::{MeetError, NAME, World, relay_host};
+use crate::private::Private;
 use crate::state::lock;
 
 /// iroh has shorter limits of its own.
@@ -29,6 +30,12 @@ pub(crate) struct Names {
     checked: Arc<Mutex<HashMap<String, Vec<IpAddr>>>>,
     /// A proxy looks the names of relays up itself, so nothing here holds.
     pub(super) proxied: bool,
+    /// The node has no relay transport.
+    relayless: bool,
+    /// Under `private_only`, the relays on the owner's list that it may look up.
+    listed: Option<Arc<[RelayUrl]>>,
+    /// The DNS servers on that list, in place of those of the system.
+    dns: Option<DnsResolver>,
 }
 
 /// Without the names, which say where somebody is.
@@ -48,6 +55,42 @@ impl Names {
         }
     }
 
+    pub(crate) fn without_relays(mut self) -> Self {
+        self.relayless = true;
+        self
+    }
+
+    /// For `private_only`. Without a DNS server on the list, no name is looked
+    /// up but those of the owner's own relays, as §5.1 has it.
+    pub(crate) fn private(mut self, relays: &Arc<[RelayUrl]>, list: &Private) -> Self {
+        self.usual = list.dns();
+        self.dns = list.has_dns().then(|| self.usual.clone());
+        let none = || Arc::from([]);
+        self.listed = Some(if self.dns.is_some() {
+            relays.clone()
+        } else {
+            none()
+        });
+        self
+    }
+
+    /// Whether the policy and the transport let this node use a relay that the
+    /// hint of a directory names.
+    pub(super) fn may_use(&self, relay: &str) -> bool {
+        let on = |listed: &Arc<[RelayUrl]>| relay.parse().is_ok_and(|url| listed.contains(&url));
+        !self.relayless && !self.proxied && self.listed.as_ref().is_none_or(on)
+    }
+
+    /// Every address of a name, or none, from the DNS that the policy allows.
+    pub(super) async fn resolve(&self, world: &World, at: (&str, u16)) -> Vec<IpAddr> {
+        let Some(dns) = &self.dns else {
+            return world.resolve(at).await;
+        };
+        let (v4, v6) = tokio::join!(dns.lookup_ipv4(at.0, NAME), dns.lookup_ipv6(at.0, NAME));
+        let v4 = v4.into_iter().flatten();
+        v4.chain(v6.into_iter().flatten()).collect()
+    }
+
     pub(crate) fn resolver(&self) -> DnsResolver {
         DnsResolver::custom(self.clone())
     }
@@ -63,7 +106,7 @@ impl Names {
                 continue;
             }
             let host = relay_host(relay).ok_or(MeetError::BadHint)?;
-            let found = world.resolve(host).await;
+            let found = self.resolve(world, host).await;
             if found.is_empty() || !found.iter().all(|ip| world.public(*ip)) {
                 return Err(MeetError::BadHint);
             }

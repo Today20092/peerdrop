@@ -5229,6 +5229,21 @@ fn a_relay_of_this_program_carries_a_transfer_and_counts_it() {
     assert_eq!((code, &reply["reason"]), (2, &"usage".into()), "{reply}");
     let (code, reply) = r.run(&["relay", "run", "--name", "relay.example", "--rendezvous"]);
     assert_eq!((code, &reply["reason"]), (2, &"usage".into()), "{reply}");
+    // The directory of a group is on no list and never without TLS.
+    for wrong in [
+        &["--name", "relay.example", "--announce"][..],
+        &["--name", "relay.example", "--announce", "--rendezvous"],
+        &["--address", "192.0.2.1", "--insecure-http"],
+    ] {
+        let all = [
+            &["relay", "run", "--rendezvous-access", "group.secret"],
+            wrong,
+        ]
+        .concat();
+        let (code, reply) = r.run(&all);
+        assert_eq!((code, &reply["reason"]), (2, &"usage".into()), "{reply}");
+        assert!(!r.path("group.secret").exists());
+    }
 
     let made = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
     std::fs::write(r.path("cert.pem"), made.cert.pem()).unwrap();
@@ -6015,5 +6030,75 @@ mod execute_bits {
         let (code, reply) = ended(&sending.wait_with_output().unwrap());
         assert_eq!(code, 0, "{reply}");
         runs(a.path("inbox/run.sh"));
+    }
+}
+
+/// The token of a group is made here, for the owner only, and said nowhere.
+#[test]
+fn the_directory_of_a_group_makes_its_token_and_never_says_it() {
+    let r = Machine::new();
+    let made = rcgen::generate_simple_self_signed(vec!["group.example".to_owned()]).unwrap();
+    std::fs::write(r.path("cert.pem"), made.cert.pem()).unwrap();
+    std::fs::write(r.path("key.pem"), made.signing_key.serialize_pem()).unwrap();
+    let cert = r.path("cert.pem");
+    let key = r.path("key.pem");
+    let run = [
+        "relay",
+        "run",
+        "--name",
+        "group.example",
+        "--cert",
+        cert.to_str().unwrap(),
+        "--cert-key",
+        key.to_str().unwrap(),
+        "--bind",
+        "127.0.0.1",
+        "--port",
+        "0",
+        "--rendezvous-access",
+        "group.secret",
+        "--save",
+    ];
+    let mut tokens = Vec::new();
+    let other = Machine::new();
+    let restart = ["relay", "run"];
+    let mut service = r.command(&restart);
+    service.current_dir(other.0.path());
+    for (command, args) in [(r.command(&run), &run[..]), (service, &restart[..])] {
+        let mut relay = Serve::of(command, args);
+        let ready = relay.until("ready");
+        assert_eq!(ready["group_directory"], true);
+        assert_eq!(ready["rendezvous"], false);
+        let saved = Path::new(ready["access_file"].as_str().unwrap());
+        assert!(saved.is_absolute());
+        assert_eq!(
+            saved.canonicalize().unwrap(),
+            r.path("group.secret").canonicalize().unwrap()
+        );
+        assert!(!other.path("group.secret").exists());
+        assert_eq!(ready["next"][0], "peerdrop relay status");
+        let token = std::fs::read_to_string(r.path("group.secret")).unwrap();
+        assert!(token.len() == 64 && token.bytes().all(|b| b"0123456789abcdef".contains(&b)));
+        assert!(peerdrop::owner_only::is_private(&r.path("group.secret")).unwrap());
+        let (_, status) = r.run(&["relay", "status"]);
+        assert!(!format!("{ready}{status}").contains(&token));
+        let (_, check) = r.run(&["relay", "check", "--via", "invalid"]);
+        assert_eq!(check["reason"], "no_checker");
+        assert_eq!(r.run(&["relay", "stop"]).0, 0);
+        tokens.push(token);
+    }
+    // It is the same one after a restart.
+    assert!(tokens[0] == tokens[1]);
+    for wrong in ["made-up", "", &tokens[0][1..], &tokens[0].to_uppercase()] {
+        std::fs::write(r.path("group.secret"), wrong).unwrap();
+        let output = r.command(&run).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let said = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        assert!(said.contains("group.secret"), "{said}");
+        assert!(wrong.is_empty() || !said.contains(wrong), "{said}");
+        assert_eq!(
+            std::fs::read_to_string(r.path("group.secret")).unwrap(),
+            wrong
+        );
     }
 }

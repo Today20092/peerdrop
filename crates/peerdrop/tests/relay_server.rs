@@ -309,6 +309,16 @@ async fn http(at: std::net::SocketAddr, method: &str, headers: &str, body: &str)
 }
 
 #[tokio::test]
+async fn a_group_directory_requires_tls() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = "https://meet.example/".parse().unwrap();
+    let mut config = Config::new(url, Tls::None, Access::Open, Limits::default());
+    config.serve_group(&"04".repeat(32)).unwrap();
+    let error = config.start(listener).err().unwrap();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+}
+
+#[tokio::test]
 async fn only_a_relay_that_was_told_to_holds_hints() {
     let lookup = format!(
         r#"{{"type":"x-rendezvous_lookup","locator":"417-829-361","caller":"{}"}}"#,

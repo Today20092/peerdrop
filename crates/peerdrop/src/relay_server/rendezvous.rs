@@ -1,5 +1,6 @@
 //! §11.12 `x-rendezvous`: this relay holds hints for spoken codes, in memory
-//! only. Nothing here writes a locator, a hint, a secret or an address down.
+//! only, or those of one group that has its access token. Nothing here writes
+//! a locator, a hint, a secret or an address down.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -8,6 +9,7 @@ use std::time::Instant;
 
 use blake3::Hash;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::v2::frame::object;
 use crate::v2::link::is_hint;
@@ -41,6 +43,16 @@ enum Request {
 #[derive(Deserialize)]
 struct Strict(#[serde(deserialize_with = "object")] Request);
 
+/// All that a directory looks at before it knows a member.
+#[derive(Deserialize)]
+struct Member {
+    #[serde(default)]
+    access: Value,
+}
+
+#[derive(Deserialize)]
+struct StrictMember(#[serde(deserialize_with = "object")] Member);
+
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "type")]
 pub(super) enum Answer {
@@ -61,6 +73,11 @@ fn is_locator(text: &str) -> bool {
         (1..=3).contains(&n.len()) && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit())
     };
     text.split('-').count() == 3 && text.split('-').all(number)
+}
+
+/// The hash of an access token, or `None` if `text` is none.
+pub(super) fn access(text: &str) -> Option<Hash> {
+    is_secret(text).then(|| blake3::hash(text.as_bytes()))
 }
 
 fn is_secret(text: &str) -> bool {
@@ -113,6 +130,8 @@ struct State {
 pub(super) struct Rendezvous {
     started: Instant,
     quiet: u64,
+    /// The token of the one group that it serves. `None` serves strangers.
+    access: Option<Hash>,
     state: Mutex<State>,
 }
 
@@ -125,13 +144,16 @@ fn network(ip: IpAddr) -> IpAddr {
 }
 
 impl State {
-    fn admits(&mut self, ip: IpAddr, now: u64) -> bool {
+    /// Without an `ip`, only the limit for all counts.
+    fn admits(&mut self, ip: Option<IpAddr>, now: u64) -> bool {
         if self.minute != now / 60 {
             (self.minute, self.asked) = (now / 60, 0);
             self.from.clear();
         }
         // A proxy on this computer brings everybody from here.
-        let network = (!ip.to_canonical().is_loopback()).then(|| network(ip));
+        let network = ip
+            .filter(|ip| !ip.to_canonical().is_loopback())
+            .map(network);
         let here = network
             .and_then(|n| self.from.get(&n))
             .copied()
@@ -211,7 +233,7 @@ impl State {
 }
 
 impl Rendezvous {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(access: Option<Hash>) -> Self {
         let quiet = LONGEST;
         // Only debug builds listen: a test cannot wait ten minutes.
         #[cfg(debug_assertions)]
@@ -222,6 +244,7 @@ impl Rendezvous {
         Self {
             started: Instant::now(),
             quiet,
+            access,
             state: Mutex::default(),
         }
     }
@@ -232,6 +255,17 @@ impl Rendezvous {
     }
 
     fn answer_at(&self, now: u64, ip: IpAddr, text: &[u8]) -> Option<Answer> {
+        // Before the limit, so that strangers use up nothing of the group.
+        if let Some(access) = &self.access {
+            let StrictMember(member) = serde_json::from_slice(text).ok()?;
+            let given = member.access.as_str().unwrap_or_default();
+            // `Hash` compares in the same time whatever it holds.
+            if blake3::hash(given.as_bytes()) != *access {
+                return Some(refused("denied"));
+            }
+        }
+        // A group often shares one network.
+        let ip = self.access.is_none().then_some(ip);
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if !state.admits(ip, now) {
             return Some(refused("busy"));
@@ -274,10 +308,29 @@ mod tests {
         }
     }
 
+    /// The text that a request is, and what a directory of one group answers.
     #[test]
-    fn a_volunteer_answers_as_the_vectors_say() {
-        for row in vectors()["volunteer"].as_array().unwrap() {
-            let volunteer = Rendezvous::new();
+    fn a_directory_looks_at_the_token_first() {
+        let all = &vectors()["directory"];
+        let token = access(all["access"].as_str().unwrap());
+        assert!(token.is_some());
+        for case in all["requests"].as_array().unwrap() {
+            let text = case["text"].as_str().unwrap().as_bytes();
+            let answer = Rendezvous::new(token).answer_at(1000, [5, 6, 7, 8].into(), text);
+            let answer = answer.map_or(json!(400), |answer| json!(answer));
+            assert_eq!(answer, case["answer"], "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn a_volunteer_and_a_directory_answer_as_the_vectors_say() {
+        let all = vectors();
+        let token = access(all["directory"]["access"].as_str().unwrap());
+        let strangers = all["volunteer"].as_array().unwrap().iter();
+        let group = all["directory"]["rows"].as_array().unwrap().iter();
+        let rows = strangers.map(|row| (row, None));
+        for (row, token) in rows.chain(group.map(|row| (row, token))) {
+            let volunteer = Rendezvous::new(token);
             for step in row["steps"].as_array().unwrap() {
                 let answer = volunteer.answer_at(
                     step["at"].as_u64().unwrap(),

@@ -2197,7 +2197,7 @@ The 15 minutes without a new byte may be counted with the clock of the device or
 
 **Off by default, on both sides and at the volunteer.** A device uses it only when its person turned on both `x-short-code` and this. A relay that announces itself holds hints only when its owner turned that on too. It is no capability of a `hello`. **Nobody outside this project has reviewed it** ([#169](https://github.com/Today20092/peerdrop/issues/169)). An implementation MUST keep it behind a switch that a person turns on, and MUST NOT call it reviewed, proven or safe.
 
-**Policy comes first.** Asking a volunteer is public lookup (§5.1). A `local_only` or `private_only` peer refuses this before it resolves a name or sends anything. No peer falls back from here to another service.
+**Policy comes first.** Asking a volunteer is public lookup (§5.1). A `local_only` or `private_only` peer refuses this before it resolves a name or sends anything. No peer falls back from here to another service. A group can run a [directory of its own](#a-directory-of-one-group) in place of the volunteers.
 
 **The code** has two numbers more than in §11.2:
 
@@ -2263,7 +2263,7 @@ So a name with addresses in two data centres still gets a place, and a name that
 | --- | --- | --- |
 | `x-rendezvous_held` | `seconds` | The hint is held for so long. 0 after a release |
 | `x-rendezvous_hint` | `hint`, `seconds` | The hint, and how long it is still held |
-| `x-rendezvous_refused` | `reason` | `"taken"`: another device has this locator. `"crowded"`: another caller asked for it first. `"unknown"`: no hint is held here. `"busy"`: a limit is reached. It counts as no answer (the fallback for an unknown code) |
+| `x-rendezvous_refused` | `reason` | `"taken"`: another device has this locator. `"crowded"`: another caller asked for it first. `"unknown"`: no hint is held here. `"denied"`: the access token is missing or wrong, only from a [directory of one group](#a-directory-of-one-group). `"busy"`: a limit is reached. It counts as no answer (the fallback for an unknown code) |
 
 ```json
 { "type": "x-rendezvous_refused", "reason": "crowded" }
@@ -2291,7 +2291,7 @@ So a name with addresses in two data centres still gets a place, and a name that
 
 **The relay in another network.** A volunteer that holds the hint and also carries the files learns more than either job needs. So the listener puts those of its five places last that are a relay of its hint, or that have an address in the same IPv4 `/24` or IPv6 `/48` as such a relay. Here all addresses of the volunteer's name count, also those that it is not reached at. One shared network is enough. The others keep their order. So a volunteer near the relay gets the hint only if fewer than three others hold it, and a meeting does not fail for this.
 
-- The listener looks up the name of each relay of its hint once for this (recommended: for 2 s at most). If the address of any of them is not found, or if it uses a proxy for relays or its policy forbids the lookup, it asks nobody else and goes on without the rule, for all of them.
+- The listener looks up the name of each relay of its hint once for this (recommended: for 2 s at most). If the address of any of them is not found, or if it uses a proxy for relays or its policy forbids the lookup, it asks nobody else and goes on without the rule, for all of them. If it finds only one of two, it uses neither for the order.
 - It can then tell its person whether the relay is **known to be in another network** than every volunteer that may have the hint. If it does not know, it MUST NOT say so. The caller is told nothing.
 - **Another network is not another operator.** One party with servers in two networks passes, and nobody can prove that two volunteers are independent.
 - **Whoever controls the DNS name of that relay decides which volunteers look near it.** They can have chosen ones put last, or hide that one is near. They cannot add a volunteer or bring one in from outside the five places, and the listener chose that relay itself.
@@ -2320,7 +2320,57 @@ So a name with addresses in two data centres still gets a place, and a name that
 
 **Once two devices are connected, each can name more addresses for a direct path, also private ones, and the transport of the other one sends UDP test packets there.** That happens before the words are proven, and it holds for every connection of this protocol.
 
-**Schema and vectors.** [`x-rendezvous.schema.json`](schema/x-rendezvous.schema.json) holds the requests and the answers. [`rendezvous-v2.json`](fixtures/rendezvous-v2.json) holds codes, addresses, rankings, where a volunteer is reached, orders of holders, how many holders are enough, buckets, hints and messages to take and to refuse, and rows of requests with what a volunteer answers to each.
+#### A directory of one group
+
+A group that wants no strangers in between runs one **directory** of its own. It answers the requests above, for whoever holds the **access token** of the group. All of this section holds here too, except for what follows. This is the same experiment, off by default, and nobody outside this project has reviewed it.
+
+**One meeting, one way.** A person chooses the volunteers or one directory before the code is made or read. Both kinds of code look alike, so a program shows which one it uses. A device asks the chosen one only. It never sends a code, a token or a hint of a directory to a volunteer, or the other way round, also not when one fails.
+
+**What a person enters** is the address of the directory and the access token. They come from the owner of the directory by a way that the group trusts, never from a code, a hint or another device's message.
+
+- The address is `https://`, a host name as in §10.1, an IPv4 address or an IPv6 address in `[` and `]` without a zone, then at most a port and one `/`. There is no user name, path, query or fragment.
+- The token is 32 random bytes, as 64 lowercase hex characters. A program makes it and lets nobody choose it. It is a secret like that of a link (§8.2): it stands in no command line, log, status or error.
+
+**Which policy allows it.** A directory on the person's own list is private lookup (§5.1). A device decides this from its own settings, before it resolves a name or sends anything:
+
+| Policy | Volunteers | Directory |
+| --- | --- | --- |
+| `auto`, `direct_only` | Yes | Yes. The system's DNS finds its name |
+| `private_only` | No | At an IP address: yes. By name: only with a DNS server on the peer's own list, and only that one is asked. Without one the device refuses, because the system's DNS is public lookup (§10.1) |
+| `local_only` | No | No, also at an address on the local network |
+
+**Its address may be private**, because the person entered it. The name is resolved once for each round, and the request goes to an address that this gave. The certificate is one for the name or the address, from an authority that the device trusts for the web or that the person added for this directory.
+
+**Requests.** Each of the three has one more field, `access`, with the token. A device sends it only to the chosen directory, after TLS with a valid certificate, and follows no redirect.
+
+```json
+{ "type": "x-rendezvous_lookup", "locator": "417-829-361", "caller": "0202020202020202020202020202020202020202020202020202020202020202", "access": "0404040404040404040404040404040404040404040404040404040404040404" }
+```
+
+**The directory** follows the rules of a volunteer, with these changes:
+
+1. It looks at a request in this order: `Origin` and `Content-Type`, the size, whether the body is one JSON object, `access`, the limit, and then all the rest. So a wrong token gets the same answer whatever else the body holds.
+2. If `access` is missing, is no text or is another token, it answers `x-rendezvous_refused` with `"denied"`, and does not count the request. It compares hashes of the tokens, in a time that does not depend on them. Given twice, `access` makes the body malformed (400).
+3. Its one limit is 120 requests a minute in all. There is none for each network, because a group often shares one.
+4. It serves one group with one token. It is no volunteer: it signs no entry and is on no list (§11.8).
+5. A new token takes a restart. That forgets every hint, and for 600 s no new one is taken. Whoever left the group and still has the old token is `denied` from then on.
+
+It also bounds how many connections are open and how long each may take, which holds for requests that are `denied` too.
+
+**Both sides** know one place, so there is no ranking, no bucket to choose and no second place to go on with. The listener shows the code once the directory holds the hint. It registers again in each new bucket. `"denied"`, `"busy"` or no answer ends the meeting, and the device says which. Three codes after `taken`, one caller for each locator, the deadline of 10 s, the three guesses and the single use stay as they are.
+
+**The hint** keeps every rule above: its addresses are public, and the key is a new one for the meeting, also in a group. What the caller's policy forbids goes first here:
+
+1. The caller refuses a hint whose form breaks a rule, or that holds an `a` which is not public. It resolves nothing for this.
+2. It drops each `r` that it may not use: all of them under `direct_only`, without relays or through a proxy, and under `private_only` each that is not on its own list. Without a DNS server on its list, a `private_only` peer drops every `r`, because it may not resolve the name.
+3. With nothing left it stops and says so.
+4. It resolves the name of each `r` that is left, and refuses the hint if one of the addresses is not public, also for a relay on its own list.
+
+**A relay or a device that is only inside a VPN or a private network does not work here**: no hint can lead there. A listener with such a relay SHOULD leave it out. On one network, devices find each other as in §11.2.
+
+**Who learns what.** The directory sees the token, the locator, the hint, both IP addresses and the times. It can stop a meeting or give a false hint, and it never sees the words. No volunteer learns anything. Whoever runs the DNS that is asked learns the name of the directory. Somebody outside the group learns that a directory is there. Their requests are `denied`, but they still take its connections and count as traffic of its relay. **So a stranger who can reach the port can use up the data cap and stop the directory until the next period.** Whoever runs one SHOULD limit who can reach its port. **Every member can do what strangers can do at a volunteer:** ask for a locator first, or use up the limits. So can a former member until the token changes.
+
+**Schema and vectors.** [`x-rendezvous.schema.json`](schema/x-rendezvous.schema.json) holds the requests and the answers. [`rendezvous-v2.json`](fixtures/rendezvous-v2.json) holds codes, addresses, rankings, where a volunteer is reached, orders of holders, how many holders are enough, buckets, hints and messages to take and to refuse, and rows of requests with what a volunteer answers to each. `directory` in it holds the same for a directory of one group: addresses, policies, tokens, hints and rows of requests.
 
 ### 11.13 Files without a question: receive grants
 

@@ -725,7 +725,7 @@ Probes and failed connections count toward the total rate and data cap. Anyone w
 
 `relay status` shows the limits, the bytes of this period, the connected devices and whether the relay carries traffic now. It prints numbers and fixed words only, so it is safe to pass on. Stopping with `relay stop` and restarting in the same home keeps the counter for the current period. A local HTTPS check also counts towards that total.
 
-**Whether it works.** `relay check URL` reaches any relay from the machine it runs on. The URL starts with `https://`. `address_discovery` in the answer is `answered` or `silent`, and `silent` does not stop the relay. `relay check` without a URL asks another relay to reach yours from outside and gives the reason if it cannot: `closed`, `certificate`, `not_relay`, `wrong_key` or `private`. Many routers do not lead a home's own public address back inside, so a check from the same network proves nothing. With no other relay to ask, the reason is `no_checker`: run `relay check URL` on a machine elsewhere.
+**Whether it works.** `relay check URL` checks a relay that serves a signed entry from the machine you run the command on. The URL starts with `https://`. `address_discovery` in the answer is `answered` or `silent`, and `silent` does not stop the relay. `relay check` without a URL asks another relay to reach yours from outside and gives the reason if it cannot: `closed`, `certificate`, `not_relay`, `wrong_key` or `private`. Many routers do not lead a home's own public address back inside, so a check from the same network proves nothing. With no other relay to ask, the reason is `no_checker`. For a relay with a signed entry, run `relay check URL` on a machine elsewhere.
 
 **Being found (experiment).** With `--announce`, the relay signs an entry with its key, address and limits, lists it, sends it to the relays it knows, and passes on theirs ([specification, §11.8](protocol/peerdrop-v2.md)). A relay that receives an entry first reaches that relay itself. It is off by default: nobody outside the project has reviewed the signing yet, and a device uses the list only when you ask it to (see below). `--seed FILE` names the first relays to ask.
 
@@ -744,6 +744,20 @@ peerdrop relay run --name relay.example.org --announce --rendezvous --save
 It is off by default, and `--announce` alone never turns it on. Nobody outside the project has reviewed it. The relay sees the three numbers of a code, the hint with the addresses of one device, and the address of whoever asks. It never sees the words. It keeps this in memory for ten minutes at most and writes none of it down. It takes no hint in the first ten minutes after a start.
 
 It holds at most 1,024 hints and answers at most 120 requests a minute, 6 of them from one network (IPv4 `/24` or IPv6 `/48`). Behind a proxy or tunnel on the same computer, only the limit of 120 works, because all requests come from there. **So one address can use up those 120 for everybody: make the proxy itself limit how often each client address may ask.** `relay status` shows `rendezvous`, and `hints` with how many it holds now. The command itself cannot look for a code at volunteers yet.
+
+**A directory for one group (experiment).** With `--rendezvous-access`, the relay holds such hints only for devices that have the access token of your group ([specification](protocol/peerdrop-v2.md#a-directory-of-one-group)). No volunteer is asked then, and the relay is on no list:
+
+```sh
+peerdrop relay run --name meet.example.org --rendezvous-access group.secret --save
+```
+
+If `group.secret` is missing, the command makes it with a random token that only you can read, and says only where it is. With `--save`, it keeps the full path so the background relay uses the same file. Use `relay status` to check it. A group directory has no public entry for `relay check` to verify.
+
+Give the token to each member in a private way, with the address of the relay. **Whoever has it can look up codes and use up the limit of 120 requests a minute.** When somebody leaves, stop the relay, delete the file and start again. Everybody needs the new token then, and no code works in the first ten minutes.
+
+It needs TLS, so it does not start with `--insecure-http`, and it does not go together with `--announce` or `--rendezvous`. The access token guards the hints only, and not the relay beside them, which carries traffic for anybody who knows its address. Requests without the right token are refused, but they count as traffic of the relay. **So a stranger who can reach the port can use up the data cap, and then the directory stops until the next period.** Limit who can reach its listening port, for example with a firewall.
+
+A device that shows a code should leave out a relay that works only at home or inside a VPN. If the caller looks up that relay and gets a private address, it rejects the whole hint, including any public address. Nobody outside the project has reviewed this. Devices that are only inside a VPN cannot meet here, and only apps with the Rust library or the Python peer can use it yet.
 
 **Using such relays (experiment).** A device that sends, fetches or serves with `--experimental-volunteer-relays` takes its relays from the list in place of the public ones:
 
