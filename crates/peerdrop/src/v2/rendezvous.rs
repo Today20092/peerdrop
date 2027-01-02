@@ -261,20 +261,25 @@ impl Volunteers {
     /// Where the relays of this peer's own `hint` are. Behind a proxy no name of
     /// a relay is looked up here.
     async fn relays_of(&self, hint: &str, names: &Names) -> Relays {
-        let link = read_hint(hint, |ip| self.world.public(ip));
-        let urls = link.map(|link| link.relays).unwrap_or_default();
-        let mut relays = Relays {
-            known: !names.proxied || urls.is_empty(),
-            ..Relays::default()
+        let Some(link) = read_hint(hint, |ip| self.world.public(ip)) else {
+            return Relays::default();
         };
-        let hosts = || urls.iter().filter_map(|url| relay_host(url));
-        relays.names.extend(hosts().map(|(name, _)| plain(name)));
-        if relays.known {
-            for found in join_all(hosts().map(|at| self.world.resolve(at))).await {
-                relays.known &= !found.is_empty();
-                relays.networks.extend(found.into_iter().map(network));
-            }
+        if names.proxied && !link.relays.is_empty() {
+            return Relays::default();
         }
+        let mut relays = Relays::default();
+        let hosts = link
+            .relays
+            .iter()
+            .filter_map(|url| relay_host(url))
+            .filter(|(name, _)| relays.names.insert(plain(name)));
+        for found in join_all(hosts.map(|at| self.world.resolve(at))).await {
+            if found.is_empty() {
+                return Relays::default();
+            }
+            relays.networks.extend(found.into_iter().map(network));
+        }
+        relays.known = true;
         relays
     }
 

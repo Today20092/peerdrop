@@ -352,7 +352,7 @@ then says nothing. Two real networks were not tried.
 | Lost | Who | Ends within | Measured | What the person reads |
 | --- | --- | --- | --- | --- |
 | Every volunteer | The caller | 10 s for the lookup. Without a hint there are no relay names to check | 4.1 s in Rust, 4.0 s in Python | "no volunteer knows this code" |
-| Every volunteer | The listener that makes a code | 16 s: 2 s to look up its own relay, 10 s to register, and 4 s to take it back | Not measured | "too few volunteers" took the code or answered |
+| Every volunteer | The listener that makes a code | 16 s for the relay lookup (2 s), registration (10 s) and release (4 s). This excludes making the code and waiting for the node to come online (up to 10 s in Rust). | Not measured | "too few volunteers" took the code or answered |
 | Every volunteer | The listener that takes a code back | 4 s | 4.0 s in Rust | Nothing: the hint ends by itself after 10 minutes at most |
 | The relay, before the call | A caller in Rust | The time that the app gives | 5.0 s of 5 s | "the other peer did not answer in time" |
 | The relay, after the offer | The sender in Rust | About 35 s | 35 s | "connection lost: timed out". Nothing was saved |

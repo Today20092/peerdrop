@@ -912,15 +912,47 @@ async fn volunteers_in_other_networks_than_the_relay_come_first() {
 }
 
 #[tokio::test]
-async fn behind_a_proxy_a_listener_looks_up_no_relay() {
+async fn a_proxy_or_missing_relay_leaves_the_original_ranking_alone() {
     let proxy = "http://127.0.0.1:1/".parse().unwrap();
-    let names = Names::new(&[], Some(&proxy));
-    let ring = Ring::of(vec![says(&held()); 3]).await;
     let mut link = home();
-    link.relays = vec!["https://relay.example/".into()];
-    let shown = ring.show_with(&link, &memory(), MINUTE, &names).await;
-    assert!(!shown.unwrap().relay_on_another_network());
-    assert_eq!(ring.relays_looked_up(), [] as [&str; 0]);
+    link.relays = vec![
+        "https://v0.example/".into(),
+        "https://missing.example/".into(),
+    ];
+    for names in [Names::new(&[], Some(&proxy)), Names::default()] {
+        let ring = Ring::of(vec![says(&held()); 3]).await;
+        let shown = ring
+            .show_with(&link, &memory(), MINUTE, &names)
+            .await
+            .unwrap();
+        assert!(!shown.relay_on_another_network());
+        assert_eq!(ring.relays_looked_up().is_empty(), names.proxied);
+        for (key, at) in &*lock(&shown.held.asked) {
+            assert!(!shown.held.is_near(key, at));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_listener_looks_up_one_relay_name_only_once_across_ports() {
+    let mut ring = Ring::of(vec![says(&held()); 3]).await;
+    let world = ring.volunteers.world.test.as_mut().unwrap();
+    world
+        .names
+        .as_mut()
+        .unwrap()
+        .insert("relay.example".into(), vec![[9, 9, 9, 9].into()]);
+    let mut link = home();
+    link.relays = vec![
+        "https://relay.example/".into(),
+        "https://RELAY.example.:7443/".into(),
+    ];
+    let shown = ring
+        .show_with(&link, &memory(), MINUTE, &Names::default())
+        .await
+        .unwrap();
+    assert_eq!(ring.relays_looked_up(), ["relay.example"]);
+    assert!(shown.relay_on_another_network());
 }
 
 /// Each answer counts at once, and a code gets no more volunteers than that.
