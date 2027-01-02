@@ -1,4 +1,4 @@
-"""Both sides of trial.py against each other on this computer: uv run --frozen python test_trial.py
+"""Both sides of trial.py against each other on this computer: uv run --frozen python check_trial.py
 
 It shows that the checks work, not that a phone agrees.
 """

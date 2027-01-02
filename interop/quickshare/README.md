@@ -80,7 +80,7 @@ contacted. `code` must not exist yet: write the phone's four digits into it. No 
 they match.
 
 ```sh
-uv run --frozen test_trial.py   # the program against itself, on loopback
+uv run --frozen check_trial.py  # the program against itself, on loopback
 uv run --frozen trial.py make expected.bin
 uv run --frozen trial.py receive --peer-file phone --code-file code --expect expected.bin --out got.bin
 uv run --frozen trial.py send --peer-file phone --code-file code --qr-file qr expected.bin
