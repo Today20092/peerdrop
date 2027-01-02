@@ -467,10 +467,10 @@ pub async fn dial(addr: SocketAddr) -> std::io::Result<TcpStream> {
 /// network, as one of Tailscale with a route to that network can. Nothing is
 /// sent to find out.
 ///
-/// Then a peer that [`Nearby`] shows this device to gets no answer when it
-/// connects, unless this [`Node`](crate::Node) has the route policy `local_only`.
-/// Connecting from here to the peer may still work. So say it to the person: open
-/// the pairing with `local_only`, or on the other device, or turn the VPN off.
+/// A peer that sees this device through [`Nearby`] may then get no answer.
+/// Try opening the pairing on the other device. On Linux and Android,
+/// `local_only` keeps the [`Node`](crate::Node)'s UDP replies on the local
+/// interface. On macOS the VPN can still take them with that policy.
 /// Don't change the policy for them, as `local_only` ends all ways from elsewhere.
 ///
 /// Always false on Windows, which answers by the network that a call came from.
