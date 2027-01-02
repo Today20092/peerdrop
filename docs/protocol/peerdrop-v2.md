@@ -2210,7 +2210,7 @@ The 15 minutes without a new byte may be counted with the clock of the device or
 | IPv4 | `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, `192.0.2.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, `224.0.0.0/3` |
 | IPv6 | All outside `2000::/3`, and in it `2001::/23`, `2001:db8::/32`, `2002::/16`, `3fff::/20`. So an IPv4 address in the form of an IPv6 one is never public |
 
-**Which volunteers.** Take the valid entries of the merged list (§11.8) whose `roles` hold `"rendezvous"`. For each, with `key` as its 32 bytes, `lp` as in §8.3 and `bucket` = the seconds since 1970 divided by 600, rounded down, as 8 bytes big-endian:
+**Which volunteers.** Take the entries of the merged list (§11.8) that are valid at this moment and whose `roles` hold `"rendezvous"`. An entry can end while a code is shown, so check this again for each bucket. For each, with `key` as its 32 bytes, `lp` as in §8.3 and `bucket` = the seconds since 1970 divided by 600, rounded down, as 8 bytes big-endian:
 
 ```text
 score = BLAKE3("peerdrop/hrw/v1\0" || lp("public") || lp(locator) || bucket || key)
@@ -2219,8 +2219,11 @@ score = BLAKE3("peerdrop/hrw/v1\0" || lp("public") || lp(locator) || bucket || k
 The **ranking** of a bucket is the volunteers by score, the greatest first, compared byte by byte. Of equal ones the smaller key is first. From this ranking a device makes its **places**, from the top:
 
 1. Resolve the name of the volunteer. Pass over it if that fails or if one of its addresses is not public. A name without an answer after a short time (recommended: 2 s) has failed: it MUST NOT cost the volunteers that were already found, or the time to ask them.
-2. Pass over it if one of its addresses is in the same IPv4 `/24` or IPv6 `/48` as an address of an earlier place.
-3. Stop with five places, or after 15 volunteers.
+2. Give it **one network of each family**: the IPv4 `/24` of its smallest IPv4 address, and the IPv6 `/48` of its smallest IPv6 address, compared as numbers. Use every address in these two, and ignore all others, also to connect. An IPv4 address in the form of an IPv6 one never gets here, because it is not public (step 1).
+3. Pass over it if an earlier place has one of these networks. One that is passed over takes no network.
+4. Stop with five places, or after 15 volunteers.
+
+So a name with addresses in two data centres still gets a place, and a name that lists the networks of many others keeps out two of them at most, one for each family. **That much is left:** a volunteer with a good rank can still take the place of the one or two whose networks it names.
 
 **Requests.** Each is a `POST` by `https` to `https://<volunteer>/.well-known/peerdrop/rendezvous`, to an address that was just checked, with a certificate for the name that the device trusts for the web. It has the header `Content-Type: application/json`, exactly so, and no `Origin`. Body and answer are one JSON object by §3.2, at most 1,024 bytes each. A device follows no redirect, and stops reading an answer after 1,024 bytes. Anything but status 200 with a well-formed answer counts as no answer. A device does not repeat such a request in a loop: the listener asks that volunteer again in the next bucket at the earliest, and the caller when its person enters the code again.
 
@@ -2264,11 +2267,11 @@ The **ranking** of a bucket is the volunteers by score, the greatest first, comp
 
 1. It works out the places for the bucket of now, and registers at the first three at once. For each that does not hold the hint it goes on with one of the other two. It gives all this 10 s (recommended: 4 s for one request). Before this it SHOULD put its places in another order, which keeps the relay of its hint apart (below).
 2. If one answers `taken`, it releases what it has, and starts again with a new code. After three codes it gives up.
-3. It shows the code once two volunteers hold the hint. If there are fewer than three places, one is enough. Otherwise it releases, gives up and says so.
+3. It shows the code once two volunteers hold the hint. One is enough only if its merged list has fewer than three valid entries with this role. Fewer than three **places** in a longer list are no reason for that, because one volunteer could have pushed out the others. Otherwise it releases, gives up and says so.
 4. While the code works, it registers again at the places of each new bucket. A hint is never held beyond the end of its code.
 5. When the code was used, ran out or was taken back, it releases the hint everywhere.
 
-**The relay in another network.** A volunteer that holds the hint and also carries the files learns more than either job needs. So the listener puts those of its five places last that are a relay of its hint, or that have an address in the same IPv4 `/24` or IPv6 `/48` as such a relay. One shared network is enough. The others keep their order. So a volunteer near the relay gets the hint only if fewer than three others hold it, and a meeting does not fail for this.
+**The relay in another network.** A volunteer that holds the hint and also carries the files learns more than either job needs. So the listener puts those of its five places last that are a relay of its hint, or that have an address in the same IPv4 `/24` or IPv6 `/48` as such a relay. Here all addresses of the volunteer's name count, also those that it is not reached at. One shared network is enough. The others keep their order. So a volunteer near the relay gets the hint only if fewer than three others hold it, and a meeting does not fail for this.
 
 - The listener looks up the name of each relay of its hint once for this (recommended: for 2 s at most). If the address of any of them is not found, or if it uses a proxy for relays or its policy forbids the lookup, it asks nobody else and goes on without the rule, for all of them.
 - It can then tell its person whether the relay is **known to be in another network** than every volunteer that may have the hint. If it does not know, it MUST NOT say so. The caller is told nothing.
@@ -2299,7 +2302,7 @@ The **ranking** of a bucket is the volunteers by score, the greatest first, comp
 
 **Once two devices are connected, each can name more addresses for a direct path, also private ones, and the transport of the other one sends UDP test packets there.** That happens before the words are proven, and it holds for every connection of this protocol.
 
-**Schema and vectors.** [`x-rendezvous.schema.json`](schema/x-rendezvous.schema.json) holds the requests and the answers. [`rendezvous-v2.json`](fixtures/rendezvous-v2.json) holds codes, addresses, rankings, orders of holders, buckets, hints and messages to take and to refuse, and rows of requests with what a volunteer answers to each.
+**Schema and vectors.** [`x-rendezvous.schema.json`](schema/x-rendezvous.schema.json) holds the requests and the answers. [`rendezvous-v2.json`](fixtures/rendezvous-v2.json) holds codes, addresses, rankings, where a volunteer is reached, orders of holders, how many holders are enough, buckets, hints and messages to take and to refuse, and rows of requests with what a volunteer answers to each.
 
 ### 11.13 Files without a question: receive grants
 

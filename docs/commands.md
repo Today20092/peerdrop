@@ -704,7 +704,7 @@ peerdrop relay run --name relay.example.org --announce --rendezvous --save
 
 It is off by default, and `--announce` alone never turns it on. Nobody outside the project has reviewed it. The relay sees the three numbers of a code, the hint with the addresses of one device, and the address of whoever asks. It never sees the words. It keeps this in memory for ten minutes at most and writes none of it down. It takes no hint in the first ten minutes after a start.
 
-It holds at most 1,024 hints and answers at most 120 requests a minute, 6 of them from one network (IPv4 `/24` or IPv6 `/48`). Behind a proxy or tunnel on the same computer, only the limit of 120 works, because all requests come from there. `relay status` shows `rendezvous`, and `hints` with how many it holds now. The command itself cannot look for a code at volunteers yet.
+It holds at most 1,024 hints and answers at most 120 requests a minute, 6 of them from one network (IPv4 `/24` or IPv6 `/48`). Behind a proxy or tunnel on the same computer, only the limit of 120 works, because all requests come from there. **So one address can use up those 120 for everybody: make the proxy itself limit how often each client address may ask.** `relay status` shows `rendezvous`, and `hints` with how many it holds now. The command itself cannot look for a code at volunteers yet.
 
 **Using such relays (experiment).** A device that sends, fetches or serves with `--experimental-volunteer-relays` takes its relays from the list in place of the public ones:
 

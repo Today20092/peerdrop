@@ -6,7 +6,7 @@ import asyncio
 import json
 import secrets
 import time
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from types import SimpleNamespace
 
 import pytest
@@ -43,8 +43,8 @@ class Volunteer:
         self.name, self.address = f"v{number}.example", f"5.6.{number}.1"
         self.wrong, self.held, self.heard, self.clock = wrong, {}, [], lambda: NOW
 
-    def entry(self, roles=("relay", "rendezvous")):
-        body = {"key": self.key, "url": f"https://{self.name}/", "signed": NOW - 60, "expires": NOW + 7200}
+    def entry(self, roles=("relay", "rendezvous"), lasts=7200):
+        body = {"key": self.key, "url": f"https://{self.name}/", "signed": NOW - 60, "expires": NOW + lasts}
         return relays.sign(self.signer.encode(), body | {"roles": list(roles)})
 
     def answer(self, said):
@@ -191,6 +191,16 @@ def test_rankings(case):
     assert order == case["ranking"]
     networks = set()
     assert [key for key in order if rules.takes_place(case["addresses"][key], networks)][:5] == case["places"]
+
+
+@cases(ALL["reached"])
+def test_where_a_volunteer_is_reached(case):
+    assert rules.takes_place(case["addresses"], set()) == case["reached"]
+
+
+def test_how_many_have_to_hold_a_hint():
+    for case in ALL["enough"]:
+        assert rules.enough(case["valid"], case["held"]) == case["enough"], case
 
 
 @cases(ALL["holders"])
@@ -501,6 +511,71 @@ def test_a_hint_ends_with_its_code_after_an_hour(tmp_path):
                 await asyncio.sleep(0.2)
                 assert len(naps) == 1
                 assert sum(len(v.heard) for v in volunteers) == 3
+
+    run(go())
+
+
+def test_an_entry_that_ends_while_a_code_is_shown_is_not_used_again(tmp_path):
+    async def go():
+        volunteers = ring()
+        short, long = volunteers[:4], volunteers[4:]
+        known = [v.entry(lasts=200) for v in short] + entries(long)
+        async with two_peers(tmp_path) as (a, _), World(volunteers).running() as world:
+            woke = asyncio.Event()
+
+            async def sleep(seconds):
+                if woke.is_set():
+                    await asyncio.Event().wait()
+                for v in volunteers:
+                    v.heard = []
+                world.time += seconds
+                woke.set()
+
+            world.sleep = sleep
+            async with rendezvous.showing(a, known, 600, world):
+                async with asyncio.timeout(10):
+                    while sum(len(v.heard) for v in long) < 3:
+                        await asyncio.sleep(0.01)
+                assert not any(v.heard for v in short)
+
+    run(go())
+
+
+def test_one_holder_is_enough_only_in_a_list_of_fewer_than_three(tmp_path):
+    """All are in one network, so there is one place."""
+
+    async def go():
+        async with two_peers(tmp_path) as (a, _):
+            for size, expired, enough in ((2, 0, True), (3, 0, False), (3, 1, True)):
+                volunteers = ring(size)
+                for n, v in enumerate(volunteers, 1):
+                    v.address = f"5.6.7.{n}"
+                known = [v.entry(lasts=1 if n < expired else 7200) for n, v in enumerate(volunteers)]
+                async with World(volunteers, ahead=1).running() as world:
+                    with suppress(Lost):
+                        async with rendezvous.showing(a, known, 60, world):
+                            assert enough
+                            continue
+                    assert not enough
+                    asked = [said["type"] for v in volunteers for said in v.heard]
+                    assert asked == ["x-rendezvous_register", "x-rendezvous_release"]
+
+    run(go())
+
+
+def test_a_volunteer_is_asked_only_where_it_counts(tmp_path):
+    async def go():
+        volunteers = ring()
+        async with two_peers(tmp_path) as (a, b), World(volunteers).running() as world:
+            look_up = world.look_up
+
+            async def two_places(name, port):
+                return ["9.9.9.9", *await look_up(name, port)]
+
+            world.look_up = two_places
+            async with rendezvous.showing(a, entries(volunteers), 60, world) as code:
+                assert (await rendezvous.find(b, code, entries(volunteers), world)).peer == a.id
+            assert "9.9.9.9" not in world.asked
 
     run(go())
 

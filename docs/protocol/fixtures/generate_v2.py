@@ -3669,7 +3669,7 @@ OTHER, OTHER_HINT = "03" * 32, hint_with("a=1.2.3.5:4000")
 SOURCES = [f"5.6.{n}.1" for n in range(20)]
 
 FILES["rendezvous-v2.json"] = {
-    "about": "Meeting by code across networks (§11.12), an experiment that is off unless a person turns it on. `codes` are texts that a person typed, with what they read as, or `code` null. `addresses` say whether an IP address is public. `rankings` give each volunteer by its key with the `addresses` behind its name (none: the name is not found), all volunteers in order for the bucket of `now`, and the `places` that a device takes. `holders` give the addresses of the places of a listener and of the `relays` in its hint, and the `order` in which it registers at the places, by their number from 0. `buckets` are those that a caller asks at `now`, in seconds since 1970. `hints` are links with whether a caller takes them, before it looks up a name. `requests` and `answers` are messages, well formed or malformed. `volunteer` are rows of requests to one volunteer that starts at second 0: `at` is the time, `from` the address that asks, and `answer` the message, or the status if the answer is none.",
+    "about": "Meeting by code across networks (§11.12), an experiment that is off unless a person turns it on. `codes` are texts that a person typed, with what they read as, or `code` null. `addresses` say whether an IP address is public. `rankings` give each volunteer by its key with the `addresses` behind its name (none: the name is not found), all volunteers in order for the bucket of `now`, and the `places` that a device takes. `holders` give the addresses of the places of a listener and of the `relays` in its hint, and the `order` in which it registers at the places, by their number from 0. `reached` gives the `addresses` of a name and those where a device reaches the volunteer, or none if it is passed over. `enough` says whether a listener shows a code when `held` volunteers hold the hint and its merged list has `valid` ones. `buckets` are those that a caller asks at `now`, in seconds since 1970. `hints` are links with whether a caller takes them, before it looks up a name. `requests` and `answers` are messages, well formed or malformed. `volunteer` are rows of requests to one volunteer that starts at second 0: `at` is the time, `from` the address that asks, and `answer` the message, or the status if the answer is none.",
     "codes": [
         {"typed": typed, "code": code, "locator": code and PLACE, "slot": code and 361}
         for typed, code in (
@@ -3726,6 +3726,32 @@ FILES["rendezvous-v2.json"] = {
             ("every one is in a network of a relay", [["5.6.1.1"], ["5.6.2.1"]], ["5.6.2.9", "5.6.1.9"], [0, 1]),
         )
     ],
+    "reached": [
+        {"name": name, "addresses": addresses, "reached": reached}
+        for name, addresses, reached in (
+            ("one of each family", ["5.6.9.1", "2606:1:2::1"], ["5.6.9.1", "2606:1:2::1"]),
+            ("two data centres", ["5.6.40.1", "5.6.9.1"], ["5.6.9.1"]),
+            ("smallest as a number, not as a text", ["5.6.100.1", "5.6.9.1"], ["5.6.9.1"]),
+            ("all in the network of the smallest", ["5.6.9.7", "5.6.40.1", "5.6.9.1"], ["5.6.9.7", "5.6.9.1"]),
+            ("two IPv6 networks", ["2606:1:20::1", "2606:1:3:9::1", "5.6.9.1"], ["2606:1:3:9::1", "5.6.9.1"]),
+            ("one that is not public, outside what is chosen", ["5.6.9.1", "192.168.1.4"], []),
+            ("an IPv4 address in the form of an IPv6 one is not public", ["5.6.9.1", "::ffff:5.6.9.2"], []),
+            ("a name that is not found", [], []),
+        )
+    ],
+    "enough": [
+        {"valid": valid, "held": held, "enough": enough}
+        for valid, held, enough in (
+            (0, 0, False),
+            (1, 0, False),
+            (1, 1, True),
+            (2, 1, True),
+            (3, 1, False),
+            (3, 2, True),
+            (8, 1, False),
+            (8, 3, True),
+        )
+    ],
     "rankings": [
         placed("eight volunteers in eight networks", {}, [0, 1, 2, 3, 4]),
         placed("another bucket", {}, [0, 1, 2, 3, 4], now=NOW + 600),
@@ -3743,6 +3769,17 @@ FILES["rendezvous-v2.json"] = {
             {0: ["5.6.9.1", "10.0.0.1"], 1: ["5.6.9.2"]},
             [1, 2, 3, 4, 5],
         ),
+        placed("two data centres take one network", {0: ["5.6.40.1", "5.6.9.1"], 1: ["5.6.40.2"]}, [0, 1, 2, 3, 4]),
+        placed(
+            "one that lists the networks of others keeps out two at most",
+            {
+                0: ["5.6.1.9", "5.6.3.9", "5.6.4.9", "5.6.5.9", "2606:9:2::9", "2606:9:3::9"],
+                2: ["5.6.2.1", "2606:9:2::1"],
+                3: ["5.6.3.1", "2606:9:3::1"],
+            },
+            [0, 3, 4, 5, 6],
+        ),
+        placed("an IPv4 address in the form of an IPv6 one", {0: ["::ffff:5.6.9.1"]}, [1, 2, 3, 4, 5]),
         placed("too few are left", {n: ["10.0.0.1"] for n in range(2, 8)}, [0, 1]),
     ],
     "buckets": [

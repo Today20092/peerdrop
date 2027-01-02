@@ -80,7 +80,7 @@ fn rankings_and_places() {
         assert_eq!(hex(&order), row["ranking"], "{name}");
         let mut networks = HashSet::new();
         let mut places = order;
-        places.retain(|key| takes_place(&volunteers[key], &mut networks, public));
+        places.retain(|key| takes_place(&volunteers[key], &mut networks, public).is_some());
         places.truncate(PLACES);
         assert_eq!(hex(&places), row["places"], "{name}");
     }
@@ -98,6 +98,27 @@ fn who_holds_a_hint_first() {
         let mut order: Vec<_> = (0..places.len()).collect();
         order.sort_by_key(|n| shares(&all(&places[*n]), &networks));
         assert_eq!(json!(order), row["order"], "{name}");
+    }
+}
+
+#[test]
+fn where_a_volunteer_is_reached() {
+    for (name, row) in rows(&vectors()["reached"]) {
+        let all = row["addresses"].as_array().unwrap().iter();
+        let all: Vec<IpAddr> = all.map(|ip| text(ip).parse().unwrap()).collect();
+        let used = takes_place(&all, &mut HashSet::new(), public).unwrap_or_default();
+        assert_eq!(json!(used), row["reached"], "{name}");
+    }
+}
+
+#[test]
+fn how_many_have_to_hold_a_hint() {
+    for (_, row) in rows(&vectors()["enough"]) {
+        let number = |of: &str| row[of].as_u64().unwrap() as usize;
+        assert_eq!(
+            json!(enough(number("valid"), number("held"))),
+            row["enough"]
+        );
     }
 }
 
@@ -765,6 +786,57 @@ fn a_hint_holds_only_what_others_may_see() {
     link.relays.clear();
     link.addrs = vec!["192.168.1.4:1".parse().unwrap()];
     assert_eq!(write_hint(&link, public), None);
+}
+
+/// A volunteer that leaves no place for the others does not get a code alone.
+#[tokio::test]
+async fn one_holder_is_enough_only_in_a_list_of_fewer_than_three() {
+    for (size, expired, enough) in [(2, 0, true), (3, 0, false), (3, 1, true)] {
+        let mut ring = Ring::of(vec![says(&held()); size]).await;
+        let world = ring.volunteers.world.test.as_mut().unwrap();
+        // All in one network, so there is one place.
+        for at in world.names.as_mut().unwrap().values_mut() {
+            *at = vec![[5, 6, 7, 8].into()];
+        }
+        for entry in ring.volunteers.entries.values_mut().take(expired) {
+            entry.expires = NOW;
+        }
+        let shown = ring.show(&memory(), MINUTE).await;
+        assert_eq!(ring.bodies("register").len(), 1);
+        match enough {
+            true => assert!(shown.is_ok()),
+            false => assert_eq!(shown.err(), Some(MeetError::TooFewVolunteers)),
+        }
+        // What one did hold is taken back.
+        assert_eq!(ring.bodies("release").len(), usize::from(!enough));
+    }
+}
+
+/// A second data centre beside the relay counts as near, and nobody goes there.
+#[tokio::test]
+async fn a_volunteer_is_near_the_relay_with_an_address_that_is_not_used() {
+    let mut ring = Ring::of(vec![says(&held()); 3]).await;
+    let world = ring.volunteers.world.test.as_mut().unwrap();
+    let names = world.names.as_mut().unwrap();
+    names.insert("relay.example".into(), vec![[9, 9, 9, 9].into()]);
+    names
+        .get_mut("v0.example")
+        .unwrap()
+        .push([9, 9, 9, 1].into());
+    let mut link = home();
+    link.relays = vec!["https://relay.example/".into()];
+    let names = Names::default();
+    let shown = ring.show_with(&link, &memory(), MINUTE, &names).await;
+    let shown = shown.unwrap();
+    assert!(!shown.relay_on_another_network());
+    let asked = lock(&shown.held.asked);
+    assert_eq!(asked.len(), 3);
+    assert!(
+        asked
+            .values()
+            .flatten()
+            .all(|ip| *ip != IpAddr::from([9, 9, 9, 1]))
+    );
 }
 
 /// An owner may put a password for the relay into its address.

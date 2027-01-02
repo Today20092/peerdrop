@@ -65,15 +65,22 @@ def holders_first(places: list, relays: list) -> list:
     return sorted(range(len(places)), key=lambda n: bool(_networks(places[n]) & _networks(relays)))
 
 
-def takes_place(addresses, networks: set, is_public=public) -> bool:
-    """Whether a volunteer at `addresses` gets a place beside those in `networks`. Adds its own."""
+def enough(valid: int, held: int) -> bool:
+    """Whether `held` volunteers are enough for a listener whose merged list has `valid` ones."""
+    return held >= (1 if valid < 3 else 2)
+
+
+def takes_place(addresses, networks: set, is_public=public) -> list[str]:
+    """Where a volunteer at `addresses` is reached, or nothing if it gets no place beside those in `networks`.
+    It counts with one network of each family, that of its smallest address, and adds those."""
     if not addresses or not all(map(is_public, addresses)):
-        return False
-    own = _networks(addresses)
+        return []
+    ips = [ipaddress.ip_address(address) for address in addresses]
+    own = _networks(min(of) for version in (4, 6) if (of := [ip for ip in ips if ip.version == version]))
     if own & networks:
-        return False
+        return []
     networks |= own
-    return True
+    return [address for address in addresses if _networks([address]) <= own]
 
 
 def write_hint(peer: str, relays, addrs, is_public=public) -> str:
