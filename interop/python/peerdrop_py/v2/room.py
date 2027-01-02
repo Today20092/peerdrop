@@ -263,6 +263,8 @@ class Room(Records):
     @whole
     def _load(self, now=None) -> tuple[Totals | None, list[dict]]:
         record = self._read("room") or {"totals": None, "placed": []}
+        if record["totals"] and "strangers" in record:
+            record["totals"]["strangers"] = record["strangers"]
         totals = Totals.of(record["totals"]) if record["totals"] else None
         placed = record["placed"]
         self._ended = record.get("ended", [])
@@ -325,8 +327,10 @@ class Room(Records):
                     counts[group] += 1
                     if counts[group] > limit:
                         self._ended.remove(e)
-            kept = totals and totals._asdict() | {"strangers": totals.strangers._asdict()}
-            self._write("room", {"totals": kept, "placed": placed, "ended": self._ended})
+            # Older readers pass every key in "totals" to their three-field constructor.
+            kept = totals and totals._asdict()
+            limits = kept.pop("strangers")._asdict() if kept else {}
+            self._write("room", {"totals": kept, "strangers": limits, "placed": placed, "ended": self._ended})
 
         placed[:] = [p for p in placed if "deleting" not in p or "file" in p]
         save()

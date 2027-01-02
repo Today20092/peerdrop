@@ -181,12 +181,16 @@ def test_a_full_table_of_days_keeps_the_address_with_the_most_bytes():
     assert len(day.days) == room.ADDRESSES and "busy" not in day.days
 
 
-def test_a_room_of_before_these_limits_opens_with_the_usual_ones(tmp_path):
-    kept = opened(tmp_path, strangers=5)
+def test_old_and_new_readers_share_the_same_room_totals(tmp_path):
+    kept = limited(tmp_path, sender_bytes=300)
     record = kept._read("room")
-    del record["totals"]["strangers"]
+    # The previous reader passes exactly these fields to its Totals constructor.
+    assert record["totals"] == {"bytes": 10_000, "placements": 100, "strangers_bytes": 10_000}
+    totals, _ = Room(tmp_path)._load()
+    assert totals and totals.strangers.sender_bytes == 300
+    del record["strangers"]
     kept._write("room", record)
-    assert kept._load()[0] == Totals(10_000, 100, 5, Limits())
+    assert kept._load()[0] == Totals(10_000, 100, 10_000, Limits())
 
 
 def test_one_large_file_of_a_stranger_leaves_room_for_known_senders(tmp_path):
