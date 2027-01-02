@@ -577,8 +577,11 @@ class Serving:
 
     def _note_answer(self, offer, delivery, yes):
         """What the person says to one file counts for its copies at holders too (§11.11)."""
-        if self.peer.holding and len(offer["items"]) == 1:
-            self.peer.holds.note_answer(self.from_id, delivery, rules.item_digest(offer["items"][0]), yes)
+        if self.into or not self.peer.holding or len(offer["items"]) != 1:
+            return
+        item = offer["items"][0]
+        if item["kind"] == "file" and "size" in item:
+            self.peer.holds.note_answer(self.from_id, delivery, rules.item_digest(item), yes)
 
     async def _answer(self, offer, take, root, token, delivery, spend) -> str | None:
         """Answers an offer whose turn has come. `spend` spends a use of `token`."""
@@ -616,7 +619,6 @@ class Serving:
             if isinstance(grant, Running):
                 running, covered = grant, replace(answering, root=grant.folder.root, grant=grant)
                 try:
-                    self._note_answer(offer, delivery, True)
                     peer._retry(self.from_id, delivery, known, grant=True)
                     reason = await self._receive(covered, take, first)
                     if reason != "storage_full":
@@ -856,6 +858,7 @@ class Serving:
             peer._room_held[key] = root.stat().st_dev, held
         try:
             if grant:
+                self._note_answer(offer, delivery, True)
                 grant.sent = True  # not before the record: if that fails, the use is given back
             spend(i["id"] for i in take)
             accepted = True

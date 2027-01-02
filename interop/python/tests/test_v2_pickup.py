@@ -342,7 +342,7 @@ def test_a_recipient_that_restarts_before_the_result_signs_saved(tmp_path, monke
             id, r = await t.hand_off(t.source()), t.r[0]
             real, intents = Holding.settle, []
 
-            def full(*args):
+            def full(*args, **kwargs):
                 raise OSError("no room for the result")
 
             store = type(r.store)
@@ -697,6 +697,40 @@ def test_a_no_counts_for_every_copy(tmp_path):
             assert await t.deliver(other) == "saved" and len(t.asked) == 2
 
     run(go())
+
+
+def test_a_refusal_is_not_signed_if_the_holder_lost_access_while_waiting(tmp_path, monkeypatch):
+    async def go():
+        async with trio(tmp_path, known=False) as t:
+            path, r = t.source(), t.r[0]
+            first = await t.hand_off(path, any=True)
+            second = await t.hand_off(path, any=True)
+            t.says = "no"
+            assert await t.deliver(first) == "declined"
+            reconcile = r._reconcile
+
+            async def end_access(*args):
+                await reconcile(*args)
+                r.route_policy = "direct_only"
+
+            monkeypatch.setattr(r, "_reconcile", end_access)
+            await t.deliver(second)
+            assert r.route_policy == "direct_only" and not t.result(second)
+
+    run(go())
+
+
+def test_an_unrelated_answer_needs_no_records_lock(tmp_path, monkeypatch):
+    holds = Holding(tmp_path)
+    holds.choose(R, S, Choice((H,), False, GIB))
+    holds.note_answer(S, "d", "one", False)
+
+    def busy():
+        raise BlockingIOError
+
+    monkeypatch.setattr(holds.lock, "_open", busy)
+    holds.note_answer(S, "d", "other", True)
+    holds.note_answer(OTHER, "d", "other", False)
 
 
 def test_the_notes_of_refused_files_are_few_and_end(tmp_path):

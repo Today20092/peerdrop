@@ -142,7 +142,7 @@ class Pickups:
             return False
         await self.peer._recover_one(sender, record["delivery"])
         known, results = self.peer._remembered(sender, record["delivery"])
-        if results.get(record["item"], {}).get("status") not in shared.FINAL:
+        if known.get("place") == "fetch" or results.get(record["item"], {}).get("status") not in shared.FINAL:
             return False
         return known["items"][record["item"]][1] == record["blake3"]
 
@@ -270,6 +270,8 @@ class Taking:
                 self.result = {"status": "saved"}
                 return None
         if self.pickups.holds.has_refused(*self.delivery, rules.item_digest(self.item), now_ms()):
+            if not self.pickups._allowed(verified):
+                return "unauthorized"
             return "user_declined" if self._sign("declined", again=True) else "busy"
         if self.size > (2**64 - 1 if peer.max_bytes is None else peer.max_bytes):
             return "too_large"

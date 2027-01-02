@@ -15,6 +15,7 @@ from peerdrop_py.v2 import bao, capability, code, receive, route, trust
 from peerdrop_py.v2.pull import fetch
 from peerdrop_py.v2.send import push
 from test_peer import run, statuses
+from test_v2_direct_first import direct, lets_in
 from test_v2_pair import Device, until
 from test_v2_pickup import trio
 
@@ -406,6 +407,31 @@ def test_a_decline_before_accept_gives_the_use_back(tmp_path):
             host.peer.max_bytes = 1
             assert (await push(guest.peer, host.link, [source(tmp_path)]))["declined"] == "too_large"
             assert not uses(host, guest) and not host.asked
+
+    run(go())
+
+
+def test_a_grant_that_cannot_accept_keeps_the_refusal_for_other_copies(tmp_path):
+    async def go():
+        async with trio(tmp_path) as t:
+            path, recipient = t.source(), t.r[0]
+            first, second = await t.hand_off(path), await t.hand_off(path)
+            t.says = "no"
+            assert await t.deliver(first) == "declined"
+            drop = tmp_path / "me" / "drop"
+            drop.mkdir()
+            recipient.receive_grants = True
+            asked = lets_in(t)
+            recipient.trust.grants.make(t.s_id, drop, "never")
+            recipient.max_bytes = 1
+            async with t.sender() as s:
+                result = await direct(t, s, path)
+                assert result["declined"] == "too_large" and not asked
+            recipient.max_bytes, t.says = None, "yes"
+            assert await t.deliver(second) == "declined" and len(t.asked) == 1
+            async with t.sender() as s:
+                assert statuses(await direct(t, s, path)) == {"saved"} and not asked
+            assert not recipient.holds._read(f"refused-{t.s_id}")["files"]
 
     run(go())
 

@@ -27,7 +27,7 @@ use crate::serve::Accepted;
 use crate::state::{Memory, Result, State, StateError, lock};
 use crate::v2::persistent::Hub;
 use crate::v2::route::{CONTROL_PATH, reached};
-use crate::v2::serve::{Asked, Handled, Serving, Ways};
+use crate::v2::serve::{Asked, FETCHED, Handled, Serving, Ways};
 use crate::v2::{Offer, receive as v2_receive};
 use crate::wire::{DeclineReason, FailReason, Item, ItemKind, ItemResult, Status};
 
@@ -198,7 +198,8 @@ impl State {
         self.recover_one(&key).await;
         let record = self.record(&key)?;
         Ok(record.is_some_and(|r| {
-            r.result(&original.item_id).is_some_and(ItemResult::arrived)
+            r.scope.as_deref() != Some(FETCHED)
+                && r.result(&original.item_id).is_some_and(ItemResult::arrived)
                 && r.digest(&original.item_id) == Some(&original.blake3)
         }))
     }
@@ -715,6 +716,9 @@ impl Hub {
         // Whichever way it was accepted, also by another holder.
         let accepted_before = accepted_before || known.is_some();
         if let Some(known) = &known {
+            if known.scope.as_deref() == Some(FETCHED) {
+                return no(DeclineReason::Unauthorized);
+            }
             let arrived = known.result(&item.id).is_some_and(ItemResult::arrived);
             if arrived && known.digest(&item.id) == item.blake3.as_deref() {
                 {

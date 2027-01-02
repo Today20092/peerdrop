@@ -34,6 +34,8 @@ use crate::wire::{self, DeclineReason, ItemResult, Status};
 /// needs more, and each one can cost a question or a look at the disk.
 pub(super) const OFFERS: usize = 64;
 
+pub(super) const FETCHED: &str = "fetched";
+
 /// Serves `conn`, and keeps its slot once the host took an offer from this peer.
 pub(crate) async fn serve(
     conn: Connection,
@@ -303,6 +305,9 @@ fn note_answer(state: &State, sender: &str, offer: &Offer, yes: bool) -> crate::
     let [item] = offer.items.as_slice() else {
         return Ok(());
     };
+    if item.bytes().is_none() {
+        return Ok(());
+    }
     let (item, now) = (wire::Item::from(item), crate::now_ms());
     // Without the lock, as another process may have it for long and an ordinary
     // offer has nothing to write here.
@@ -901,7 +906,7 @@ impl Serving<'_> {
             Err(reason) => return Ok(Handled::Declined(reason)),
         };
         // What was fetched is elsewhere than what the other peer sent by itself.
-        let fetched = self.fetching.then(|| "fetched".to_owned());
+        let fetched = self.fetching.then(|| FETCHED.to_owned());
         let scope = token.as_ref().map(|t| t.grant.digest()).or(fetched);
         let known = state.record(&key)?;
         let other = |k: &Record| {
@@ -998,7 +1003,9 @@ impl Serving<'_> {
         };
         drop(take_idx);
         #[cfg(all(feature = "unstable-hold", not(target_family = "wasm")))]
-        note_answer(&state, &peer, offer, true)?;
+        if !self.fetching && !take.is_empty() {
+            note_answer(&state, &peer, offer, true)?;
+        }
         // On disk before `accept` leaves, so that after a crash a retry matches
         // and the use stays spent (§8.4, §9.3).
         let snapshot = offer.snapshot().map(str::to_owned);

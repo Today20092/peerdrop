@@ -17,7 +17,7 @@ use iroh::endpoint::{Connection, PortmapperConfig, RelayMode, presets};
 use iroh::{Endpoint, EndpointAddr, SecretKey};
 use n0_future::boxed::BoxFuture;
 use peerdrop::link::{Link, Mode};
-use peerdrop::state::{Files, Memory, State};
+use peerdrop::state::{Files, Memory, State, Storage};
 use peerdrop::v2::capability::X_PEERDROP_HOLD;
 use peerdrop::v2::hold::{
     HeldOffer, HoldAnswer, HoldPlacement, HoldRequest, HoldRoom, HoldState, Holder, HolderChoice,
@@ -188,6 +188,14 @@ impl Host for App {
 
     fn received(&self, report: ReceiveReport) {
         self.reports.lock().unwrap().push(report);
+    }
+
+    fn share(
+        &self,
+        _: String,
+        _: Option<peerdrop::token::Token>,
+    ) -> BoxFuture<Result<Vec<Outgoing>, DeclineReason>> {
+        Box::pin(async { Ok(vec![outgoing(b"more")]) })
     }
 
     fn hold_key(&self) -> Option<SecretKey> {
@@ -1585,7 +1593,7 @@ async fn die_in_a_pick_up(seed: u8, fault: Fault) {
     assert_eq!(s.settle(&h, &hold_id).await, HoldState::Saved, "{what}");
 }
 
-async fn send_over(at_s: &Persistent, bytes: &[u8]) -> SendReport {
+fn outgoing(bytes: &[u8]) -> Outgoing {
     let (bytes, named) = (Bytes::copy_from_slice(bytes), upload_item());
     let item = Item {
         id: named.item_id,
@@ -1598,12 +1606,18 @@ async fn send_over(at_s: &Persistent, bytes: &[u8]) -> SendReport {
         let reader = std::io::Cursor::new(bytes.clone());
         Box::pin(async { Ok(Box::pin(reader) as SourceReader) })
     });
-    let source = Some(source);
+    Outgoing {
+        item,
+        source: Some(source),
+    }
+}
+
+async fn send_over(at_s: &Persistent, bytes: &[u8]) -> SendReport {
     let options = SendOptions {
-        delivery_id: Some(named.delivery_id),
+        delivery_id: Some(upload_item().delivery_id),
         ..Default::default()
     };
-    let sent = at_s.send(vec![Outgoing { item, source }], None, options);
+    let sent = at_s.send(vec![outgoing(bytes)], None, options);
     sent.await.unwrap()
 }
 
@@ -2139,6 +2153,69 @@ async fn a_no_counts_for_every_copy() {
             Some(Outcome::Saved)
         );
     }
+}
+
+#[tokio::test]
+async fn a_fetch_is_no_answer_to_a_held_copy() {
+    let (r, s, holders) = with_three_holders().await;
+    let (at_r, _at_s) = r.meet(&s).await;
+    let (name, delivery) = oneshot::channel();
+    let declined = at_r.fetch(r.state(), None, Default::default(), move |offer| {
+        name.send(offer.delivery_id).unwrap();
+        Box::pin(async { Err(DeclineReason::UserDeclined) })
+    });
+    assert!(matches!(
+        declined.await,
+        Err(Error::Declined(DeclineReason::UserDeclined))
+    ));
+    let delivery = delivery.await.unwrap();
+    let files = Files::open(r.home.path().join("state")).unwrap();
+    let notes = || files.load(&format!("hold-refused-{}", id(S))).unwrap();
+    assert!(notes().is_none());
+    let first = place_named(&s, &holders[0], &delivery).await;
+    let second = place_named(&s, &holders[1], &delivery).await;
+    *r.app.refuses.lock().unwrap() = Some(DeclineReason::UserDeclined);
+    assert_eq!(
+        holders[0].deliver(&r, &first).await.unwrap(),
+        Some(Outcome::Declined)
+    );
+    let before = notes().unwrap();
+    let options = peerdrop::FetchOptions {
+        delivery_id: Some(delivery.clone()),
+        ..Default::default()
+    };
+    let to = r.app.inbox.delivery(&id(S), &delivery);
+    let fetched = at_r.fetch(r.state(), None, options, move |offer| {
+        Box::pin(async move { Ok((offer.items, Box::new(to) as Box<dyn Destination>)) })
+    });
+    assert!(fetched.await.unwrap().arrived());
+    assert_eq!(notes(), Some(before));
+    assert_eq!(holders[1].deliver(&r, &second).await.unwrap(), None);
+    assert_eq!(r.app.brought.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_directory_takes_no_place_among_refused_files() {
+    let (r, s, _h) = three().await;
+    r.answers_direct(Err(DeclineReason::UserDeclined));
+    let (at_s, _at_r) = s.meet(&r).await;
+    let item = Item {
+        id: "1".into(),
+        kind: ItemKind::Dir,
+        path: Some("folder".into()),
+        ..Default::default()
+    };
+    let sent = at_s.send(
+        vec![Outgoing { item, source: None }],
+        None,
+        Default::default(),
+    );
+    assert_eq!(
+        sent.await.unwrap().declined,
+        Some(DeclineReason::UserDeclined)
+    );
+    let files = Files::open(r.home.path().join("state")).unwrap();
+    assert!(files.list("hold-refused-").unwrap().is_empty());
 }
 
 /// A person may change their mind when the sender itself asks again.

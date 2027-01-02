@@ -9,8 +9,8 @@ import pytest
 from test_v2_holding import meet
 from test_v2_pickup import B, run, trio
 
-from peerdrop_py.rules import Lost
-from peerdrop_py.v2 import persistent, room, upload
+from peerdrop_py.rules import Lost, item_digest
+from peerdrop_py.v2 import holding, persistent, pull, room, upload
 from peerdrop_py.v2.pause import Stop, Stops
 
 pytestmark = pytest.mark.usefixtures("loopback_only")
@@ -313,6 +313,50 @@ def test_a_no_to_the_direct_offer_counts_at_a_holder_that_never_heard_the_stop(t
 
     def refuse_the_name(*_):
         raise OSError("no room")
+
+    run(go())
+
+
+def test_fetching_neither_records_nor_clears_a_refusal(tmp_path):
+    async def go():
+        async with trio(tmp_path) as t, t.sender() as s:
+            path, recipient = t.source(), t.r[0]
+            t.place(s, path)
+            link, into = s[0].issue("pull", path), tmp_path / "fetch"
+            offered = []
+
+            async def refuse(offer):
+                offered.append(item_digest(offer["items"][0]))
+                return False
+
+            first = await pull.fetch(recipient, link, into, choose=refuse)
+            assert first["declined"] == "user_declined"
+            file = t.s_id, first["delivery_id"], offered[0]
+            assert not recipient.holds.has_refused(*file, holding.now_ms())
+            recipient.holds.note_answer(*file, False)
+            recipient.max_bytes = 1
+            again = await pull.fetch(recipient, link, into)
+            assert again["declined"] == "too_large" and again["delivery_id"] == first["delivery_id"]
+            assert recipient.holds.has_refused(*file, holding.now_ms())
+            recipient.max_bytes = None
+            fetched = await pull.fetch(recipient, link, into)
+            assert fetched["items"][0]["status"] == "saved"
+            known, _ = recipient._remembered(t.s_id, first["delivery_id"])
+            record = {"delivery": first["delivery_id"], "item": "1", "blake3": known["items"]["1"][1]}
+            assert not await recipient.pickups._saved(t.s_id, record)
+
+    run(go())
+
+
+def test_a_directory_takes_no_place_among_refused_files(tmp_path):
+    async def go():
+        async with trio(tmp_path) as t, t.sender() as s:
+            t.place(s, t.source())
+            lets_in(t, answer=False)
+            folder = tmp_path / "empty"
+            folder.mkdir()
+            assert "user_declined" in str(await direct(t, s, folder))
+            assert not t.r[0].holds._read(f"refused-{t.s_id}")
 
     run(go())
 

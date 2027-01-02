@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
 from ..rules import _int
 from . import frames, hold, seal
-from .code import Records, whole
+from .code import Records, patient, whole
 from .frames import Malformed
 from .offer import _bool, _from
 
@@ -315,18 +315,30 @@ class Holding(Records):
         """Whether the person said no to this file, whichever way it came. `item`: its `item_digest`."""
         return f"{delivery} {item}" in self._refused(sender, now)
 
-    @whole
     def note_answer(self, sender: str, delivery: str, item: str, yes: bool, now=None):
         """Remembers a no of the person for every copy of this file, or that they took it after all. Only
         of a sender that may use a holder."""
         now = now_ms() if now is None else now
-        files = self._refused(sender, now)
-        known = files.pop(f"{delivery} {item}", None)
-        if not yes and sender in self._given(now)[0]:
-            files[f"{delivery} {item}"] = now + KEPT
-        elif not known:
+        file = f"{delivery} {item}"
+        # A record is replaced whole. Skip the lock for unrelated offers, then check again under it.
+        name = f"refused-{sender}" if yes else "given"
+        try:
+            record = json.loads(patient(lambda: (self.folder / f"{name}.json").read_text("utf-8")))
+        except FileNotFoundError:
             return
-        self._write(f"refused-{sender}", {"files": dict([*files.items()][-REFUSED:])})
+        if yes:
+            if record["files"].get(file, 0) <= now:
+                return
+        elif sender not in record["choices"]:
+            return
+        with self.lock:
+            files = self._refused(sender, now)
+            known = files.pop(file, None)
+            if not yes and sender in self._given(now)[0]:
+                files[file] = now + KEPT
+            elif not known:
+                return
+            self._write(f"refused-{sender}", {"files": dict([*files.items()][-REFUSED:])})
 
     def declined_out(self, sender: str, now) -> bool:
         """Whether the person said no to this sender too often lately."""
