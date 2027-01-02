@@ -4,13 +4,20 @@
 
 mod common;
 
+use std::sync::{Arc, Mutex};
+
 use common::*;
+use n0_future::boxed::BoxFuture;
 use peerdrop::link::Mode;
-use peerdrop::token::{Grant, Token};
+use peerdrop::state::{Memory, State};
+use peerdrop::token::{Grant, Policy, Token};
 use peerdrop::v2::capability::{X_EXEC_MODE, X_SYMLINK, X_TEXT_INTENT};
-use peerdrop::v2::{TextIntent, from_text_as};
-use peerdrop::wire::{Item, ItemKind};
-use peerdrop::{Error, Outgoing, SendEnd, SendOptions, SendReport};
+use peerdrop::v2::{Chosen, TextIntent, from_text_as};
+use peerdrop::wire::{DeclineReason, Item, ItemKind};
+use peerdrop::{
+    Error, FetchOptions, Folder, FolderOptions, Incoming, Outgoing, ReceiveReport, SendEnd,
+    SendOptions, SendReport,
+};
 
 const BOTH: [&str; 2] = [X_EXEC_MODE, X_SYMLINK];
 
@@ -58,19 +65,150 @@ fn end(report: &SendReport, id: &str) -> SendEnd {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_sender_stops_before_its_offer_when_the_receiver_did_not_turn_them_on() {
+async fn without_the_capability_a_link_stops_the_send_and_an_execute_bit_is_left_out() {
     let receiver = Receiver::start(true).await;
-    for (item, experiment) in [
-        (link_to("d/l", "a"), X_SYMLINK),
-        (runnable("run"), X_EXEC_MODE),
-    ] {
-        let sent = send(&receiver, None, &BOTH, vec![item]).await;
-        assert!(
-            matches!(sent, Err(Error::Unsupported(e)) if e == experiment),
-            "{sent:?}"
-        );
-    }
+    let link = vec![link_to("d/l", "a"), runnable("run")];
+    let sent = send(&receiver, None, &BOTH, link).await;
+    assert!(
+        matches!(sent, Err(Error::Unsupported(X_SYMLINK))),
+        "{sent:?}"
+    );
     assert!(receiver.host.offers.lock().unwrap().is_empty());
+
+    let items = || vec![runnable("run"), known("plain", 3)];
+    let report = send(&receiver, None, &BOTH, items()).await.unwrap();
+    assert!(report.arrived(), "{report:?}");
+    assert_eq!(report.exec_not_sent, 1, "the sender's person hears of it");
+    let offered = receiver.host.offers.lock().unwrap().pop().unwrap();
+    assert!(offered.items.iter().all(|i| !i.exec));
+
+    *receiver.host.takes.lock().unwrap() = Some(vec!["plain".into()]);
+    let report = send(&receiver, None, &BOTH, items()).await.unwrap();
+    assert_eq!(end(&report, "run"), SendEnd::Skipped);
+    assert_eq!(report.exec_not_sent, 0);
+    *receiver.host.takes.lock().unwrap() = None;
+
+    *receiver.host.metadata.lock().unwrap() = vec![X_EXEC_MODE];
+    let report = send(&receiver, None, &BOTH, items()).await.unwrap();
+    assert!(report.arrived(), "{report:?}");
+    assert_eq!(report.exec_not_sent, 0);
+    let offered = receiver.host.offers.lock().unwrap().pop().unwrap();
+    assert_eq!(offered.items.iter().filter(|i| i.exec).count(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_execute_bit_on_a_folder_is_invalid_even_without_the_capability() {
+    let receiver = Receiver::start(true).await;
+    let item = Item {
+        id: "d".into(),
+        kind: ItemKind::Dir,
+        path: Some("d".into()),
+        exec: true,
+        ..Item::default()
+    };
+    let folder = Outgoing { item, source: None };
+    let sent = send(&receiver, None, &BOTH, vec![folder]).await;
+    assert!(matches!(sent, Err(Error::Invalid(_))), "{sent:?}");
+    assert!(receiver.host.offers.lock().unwrap().is_empty());
+}
+
+/// Fetches all of what `sharer` shares, and says what the fetcher's app saw.
+async fn fetch(
+    sharer: &Receiver,
+    experiments: &[&str],
+    into: &std::path::Path,
+) -> (Result<ReceiveReport, Error>, Vec<Item>) {
+    let token = sharer.token(Grant::Pull("album".into()), None);
+    let link = on_the_lan(sharer.link(Mode::Pull, Some(&token)).await);
+    let me = node(None).await;
+    let session = me.connect_v2_with(&link, SOON, None, experiments);
+    let session = session.await.unwrap();
+    let folder = Folder::open(into, FolderOptions::default()).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let shown = seen.clone();
+    let choose = move |offer: Incoming| -> BoxFuture<Chosen> {
+        *shown.lock().unwrap() = offer.items.clone();
+        let to = Box::new(folder.delivery(&offer.peer, &offer.delivery_id));
+        Box::pin(async move { Ok((offer.items, to as _)) })
+    };
+    let state = Arc::new(State::new(Memory::default()));
+    let options = FetchOptions::default();
+    let got = session.fetch(&state, Some(&token.secret), options, choose);
+    let got = got.await;
+    let seen = seen.lock().unwrap().clone();
+    (got, seen)
+}
+
+/// The sharing side is a sender too: it never offers what the fetcher did not
+/// list, which that one would read as malformed (§4.4).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_leaves_out_execute_bits_and_refuses_links_that_the_fetcher_does_not_take() {
+    let sharer = Receiver::start(false).await;
+    *sharer.host.metadata.lock().unwrap() = BOTH.to_vec();
+    *sharer.host.extra.lock().unwrap() = vec![runnable("run"), known("plain", 3)];
+    let into = tempfile::tempdir().unwrap();
+    let (got, seen) = fetch(&sharer, &[], into.path()).await;
+    let got = got.unwrap();
+    assert!(got.arrived(), "{got:?}");
+    assert!(seen.len() == 2 && seen.iter().all(|i| !i.exec));
+    until("the share's own report", || {
+        sharer.host.shared.lock().unwrap().len() == 1
+    })
+    .await;
+    let report = sharer.host.shared.lock().unwrap().pop().unwrap();
+    assert_eq!(report.exec_not_sent, 1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(into.path().join("run")).unwrap();
+        assert_eq!(mode.permissions().mode() & 0o111, 0);
+    }
+
+    *sharer.host.extra.lock().unwrap() = vec![link_to("d/l", "run"), known("plain", 3)];
+    let (got, seen) = fetch(&sharer, &[], into.path()).await;
+    assert!(
+        matches!(got, Err(Error::Declined(DeclineReason::Unsupported))),
+        "{got:?}"
+    );
+    assert!(seen.is_empty());
+}
+
+/// Who asks sees every execute bit before the answer, also one on a later page
+/// (§6.5), and only what was seen gets one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bit_on_a_later_page_is_seen_before_the_answer() {
+    let receiver = Receiver::start(true).await;
+    *receiver.host.metadata.lock().unwrap() = vec![X_EXEC_MODE];
+    *receiver.host.takes.lock().unwrap() = Some(vec!["f10000".into(), "f00001".into()]);
+    // One more than a page holds.
+    let mut items: Vec<_> = (0..10_001).map(|i| known(&format!("f{i:05}"), 1)).collect();
+    items[10_000].item.exec = true;
+    let report = send(&receiver, None, &BOTH, items).await.unwrap();
+    assert_eq!(end(&report, "f10000"), SendEnd::Saved);
+    let offered = receiver.host.offers.lock().unwrap().pop().unwrap();
+    let runs: Vec<_> = offered.items.iter().filter(|i| i.exec).collect();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].id, "f10000");
+    #[cfg(unix)]
+    for (name, bits) in [("f10000", true), ("f00001", false)] {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = std::fs::metadata(receiver.host.inbox.join(name)).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o111 != 0, bits, "{name}");
+    }
+}
+
+/// A token that names the experiment does not turn it on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_gives_no_execute_bit_where_the_receiver_did_not_turn_it_on() {
+    let receiver = Receiver::start(false).await;
+    let mut token = Token::new(Grant::Push("in".into()), Policy::AutoAccept);
+    token.experiments = vec![X_EXEC_MODE.into()];
+    receiver.host.state.issue(&token).unwrap();
+    let report = send(&receiver, Some(&token), &BOTH, vec![runnable("run")]);
+    let report = report.await.unwrap();
+    assert!(report.arrived() && report.exec_not_sent == 1, "{report:?}");
+    let offered = receiver.host.offers.lock().unwrap().pop().unwrap();
+    assert!(!offered.items[0].exec);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -454,6 +454,7 @@ not_negotiated = [
         "malformed",
     ),
     ("x-text-intent", {**offer, "items": [{**items[0], "x-text-intent": "text"}]}, "malformed"),
+    ("x-exec-mode", {**offer, "items": [{**items[0], "x-exec": False}]}, "malformed"),
 ]
 
 text = compact(offer)
@@ -1882,6 +1883,15 @@ FILES["metadata-v2.json"] = {
     "malformed_items": [
         {"name": "x-exec on a folder", "item": {"id": "1", "kind": "dir", "path": "a", "x-exec": True}},
         {"name": "x-exec that is not true or false", "item": {"id": "1", "kind": "file", "path": "a", "x-exec": 1}},
+        {"name": "x-exec that is text", "item": {"id": "1", "kind": "file", "path": "a", "x-exec": "true"}},
+        {"name": "x-exec that is a list", "item": {"id": "1", "kind": "file", "path": "a", "x-exec": [True]}},
+        {"name": "x-exec that is an object", "item": {"id": "1", "kind": "file", "path": "a", "x-exec": {}}},
+        {"name": "x-exec false on a folder", "item": {"id": "1", "kind": "dir", "path": "a", "x-exec": False}},
+        {"name": "x-exec on a link", "item": {**LINK, "x-exec": True}},
+        {
+            "name": "x-exec on a kind of a later version",
+            "item": {"id": "1", "kind": "later", "path": "a", "x-exec": True},
+        },
         {"name": "a link without x-target", "item": {k: v for k, v in LINK.items() if k != "x-target"}},
         {"name": "x-target on a file", "item": {"id": "1", "kind": "file", "path": "a", "x-target": "b"}},
         {"name": "x-target that is not text", "item": {**LINK, "x-target": 5}},
@@ -1894,6 +1904,7 @@ FILES["metadata-v2.json"] = {
             "name": "x-exec null on a folder, as if left out",
             "item": {"id": "1", "kind": "dir", "path": "a", "x-exec": None},
         },
+        {"name": "x-exec false on a file", "item": {"id": "1", "kind": "file", "path": "a", "x-exec": False}},
         {"name": "x-target null on a file", "item": {"id": "1", "kind": "file", "path": "a", "x-target": None}},
         {"name": "x-target of 4,096 characters, 8,192 bytes", "item": {**LINK, "x-target": "\u00e9" * 4096}},
     ],
@@ -1916,7 +1927,16 @@ FILES["metadata-v2.json"] = {
             },
         ],
     },
-    "exec": [["644", "755"], ["600", "700"], ["640", "750"], ["604", "705"], ["200", "200"], ["755", "755"]],
+    "exec": [
+        ["644", "755"],
+        ["600", "700"],
+        ["601", "700"],
+        ["640", "750"],
+        ["604", "705"],
+        ["200", "200"],
+        ["755", "755"],
+        ["6644", "755"],
+    ],
 }
 
 

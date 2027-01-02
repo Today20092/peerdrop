@@ -636,9 +636,10 @@ class Grants(Records):
             return "clock"
         if asked.by == "person":
             return "asked_before"
-        applied = {"x-exec", "x-text-intent"}
-        plain = (i["kind"] == "file" and "size" in i and not applied & i.keys() for i in asked.items)
-        if not asked.whole or not all(plain):
+        # `false` means the same as leaving it out (§11.4).
+        applied = (i.get("x-exec") or "x-text-intent" in i for i in asked.items)
+        plain = (i["kind"] == "file" and "size" in i for i in asked.items)
+        if not asked.whole or any(applied) or not all(plain):
             return "content"
         if len(asked.items) > grant["files"]:
             return "files"
