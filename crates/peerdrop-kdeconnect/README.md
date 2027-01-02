@@ -10,6 +10,10 @@ It speaks protocol version 8 and names file sharing as its only ability. It has 
 
 **One question for several files.** A device names its files one at a time, with the number and the size of all. So the app asks once, and can show only the first name. The yes ends at that number, that size, or when the connection to that device closes. Anything more is refused, and each later name is checked and reported as it arrives.
 
+**A refused file.** KDE Connect has no message for a no, and offers nothing else while a file waits. So this side connects to the refused file's port at the paired device's own address, and leaves before the first byte. Nothing of the file is stored.
+
+**Empty files.** KDE Connect 25.12.3 offers no more files after an empty one of its own. The files after it do not arrive, and the receive ends with a timeout. Send an empty file last, or on its own.
+
 To try it with a device on your network, with a folder for what it sends and a file for it:
 
 ```sh

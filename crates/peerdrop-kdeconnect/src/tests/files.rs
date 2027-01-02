@@ -273,6 +273,28 @@ async fn a_file_without_room_is_left_there_and_the_next_one_comes() {
     let (_, report) = here.finished().await;
     let too_large = (Status::Failed, Some(FailReason::TooLarge));
     assert_eq!(results(&report), [too_large, (Status::Saved, None)]);
+    let only = [inbox.0.path().join("b")];
+    assert_eq!(inbox.files(), only, "nothing of the other one");
+}
+
+/// Only Linux has more than one local address without a set-up.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_refused_file_makes_nobody_call_another_address() {
+    let (mut here, me, mut phone) = Here::paired(|_| ()).await;
+    let (listener, port) = port().await;
+    let other = TcpListener::bind(("127.0.0.2", port)).await.unwrap();
+    let mut offer = share("a", 1, port, (1, 1));
+    for field in ["host", "ip", "address"] {
+        offer["payloadTransferInfo"][field] = "127.0.0.2".into();
+        offer["body"][field] = "127.0.0.2".into();
+    }
+    phone.send(&offer).await;
+    let (.., answer) = here.offered().await;
+    answer.send(Err(DeclineReason::UserDeclined)).ok().unwrap();
+    left_there(&listener, &me).await;
+    let called = tokio::time::timeout(NEVER, other.accept()).await;
+    assert!(called.is_err());
 }
 
 #[tokio::test]
