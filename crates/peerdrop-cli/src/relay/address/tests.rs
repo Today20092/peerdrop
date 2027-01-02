@@ -133,7 +133,9 @@ impl Place {
 }
 
 async fn refused(relay: Ended) -> (String, String) {
-    let reply = relay.await.unwrap().unwrap_err();
+    // A relay that runs although it should refuse would never end.
+    let ended = tokio::time::timeout(Duration::from_secs(60), relay).await;
+    let reply = ended.expect("the relay runs on").unwrap().unwrap_err();
     (reply.reason().unwrap().to_owned(), reply.line())
 }
 
