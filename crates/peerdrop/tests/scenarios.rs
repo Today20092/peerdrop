@@ -344,8 +344,8 @@ struct Initiator {
 /// The script's own endpoint, on the local network only. Otherwise iroh offers
 /// the implementation this PC's VPN address too, and may move the connection
 /// there: for a script that says `local_only`, that is the last path lost (§5.2).
-async fn script_node() -> Node {
-    routed(None, RoutePolicy::LocalOnly).await
+async fn script_node(key: Option<[u8; 32]>) -> Node {
+    routed(key, RoutePolicy::LocalOnly).await
 }
 
 struct Script {
@@ -397,7 +397,7 @@ impl Script {
             }
             script.initiator = Some(Initiator {
                 node: node(None).await,
-                script: script_node().await,
+                script: script_node(None).await,
                 state: Arc::new(State::new(Memory::default())),
                 dir,
                 run: None,
@@ -703,6 +703,13 @@ impl Script {
                 // Only now: a receiver that saw its connections end first
                 // would write down how they ended, which a crash does not.
                 self.wires.clear();
+                // The script's endpoints would also dial the old port, and another device may
+                // have it by now (#609). New ones of the same peers know no old address.
+                for peer in self.peers.values_mut() {
+                    let key = peer.endpoint().secret_key().to_bytes();
+                    peer.close().await;
+                    *peer = script_node(Some(key)).await;
+                }
                 self.receiver = Some(restarted);
             }
             "start" => self.start(with).await,
@@ -745,7 +752,7 @@ impl Script {
     async fn connect(&mut self, on: &str) {
         let peer = on.chars().next().unwrap();
         if let Entry::Vacant(new) = self.peers.entry(peer) {
-            new.insert(script_node().await);
+            new.insert(script_node(None).await);
         }
         let link = on_the_lan(self.receiver().link(Mode::Push, None).await);
         let mut to = iroh::EndpointAddr::new(link.peer.parse().unwrap());

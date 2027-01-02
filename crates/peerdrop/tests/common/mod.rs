@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, Ordering::
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::endpoint::{ConnectOptions, Connection, RecvStream, SendStream};
 use n0_future::boxed::BoxFuture;
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::{self, Files, State, StateError, Storage};
@@ -818,6 +818,20 @@ pub async fn until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// An endpoint also dials the port that a peer had before it restarted. Another device of a test may
+/// have it by now, and answers with its own key. A `Dialer` then tries each address alone (#609).
+async fn dialled(node: &Node, link: &Link, alpn: &[u8]) -> Connection {
+    let mut addr = iroh::EndpointAddr::new(link.peer.parse().unwrap());
+    for ip in &link.addrs {
+        addr = addr.with_ip_addr(*ip);
+    }
+    let dialer = peerdrop::Dialer::new(node.endpoint().clone());
+    dialer
+        .connect(addr, alpn, ConnectOptions::new())
+        .await
+        .unwrap()
+}
+
 /// A peer that writes its own messages.
 pub struct Raw {
     pub conn: Connection,
@@ -828,11 +842,7 @@ pub struct Raw {
 
 impl Raw {
     pub async fn dial(node: &Node, link: &Link) -> Self {
-        let mut addr = iroh::EndpointAddr::new(link.peer.parse().unwrap());
-        for ip in &link.addrs {
-            addr = addr.with_ip_addr(*ip);
-        }
-        let conn = node.endpoint().connect(addr, peerdrop::ALPN).await.unwrap();
+        let conn = dialled(node, link, peerdrop::ALPN).await;
         let (send, recv) = conn.open_bi().await.unwrap();
         Self {
             conn,
@@ -1012,11 +1022,7 @@ impl RawAcceptor {
 impl RawPeer {
     /// Connects, and says that it takes `paged_manifest` (no `multi_transfer`).
     pub async fn dial(node: &Node, link: &peerdrop::link::Link) -> Self {
-        let mut addr = iroh::EndpointAddr::new(link.peer.parse().unwrap());
-        for ip in &link.addrs {
-            addr = addr.with_ip_addr(*ip);
-        }
-        let conn = node.endpoint().connect(addr, v2::ALPN).await.unwrap();
+        let conn = dialled(node, link, v2::ALPN).await;
         let (send, recv) = conn.open_bi().await.unwrap();
         let mut raw = Self {
             conn,
