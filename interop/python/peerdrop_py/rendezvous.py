@@ -67,8 +67,14 @@ class _Volunteers:
             raise ValueError("a meeting by volunteers needs a peer with a throwaway key")
         self.world = world
         self._key = blake3(b"peerdrop-py rendezvous" + peer.throwaway).digest()
-        read = [relays.read(entry, int(world.now())) for entry in relays.merge([entries], int(world.now()))]
-        self.urls = {entry.key: entry.url for entry in read if "rendezvous" in entry.roles}
+        now = int(world.now())
+        read = [relays.read(entry, now) for entry in relays.merge([entries], now)]
+        self.entries = {entry.key: entry for entry in read if "rendezvous" in entry.roles}
+
+    def valid(self) -> list[str]:
+        """The keys of those whose entry is valid now: one may end while a code is shown."""
+        now = self.world.now()
+        return [key for key, entry in self.entries.items() if now < entry.expires]
 
     def secret(self, key: str, locator: str) -> str:
         """Another one at each volunteer, and the same again at the same one."""
@@ -77,24 +83,25 @@ class _Volunteers:
     async def places(self, locator: str, bucket: int, names: dict[str, asyncio.Task]) -> dict[str, list[str]]:
         """The volunteers for this bucket, the first first, with their addresses. The buckets of one search
         share `names`, the lookups by key: one that hangs keeps a thread, so each name gets one only."""
-        order = rules.ranking(self.urls, locator, bucket)[: rules.NAMES]
+        order = rules.ranking(self.valid(), locator, bucket)[: rules.NAMES]
         places, networks = {}, set()
         for at in range(0, len(order), rules.PLACES):
             some = order[at : at + rules.PLACES]
             for key in some:
                 if key not in names:
-                    names[key] = asyncio.create_task(self.world.resolve(*_place(self.urls[key])))
+                    names[key] = asyncio.create_task(self.world.resolve(*_place(self.entries[key].url)))
             found = await asyncio.gather(*(names[key] for key in some))
             for key, addresses in zip(some, found):
-                if len(places) < rules.PLACES and rules.takes_place(addresses, networks, self.world.public):
-                    places[key] = addresses
+                if len(places) < rules.PLACES:
+                    if reached := rules.takes_place(addresses, networks, self.world.public):
+                        places[key] = reached
             if len(places) == rules.PLACES:
                 break
         return places
 
     async def ask(self, key: str, addresses, message: dict) -> dict:
         """Its answer. None at all counts as `busy`."""
-        name, port = _place(self.urls[key])
+        name, port = _place(self.entries[key].url)
         body = json.dumps(message, separators=(",", ":")).encode()
         head = f"POST /{rules.PATH} HTTP/1.0\r\nHost: {name}:{port}\r\nContent-Type: application/json\r\n"
         try:
@@ -153,7 +160,7 @@ class _Shown:
 
     async def register(self) -> bool:
         """Whether enough volunteers of the bucket of now hold the hint."""
-        places, held = [], []
+        valid, held = len(self.volunteers.valid()), []
 
         async def hold(key, addresses):  # each counts at once, also if the time ends before the others
             held.append(await self._hold(key, addresses))
@@ -164,7 +171,7 @@ class _Shown:
                 places = list((await self.volunteers.places(self.code.locator, self.bucket, {})).items())
                 await asyncio.gather(*(hold(*place) for place in places[:HOLDERS]))
                 await asyncio.gather(*(hold(*place) for place in places[HOLDERS:][: held.count(False)]))
-        return self._left() > 0 and not self.taken and held.count(True) >= (2 if len(places) >= HOLDERS else 1)
+        return self._left() > 0 and not self.taken and rules.enough(valid, held.count(True))
 
     async def renew(self):
         """Registers at the volunteers of each new bucket, while the code works."""

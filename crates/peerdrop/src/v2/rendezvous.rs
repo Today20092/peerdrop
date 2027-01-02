@@ -149,15 +149,17 @@ impl Volunteers {
         Self { entries, world }
     }
 
+    /// The volunteers whose entry is valid now.
+    fn live(&self) -> impl Iterator<Item = &[u8; 32]> {
+        let now = self.world.now();
+        let live = self.entries.iter().filter(move |(_, e)| now < e.expires);
+        live.map(|(key, _)| key)
+    }
+
     /// The volunteers for `bucket`, the first to ask first, with the addresses
     /// that were checked.
-    async fn places(&self, locator: &str, bucket: u64) -> Vec<([u8; 32], Vec<IpAddr>)> {
-        let now = self.world.now();
-        let live = self
-            .entries
-            .iter()
-            .filter_map(|(key, entry)| (now < entry.expires).then_some(key));
-        let mut order = ranking(live, locator, bucket);
+    async fn places(&self, locator: &str, bucket: u64) -> Vec<([u8; 32], At)> {
+        let mut order = ranking(self.live(), locator, bucket);
         order.truncate(NAMES);
         let (mut places, mut networks) = (Vec::new(), HashSet::new());
         for some in order.chunks(PLACES) {
@@ -165,9 +167,10 @@ impl Volunteers {
                 .iter()
                 .map(|key| self.world.resolve(name_of(&self.entries[key].url)));
             for (key, addresses) in some.iter().zip(join_all(found).await) {
-                let fits = takes_place(&addresses, &mut networks, |ip| self.world.public(ip));
-                if places.len() < PLACES && fits {
-                    places.push((*key, addresses));
+                let used = takes_place(&addresses, &mut networks, |ip| self.world.public(ip));
+                if let (true, Some(used)) = (places.len() < PLACES, used) {
+                    let all = addresses;
+                    places.push((*key, At { all, used }));
                 }
             }
             if places.len() == PLACES {
@@ -220,10 +223,10 @@ impl Volunteers {
         let once: HashMap<_, _> = every.await.into_iter().flatten().collect();
         let mut asking: FuturesUnordered<_> = once
             .iter()
-            .map(|(key, addresses)| async move {
+            .map(|(key, at)| async move {
                 let caller = secret(own, key, locator);
                 let request = Request::Lookup { locator, caller };
-                self.ask(key, addresses, &request).await
+                self.ask(key, &at.used, &request).await
             })
             .collect();
         let (mut hint, mut crowded, mut until) = (None, false, end);
@@ -383,6 +386,14 @@ impl Shown {
     }
 }
 
+/// The addresses of a volunteer.
+struct At {
+    /// What its name gives.
+    all: Vec<IpAddr>,
+    /// Those that this peer goes to.
+    used: Vec<IpAddr>,
+}
+
 /// The relays that a hint names.
 #[derive(Clone, Default)]
 struct Relays {
@@ -421,14 +432,14 @@ impl Held {
         self.relays.names.contains(&plain(name)) || shares(addresses, &self.relays.networks)
     }
 
-    async fn hold(&self, key: &[u8; 32], addresses: &[IpAddr], held: &AtomicUsize) {
+    async fn hold(&self, key: &[u8; 32], at: &At, held: &AtomicUsize) {
         let seconds = self.left();
         if seconds == 0 {
             return;
         }
         // Also without an answer it may hold the hint.
-        lock(&self.asked).insert(*key, addresses.to_vec());
-        if self.is_near(key, addresses) {
+        lock(&self.asked).insert(*key, at.used.clone());
+        if self.is_near(key, &at.all) {
             self.near.store(true, Ordering::Relaxed);
         }
         let request = Request::Register {
@@ -437,7 +448,7 @@ impl Held {
             owner: secret(&self.own, key, &self.locator),
             seconds,
         };
-        match self.volunteers.ask(key, addresses, &request).await {
+        match self.volunteers.ask(key, &at.used, &request).await {
             Some(Answer::Held { seconds }) if seconds > 0 => {
                 held.fetch_add(1, Ordering::Relaxed);
             }
@@ -451,12 +462,12 @@ impl Held {
     /// Whether enough volunteers of the bucket of now hold the hint. Each
     /// counts at once, also if the time ends before the others answered.
     async fn register(&self, bucket: u64) -> bool {
-        let (held, count) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let valid = self.volunteers.live().count();
+        let held = AtomicUsize::new(0);
         let round = async {
             let mut places = self.volunteers.places(&self.locator, bucket).await;
             // Those come last, so they hold the hint only if too few others do.
-            places.sort_by_key(|(key, at)| self.is_near(key, at));
-            count.store(places.len(), Ordering::Relaxed);
+            places.sort_by_key(|(key, at)| self.is_near(key, &at.all));
             let (first, more) = places.split_at(places.len().min(HOLDERS));
             join_all(first.iter().map(|(key, at)| self.hold(key, at, &held))).await;
             let missing = HOLDERS - held.load(Ordering::Relaxed);
@@ -464,11 +475,7 @@ impl Held {
             join_all(more.map(|(key, at)| self.hold(key, at, &held))).await;
         };
         let _ = timeout(WITHIN, round).await;
-        let enough = match count.into_inner() {
-            0..HOLDERS => 1,
-            _ => 2,
-        };
-        self.left() > 0 && !self.taken.load(Ordering::Relaxed) && held.into_inner() >= enough
+        self.left() > 0 && !self.taken.load(Ordering::Relaxed) && enough(valid, held.into_inner())
     }
 
     /// Registers at the volunteers of each new bucket, while the code lasts.
@@ -714,24 +721,37 @@ fn network(ip: IpAddr) -> IpAddr {
     }
 }
 
+/// Whether `held` volunteers are enough for a listener whose list has `valid`
+/// ones. The places don't count: one volunteer could leave only itself there.
+fn enough(valid: usize, held: usize) -> bool {
+    held >= if valid < HOLDERS { 1 } else { 2 }
+}
+
 /// Whether one of the addresses is in one of the networks.
 fn shares(addresses: &[IpAddr], networks: &HashSet<IpAddr>) -> bool {
     addresses.iter().any(|ip| networks.contains(&network(*ip)))
 }
 
-/// Whether a volunteer gets a place, which takes its networks.
+/// Where a volunteer is reached if it gets a place, which takes its networks.
+/// It counts with one network of each family, that of its smallest address, so
+/// its name can't keep the others out by listing theirs.
 fn takes_place(
-    addresses: &[IpAddr],
+    all: &[IpAddr],
     networks: &mut HashSet<IpAddr>,
     public: impl Fn(IpAddr) -> bool,
-) -> bool {
-    let fits = !addresses.is_empty()
-        && addresses.iter().all(|ip| public(*ip))
-        && !shares(addresses, networks);
-    if fits {
-        networks.extend(addresses.iter().map(|ip| network(*ip)));
+) -> Option<Vec<IpAddr>> {
+    if all.is_empty() || !all.iter().all(|ip| public(*ip)) {
+        return None;
     }
-    fits
+    let least = |v4| all.iter().filter(|ip| ip.is_ipv4() == v4).min();
+    let own = [least(true), least(false)].map(|ip| ip.map(|ip| network(*ip)));
+    let mut used = all.to_vec();
+    used.retain(|ip| own.contains(&Some(network(*ip))));
+    if shares(&used, networks) {
+        return None;
+    }
+    networks.extend(own.into_iter().flatten());
+    Some(used)
 }
 
 /// The table of §11.12.
