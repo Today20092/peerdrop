@@ -5,6 +5,7 @@ use std::sync::Mutex;
 
 use clap::Parser;
 
+use super::super::list::World;
 use super::super::router::tests::Fake;
 use super::super::{RelayCommand, run_relay};
 use super::*;
@@ -33,6 +34,12 @@ struct Place {
     /// What tells the router from others.
     router: Arc<Mutex<Option<&'static str>>>,
     port: u16,
+    /// Lets it also tell devices their address, on any two free ports.
+    discovers: bool,
+    /// The TCP and UDP ports of a relay that does.
+    ports: Arc<Mutex<Option<(u16, u16)>>>,
+    /// Seconds between two looks at the router.
+    renew_every: u64,
 }
 
 type Ended = tokio::task::JoinHandle<Result<Reply>>;
@@ -49,26 +56,41 @@ impl Place {
             dir: tempfile::tempdir().unwrap(),
             router: Arc::new(Mutex::new(Some("a"))),
             port: at.port(),
+            discovers: false,
+            ports: Arc::default(),
+            renew_every: 1,
         }
     }
 
     fn run(&self, more: &[&str]) -> Ended {
-        let port = self.port.to_string();
+        let port = if self.discovers { 0 } else { self.port }.to_string();
         let mut line = vec!["relay", "run", "--bind", "127.0.0.1", "--port", &port];
-        line.extend(["--no-address-discovery"]);
+        if !self.discovers {
+            line.push("--no-address-discovery");
+        }
         line.extend(more);
         let RelayCommand::Run(args) = Line::try_parse_from(line).unwrap().command else {
             unreachable!()
         };
-        let router = self.router.clone();
+        let (router, fake, ca) = (self.router.clone(), self.fake.clone(), self.ca.clone());
+        let (discovers, ports) = (self.discovers, self.ports.clone());
         let around = Around {
             authority: Some(Authority::Other {
                 directory: format!("{}/directory", self.ca.url),
                 roots: Vec::new(),
             }),
             route: Some(self.fake.route()),
-            router: Arc::new(move || router.lock().unwrap().map(str::to_owned)),
-            renew_every: 1,
+            router: Arc::new(move || {
+                // The relay asks this after it opened its ports and before it orders.
+                if let (true, Some(tcp), Some(udp)) =
+                    (discovers, fake.inside("TCP"), fake.inside("UDP"))
+                {
+                    *ports.lock().unwrap() = Some((tcp, udp));
+                    ca.told().target = Some(([127, 0, 0, 1], tcp).into());
+                }
+                router.lock().unwrap().map(str::to_owned)
+            }),
+            renew_every: self.renew_every,
         };
         let home = self.dir.path().to_owned();
         tokio::spawn(async move {
@@ -374,6 +396,106 @@ async fn a_failed_renewal_shows_in_the_status_and_the_relay_goes_on() {
     assert!((7100..=7200).contains(&wait), "{status}");
     assert!(place.shown(ADDRESS).await.is_some());
     place.stop(relay).await;
+}
+
+/// The ports of a relay that tells devices their address are closed, here and
+/// at the router.
+async fn both_are_closed(place: &Place) {
+    let (tcp, udp) = place.ports.lock().unwrap().unwrap();
+    let tcp: SocketAddr = ([127, 0, 0, 1], tcp).into();
+    assert!(tokio::net::TcpStream::connect(tcp).await.is_err());
+    assert!(UdpSocket::bind(("127.0.0.1", udp)).is_ok());
+    assert_eq!(place.fake.entries(), []);
+    assert_eq!(place.fake.changes(), ["add", "add", "delete", "delete"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn address_discovery_shows_the_certificate_and_ends_with_the_relay() {
+    let mut place = Place::new().await;
+    place.discovers = true;
+    let relay = place.run(&YES);
+    let status = place.valid().await;
+    assert_eq!(status["address_discovery"]["state"], "listening");
+    let at = ([127, 0, 0, 1], place.ports.lock().unwrap().unwrap().1).into();
+    let url = format!("https://{ADDRESS}/");
+    let mut world = World::default();
+    assert!(!world.tells_address(&url, at).await, "nobody trusts it");
+    world.roots.push(place.ca.root.clone());
+    assert!(world.tells_address(&url, at).await);
+    let other = format!("https://{NEW}/");
+    assert!(!world.tells_address(&other, at).await, "another address");
+    place.stop(relay).await;
+    both_are_closed(&place).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_certificate_that_fails_closes_both_ports() {
+    let mut place = Place::new().await;
+    place.discovers = true;
+    place.ca.told().refuses = Some(("malformed", 400, "0"));
+    assert_eq!(refused(place.run(&YES)).await.0, "certificate_failed");
+    both_are_closed(&place).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renewal_asks_nothing_behind_another_or_an_unknown_router() {
+    let cases = [Some("b"), None].map(|router| async move {
+        let mut place = Place::new().await;
+        // The look for the next half hour does not come before the renewal.
+        place.renew_every = 3600;
+        // Past half of its time from the start, so it is due at once.
+        place.ca.told().life = (100, 60);
+        let relay = place.run(&YES);
+        place.valid().await;
+        let requests = place.requests();
+        *place.router.lock().unwrap() = router;
+        assert_eq!(refused(relay).await.0, "new_yes_needed");
+        assert_eq!(place.requests(), requests);
+        place.is_closed().await;
+    });
+    n0_future::join_all(cases).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crash_after_the_first_certificate_orders_no_second_one() {
+    // What a crash left: the certificate, and the yes without `issued`. If it
+    // came earlier, also the note from before the order.
+    for earlier in [false, true] {
+        let place = Place::new().await;
+        let relay = place.run(&[&YES[..], &["--save"]].concat());
+        place.valid().await;
+        place.stop(relay).await;
+        let yes = place.file("address-acme/yes.json");
+        let crash = || {
+            let text = std::fs::read_to_string(&yes).unwrap();
+            let before = text.replace(r#""issued":true"#, r#""issued":false"#);
+            assert_ne!(before, text);
+            std::fs::write(&yes, before).unwrap();
+            if earlier {
+                let folders = std::fs::read_dir(place.file("address-acme")).unwrap();
+                let mut folders = folders.map(|one| one.unwrap().path());
+                let folder = folders.find(|path| path.is_dir()).unwrap();
+                let note =
+                    json!({"failures": 1, "next_try": acme::now() + 3600, "problem": "refused"});
+                std::fs::write(folder.join(format!("{ADDRESS}.json")), note.to_string()).unwrap();
+            }
+        };
+        crash();
+        // The router's new address was never agreed to.
+        place.fake.moves_to(NEW);
+        let (reason, line) = refused(place.run(&[])).await;
+        assert_eq!(reason, "other_address", "{line}");
+        place.fake.moves_to(ADDRESS);
+        let relay = place.run(&[]);
+        place
+            .until(|s| s["certificate"]["expires_in_s"].is_u64())
+            .await;
+        assert!(place.shown(ADDRESS).await.is_some());
+        place.stop(relay).await;
+        assert_eq!(place.orders(), [ADDRESS]);
+        let text = std::fs::read_to_string(&yes).unwrap();
+        assert!(text.contains(r#""issued":true"#), "{text}");
+    }
 }
 
 #[test]

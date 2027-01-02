@@ -272,7 +272,9 @@ pub(super) mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
 
-    use super::super::{Mapping, any_port, keep, map_port, outside_port, renew_ports};
+    use super::super::{
+        CLOSING, Mapping, any_port, close, keep, map_port, outside_port, renew_ports,
+    };
     use super::*;
 
     const HERE: Ipv4Addr = Ipv4Addr::LOCALHOST;
@@ -317,6 +319,8 @@ pub(super) mod tests {
         wait_for_both: Option<Arc<tokio::sync::Barrier>>,
         tells_entries: bool,
         changes: Vec<&'static str>,
+        /// Keeps the entry of this protocol: says so, or never answers.
+        clings: Option<(&'static str, bool)>,
     }
 
     /// A router on this computer.
@@ -354,6 +358,7 @@ pub(super) mod tests {
                     wait_for_both: None,
                     tells_entries: true,
                     changes: Vec::new(),
+                    clings: None,
                 })),
                 ssdp: ssdp.local_addr().unwrap(),
             };
@@ -396,6 +401,12 @@ pub(super) mod tests {
                 if let Some(wait) = wait {
                     wait.wait().await;
                 }
+            }
+            let clings = self.told.lock().unwrap().clings;
+            if asked.contains("#DeletePortMapping")
+                && clings.is_some_and(|(kind, says)| !says && field(&asked, "NewProtocol") == kind)
+            {
+                return std::future::pending().await;
             }
             let answer = self.answer(&asked);
             let answer = format!(
@@ -499,6 +510,8 @@ pub(super) mod tests {
                     }
                     Ok(("AddPortMapping", String::new()))
                 }
+            } else if told.clings.is_some_and(|(kind, _)| kind == wanted.protocol) {
+                Err(501)
             } else {
                 told.changes.push("delete");
                 told.entries.remove(place.unwrap());
@@ -529,6 +542,13 @@ pub(super) mod tests {
 
         pub(in crate::relay) fn entries(&self) -> Vec<Entry> {
             self.told.lock().unwrap().entries.clone()
+        }
+
+        /// The port here that the entry for `protocol` leads to.
+        pub(in crate::relay) fn inside(&self, protocol: &str) -> Option<u16> {
+            let entries = self.entries();
+            let entry = entries.iter().find(|e| e.protocol == protocol)?;
+            Some(entry.to.1.parse().unwrap())
         }
 
         pub(in crate::relay) fn changes(&self) -> Vec<&'static str> {
@@ -573,6 +593,20 @@ pub(super) mod tests {
         )
         .await;
         assert_eq!((mapped, discovers), ("router", "listening"));
+    }
+
+    #[tokio::test]
+    async fn an_entry_that_stays_does_not_keep_the_other_one() {
+        for says in [true, false] {
+            let fake = Fake::new(vec![]).await;
+            let (tcp, _) = fake.route().open(TCP, 443, 7443).await.unwrap();
+            let (udp, _) = fake.route().open(UDP, 7842, 7842).await.unwrap();
+            fake.told.lock().unwrap().clings = Some(("TCP", says));
+            let start = std::time::Instant::now();
+            close([Mapping::Chosen(tcp), Mapping::Chosen(udp)]).await;
+            assert!(start.elapsed() < CLOSING + Duration::from_secs(1));
+            assert!(fake.inside("TCP").is_some() && fake.inside("UDP").is_none());
+        }
     }
 
     #[tokio::test]

@@ -172,8 +172,12 @@ impl Own {
         own.save()?;
         // One that starts again and again opens no port in the meantime.
         let status = own.certificate.status();
-        if let (false, Some(problem), Some(1..)) = (own.yes.issued, status.problem, status.retry_in)
-        {
+        if let (false, None, Some(problem), Some(1..)) = (
+            own.yes.issued,
+            status.expires_in,
+            status.problem,
+            status.retry_in,
+        ) {
             return Err(own.failed(problem));
         }
         Ok(own)
@@ -226,14 +230,16 @@ impl Own {
     /// any since the yes, a failure ends the relay. Later it runs on and tries
     /// again.
     pub async fn first(&mut self) -> Result<()> {
-        match self.certificate.obtain().await {
-            Ok(()) if !self.yes.issued => {
-                self.yes.issued = true;
-                self.save()
-            }
-            Err(problem) if !self.yes.issued => Err(self.failed(problem)),
-            _ => Ok(()),
+        let got = self.certificate.obtain().await;
+        if self.yes.issued {
+            return Ok(());
         }
+        // A crash can leave a good certificate and still the note of a failure.
+        if let (Err(problem), None) = (got, self.certificate.status().expires_in) {
+            return Err(self.failed(problem));
+        }
+        self.yes.issued = true;
+        self.save()
     }
 
     fn failed(&self, problem: CertificateProblem) -> Reply {

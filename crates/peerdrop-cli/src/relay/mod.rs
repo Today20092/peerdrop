@@ -41,6 +41,9 @@ const MAPPING: Duration = Duration::from_secs(8);
 const RENEW_EVERY: u64 = router::LEASE as u64 / 2;
 /// How often the running relay writes down what it carried, in seconds.
 const NOTE_EVERY: u64 = 5;
+/// How long the router has to take out all entries of a relay that stops. With
+/// a renewal that runs just then, it fits in the wait of `relay stop`.
+const CLOSING: Duration = Duration::from_millis(5500);
 /// A note older than this is of a relay that no longer runs, in seconds.
 const STALE: u64 = 30;
 pub(crate) const BUILT_IN_SEED: &str = include_str!("seed.json");
@@ -878,8 +881,18 @@ fn about_discovery(state: &str) -> Option<&'static str> {
     })
 }
 
+/// One after the other: a router numbers its entries, so taking one out moves
+/// the others, and a search for the next one would miss it.
 async fn close(mappings: impl IntoIterator<Item = Mapping>) {
-    n0_future::join_all(mappings.into_iter().map(Mapping::close)).await;
+    let mappings: Vec<_> = mappings.into_iter().collect();
+    let end = tokio::time::Instant::now() + CLOSING;
+    let mut waiting = mappings.len() as u32;
+    for mapping in mappings {
+        // A router that does not answer leaves time to try the next one.
+        let share = end.saturating_duration_since(tokio::time::Instant::now()) / waiting;
+        let _ = tokio::time::timeout(share, mapping.close()).await;
+        waiting -= 1;
+    }
 }
 
 /// How one round of a relay ended.

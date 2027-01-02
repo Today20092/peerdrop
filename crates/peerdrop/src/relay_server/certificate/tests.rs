@@ -322,6 +322,45 @@ async fn an_authority_that_is_away_costs_no_attempt() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_crash_after_the_certificate_was_saved_leads_to_no_second_order() {
+    let place = Place::new();
+    let certificate = place.open(ADDRESS);
+    let (relay, _) = place.relay(&certificate).await;
+    certificate.obtain().await.unwrap();
+    relay.stop().await;
+    // What was noted before the order.
+    let note = certificate.folder.join(format!("{ADDRESS}.json"));
+    let before = serde_json::json!({
+        "failures": 1, "next_try": now() + HOUR, "problem": "refused"
+    });
+    std::fs::write(note, before.to_string()).unwrap();
+    let certificate = place.open(ADDRESS);
+    assert!(certificate.status().expires_in.is_some());
+    let requests = place.requests();
+    assert!(certificate.obtain().await.is_err());
+    assert_eq!(place.requests(), requests, "it waits for the hour");
+    place.later(HOUR + 1);
+    certificate.obtain().await.unwrap();
+    assert_eq!(certificate.status().problem, None);
+    assert_eq!(place.orders(), 1);
+
+    // One of another address, with another key or at its end is none.
+    let pem = |ip: Ipv4Addr| certificate.folder.join(format!("{ip}.pem"));
+    let good = std::fs::read_to_string(pem(ADDRESS)).unwrap();
+    let other = Ipv4Addr::new(192, 0, 2, 8);
+    std::fs::write(pem(other), &good).unwrap();
+    assert_eq!(place.open(other).status().expires_in, None);
+    let chain = &good[good.find("-----BEGIN CERTIFICATE").unwrap()..];
+    let key = rcgen::KeyPair::generate().unwrap().serialize_pem();
+    std::fs::write(pem(ADDRESS), key + chain).unwrap();
+    assert_eq!(place.open(ADDRESS).status().expires_in, None);
+    std::fs::write(pem(ADDRESS), &good).unwrap();
+    assert!(place.open(ADDRESS).status().expires_in.is_some());
+    place.later(160 * HOUR);
+    assert_eq!(place.open(ADDRESS).status().expires_in, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn another_authority_uses_its_own_account_and_certificate() {
     let place = Place::new();
     let first = place.open(ADDRESS);
