@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/peerdrop", "crates/peerdrop-localsend", "crates/peerdrop-sendme", "crates/peerdrop-cli", "crates/peerdrop-web", "crates/peerdrop-wormhole"]
+members = ["crates/peerdrop", "crates/peerdrop-localsend", "crates/peerdrop-kdeconnect", "crates/peerdrop-sendme", "crates/peerdrop-cli", "crates/peerdrop-web", "crates/peerdrop-wormhole"]
 resolver = "3"
 
 [workspace.package]
