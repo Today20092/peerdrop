@@ -178,6 +178,145 @@ async fn after_a_no_each_file_is_left_there_and_the_rest_is_not_asked_about() {
 }
 
 #[tokio::test]
+async fn a_new_offer_during_a_refusal_gets_its_own_question() {
+    for decline in [true, false] {
+        let (mut here, _, mut phone) = Here::paired(|_| ()).await;
+        let inbox = Inbox::new();
+        let (listener, port) = port().await;
+        phone.send(&share("a", 1, port, (1, 1))).await;
+        let (.., answer) = here.offered().await;
+        let reply = if decline {
+            Err(DeclineReason::UserDeclined)
+        } else {
+            let options = FolderOptions {
+                max_bytes: Some(0),
+                ..Default::default()
+            };
+            let folder = Folder::open(inbox.0.path(), options).unwrap();
+            Ok(Accepted::new(
+                Box::new(folder.delivery("phone", "1")),
+                Cancel::never(),
+            ))
+        };
+        answer.send(reply).ok().unwrap();
+        let (tcp, _) = soon(listener.accept()).await.unwrap();
+        phone.send(&share("b", 1, port, (1, 1))).await;
+        tokio::time::sleep(NEVER).await;
+        drop(tcp);
+        if !decline {
+            assert_eq!(here.finished().await.1.refused, 0);
+        }
+        let (offer, ..) = tokio::time::timeout(Duration::from_secs(3), here.offered())
+            .await
+            .unwrap();
+        assert_eq!(offer.first.path.as_deref(), Some("b"));
+        assert!(inbox.files().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_stops_on_disconnect_or_unpair() {
+    for disconnect in [true, false] {
+        let (mut here, me, mut phone) = Here::paired(|_| ()).await;
+        let (listener, port) = port().await;
+        phone.send(&share("a", 1, port, (2, 2))).await;
+        let (.., answer) = here.offered().await;
+        phone.send(&share("b", 1, port, (2, 2))).await;
+        answer.send(Err(DeclineReason::UserDeclined)).ok().unwrap();
+        let (mut tcp, _) = soon(listener.accept()).await.unwrap();
+        if disconnect {
+            drop(phone);
+        } else {
+            here.kde.unpair(me.device_id()).await.unwrap();
+        }
+        let mut bytes = Vec::new();
+        let closed = tcp.read_to_end(&mut bytes);
+        let _ = tokio::time::timeout(Duration::from_secs(3), closed)
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(NEVER, listener.accept())
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn queued_refusals_share_one_deadline_and_leave_the_next_device_its_turn() {
+    let (mut here, _, mut phone) = Here::paired(short_idle).await;
+    let other = Identity::generate().unwrap();
+    here.save(&other);
+    let mut second = Phone::connect(&here, &other).await;
+    here.seen().await;
+    let (listener, port) = port().await;
+    phone.send(&share("a", 1, port, (2, 2))).await;
+    let (.., answer) = here.offered().await;
+    phone.send(&share("b", 1, port, (2, 2))).await;
+    tokio::time::sleep(NEVER).await;
+    answer.send(Err(DeclineReason::UserDeclined)).ok().unwrap();
+    let _stalled = soon(listener.accept()).await.unwrap();
+    second.send(&share("c", 1, port, (1, 1))).await;
+    let (offer, ..) = tokio::time::timeout(Duration::from_secs(3), here.offered())
+        .await
+        .unwrap();
+    assert_eq!(offer.device.id, other.device_id());
+    assert!(
+        tokio::time::timeout(NEVER, listener.accept())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_new_batch_cannot_use_a_previous_yes() {
+    for reconnect in [false, true] {
+        let (mut here, me, mut phone) = Here::paired(short_idle).await;
+        let inbox = Inbox::new();
+        let (listener, port) = port().await;
+        phone.send(&share("a", 1, port, (2, 2))).await;
+        let (.., answer) = here.offered().await;
+        answer.send(inbox.yes(Cancel::never())).ok().unwrap();
+        let (tcp, _) = soon(listener.accept()).await.unwrap();
+        let batch = if reconnect {
+            let new = Phone::connect(&here, &me).await;
+            here.seen().await;
+            phone = new;
+            (2, 2)
+        } else {
+            (1, 1)
+        };
+        phone.send(&share("b", 1, port, batch)).await;
+        tokio::time::sleep(NEVER).await;
+        drop(tcp);
+        let (names, report) = here.finished().await;
+        assert_eq!(names, ["a"]);
+        assert_eq!(report.refused, 0);
+        assert_eq!(here.offered().await.0.first.path.as_deref(), Some("b"));
+    }
+}
+
+#[tokio::test]
+async fn only_selected_files_are_saved() {
+    let (mut here, me, mut phone) = Here::paired(|_| ()).await;
+    let inbox = Inbox::new();
+    let (listener, port) = port().await;
+    phone.send(&share("a", 1, port, (2, 2))).await;
+    let (offer, _, answer) = here.offered().await;
+    let mut yes = inbox.yes(Cancel::never()).unwrap();
+    yes.items = Some(vec![offer.first.id]);
+    answer.send(Ok(yes)).ok().unwrap();
+    give(&listener, &me, b"a").await;
+    gives(&mut phone, &me, "b", b"b", (2, 2)).await;
+    let (_, report) = here.finished().await;
+    assert_eq!(
+        results(&report),
+        [(Status::Saved, None), (Status::Skipped, None)]
+    );
+    assert_eq!(inbox.files(), [inbox.0.path().join("a")]);
+}
+
+#[tokio::test]
 async fn an_offer_that_breaks_a_rule_is_passed_over() {
     let (mut here, _, mut phone) = Here::paired(|kde| kde.net.ports = crate::PORTS).await;
     let all = (1, 1);
@@ -560,8 +699,12 @@ async fn files_go_out_one_by_one_and_are_never_called_received() {
         assert_eq!(offer["body"]["filename"], *name);
         assert_eq!(offer["body"]["numberOfFiles"], 3);
         assert_eq!(offer["body"]["totalPayloadSize"], 200_007);
-        assert_eq!(offer["payloadSize"], bytes.len());
-        assert_eq!(fetch(&offer, &me).await.as_ref(), Some(bytes));
+        if bytes.is_empty() {
+            assert!(offer["payloadTransferInfo"].is_null());
+        } else {
+            assert_eq!(offer["payloadSize"], bytes.len());
+            assert_eq!(fetch(&offer, &me).await.as_ref(), Some(bytes));
+        }
     }
     let report = soon(sending).await.unwrap();
     assert_eq!(ends(&report), [SendEnd::Unconfirmed; 3]);
@@ -628,7 +771,10 @@ async fn only_the_paired_device_gets_the_file() {
     let offer = phone.hear().await.unwrap();
     let thief = Identity::generate().unwrap();
     assert!(fetch(&offer, &thief).await.is_none_or(|got| got.is_empty()));
-    assert_eq!(fetch(&offer, &me).await, Some(sent));
+    let port = offer["payloadTransferInfo"]["port"].as_u64().unwrap() as u16;
+    let _silent = TcpStream::connect((LOCALHOST, port)).await.unwrap();
+    let got = tokio::time::timeout(Duration::from_secs(3), fetch(&offer, &me)).await;
+    assert_eq!(got.unwrap(), Some(sent));
     assert_eq!(ends(&soon(sending).await.unwrap()), [SendEnd::Unconfirmed]);
 }
 
@@ -690,7 +836,9 @@ async fn an_empty_file_does_not_wait_for_the_device() {
     let items = items.into_iter().chain([outgoing("c", bytes(9), 9)]);
     let sending = sends(&here, &me, items.collect(), Cancel::never());
     for _ in 0..2 {
-        assert_eq!(phone.hear().await.unwrap()["payloadSize"], 0);
+        let empty = phone.hear().await.unwrap();
+        assert!(empty["payloadTransferInfo"].is_null());
+        assert!(empty["payloadSize"].is_null());
     }
     let offer = phone.hear().await.unwrap();
     // The person there still has to answer, which takes longer than `idle`.

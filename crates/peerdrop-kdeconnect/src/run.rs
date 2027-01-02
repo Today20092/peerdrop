@@ -127,7 +127,7 @@ struct Run<'a> {
     /// Who is being sent files.
     sending: HashMap<Id, String>,
     receiving: Option<Receiving>,
-    /// Offers that came while the last receive was being saved.
+    /// Offers for a different batch, or while the last one is finishing.
     later: VecDeque<(String, u64, Share)>,
     /// The last receive, if it ended before all its files were named. The rest
     /// of them is refused, and not asked about again.
@@ -140,7 +140,7 @@ fn now() -> u64 {
 }
 
 // A new connection may be a paired device, in either direction.
-fn make_room(pending: &mut VecDeque<AbortHandle>, limit: usize) {
+pub(crate) fn make_room(pending: &mut VecDeque<AbortHandle>, limit: usize) {
     pending.retain(|setup| !setup.is_finished());
     if pending.len() >= limit
         && let Some(oldest) = pending.pop_front()
@@ -422,7 +422,7 @@ impl Run<'_> {
     }
 
     /// Ends the pairing with a device that is connected. Who asks to pair anew
-    /// has to stay for its question, so only an unpair applies the limit.
+    /// has to stay for its question, so apply the limit after the answer.
     fn forget(&mut self, id: &str) {
         self.host.unpaired(id);
         let Some(device) = self.devices.get_mut(id) else {
@@ -511,16 +511,23 @@ impl Run<'_> {
             return;
         };
         if let Some(receiving) = &mut self.receiving {
-            if receiving.of.id != id {
+            if receiving.of.id != id && !receiving.more.is_closed() {
                 return;
             }
-            match receiving.more.try_send(share) {
-                // Also one too many, which the receive counts and refuses.
-                Ok(()) => receiving.of.named += 1,
-                Err(mpsc::error::TrySendError::Closed(share)) if self.later.len() < WAITING => {
-                    self.later.push_back((id.to_owned(), number, share));
+            let next = if receiving.of.has(id, number, &share) {
+                match receiving.more.try_send(share) {
+                    Ok(()) => {
+                        receiving.of.named += 1;
+                        return;
+                    }
+                    Err(mpsc::error::TrySendError::Full(_)) => return,
+                    Err(mpsc::error::TrySendError::Closed(share)) => share,
                 }
-                Err(_) => {}
+            } else {
+                share
+            };
+            if self.later.len() < WAITING {
+                self.later.push_back((id.to_owned(), number, next));
             }
             return;
         }
@@ -530,9 +537,13 @@ impl Run<'_> {
                 // A device offers them one after the other.
                 if self.transfers.len() < REFUSALS {
                     let (local, over) = (self.local.clone(), self.over.token());
+                    let host = self.host.clone();
                     self.transfers.spawn(async move {
                         tokio::select! {
+                            biased;
                             () = over.cancelled() => {}
+                            () = link.gone.cancelled() => {}
+                            () = receive::unpaired(&host, &link.seen) => {}
                             () = receive::refuse(&local, &link.seen, &share) => {}
                         }
                     });
@@ -621,6 +632,7 @@ impl Run<'_> {
                     || lock(&self.local.shared.tries).locked(ip, Instant::now())
                 {
                     self.say(id, wire::pair(false, None));
+                    self.limit_strangers();
                     return;
                 }
                 self.ask(id, timestamp, None);
@@ -714,6 +726,7 @@ impl Run<'_> {
         if why != Error::Declined {
             self.say(&asking.device.id, wire::pair(false, None));
         }
+        self.limit_strangers();
         match asking.reply {
             Some(reply) => drop(reply.send(Err(why))),
             None => {

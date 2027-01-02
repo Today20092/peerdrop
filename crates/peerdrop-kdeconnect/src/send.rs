@@ -1,7 +1,6 @@
-//! Files to a paired device. Each one is offered by a packet and waits on a port
-//! of its own, where only that device gets it.
+//! Files to a paired device. Only that device gets the payload, if any.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -10,21 +9,20 @@ use peerdrop::{ActivePath, Cancel, Event, Events, Outgoing, SendEnd, Source, Sou
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
+use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
 
 use crate::link::SETUP;
 use crate::receive::unpaired;
+use crate::run::{PER_IP, make_room};
 use crate::{Error, Host, KdeConnect, Link, MAX_FILES, PROGRESS_EVERY, net, tls, wire};
 
 const CHUNK: usize = 64 * 1024;
 /// How long the device may take once the connection that carried the offer is
 /// gone. It can have heard the offer, and be on its way.
 const AFTER: Duration = Duration::from_secs(10);
-/// How long an empty file waits for the device. KDE Connect 25.12.3 makes one
-/// from the offer alone and never comes for it.
-const EMPTY: Duration = Duration::from_secs(1);
 
 /// How one file of a send ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,35 +204,32 @@ impl Sending {
             *end = SendEnd::Failed(FailReason::NotReceived);
             return Err(Error::Source);
         };
-        if file.size == 0 {
-            // Its offer is all of it, so what it is gets proved before that.
+        let (listener, port) = if file.size == 0 {
+            // KDE Connect makes an empty file from its offer. A port here
+            // could already belong to the next file when the person answers.
             self.give(&mut reader, file, &mut tokio::io::sink(), end)
                 .await?;
-        }
-        let listener = net::payload(&self.local, link.at).await;
-        let listener = listener.map_err(|error| Error::Listen(error.kind()))?;
-        let port = listener.local_addr().map_err(|_| Error::Network)?.port();
+            (None, None)
+        } else {
+            let listener = net::payload(&self.local, link.at).await;
+            let listener = listener.map_err(|error| Error::Listen(error.kind()))?;
+            let port = listener.local_addr().map_err(|_| Error::Network)?.port();
+            (Some(listener), Some(port))
+        };
         let offer = wire::share(&file.name, file.size, port, self.count, self.total);
         link.out.send(offer).await.map_err(|_| Error::Network)?;
-        let taken = self.taken(listener, &link);
-        let stream = if file.size == 0 {
-            timeout(EMPTY, taken).await.ok().transpose()?
-        } else {
-            Some(taken.await?)
+        let Some(listener) = listener else {
+            *end = SendEnd::Unconfirmed;
+            return Ok(());
         };
-        if stream.is_some() && !self.accepted {
+        let mut stream = self.taken(listener, &link).await?;
+        if !self.accepted {
             self.accepted = true;
             let to = link.seen.addr;
             self.events.emit(Event::Path(ActivePath::Direct(to)));
             self.events.emit(Event::Accepted);
         }
-        let Some(mut stream) = stream else {
-            *end = SendEnd::Unconfirmed;
-            return Ok(());
-        };
-        if file.size > 0 {
-            self.give(&mut reader, file, &mut stream, end).await?;
-        }
+        self.give(&mut reader, file, &mut stream, end).await?;
         // Every byte is out. Whatever comes now, the device may have it all.
         *end = SendEnd::Unconfirmed;
         // It closes once it has read everything. Closing first could cut it off.
@@ -261,8 +256,21 @@ impl Sending {
             net.ask + AFTER
         };
         let coming = async {
+            let mut pending = VecDeque::new();
+            let mut setups = JoinSet::<Option<TlsStream<TcpStream>>>::new();
             loop {
-                let Ok((tcp, addr)) = listener.accept().await else {
+                let accepted = tokio::select! {
+                    Some(done) = setups.join_next() => {
+                        if let Ok(Some(stream)) = done
+                            && tls::is_from(stream.get_ref().1.peer_certificates(), &link.seen)
+                        {
+                            return stream;
+                        }
+                        continue;
+                    }
+                    accepted = listener.accept() => accepted,
+                };
+                let Ok((tcp, addr)) = accepted else {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     continue;
                 };
@@ -270,11 +278,10 @@ impl Sending {
                     continue;
                 }
                 let accept = TlsAcceptor::from(config.clone()).accept(tcp);
-                if let Ok(Ok(stream)) = timeout(SETUP, accept).await
-                    && tls::is_from(stream.get_ref().1.peer_certificates(), &link.seen)
-                {
-                    return stream;
-                }
+                make_room(&mut pending, PER_IP);
+                pending.push_back(
+                    setups.spawn(async move { timeout(SETUP, accept).await.ok()?.ok() }),
+                );
             }
         };
         let too_late = async {

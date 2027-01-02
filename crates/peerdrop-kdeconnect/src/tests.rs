@@ -1009,12 +1009,7 @@ async fn strangers_make_room_for_new_ones_but_a_paired_device_stays() {
     answer.send(false).unwrap();
     phone.hears_pair(false).await;
 
-    // Once unpaired, the oldest connection counts toward the limit again.
-    here.kde.unpair(me.device_id()).await.unwrap();
-    assert_eq!(
-        soon(here.told.recv()).await,
-        Some(Told::Unpaired(me.device_id().into()))
-    );
+    // The limit applies as soon as the question ends.
     assert_eq!(
         soon(here.told.recv()).await,
         Some(Told::Lost(me.device_id().into()))

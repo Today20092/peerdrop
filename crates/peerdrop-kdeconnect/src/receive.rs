@@ -2,6 +2,7 @@
 //! with the number and size of all of them, so the person here is asked once,
 //! about the first one. One task asks, fetches and cleans up.
 
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -117,17 +118,21 @@ pub(crate) async fn run(mut batch: Batch) {
             batch.host.finished(offer.id, report);
         }
         Some(_) => {
+            batch.more.close();
             gone.cancel();
             let refusing = async {
-                let mut next = Some(batch.first);
-                while let Some(share) = next {
+                refuse(&batch.local, &batch.device, &batch.first).await;
+                while let Some(share) = batch.more.recv().await {
                     refuse(&batch.local, &batch.device, &share).await;
-                    batch.more.close();
-                    next = batch.more.recv().await;
                 }
             };
+            // All queued refusals share one setup deadline.
             tokio::select! {
+                biased;
                 () = batch.stop.cancelled() => {}
+                () = batch.gone.cancelled() => {}
+                () = unpaired(&batch.host, &batch.device) => {}
+                () = tokio::time::sleep(SETUP.min(batch.local.net.idle)) => {}
                 () = refusing => {}
             }
         }
@@ -144,16 +149,19 @@ pub(crate) async fn refuse(local: &KdeConnect, device: &Seen, share: &Share) {
 /// What happens after the yes.
 async fn receive(batch: &mut Batch, offer: &Offer, accepted: Accepted) -> ReceiveReport {
     let Accepted {
+        items,
         destination,
         cancel,
         events,
         ..
     } = accepted;
+    let selected = items.map(|ids| ids.into_iter().collect::<HashSet<_>>());
     let (stop, host, device) = (batch.stop.clone(), batch.host.clone(), &offer.device);
     let over = async {
         tokio::select! {
             () = stop.cancelled() => {}
             () = cancel.cancelled() => {}
+            () = batch.gone.cancelled() => {}
             () = unpaired(&host, device) => {}
         }
     };
@@ -180,13 +188,13 @@ async fn receive(batch: &mut Batch, offer: &Offer, accepted: Accepted) -> Receiv
             Some(first) => first,
             None => tokio::select! {
                 biased;
-                () = &mut over => {
-                    report.cancelled = true;
-                    break;
-                }
                 // The yes ends with the connection.
                 () = batch.gone.cancelled() => {
                     report.error.get_or_insert(Error::Network);
+                    break;
+                }
+                () = &mut over => {
+                    report.cancelled = true;
                     break;
                 }
                 share = batch.more.recv() => match share {
@@ -221,12 +229,18 @@ async fn receive(batch: &mut Batch, offer: &Offer, accepted: Accepted) -> Receiv
             item: &item,
             share: &share,
             destination: &*destination,
+            skip: selected.as_ref().is_some_and(|ids| !ids.contains(&item.id)),
         };
         let last = (n + 1 == offer.count).then_some(&mut batch.more);
         match fetch.run(last, over.as_mut(), &mut progress).await {
             Ok((result, error)) => {
                 push(result);
                 report.error = report.error.take().or(error);
+            }
+            Err(Stopped) if batch.gone.is_cancelled() => {
+                push(ItemResult::failed(&item.id, FailReason::NotReceived));
+                report.error.get_or_insert(Error::Network);
+                break;
             }
             Err(Stopped) => {
                 push(ItemResult::new(&item.id, Status::Cancelled));
@@ -239,7 +253,10 @@ async fn receive(batch: &mut Batch, offer: &Offer, accepted: Accepted) -> Receiv
     while batch.more.try_recv().is_ok() {
         report.refused += 1;
     }
-    let arrived = report.items.iter().all(|item| item.result.arrived());
+    let arrived = report
+        .items
+        .iter()
+        .all(|item| item.result.arrived() || item.result.status == Status::Skipped);
     destination.discard_partials().await;
     let whole = arrived && report.items.len() == offer.count;
     if let Err(reason) = destination.finish(whole).await {
@@ -277,6 +294,7 @@ struct Fetch<'a> {
     item: &'a Item,
     share: &'a Share,
     destination: &'a dyn Destination,
+    skip: bool,
 }
 
 impl Fetch<'_> {
@@ -290,20 +308,30 @@ impl Fetch<'_> {
         let id = &self.item.id;
         let failed = |reason, error| Ok((ItemResult::failed(id, reason), error));
         // Room first: the device hears of a yes by the connection.
-        let prepared = self.destination.prepare(std::slice::from_ref(self.item));
-        if let Err(reason) = prepared.await {
-            let why = match reason {
-                DeclineReason::StorageFull => FailReason::StorageFull,
-                DeclineReason::TooLarge => FailReason::TooLarge,
-                _ => FailReason::NotSaved,
-            };
+        let refused = if self.skip {
+            Some(ItemResult::new(id, Status::Skipped))
+        } else {
+            let prepared = self.destination.prepare(std::slice::from_ref(self.item));
+            prepared.await.err().map(|reason| {
+                let why = match reason {
+                    DeclineReason::StorageFull => FailReason::StorageFull,
+                    DeclineReason::TooLarge => FailReason::TooLarge,
+                    _ => FailReason::NotSaved,
+                };
+                ItemResult::failed(id, why)
+            })
+        };
+        if let Some(result) = refused {
+            if let Some(last) = last {
+                last.close();
+            }
             // So that the next file comes.
             tokio::select! {
                 biased;
                 () = &mut over => return Err(Stopped),
                 () = refuse(self.local, self.device, self.share) => {}
             }
-            return failed(why, None);
+            return Ok((result, None));
         }
         let connected = tokio::select! {
             biased;

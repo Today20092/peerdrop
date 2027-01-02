@@ -17,7 +17,8 @@
 //! # Files
 //!
 //! Only with a paired device that is connected. [`KdeConnect::send`] offers one
-//! file after the other, each on its own port, where only that device gets it.
+//! file after the other. Each nonempty file waits on its own port, where only
+//! that device gets it. An empty file needs only the offer.
 //! KDE Connect has no receipt: a file that went out whole is
 //! [`SendEnd::Unconfirmed`](peerdrop::SendEnd::Unconfirmed), never more.
 //!
@@ -27,7 +28,7 @@
 //! bytes in all from this connection, and ends at whichever comes first. What
 //! comes past it is refused. [`Host::arriving`] hears each name, and
 //! [`Destination::prepare`](peerdrop::Destination::prepare) is called for each
-//! file, when its turn comes.
+//! selected file, when its turn comes.
 //!
 //! - One receive at a time. An offer of another device meanwhile is not taken.
 //! - A name is one checked part without a folder, the size is known, and the
@@ -272,8 +273,8 @@ pub trait Host: Send + Sync + 'static {
 
     /// Asks the person about files of a paired device. Nothing is fetched
     /// without a yes. `gone` is cancelled, and the future dropped, when the
-    /// device or this side gives up meanwhile. [`Accepted::items`] is not looked
-    /// at, and [`Accepted::cancel`] stops the transfer from here.
+    /// device or this side gives up meanwhile. [`Accepted::items`] selects files
+    /// by zero-based decimal ID in arrival order. [`Accepted::cancel`] stops the transfer.
     fn incoming(&self, offer: Offer, gone: Cancel) -> BoxFuture<Result<Accepted, DeclineReason>>;
 
     /// The next file of an accepted offer, also the first one: its name was not

@@ -146,15 +146,17 @@ pub(crate) fn pair(yes: bool, timestamp: Option<u64>) -> String {
     line(PAIR, &body)
 }
 
-/// Offers a file on `port`, one of `count` files with `total` bytes.
-pub(crate) fn share(name: &str, size: u64, port: u16, count: usize, total: u64) -> String {
-    let packet = json!({
+/// An empty file has no payload, as in KDE Connect 25.12.3.
+pub(crate) fn share(name: &str, size: u64, port: Option<u16>, count: usize, total: u64) -> String {
+    let mut packet = json!({
         "id": 0,
         "type": SHARE,
         "body": { "filename": name, "numberOfFiles": count, "totalPayloadSize": total },
-        "payloadSize": size,
-        "payloadTransferInfo": { "port": port },
     });
+    if let Some(port) = port {
+        packet["payloadSize"] = size.into();
+        packet["payloadTransferInfo"] = json!({ "port": port });
+    }
     format!("{packet}\n")
 }
 
@@ -351,7 +353,7 @@ mod tests {
     }
 
     fn offer(change: impl FnOnce(&mut Value)) -> Option<Share> {
-        let mut packet = serde_json::from_str(&share("a.txt", 5, 1739, 2, 9)).unwrap();
+        let mut packet = serde_json::from_str(&share("a.txt", 5, Some(1739), 2, 9)).unwrap();
         change(&mut packet);
         let packet = Packet::read(packet.to_string().as_bytes()).unwrap();
         Share::read(&packet, &crate::PORTS)
