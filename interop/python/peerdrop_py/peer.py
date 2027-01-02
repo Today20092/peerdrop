@@ -54,6 +54,7 @@ KEPT_PARTIALS, KEPT_DAYS = 32, 7
 # process may still be writing it.
 KEPT_PIPE = 3600
 STEP = 16 * 1024 * 1024
+HOLD = 5  # seconds the end of a program waits for iroh, in all
 
 
 def _fast_write(self, value):
@@ -111,6 +112,12 @@ def _hold_iroh():
     if iroh._UniffiContinuationHandleMap._counter == iroh._UNIFFI_HANDLEMAP_INITIAL:
         return  # iroh never ran
     here, called = threading.get_ident(), queue.SimpleQueue()
+    end = time.monotonic() + HOLD
+
+    def left():
+        if (seconds := end - time.monotonic()) <= 0:
+            raise TimeoutError("iroh is not held")
+        return seconds
 
     def stay(_=None):
         called.put(None)
@@ -124,7 +131,7 @@ def _hold_iroh():
             stay()
 
     async def bound():
-        async with asyncio.timeout(1):
+        async with asyncio.timeout(left()):
             return await iroh.Endpoint.bind(
                 iroh.EndpointOptions(
                     preset=iroh.preset_minimal(), relay_mode=iroh.RelayMode.disabled(), bind_addr="127.0.0.1:0"
@@ -137,14 +144,14 @@ def _hold_iroh():
         sys.setswitchinterval(0.5)  # until then only a thread that waits lets another one run
         try:
             ask(*of)
-            return called.get(timeout=1)
+            return called.get(timeout=left())
         finally:
             sys.setswitchinterval(usual)
 
     ctypes.pythonapi.Py_IncRef(ctypes.py_object(hold))  # the thread stays inside it
-    with suppress(Exception):  # without the hold the program ends as it did before
+    try:
         answer(_to_free.put, (stay, None))  # to free is to call iroh, which may call Python
-        for _ in range(10):  # the close may be done at once, and then holds nothing
+        while True:  # the close may be done at once, many times in a row, and then holds nothing (#605)
             closing = iroh._UniffiLib.uniffi_iroh_ffi_fn_method_endpoint_close(
                 asyncio.run(bound())._uniffi_clone_handle()
             )
@@ -153,10 +160,12 @@ def _hold_iroh():
                 code = answer(iroh._UniffiLib.ffi_iroh_ffi_rust_future_poll_void, closing, hold, 0)
             if code is None:
                 break
-        for _ in range(1000):  # a helper thread of iroh may still be on its way out of a call
+        time.sleep(0.001)
+        while any(map(_called_by_iroh, sys._current_frames().values())):  # a helper thread on its way out
+            left()
             time.sleep(0.001)
-            if not any(map(_called_by_iroh, sys._current_frames().values())):
-                break
+    except Exception:  # without the hold the program ends as it did before: say so
+        traceback.print_exc()
 
 
 if sys.version_info < (3, 13, 8) and sys.platform != "win32":
