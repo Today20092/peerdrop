@@ -575,6 +575,11 @@ class Serving:
             peer.let_in(self.conn)
         return key, record
 
+    def _note_answer(self, offer, delivery, yes):
+        """What the person says to one file counts for its copies at holders too (§11.11)."""
+        if self.peer.holding and len(offer["items"]) == 1:
+            self.peer.holds.note_answer(self.from_id, delivery, rules.item_digest(offer["items"][0]), yes)
+
     async def _answer(self, offer, take, root, token, delivery, spend) -> str | None:
         """Answers an offer whose turn has come. `spend` spends a use of `token`."""
         peer = self.peer
@@ -611,6 +616,7 @@ class Serving:
             if isinstance(grant, Running):
                 running, covered = grant, replace(answering, root=grant.folder.root, grant=grant)
                 try:
+                    self._note_answer(offer, delivery, True)
                     peer._retry(self.from_id, delivery, known, grant=True)
                     reason = await self._receive(covered, take, first)
                     if reason != "storage_full":
@@ -645,13 +651,16 @@ class Serving:
             return "no_answer"
         if reason := shared.Ways(peer, token, self.paired).ended():
             return reason  # also when a yes came in the same moment
-        if stop.is_set() or not answer:
+        if stop.is_set():
             return "user_declined"
         if answer is not True:
-            selected = set(answer)
+            selected = set(answer or ())
             take = [i for i in take if i["id"] in selected]
-            if not take:
-                return "user_declined"
+        if not take:
+            with suppress(OSError):  # then a copy at a holder is a question again
+                self._note_answer(offer, delivery, False)
+            return "user_declined"
+        self._note_answer(offer, delivery, True)
         peer.let_in(self.conn)
         if not root.exists():
             root.mkdir(parents=True, exist_ok=True)

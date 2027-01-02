@@ -297,6 +297,17 @@ pub(super) fn wire_items(
     out
 }
 
+/// What the person says to one file counts for its copies at holders too (§11.11).
+#[cfg(all(feature = "unstable-hold", not(target_family = "wasm")))]
+fn note_answer(state: &State, sender: &str, offer: &Offer, yes: bool) -> crate::state::Result<()> {
+    let [item] = offer.items.as_slice() else {
+        return Ok(());
+    };
+    let (item, now) = (wire::Item::from(item), crate::now_ms());
+    let _peers = state.alone()?;
+    state.note_answer(sender, offer.delivery(), &item, yes, now)
+}
+
 /// How the items of `offer` ended, for the app.
 fn report(peer: String, offer: &Offer, results: &[ItemResult]) -> ReceiveReport {
     let items = offer.items.iter().zip(results);
@@ -960,7 +971,14 @@ impl Serving<'_> {
                     );
                     match taking.await? {
                         Asked::Yes((accepted, take)) => (Some(accepted), None, take),
-                        Asked::No(reason) => return Ok(Handled::Declined(reason)),
+                        Asked::No(reason) => {
+                            // Without the note, a copy at a holder is a question again.
+                            #[cfg(all(feature = "unstable-hold", not(target_family = "wasm")))]
+                            if reason == DeclineReason::UserDeclined && !self.fetching {
+                                let _ = note_answer(&state, &peer, offer, false);
+                            }
+                            return Ok(Handled::Declined(reason));
+                        }
                         Asked::Withdrawn => return Ok(Handled::Over),
                         Asked::Lost => return Ok(Handled::Lost),
                     }
@@ -970,6 +988,8 @@ impl Serving<'_> {
             answer
         };
         drop(take_idx);
+        #[cfg(all(feature = "unstable-hold", not(target_family = "wasm")))]
+        note_answer(&state, &peer, offer, true)?;
         // On disk before `accept` leaves, so that after a crash a retry matches
         // and the use stays spent (§8.4, §9.3).
         let snapshot = offer.snapshot().map(str::to_owned);

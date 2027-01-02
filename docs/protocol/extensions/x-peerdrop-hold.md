@@ -33,6 +33,7 @@ Keep originals under the owner's normal policy. Holding offers no backup guarant
 
 One known-size, reopenable file, one sender S, one holder H and one recipient
 device R. An album uses independent items with separate outcomes and quota accounting.
+[Several holders](#several-holders-for-one-small-file) came later, for small files only.
 No atomic album, delegation to another holder, public directory, intermediary
 sign-in, permanent sync or provider fallback. Direct retry and sender-hosted fetch
 cover peers that can overlap. A relay carries live traffic and gains no storage rights.
@@ -142,7 +143,7 @@ signed it, over all holders and permissions together. Recommended:
 | Open prompts | 1 | `later`, without asking |
 | Placements that R said `ready` to, without a result. One stops counting after 15 minutes without verified progress, so that a silent holder doesn't block the others | 8 | `later` |
 | Checked `present`, also refused ones | 60 in an hour | `later`, without reading the envelope |
-| `declined` by R's person | 3 in 24 hours | No prompt for the next 24 hours. Stored, so a restart doesn't clear it |
+| `declined` by R's person. A "no" to one file counts once, [also for its other copies](../peerdrop-v2.md#pick-up-by-the-recipient) | 3 in 24 hours | No prompt for the next 24 hours. Stored, so a restart doesn't clear it |
 
 A `present` for the same `hold_id` counts for S once an hour at most. Otherwise a holder
 could use up S's limits by repeating itself. Its repeats, and every `present` with a bad proof,
@@ -379,7 +380,29 @@ Before enabling `any` for this sender, tell R's person “Devices you have never
 - **H and S together** learn no more than S knows, plus R's address and when it is online. This is
   the cost of `any`. S can't get more prompts out of R by making more holders.
 - **Many holders of one S** can link the same S and R, by their peer IDs.
+- **Every holder of a copy** learns which two devices exchange a file, its size and when. Three
+  copies tell three devices. Show this to S's person where they choose the holders.
 - **Nobody** can make H delete. S and R can only make the copy useless to deliver.
+
+## Several holders for one small file
+
+[#639](https://github.com/Today20092/peerdrop/issues/639): one file with up to three holders that
+S's person names, so that it arrives although one of them is gone. The trial stops at 25 MB,
+because every copy is a whole upload. [The rules](../peerdrop-v2.md#several-copies-of-one-file)
+need no new message: each copy is an ordinary placement.
+
+| The app | With |
+| --- | --- |
+| Leaves one copy with each holder that the person chose | `State::place_hold_file` once for each, from one snapshot. PeerDrop never adds one |
+| Shows "kept by 2 of 3" | `State::hold_copies`: the holder and the state of each copy. Count `Held` and `Standby` |
+| Lets S go offline | As soon as one copy is `Held` or `Standby`, or later if the person wants more |
+| Ends the send | The first `Saved` or `Declined`, or a direct save. Then `State::stop_hold_copies`, and `settle_hold` when S meets each holder |
+
+R's person answers once and R saves one file. A later copy brings no bytes, and its holder deletes
+it when it hears R's result. In the Python peer these are `place_file`, `copies` and `stop_copies`.
+
+Not here: splitting a file into coded pieces, checking that a holder still has its copy, and
+choosing volunteers. The example program below shows one holder.
 
 ## Build it in slices
 
@@ -654,9 +677,8 @@ choose a holder, apply permissions and quotas, observe placement separately from
 recipient results, pause, commit, reconcile and stop. The app owns device
 selection, notifications, retention preferences and history. Demonstrate this
 from a standalone client before [Waft adoption](https://github.com/Today20092/waft/issues/843)
-of a released interface. A second replica would require explicit authorization
-for each copy, separate accounting and cancellation, the same original deadline
-and one recipient result. Defer it until one holder works.
+of a released interface. [More copies](#several-holders-for-one-small-file) need
+explicit authorization for each, with separate accounting and cancellation.
 
 1. Review the sealing profile, access model, retention and direct/held identity
    mapping, as [the promotion rules](../../extensions.md#promote-it) say. Resolve

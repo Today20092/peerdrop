@@ -294,6 +294,14 @@ struct Sent {
     file: Option<Sealing>,
 }
 
+impl Sent {
+    fn is_copy_of(&self, recipient: &str, delivery_id: &str, item_id: &str) -> bool {
+        let item = self.file.as_ref().map(|file| &file.source.item);
+        self.placement.recipient == recipient
+            && item.is_some_and(|i| i.delivery_id == delivery_id && i.item_id == item_id)
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Sealing {
     source: Source,
@@ -477,11 +485,59 @@ impl State {
 
     /// Unresolved commits stay until a final answer or an explicit forget.
     pub fn hold_placements(&self) -> Result<Vec<HoldPlacement>> {
+        self.placements_that(|_| true)
+    }
+
+    /// The copies of one file, oldest first: each placement of
+    /// [`place_hold_file`](Self::place_hold_file) for this recipient with this
+    /// [`Item`]. [`HoldState::Held`] and [`HoldState::Standby`] are the ones that a
+    /// holder keeps, so an app can say "kept by 2 of 3". One that ended stays in
+    /// the list for a while.
+    pub fn hold_copies(
+        &self,
+        recipient: &str,
+        delivery_id: &str,
+        item_id: &str,
+    ) -> Result<Vec<HoldPlacement>> {
+        self.placements_that(|sent| sent.is_copy_of(recipient, delivery_id, item_id))
+    }
+
+    /// Wants every copy of one file stopped, in one step that is on disk when it
+    /// returns: after a direct delivery, after the recipient's `Saved` or
+    /// `Declined` for one of them, or because the person says so. Then
+    /// [`Persistent::settle_hold`](crate::v2::Persistent::settle_hold) tells each
+    /// holder. Returns how many still have to hear it.
+    pub fn stop_hold_copies(
+        &self,
+        recipient: &str,
+        delivery_id: &str,
+        item_id: &str,
+    ) -> Result<usize> {
+        let _peers = self.alone()?;
+        let mut sent = self.holds_sent(now_ms())?;
+        let mut stopping = 0;
+        for entry in &mut sent {
+            if entry.is_copy_of(recipient, delivery_id, item_id) && !entry.placement.is_over() {
+                entry.placement.state = HoldState::Stopping;
+                if let Some(file) = &mut entry.file {
+                    file.secret = None;
+                }
+                stopping += 1;
+            }
+        }
+        if stopping > 0 {
+            self.put(SENT, &sent)?;
+        }
+        Ok(stopping)
+    }
+
+    fn placements_that(&self, wanted: impl Fn(&Sent) -> bool) -> Result<Vec<HoldPlacement>> {
         let _peers = self.alone()?;
         let now = now_ms();
         Ok(self
             .holds_sent(now)?
             .into_iter()
+            .filter(wanted)
             .map(|mut s| {
                 let p = &mut s.placement;
                 if !p.is_over() && p.commit.as_ref().is_some_and(|(_, end)| now >= *end) {
@@ -535,8 +591,12 @@ impl State {
                 item: &file.source.item,
                 previous: file.evidence.as_ref(),
             };
+            #[cfg(not(target_family = "wasm"))]
+            let mut source = At(snapshot.file, 0);
+            #[cfg(target_family = "wasm")]
+            let mut source = &mut *snapshot.file;
             let evidence = seal
-                .write(key, snapshot.file, out, at)
+                .write(key, &mut source, out, at)
                 .map_err(StateError::new)?;
             let (_, _, current) = self.begin_sealing(id, key, snapshot)?;
             if current != file {
@@ -847,6 +907,32 @@ impl State {
     pub(crate) fn hold_placement(&self, hold_id: &str) -> Result<Option<HoldPlacement>> {
         let mut all = self.hold_placements()?.into_iter();
         Ok(all.find(|placement| placement.hold_id == hold_id))
+    }
+}
+
+/// A file that is read by offset: several uploads share one handle, and with it
+/// one position.
+#[cfg(not(target_family = "wasm"))]
+struct At<'a>(&'a File, u64);
+
+#[cfg(not(target_family = "wasm"))]
+impl std::io::Read for At<'_> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        let bytes = crate::parts::read_at(self.0, self.1, into.len())?;
+        into[..bytes.len()].copy_from_slice(&bytes);
+        self.1 += bytes.len() as u64;
+        Ok(bytes.len())
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl std::io::Seek for At<'_> {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        let std::io::SeekFrom::Start(at) = to else {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        };
+        self.1 = at;
+        Ok(at)
     }
 }
 

@@ -712,6 +712,11 @@ def _uncertain_copy(p):
     return (p.get("commit_sent") or p.get("confirmed")) and p["state"] not in OVER
 
 
+def _is_copy(p, recipient, delivery, item) -> bool:
+    it = p.get("snapshot", {}).get("item", {})
+    return (p["request"]["recipient"], it.get("delivery_id"), it.get("item_id")) == (recipient, delivery, item)
+
+
 class Placements(Records):
     """What this sender asked of holders, on disk before it is sent. Each has a `state`: `reserving`,
     `reserved`, `full`, `denied`, `standby` or `held` (the holder has the file), `stopping`, `gone` (the
@@ -762,8 +767,25 @@ class Placements(Records):
                 p["state"] = "unconfirmed"
         return sent
 
+    def copies(self, recipient: str, delivery: str, item: str, now=None) -> dict[str, dict]:
+        """The copies of one file, each at its own holder, as in `all`. `held` and `standby` are kept."""
+        return {id: p for id, p in self.all(now).items() if _is_copy(p, recipient, delivery, item)}
+
+    @whole
+    def stop_copies(self, recipient: str, delivery: str, item: str, now=None) -> int:
+        """Wants all of them stopped, in one stored step: after a direct delivery, or after `saved` or
+        `declined` for one of them. `Session.settle_hold` tells each holder. How many have to hear it."""
+        sent = self._load(now_ms() if now is None else now)
+        open = [p for p in sent.values() if _is_copy(p, recipient, delivery, item) and p["state"] not in OVER]
+        for p in open:
+            p["state"] = "stopping"
+        if open:
+            self._store(sent)
+        return len(open)
+
     def place_file(self, me, holder, recipient, snapshot: seal.Snapshot, source, expires_at_ms):
-        """The app guarantees an immutable version, also after a restart."""
+        """The app guarantees an immutable version, also after a restart. For a copy at another holder,
+        call it again with that one. Uploads at the same time each need an open `source` of their own."""
         description = snapshot.describe(source)
         return self.place(
             me, holder, recipient, seal.sealed_bytes(description["size"]), expires_at_ms, snapshot=description

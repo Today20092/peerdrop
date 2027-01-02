@@ -291,6 +291,32 @@ def test_a_no_to_the_direct_offer_is_no_second_question(tmp_path, monkeypatch):
     run(go())
 
 
+@pytest.mark.parametrize("later", [False, True])
+def test_a_no_to_the_direct_offer_counts_at_a_holder_that_never_heard_the_stop(tmp_path, later):
+    """`later`: the person took it after all when the sender asked again, and that attempt broke off."""
+
+    async def go():
+        async with trio(tmp_path) as t:
+            path = t.source()
+            id, r = await t.hand_off(path), t.r[0]
+            async with t.sender() as s:
+                asked = lets_in(t, answer=False)
+                assert "user_declined" in str(await direct(t, s, path))
+                if later:
+                    lets_in(t)
+                    receive = r._move
+                    r._move = refuse_the_name
+                    await direct(t, s, path)
+                    r._move = receive
+            assert await t.deliver(id) == ("saved" if later else "declined")
+            assert len(asked) == 1 and len(t.asked) == later and len(t.saved()) == later
+
+    def refuse_the_name(*_):
+        raise OSError("no room")
+
+    run(go())
+
+
 def test_both_ways_at_once_save_one_file(tmp_path, monkeypatch):
     """The holder presents it too early, while the direct attempt still runs."""
 

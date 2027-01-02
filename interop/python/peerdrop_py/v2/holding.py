@@ -26,6 +26,7 @@ REMEMBERED = 64  # ids of one recipient that were taken back
 HOUR, DAY = 3_600_000, 86_400_000
 KEPT = 30 * DAY  # a result, after the deadline of its placement
 NOES = 3  # of the person to one sender within a day: then a day of quiet
+REFUSED = 64  # files of one sender that the person refused, each for as long as a copy can last
 
 
 def now_ms() -> int:
@@ -283,9 +284,9 @@ class Holding(Records):
         self._write(name, record)
 
     @whole
-    def settle(self, seed: bytes, verified, outcome: str, now) -> dict:
+    def settle(self, seed: bytes, verified, outcome: str, now, *, again=False) -> dict:
         """The signed result of this placement, on disk before it returns: `outcome`, unless there is
-        one already."""
+        one already. `again`: the person said no to another copy of it, which counts once."""
         name, record = self._binding(verified)
         if "result" not in record:
             ctx, p = verified.ctx, verified.p
@@ -299,12 +300,33 @@ class Holding(Records):
                     raise hold.Invalid("authority changed")
             held = {"hold_id": ctx.hold_id, "recipient": p.recipient, "sender": p.sender}
             record["result"] = hold.sign_result(seed, outcome, now or 0, **held, sealed_blake3=verified.t.hex())
-            if outcome == "declined":  # first: a crash in between counts one too many, and not too few
+            if outcome == "declined" and not again:  # first: a crash in between counts one too many, and not too few
                 noes = (self._read(f"declined-{p.sender}") or {"at": []})["at"]
                 noes = [at for at in noes if at <= now + hold.MAX_AHEAD_MS]  # not from a clock that was ahead
                 self._write(f"declined-{p.sender}", {"at": [*noes, now][-NOES:]})
             self._bind(name, record, now)
         return record["result"]
+
+    def _refused(self, sender: str, now) -> dict[str, int]:
+        files = (self._read(f"refused-{sender}") or {"files": {}})["files"]
+        return {file: until for file, until in files.items() if now < until}
+
+    def has_refused(self, sender: str, delivery: str, item: str, now) -> bool:
+        """Whether the person said no to this file, whichever way it came. `item`: its `item_digest`."""
+        return f"{delivery} {item}" in self._refused(sender, now)
+
+    @whole
+    def note_answer(self, sender: str, delivery: str, item: str, yes: bool, now=None):
+        """Remembers a no of the person for every copy of this file, or that they took it after all. Only
+        of a sender that may use a holder."""
+        now = now_ms() if now is None else now
+        files = self._refused(sender, now)
+        known = files.pop(f"{delivery} {item}", None)
+        if not yes and sender in self._given(now)[0]:
+            files[f"{delivery} {item}"] = now + KEPT
+        elif not known:
+            return
+        self._write(f"refused-{sender}", {"files": dict([*files.items()][-REFUSED:])})
 
     def declined_out(self, sender: str, now) -> bool:
         """Whether the person said no to this sender too often lately."""

@@ -732,6 +732,25 @@ impl Hub {
                 return no(DeclineReason::Unauthorized);
             }
         }
+        // `again`: the person said it to another copy of this file, and it counts once.
+        let declined = |again: bool| {
+            let _peers = state.alone()?;
+            let now = crate::now_ms();
+            // The person may have ended all of it meanwhile.
+            if !matches!(v.current(&state, now), Ok(Some(_))) {
+                return no(DeclineReason::Unauthorized);
+            }
+            if !again {
+                state.note_declined(&sender, now)?;
+                state.note_answer(&sender, &delivery, &item, false, now)?;
+            }
+            let record = v.record(&state)?;
+            state.end_accepted(&key, &v, record, Outcome::Declined, now)?;
+            no(DeclineReason::UserDeclined)
+        };
+        if state.has_refused(&sender, &delivery, &item, crate::now_ms())? {
+            return declined(true);
+        }
         let accepted = {
             {
                 let mut pickups = lock(&state.pickups);
@@ -757,18 +776,7 @@ impl Hub {
                 Asked::Yes(accepted) => accepted,
                 Asked::Withdrawn => return Ok(Handled::Refused),
                 Asked::Lost => return Ok(Handled::Lost),
-                Asked::No(DeclineReason::UserDeclined) => {
-                    let _peers = state.alone()?;
-                    let now = crate::now_ms();
-                    // The person may have ended all of it meanwhile.
-                    if !matches!(v.current(&state, now), Ok(Some(_))) {
-                        return no(DeclineReason::Unauthorized);
-                    }
-                    state.note_declined(&sender, now)?;
-                    let record = v.record(&state)?;
-                    state.end_accepted(&key, &v, record, Outcome::Declined, now)?;
-                    return no(DeclineReason::UserDeclined);
-                }
+                Asked::No(DeclineReason::UserDeclined) => return declined(false),
                 Asked::No(reason @ (DeclineReason::NoAnswer | DeclineReason::StorageFull)) => {
                     return no(reason);
                 }

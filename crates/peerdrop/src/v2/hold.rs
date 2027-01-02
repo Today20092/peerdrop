@@ -20,6 +20,14 @@
 //! On resume the sender rereads and seals the prefix to check it. Only [`HoldState::Held`]
 //! and [`HoldState::Standby`] confirm custody. H checks [`seal::Evidence::check`].
 //!
+//! Several holders can keep the same file, each by a placement of its own: call
+//! [`State::place_hold_file`](crate::state::State::place_hold_file) once for each holder that the
+//! person chose, with the same delivery and item ids. This library adds no copy by itself.
+//! [`State::hold_copies`](crate::state::State::hold_copies) has the state of each, and
+//! [`State::stop_hold_copies`](crate::state::State::stop_hold_copies) stops them all. R asks its
+//! person once and saves one file. Every holder learns which two devices exchange a file, so each
+//! copy tells one more.
+//!
 //! S can try R itself meanwhile, with the copy on standby. Then
 //! [`Persistent::commit_hold`](super::Persistent::commit_hold) renews that and ends it.
 //!
