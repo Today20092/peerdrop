@@ -567,6 +567,8 @@ class Serving:
         if not here:
             return "delivery_conflict"
         settled, prove = here
+        if known:
+            peer.let_in(self.conn)
         wanted = take
         take = [i for i in take if i["id"] not in settled and i["id"] not in prove]
         stop = peer._stop(token)
@@ -604,14 +606,15 @@ class Serving:
             except preview.Cancelled:
                 return None  # dropped, and not answered (§6.7, rule 4)
             shown = {**shown, "previews": seen}
-        who, answer = await race(
-            cancelled=self._cancelled(offer),
-            unpaired=peer.trust.unpaired(self.paired),
-            answer=self.ask(shown) if self.ask else asyncio.sleep(0, True),
-            never=self._refuse_streams(),
-            stopped=stop.wait(),
-            late=asyncio.sleep(frames.ANSWER),
-        )
+        with peer._places.prompt(not (token or self.number or self.paired or self.into or known)):
+            who, answer = await race(
+                cancelled=self._cancelled(offer),
+                unpaired=peer.trust.unpaired(self.paired),
+                answer=self.ask(shown) if self.ask else asyncio.sleep(0, True),
+                never=self._refuse_streams(),
+                stopped=stop.wait(),
+                late=asyncio.sleep(frames.ANSWER),
+            )
         if who == "cancelled":
             return None  # dropped, and not answered (§6.7, rule 4)
         if who == "late":

@@ -1,21 +1,26 @@
-"""Strangers can't take every place for connections (§9.1)."""
+"""Strangers can't take every place for connections, nor every question to the person (§9.1)."""
 
 import asyncio
 import os
+import secrets
 from contextlib import asynccontextmanager
 from dataclasses import replace
 
 import pytest
 from peerdrop_py.peer import Peer
+from peerdrop_py.rules import Declined, Lost
 from peerdrop_py.v2 import frames, places
+from peerdrop_py.v2.pair import pair
 from peerdrop_py.v2.places import Places
 from peerdrop_py.v2.room import address_in
 from peerdrop_py.v2.send import push
 from test_peer import run
 from test_v2_grant_limits import invitation
 from test_v2_pair import Device, until
+from test_v2_receive_grants import sticks
 
 MOST = 3
+KNOWN = "from somebody known"
 
 
 @pytest.fixture(autouse=True)
@@ -210,5 +215,124 @@ def test_a_device_gets_in_while_handshakes_hang(tmp_path):
                     await peer.endpoint.close()
                 for way in ways:
                     way.close()
+
+    run(go())
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_strangers_do_not_end_a_delivery_that_goes_on(tmp_path, monkeypatch, version):
+    """The person took it before, and is asked about the rest."""
+
+    async def go():
+        async with devices(tmp_path, "guest") as (host, guest):
+            host.peer.contacts_only, guest.peer.attempts, file = False, 1, source(tmp_path).rename(tmp_path / "big.bin")
+            delivery = secrets.token_hex(16)
+
+            def send():
+                if version == 1:
+                    return asyncio.create_task(guest.peer.push(host.link, [file], delivery=delivery))
+                return asyncio.create_task(push(guest.peer, host.link, [file], delivery=delivery))
+
+            with monkeypatch.context() as patch:
+                if version == 2:
+                    reached, _ = sticks(patch)
+                    first = send()
+                    await asyncio.wait_for(reached.wait(), 20)
+                    first.cancel()
+                    await asyncio.gather(first, return_exceptions=True)
+                else:
+
+                    async def cut(*_):
+                        raise Lost("cut")
+
+                    patch.setattr(host.peer, "_take_files", cut)
+                    await send()
+            await until(lambda: not host.peer.serving)
+            decided = asyncio.Event()
+
+            async def ask(offer):
+                host.asked.append(offer)
+                return await decided.wait()
+
+            host.peer.ask = ask
+            again = send()
+            await until(lambda: len(host.asked) == 2)
+            async with strangers(tmp_path, host.link, 2 * MOST) as conns:
+                await until(lambda: sum(gone(conns)) == MOST + 1)
+                decided.set()
+                out = await again
+            assert [i["status"] for i in out["items"]] == ["saved"], out
+
+    run(go())
+
+
+def test_strangers_share_the_questions(tmp_path, monkeypatch):
+    """Of offers in both versions and of pairings: 8 are open, and the next one is `busy`."""
+    monkeypatch.setattr(places, "CONNECTIONS", 64)
+    monkeypatch.setattr(places, "HANDSHAKES", 64)
+    open_now, peers = [], []
+
+    async def asked(question):
+        item = question.get("items", [{}])[0]
+        if item.get("text") == KNOWN or item.get("size") == len(KNOWN):  # in version 2 a text is a file
+            return True
+        open_now.append(question)
+        try:
+            await asyncio.Event().wait()
+        finally:
+            open_now.remove(question)
+
+    async def confirm(*_):
+        return {"label": None, "replace": False}
+
+    async def go():
+        async with devices(tmp_path, "paired", "holder") as (host, paired, holder):
+            host.peer.trust.pin(paired.peer.id, [], "paired")
+            host.peer.contacts_only, host.peer.pairing = False, "qr"
+            host.peer.ask = host.peer.confirm = asked
+            kinds = {
+                "v1": lambda peer: peer.push(host.link, [], "hello"),
+                "v2": lambda peer: push(peer, host.link, text="hello"),
+                "pairing": lambda peer: pair(peer, host.link, confirm),
+            }
+
+            async def stranger(kind):
+                peers.append(peer := await Peer.open(tmp_path / f"stranger-{len(peers)}"))
+                peer.attempts = 1
+                return asyncio.create_task(kinds[kind](peer))
+
+            async def refused(kind):
+                try:
+                    return (await asyncio.wait_for(await stranger(kind), 20)).get("declined") == "busy"
+                except Declined as e:
+                    return e.reason == "busy"
+
+            waiting = []
+            for kind in ["v1", "v2", "pairing"] * 2 + ["v1", "v2"]:
+                waiting.append((kind, await stranger(kind)))
+                await until(lambda: len(open_now) == len(waiting))
+            assert len(waiting) == places.PROMPTS == 8
+            for kind in kinds:
+                assert await refused(kind), kind
+                # Who is no stranger is asked about all the same.
+                for peer, link in ((paired.peer, host.link), (holder.peer, invitation(host))):
+                    if kind != "pairing":
+                        sent = peer.push(link, [], KNOWN) if kind == "v1" else push(peer, link, text=KNOWN)
+                        assert [i["status"] for i in (await sent)["items"]] == ["saved"]
+                # One that goes gives its place back, and only one.
+                at = [k for k, _ in waiting].index(kind)
+                gone = waiting.pop(at)[1]
+                gone.cancel()
+                await asyncio.gather(gone, return_exceptions=True)
+                await until(lambda: len(open_now) == 7)
+                waiting.append((kind, await stranger(kind)))
+                await until(lambda: len(open_now) == 8)
+                assert await refused(kind), kind
+            for _, task in waiting:
+                task.cancel()
+            await asyncio.gather(*(task for _, task in waiting), return_exceptions=True)
+            await until(lambda: not host.peer._places._prompts)
+            for peer in peers:
+                await peer.endpoint.close()
 
     run(go())

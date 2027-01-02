@@ -145,7 +145,12 @@ async def answer(peer, conn, control, number, theirs=None, challenge=None):
             return rules.same_mac(mine["mac"], auth["mac"])
 
         request["proves"] = proves
-    who, said = await race(no=_hear(control), said=peer.confirm(request), late=asyncio.sleep(frames.ANSWER))
+    try:
+        # Only the app can tell a right proof in `auth`, so without a code it is a stranger.
+        with peer._places.prompt(not (number or peer.trust.paired(from_id))):
+            who, said = await race(no=_hear(control), said=peer.confirm(request), late=asyncio.sleep(frames.ANSWER))
+    except Declined as busy:
+        return await control.say({"type": "decline", "reason": busy.reason})
     if who == "late":
         return await control.say({"type": "decline", "reason": "no_answer"})
     if who == "no":

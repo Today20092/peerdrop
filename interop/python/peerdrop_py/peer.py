@@ -1380,6 +1380,8 @@ class Peer:
         known, before = self._remembered(peer, delivery)
         if known and not self._same_delivery(known, place, marks):
             raise Declined("delivery_conflict")
+        if known:
+            self.let_in(conn)
         results = {id: before[id] for id in items if before.get(id, {}).get("status") in FINAL}
 
         def settle(id, status, reason=None):
@@ -1437,7 +1439,8 @@ class Peer:
 
         check_room()
         if wanted:
-            yes = not ask or await self._until_cancel(control, transfer, ask(offer), ways, waits=True)
+            with self._places.prompt(ask and not (ways.token or ways.paired or known)):
+                yes = not ask or await self._until_cancel(control, transfer, ask(offer), ways, waits=True)
             if yes is None:
                 return None
             if reason := ways.ended():

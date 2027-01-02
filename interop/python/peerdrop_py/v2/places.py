@@ -1,10 +1,15 @@
-"""The places for connections from others, and who makes room when they are taken (§9.1)."""
+"""What strangers can take of this peer (§9.1): the places for connections, where they make room for
+others, and the questions to its person. How many there are is this peer's own choice."""
 
 from collections import Counter
+from contextlib import contextmanager
+
+from ..rules import Declined
 
 HANDSHAKES = 64  # nobody proved a key there yet
 CONNECTIONS = 64  # of everybody
 OF_ONE_PEER = 8
+PROMPTS = 8  # of strangers, open at once
 
 
 def crowded(places: dict):
@@ -21,6 +26,7 @@ class Places:
         self._handshakes = {}  # key -> address, the oldest first
         self._strangers = {}  # the same, once the handshake is over
         self._peers = {}  # key -> peer id, of every connection
+        self._prompts = 0  # of strangers, open now
 
     def arrives(self, key, address: str, end):
         """A handshake begins."""
@@ -41,8 +47,19 @@ class Places:
         return key in self._peers
 
     def knows(self, key):
-        """It is no stranger any more: it has a token or a code, or the person let it in."""
+        """It is no stranger any more: it has a token or a code, or the person let it in, now or before."""
         self._strangers.pop(key, None)
+
+    @contextmanager
+    def prompt(self, stranger):
+        """Around a question to the person."""
+        if stranger and self._prompts >= PROMPTS:
+            raise Declined("busy")
+        self._prompts += bool(stranger)
+        try:
+            yield
+        finally:
+            self._prompts -= bool(stranger)
 
     def leaves(self, key):
         for places in (self._ends, self._handshakes, self._strangers, self._peers):
