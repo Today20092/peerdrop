@@ -74,7 +74,7 @@ For a bug report, use `doctor` or `--trace-out`. The [diagnostic allowlist](../c
 - **Backup.** There is no export. To make a full backup, move the key back, copy the home, and move it again.
 - **Copies of a home.** A copy names the same entry. If the copy moves its key back, the entry stays. If the first home does, the copy has no key any more.
 
-These stay owner-only files in every home: the key of a relay, the certificate that LocalSend devices know, and what is kept of open spoken codes. Keep every copy of a home private.
+These stay owner-only files in every home: the key of a relay, its account and certificate from Let's Encrypt, the certificate that LocalSend devices know, and what is kept of open spoken codes. Keep every copy of a home private.
 
 Android Keystore and the Keychain of iOS are for the app to use: the library leaves the identity key and the [storage](https://docs.rs/peerdrop/latest/peerdrop/state/trait.Storage.html) of its state to the app.
 

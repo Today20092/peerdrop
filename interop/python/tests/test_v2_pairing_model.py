@@ -568,7 +568,7 @@ def test_unpaired_while_the_person_thinks(tmp_path, name, unpairs):
         machine.teardown()
 
 
-@pytest.mark.skipif("PAIRING_MODEL_SEED" not in os.environ, reason="nightly long random search")
+@pytest.mark.skipif("PAIRING_MODEL_SEED" not in os.environ, reason="weekly long random search")
 def test_pairing_model_long(tmp_path):
     class Long(PairingMachine):
         pass

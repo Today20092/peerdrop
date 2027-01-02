@@ -1,6 +1,6 @@
 # Opens an issue when a scheduled run fails, or adds a comment while that issue is open. Nobody looks
-# at a red one otherwise. It stays open when the next night passes: the model tests search
-# with other seeds each night, so a pass does not show that the mistake is gone.
+# at a red one otherwise. It stays open when the next run passes: the model tests search
+# with other seeds each time, so a pass does not show that the mistake is gone.
 name: nightly issue
 
 on:

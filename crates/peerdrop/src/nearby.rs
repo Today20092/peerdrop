@@ -343,20 +343,28 @@ impl Nearby {
     /// The one peer here that shows a code in `slot`. If two do, one of them
     /// may be after the code, so it is neither.
     pub async fn find_slot(&self, slot: u16, within: Duration) -> Result<Link, Error> {
-        let mut found = BTreeMap::new();
-        let first = self.watch_slots(&mut found, Some(slot));
-        n0_future::time::timeout(within, first)
-            .await
-            .map_err(|_| Error::Timeout)?;
-        let others = self.watch_slots(&mut found, None);
-        let _ = n0_future::time::timeout(OTHERS, others).await;
-        found.retain(|_, (shown, _)| *shown == slot);
-        match (found.pop_first(), found.is_empty()) {
-            (Some((_, (_, link))), true) => Ok(link),
-            (None, _) => Err(Error::Timeout),
-            _ => {
-                let two = "two devices show a code with this number; make a new code";
-                Err(Error::Invalid(two.into()))
+        let started = n0_future::time::Instant::now();
+        loop {
+            let mut found = BTreeMap::new();
+            let first = self.watch_slots(&mut found, Some(slot));
+            n0_future::time::timeout(within.saturating_sub(started.elapsed()), first)
+                .await
+                .map_err(|_| Error::Timeout)?;
+            if found.is_empty() {
+                return Err(Error::Timeout); // The watch ended for good.
+            }
+            let others = self.watch_slots(&mut found, None);
+            let _ = n0_future::time::timeout(OTHERS, others).await;
+            found.retain(|_, (shown, _)| *shown == slot);
+            match (found.pop_first(), found.is_empty()) {
+                (Some((_, (_, link))), true) => return Ok(link),
+                // It left, or a refresh just emptied the list. A zero timeout still polls.
+                (None, _) if started.elapsed() < within => continue,
+                (None, _) => return Err(Error::Timeout),
+                _ => {
+                    let two = "two devices show a code with this number; make a new code";
+                    return Err(Error::Invalid(two.into()));
+                }
             }
         }
     }
@@ -367,6 +375,8 @@ impl Nearby {
         found: &mut BTreeMap<EndpointId, (u16, Link)>,
         wanted: Option<u16>,
     ) {
+        // A new watch reports departures only for peers it has shown.
+        found.clear();
         let (mdns, mut round) = self.shared.mdns();
         let mut events = mdns.subscribe().await;
         drop(mdns);
@@ -378,6 +388,7 @@ impl Nearby {
                     return;
                 }
                 round = next;
+                found.clear();
                 events = mdns.subscribe().await;
                 continue;
             };
@@ -403,7 +414,9 @@ impl Nearby {
     }
 
     /// Who is here now, and who comes and goes, until the next
-    /// [`refresh`](Self::refresh).
+    /// [`refresh`](Self::refresh). Read it as slowly as you like: of what you
+    /// have not read, only the newest for each peer is kept, and nothing for one
+    /// that came and left.
     pub async fn watch(&self) -> BoxStream<Sighting> {
         let events = self.shared.mdns().0.subscribe().await;
         Box::pin(events.map(sighting))
@@ -776,6 +789,57 @@ mod tests {
         assert_eq!(rev_in(&details("ab", Some(417), None)), Some("ab"));
         assert_eq!(slot_in(&details("ab", None, None)), None);
         assert_eq!(slot_in("slot=x"), None);
+    }
+
+    #[tokio::test]
+    async fn a_new_slot_watch_forgets_a_peer_that_left_before_its_first_read() {
+        let builder = Endpoint::builder(iroh::endpoint::presets::Minimal);
+        let builder = builder.relay_mode(iroh::RelayMode::Disabled);
+        let endpoint = crate::lan::hold(builder, 0).unwrap().bind().await.unwrap();
+        let nearby = Nearby::attach(&endpoint, false).unwrap();
+        let gone = iroh::SecretKey::generate().public();
+        let mut found = BTreeMap::from([(gone, (417, Link::new(gone.to_string(), Mode::Push)))]);
+        // The second watch in find_slot never saw this peer, so it sends no expiry.
+        let others = nearby.watch_slots(&mut found, None);
+        let _ = n0_future::time::timeout(Duration::from_millis(50), others).await;
+        assert!(!found.contains_key(&gone));
+        endpoint.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_refresh_late_in_a_slot_search_does_not_end_it() {
+        let builder = Endpoint::builder(iroh::endpoint::presets::Minimal);
+        let builder = builder.relay_mode(iroh::RelayMode::Disabled);
+        let endpoint = crate::lan::hold(builder, 0).unwrap().bind().await.unwrap();
+        let nearby = Nearby::attach(&endpoint, false).unwrap();
+        let id = iroh::SecretKey::generate().public();
+        let mut data = EndpointData::default();
+        data.set_user_data(Some("v=2 slot=417".parse().unwrap()));
+        let seen = Some(EndpointInfo::from_parts(id, data));
+        tokio::time::pause();
+        let show = |peers| lock(&nearby.shared.now).mdns = MdnsAddressLookup::showing(peers);
+        show(vec![seen.clone(), seen.clone()]);
+        let refresh = async {
+            tokio::time::sleep(OTHERS * 3 / 4).await;
+            // Nobody is seen yet in what is left of the check for others.
+            show(vec![None, seen.clone(), seen.clone()]);
+            lock(&nearby.shared.now).round += 1;
+        };
+        let search = nearby.find_slot(417, Duration::from_secs(30));
+        let (found, ()) = tokio::join!(search, refresh);
+        assert_eq!(found.unwrap().peer, id.to_string());
+
+        // The peer leaves during the check for others and returns after the deadline.
+        show(vec![seen.clone(), None, seen.clone(), seen]);
+        let search = nearby.find_slot(417, OTHERS / 2);
+        let late_poll = async {
+            tokio::time::sleep(OTHERS / 2).await;
+            // Resume between timer ticks, when a zero timeout can let a ready peer through.
+            tokio::time::advance(OTHERS + Duration::from_micros(500)).await;
+        };
+        let (late, ()) = tokio::join!(search, late_poll);
+        assert!(matches!(late, Err(Error::Timeout)));
+        endpoint.close().await;
     }
 
     #[test]

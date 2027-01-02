@@ -862,6 +862,9 @@ name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
+dependencies = [
+ "serde_core",
+]
 
 [[package]]
 name = "derive_more"
@@ -1567,6 +1570,8 @@ dependencies = [
  "hyper",
  "hyper-util",
  "rustls",
+ "rustls-native-certs",
+ "rustls-platform-verifier",
  "tokio",
  "tokio-rustls",
  "tower-service",
@@ -1798,6 +1803,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf64c2edc8226891a71f127587a2861b132d2b942310843814d5001d99a1d307"
 dependencies = [
  "smallvec",
+]
+
+[[package]]
+name = "instant-acme"
+version = "0.8.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6960de33c1f8e1e4915a6fdf070c5c31d3befda6524a8f518b6e9a478e2f76e"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "bytes",
+ "http",
+ "http-body",
+ "http-body-util",
+ "httpdate",
+ "hyper-rustls",
+ "rcgen",
+ "ring",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.27",
+ "time",
+ "tokio",
+ "x509-parser",
 ]
 
 [[package]]
@@ -2990,9 +3020,11 @@ dependencies = [
  "hpke",
  "http",
  "http-body-util",
+ "httpdate",
  "hyper",
  "hyper-util",
  "icu_normalizer",
+ "instant-acme",
  "iroh",
  "iroh-base",
  "iroh-mainline-address-lookup",
@@ -3023,6 +3055,7 @@ dependencies = [
  "tokio-stream",
  "tracing",
  "windows-sys 0.101.0",
+ "x509-parser",
  "zeroize",
  "zstd",
 ]

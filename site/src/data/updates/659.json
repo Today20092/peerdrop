@@ -1,0 +1,10 @@
+{
+  "date": "2027-01-02",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "A device that left also leaves a busy app's list",
+      "detail": "An app that is slow to read the list of nearby devices could keep showing one that had left. It now always ends up with the devices that are really there. For apps built with the Rust library."
+    }
+  ]
+}

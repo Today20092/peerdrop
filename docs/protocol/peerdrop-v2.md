@@ -128,7 +128,7 @@ Every wait needs an end. These are separate clocks; one does not reset another.
 
 Sending or receiving more bytes of the same file counts as a change. One clock covers all items in the transfer. A `progress` message alone does not restart it.
 
-A data stream can open long before its header is there: QUIC opens it when a later stream arrives, and sends a lost header again only after growing waits. A receiver that stops the stream too early loses a file that was still on its way.
+A data stream can open long before its header is there: QUIC opens it when a later stream arrives, and sends a lost header again only after growing waits. A receiver that stops the stream too early loses a file that was still on its way. A header that is late stops only its own stream, not the transfer.
 
 After the data deadline, a receiver settles the items that wait as `"not_received"` and sends `complete`.
 

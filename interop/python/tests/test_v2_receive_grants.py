@@ -100,6 +100,24 @@ def sticks(monkeypatch, name="big.bin"):
     return reached, go
 
 
+async def reaches(what, sending, done=None):
+    """Wait for the push itself or a step along the way. A lost connection is a result of push."""
+    deadline = asyncio.timeout(20)
+    try:
+        async with deadline:
+            if done is None:
+                await sending
+                return
+            while not done():
+                if sending.done():
+                    pytest.fail(f"push ended before {what}: {sending.result()}")
+                await asyncio.sleep(0.01)
+    except TimeoutError:
+        if not deadline.expired():
+            raise
+        pytest.fail(f"waited 20 s for {what}")
+
+
 def not_local(monkeypatch):
     monkeypatch.setattr(route, "kind", lambda address, is_ip: "other_direct")
 
@@ -415,21 +433,34 @@ def test_a_record_that_cannot_be_written_costs_no_use(tmp_path, monkeypatch):
     run(go())
 
 
+def test_waiting_for_the_end_cancels_a_stalled_push(monkeypatch):
+    async def go():
+        sending = asyncio.create_task(asyncio.Event().wait())
+        timeout = asyncio.timeout
+        monkeypatch.setattr(asyncio, "timeout", lambda _: timeout(0))
+        with pytest.raises(pytest.fail.Exception, match="waited 20 s for the end"):
+            await reaches("the end", sending)
+        assert sending.cancelled()
+
+    run(go())
+
+
 def test_a_persons_yes_ends_the_grant_for_that_delivery(tmp_path, monkeypatch):
     async def go():
         async with granted(tmp_path) as (host, guest):
             reached, more = sticks(monkeypatch)
             files = [source(tmp_path), source(tmp_path, "big.bin", os.urandom(2_000_000))]
             sending = asyncio.create_task(push(guest.peer, host.link, files, delivery="d1"))
-            await asyncio.wait_for(reached.wait(), 20)
+            await reaches("the middle of big.bin", sending, reached.is_set)
             host.grants.pause()
-            await asyncio.wait_for(sending, 20)
+            await reaches("the end of the paused delivery", sending)
             # The person takes nothing of the rest but says yes: a file fails, as it hangs again.
             second = asyncio.create_task(push(guest.peer, host.link, files, delivery="d1"))
-            await until(lambda: host.asked)
-            await until(lambda: len(list(host.home.glob("in/**/*.part"))) == 1)
+            await reaches("the question to the person", second, lambda: host.asked)
+            parts = host.home.glob
+            await reaches("one unfinished file", second, lambda: len(list(parts("in/**/*.part"))) == 1)
             host.peer.cancel()
-            await asyncio.wait_for(second, 20)
+            await reaches("the end of the cancelled delivery", second)
             host.peer.cancelled.clear()
             more.set()
             host.grants.pause(False)

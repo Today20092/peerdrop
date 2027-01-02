@@ -41,9 +41,14 @@ pub enum Tls {
     /// With a certificate that Let's Encrypt gives for the name.
     /// Keep polling the associated ACME state for issuance and renewal.
     Acme(tokio_rustls_acme::AcmeAcceptor, Arc<rustls::ServerConfig>),
+    /// With a certificate for a bare IPv4 address, from
+    /// [`AddressCertificate::tls`](super::certificate::AddressCertificate::tls).
+    #[cfg(feature = "unstable-relay-certificate")]
+    Address(super::certificate::AddressTls),
 }
 
-fn server_config() -> rustls::ConfigBuilder<rustls::ServerConfig, rustls::WantsVerifier> {
+pub(super) fn server_config() -> rustls::ConfigBuilder<rustls::ServerConfig, rustls::WantsVerifier>
+{
     rustls::ServerConfig::builder_with_provider(default_provider())
         .with_safe_default_protocol_versions()
         .expect("the provider has the default versions")
@@ -79,6 +84,8 @@ impl Tls {
             Self::None => None,
             Self::Files(acceptor) => Some(acceptor.config().as_ref().clone()),
             Self::Acme(_, config) => Some(config.as_ref().clone()),
+            #[cfg(feature = "unstable-relay-certificate")]
+            Self::Address(tls) => Some(tls.config()),
         }
     }
 
@@ -95,6 +102,8 @@ impl Tls {
                 let stream = start.into_stream(config.clone()).await.ok()?;
                 Some(MaybeTlsStream::Tls(stream))
             }
+            #[cfg(feature = "unstable-relay-certificate")]
+            Self::Address(tls) => tls.accept(stream).await,
         }
     }
 }

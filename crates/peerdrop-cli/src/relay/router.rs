@@ -3,6 +3,7 @@
 //! device that asks for its address needs exactly one.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::sync::Arc;
 use std::time::Duration;
 
 use igd_next::aio::Gateway;
@@ -42,6 +43,8 @@ pub struct Route {
     /// The addresses that igd-next trusts besides those it trusts anyway:
     /// none, but loopback in tests.
     trusted: Vec<IpAddr>,
+    /// Removing a rejected rule renumbers the entries being read for the other port.
+    entries: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Route {
@@ -59,6 +62,7 @@ impl Route {
             router,
             here: socket.local_addr().ok()?.ip(),
             trusted: Vec::new(),
+            entries: Arc::default(),
         })
     }
 
@@ -97,6 +101,7 @@ impl Route {
             }
             let opened = opened.insert(Opened {
                 gateway,
+                entries: self.entries.clone(),
                 protocol,
                 outside,
                 here: (self.here, inside).into(),
@@ -133,6 +138,7 @@ enum Holder {
 /// An outside port that leads here.
 pub struct Opened {
     gateway: Gateway<Tokio>,
+    entries: Arc<tokio::sync::Mutex<()>>,
     protocol: PortMappingProtocol,
     outside: u16,
     here: SocketAddr,
@@ -192,10 +198,15 @@ impl Opened {
     }
 
     async fn hold(&mut self) -> Result<(), Why> {
+        let entries = self.entries.clone().lock_owned().await;
         let new = match self.holder(false).await? {
             Holder::Other | Holder::Renamed(_) => return Err(Why::Taken),
             Holder::Us(0) => return Ok(()),
-            Holder::Us(_) => false,
+            Holder::Us(_) => {
+                // Renewing an existing rule cannot remove it.
+                drop(entries);
+                false
+            }
             Holder::Nobody => true,
         };
         self.made |= new;
@@ -239,12 +250,22 @@ impl Opened {
         held.unwrap_or(Err(Why::Closed))
     }
 
+    /// The address that the router has outside now.
+    pub async fn outside_address(&self) -> Option<Ipv4Addr> {
+        let asked = tokio::time::timeout(ANSWER, self.gateway.get_external_ip()).await;
+        match asked.ok()?.ok()? {
+            IpAddr::V4(ip) => Some(ip),
+            IpAddr::V6(_) => None,
+        }
+    }
+
     /// Removes the entry if this run made it and it still leads here.
     pub async fn close(mut self) {
         if !self.made || !self.still_here() {
             return;
         }
         let _ = tokio::time::timeout(ANSWER, async {
+            let _entries = self.entries.clone().lock_owned().await;
             if let Ok(Holder::Us(_)) = self.holder(false).await {
                 let _ = self.gateway.remove_port(self.protocol, self.outside).await;
             }
@@ -254,7 +275,7 @@ impl Opened {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     #![allow(clippy::unwrap_used)]
 
     use std::sync::{Arc, Mutex};
@@ -263,7 +284,9 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
 
-    use super::super::{Mapping, any_port, keep, map_port, outside_port, renew_ports};
+    use super::super::{
+        CLOSING, Mapping, any_port, close, keep, map_port, outside_port, renew_ports,
+    };
     use super::*;
 
     const HERE: Ipv4Addr = Ipv4Addr::LOCALHOST;
@@ -271,7 +294,7 @@ mod tests {
 
     /// What a router holds for one outside port.
     #[derive(Debug, Clone, PartialEq)]
-    struct Entry {
+    pub(in crate::relay) struct Entry {
         protocol: String,
         outside: String,
         to: (String, String),
@@ -308,11 +331,13 @@ mod tests {
         wait_for_both: Option<Arc<tokio::sync::Barrier>>,
         tells_entries: bool,
         changes: Vec<&'static str>,
+        /// Keeps the entry of this protocol: says so, or never answers.
+        clings: Option<(&'static str, bool)>,
     }
 
     /// A router on this computer.
     #[derive(Clone)]
-    struct Fake {
+    pub(in crate::relay) struct Fake {
         told: Arc<Mutex<Told>>,
         ssdp: SocketAddr,
     }
@@ -323,7 +348,7 @@ mod tests {
     }
 
     impl Fake {
-        async fn new(entries: Vec<Entry>) -> Self {
+        pub(in crate::relay) async fn new(entries: Vec<Entry>) -> Self {
             Self::answering_from(HERE, entries).await.unwrap()
         }
 
@@ -345,6 +370,7 @@ mod tests {
                     wait_for_both: None,
                     tells_entries: true,
                     changes: Vec::new(),
+                    clings: None,
                 })),
                 ssdp: ssdp.local_addr().unwrap(),
             };
@@ -387,6 +413,12 @@ mod tests {
                 if let Some(wait) = wait {
                     wait.wait().await;
                 }
+            }
+            let clings = self.told.lock().unwrap().clings;
+            if asked.contains("#DeletePortMapping")
+                && clings.is_some_and(|(kind, says)| !says && field(&asked, "NewProtocol") == kind)
+            {
+                return std::future::pending().await;
             }
             let answer = self.answer(&asked);
             let answer = format!(
@@ -490,6 +522,8 @@ mod tests {
                     }
                     Ok(("AddPortMapping", String::new()))
                 }
+            } else if told.clings.is_some_and(|(kind, _)| kind == wanted.protocol) {
+                Err(501)
             } else {
                 told.changes.push("delete");
                 told.entries.remove(place.unwrap());
@@ -505,19 +539,32 @@ mod tests {
             format!("<s:Envelope xmlns:s=\"s\" xmlns:u=\"u\"><s:Body>{body}</s:Body></s:Envelope>")
         }
 
-        fn route(&self) -> Route {
+        /// It has another address outside from now on.
+        pub(in crate::relay) fn moves_to(&self, ip: &'static str) {
+            self.told.lock().unwrap().ip = ip;
+        }
+
+        pub(in crate::relay) fn route(&self) -> Route {
             Route {
                 router: self.ssdp,
                 here: HERE.into(),
                 trusted: vec![HERE.into()],
+                entries: Arc::default(),
             }
         }
 
-        fn entries(&self) -> Vec<Entry> {
+        pub(in crate::relay) fn entries(&self) -> Vec<Entry> {
             self.told.lock().unwrap().entries.clone()
         }
 
-        fn changes(&self) -> Vec<&'static str> {
+        /// The port here that the entry for `protocol` leads to.
+        pub(in crate::relay) fn inside(&self, protocol: &str) -> Option<u16> {
+            let entries = self.entries();
+            let entry = entries.iter().find(|e| e.protocol == protocol)?;
+            Some(entry.to.1.parse().unwrap())
+        }
+
+        pub(in crate::relay) fn changes(&self) -> Vec<&'static str> {
             std::mem::take(&mut self.told.lock().unwrap().changes)
         }
     }
@@ -547,18 +594,68 @@ mod tests {
     #[tokio::test]
     async fn both_renewals_share_one_wait() {
         let fake = Fake::new(vec![]).await;
-        let (tcp, _) = fake.route().open(TCP, 443, 7443).await.unwrap();
-        let (udp, _) = fake.route().open(UDP, 7842, 7842).await.unwrap();
+        let route = fake.route();
+        let (tcp, _) = route.open(TCP, 443, 7443).await.unwrap();
+        let (udp, _) = route.open(UDP, 7842, 7842).await.unwrap();
         fake.told.lock().unwrap().wait_for_both = Some(Arc::new(tokio::sync::Barrier::new(2)));
         let (mut mapped, mut discovers) = ("lost", "not_mapped");
         renew_ports(
-            &mut Some(Mapping::Chosen(tcp)),
-            &mut Some(Mapping::Chosen(udp)),
+            &mut Some(Mapping::Chosen(tcp.into())),
+            &mut Some(Mapping::Chosen(udp.into())),
             &mut mapped,
             &mut discovers,
         )
         .await;
         assert_eq!((mapped, discovers), ("router", "listening"));
+    }
+
+    #[tokio::test]
+    async fn both_opens_can_roll_back_at_once() {
+        let fake = Fake::new(vec![]).await;
+        let route = fake.route();
+        let (tcp, _) = route.open(TCP, 443, 7443).await.unwrap();
+        let (udp, _) = route.open(UDP, 7842, 7842).await.unwrap();
+        // Route::open calls close directly on a failed read, outside the relay's close.
+        tokio::join!(tcp.close(), udp.close());
+        assert!(fake.entries().is_empty());
+    }
+
+    #[tokio::test]
+    async fn rejected_rules_are_removed_before_the_next_is_added() {
+        let fake = Fake::new(vec![]).await;
+        let route = fake.route();
+        let (mut tcp, _) = route.open(TCP, 443, 7443).await.unwrap();
+        let (mut udp, _) = route.open(UDP, 7842, 7842).await.unwrap();
+        // After a reset the router forgets both rules and replaces their names.
+        {
+            let mut told = fake.told.lock().unwrap();
+            told.entries.clear();
+            told.changes.clear();
+            told.keeps = |entry| entry.name = "UPnP".into();
+        }
+        let (a, b) = tokio::join!(tcp.renew(), udp.renew());
+        assert_eq!((a, b), (Err(Why::Taken), Err(Why::Taken)));
+        assert_eq!(fake.changes(), ["add", "delete", "add", "delete"]);
+        assert!(fake.entries().is_empty());
+
+        let (a, b) = tokio::join!(route.open(TCP, 443, 7443), route.open(UDP, 7842, 7842));
+        assert_eq!((a.err(), b.err()), (Some(Why::Taken), Some(Why::Taken)));
+        assert_eq!(fake.changes(), ["add", "delete", "add", "delete"]);
+        assert!(fake.entries().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_entry_that_stays_does_not_keep_the_other_one() {
+        for says in [true, false] {
+            let fake = Fake::new(vec![]).await;
+            let (tcp, _) = fake.route().open(TCP, 443, 7443).await.unwrap();
+            let (udp, _) = fake.route().open(UDP, 7842, 7842).await.unwrap();
+            fake.told.lock().unwrap().clings = Some(("TCP", says));
+            let start = std::time::Instant::now();
+            close([Mapping::Chosen(tcp.into()), Mapping::Chosen(udp.into())]).await;
+            assert!(start.elapsed() < CLOSING + Duration::from_secs(1));
+            assert!(fake.inside("TCP").is_some() && fake.inside("UDP").is_none());
+        }
     }
 
     #[tokio::test]
@@ -755,7 +852,7 @@ mod tests {
         // It got the port while the relay ran.
         let fake = Fake::new(vec![]).await;
         let (opened, _) = fake.route().open(TCP, 443, 7443).await.unwrap();
-        let mut mapping = Some(Mapping::Chosen(opened));
+        let mut mapping = Some(Mapping::Chosen(opened.into()));
         assert_eq!(keep(&mut mapping, "router", "lost").await, "router");
         fake.told.lock().unwrap().tells_entries = false;
         assert_eq!(keep(&mut mapping, "router", "lost").await, "lost");

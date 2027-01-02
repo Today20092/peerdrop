@@ -671,7 +671,8 @@ peerdrop relay install
 | --- | --- | --- |
 | A domain name that leads to this machine | `--name NAME` | Every device and browser. Let's Encrypt gives the certificate, and for that the name's port 443 must arrive at the relay |
 | A name and your own certificate | `--name NAME --cert FILE --cert-key FILE` | Every device that trusts the certificate. Any port. The relay reads the files when it starts, so restart it after you renew them |
-| Only an IPv4 address | `--address IPV4 --cert FILE --cert-key FILE` | Your own devices, with `--relay` and `--ca` ([above](#use-only-your-own-servers)) |
+| Only a public IPv4 address | `--address IPV4 --publish-address` | Every device and browser. Let's Encrypt gives the certificate. [Read this first](#a-certificate-without-a-domain): the address stays in a public log for good |
+| An IPv4 address and your own certificate | `--address IPV4 --cert FILE --cert-key FILE` | Your own devices, with `--relay` and `--ca` ([above](#use-only-your-own-servers)) |
 | Nothing | `--address IPV4 --insecure-http` | Tests. Everyone on the way can see which devices talk |
 
 The relay listens on all IPv4 interfaces on port 7443 by default. `--bind` chooses the interface address and `--port` chooses the port. For a test confined to this machine, use `--address 127.0.0.1 --bind 127.0.0.1` with a certificate for that address. `--address` alone sets the address that clients use and leaves the listener open on all IPv4 interfaces by default.
@@ -780,6 +781,47 @@ The full link names the current relay first and one other volunteer if available
 If a relay dies during a transfer, the next attempt goes on over the other relay of the link, from what arrived. In tests on one computer that took about 6 seconds for a relay that stopped and about 8 for one that went silent. After `connection_lost` or `no_route`, use `peerdrop retry ID` to continue the same delivery. The original link can reach the other relay if the receiver moved there. An older link or a QR code may name only the lost relay. [Measurements](benchmarks/relay-candidates.md).
 
 **What a relay sees.** Which device ids connect, from which IP addresses, when and how many bytes. It never sees file names or content: those are encrypted between the two devices. A relay that misbehaves can drop or delay traffic, and nothing more. The relay's own key is in `relay/key` of the home: a secret.
+
+### A certificate without a domain
+
+Let's Encrypt also gives free certificates for a bare IPv4 address:
+
+```sh
+peerdrop relay run --address IPV4 --publish-address --save
+```
+
+**What you agree to with `--publish-address`.** Give `--address IPV4` on the same command line. Without new or saved approval, the command sends nothing, opens no port and shows you this first:
+
+- Your address stays in a public log for good. Nobody can remove it. Anyone can see that it had a certificate, and when.
+- If your address changes later at this router, each new one is published for good too.
+- TCP port 443 of your router opens to the internet, and UDP port 7842 unless you add `--no-address-discovery`.
+- You accept [Let's Encrypt's terms](https://letsencrypt.org/repository/).
+
+Only the person whose address it is can agree. An agent or a script asks them first and never adds the option by itself. `--save` keeps the yes for this address. If you type another one, it needs a new yes. A yes with `--acme-staging` does not count for the real service. To test, give `--acme-staging` every time you give `--publish-address`, even if you saved it earlier. Without it, fresh approval selects the real service.
+
+**What it needs.** Port 443 of the address has to arrive at the relay, as Let's Encrypt connects to it to check the address. If the router reports another public address than the one you typed, the command ends with `other_address` and publishes nothing.
+
+**Renewal.** The certificate lasts about six days. The relay renews it when Let's Encrypt advises it, or else after half of the time. Open connections go on. If a renewal fails, the old certificate works until it ends, and the relay tries again after 1, 2, 4 and then every 6 hours, or later if Let's Encrypt says so. If Let's Encrypt cannot be reached, it tries again after 5 minutes. The wait also counts after a restart. If the very first certificate fails, the command closes its ports and ends with `certificate_failed`, a `problem` and `retry_in_s`. A `problem` is one of these:
+
+| Problem | Meaning |
+| --- | --- |
+| `not_proven` | Let's Encrypt did not reach the relay at port 443. Check the rule in the router |
+| `unreachable` | Let's Encrypt did not answer |
+| `rate_limited` | Too many certificates or failed attempts for this address |
+| `refused` | Let's Encrypt refused for another reason |
+| `storage` | The files in `relay/address-acme` of the home could not be read or written |
+
+`certificate` in `relay status` has the `state` (`valid`, `renewal_failed` or `missing`), `expires_in_s`, `problem`, `retry_in_s` and `address_changes`. It never names the address.
+
+If the data cap is already used up, the relay waits until the next period before requesting a certificate or reporting `ready` or `moved`. Meanwhile, `relay status` shows `carries` as false and `cap_left` as zero.
+
+**When your address changes.** The relay asks the router every half hour. If the router has a new address, the relay gets a certificate for it and starts again inside the program. **That ends the transfers that run through it.** It then prints a `moved` line with the new `url`, which every device needs in place of the old one. With `--no-port-mapping`, or if the router does not tell its address, the relay cannot notice a change: it asks no other service.
+
+**When you take the computer elsewhere.** Approval counts for one place, which the relay recognises by the hardware address of the router. If the router changes or cannot be recognised, the relay stops with `new_yes_needed`. **A place whose router cannot be recognised cannot use this option**, for example one with two routers that share an address. Bring your own certificate there with `--cert`. To approve a new place, give its address with `--address IPV4 --publish-address`.
+
+The account key, the certificate and its key are secrets. They are in `relay/address-acme` of the home, readable by you alone. This part has been tried only with a certificate server on one computer, not yet with Let's Encrypt or a real router.
+
+For small limits, for example 5 Mbit/s each way and 20 GB a month, add `--total-rate 1250000 --cap 20000000000 --cap-period month`. The relay counts in and out together.
 
 ## Pause or cancel
 

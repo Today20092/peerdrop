@@ -812,7 +812,7 @@ def test_hold_model(tmp_path, monkeypatch):
     run_state_machine_as_test(HolderMachine, settings=TRIALS)
 
 
-@pytest.mark.skipif("HOLD_MODEL_SEED" not in os.environ, reason="nightly long random search")
+@pytest.mark.skipif("HOLD_MODEL_SEED" not in os.environ, reason="weekly long random search")
 def test_hold_model_long(tmp_path, monkeypatch):
     """Rounds with the seeds from HOLD_MODEL_SEED up, for HOLD_MODEL_SECONDS (one round without it).
     It ends by itself, so that a timeout is a failure."""

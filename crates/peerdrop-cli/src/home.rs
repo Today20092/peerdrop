@@ -886,7 +886,7 @@ fn read<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
 }
 
 /// Replaces a file in one step, so a reader never sees half of it.
-fn replace(path: &Path, value: &impl Serialize) -> Result<()> {
+pub fn replace(path: &Path, value: &impl Serialize) -> Result<()> {
     replace_with(path, &serde_json::to_vec(value).map_err(io::Error::from)?)
 }
 

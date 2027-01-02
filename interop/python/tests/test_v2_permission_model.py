@@ -397,7 +397,7 @@ def test_another_process_revokes(tmp_path, push):
         machine.teardown()
 
 
-@pytest.mark.skipif("PERMISSION_MODEL_SEED" not in os.environ, reason="nightly long random search")
+@pytest.mark.skipif("PERMISSION_MODEL_SEED" not in os.environ, reason="weekly long random search")
 def test_permission_model_long(tmp_path):
     class Long(PermissionMachine):
         pass

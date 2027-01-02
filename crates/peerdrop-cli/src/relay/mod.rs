@@ -2,6 +2,7 @@
 //! for anybody, within limits that the owner sets. It is iroh's relay, with a
 //! total rate, a data cap and the list of volunteer relays (§11.8) on top.
 
+mod address;
 pub(crate) mod list;
 mod router;
 
@@ -21,6 +22,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio_rustls_acme::caches::DirCache;
 
+use self::address::{Around, Own};
 use self::list::{Book, Clock, World, system_clock};
 use self::router::{Route, Why};
 use crate::home::Home;
@@ -39,6 +41,9 @@ const MAPPING: Duration = Duration::from_secs(8);
 const RENEW_EVERY: u64 = router::LEASE as u64 / 2;
 /// How often the running relay writes down what it carried, in seconds.
 const NOTE_EVERY: u64 = 5;
+/// How long the router has to take out all entries of a relay that stops. With
+/// a renewal that runs just then, it fits in the wait of `relay stop`.
+const CLOSING: Duration = Duration::from_millis(5500);
 /// A note older than this is of a relay that no longer runs, in seconds.
 const STALE: u64 = 30;
 pub(crate) const BUILT_IN_SEED: &str = include_str!("seed.json");
@@ -110,10 +115,17 @@ pub struct Settings {
     /// arrive here
     #[arg(long, value_name = "NAME", conflicts_with = "address")]
     pub name: Option<String>,
-    /// Serve by IPv4 address instead of a name, for your own devices with
-    /// `--relay` and `--ca`. Such a relay is never announced
+    /// Serve by IPv4 address instead of a name. Bring a certificate with
+    /// --cert, or let Let's Encrypt give one with --publish-address. Devices
+    /// use it with `--relay`. Such a relay is never announced
     #[arg(long, value_name = "IPV4")]
     pub address: Option<String>,
+    /// Agree that Let's Encrypt gives a certificate for --address. That puts the
+    /// address in a public log for good, and a later one of this place too. It
+    /// needs the address's TCP port 443 to arrive here. Only the person whose
+    /// address it is can agree: an agent must ask them first
+    #[arg(long, requires = "address", conflicts_with_all = ["name", "cert", "insecure_http"])]
+    pub publish_address: bool,
     /// The certificate chain in PEM, if you bring your own. Restart the relay
     /// after you renew it
     #[arg(long, value_name = "FILE", requires = "cert_key")]
@@ -216,8 +228,15 @@ fn limit(text: &str) -> std::result::Result<u64, String> {
 
 impl Settings {
     /// These, with `saved` for what was not given.
-    fn over(self, saved: Self) -> Self {
+    fn over(self, mut saved: Self) -> Self {
+        if self.publish_address {
+            // It replaces a saved certificate or plain HTTP.
+            (saved.cert, saved.cert_key, saved.insecure_http) = (None, None, false);
+        }
+        // A yes counts for the address that the person read.
+        let same = self.name.is_none() && (self.address.is_none() || self.address == saved.address);
         Self {
+            publish_address: self.publish_address || (saved.publish_address && same),
             // A name replaces a saved address, and the other way round.
             name: self
                 .name
@@ -230,7 +249,8 @@ impl Settings {
             cert: self.cert.or(saved.cert),
             cert_key: self.cert_key.or(saved.cert_key),
             insecure_http: self.insecure_http || saved.insecure_http,
-            acme_staging: self.acme_staging || saved.acme_staging,
+            // A yes is for the service that this command names.
+            acme_staging: self.acme_staging || (saved.acme_staging && !self.publish_address),
             port: self.port.or(saved.port),
             public_port: self.public_port.or(saved.public_port),
             bind: self.bind.or(saved.bind),
@@ -286,6 +306,8 @@ enum Reach {
     Named(String),
     /// An address, and the owner's certificate.
     Address(Ipv4Addr),
+    /// An address, and a certificate from Let's Encrypt.
+    AddressAcme(Ipv4Addr),
     /// No TLS, by name or address.
     Plain(String),
 }
@@ -296,8 +318,14 @@ impl Reach {
             Self::Acme(_) => "name_lets_encrypt",
             Self::Named(_) => "name_own_certificate",
             Self::Address(_) => "address",
+            Self::AddressAcme(_) => "address_lets_encrypt",
             Self::Plain(_) => "plain_http",
         }
+    }
+
+    /// The outside port that the check of Let's Encrypt needs.
+    fn fixed_port(&self) -> Option<u16> {
+        matches!(self, Self::Acme(_) | Self::AddressAcme(_)).then_some(443)
     }
 
     /// Whether an entry of §11.8 may name this relay.
@@ -308,7 +336,7 @@ impl Reach {
     fn url(&self, port: u16) -> String {
         let (scheme, host, usual) = match self {
             Self::Acme(name) | Self::Named(name) => ("https", name.clone(), 443),
-            Self::Address(ip) => ("https", ip.to_string(), 443),
+            Self::Address(ip) | Self::AddressAcme(ip) => ("https", ip.to_string(), 443),
             Self::Plain(host) => ("http", host.clone(), 80),
         };
         if port == usual {
@@ -360,15 +388,21 @@ fn reach(settings: &Settings) -> Result<Reach> {
         (Some(name), _, false, Some(_)) => Reach::Named(name.clone()),
         (Some(name), _, false, None) => Reach::Acme(name.clone()),
         (None, Some(ip), false, Some(_)) => Reach::Address(ip),
-        (None, Some(_), false, None) => {
-            return Err(usage(
-                "a relay by address needs --cert and --cert-key, or --insecure-http",
-            ));
+        (None, Some(ip), false, None) if !list::public(ip.into()) => {
+            return Err(usage(format!(
+                "Let's Encrypt gives no certificate for {ip}, as it is no public address. Bring \
+                 one with --cert and --cert-key, or use --insecure-http for tests"
+            )));
         }
+        (None, Some(ip), false, None) if !settings.publish_address => {
+            return Err(address::question(ip, settings.acme_staging));
+        }
+        (None, Some(ip), false, None) => Reach::AddressAcme(ip),
         (None, None, ..) => {
             return Err(usage(
                 "say how the relay is reached: --name NAME (a domain name that leads here), or \
-                 --address IPV4 with --cert and --cert-key for your own devices",
+                 --address IPV4, with --cert and --cert-key or with a certificate from Let's \
+                 Encrypt",
             ));
         }
     };
@@ -395,9 +429,9 @@ fn reach(settings: &Settings) -> Result<Reach> {
             ));
         }
     }
-    if matches!(reach, Reach::Acme(_)) && settings.public_port.is_some_and(|port| port != 443) {
+    if reach.fixed_port().is_some() && settings.public_port.is_some_and(|port| port != 443) {
         return Err(usage(
-            "Let's Encrypt checks the name on port 443. Leave --public-port out, or bring a \
+            "Let's Encrypt checks the relay on port 443. Leave --public-port out, or bring a \
              certificate with --cert and --cert-key",
         ));
     }
@@ -495,6 +529,13 @@ impl Files {
         }
         let _ = std::fs::remove_file(self.0.join("stop"));
         Ok((true, false))
+    }
+
+    /// Waits until `relay stop` or `relay install` asks.
+    async fn asked_to_stop(&self) {
+        while std::fs::remove_file(self.0.join("stop")).is_err() {
+            tokio::time::sleep(crate::home::POLL).await;
+        }
     }
 
     fn note(&self) -> Option<Value> {
@@ -614,9 +655,9 @@ fn limits_shown(limits: Chosen) -> Value {
 
 /// A port that the router sends here.
 enum Mapping {
-    Chosen(router::Opened),
+    Chosen(Box<router::Opened>),
     /// Any port the router gave. This keeps it, until it is dropped.
-    Any(#[expect(dead_code, reason = "dropping it ends the mapping")] portmapper::Client),
+    Any(portmapper::Client),
 }
 
 /// Renews a mapping, and says how it is then: `kept`, `lost`, or taken by
@@ -663,6 +704,15 @@ async fn renew_ports(
 }
 
 impl Mapping {
+    /// The address that the router has outside now, if it says so.
+    async fn outside(&self) -> Option<Ipv4Addr> {
+        let ip = match self {
+            Self::Chosen(opened) => opened.outside_address().await?,
+            Self::Any(client) => *client.watch_external_address().borrow().as_ref()?.ip(),
+        };
+        list::public(ip.into()).then_some(ip)
+    }
+
     async fn close(self) {
         if let Self::Chosen(opened) = self {
             opened.close().await;
@@ -691,7 +741,10 @@ async fn map_port(
         if let Some(route) = route {
             match route.open(protocol, outside, port).await {
                 Ok((opened, ip)) => {
-                    return Ok((Mapping::Chosen(opened), SocketAddrV4::new(ip, outside)));
+                    return Ok((
+                        Mapping::Chosen(opened.into()),
+                        SocketAddrV4::new(ip, outside),
+                    ));
                 }
                 Err(Why::Closed) => {}
                 Err(why) => return Err(why),
@@ -831,11 +884,29 @@ fn about_discovery(state: &str) -> Option<&'static str> {
     })
 }
 
+/// One after the other: a router numbers its entries, so taking one out moves
+/// the others, and a search for the next one would miss it.
 async fn close(mappings: impl IntoIterator<Item = Mapping>) {
-    n0_future::join_all(mappings.into_iter().map(Mapping::close)).await;
+    let mappings: Vec<_> = mappings.into_iter().collect();
+    let end = tokio::time::Instant::now() + CLOSING;
+    let mut waiting = mappings.len() as u32;
+    for mapping in mappings {
+        // A router that does not answer leaves time to try the next one.
+        let share = end.saturating_duration_since(tokio::time::Instant::now()) / waiting;
+        let _ = tokio::time::timeout(share, mapping.close()).await;
+        waiting -= 1;
+    }
 }
 
-async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
+/// How one round of a relay ended.
+enum Ended {
+    Stopped,
+    /// The address changed. The next round serves the new one.
+    Moved,
+}
+
+async fn run_relay(home: &Home, args: RunArgs, around: &Around) -> Result<Reply> {
+    let given_now = args.settings.publish_address;
     let files = Files::of(home)?;
     let mut settings = args.settings.over(files.settings()?.unwrap_or_default());
     let reach = reach(&settings)?;
@@ -845,11 +916,21 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
     };
     // A wish that no relay heard is not for this one.
     let _ = std::fs::remove_file(files.0.join("stop"));
-    let tls = match (&reach, &settings.cert, &settings.cert_key) {
-        (Reach::Plain(_), ..) => Tls::None,
-        (Reach::Acme(name), ..) => acme(name, &files.0.join("acme"), settings.acme_staging)?,
+    let mut own = None;
+    let mut tls = match (&reach, &settings.cert, &settings.cert_key) {
+        (Reach::Plain(_), ..) => Some(Tls::None),
+        (Reach::Acme(name), ..) => {
+            let cache = files.0.join("acme");
+            Some(acme(name, &cache, settings.acme_staging)?)
+        }
+        (Reach::AddressAcme(ip), ..) => {
+            let staging = settings.acme_staging;
+            own = Some(Own::begin(&files, *ip, given_now, staging, around).await?);
+            None
+        }
         (_, Some(cert), Some(key)) => {
-            Tls::files(cert, key).map_err(|e| Reply::fail(Exit::Usage, "io", e.to_string()))?
+            let read = Tls::files(cert, key);
+            Some(read.map_err(|e| Reply::fail(Exit::Usage, "io", e.to_string()))?)
         }
         _ => return Err(usage("--cert needs --cert-key")),
     };
@@ -863,181 +944,305 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
     if args.save {
         files.save(&settings)?;
     }
-    let bind = settings.bind.unwrap_or(Ipv4Addr::UNSPECIFIED.into());
-    let wanted = SocketAddr::new(bind, settings.port.unwrap_or(PORT));
-    let listener = TcpListener::bind(wanted).await.map_err(|e| {
-        let message = format!("cannot listen on {wanted}: {e}");
-        let reply = Reply::fail(Exit::Failed, "port_in_use", message);
-        reply.next("peerdrop relay run --port 7444")
-    })?;
-    let port = listener.local_addr()?.port();
-    let mut discovery = discovery_socket(&settings, &reach, bind);
-    let discovery_port = match &discovery {
-        Ok(socket) => socket.local_addr()?.port(),
-        Err(_) => DISCOVERY,
+    let mut round = Round {
+        files: &files,
+        settings: &settings,
+        seed: &seed,
+        upload_mbit: args.upload_mbit,
+        group,
+        around,
+        event: "ready",
     };
-    let fixed = settings
-        .public_port
-        .or(matches!(reach, Reach::Acme(_)).then_some(443));
-    let mut public_port = fixed.unwrap_or(port);
-    let mut mapped = "by_hand";
-    let key = files.key()?;
-    let (mut tcp, mut udp) = (None, None);
-    if !settings.no_port_mapping && !bind.is_loopback() {
-        let route = Route::find(bind);
-        let route = route.as_ref();
-        let (relay, discovers) = tokio::join!(
-            map_port(route, fixed, port, PortMappingProtocol::TCP),
-            async {
-                match &discovery {
-                    Ok(_) => {
-                        let udp = PortMappingProtocol::UDP;
-                        Some(map_port(route, Some(DISCOVERY), discovery_port, udp).await)
+    let stopping = crate::service::asked_to_stop();
+    tokio::pin!(stopping);
+    loop {
+        let (reach, tls) = match &own {
+            Some(own) => (Reach::AddressAcme(own.now()), own.certificate.tls()),
+            None => (reach.clone(), tls.take().expect("only an address changes")),
+        };
+        match round.run(reach, tls, &mut own, stopping.as_mut()).await? {
+            Ended::Stopped => return Ok(Reply::ok(json!({})).with("event", "stopped")),
+            Ended::Moved => round.event = "moved",
+        }
+    }
+}
+
+/// What stays the same when a relay starts again with another address.
+struct Round<'a> {
+    files: &'a Files,
+    settings: &'a Settings,
+    seed: &'a Seed,
+    upload_mbit: Option<u64>,
+    /// The access token of the group that it is the directory of.
+    group: Option<String>,
+    around: &'a Around,
+    /// The line that says it runs.
+    event: &'static str,
+}
+
+impl Round<'_> {
+    async fn run(
+        &self,
+        mut reach: Reach,
+        mut tls: Tls,
+        own: &mut Option<Own>,
+        mut stopping: std::pin::Pin<&mut impl Future<Output = ()>>,
+    ) -> Result<Ended> {
+        let Self {
+            files,
+            settings,
+            seed,
+            around,
+            ..
+        } = self;
+        let bind = settings.bind.unwrap_or(Ipv4Addr::UNSPECIFIED.into());
+        let wanted = SocketAddr::new(bind, settings.port.unwrap_or(PORT));
+        let listener = TcpListener::bind(wanted).await.map_err(|e| {
+            let message = format!("cannot listen on {wanted}: {e}");
+            let reply = Reply::fail(Exit::Failed, "port_in_use", message);
+            reply.next("peerdrop relay run --port 7444")
+        })?;
+        let port = listener.local_addr()?.port();
+        let mut discovery = discovery_socket(settings, &reach, bind);
+        let discovery_port = match &discovery {
+            Ok(socket) => socket.local_addr()?.port(),
+            Err(_) => DISCOVERY,
+        };
+        let fixed = settings.public_port.or(reach.fixed_port());
+        let mut public_port = fixed.unwrap_or(port);
+        let mut mapped = "by_hand";
+        let key = files.key()?;
+        let (mut tcp, mut udp) = (None, None);
+        if !settings.no_port_mapping && (!bind.is_loopback() || around.route.is_some()) {
+            let route = around.route.clone().or_else(|| Route::find(bind));
+            let route = route.as_ref();
+            let (relay, discovers) = tokio::join!(
+                map_port(route, fixed, port, PortMappingProtocol::TCP),
+                async {
+                    match &discovery {
+                        Ok(_) => {
+                            let udp = PortMappingProtocol::UDP;
+                            Some(map_port(route, Some(DISCOVERY), discovery_port, udp).await)
+                        }
+                        Err(_) => None,
                     }
-                    Err(_) => None,
+                }
+            );
+            match discovers {
+                Some(Ok((mapping, external))) if external.port() == DISCOVERY => {
+                    udp = Some(mapping)
+                }
+                Some(Err(Why::Taken)) => discovery = Err("router_port_taken"),
+                Some(_) => discovery = Err("not_mapped"),
+                None => {}
+            }
+            let outside = relay.as_ref().ok().map(|(_, external)| *external.ip());
+            match outside_port(relay, port, fixed) {
+                Ok((mapping, outside)) => (tcp, public_port) = (Some(mapping), outside),
+                Err(reply) => {
+                    close(udp).await;
+                    return Err(reply);
                 }
             }
-        );
-        match discovers {
-            Some(Ok((mapping, external))) if external.port() == DISCOVERY => udp = Some(mapping),
-            Some(Err(Why::Taken)) => discovery = Err("router_port_taken"),
-            Some(_) => discovery = Err("not_mapped"),
-            None => {}
-        }
-        match outside_port(relay, port, fixed) {
-            Ok((mapping, outside)) => (tcp, public_port) = (Some(mapping), outside),
-            Err(reply) => {
-                close(udp).await;
-                return Err(reply);
+            mapped = "router";
+            // The router may have another address since the last run.
+            if let (Some(own), Some(outside)) = (own.as_mut(), outside) {
+                match own.found(outside).await {
+                    Ok(_) => {
+                        reach = Reach::AddressAcme(own.now());
+                        tls = own.certificate.tls();
+                    }
+                    Err(reply) => {
+                        close(tcp.into_iter().chain(udp)).await;
+                        return Err(reply);
+                    }
+                }
             }
         }
-        mapped = "router";
-    }
-    let mut discovers = discovery.as_ref().map_or_else(|why| *why, |_| "listening");
-    let limits = settings.limits();
-    let start = Start {
-        reach: reach.clone(),
-        tls,
-        listener,
-        discovery: discovery.ok(),
-        public_port,
-        limits,
-        key,
-        clock: system_clock(),
-        world: World::default(),
-        announce: settings.announce,
-        rendezvous: settings.rendezvous,
-        group,
-    };
-    let running = match Running::start(start, &files.0) {
-        Ok(running) => running,
-        Err(error) => {
-            close(tcp.into_iter().chain(udp)).await;
-            return Err(error);
-        }
-    };
-    if discovers == "listening" && running.relay.address_discovery().is_none() {
-        discovers = "failed";
-        close(udp.take()).await;
-    }
-    let mut ready = json!({
-        "url": running.url,
-        "key": running.book.key(),
-        "reached_by": reach.kind(),
-        "port": port,
-        "port_mapping": mapped,
-        "address_discovery": { "state": discovers, "port": discovery_port },
-        "limits": limits_shown(limits),
-        "announces": settings.announce,
-        "rendezvous": settings.rendezvous,
-        "group_directory": settings.rendezvous_access.is_some(),
-    });
-    if let Some(file) = &settings.rendezvous_access {
-        ready["access_file"] = file.display().to_string().into();
-    }
-    if let Some(message) = about_discovery(discovers) {
-        ready["address_discovery"]["message"] = message.into();
-    }
-    if let Some(mbit) = args.upload_mbit {
-        ready["suggested_limits"] = limits_shown(suggested(mbit));
-    }
-    let stopping = crate::service::asked_to_stop();
-    let next = if settings.rendezvous_access.is_some() {
-        "peerdrop relay status"
-    } else {
-        "peerdrop relay check"
-    };
-    crate::serve::say("ready", &Reply::ok(ready).next(next));
-
-    tokio::pin!(stopping);
-    let mut tick = tokio::time::interval(Duration::from_secs(1));
-    let (mut next_round, mut next_look, mut next_note) = (0, 0, 0);
-    let mut next_renewal = crate::home::now_ms() / 1000 + RENEW_EVERY;
-    loop {
-        tokio::select! {
-            () = &mut stopping => break,
-            _ = tick.tick() => {}
-        }
-        // `relay stop` and `relay install` ask this way.
-        if std::fs::remove_file(files.0.join("stop")).is_ok() {
-            break;
-        }
-        let now = crate::home::now_ms() / 1000;
-        if now < next_note {
-            continue;
-        }
-        next_note = now + NOTE_EVERY;
-        if now >= next_renewal {
-            next_renewal = now + RENEW_EVERY;
-            renew_ports(&mut tcp, &mut udp, &mut mapped, &mut discovers).await;
-            if mapped == "lost" || (udp.is_some() && discovers == "not_mapped") {
-                next_renewal = now + 60;
+        let mut discovers = discovery.as_ref().map_or_else(|why| *why, |_| "listening");
+        let limits = settings.limits();
+        let start = Start {
+            reach: reach.clone(),
+            tls,
+            listener,
+            discovery: discovery.ok(),
+            public_port,
+            limits,
+            key,
+            clock: system_clock(),
+            world: World::default(),
+            announce: settings.announce,
+            rendezvous: settings.rendezvous,
+            group: self.group.clone(),
+        };
+        let running = match Running::start(start, &files.0) {
+            Ok(running) => running,
+            Err(error) => {
+                close(tcp.into_iter().chain(udp)).await;
+                return Err(error);
             }
+        };
+        if discovers == "listening" && running.relay.address_discovery().is_none() {
+            discovers = "failed";
+            close(udp.take()).await;
         }
-        let _ = running.relay.usage().save(&files.0.join("usage.json"));
-        let (bytes, ends, left) = running.relay.usage().state();
-        let mut discovery = json!({ "state": discovers, "port": discovery_port });
-        if let Some(now) = running.relay.address_discovery() {
-            if now.paused {
-                discovery["state"] = "paused".into();
-            }
-            discovery["connections"] = now.connections.into();
-            discovery["dropped"] = now.dropped.into();
-        }
-        files.write_note(&json!({
-            "at": now,
+        let mut ready = json!({
+            "url": running.url,
+            "key": running.book.key(),
             "reached_by": reach.kind(),
+            "port": port,
             "port_mapping": mapped,
-            "address_discovery": discovery,
+            "address_discovery": { "state": discovers, "port": discovery_port },
             "limits": limits_shown(limits),
-            "bytes": bytes,
-            "period_ends_in_s": ends.saturating_sub(now),
-            "cap_left": left,
-            "carries": running.relay.usage().open(),
-            "devices": running.relay.devices(),
-            "connections": running.relay.connections(),
-            "entries": running.book.count(),
             "announces": settings.announce,
-            "announced": running.book.announced(),
-            "announce_problem": running.book.problem(),
             "rendezvous": settings.rendezvous,
             "group_directory": settings.rendezvous_access.is_some(),
-            "hints": running.relay.hints(),
-        }));
-        if settings.announce && now >= next_round {
-            let took = running.book.announce(&seed).await;
-            // Until somebody took the entry, try again soon.
-            next_round = now + if took > 0 { 3600 } else { 600 };
+        });
+        if let Some(file) = &settings.rendezvous_access {
+            ready["access_file"] = file.display().to_string().into();
         }
-        if settings.announce && now >= next_look {
-            running.book.look_again().await;
-            next_look = now + 3600;
+        if let Some(message) = about_discovery(discovers) {
+            ready["address_discovery"]["message"] = message.into();
         }
+        if self.event == "moved" {
+            ready["message"] =
+                "the address changed. The relay started again at the new url, which \
+                            ended the transfers that ran through it. Devices that use the old \
+                            url need this one"
+                    .into();
+        }
+        if let Some(mbit) = self.upload_mbit {
+            ready["suggested_limits"] = limits_shown(suggested(mbit));
+        }
+        let next = if settings.rendezvous_access.is_some() {
+            "peerdrop relay status"
+        } else {
+            "peerdrop relay check"
+        };
+        let mut ready = Some(ready);
+
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        let (mut next_round, mut next_look, mut next_note) = (0, 0, 0);
+        let mut next_renewal = crate::home::now_ms() / 1000 + around.renew_every;
+        let mut renewing: Option<tokio::task::JoinHandle<_>> = None;
+        let ended = loop {
+            tokio::select! {
+                () = stopping.as_mut() => break Ok(Ended::Stopped),
+                _ = tick.tick() => {}
+            }
+            // `relay stop` and `relay install` ask this way.
+            if std::fs::remove_file(files.0.join("stop")).is_ok() {
+                break Ok(Ended::Stopped);
+            }
+            let now = crate::home::now_ms() / 1000;
+            if now < next_note {
+                continue;
+            }
+            next_note = now + NOTE_EVERY;
+            if now >= next_renewal {
+                next_renewal = now + around.renew_every;
+                if let Some(own) = own.as_ref()
+                    && let Err(reply) = own.still_here().await
+                {
+                    break Err(reply);
+                }
+                renew_ports(&mut tcp, &mut udp, &mut mapped, &mut discovers).await;
+                if mapped == "lost" || (udp.is_some() && discovers == "not_mapped") {
+                    next_renewal = now + 60;
+                }
+                if let Some(own) = own.as_mut() {
+                    let outside = match &tcp {
+                        Some(mapping) => mapping.outside().await,
+                        None => None,
+                    };
+                    if let Some(outside) = outside {
+                        match own.found(outside).await {
+                            Ok(true) => break Ok(Ended::Moved),
+                            Ok(false) => {}
+                            Err(reply) => break Err(reply),
+                        }
+                    }
+                }
+            }
+            // While the cap is used up, the check of Let's Encrypt cannot come in.
+            let open = running.relay.usage().open();
+            if (own.is_none() || open)
+                && let Some(mut line) = ready.take()
+            {
+                if let Some(own) = own.as_mut() {
+                    if let Err(reply) = own.still_here().await {
+                        break Err(reply);
+                    }
+                    tokio::select! {
+                        got = own.first() => if let Err(reply) = got { break Err(reply) },
+                        () = stopping.as_mut() => break Ok(Ended::Stopped),
+                        () = files.asked_to_stop() => break Ok(Ended::Stopped),
+                    }
+                    line["certificate"] = own.shown();
+                }
+                crate::serve::say(self.event, &Reply::ok(line).next(next));
+            } else if open
+                && let Some(own) = own.as_ref()
+                && own.certificate.is_due()
+                && renewing.as_ref().is_none_or(|task| task.is_finished())
+            {
+                if let Err(reply) = own.still_here().await {
+                    break Err(reply);
+                }
+                let certificate = own.certificate.clone();
+                renewing = Some(tokio::spawn(async move { certificate.obtain().await }));
+            }
+            let _ = running.relay.usage().save(&files.0.join("usage.json"));
+            let now = crate::home::now_ms() / 1000;
+            let (bytes, ends, left) = running.relay.usage().state();
+            let mut discovery = json!({ "state": discovers, "port": discovery_port });
+            if let Some(now) = running.relay.address_discovery() {
+                if now.paused {
+                    discovery["state"] = "paused".into();
+                }
+                discovery["connections"] = now.connections.into();
+                discovery["dropped"] = now.dropped.into();
+            }
+            let certificate = own.as_ref().map(Own::shown);
+            files.write_note(&json!({
+                "at": now,
+                "certificate": certificate,
+                "reached_by": reach.kind(),
+                "port_mapping": mapped,
+                "address_discovery": discovery,
+                "limits": limits_shown(limits),
+                "bytes": bytes,
+                "period_ends_in_s": ends.saturating_sub(now),
+                "cap_left": left,
+                "carries": running.relay.usage().open(),
+                "devices": running.relay.devices(),
+                "connections": running.relay.connections(),
+                "entries": running.book.count(),
+                "announces": settings.announce,
+                "announced": running.book.announced(),
+                "announce_problem": running.book.problem(),
+                "rendezvous": settings.rendezvous,
+                "group_directory": settings.rendezvous_access.is_some(),
+                "hints": running.relay.hints(),
+            }));
+            if settings.announce && now >= next_round {
+                let took = running.book.announce(seed).await;
+                // Until somebody took the entry, try again soon.
+                next_round = now + if took > 0 { 3600 } else { 600 };
+            }
+            if settings.announce && now >= next_look {
+                running.book.look_again().await;
+                next_look = now + 3600;
+            }
+        };
+        if let Some(task) = renewing {
+            task.abort();
+        }
+        tokio::join!(running.relay.stop(), close(tcp.into_iter().chain(udp)));
+        let _ = running.relay.usage().save(&files.0.join("usage.json"));
+        let _ = std::fs::remove_file(files.0.join("status.json"));
+        ended
     }
-    tokio::join!(running.relay.stop(), close(tcp.into_iter().chain(udp)));
-    let _ = running.relay.usage().save(&files.0.join("usage.json"));
-    let _ = std::fs::remove_file(files.0.join("status.json"));
-    Ok(Reply::ok(json!({})).with("event", "stopped"))
 }
 
 fn running_already() -> Reply {
@@ -1108,7 +1313,10 @@ async fn check(home: &Home, url: Option<String>, via: Option<String>) -> Result<
         let reply = Reply::fail(Exit::Failed, "relay_not_set_up", message);
         return Err(reply.next_with("peerdrop relay run --name NAME --save", &["NAME"]));
     };
-    let reach = reach(&settings)?;
+    let mut reach = reach(&settings)?;
+    if let Reach::AddressAcme(ip) = &mut reach {
+        *ip = Own::address(&files, settings.acme_staging, *ip);
+    }
     let note = files
         .note()
         .filter(|note| now < note["at"].as_u64().unwrap_or(0) + STALE);
@@ -1123,9 +1331,7 @@ async fn check(home: &Home, url: Option<String>, via: Option<String>) -> Result<
         let message = "a group directory has no public entry for another relay to check";
         return Err(Reply::fail(Exit::Failed, "no_checker", message).next("peerdrop relay status"));
     }
-    let fixed = settings
-        .public_port
-        .or(matches!(reach, Reach::Acme(_)).then_some(443));
+    let fixed = settings.public_port.or(reach.fixed_port());
     let mine = reach.url(fixed.unwrap_or(settings.port.unwrap_or(PORT)));
     let none = |why: &str| {
         let message = format!(
@@ -1135,9 +1341,12 @@ async fn check(home: &Home, url: Option<String>, via: Option<String>) -> Result<
         Reply::fail(Exit::Failed, "no_checker", message)
     };
     if !reach.listable() {
-        return Err(none(
-            "a relay by address or without TLS has no entry that another relay could check",
-        ));
+        let message = format!(
+            "a relay by address or without TLS has no entry that another relay could check. Open \
+             {mine} in a browser on a device in another network: it shows the words \"A PeerDrop \
+             volunteer relay\""
+        );
+        return Err(Reply::fail(Exit::Failed, "no_checker", message));
     }
     let askable = match via {
         Some(url) => vec![form(url)?],
@@ -1214,7 +1423,7 @@ fn status(home: &Home) -> Result<Reply> {
 
 pub async fn run(home: &Home, command: RelayCommand) -> Result<Reply> {
     match command {
-        RelayCommand::Run(args) => run_relay(home, *args).await,
+        RelayCommand::Run(args) => run_relay(home, *args, &Around::default()).await,
         RelayCommand::Check { url, via } => check(home, url, via).await,
         RelayCommand::Status => status(home),
         RelayCommand::Install => {
@@ -2274,6 +2483,18 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(moved.over(saved).name, None);
+        let test = Settings {
+            address: Some("203.0.113.7".into()),
+            publish_address: true,
+            acme_staging: true,
+            ..Settings::default()
+        };
+        let real = Settings {
+            acme_staging: false,
+            ..test.clone()
+        };
+        assert!(Settings::default().over(test.clone()).acme_staging);
+        assert!(!real.over(test).acme_staging);
         assert_eq!(Settings::default().limits().total_rate, Some(4 << 20));
     }
 }

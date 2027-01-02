@@ -22,8 +22,10 @@ The adapter can also stop and start advertising while it runs
 (`set_advertise`), by taking its own records out of the transport.
 
 In the parent [mDNS adapter](../mod.rs), PeerDrop registers each listener
-and copies the current passive sightings in one turn. The copy is delivered
-before live changes and does not use the live queue's capacity. Otherwise a
+and copies the current passive sightings in one turn. Of what a
+listener has not read, only the newest event for each peer is kept, so a slow
+one still hears who left, and a peer that came and left unread takes no room.
+Without the copy, a
 peer announced just before registration could stay invisible because the
 cache suppresses unchanged announcements. Expired entries and information
 seen only during an explicit address lookup stay out of this snapshot.

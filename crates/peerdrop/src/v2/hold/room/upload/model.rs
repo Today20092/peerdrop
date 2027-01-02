@@ -1153,7 +1153,7 @@ proptest! {
 /// Rounds with the seeds from `HOLD_MODEL_SEED` up, for `HOLD_MODEL_SECONDS`
 /// (one round without it). It ends by itself, so that a timeout is a failure.
 #[test]
-#[ignore = "nightly long random search"]
+#[ignore = "weekly long random search"]
 fn holder_state_machine_long() {
     let number = |name| std::env::var(name).map_or(0, |v| v.parse::<u64>().expect(name));
     let end = Instant::now() + Duration::from_secs(number("HOLD_MODEL_SECONDS"));
