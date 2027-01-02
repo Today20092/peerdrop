@@ -1,0 +1,337 @@
+#![allow(clippy::unwrap_used)]
+
+use std::net::SocketAddr;
+use std::sync::Mutex;
+
+use clap::Parser;
+
+use super::super::router::tests::Fake;
+use super::super::{RelayCommand, run_relay};
+use super::*;
+use crate::home::Home;
+
+#[path = "../../../../peerdrop/tests/acme/mod.rs"]
+mod acme;
+
+use acme::{Ca, look};
+
+/// Public in form only. Everything here stays on this computer: the router,
+/// the authority, and the connection it makes to check the address.
+const ADDRESS: &str = "9.9.9.9";
+const NEW: &str = "9.9.9.10";
+
+#[derive(Debug, Parser)]
+struct Line {
+    #[command(subcommand)]
+    command: RelayCommand,
+}
+
+struct Place {
+    ca: Ca,
+    fake: Fake,
+    dir: tempfile::TempDir,
+    /// What tells the router from others.
+    router: Arc<Mutex<Option<&'static str>>>,
+    port: u16,
+}
+
+type Ended = tokio::task::JoinHandle<Result<Reply>>;
+
+impl Place {
+    async fn new() -> Self {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = free.local_addr().unwrap();
+        let ca = Ca::start();
+        ca.told().target = Some(at);
+        Self {
+            ca,
+            fake: Fake::new(vec![]).await,
+            dir: tempfile::tempdir().unwrap(),
+            router: Arc::new(Mutex::new(Some("a"))),
+            port: at.port(),
+        }
+    }
+
+    fn run(&self, more: &[&str]) -> Ended {
+        let port = self.port.to_string();
+        let mut line = vec!["relay", "run", "--bind", "127.0.0.1", "--port", &port];
+        line.extend(["--no-address-discovery"]);
+        line.extend(more);
+        let RelayCommand::Run(args) = Line::try_parse_from(line).unwrap().command else {
+            unreachable!()
+        };
+        let router = self.router.clone();
+        let around = Around {
+            authority: Some(Authority::Other {
+                directory: format!("{}/directory", self.ca.url),
+                roots: Vec::new(),
+            }),
+            route: Some(self.fake.route()),
+            router: Arc::new(move || router.lock().unwrap().map(str::to_owned)),
+            renew_every: 1,
+        };
+        let home = self.dir.path().to_owned();
+        tokio::spawn(async move {
+            let home = Home::open(Some(home)).unwrap();
+            run_relay(&home, args, &around).await
+        })
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.dir.path().join("relay").join(name)
+    }
+
+    fn status(&self) -> Value {
+        let text = std::fs::read(self.file("status.json")).unwrap_or_default();
+        serde_json::from_slice(&text).unwrap_or_default()
+    }
+
+    async fn until(&self, what: impl Fn(&Value) -> bool) -> Value {
+        for _ in 0..300 {
+            let status = self.status();
+            if what(&status) {
+                return status;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("it did not happen: {}", self.status());
+    }
+
+    async fn valid(&self) -> Value {
+        self.until(|s| s["certificate"]["state"] == "valid").await
+    }
+
+    async fn stop(&self, relay: Ended) {
+        std::fs::write(self.file("stop"), "").unwrap();
+        relay.await.unwrap().unwrap();
+        self.is_closed().await;
+    }
+
+    /// Neither this computer nor the router keeps a port open.
+    async fn is_closed(&self) {
+        let at: SocketAddr = ([127, 0, 0, 1], self.port).into();
+        assert!(tokio::net::TcpStream::connect(at).await.is_err());
+        assert_eq!(self.fake.entries(), []);
+    }
+
+    async fn shown(&self, ip: &str) -> Option<Vec<u8>> {
+        let (at, ip) = (([127, 0, 0, 1], self.port).into(), ip.parse().unwrap());
+        tokio::task::spawn_blocking(move || look(at, ip, None))
+            .await
+            .unwrap()
+    }
+
+    fn orders(&self) -> Vec<String> {
+        let told = self.ca.told();
+        let name = |one: &Value| one["identifiers"][0]["value"].as_str().unwrap().to_owned();
+        told.orders.iter().map(name).collect()
+    }
+
+    fn requests(&self) -> usize {
+        self.ca.told().asked.len()
+    }
+}
+
+async fn refused(relay: Ended) -> (String, String) {
+    let reply = relay.await.unwrap().unwrap_err();
+    (reply.reason().unwrap().to_owned(), reply.line())
+}
+
+const YES: [&str; 3] = ["--address", ADDRESS, "--publish-address"];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_yes_nothing_is_asked_and_nothing_opens() {
+    let place = Place::new().await;
+    let (reason, line) = refused(place.run(&["--address", ADDRESS, "--save"])).await;
+    assert_eq!(reason, "usage");
+    for part in [
+        "public log for good",
+        "If your address changes at this place, the new one is published too",
+        "an agent or a script must ask them first",
+        r#""needs":["approval"]"#,
+        "--publish-address",
+    ] {
+        assert!(line.contains(part), "{part}: {line}");
+    }
+    // Nor for an address that is not public, whatever was agreed.
+    let private = ["--address", "192.168.1.5", "--publish-address"];
+    assert_eq!(refused(place.run(&private)).await.0, "usage");
+    assert_eq!(place.requests(), 0);
+    place.is_closed().await;
+    assert!(!place.file("address-acme").exists());
+    assert!(!place.file("settings.json").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_gets_its_certificate_and_closes_its_port_at_the_end() {
+    let place = Place::new().await;
+    let relay = place.run(&[&YES[..], &["--save"]].concat());
+    let status = place.valid().await;
+    assert_eq!(status["reached_by"], "address_lets_encrypt");
+    assert_eq!(status["certificate"]["address_changes"], 0);
+    assert_eq!(place.fake.entries().len(), 1);
+    assert!(place.shown(ADDRESS).await.is_some());
+    // The status names no address and no router, and holds no secret.
+    let text = status.to_string();
+    for secret in [ADDRESS, "PRIVATE", "\"a\"", "://"] {
+        assert!(!text.contains(secret), "{text}");
+    }
+    place.stop(relay).await;
+    for name in ["address-acme", "address-acme/yes.json"] {
+        assert!(peerdrop::owner_only::is_private(&place.file(name)).unwrap());
+    }
+    // The saved yes is enough for the next run, which orders nothing.
+    let relay = place.run(&[]);
+    place.valid().await;
+    place.stop(relay).await;
+    assert_eq!(place.orders(), [ADDRESS]);
+    // It is for this address only, and not for another that is typed.
+    let (reason, line) = refused(place.run(&["--address", NEW])).await;
+    assert!(reason == "usage" && line.contains(NEW), "{line}");
+    assert_eq!(place.orders(), [ADDRESS]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_certificate_that_fails_closes_the_port_and_waits() {
+    let place = Place::new().await;
+    let target = place.ca.told().target.take();
+    let (reason, line) = refused(place.run(&YES)).await;
+    assert_eq!(reason, "certificate_failed");
+    assert!(line.contains(r#""problem":"not_proven""#), "{line}");
+    place.is_closed().await;
+    place.ca.told().refuses = Some(("malformed", 400, "0"));
+    let requests = place.requests();
+    for _ in 0..3 {
+        let (reason, line) = refused(place.run(&YES)).await;
+        assert_eq!(reason, "certificate_failed");
+        assert!(line.contains(r#""retry_in_s":3"#), "{line}");
+        assert!(!line.contains("SECRET-TEXT"), "{line}");
+    }
+    assert_eq!(place.requests(), requests, "it waits");
+    assert_eq!(place.fake.entries(), []);
+    place.ca.told().target = target;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_address_at_the_same_router_gets_a_certificate() {
+    let place = Place::new().await;
+    let relay = place.run(&[&YES[..], &["--save"]].concat());
+    place.valid().await;
+    let first = place.shown(ADDRESS).await.unwrap();
+    place.fake.moves_to(NEW);
+    let changed = |s: &Value| s["certificate"]["address_changes"] == 1;
+    let status = place.until(changed).await;
+    assert_eq!(status["certificate"]["state"], "valid", "{status}");
+    assert_eq!(place.orders(), [ADDRESS, NEW]);
+    assert_ne!(place.shown(NEW).await.unwrap(), first);
+    place.stop(relay).await;
+    // The next run knows the new address. It can also change in between.
+    let relay = place.run(&[]);
+    place.valid().await;
+    place.stop(relay).await;
+    assert_eq!(place.orders(), [ADDRESS, NEW]);
+    place.fake.moves_to("9.9.9.11");
+    let relay = place.run(&[]);
+    place.valid().await;
+    place.stop(relay).await;
+    assert_eq!(place.orders(), [ADDRESS, NEW, "9.9.9.11"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_or_an_unknown_router_needs_a_new_yes() {
+    let cases = [(Some("b"), true), (Some("b"), false), (None, true)];
+    let cases = cases.map(|(router, moves)| async move {
+        // While it runs.
+        let place = Place::new().await;
+        let relay = place.run(&[&YES[..], &["--save"]].concat());
+        place.valid().await;
+        *place.router.lock().unwrap() = router;
+        if moves {
+            place.fake.moves_to(NEW);
+        }
+        let (reason, line) = refused(relay).await;
+        assert_eq!(reason, "new_yes_needed");
+        assert!(line.contains(r#""approval"#), "{line}");
+        place.is_closed().await;
+        // And at the next start.
+        let requests = place.requests();
+        assert_eq!(refused(place.run(&[])).await.0, "new_yes_needed");
+        assert_eq!(place.requests(), requests);
+        assert_eq!(place.orders(), [ADDRESS]);
+        place.is_closed().await;
+    });
+    n0_future::join_all(cases).await;
+    // A new yes counts for the new place.
+    let place = Place::new().await;
+    let relay = place.run(&YES);
+    place.valid().await;
+    place.stop(relay).await;
+    *place.router.lock().unwrap() = Some("b");
+    place.fake.moves_to(NEW);
+    let relay = place.run(&["--address", NEW, "--publish-address"]);
+    place.valid().await;
+    place.stop(relay).await;
+    assert_eq!(place.orders(), [ADDRESS, NEW]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_that_the_router_does_not_have_is_not_published() {
+    let place = Place::new().await;
+    let wrong = ["--address", NEW, "--publish-address"];
+    let (reason, line) = refused(place.run(&wrong)).await;
+    assert_eq!(reason, "other_address");
+    assert!(line.contains(ADDRESS), "{line}");
+    assert_eq!(place.requests(), 0);
+    place.is_closed().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_renewal_shows_in_the_status_and_the_relay_goes_on() {
+    let place = Place::new().await;
+    // Past half of its time from the start, so the next look renews it.
+    place.ca.told().life = (100, 60);
+    let relay = place.run(&YES);
+    place.valid().await;
+    place.ca.told().refuses = Some(("rateLimited", 429, "7200"));
+    let failed = |s: &Value| s["certificate"]["state"] == "renewal_failed";
+    let status = place.until(failed).await;
+    assert_eq!(status["certificate"]["problem"], "rate_limited");
+    let wait = status["certificate"]["retry_in_s"].as_u64().unwrap();
+    assert!((7100..=7200).contains(&wait), "{status}");
+    assert!(place.shown(ADDRESS).await.is_some());
+    place.stop(relay).await;
+}
+
+#[test]
+fn a_yes_to_the_test_service_is_none_to_the_real_one() {
+    let files = Files("relay".into());
+    assert_ne!(Own::place(&files, true).0, Own::place(&files, false).0);
+}
+
+#[test]
+fn the_router_is_known_by_its_hardware_address() {
+    let ip = "192.168.1.1".parse().unwrap();
+    // Made up, in the form of Linux, Windows and macOS.
+    for text in [
+        "IP address       HW type     Flags       HW address            Mask     Device\n\
+         192.168.1.10     0x1         0x2         08:00:27:00:00:02     *        eth0\n\
+         192.168.1.1      0x1         0x2         08:00:27:0a:00:01     *        eth0\n",
+        "\r\nInterface: 192.168.1.7 --- 0xb\r\n  Internet Address      Physical Address      Type\r\n\
+         \x20 192.168.1.1           08-00-27-0a-00-01     dynamic\r\n",
+        "? (192.168.1.1) at 8:0:27:a:0:1 on en0 ifscope [ethernet]\n",
+    ] {
+        let found = hardware(text, ip).and_then(telling);
+        assert_eq!(found.as_deref(), Some("08:00:27:0a:00:01"), "{text}");
+    }
+    assert_eq!(hardware("192.168.1.1 (incomplete)", ip), None);
+    for shared in [
+        [0; 6],
+        [0x00, 0x00, 0x5e, 0x00, 0x01, 0x07],
+        [0x00, 0x00, 0x0c, 0x07, 0xac, 0x01],
+        [0x00, 0x07, 0xb4, 0x00, 0x01, 0x01],
+        [0x52, 0x54, 0x00, 0x12, 0x35, 0x02],
+        [0xff; 6],
+    ] {
+        assert_eq!(telling(shared), None, "{shared:02x?}");
+    }
+}

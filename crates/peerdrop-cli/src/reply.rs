@@ -58,7 +58,7 @@ pub const EXITS: [(Exit, &str); 9] = [
 
 /// The reasons this program gives itself. Those a peer gives when it declines
 /// come on top, named as in the protocol.
-pub const REASONS: [(&str, &str); 57] = [
+pub const REASONS: [(&str, &str); 60] = [
     (
         "approval_first",
         "only the user may allow this: show them the reply, and run the command in `next_steps` if they say yes",
@@ -76,6 +76,10 @@ pub const REASONS: [(&str, &str); 57] = [
     (
         "carrier_nat",
         "the provider shares one public address among customers, so nothing outside reaches this machine",
+    ),
+    (
+        "certificate_failed",
+        "the relay got no first certificate for its address; `problem` says why, and it may try again in `retry_in_s`",
     ),
     (
         "certificate",
@@ -138,6 +142,10 @@ pub const REASONS: [(&str, &str); 57] = [
         "the file for the link or the ticket is there already",
     ),
     (
+        "new_yes_needed",
+        "the yes to publish the relay's address was for another place, or that is not sure; only the person can give a new one",
+    ),
+    (
         "no_checker",
         "no other relay could be asked to reach this one from outside",
     ),
@@ -172,6 +180,10 @@ pub const REASONS: [(&str, &str); 57] = [
     ),
     ("not_serving", "no `serve` runs in this home"),
     ("nothing_to_send", "no file was found"),
+    (
+        "other_address",
+        "the router has another public address than the one the person agreed to publish",
+    ),
     ("paused", "it was paused; what arrived is kept"),
     ("pin_needed", "LocalSend there asks for a PIN"),
     ("pin_wrong", "the PIN for LocalSend is wrong"),
