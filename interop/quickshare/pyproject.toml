@@ -1,0 +1,22 @@
+[project]
+name = "quickshare-trial"
+version = "0.0.0"
+description = "Trial only: one generated file each way with Android's Quick Share"
+# The library was tested by its author on 3.10 only; its code and this trial also run on 3.13.
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "quickshare-cli-py",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+# MIT. Written from google/nearby's published source.
+quickshare-cli-py = { git = "https://github.com/adityatelange/quickshare-cli-py", rev = "891c73b88720587470cec602bfe5a9cc321ef25a" }
+
+[[tool.uv.dependency-metadata]]
+name = "quickshare-cli-py"
+version = "0.1.0"
+requires-python = ">=3.10"
+requires-dist = ["zeroconf>=0.132", "protobuf>=5.27", "cryptography>=42", "tqdm>=4.70.0"]
