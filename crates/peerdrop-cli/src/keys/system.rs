@@ -219,23 +219,35 @@ mod sys {
         Ok([open, locked])
     }
 
-    async fn find(service: &Proxy<'_>, entry: &str) -> Result<Option<OwnedObjectPath>> {
-        let [open, locked] = search(service, entry).await?;
-        match open.into_iter().next() {
-            None if !locked.is_empty() => Err(Refused::Locked),
-            found => Ok(found),
+    async fn find(bus: &Connection, entry: &str) -> Result<Option<OwnedObjectPath>> {
+        let [open, locked] = search(&service(bus).await?, entry).await?;
+        if let Some(found) = open.into_iter().next() {
+            return Ok(Some(found));
         }
+        if !locked.is_empty() {
+            return Err(Refused::Locked);
+        }
+        // KeePassXC lists nothing of a locked keyring. Entries go to the
+        // default one, so another that is locked says nothing about them.
+        match default_collection(bus).await? {
+            Some(keyring) if keyring.get_property("Locked").await? => Err(Refused::Locked),
+            _ => Ok(None),
+        }
+    }
+
+    async fn default_collection(bus: &Connection) -> Result<Option<Proxy<'static>>> {
+        let service = service(bus).await?;
+        let path: OwnedObjectPath = service.call("ReadAlias", &("default",)).await?;
+        if path.as_str() == "/" {
+            return Ok(None);
+        }
+        at(bus, &path.into_inner(), "Collection").await.map(Some)
     }
 
     /// Where new entries go.
     async fn collection(bus: &Connection) -> Result<Proxy<'static>> {
-        let service = service(bus).await?;
-        let path: OwnedObjectPath = service.call("ReadAlias", &("default",)).await?;
-        if path.as_str() == "/" {
-            let none = "the Secret Service has no default keyring";
-            return Err(Refused::Unavailable(none.into()));
-        }
-        at(bus, &path.into_inner(), "Collection").await
+        let none = || Refused::Unavailable("the Secret Service has no default keyring".into());
+        default_collection(bus).await?.ok_or_else(none)
     }
 
     /// A prompt that nobody runs changes nothing.
@@ -248,11 +260,10 @@ mod sys {
 
     pub fn read(entry: &str, _ask: bool) -> Result<Option<Vec<u8>>> {
         on_the_bus(async |bus| {
-            let service = service(bus).await?;
-            let Some(item) = find(&service, entry).await? else {
+            let Some(item) = find(bus, entry).await? else {
                 return Ok(None);
             };
-            let session = session(&service).await?;
+            let session = session(&service(bus).await?).await?;
             let item = at(bus, &item.into_inner(), "Item").await?;
             let (secret,): (Secret,) = item.call("GetSecret", &(session,)).await?;
             Ok(Some(secret.2))
@@ -284,7 +295,7 @@ mod sys {
 
     pub fn delete(entry: &str) -> Result<()> {
         on_the_bus(async |bus| {
-            let Some(item) = find(&service(bus).await?, entry).await? else {
+            let Some(item) = find(bus, entry).await? else {
                 return Ok(());
             };
             let item = at(bus, &item.into_inner(), "Item").await?;
@@ -294,32 +305,163 @@ mod sys {
     }
 
     pub fn unlock(entry: &str) -> Result<()> {
-        on_the_bus(async |bus| {
-            let service = service(bus).await?;
-            let [open, mut closed] = search(&service, entry).await?;
-            if !open.is_empty() {
-                return Ok(());
+        on_the_bus(async |bus| ask_to_open(bus, entry).await)
+    }
+
+    async fn ask_to_open(bus: &Connection, entry: &str) -> Result<()> {
+        let service = service(bus).await?;
+        let [open, mut closed] = search(&service, entry).await?;
+        if !open.is_empty() {
+            return Ok(());
+        }
+        if closed.is_empty() {
+            closed.push(collection(bus).await?.path().to_owned().into());
+        }
+        // An item opens with its keyring, which need not be the default one.
+        let (_, prompt): (Vec<OwnedObjectPath>, OwnedObjectPath) =
+            service.call("Unlock", &(closed,)).await?;
+        if prompt.as_str() == "/" {
+            return Ok(());
+        }
+        let prompt = at(bus, &prompt.into_inner(), "Prompt").await?;
+        let mut done = prompt.receive_signal("Completed").await?;
+        let _: () = prompt.call("Prompt", &("",)).await?;
+        let done = done.next().await.ok_or(Refused::Locked)?;
+        let (dismissed, _): (bool, OwnedVariant) = done.body().deserialize()?;
+        if dismissed {
+            Err(Refused::Locked)
+        } else {
+            Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::sync::{Arc, Mutex};
+
+        use zbus::connection::Builder;
+        use zbus::{Guid, interface, object_server::SignalEmitter};
+
+        use super::*;
+
+        const DEFAULT: &str = "/org/freedesktop/secrets/collection/mine";
+        const PROMPT: &str = "/org/freedesktop/secrets/prompt/1";
+
+        /// A Secret Service that lists nothing of a locked keyring, as KeePassXC
+        /// does.
+        #[derive(Clone, Default)]
+        struct Shy(Arc<Mutex<State>>);
+
+        #[derive(Default)]
+        struct State {
+            no_default: bool,
+            locked: bool,
+            /// Whether the default keyring has the entry.
+            item: bool,
+        }
+
+        fn path(path: &str) -> OwnedObjectPath {
+            OwnedObjectPath::try_from(path).unwrap()
+        }
+
+        #[interface(name = "org.freedesktop.Secret.Service")]
+        impl Shy {
+            fn search_items(
+                &self,
+                _about: HashMap<String, String>,
+            ) -> (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) {
+                let state = self.0.lock().unwrap();
+                let shown = state.item && !state.locked;
+                let open = shown.then(|| path(&format!("{DEFAULT}/1")));
+                (open.into_iter().collect(), Vec::new())
             }
-            if closed.is_empty() {
-                closed.push(collection(bus).await?.path().to_owned().into());
+
+            fn read_alias(&self, name: &str) -> OwnedObjectPath {
+                let none = name != "default" || self.0.lock().unwrap().no_default;
+                path(if none { "/" } else { DEFAULT })
             }
-            // An item opens with its keyring, which need not be the default one.
-            let (_, prompt): (Vec<OwnedObjectPath>, OwnedObjectPath) =
-                service.call("Unlock", &(closed,)).await?;
-            if prompt.as_str() == "/" {
-                return Ok(());
+
+            fn unlock(
+                &self,
+                objects: Vec<OwnedObjectPath>,
+            ) -> (Vec<OwnedObjectPath>, OwnedObjectPath) {
+                assert_eq!(objects, [path(DEFAULT)]);
+                (Vec::new(), path(PROMPT))
             }
-            let prompt = at(bus, &prompt.into_inner(), "Prompt").await?;
-            let mut done = prompt.receive_signal("Completed").await?;
-            let _: () = prompt.call("Prompt", &("",)).await?;
-            let done = done.next().await.ok_or(Refused::Locked)?;
-            let (dismissed, _): (bool, OwnedVariant) = done.body().deserialize()?;
-            if dismissed {
-                Err(Refused::Locked)
-            } else {
-                Ok(())
+        }
+
+        struct Keyring(Shy);
+
+        #[interface(name = "org.freedesktop.Secret.Collection")]
+        impl Keyring {
+            #[zbus(property)]
+            fn locked(&self) -> bool {
+                self.0.0.lock().unwrap().locked
             }
-        })
+        }
+
+        /// A person who says yes.
+        struct Yes(Shy);
+
+        #[interface(name = "org.freedesktop.Secret.Prompt")]
+        impl Yes {
+            async fn prompt(
+                &self,
+                _window: &str,
+                #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+            ) {
+                self.0.0.lock().unwrap().locked = false;
+                let done = Self::completed(&emitter, false, Variant::from(""));
+                done.await.unwrap();
+            }
+
+            #[zbus(signal)]
+            async fn completed(
+                emitter: &SignalEmitter<'_>,
+                dismissed: bool,
+                result: Variant<'_>,
+            ) -> zbus::Result<()>;
+        }
+
+        /// Both ends of a connection of its own: no test sees a real keyring.
+        async fn connected(shy: &Shy) -> [Connection; 2] {
+            let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+            let server = Builder::unix_stream(theirs)
+                .server(Guid::generate())
+                .p2p()
+                .serve_at(ROOT, shy.clone())
+                .serve_at(DEFAULT, Keyring(shy.clone()))
+                .serve_at(PROMPT, Yes(shy.clone()))
+                .build();
+            let client = Builder::unix_stream(ours).p2p().build();
+            let (server, client) = tokio::try_join!(server, client).unwrap();
+            [server, client]
+        }
+
+        #[tokio::test]
+        async fn a_locked_keyring_that_lists_nothing_is_locked_and_opens() {
+            let shy = Shy::default();
+            let [_server, bus] = connected(&shy).await;
+            assert_eq!(find(&bus, "one").await, Ok(None));
+            {
+                let mut state = shy.0.lock().unwrap();
+                (state.locked, state.item) = (true, true);
+            }
+            assert_eq!(find(&bus, "one").await, Err(Refused::Locked));
+            ask_to_open(&bus, "one").await.unwrap();
+            assert!(find(&bus, "one").await.unwrap().is_some());
+        }
+
+        #[tokio::test]
+        async fn without_a_default_keyring_an_entry_is_just_not_there() {
+            let shy = Shy::default();
+            let [_server, bus] = connected(&shy).await;
+            {
+                let mut state = shy.0.lock().unwrap();
+                (state.locked, state.no_default) = (true, true);
+            }
+            assert_eq!(find(&bus, "one").await, Ok(None));
+        }
     }
 }
 
