@@ -67,12 +67,14 @@ class _Volunteers:
             raise ValueError("a meeting by volunteers needs a peer with a throwaway key")
         self.world = world
         self._key = blake3(b"peerdrop-py rendezvous" + peer.throwaway).digest()
-        read = [relays.read(entry, int(world.now())) for entry in relays.merge([entries], int(world.now()))]
+        now = int(world.now())
+        read = [relays.read(entry, now) for entry in relays.merge([entries], now)]
         self.entries = {entry.key: entry for entry in read if "rendezvous" in entry.roles}
 
     def valid(self) -> list[str]:
         """The keys of those whose entry is valid now: one may end while a code is shown."""
-        return [key for key, entry in self.entries.items() if self.world.now() < entry.expires]
+        now = self.world.now()
+        return [key for key, entry in self.entries.items() if now < entry.expires]
 
     def secret(self, key: str, locator: str) -> str:
         """Another one at each volunteer, and the same again at the same one."""

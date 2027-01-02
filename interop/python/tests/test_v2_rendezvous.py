@@ -446,23 +446,27 @@ def test_names_that_never_answer_do_not_cost_the_volunteers_that_were_found(tmp_
     run(go())
 
 
-def test_registration_across_a_deadline(tmp_path):
+@pytest.fixture
+def listener(tmp_path):
+    # No transfer here. Only the volunteer needs a socket.
+    addr = SimpleNamespace(direct_addresses=lambda: ["127.0.0.1:4000"])
+    return SimpleNamespace(
+        endpoint=SimpleNamespace(addr=lambda: addr),
+        codes=Codes(tmp_path),
+        id="ab" * 32,
+        throwaway=secrets.token_bytes(32),
+        route_policy="auto",
+    )
+
+
+def test_registration_across_a_deadline(listener):
     async def go():
-        # No transfer here. Only the volunteer needs a socket.
-        addr = SimpleNamespace(direct_addresses=lambda: ["127.0.0.1:4000"])
-        peer = SimpleNamespace(
-            endpoint=SimpleNamespace(addr=lambda: addr),
-            codes=Codes(tmp_path),
-            id="ab" * 32,
-            throwaway=secrets.token_bytes(32),
-            route_policy="auto",
-        )
         volunteers = ring(1)
         volunteer = volunteers[0]
         async with World(volunteers).running() as world:
 
             def show(lifetime):
-                return rendezvous.showing(peer, entries(volunteers), lifetime, world)
+                return rendezvous.showing(listener, entries(volunteers), lifetime, world)
 
             with pytest.raises(Lost):
                 async with show(0):
@@ -515,28 +519,27 @@ def test_a_hint_ends_with_its_code_after_an_hour(tmp_path):
     run(go())
 
 
-def test_an_entry_that_ends_while_a_code_is_shown_is_not_used_again(tmp_path):
+def test_entries_can_end_during_the_merge_and_before_renewal(listener):
     async def go():
-        volunteers = ring()
-        short, long = volunteers[:4], volunteers[4:]
-        known = [v.entry(lasts=200) for v in short] + entries(long)
-        async with two_peers(tmp_path) as (a, _), World(volunteers).running() as world:
-            woke = asyncio.Event()
+        volunteers = ring(4)
+        first, second, *long = volunteers
+        known = [first.entry(lasts=1), second.entry(lasts=200), *entries(long)]
+        async with World(volunteers, ahead=1).running() as world:
+            start = iter([NOW])  # the first entry expires just as the list is merged
+            world.now = lambda: next(start, world.time)
+            renewed = asyncio.Event()
 
             async def sleep(seconds):
-                if woke.is_set():
+                if world.time > NOW + 1:
+                    renewed.set()
                     await asyncio.Event().wait()
-                for v in volunteers:
-                    v.heard = []
                 world.time += seconds
-                woke.set()
 
             world.sleep = sleep
-            async with rendezvous.showing(a, known, 600, world):
+            async with rendezvous.showing(listener, known, 600, world):
                 async with asyncio.timeout(10):
-                    while sum(len(v.heard) for v in long) < 3:
-                        await asyncio.sleep(0.01)
-                assert not any(v.heard for v in short)
+                    await renewed.wait()
+                assert [world.asked.count(v.name) for v in volunteers] == [0, 1, 2, 2]
 
     run(go())
 
