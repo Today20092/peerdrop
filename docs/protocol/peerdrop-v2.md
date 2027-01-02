@@ -242,7 +242,7 @@ A minimal peer checks for these fields too. In `hello`, `challenge` and `max_con
 
 **A missing feature never weakens a request.** If an operation needs a token, a destination, confidentiality or a route policy and the peer cannot honour it, the caller MUST stop **before** it sends `offer` or `fetch`, and tell its user why. It MUST NOT send the operation without the requirement. A `decline` is no reason to try again without it either.
 
-**Experiments** use capability strings that start with `x-`. They are not part of v2.0, stay off unless a person turns them on, and never change how a peer without them behaves. Message types of an experiment start with `x-` too, as does a field that it adds to a message of this document, and both need that capability to be negotiated. Fields inside an `x-` message need no such start. The names in §11 are reserved. All other strings without `x-` are reserved for later versions of this document. A peer ignores strings it does not know. A peer that does not implement an experiment applies the core rules to what it adds: it ignores an unknown field (§3.2), leaves out an item of an unknown kind (§6.1), and reads an unknown message `type` as malformed (§3.3). Only a peer that implements the experiment reads its fields and kinds as malformed when the capability is not negotiated (§4.3).
+**Experiments** use capability strings that start with `x-`. They are not part of v2.0, stay off unless a person, or an app for its people (§11), turns them on, and never change how a peer without them behaves. Message types of an experiment start with `x-` too, as does a field that it adds to a message of this document, and both need that capability to be negotiated. Fields inside an `x-` message need no such start. The names in §11 are reserved. All other strings without `x-` are reserved for later versions of this document. A peer ignores strings it does not know. A peer that does not implement an experiment applies the core rules to what it adds: it ignores an unknown field (§3.2), leaves out an item of an unknown kind (§6.1), and reads an unknown message `type` as malformed (§3.3). Only a peer that implements the experiment reads its fields and kinds as malformed when the capability is not negotiated (§4.3).
 
 ### 4.5 Limits
 
@@ -1034,7 +1034,9 @@ Needs `delivery`. The file sender asks what became of a delivery. Asking changes
 
 ### 9.6 Reusing what a peer sent before
 
-A receiver MAY start a file with a copy of one that the **same** peer sent before, so that only what changed crosses the network. It needs no capability and no message: the receiver asks as it would for a partial file (§7.2, §7.4). The sender can still tell that it is a copy: the first attempt of a new `delivery_id` has no partial file, so if it asks with an `offset` or with ranges, it holds a copy. It is off unless the receiver's user turns it on. The name `x-content-reuse` stays reserved in case a measurement shows that a hint on the wire is needed (§11.1).
+A receiver MAY start a file with a copy of one that the **same** peer sent before, so that only what changed crosses the network. It needs no capability and no message: the receiver asks as it would for a partial file (§7.2, §7.4). The sender can still tell that it is a copy: the first attempt of a new `delivery_id` has no partial file, so if it asks with an `offset` or with ranges, it holds a copy. It is off unless the receiver's user turns it on, or an app does so for peers that this user paired with, as below. The name `x-content-reuse` stays reserved in case a measurement shows that a hint on the wire is needed (§11.1).
+
+An app MAY turn it on for every peer that its user paired with, by §11.3 or by a pairing of the app's own. In such a pairing the user MUST have confirmed this one device, on this device or on another of their own, and the app MUST recognise it by its `peer_id` at every connection. A device that only a paired peer names is not paired. It also MUST tell its user, where it explains what pairing does, that such a peer can tell whether its unchanged file is still there. For every other peer it MUST stay off unless the user turns it on. The rules below hold in both cases. The library and the command of PeerDrop keep it off by default.
 
 What may be a copy is narrow, because each request shows the sender which parts the receiver holds:
 
@@ -1164,6 +1166,14 @@ So a paired peer finds a hidden one without any advertisement: it dials the full
 
 Nothing here is part of v2.0. A peer leaves all of it off unless its user turns it on, and never claims it in a conformance report.
 
+**An app may turn an experiment on for everybody who uses it.** Its maintainer then stands in for the person wherever this document says that a person turns an experiment on. All of this MUST hold:
+
+- The maintainer decided it openly, where anybody can read the decision.
+- The app says, where the experiment is used, that it is an experiment and that nobody outside the project has reviewed it.
+- Every pairing, grant and other permission still needs the yes of the person it concerns, and so does every offer that needs one without the experiment. Holding files for others, taking unknown senders (§11.11) and running a relay for others (§11.8, §11.12) are such permissions.
+
+Such an app carries the risk of what no review has found: the reviews that §11 names, such as [#169](https://github.com/Today20092/peerdrop/issues/169), stay open. The library and the command of PeerDrop keep every experiment off by default.
+
 ### 11.1 Reserved experiments
 
 The [offline list](fixtures/experiments-v2.json) reserves the names this section uses
@@ -1178,7 +1188,7 @@ session greeting (§11.8, §11.12). See [how to choose an app name](../extension
 
 Two people say a short code to each other, and their devices prove to each other that both know it. `x-short-code` then lets the device that typed the code (the initiator) send to the one that showed it, once. The code invites no `offer` the other way. Only the first `offer` of the initiator in the session counts as invited by the code, in a session of either kind (§4.2) and also if it is declined. The acceptor treats each later one as a stranger's. The code invites no `fetch` either: the acceptor judges one as if no code had been used, so a revoked peer stays out and a stranger stays a stranger. `x-pake-pair` is for pairing (§11.3). Both share the exchange below.
 
-**Nobody outside this project has reviewed this cryptography.** It stays off by default. Before it is on by default, several AI models from different companies review it, each on its own ([#169](https://github.com/Today20092/peerdrop/issues/169)). An implementation MUST keep it behind a switch that a person turns on, and MUST NOT call it reviewed, proven or safe.
+**Nobody outside this project has reviewed this cryptography.** It stays off by default. Before it is on by default, several AI models from different companies review it, each on its own ([#169](https://github.com/Today20092/peerdrop/issues/169)). An implementation MUST keep it behind a switch that a person, or an app for its people (§11), turns on, and MUST NOT call it reviewed, proven or safe.
 
 **The code** is a slot, then three secret words:
 
@@ -2177,7 +2187,7 @@ The 15 minutes without a new byte may be counted with the clock of the device or
 
 §11.2 finds the device that shows a code on the local network, or by a link. This experiment finds it on another network, with no server of this project. Volunteers of the list in §11.8 each hold a short-lived **hint** that says where the device is. Both people say one code. Both devices work out from it which volunteers to ask.
 
-**Off by default, on both sides and at the volunteer.** A device uses it only when its person turned on both `x-short-code` and this. A relay that announces itself holds hints only when its owner turned that on too. It is no capability of a `hello`. **Nobody outside this project has reviewed it** ([#169](https://github.com/Today20092/peerdrop/issues/169)). An implementation MUST keep it behind a switch that a person turns on, and MUST NOT call it reviewed, proven or safe.
+**Off by default, on both sides and at the volunteer.** A device uses it only when its person turned on both `x-short-code` and this. A relay that announces itself holds hints only when its owner turned that on too. It is no capability of a `hello`. **Nobody outside this project has reviewed it** ([#169](https://github.com/Today20092/peerdrop/issues/169)). An implementation MUST keep it behind a switch that a person, or an app for its people (§11), turns on, and MUST NOT call it reviewed, proven or safe.
 
 **Policy comes first.** Asking a volunteer is public lookup (§5.1). A `local_only` or `private_only` peer refuses this before it resolves a name or sends anything. No peer falls back from here to another service. A group can run a [directory of its own](#a-directory-of-one-group) in place of the volunteers.
 
@@ -2358,7 +2368,7 @@ It also bounds how many connections are open and how long each may take, which h
 
 A person may let one chosen, paired device leave files in one folder without a question each time. That is a **receive grant**: a record that only the receiver keeps. It adds no message, field, capability or reason, so it has no `x-` name, and the sender is told nothing about it.
 
-**Off by default.** A receiver looks at a grant only where its person turned the experiment on. Otherwise every offer is handled as in §9.1 and §11.3. **Nobody outside this project has reviewed it** ([#181](https://github.com/Today20092/peerdrop/issues/181)), and it stands on pairing, which waits for its review too ([#169](https://github.com/Today20092/peerdrop/issues/169)). An implementation MUST keep it behind a switch that a person turns on, and MUST NOT call it reviewed, proven or safe.
+**Off by default.** A receiver looks at a grant only where its person turned the experiment on. Otherwise every offer is handled as in §9.1 and §11.3. **Nobody outside this project has reviewed it** ([#181](https://github.com/Today20092/peerdrop/issues/181)), and it stands on pairing, which waits for its review too ([#169](https://github.com/Today20092/peerdrop/issues/169)). An implementation MUST keep it behind a switch that a person, or an app for its people (§11), turns on, and MUST NOT call it reviewed, proven or safe.
 
 [The rules](extensions/receive-grants.md#the-rules) say exactly what a grant covers, and [`receive-grants.json`](extensions/receive-grants.json) holds the same decisions as cases. A receiver that uses grants MUST follow them. In short:
 

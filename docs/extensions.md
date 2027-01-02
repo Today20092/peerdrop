@@ -6,7 +6,7 @@ An extension starts as an experiment. It becomes part of the stable protocol whe
 
 1. Open an [extension proposal](https://github.com/Today20092/peerdrop/issues/new?template=extension.yml). Say what people cannot do today, and why the [capabilities that exist](protocol/peerdrop-v2.md#43-capabilities) do not solve it.
 2. [Choose an app name](#choose-an-app-name). The names in [§11 of the specification](protocol/peerdrop-v2.md#11-extensions-outside-v20) are taken.
-3. Keep it off until a person turns it on.
+3. Keep it off until a person turns it on. An app may do so for everybody who uses it, [under three conditions](protocol/peerdrop-v2.md#11-extensions-outside-v20).
 4. Make sure that a peer without it works as before.
 
 You need no permission to try an experiment in your own program.
