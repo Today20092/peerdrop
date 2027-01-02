@@ -152,8 +152,8 @@ A group can run one directory of its own in place of the volunteers. The rules a
 `peerdrop relay run --rendezvous-access FILE` is one. This section says why it is as it is.
 
 It replaces an earlier proposal in this document, in which the directory picked a number of 1 to 999
-and had requests, limits and groups of its own. **The coordinator of the work decided that on
-2027-01-02, not the owner.** It departs from choice 3 of the owner's decision of 2026-12-27 on
+and had requests, limits and groups of its own. **The owner accepted that on 2027-01-02.** It
+takes the place of choice 3 of the owner's decision of 2026-12-27 on
 [#187](https://github.com/Today20092/peerdrop/issues/187), that the service picks the number.
 
 | Choice | Why |
