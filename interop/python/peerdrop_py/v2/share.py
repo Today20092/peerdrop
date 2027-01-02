@@ -76,6 +76,8 @@ async def answer(serving, fetch) -> bool:
         if token:
             peer._admit(record, "fetch")
         with peer._use(token, record, holder, delivery, items) as sending.spend:
+            if token:
+                peer.let_in(serving.conn)
             if not known:
                 # Already now, and not with the `accept`: that may get lost, and the receiver then
                 # comes back for this delivery.

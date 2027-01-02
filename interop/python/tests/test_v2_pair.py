@@ -594,9 +594,11 @@ def test_half_a_pairing_lets_nobody_in(tmp_path, monkeypatch):
             return {"label": None, "replace": None}
 
         real = Control.say
+        strangers = []
 
         async def lost(self, message):
             if message["type"] == "x-pair" and message.get("device_name") == "host":
+                strangers.append(len(host.peer._places._strangers))
                 raise Lost
             await real(self, message)
 
@@ -605,6 +607,7 @@ def test_half_a_pairing_lets_nobody_in(tmp_path, monkeypatch):
             await pair(guest.peer, host.link, yes)
         monkeypatch.setattr(Control, "say", real)
         assert (guest.trusts(), host.trusts()) == (set(), {guest.peer.id})
+        assert strangers == [0]  # already protected while sending the final reply
 
         # The acceptor trusts the initiator, and that opens nothing at the initiator.
         out = await push(host.peer, guest.link, text="hi")

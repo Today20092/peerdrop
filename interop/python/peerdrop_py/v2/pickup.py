@@ -295,6 +295,7 @@ class Taking:
             return e.reason
         except OSError:  # nothing is accepted that a retry would not find again
             return "busy"
+        peer.let_in(self.serving.conn)
         peer._room_held[self] = self.root.stat().st_dev, held
         try:
             self.result = await self._receive(held)

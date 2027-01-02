@@ -17,6 +17,7 @@ import aioice.ice
 from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from iroh import iroh_ffi as iroh
 
 from ..v2 import frames, route
 from . import Gone, identity
@@ -327,6 +328,10 @@ class Endpoint:
         if making.cancelled() or making.exception():
             return
 
+        async def remote_addr():
+            paths = making.result().paths()
+            return iroh.IncomingAddr.IP(paths[0].remote_addr if paths else "")
+
         async def refuse():
             making.result().close(0)
 
@@ -337,7 +342,7 @@ class Endpoint:
             return SimpleNamespace(connect=connect)
 
         try:
-            self._arrived.put_nowait(SimpleNamespace(accept=accept, refuse=refuse))
+            self._arrived.put_nowait(SimpleNamespace(accept=accept, refuse=refuse, remote_addr=remote_addr))
         except asyncio.QueueFull:
             making.result().close(0)
 

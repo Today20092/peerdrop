@@ -774,7 +774,7 @@ def test_only_the_offer_that_fits_its_ready_and_only_once(tmp_path, monkeypatch)
     from peerdrop_py.v2.send import Sending
 
     async def go():
-        async with trio(tmp_path) as t:
+        async with trio(tmp_path, known=False) as t:
             id, r = await t.hand_off(t.source()), t.r[0]
             t.says = "later"
             ours, _ = await meet(t.h, t.r)
@@ -796,6 +796,7 @@ def test_only_the_offer_that_fits_its_ready_and_only_once(tmp_path, monkeypatch)
             assert await offered() == "unauthorized"
             assert (await ours._ask_hold(request) or {})["state"] == "ready"
             assert await offered(size=size + 1) == "unauthorized" and len(t.asked) == 1
+            assert r._places._strangers  # neither a deferred pickup nor a wrong size earns a place
             await ours.end()
 
     run(go())

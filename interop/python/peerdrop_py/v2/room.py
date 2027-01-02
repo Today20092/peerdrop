@@ -69,8 +69,13 @@ def address_of(conn) -> str:
     path = next((p for p in conn.paths() if getattr(p, "is_selected", True)), None)
     if path is None or not path.is_ip:
         return RELAYED
+    return address_in(path.remote_addr)
+
+
+def address_in(addr: str) -> str:
+    """The address in `ip:port`, as strangers are counted: an IPv6 one by its first 64 bits."""
     with suppress(ValueError):
-        ip = ipaddress.ip_address(path.remote_addr.rpartition(":")[0].strip("[]").partition("%")[0])
+        ip = ipaddress.ip_address(addr.rpartition(":")[0].strip("[]").partition("%")[0])
         ip = getattr(ip, "ipv4_mapped", None) or ip
         return str(ip) if ip.version == 4 else str(ipaddress.ip_network((ip, 64), strict=False))
     return RELAYED

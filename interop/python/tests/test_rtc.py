@@ -13,6 +13,7 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from blake3 import blake3
@@ -358,6 +359,26 @@ def test_fingerprints():
 
 def endpoint():
     return rtc.Endpoint(secrets.token_bytes(32))
+
+
+def test_incoming_address_follows_the_channel():
+    async def check():
+        receiver = endpoint()
+        channel = Mock(spec=rtc.Channel)
+        channel.read.side_effect = asyncio.Event().wait
+        channel.addresses.return_value = ["192.0.2.1:42"]
+        made = asyncio.create_task(receiver._made(channel, False, str(endpoint().id())))
+        made.add_done_callback(receiver._arrives)
+        try:
+            await made
+            incoming = await receiver.accept_next()
+            assert (await incoming.remote_addr()).addr == "192.0.2.1:42"
+            channel.addresses.return_value = []
+            assert not (await incoming.remote_addr()).addr
+        finally:
+            await receiver.close()
+
+    asyncio.run(check())
 
 
 def resigned(key, code, **changes):

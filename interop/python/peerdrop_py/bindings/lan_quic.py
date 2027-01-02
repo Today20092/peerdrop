@@ -15,6 +15,7 @@ from aioquic.quic import events
 from aioquic.quic.configuration import QuicConfiguration
 from aioquic.quic.connection import QuicConnection
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from iroh import iroh_ffi as iroh
 
 from ..v2 import frames
 from . import Gone, identity, race
@@ -364,6 +365,9 @@ class Endpoint:
         if self._closing or not is_local(_named(conn._address)) or self._arrived.full():
             return conn.close(0)
 
+        async def remote_addr():
+            return iroh.IncomingAddr.IP(_named(conn._address))
+
         async def refuse():
             conn.close(0)
 
@@ -373,7 +377,7 @@ class Endpoint:
         async def accept():
             return SimpleNamespace(connect=ready)
 
-        self._arrived.put_nowait(SimpleNamespace(accept=accept, refuse=refuse))
+        self._arrived.put_nowait(SimpleNamespace(accept=accept, refuse=refuse, remote_addr=remote_addr))
 
     async def accept_next(self):
         return await self._arrived.get()

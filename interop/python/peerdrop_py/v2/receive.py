@@ -227,6 +227,7 @@ class Serving:
                 await control.say(unauthorized)
                 return True, None
             extension, self.number = met
+            peer.let_in(self.conn)
             if extension == capability.X_PAKE_PAIR:
                 await pair.answer(peer, self.conn, control, self.number)
                 return True, None
@@ -357,9 +358,11 @@ class Serving:
                         if intake.whole():
                             break
                         page = await self._next_page(transfer)
-                except Lost:
-                    if stranger:
+                except (Lost, asyncio.CancelledError) as e:
+                    if stranger and not self.peer.stopped_here(self.conn, e):
                         store.remove("manifests", key)
+                    if isinstance(e, asyncio.CancelledError):
+                        raise
                     return None, None  # a retry goes on from what is in the store
                 except Invalid:
                     reason = "manifest_invalid"
@@ -416,6 +419,7 @@ class Serving:
         transfer = offer["transfer_id"]
         try:
             with stage(self.peer.room, self.peer.id, self.from_id, grant, offer, self.peer.hold_free) as upload:
+                self.peer.let_in(self.conn)
                 have = upload.offset
                 want = {"id": "0"}
                 prefix = None
@@ -564,6 +568,8 @@ class Serving:
         if not here:
             return "delivery_conflict"
         settled, prove = here
+        if known or token:
+            peer.let_in(self.conn)
         wanted = take
         take = [i for i in take if i["id"] not in settled and i["id"] not in prove]
         stop = peer._stop(token)
@@ -601,14 +607,15 @@ class Serving:
             except preview.Cancelled:
                 return None  # dropped, and not answered (§6.7, rule 4)
             shown = {**shown, "previews": seen}
-        who, answer = await race(
-            cancelled=self._cancelled(offer),
-            unpaired=peer.trust.unpaired(self.paired),
-            answer=self.ask(shown) if self.ask else asyncio.sleep(0, True),
-            never=self._refuse_streams(),
-            stopped=stop.wait(),
-            late=asyncio.sleep(frames.ANSWER),
-        )
+        with peer._places.prompt(not (token or self.number or self.paired or self.into or known)):
+            who, answer = await race(
+                cancelled=self._cancelled(offer),
+                unpaired=peer.trust.unpaired(self.paired),
+                answer=self.ask(shown) if self.ask else asyncio.sleep(0, True),
+                never=self._refuse_streams(),
+                stopped=stop.wait(),
+                late=asyncio.sleep(frames.ANSWER),
+            )
         if who == "cancelled":
             return None  # dropped, and not answered (§6.7, rule 4)
         if who == "late":
@@ -622,6 +629,7 @@ class Serving:
             take = [i for i in take if i["id"] in selected]
             if not take:
                 return "user_declined"
+        peer.let_in(self.conn)
         if not root.exists():
             root.mkdir(parents=True, exist_ok=True)
         peer._retry(self.from_id, delivery, known)

@@ -1,6 +1,7 @@
 """Experimental ways to connect without an iroh endpoint: whole transfers between two real peers."""
 
 import asyncio
+import copy
 import json
 import os
 import secrets
@@ -412,6 +413,19 @@ def test_conversations(scenario, tmp_path, monkeypatch):
         pytest.fail("this binding made an iroh endpoint")
 
     monkeypatch.setattr(iroh.Endpoint, "bind", forbidden)
+    asyncio.run(Run(scenario, tmp_path, True, driver=LanTcp()).run())
+
+
+def test_a_cut_manifest_survives_restart_on_a_persistent_session(tmp_path):
+    scenario = copy.deepcopy(next(s for s in SCENARIOS_V2 if s["name"] == "a_cut_manifest_goes_on_after_a_restart"))
+    steps = scenario["steps"]
+    greeting = steps[1]["say"]
+    greeting["capabilities"].append("multi_transfer")
+    greeting["limits"]["max_concurrent_transfers"] = 4
+    # Send the first attempt on its own stream. Retry on stream 0 as in the original scenario.
+    for step in steps[3:9]:
+        step["on"] = "a/1"
+    steps.insert(3, {"on": "a/1", "operation": "opens"})
     asyncio.run(Run(scenario, tmp_path, True, driver=LanTcp()).run())
 
 
