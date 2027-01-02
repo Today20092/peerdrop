@@ -268,6 +268,8 @@ pub struct Config {
     /// Whether it holds hints for spoken codes of strangers (§11.12), in memory
     /// only. An experiment without an outside review. Off by default.
     pub rendezvous: bool,
+    /// The hash of the access token of the group whose directory this is.
+    group: Option<blake3::Hash>,
     /// Off by default. Answers address discovery on this socket. Needs TLS.
     /// If the system cannot serve the socket, the relay runs without it.
     pub address_discovery: Option<std::net::UdpSocket>,
@@ -288,8 +290,24 @@ impl Config {
             )),
             directory: None,
             rendezvous: false,
+            group: None,
             address_discovery: None,
         }
+    }
+
+    /// Be the directory of one group (§11.12): hold the hints of whoever sends
+    /// `access`, its token of 64 lowercase hex characters, in memory only.
+    /// Anybody else is denied. Make the token from 32 random bytes, and serve
+    /// it with TLS only. Not together with [`rendezvous`](Self::rendezvous) or
+    /// the public [`directory`](Self::directory). An experiment without an
+    /// outside review.
+    pub fn serve_group(&mut self, access: &str) -> std::io::Result<()> {
+        let hash = rendezvous::access(access).ok_or_else(|| {
+            let text = "an access token has 64 characters, 0-9 and a-f";
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, text)
+        })?;
+        self.group = Some(hash);
+        Ok(())
     }
 
     /// Restore a saved count here before starting. Otherwise counting starts at zero.
@@ -301,6 +319,14 @@ impl Config {
     pub fn start(self, listener: TcpListener) -> std::io::Result<Relay> {
         let limits = self.limits;
         limits.validate()?;
+        if self.group.is_some()
+            && (matches!(self.tls, Tls::None) || self.rendezvous || self.directory.is_some())
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "a group directory needs TLS and cannot serve volunteer hints or a relay list",
+            ));
+        }
         let urls = RelayUrls::new([self.url]).map_err(std::io::Error::other)?;
         let metrics = Arc::new(Metrics::default());
         let mut builder = RelayService::builder()
@@ -333,9 +359,8 @@ impl Config {
             connections: limits.connections,
             places: Arc::default(),
         });
-        let rendezvous = self
-            .rendezvous
-            .then(|| Arc::new(rendezvous::Rendezvous::new()));
+        let rendezvous = (self.rendezvous || self.group.is_some())
+            .then(|| Arc::new(rendezvous::Rendezvous::new(self.group)));
         let discovery = self
             .address_discovery
             .map(|socket| Discovery::start(socket, &self.tls, front.clone(), limits.total_rate))
@@ -417,7 +442,7 @@ impl Relay {
     }
 
     /// How many hints for spoken codes it holds now. `None` without
-    /// [`Config::rendezvous`].
+    /// [`Config::rendezvous`] or [`Config::serve_group`].
     pub fn hints(&self) -> Option<usize> {
         self.rendezvous.as_ref().map(|held| held.count())
     }

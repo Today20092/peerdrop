@@ -113,8 +113,8 @@ impl Private {
         })
     }
 
-    /// Sets up an endpoint that has nothing yet.
-    pub(crate) fn apply(&self, builder: Builder, relays: &[RelayUrl]) -> Result<Builder, Error> {
+    /// Asks the DNS servers on the list, or without one those of the system.
+    pub(crate) fn dns(&self) -> DnsResolver {
         let mut dns = DnsResolver::builder();
         if self.has_dns() {
             let servers = self.servers();
@@ -125,14 +125,18 @@ impl Private {
             dns = dns.with_system_defaults();
         }
         // Otherwise iroh asks public DNS servers when these don't answer.
-        let dns = dns.disable_fallback().build();
+        dns.disable_fallback().build()
+    }
+
+    /// Sets up an endpoint that has nothing yet.
+    pub(crate) fn apply(&self, builder: Builder, relays: &[RelayUrl]) -> Result<Builder, Error> {
         let relays = match relays {
             [] => RelayMode::Disabled,
             relays => RelayMode::Custom(RelayMap::from_iter(relays.iter().cloned())),
         };
         Ok(builder
             .relay_mode(relays)
-            .dns_resolver(dns)
+            .dns_resolver(self.dns())
             .ca_tls_config(CaTlsConfig::embedded().with_extra_roots(self.certificates()?)))
     }
 

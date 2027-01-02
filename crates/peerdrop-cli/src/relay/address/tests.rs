@@ -73,7 +73,7 @@ impl Place {
         let home = self.dir.path().to_owned();
         tokio::spawn(async move {
             let home = Home::open(Some(home)).unwrap();
-            run_relay(&home, args, &around).await
+            run_relay(&home, *args, &around).await
         })
     }
 

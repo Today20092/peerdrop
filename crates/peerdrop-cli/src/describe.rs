@@ -549,6 +549,15 @@ const FACTS: &[Facts] = &[
             ),
             ("announces", RELAY),
             ("rendezvous", RELAY),
+            (
+                "group_directory",
+                "whether it is the directory of one group",
+            ),
+            (
+                "access_file",
+                "ready, with --rendezvous-access: the file with the access token of the group, \
+                 a secret for each member",
+            ),
         ],
     },
     Facts {
@@ -597,8 +606,13 @@ const FACTS: &[Facts] = &[
             ("entries", "how many relays it knows"),
             ("rendezvous", RELAY),
             (
+                "group_directory",
+                "whether it is the directory of one group",
+            ),
+            (
                 "hints",
-                "how many hints for spoken codes it holds now. null without --rendezvous",
+                "how many hints for spoken codes it holds now. null without --rendezvous or \
+                 --rendezvous-access",
             ),
         ],
     },
