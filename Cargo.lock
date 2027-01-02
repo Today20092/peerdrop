@@ -2973,7 +2973,7 @@ dependencies = [
 
 [[package]]
 name = "peerdrop"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "acto",
  "aes-gcm-siv",
@@ -3029,7 +3029,7 @@ dependencies = [
 
 [[package]]
 name = "peerdrop-cli"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "bytes",
  "clap",
@@ -3090,7 +3090,7 @@ dependencies = [
 
 [[package]]
 name = "peerdrop-sendme"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bao-tree",
  "bytes",

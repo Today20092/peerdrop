@@ -156,7 +156,7 @@ saved result needs a separate check of the same ID. Tests used Node 26.15.1
 on Windows x64, Node 26.13.1 on Linux x64 and Bun 1.5.0 on both systems.
 The nightly run uses Node 22, the oldest version that the package names.
 
-In your own app, install the tarball you built, for example `pnpm add ./peerdrop-local-0.3.2.tgz`.
+In your own app, install the tarball you built, for example `pnpm add ./peerdrop-local-0.3.3.tgz`.
 Supply absolute paths to a trusted executable, a private home, your file and an
 invitation file. Keep the delivery ID and home across restarts.
 
