@@ -387,9 +387,12 @@ class OneWay(asyncio.DatagramProtocol):
         self.transport.sendto(data, (host, int(port)))
 
 
-def test_a_device_gets_in_while_handshakes_hang(tmp_path):
+def test_a_device_gets_in_while_handshakes_hang(tmp_path, monkeypatch):
     async def go():
         async with devices(tmp_path, "guest") as (host, guest):
+            # Not the count: the host can see one dial twice, and then it falls below MOST again.
+            full, end = asyncio.Event(), host.peer._places._end
+            monkeypatch.setattr(host.peer._places, "_end", lambda key: (full.set(), end(key)))
             host.peer.trust.pin(guest.peer.id, [], "guest")
             to = next(a for a in host.link.addrs if a.startswith("127."))
             loop = asyncio.get_running_loop()
@@ -401,7 +404,7 @@ def test_a_device_gets_in_while_handshakes_hang(tmp_path):
                 peers.append(peer := await Peer.open(tmp_path / f"stranger-{n}"))
                 dials.append(asyncio.create_task(peer._connect(replace(host.link, addrs=[there]), frames.ALPN)))
             try:
-                await until(lambda: len(host.peer._places._handshakes) == MOST)
+                await until(full.is_set)
                 out = await push(guest.peer, host.link, [source(tmp_path)])
                 assert [i["status"] for i in out["items"]] == ["saved"]
                 async with asyncio.timeout(5):  # the guest's own may still be closing
