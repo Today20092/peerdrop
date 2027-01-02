@@ -196,24 +196,28 @@ def test_a_spent_token_earns_no_place_but_a_retry_does(tmp_path, grant, limit):
     run(go())
 
 
-@pytest.mark.parametrize("grant", ["push", "pull"])
+@pytest.mark.parametrize("grant", ["push", "pull", "no token"])
 @pytest.mark.parametrize("retry", [False, True])
-def test_a_token_earns_its_place_before_the_slow_work(tmp_path, monkeypatch, grant, retry):
+def test_admission_before_the_slow_work(tmp_path, monkeypatch, grant, retry):
     """Looking for a route, reading the files and waiting for a turn can take a while."""
 
     async def go():
         async with devices(tmp_path, "guest") as (host, guest):
             guest.peer.attempts = 1
-            target = host.home / "in" if grant == "push" else source(tmp_path)
-            token = host.peer.issue(grant, target, max_uses=1).token
+            token = None
+            if grant == "no token":
+                host.peer.contacts_only = False
+            else:
+                target = host.home / "in" if grant == "push" else source(tmp_path)
+                token = host.peer.issue(grant, target, max_uses=1).token
 
             async def use(session, delivery=None):
-                if grant == "push":
+                if grant != "pull":
                     return await session.push(text="hi", token=token, delivery=delivery, digests=True)
                 return await session.fetch(guest.home / "in", token=token, delivery=delivery)
 
             delivery = None
-            if retry:  # its one use is spent, on this delivery
+            if retry:  # any token's one use is spent on this delivery
                 first = await persistent.connect(guest.peer, host.link)
                 delivery = (await use(first))["delivery_id"]
                 await first.end()
@@ -233,8 +237,8 @@ def test_a_token_earns_its_place_before_the_slow_work(tmp_path, monkeypatch, gra
             strangers_then = dict(host.peer._places._strangers)
             on.set()
             assert [i["status"] for i in (await using)["items"]] == ["saved"]
-            assert not strangers_then
             await session.end()
+            assert bool(strangers_then) == (grant == "no token" and not retry)
 
     run(go())
 
@@ -257,7 +261,9 @@ def test_a_token_that_does_not_fit_earns_no_place(tmp_path, wrong):
     run(go())
 
 
-@pytest.mark.parametrize("claim", ["true", "never taken", "other files", "came with a token"])
+@pytest.mark.parametrize(
+    "claim", ["true", "never taken", "other files", "changed count", "changed digest", "came with a token"]
+)
 def test_only_a_delivery_that_goes_on_earns_a_place_from_its_first_page(tmp_path, claim):
     async def go():
         async with devices(tmp_path, "guest") as (host, guest):
@@ -269,6 +275,11 @@ def test_only_a_delivery_that_goes_on_earns_a_place_from_its_first_page(tmp_path
                 snapshot = "0" * 64 if claim == "other files" else page["manifest"]["snapshot_blake3"]
                 place = "elsewhere" if claim == "came with a token" else "none"
                 marks = {i["id"]: [rules.item_digest(i), None] for i in items}
+                if claim == "changed count":
+                    page["manifest"]["total_items"] += 1
+                if claim == "changed digest":  # the snapshot does not cover file digests
+                    marks["a"][1] = "1" * 64
+                    page["items"][0]["blake3"] = "2" * 64
                 host.peer._remember(guest.peer.id, "d", place, marks, snapshot)
             conn = await guest.peer._connect(host.link, frames.ALPN)
             control = Control(await conn.open_bi())
@@ -280,6 +291,8 @@ def test_only_a_delivery_that_goes_on_earns_a_place_from_its_first_page(tmp_path
             finally:
                 control.drop()
                 conn.close(0, b"")
+            await until(lambda: not host.peer.serving)
+            assert bool(host.peer.store.all("manifests")) == (claim == "true")
 
     run(go())
 

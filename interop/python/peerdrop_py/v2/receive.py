@@ -85,6 +85,10 @@ def opens(message) -> str:
     return message["transfer_id"]
 
 
+def _marks(offer):
+    return {i["id"]: [rules.item_digest(i), i.get("blake3")] for i in offer["items"]}
+
+
 def what_is_here(items, known, before) -> tuple[dict, dict] | None:
     """What earlier attempts saved of `items`: the results that stand, and for each file whose
     sender must first show that it is still the same, the digest it was saved with.
@@ -305,6 +309,16 @@ class Serving:
             reason = await self._offer(message)
         return not reason, reason
 
+    def _known_without_token(self, offer, delivery) -> bool:
+        """Check a retry against the items already in hand, then check again under the delivery lock (§9.4)."""
+        if self.number or self.paired or self.into:
+            return True
+        known, _ = self.peer._remembered(self.from_id, delivery)
+        manifest = offer.get("manifest", {})
+        if not known or (manifest and manifest["total_items"] != len(known["items"])):
+            return False
+        return self.peer._same_delivery(known, "none", _marks(offer), manifest.get("snapshot_blake3"))
+
     async def _pages(self, page) -> tuple[dict | None, str | None]:
         """Takes an offer in pages, which starts with `page`. Returns the whole of it, or why it is
         declined, or neither when the sender is gone."""
@@ -317,15 +331,11 @@ class Serving:
             return None, "too_large"
         offer = {k: v for k, v in page.items() if k not in ("page_index", "first_item")}
         store, total = self.peer.store, manifest["total_items"]
-        key = [self.from_id, page.get("delivery_id", transfer), manifest["snapshot_blake3"], total]
-        # A stranger's pages are kept only while it sends them (#60); one whose offer was taken
-        # before is no stranger.
-        known = self.peer.store.read("deliveries", [self.from_id, page.get("delivery_id", transfer)])
-        stranger = not (token or self.number or self.paired or self.into or known)
-        # An id alone proves nothing: these have to be the items taken then (§9.4).
-        before, _ = self.peer._remembered(self.from_id, page.get("delivery_id", transfer))
-        goes_on = before and self.peer._same_delivery(before, "none", {}, manifest["snapshot_blake3"])
-        if self.number or self.paired or self.into or (not token and goes_on):
+        delivery = page.get("delivery_id", transfer)
+        key = [self.from_id, delivery, manifest["snapshot_blake3"], total]
+        # A stranger's pages are kept only while it sends them (#60).
+        stranger = not (token or self._known_without_token(page, delivery))
+        if not token and not stranger:
             self.peer.let_in(self.conn)
         lock = self.peer._lock(*key, kind="manifests")
         if self.peer._manifests.locked():
@@ -491,12 +501,14 @@ class Serving:
         take = self._metadata(take, record)
         if not take:
             return "unsupported"
+        delivery = offer.get("delivery_id", offer["transfer_id"])
+        if not token and "manifest" not in offer and self._known_without_token(offer, delivery):
+            peer.let_in(self.conn)
         # Nobody is asked about files that have no way to come (§5.2).
         routes = self.negotiated.routes
         if not await route.reached(self.conn, route.CONTROL_PATH, routes.payload_on):
             return "route_policy"
         # One attempt at a delivery runs at a time (§9.4).
-        delivery = offer.get("delivery_id", offer["transfer_id"])
         lock = peer._lock(self.from_id, delivery)
         try:
             async with asyncio.timeout(TURN):
@@ -570,7 +582,7 @@ class Serving:
             return "token_invalid"  # gone while this waited for its turn
         # Without a token the folder is no part of the delivery (§9.4).
         place = shared.short_hash(str(root), True) if token else "fetch" if self.into else "none"
-        marks = {i["id"]: [rules.item_digest(i), i.get("blake3")] for i in offer["items"]}
+        marks = _marks(offer)
         known, before = peer._remembered(self.from_id, delivery)
         snapshot = offer.get("manifest", {}).get("snapshot_blake3")
         if known and not peer._same_delivery(known, place, marks, snapshot):
