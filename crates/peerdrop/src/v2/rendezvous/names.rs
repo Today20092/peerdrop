@@ -88,7 +88,7 @@ fn name_of(url: &RelayUrl) -> Option<String> {
     url.domain().map(plain)
 }
 
-fn plain(name: &str) -> String {
+pub(super) fn plain(name: &str) -> String {
     name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase()
 }
 

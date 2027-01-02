@@ -87,6 +87,21 @@ fn rankings_and_places() {
 }
 
 #[test]
+fn who_holds_a_hint_first() {
+    for (name, row) in rows(&vectors()["holders"]) {
+        let all = |of: &Value| -> Vec<IpAddr> {
+            let all = of.as_array().unwrap().iter();
+            all.map(|ip| text(ip).parse().unwrap()).collect()
+        };
+        let networks = all(&row["relays"]).into_iter().map(network).collect();
+        let places = row["places"].as_array().unwrap();
+        let mut order: Vec<_> = (0..places.len()).collect();
+        order.sort_by_key(|n| shares(&all(&places[*n]), &networks));
+        assert_eq!(json!(order), row["order"], "{name}");
+    }
+}
+
+#[test]
 fn buckets_to_ask_about() {
     for (_, row) in rows(&vectors()["buckets"]) {
         let now = row["now"].as_u64().unwrap();
@@ -694,7 +709,20 @@ fn home() -> Link {
 
 impl Ring {
     async fn show(&self, state: &State, lifetime: Duration) -> Result<Shown, MeetError> {
-        self.volunteers.show(&home(), state, &OWN, lifetime).await
+        self.show_with(&home(), state, lifetime, &Names::default())
+            .await
+    }
+
+    async fn show_with(
+        &self,
+        link: &Link,
+        state: &State,
+        lifetime: Duration,
+        names: &Names,
+    ) -> Result<Shown, MeetError> {
+        self.volunteers
+            .show(link, state, &OWN, lifetime, names)
+            .await
     }
 
     /// Every body that arrived with this type, in order.
@@ -754,7 +782,9 @@ async fn no_volunteer_hears_a_secret_in_the_address_of_a_relay() {
     ]
     .map(str::to_owned)
     .into();
-    let shown = ring.volunteers.show(&link, &memory(), &OWN, MINUTE).await;
+    let shown = ring
+        .show_with(&link, &memory(), MINUTE, &Names::default())
+        .await;
     shown.unwrap().close().await;
     let registered = ring.bodies("register");
     assert_eq!(registered.len(), HOLDERS);
@@ -816,6 +846,113 @@ async fn others_stand_in_for_volunteers_that_do_not_hold_it() {
         assert!((HOLDERS..=PLACES).contains(&asked));
         assert_eq!(ring.bodies("release").len(), asked);
     }
+}
+
+/// A volunteer in the network of the relay gets the hint only if fewer than
+/// three others hold it, and the app hears of it.
+#[tokio::test]
+async fn volunteers_in_other_networks_than_the_relay_come_first() {
+    let mut link = home();
+    link.relays = vec!["https://relay.example/".into()];
+    let busy = || says(&refuses("busy"));
+    // Five volunteers, and whether this one is a relay of the hint itself.
+    for (others, itself, known, apart) in [
+        (vec![says(&held()); 4], false, true, true),
+        (vec![says(&held()); 4], true, true, true),
+        // One of four is lost, so the last of the others stands in.
+        (
+            vec![busy(), says(&held()), says(&held()), says(&held())],
+            false,
+            true,
+            true,
+        ),
+        // Too few others hold it. That goes on, and says so.
+        (
+            vec![busy(), busy(), busy(), says(&held())],
+            false,
+            true,
+            false,
+        ),
+        // Nobody knows where the relay is.
+        (vec![says(&held()); 4], false, false, false),
+    ] {
+        let mut all = vec![says(&held())];
+        all.extend(others);
+        let mut ring = Ring::of(all).await;
+        let names = ring.volunteers.world.test.as_mut().unwrap();
+        let names = names.names.as_mut().unwrap();
+        // The first is at 5.6.0.1, and a name that is missing gets no answer.
+        let relay = match itself {
+            true => [9, 9, 9, 9],
+            false => [5, 6, 0, 77],
+        };
+        if known {
+            names.insert("relay.example".into(), vec![relay.into()]);
+        }
+        let mut link = link.clone();
+        if itself {
+            let url = ring.volunteers.entries.values();
+            let url = url.map(|entry| &entry.url).find(|url| url.contains("v0."));
+            link.relays = vec![url.unwrap().replace("v0", "V0")];
+            names.insert("V0.example".into(), vec![relay.into()]);
+        }
+        let shown = ring
+            .show_with(&link, &memory(), MINUTE, &Names::default())
+            .await;
+        let shown = shown.unwrap();
+        assert_eq!(shown.relay_on_another_network(), apart);
+        if known {
+            assert_eq!(ring.asked().contains(&0), !apart);
+        }
+    }
+    // Without a relay there is nothing to keep apart.
+    let ring = Ring::of(vec![says(&held()); 3]).await;
+    let shown = ring.show(&memory(), MINUTE).await.unwrap();
+    assert!(shown.relay_on_another_network());
+}
+
+#[tokio::test]
+async fn a_proxy_or_missing_relay_leaves_the_original_ranking_alone() {
+    let proxy = "http://127.0.0.1:1/".parse().unwrap();
+    let mut link = home();
+    link.relays = vec![
+        "https://v0.example/".into(),
+        "https://missing.example/".into(),
+    ];
+    for names in [Names::new(&[], Some(&proxy)), Names::default()] {
+        let ring = Ring::of(vec![says(&held()); 3]).await;
+        let shown = ring
+            .show_with(&link, &memory(), MINUTE, &names)
+            .await
+            .unwrap();
+        assert!(!shown.relay_on_another_network());
+        assert_eq!(ring.relays_looked_up().is_empty(), names.proxied);
+        for (key, at) in &*lock(&shown.held.asked) {
+            assert!(!shown.held.is_near(key, at));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_listener_looks_up_one_relay_name_only_once_across_ports() {
+    let mut ring = Ring::of(vec![says(&held()); 3]).await;
+    let world = ring.volunteers.world.test.as_mut().unwrap();
+    world
+        .names
+        .as_mut()
+        .unwrap()
+        .insert("relay.example".into(), vec![[9, 9, 9, 9].into()]);
+    let mut link = home();
+    link.relays = vec![
+        "https://relay.example/".into(),
+        "https://RELAY.example.:7443/".into(),
+    ];
+    let shown = ring
+        .show_with(&link, &memory(), MINUTE, &Names::default())
+        .await
+        .unwrap();
+    assert_eq!(ring.relays_looked_up(), ["relay.example"]);
+    assert!(shown.relay_on_another_network());
 }
 
 /// Each answer counts at once, and a code gets no more volunteers than that.

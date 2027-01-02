@@ -21,9 +21,10 @@ stay off by default pending their [security review](https://github.com/Today2009
 | **Authentication** (`§11.2`, `#169`) | Proves both devices know the 3 secret words via SPAKE2 PAKE. | Endpoints only. Neither directory nor relay ever sees the words, approves an offer, or grants folder access. |
 
 Never send the secret words, a value that lets observers check them offline, a `pdt_` token, or
-file metadata to any directory node. When a peer uses both rendezvous and a relay, prefer a
-**different operator** for the relay than the rendezvous node that matched the code to avoid
-traffic correlation.
+file metadata to any directory node. When a peer uses both rendezvous and a relay, the listener
+prefers volunteers in **another network** than that relay, so that one server less often has both
+jobs. That proves no other operator, and makes nobody anonymous
+([§11.12](../peerdrop-v2.md#1112-meeting-by-code-across-networks-x-rendezvous)).
 
 ### Why an HTTPS volunteer ring instead of a BitTorrent / UDP DHT
 
@@ -351,7 +352,7 @@ then says nothing. Two real networks were not tried.
 | Lost | Who | Ends within | Measured | What the person reads |
 | --- | --- | --- | --- | --- |
 | Every volunteer | The caller | 10 s for the lookup. Without a hint there are no relay names to check | 4.1 s in Rust, 4.0 s in Python | "no volunteer knows this code" |
-| Every volunteer | The listener that makes a code | 14 s: 10 s to register, and 4 s to take it back | Not measured | "too few volunteers" took the code or answered |
+| Every volunteer | The listener that makes a code | 16 s for the relay lookup (2 s), registration (10 s) and release (4 s). This excludes making the code and waiting for the node to come online (up to 10 s in Rust). | Not measured | "too few volunteers" took the code or answered |
 | Every volunteer | The listener that takes a code back | 4 s | 4.0 s in Rust | Nothing: the hint ends by itself after 10 minutes at most |
 | The relay, before the call | A caller in Rust | The time that the app gives | 5.0 s of 5 s | "the other peer did not answer in time" |
 | The relay, after the offer | The sender in Rust | About 35 s | 35 s | "connection lost: timed out". Nothing was saved |

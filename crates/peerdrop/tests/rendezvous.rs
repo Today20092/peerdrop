@@ -175,6 +175,8 @@ async fn a_file_goes_over_the_relay_of_the_hint() {
     let saved = std::fs::read(met.receiver.host.inbox.join("f.bin")).unwrap();
     assert!(saved == met.content);
     assert_eq!(met.volunteer.devices(), 2);
+    // The only volunteer is that relay, so it holds the hint all the same.
+    assert!(!met.shown.relay_on_another_network());
     // The relay of the hint did not become one of the caller's own.
     let own = met.caller.link(Mode::Push, None).await.relays;
     assert_eq!(own, [met.here.as_str()]);

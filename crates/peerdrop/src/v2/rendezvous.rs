@@ -30,6 +30,7 @@ use crate::state::{State, StateError, lock};
 
 mod names;
 pub(crate) use names::Names;
+use names::plain;
 
 const PATH: &str = ".well-known/peerdrop/rendezvous";
 const MAX_BYTES: usize = 1024;
@@ -257,6 +258,31 @@ impl Volunteers {
         Ok(link)
     }
 
+    /// Where the relays of this peer's own `hint` are. Behind a proxy no name of
+    /// a relay is looked up here.
+    async fn relays_of(&self, hint: &str, names: &Names) -> Relays {
+        let Some(link) = read_hint(hint, |ip| self.world.public(ip)) else {
+            return Relays::default();
+        };
+        if names.proxied && !link.relays.is_empty() {
+            return Relays::default();
+        }
+        let mut relays = Relays::default();
+        let hosts = link
+            .relays
+            .iter()
+            .filter_map(|url| relay_host(url))
+            .filter(|(name, _)| relays.names.insert(plain(name)));
+        for found in join_all(hosts.map(|at| self.world.resolve(at))).await {
+            if found.is_empty() {
+                return Relays::default();
+            }
+            relays.networks.extend(found.into_iter().map(network));
+        }
+        relays.known = true;
+        relays
+    }
+
     /// Makes a code of `state`, and has volunteers hold the public part of
     /// `link`, which leads to this peer.
     pub(crate) async fn show(
@@ -265,8 +291,10 @@ impl Volunteers {
         state: &State,
         own: &[u8; 32],
         lifetime: Duration,
+        names: &Names,
     ) -> Result<Shown, MeetError> {
         let hint = write_hint(link, |ip| self.world.public(ip)).ok_or(MeetError::NoWay)?;
+        let relays = self.relays_of(&hint, names).await;
         for _ in 0..CODES {
             let ends = self.world.now() + lifetime.min(LONGEST).as_secs();
             let (code, expires_ms) = state
@@ -277,6 +305,8 @@ impl Volunteers {
                 own: *own,
                 locator: code.locator().unwrap_or_default().to_owned(),
                 hint: hint.clone(),
+                near: AtomicBool::new(!relays.known),
+                relays: relays.clone(),
                 ends,
                 asked: Mutex::default(),
                 taken: AtomicBool::new(false),
@@ -331,6 +361,19 @@ impl Shown {
         state.code_end(self.code.slot(), self.expires_ms)
     }
 
+    /// Whether the relays of the hint are known to be in other networks than
+    /// each volunteer that was told where this peer is. `false` also if that is
+    /// not known, such as behind a proxy, and it may become `false` later. With
+    /// no relay in the hint it is `true`.
+    ///
+    /// Another network is no proof of another operator: one party can have
+    /// servers in two. And nobody is anonymous here: the caller asks a volunteer
+    /// that was passed over too, and a relay sees where both devices are.
+    #[must_use]
+    pub fn relay_on_another_network(&self) -> bool {
+        !self.held.near.load(Ordering::Relaxed)
+    }
+
     /// Has the volunteers forget where this peer is. Call it once the code was
     /// used or is over. To take back a code that still works, call
     /// [`State::close_codes`] as well.
@@ -340,12 +383,25 @@ impl Shown {
     }
 }
 
+/// The relays that a hint names.
+#[derive(Clone, Default)]
+struct Relays {
+    names: HashSet<String>,
+    networks: HashSet<IpAddr>,
+    /// Whether `networks` holds those of every relay.
+    known: bool,
+}
+
 /// The hint of one code, and who may hold it.
 struct Held {
     volunteers: Volunteers,
     own: [u8; 32],
     locator: String,
     hint: String,
+    relays: Relays,
+    /// Whether a volunteer that may have the hint is, or may be, in the network
+    /// of a relay of it.
+    near: AtomicBool,
     /// When the code ends, in seconds since 1970.
     ends: u64,
     asked: Mutex<HashMap<[u8; 32], Vec<IpAddr>>>,
@@ -359,6 +415,12 @@ impl Held {
         left.min(BUCKET)
     }
 
+    /// Whether a volunteer is a relay of the hint, or in the network of one.
+    fn is_near(&self, key: &[u8; 32], addresses: &[IpAddr]) -> bool {
+        let (name, _) = name_of(&self.volunteers.entries[key].url);
+        self.relays.names.contains(&plain(name)) || shares(addresses, &self.relays.networks)
+    }
+
     async fn hold(&self, key: &[u8; 32], addresses: &[IpAddr], held: &AtomicUsize) {
         let seconds = self.left();
         if seconds == 0 {
@@ -366,6 +428,9 @@ impl Held {
         }
         // Also without an answer it may hold the hint.
         lock(&self.asked).insert(*key, addresses.to_vec());
+        if self.is_near(key, addresses) {
+            self.near.store(true, Ordering::Relaxed);
+        }
         let request = Request::Register {
             locator: &self.locator,
             hint: &self.hint,
@@ -388,7 +453,9 @@ impl Held {
     async fn register(&self, bucket: u64) -> bool {
         let (held, count) = (AtomicUsize::new(0), AtomicUsize::new(0));
         let round = async {
-            let places = self.volunteers.places(&self.locator, bucket).await;
+            let mut places = self.volunteers.places(&self.locator, bucket).await;
+            // Those come last, so they hold the hint only if too few others do.
+            places.sort_by_key(|(key, at)| self.is_near(key, at));
             count.store(places.len(), Ordering::Relaxed);
             let (first, more) = places.split_at(places.len().min(HOLDERS));
             join_all(first.iter().map(|(key, at)| self.hold(key, at, &held))).await;
@@ -647,6 +714,11 @@ fn network(ip: IpAddr) -> IpAddr {
     }
 }
 
+/// Whether one of the addresses is in one of the networks.
+fn shares(addresses: &[IpAddr], networks: &HashSet<IpAddr>) -> bool {
+    addresses.iter().any(|ip| networks.contains(&network(*ip)))
+}
+
 /// Whether a volunteer gets a place, which takes its networks.
 fn takes_place(
     addresses: &[IpAddr],
@@ -654,9 +726,8 @@ fn takes_place(
     public: impl Fn(IpAddr) -> bool,
 ) -> bool {
     let fits = !addresses.is_empty()
-        && addresses
-            .iter()
-            .all(|ip| public(*ip) && !networks.contains(&network(*ip)));
+        && addresses.iter().all(|ip| public(*ip))
+        && !shares(addresses, networks);
     if fits {
         networks.extend(addresses.iter().map(|ip| network(*ip)));
     }
