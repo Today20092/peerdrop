@@ -33,10 +33,15 @@ computer ip route add default via 192.168.77.1
 
 # As Android and Tailscale do it: a table that is asked before the usual one. Every
 # packet of it ends in the tunnel. One that is kept to `wifi` doesn't match there.
-ip link add vpn type dummy
+# As with WireGuard, the computer takes from the tunnel only what comes from the
+# phone's tunnel address: its strict reverse path filter drops the rest.
+ip link add vpn type veth peer name tun netns "$other"
 ip addr add 10.77.0.1/32 dev vpn
 ip link set vpn up
-sysctl -qw net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.wifi.rp_filter=0
+computer ip link set tun up
+computer ip route add 10.77.0.1/32 dev tun
+sysctl -qw net.ipv4.conf.{all,wifi,vpn}.rp_filter=0
+computer sysctl -qw net.ipv4.conf.{all,lan}.rp_filter=0 net.ipv4.conf.tun.rp_filter=1
 ip route add 192.168.77.0/24 dev vpn table 52
 vpn() {
     while ip rule del pref 100 2>/dev/null; do :; done
@@ -49,6 +54,7 @@ event() {
     for _ in {1..600}; do
         line=$(jq -Rrc --arg e "$name" "fromjson? | select(.event == \$e) | .$field" "$file" | head -n 1)
         if [[ -n $line ]]; then printf '%s\n' "$line"; return; fi
+        if jq -Rre 'fromjson? | select(.event == "ended")' "$file" >/dev/null; then return 1; fi
         sleep .05
     done
     return 1
@@ -61,7 +67,7 @@ pair() {
     code=$(event open code code)
     printf '%s' "$code" >code
     start=$EPOCHREALTIME
-    "$joins" timeout 50 "$peer" --home "$dir/b" pair join --experimental-code code --name joiner --timeout 40s >join 2>join-error &
+    "$joins" timeout 50 "$peer" --home "$dir/b" pair join --experimental-code code --name joiner --timeout 40s >./join 2>join-error &
     if id=$(event join asked id); then
         "$joins" "$peer" --home "$dir/b" approve "$id" >/dev/null
         if id=$(event open asked id); then "$opens" "$peer" --home "$dir/a" approve "$id" >/dev/null; fi
@@ -70,7 +76,7 @@ pair() {
     printf '%s: %s in %.1f s\n' "$3" "$(event join ended 'reason // "paired"' || tail -n 1 join-error)" \
         "$(awk "BEGIN {print $EPOCHREALTIME - $start}")"
     result=$(event join ended ok || echo none)
-    pkill -P $$ -f -- "--home $dir" || true
+    pkill -f -- "--home $dir" || true
 }
 
 "$peer" --version
