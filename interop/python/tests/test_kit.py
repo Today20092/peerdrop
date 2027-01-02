@@ -196,7 +196,9 @@ def test_the_contract_matches_the_last_reviewed_inputs():
     pins = re.findall(r"^At the `v0\.3\.0` tag, `contract_blake3` is `([0-9a-f]{64})`\.$", versions, re.M)
     assert len(pins) == 1, "keep the v0.3.0 contract in docs/versioning.md"
     reviewed = re.findall(r"^The last reviewed inputs have `contract_blake3` `([0-9a-f]{64})`\.", versions, re.M)
-    assert [contract()] == reviewed, "review changed inputs against the frozen v2.0 rules before accepting new evidence"
+    assert [contract()] == reviewed, (
+        "review changed inputs against `Revise version 2` in docs/versioning.md before accepting new evidence"
+    )
 
 
 def test_the_table_of_the_rules_is_fresh():

@@ -484,7 +484,7 @@ Each is a pull request that can be merged alone.
 | 6 | The specification: [§11.13](../peerdrop-v2.md#1113-files-without-a-question-receive-grants), and a pointer to it in §11.3 | `peerdrop-v2.md` |
 
 **Slice 6 comes before slice 4.** Without it, §11.3 says that a paired peer's offers still ask the
-person, and that no unpairing takes a grant back. §9.1 is frozen and stays as it is. Slice 4 adds a
+person, and that no unpairing takes a grant back. Slice 6 does not change §9.1. Slice 4 adds a
 test that fails without that section and the pointer.
 
 **Existing code that a grant cannot use as it is:** `Folder::open` makes a missing folder, follows a
