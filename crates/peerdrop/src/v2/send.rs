@@ -1071,6 +1071,7 @@ impl Run<'_> {
                     SendEnd::Saved | SendEnd::Received | SendEnd::Unconfirmed
                 )
             {
+                sent.exec_not_sent = true;
                 report.exec_not_sent += 1;
             }
         }
@@ -1095,6 +1096,7 @@ impl Run<'_> {
             id: item.id.clone(),
             path: Some(item.path.clone()),
             end,
+            exec_not_sent: false,
         });
         SendReport {
             transfer_id: self.offer.transfer_id.clone(),

@@ -162,6 +162,8 @@ pub struct Sent {
     /// The item's path, or `None` for a text.
     pub path: Option<String>,
     pub end: SendEnd,
+    /// Whether it is one of [`SendReport::exec_not_sent`].
+    pub exec_not_sent: bool,
 }
 
 /// How a send ended, item by item.
@@ -474,6 +476,7 @@ impl Run<'_> {
                 id: item.id.clone(),
                 path: item.path.clone(),
                 end,
+                exec_not_sent: false,
             }
         });
         SendReport {

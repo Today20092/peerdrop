@@ -1252,6 +1252,7 @@ async fn run_send(
     let mut doubt = Doubt {
         check: HashSet::new(),
         deferred: sent_before,
+        without_exec: HashSet::new(),
     };
     // Without it, files still go as before.
     let outboards = v2.then(|| home.outboards().ok()).flatten();
@@ -1339,21 +1340,22 @@ fn finish_send(
     // Shutdown can time out after acceptance but before we get a report.
     let reported = matches!(&tried, Some(Ok(Tried::Sent(_))));
     let cancelled = matches!(&tried, Some(Ok(Tried::Sent(r))) if r.cancelled);
+    let without_exec = doubt.without_exec.len();
     let mut last = match tried {
         Some(Ok(Tried::Sent(report))) if report.arrived() => {
             doubt = Doubt::default();
-            resumed(sent_reply(report), &peer.kept)
+            resumed(attempt_reply(report), &peer.kept)
         }
         Some(Ok(Tried::Forgotten)) => {
             let reply = Reply::fail(Exit::Unconfirmed, "unconfirmed", FORGOTTEN);
-            let reply = reply.recover(&id, Recovery::ConfirmCopy);
+            let reply = warn_exec(reply, without_exec).recover(&id, Recovery::ConfirmCopy);
             peer.trace.reply("ended", &reply);
             record.outcome = Some("unconfirmed".into());
             home.save(&record)?;
             return Ok(reply.with("id", id));
         }
         _ if late => timed_out(),
-        Some(Ok(Tried::Sent(report))) => sent_reply(report),
+        Some(Ok(Tried::Sent(report))) => attempt_reply(report),
         Some(Err(error)) => error.into(),
         None => timed_out(),
     };
@@ -1363,6 +1365,7 @@ fn finish_send(
         last = last.with("message", WRONG_CODE);
     }
     if doubt.check.is_empty() {
+        last = warn_exec(last, without_exec);
         let clear_sent = reported && !doubt.deferred;
         return finish(home, &mut record, last, &peer.trace, clear_sent);
     }
@@ -1384,6 +1387,7 @@ fn finish_send(
             .with("items", items.clone())
             .dropped("items.not_arrived", left);
     }
+    let reply = warn_exec(reply, without_exec);
     finish(home, &mut record, reply, &peer.trace, false)
 }
 
@@ -1421,12 +1425,14 @@ impl Sending {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Doubt {
     /// Items to ask about before the next offer (§3.7).
     check: HashSet<String>,
     /// An earlier send still needs a receipt, even if this offer can go ahead.
     deferred: bool,
+    /// The items that any attempt sent without their execute bit.
+    without_exec: HashSet<String>,
 }
 
 /// What to read of the files before an offer.
@@ -1519,6 +1525,8 @@ async fn send_once(
         .send(items, peer.link.token.as_ref(), options)
         .await?;
     doubt.check.extend(unsure(&report));
+    let without = report.items.iter().filter(|i| i.exec_not_sent);
+    doubt.without_exec.extend(without.map(|i| i.id.clone()));
     Ok(Tried::Sent(report))
 }
 
@@ -1914,7 +1922,19 @@ fn passes(error: &Error, begun: bool) -> bool {
 }
 
 pub fn sent_reply(report: SendReport) -> Reply {
-    let unsent = report.exec_not_sent;
+    let without_exec = report.exec_not_sent;
+    warn_exec(attempt_reply(report), without_exec)
+}
+
+fn warn_exec(reply: Reply, count: usize) -> Reply {
+    match count {
+        0 => reply,
+        count => reply.warn("exec_not_sent", json!({ "count": count })),
+    }
+}
+
+/// Without the warning about execute bits: a send counts those over all its attempts.
+fn attempt_reply(report: SendReport) -> Reply {
     if let Some(reason) = report.declined {
         return reply::declined(reason);
     }
@@ -1936,10 +1956,6 @@ pub fn sent_reply(report: SendReport) -> Reply {
         error.into()
     } else {
         Reply::incomplete(&all)
-    };
-    let reply = match unsent {
-        0 => reply,
-        count => reply.warn("exec_not_sent", json!({ "count": count })),
     };
     with_path(reply.with_items(&all), report.path.as_ref())
 }
@@ -2788,4 +2804,145 @@ async fn stopping_an_unresponsive_transfer_suggests_checking_it() {
         assert_eq!(reply.get("next").unwrap()[0], "peerdrop check job");
         assert!(!home.has_word(word, "job"));
     }
+}
+
+/// Takes every offer into a folder.
+#[cfg(test)]
+struct Inbox(Arc<State>, Folder);
+
+#[cfg(test)]
+impl peerdrop::Host for Inbox {
+    fn state(&self) -> &Arc<State> {
+        &self.0
+    }
+
+    fn profile(&self, _: &str, _: bool) -> Option<Profile> {
+        None
+    }
+
+    fn incoming(
+        &self,
+        offer: Incoming,
+    ) -> BoxFuture<std::result::Result<peerdrop::Accepted, DeclineReason>> {
+        let to = Box::new(self.1.delivery(&offer.peer, &offer.delivery_id));
+        let cancel = Canceller::default().token();
+        Box::pin(async move { Ok(peerdrop::Accepted::new(to, cancel)) })
+    }
+
+    fn received(&self, _: ReceiveReport) {}
+}
+
+/// Each file that went without its execute bit counts once, whatever the last attempt says.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_sent_without_their_bit_count_over_all_attempts() {
+    use clap::Parser;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(Some(dir.path().join("home"))).unwrap();
+    let inbox = Folder::open(dir.path().join("in"), FolderOptions::default()).unwrap();
+    let state = Arc::new(State::new(peerdrop::state::Memory::default()));
+    let node = Node::start(peerdrop::NodeOptions::default()).await.unwrap();
+    let host = Arc::new(Inbox(state, inbox));
+    let serving = tokio::spawn({
+        let node = node.clone();
+        async move { node.serve(host).await }
+    });
+    let sockets = node.endpoint().bound_sockets();
+    let port = sockets.iter().find(|a| a.is_ipv4()).unwrap().port();
+    let mut link = node.link(Mode::Push, None).await;
+    link.addrs = vec![([127, 0, 0, 1], port).into()];
+
+    let network = Network {
+        local: true,
+        ..Network::default()
+    };
+    let key = home::new_key();
+    let mut record = Record::new(Kind::Send, None, &link, network, Protocol::V2, key);
+    for (name, size) in [("a.sh", 20_000), ("b.sh", 3_000_000)] {
+        std::fs::write(dir.path().join(name), vec![7; size]).unwrap();
+        record.paths.push(dir.path().join(name));
+    }
+    // As on a system with execute bits. The receiver takes none.
+    let items = || {
+        let mut items = collect(&record).unwrap().0;
+        items.iter_mut().for_each(|o| o.item.exec = true);
+        items
+    };
+    let trying = |more: &[&str]| {
+        let args = [&["peerdrop", "retry", &record.id][..], more].concat();
+        match crate::Cli::parse_from(args).command {
+            crate::Command::Retry {
+                mut trying,
+                max_rate,
+                ..
+            } => {
+                trying.max_rate = max_rate;
+                trying
+            }
+            _ => unreachable!(),
+        }
+    };
+    let mut doubt = Doubt::default();
+    // As for `peerdrop retry`. A saved file over 16 KiB then goes with a digest and needs no proof, so only the first attempt
+    // tells of it.
+    let outboards = home.outboards().unwrap();
+    let mut digests = Digests {
+        home: &home,
+        outboards: Some(&outboards),
+        soon: true,
+        offered: HashSet::new(),
+    };
+    let canceller = Canceller::default();
+
+    let first = Peer::start(&record).await.unwrap();
+    let slowly = trying(&["--max-rate", "500K"]);
+    let options = send_options(&home, &record.id, &first, &canceller, &slowly);
+    let cut = async {
+        let started = |name: &str| std::fs::read_dir(dir.path().join("in").join(name));
+        let partial = || started(".peerdrop-partial").is_ok_and(|all| all.count() > 0);
+        while !dir.path().join("in/a.sh").exists() || !partial() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        first.node().close().await;
+    };
+    let sending = send_once(
+        &record.id,
+        &first,
+        items(),
+        &mut doubt,
+        options,
+        &mut digests,
+        || false,
+    );
+    let (lost, ()) = tokio::join!(sending, cut);
+    let lost = lost.unwrap();
+    assert!(matches!(&lost, Tried::Sent(report) if !report.arrived()));
+    let mut saved = record.clone();
+    saved.files = stamps(&items());
+    let known = Doubt::clone(&doubt);
+    let reply = finish_send(&home, saved.clone(), &first, known, Some(Ok(lost)), false).unwrap();
+    assert_eq!(reply.reason(), Some("unconfirmed"));
+    assert_eq!(reply.get("warnings").unwrap()[0]["count"], 1);
+
+    let second = Peer::start(&record).await.unwrap();
+    let options = send_options(&home, &record.id, &second, &canceller, &trying(&[]));
+    let sent = send_once(
+        &record.id,
+        &second,
+        items(),
+        &mut doubt,
+        options,
+        &mut digests,
+        || false,
+    );
+    let sent = sent.await.unwrap();
+    second.close().await;
+    let reply = finish_send(&home, saved, &second, doubt, Some(Ok(sent)), false).unwrap();
+    assert_eq!(reply.get("state"), Some(&json!("arrived")));
+    let warnings = reply.get("warnings").unwrap().as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0]["reason"], "exec_not_sent");
+    assert_eq!(warnings[0]["count"], 2);
+    node.close().await;
+    serving.abort();
 }
