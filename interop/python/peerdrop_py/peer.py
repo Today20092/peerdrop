@@ -1089,6 +1089,14 @@ class Peer:
                 uses.setdefault(tuple(line["use"]), {}).update(line.get("sizes", {}))
         return folded, uses
 
+    def _still_good(self, token, record, peer, delivery) -> bool:
+        """Whether the token has something left, or `peer` already spent a use of it on this delivery."""
+        folded, uses = self._spent(token)
+        limit, budget = record["max_uses"], record.get("max_total_bytes")
+        spent = folded["bytes"] + sum(sum(paid.values()) for paid in uses.values())
+        left = (limit is None or folded["uses"] + len(uses) < limit) and (budget is None or spent < budget)
+        return left or (peer, delivery) in uses
+
     @contextmanager
     def _counting(self, token, peer, delivery, id):
         """Counts an item of unknown length in steps (v2 §8.4). Yields what to call before more bytes are kept."""
