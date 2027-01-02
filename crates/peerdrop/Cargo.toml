@@ -30,7 +30,7 @@ unstable-hold = ["dep:aes-gcm-siv", "dep:hpke"]
 unstable-rendezvous = ["dep:reqwest"]
 # The same: a relay gets its own certificate for an IPv4 address from Let's Encrypt.
 unstable-relay-certificate = [
-    "relay-server", "dep:instant-acme", "dep:rcgen", "rcgen/pem", "dep:reqwest", "dep:x509-parser",
+    "relay-server", "dep:httpdate", "dep:instant-acme", "dep:rcgen", "rcgen/pem", "dep:reqwest", "dep:x509-parser",
 ]
 # Another one: a chosen paired device leaves files without a question (extensions/receive-grants.md).
 # It also has iroh keep a local path beside a VPN, for which iroh has only an unstable setting.
@@ -60,6 +60,7 @@ zeroize = "1.9"
 getrandom = "0.4"
 http = { version = "1", optional = true }
 http-body-util = { version = "0.1", optional = true }
+httpdate = { version = "1", optional = true }
 hyper = { version = "1", features = ["http1", "server"], optional = true }
 instant-acme = { version = "0.8.6", default-features = false, features = ["ring", "time", "x509-parser"], optional = true }
 iroh-relay = { version = "1.7", features = ["server"], optional = true }

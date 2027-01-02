@@ -531,7 +531,7 @@ pub(super) mod tests {
             self.told.lock().unwrap().entries.clone()
         }
 
-        fn changes(&self) -> Vec<&'static str> {
+        pub(in crate::relay) fn changes(&self) -> Vec<&'static str> {
             std::mem::take(&mut self.told.lock().unwrap().changes)
         }
     }

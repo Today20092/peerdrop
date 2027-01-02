@@ -6,7 +6,6 @@
 //! logs that nobody can take it out of. Ask the person who owns the address
 //! first, and call [`AddressCertificate::obtain`] only after a clear yes.
 
-use std::collections::HashSet;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -81,11 +80,13 @@ impl Authority {
 
     /// The name of its folder, so that no test certificate passes for a real
     /// one.
-    fn folder(&self) -> &'static str {
+    fn folder(&self) -> String {
         match self {
-            Self::LetsEncrypt => "lets-encrypt",
-            Self::LetsEncryptStaging => "lets-encrypt-staging",
-            Self::Other { .. } => "other",
+            Self::LetsEncrypt => "lets-encrypt".into(),
+            Self::LetsEncryptStaging => "lets-encrypt-staging".into(),
+            Self::Other { directory, .. } => {
+                format!("other-{}", blake3::hash(directory.as_bytes()))
+            }
         }
     }
 }
@@ -391,7 +392,7 @@ impl AddressCertificate {
                 }
             }
             let asked = wait.load(Ordering::Relaxed).min(LONGEST);
-            notes.next_try = notes.next_try.max(now + asked);
+            notes.next_try = notes.next_try.max((self.clock)() + asked);
             notes.problem = Some(problem);
         }
         let saved = self.save(&notes);
@@ -565,17 +566,20 @@ impl AddressCertificate {
     /// Removes what is kept for addresses that this relay left: a certificate
     /// that ended, and waits that are over.
     fn forget_others(&self, now: u64) {
-        let keep = HashSet::from([
-            "account.json".to_owned(),
-            format!("{}.pem", self.address),
-            format!("{}.json", self.address),
-        ]);
         for entry in std::fs::read_dir(&self.folder).into_iter().flatten() {
             let Ok(entry) = entry else { continue };
+            let name = entry.file_name();
+            let Some((ip, "pem" | "json")) = name.to_str().and_then(|name| name.rsplit_once('.'))
+            else {
+                continue;
+            };
+            if !ip.parse::<Ipv4Addr>().is_ok_and(|ip| ip != self.address) {
+                continue;
+            }
             let changed = entry.metadata().and_then(|data| data.modified()).ok();
             let changed = changed.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
             let old = changed.is_some_and(|at| at.as_secs() + 2 * LONGEST < now);
-            if old && !keep.contains(&*entry.file_name().to_string_lossy()) {
+            if old {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
@@ -646,7 +650,14 @@ impl HttpClient for Http {
             let answer = answer.map_err(|e| Error::Other(Box::new(e)))?;
             if !answer.status().is_success() {
                 let after = answer.headers().get(http::header::RETRY_AFTER);
-                let after = after.and_then(|text| text.to_str().ok()?.trim().parse().ok());
+                let after = after.and_then(|text| {
+                    let text = text.to_str().ok()?.trim();
+                    text.parse().ok().or_else(|| {
+                        let date = httpdate::parse_http_date(text).ok()?;
+                        let left = date.duration_since(std::time::SystemTime::now()).ok()?;
+                        Some(left.as_secs() + 1)
+                    })
+                });
                 wait.store(after.unwrap_or(0), Ordering::Relaxed);
             }
             Ok(http::Response::<reqwest::Body>::from(answer).into())

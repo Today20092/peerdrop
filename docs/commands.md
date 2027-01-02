@@ -790,7 +790,7 @@ Let's Encrypt also gives free certificates for a bare IPv4 address:
 peerdrop relay run --address IPV4 --publish-address --save
 ```
 
-**What you agree to with `--publish-address`.** Without the option, the command sends nothing, opens no port and shows you this first:
+**What you agree to with `--publish-address`.** Give `--address IPV4` on the same command line. Without new or saved approval, the command sends nothing, opens no port and shows you this first:
 
 - Your address stays in a public log for good. Nobody can remove it. Anyone can see that it had a certificate, and when.
 - If your address changes at this place, the new one is published too.
@@ -813,9 +813,11 @@ Only the person whose address it is can agree. An agent or a script asks them fi
 
 `certificate` in `relay status` has the `state` (`valid`, `renewal_failed` or `missing`), `expires_in_s`, `problem`, `retry_in_s` and `address_changes`. It never names the address.
 
+If the data cap is already used up, the relay waits until the next period before requesting a certificate or reporting `ready` or `moved`. Meanwhile, `relay status` shows `carries` as false and `cap_left` as zero.
+
 **When your address changes.** The relay asks the router every half hour. If the router has a new address, the relay gets a certificate for it and starts again inside the program. **That ends the transfers that run through it.** It then prints a `moved` line with the new `url`, which every device needs in place of the old one. With `--no-port-mapping`, or if the router does not tell its address, the relay cannot notice a change: it asks no other service.
 
-**When you take the computer elsewhere.** The yes counts for one place, which the relay recognises by the hardware address of the router. Behind another router it stops with `new_yes_needed`. It does the same if the address changed and it cannot tell whether the router is still the same. Then the person decides again, with the address of the new place and `--publish-address`. This also happens after you replace your router.
+**When you take the computer elsewhere.** Approval counts for one place, which the relay recognises by the hardware address of the router. If the router changes, becomes unrecognisable or becomes identifiable for the first time, the relay stops with `new_yes_needed`. While the router remains unknown, approval covers only the original IP address. To approve a new place, give its address with `--address IPV4 --publish-address`.
 
 The account key, the certificate and its key are secrets. They are in `relay/address-acme` of the home, readable by you alone. This part has been tried only with a certificate server on one computer, not yet with Let's Encrypt or a real router.
 

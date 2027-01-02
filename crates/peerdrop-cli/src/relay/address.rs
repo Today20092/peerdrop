@@ -51,7 +51,7 @@ struct Yes {
 }
 
 /// What a person reads before the address is published.
-pub fn question(ip: Ipv4Addr) -> Reply {
+pub fn question(ip: Ipv4Addr, staging: bool) -> Reply {
     let message = format!(
         "Let's Encrypt can give this relay a certificate for {ip}. The address then stays in a \
          public log for good, and nobody can remove it. Anyone can see that it had a certificate, \
@@ -62,18 +62,23 @@ pub fn question(ip: Ipv4Addr) -> Reply {
          can agree: an agent or a script must ask them first and not add the option by itself. \
          Without Let's Encrypt, bring a certificate with --cert and --cert-key"
     );
-    let again = format!("peerdrop relay run --address {ip} --publish-address");
+    let again = publish(ip, staging);
     Reply::fail(Exit::Usage, "usage", message).next_with(again, &[APPROVAL])
 }
 
-fn new_yes(why: &str) -> Reply {
+fn publish(ip: impl std::fmt::Display, staging: bool) -> String {
+    let test = if staging { " --acme-staging" } else { "" };
+    format!("peerdrop relay run --address {ip} --publish-address{test}")
+}
+
+fn new_yes(why: &str, staging: bool) -> Reply {
     let message = format!(
         "{why}. The yes to publish an address counts for one place, so the relay stopped and \
          published nothing new. To run it here, the person whose address it is has to agree \
          again: `relay run` with the address of this place and --publish-address. An agent or a \
          script must not add that option by itself"
     );
-    let again = "peerdrop relay run --address IPV4 --publish-address";
+    let again = publish("IPV4", staging);
     Reply::fail(Exit::Failed, "new_yes_needed", message).next_with(again, &["IPV4", APPROVAL])
 }
 
@@ -83,6 +88,7 @@ pub struct Own {
     file: PathBuf,
     folder: PathBuf,
     authority: Authority,
+    staging: bool,
     router: Arc<dyn Fn() -> Option<String> + Send + Sync>,
     pub certificate: Arc<AddressCertificate>,
     /// How often the address changed in this run.
@@ -126,20 +132,15 @@ impl Own {
         let here = ask(&around.router).await;
         let kept = Self::read(&file).filter(|yes| yes.asked == ip);
         let yes = match kept {
-            Some(mut yes) if !another(&yes.router, &here) => {
-                if given_now && here.is_some() {
-                    yes.router = here;
-                }
-                yes
-            }
+            Some(yes) if yes.router == here => yes,
             _ if given_now => Yes {
                 asked: ip,
                 now: ip,
                 router: here,
                 issued: false,
             },
-            Some(_) => return Err(new_yes("this computer is behind another router now")),
-            None => return Err(question(ip)),
+            Some(_) => return Err(new_yes("the router no longer matches", staging)),
+            None => return Err(question(ip, staging)),
         };
         let authority = around.authority.clone().unwrap_or(match staging {
             true => Authority::LetsEncryptStaging,
@@ -151,6 +152,7 @@ impl Own {
             file,
             folder,
             authority,
+            staging,
             router: around.router.clone(),
             certificate: Arc::new(certificate),
             changes: 0,
@@ -185,7 +187,7 @@ impl Own {
                  is can agree to publish that one",
                 self.yes.now
             );
-            let again = format!("peerdrop relay run --address {outside} --publish-address");
+            let again = publish(outside, self.staging);
             return Err(
                 Reply::fail(Exit::Failed, "other_address", message).next_with(again, &[APPROVAL])
             );
@@ -194,6 +196,7 @@ impl Own {
         if here.is_none() || here != self.yes.router {
             return Err(new_yes(
                 "the address changed, and it is not sure that this is still the same router",
+                self.staging,
             ));
         }
         let certificate = AddressCertificate::open(outside, self.authority.clone(), &self.folder)?;
@@ -206,8 +209,8 @@ impl Own {
 
     /// Refuses if this computer was carried to another router.
     pub async fn still_here(&self) -> Result<()> {
-        if another(&self.yes.router, &ask(&self.router).await) {
-            return Err(new_yes("this computer is behind another router now"));
+        if self.yes.router != ask(&self.router).await {
+            return Err(new_yes("the router no longer matches", self.staging));
         }
         Ok(())
     }
@@ -269,10 +272,6 @@ impl Own {
     }
 }
 
-fn another(one: &Option<String>, two: &Option<String>) -> bool {
-    matches!((one, two), (Some(one), Some(two)) if one != two)
-}
-
 async fn ask(router: &Arc<dyn Fn() -> Option<String> + Send + Sync>) -> Option<String> {
     let router = router.clone();
     let asked = tokio::task::spawn_blocking(move || router());
@@ -326,12 +325,22 @@ fn neighbours(gateway: Ipv4Addr) -> Option<String> {
 /// The hardware address on the line of `ip`, in the form of each system.
 fn hardware(text: &str, ip: Ipv4Addr) -> Option<[u8; 6]> {
     let ip = ip.to_string();
-    let line = text.lines().find(|line| {
+    text.lines().find_map(|line| {
         let mut words = line.split_whitespace();
-        words.any(|word| word.trim_matches(['(', ')']) == ip)
-            && line.split_whitespace().any(|word| parse(word).is_some())
-    })?;
-    line.split_whitespace().find_map(parse)
+        if !words.any(|word| word.trim_matches(['(', ')']) == ip) {
+            return None;
+        }
+        // Linux lists neighbours awaiting a reply with the complete flag clear.
+        if let Some(flags) = words
+            .clone()
+            .nth(1)
+            .and_then(|word| word.strip_prefix("0x"))
+            && u32::from_str_radix(flags, 16).ok()? & 2 == 0
+        {
+            return None;
+        }
+        words.find_map(parse).filter(|mac| *mac != [0; 6])
+    })
 }
 
 fn parse(word: &str) -> Option<[u8; 6]> {

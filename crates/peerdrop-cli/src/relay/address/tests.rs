@@ -142,6 +142,9 @@ const YES: [&str; 3] = ["--address", ADDRESS, "--publish-address"];
 #[tokio::test(flavor = "multi_thread")]
 async fn without_a_yes_nothing_is_asked_and_nothing_opens() {
     let place = Place::new().await;
+    assert!(Line::try_parse_from(["relay", "run", "--publish-address"]).is_err());
+    let (_, test) = refused(place.run(&["--address", ADDRESS, "--acme-staging"])).await;
+    assert!(test.contains(r#""--acme-staging""#), "{test}");
     let (reason, line) = refused(place.run(&["--address", ADDRESS, "--save"])).await;
     assert_eq!(reason, "usage");
     for part in [
@@ -239,12 +242,18 @@ async fn a_new_address_at_the_same_router_gets_a_certificate() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn another_or_an_unknown_router_needs_a_new_yes() {
-    let cases = [(Some("b"), true), (Some("b"), false), (None, true)];
+    let cases = [
+        (Some("b"), true),
+        (Some("b"), false),
+        (None, true),
+        (None, false),
+    ];
     let cases = cases.map(|(router, moves)| async move {
         // While it runs.
         let place = Place::new().await;
         let relay = place.run(&[&YES[..], &["--save"]].concat());
         place.valid().await;
+        assert_eq!(place.fake.changes(), ["add"]);
         *place.router.lock().unwrap() = router;
         if moves {
             place.fake.moves_to(NEW);
@@ -259,6 +268,7 @@ async fn another_or_an_unknown_router_needs_a_new_yes() {
         assert_eq!(place.requests(), requests);
         assert_eq!(place.orders(), [ADDRESS]);
         place.is_closed().await;
+        assert_eq!(place.fake.changes(), ["delete"]);
     });
     n0_future::join_all(cases).await;
     // A new yes counts for the new place.
@@ -272,6 +282,36 @@ async fn another_or_an_unknown_router_needs_a_new_yes() {
     place.valid().await;
     place.stop(relay).await;
     assert_eq!(place.orders(), [ADDRESS, NEW]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newly_identified_router_cannot_inherit_an_earlier_certificate() {
+    let place = Place::new().await;
+    *place.router.lock().unwrap() = None;
+    let relay = place.run(&YES);
+    place.valid().await;
+    place.stop(relay).await;
+    *place.router.lock().unwrap() = Some("b");
+    place.fake.moves_to(NEW);
+    assert_eq!(refused(place.run(&YES)).await.0, "other_address");
+    assert_eq!(place.orders(), [ADDRESS]);
+    place.is_closed().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_cap_defers_the_first_order() {
+    let place = Place::new().await;
+    std::fs::create_dir_all(place.file("")).unwrap();
+    let usage = json!({"period": acme::now() / 86400, "bytes": 100});
+    std::fs::write(place.file("usage.json"), usage.to_string()).unwrap();
+    let relay = place.run(&[&YES[..], &["--cap", "100", "--cap-period", "day", "--save"]].concat());
+    place.until(|s| s["carries"] == false).await;
+    place.stop(relay).await;
+    assert_eq!(place.requests(), 0);
+    let relay = place.run(&["--cap", "none"]);
+    place.valid().await;
+    place.stop(relay).await;
+    assert_eq!(place.orders(), [ADDRESS]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -324,6 +364,12 @@ fn the_router_is_known_by_its_hardware_address() {
         assert_eq!(found.as_deref(), Some("08:00:27:0a:00:01"), "{text}");
     }
     assert_eq!(hardware("192.168.1.1 (incomplete)", ip), None);
+    let incomplete = "192.168.1.1 0x1 0x0 00:00:00:00:00:00 * eth0";
+    assert_eq!(hardware(incomplete, ip), None);
+    let rows = format!(
+        "{incomplete}\n192.168.1.1 0x1 0x0 08:00:27:00:00:02 * eth1\n192.168.1.1 0x1 0x2 08:00:27:0a:00:01 * eth2"
+    );
+    assert_eq!(hardware(&rows, ip), Some([8, 0, 39, 10, 0, 1]));
     for shared in [
         [0; 6],
         [0x00, 0x00, 0x5e, 0x00, 0x01, 0x07],

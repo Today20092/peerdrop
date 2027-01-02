@@ -121,7 +121,7 @@ pub struct Settings {
     /// address in a public log for good, and a later one of this place too. It
     /// needs the address's TCP port 443 to arrive here. Only the person whose
     /// address it is can agree: an agent must ask them first
-    #[arg(long, conflicts_with_all = ["name", "cert", "insecure_http"])]
+    #[arg(long, requires = "address", conflicts_with_all = ["name", "cert", "insecure_http"])]
     pub publish_address: bool,
     /// The certificate chain in PEM, if you bring your own. Restart the relay
     /// after you renew it
@@ -391,7 +391,7 @@ fn reach(settings: &Settings) -> Result<Reach> {
             )));
         }
         (None, Some(ip), false, None) if !settings.publish_address => {
-            return Err(address::question(ip));
+            return Err(address::question(ip, settings.acme_staging));
         }
         (None, Some(ip), false, None) => Reach::AddressAcme(ip),
         (None, None, ..) => {
@@ -1069,17 +1069,6 @@ impl Round<'_> {
             discovers = "failed";
             close(udp.take()).await;
         }
-        if let Some(own) = own.as_mut() {
-            let got = tokio::select! {
-                got = own.first() => got.map(|()| true),
-                () = stopping.as_mut() => Ok(false),
-                () = files.asked_to_stop() => Ok(false),
-            };
-            if !matches!(got, Ok(true)) {
-                tokio::join!(running.relay.stop(), close(tcp.into_iter().chain(udp)));
-                return got.map(|_| Ended::Stopped);
-            }
-        }
         let mut ready = json!({
             "url": running.url,
             "key": running.book.key(),
@@ -1098,9 +1087,6 @@ impl Round<'_> {
         if let Some(message) = about_discovery(discovers) {
             ready["address_discovery"]["message"] = message.into();
         }
-        if let Some(own) = own.as_ref() {
-            ready["certificate"] = own.shown();
-        }
         if self.event == "moved" {
             ready["message"] =
                 "the address changed. The relay started again at the new url, which \
@@ -1116,7 +1102,7 @@ impl Round<'_> {
         } else {
             "peerdrop relay check"
         };
-        crate::serve::say(self.event, &Reply::ok(ready).next(next));
+        let mut ready = Some(ready);
 
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         let (mut next_round, mut next_look, mut next_note) = (0, 0, 0);
@@ -1138,14 +1124,16 @@ impl Round<'_> {
             next_note = now + NOTE_EVERY;
             if now >= next_renewal {
                 next_renewal = now + around.renew_every;
+                if let Some(own) = own.as_ref()
+                    && let Err(reply) = own.still_here().await
+                {
+                    break Err(reply);
+                }
                 renew_ports(&mut tcp, &mut udp, &mut mapped, &mut discovers).await;
                 if mapped == "lost" || (udp.is_some() && discovers == "not_mapped") {
                     next_renewal = now + 60;
                 }
                 if let Some(own) = own.as_mut() {
-                    if let Err(reply) = own.still_here().await {
-                        break Err(reply);
-                    }
                     let outside = match &tcp {
                         Some(mapping) => mapping.outside().await,
                         None => None,
@@ -1160,9 +1148,25 @@ impl Round<'_> {
                 }
             }
             // While the cap is used up, the check of Let's Encrypt cannot come in.
-            if let Some(own) = own.as_ref()
+            let open = running.relay.usage().open();
+            if (own.is_none() || open)
+                && let Some(mut line) = ready.take()
+            {
+                if let Some(own) = own.as_mut() {
+                    if let Err(reply) = own.still_here().await {
+                        break Err(reply);
+                    }
+                    tokio::select! {
+                        got = own.first() => if let Err(reply) = got { break Err(reply) },
+                        () = stopping.as_mut() => break Ok(Ended::Stopped),
+                        () = files.asked_to_stop() => break Ok(Ended::Stopped),
+                    }
+                    line["certificate"] = own.shown();
+                }
+                crate::serve::say(self.event, &Reply::ok(line).next(next));
+            } else if open
+                && let Some(own) = own.as_ref()
                 && own.certificate.is_due()
-                && running.relay.usage().open()
                 && renewing.as_ref().is_none_or(|task| task.is_finished())
             {
                 if let Err(reply) = own.still_here().await {
@@ -1172,6 +1176,7 @@ impl Round<'_> {
                 renewing = Some(tokio::spawn(async move { certificate.obtain().await }));
             }
             let _ = running.relay.usage().save(&files.0.join("usage.json"));
+            let now = crate::home::now_ms() / 1000;
             let (bytes, ends, left) = running.relay.usage().state();
             let mut discovery = json!({ "state": discovers, "port": discovery_port });
             if let Some(now) = running.relay.address_discovery() {

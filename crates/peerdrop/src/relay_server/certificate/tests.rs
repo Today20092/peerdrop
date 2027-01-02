@@ -252,6 +252,13 @@ async fn it_waits_as_long_as_the_authority_says() {
     assert_eq!(problem.to_string(), "rate_limited");
     let wait = certificate.status().retry_in.unwrap();
     assert!((99_900..=100_000).contains(&wait), "{wait}");
+    place.later(100_001);
+    place.ca.told().refuses = Some(("rateLimited", 429, "Sun, 06 Nov 2095 08:49:37 GMT"));
+    assert_eq!(
+        certificate.obtain().await,
+        Err(CertificateProblem::RateLimited)
+    );
+    assert!(certificate.status().retry_in.unwrap() >= LONGEST - 60);
 }
 
 #[tokio::test]
@@ -272,12 +279,52 @@ async fn an_authority_that_is_away_costs_no_attempt() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn another_authority_uses_its_own_account_and_certificate() {
+    let place = Place::new();
+    let first = place.open(ADDRESS);
+    let (relay, _) = place.relay(&first).await;
+    first.obtain().await.unwrap();
+    relay.stop().await;
+    let requests = place.requests();
+    let second = Place {
+        ca: Ca::start(),
+        ..place
+    };
+    let certificate = second.open(ADDRESS);
+    assert_eq!(certificate.status().expires_in, None);
+    let (relay, _) = second.relay(&certificate).await;
+    certificate.obtain().await.unwrap();
+    assert_eq!(second.orders(), 1);
+    assert_eq!(place.ca.told().asked.len(), requests);
+    relay.stop().await;
+}
+
+#[test]
+fn cleanup_only_removes_old_entries_for_other_addresses() {
+    let place = Place::new();
+    let certificate = place.open(ADDRESS);
+    let folder = &certificate.folder;
+    for name in [
+        "backup.pem",
+        "account.json",
+        "192.0.2.7.pem",
+        "192.0.2.8.json",
+        "192.0.2.8.bak",
+    ] {
+        std::fs::write(folder.join(name), []).unwrap();
+    }
+    certificate.forget_others(now() + 2 * LONGEST + 60);
+    assert!(!folder.join("192.0.2.8.json").exists());
+    assert_eq!(std::fs::read_dir(folder).unwrap().count(), 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn only_this_user_can_read_the_files() {
     let place = Place::new();
     let certificate = place.open(ADDRESS);
     let (relay, _) = place.relay(&certificate).await;
     certificate.obtain().await.unwrap();
-    let folder = place.dir.path().join("other");
+    let folder = certificate.folder.clone();
     assert!(owner_only::is_private(&folder).unwrap());
     let mut names = Vec::new();
     for entry in std::fs::read_dir(&folder).unwrap() {

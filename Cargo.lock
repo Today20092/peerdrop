@@ -3020,6 +3020,7 @@ dependencies = [
  "hpke",
  "http",
  "http-body-util",
+ "httpdate",
  "hyper",
  "hyper-util",
  "icu_normalizer",
