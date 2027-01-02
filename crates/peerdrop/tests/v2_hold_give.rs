@@ -21,7 +21,7 @@ use peerdrop::state::{Files, Memory, State};
 use peerdrop::v2::capability::X_PEERDROP_HOLD;
 use peerdrop::v2::hold::{
     HeldOffer, HoldAnswer, HoldPlacement, HoldRequest, HoldRoom, HoldState, Holder, HolderChoice,
-    Outcome,
+    Outcome, StrangerLimits,
 };
 use peerdrop::v2::{self, PathKind, PauseReason, Persistent, RoutePolicy, Session};
 use peerdrop::wire::{DeclineReason, FailReason, Item, ItemKind, ItemResult, Profile};
@@ -575,6 +575,7 @@ fn room(max_bytes: u64) -> HoldRoom {
         max_bytes,
         max_placements: 10,
         strangers_max_bytes: None,
+        strangers: StrangerLimits::default(),
     }
 }
 
