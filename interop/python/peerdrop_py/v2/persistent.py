@@ -248,6 +248,10 @@ class Session:
             return await self._answer_hold(control, message)
         transfer = opens(message)
         self._claim(transfer)
+        # Even a declined private upload counts as the first offer (§11.2).
+        number = None
+        if message["type"] == "offer":
+            number, self._invited = self._invited, None
         reason = "busy"
         if self.takes and not self._ending.is_set():
             async with self._inbox(transfer) as inbox:
@@ -262,8 +266,7 @@ class Session:
                     else:
                         over, reason = await serving.upload(message, self._reserved.pop(id, None))
                 else:
-                    if message["type"] == "offer":
-                        serving.number, self._invited = self._invited, None
+                    serving.number = number
                     over, reason = await serving.operate(message)
             if not reason:
                 return over

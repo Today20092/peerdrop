@@ -570,6 +570,20 @@ impl Raw2 {
         next
     }
 
+    async fn first_answer(&mut self, message: &Message, several: bool) -> Option<Message> {
+        // Keep stream 0 open for the lifetime of a persistent session.
+        let mut operation;
+        let stream = if several {
+            let (send, recv) = self.conn.open_bi().await.unwrap();
+            operation = Self::new(self._node.clone(), self.conn.clone(), send, recv);
+            &mut operation
+        } else {
+            self
+        };
+        stream.say(message).await;
+        stream.hear().await
+    }
+
     async fn greet(&mut self, capabilities: &[&str]) {
         let mut hello = Hello::ours(None);
         hello.capabilities = capabilities.iter().map(ToString::to_string).collect();
@@ -631,7 +645,6 @@ async fn a_code_invites_no_fetch() {
             .await;
         let code = open_code(&receiver, MINUTE);
         join_by_hand(&mut raw, &code, &link.peer).await;
-        let mut earlier = Vec::new();
         let fetch = serde_json::json!({"type": "fetch", "transfer_id": "one"});
         let folder = serde_json::json!({"id": "1", "kind": "dir", "path": "a"});
         let items = vec![serde_json::from_value(folder).unwrap()];
@@ -647,22 +660,42 @@ async fn a_code_invites_no_fetch() {
                 DeclineReason::UserDeclined,
             ),
         ] {
-            if several {
-                let (send, recv) = raw.conn.open_bi().await.unwrap();
-                // Without stream 0 the session would end.
-                earlier.push(std::mem::replace(&mut raw.send, send));
-                raw.recv = recv;
-                raw.frames = Frames::default();
-            }
-            raw.say(&message).await;
             let decline = v2::Decline {
                 transfer_id: Some(id.into()),
                 reason,
             };
-            let heard = raw.hear().await;
+            let heard = raw.first_answer(&message, several).await;
             assert_eq!(heard, Some(Message::Decline(decline)), "{several}");
         }
         assert!(receiver.host.shared.lock().unwrap().is_empty());
+    }
+}
+
+/// Even a declined private upload counts as the first offer (§11.2).
+#[cfg(feature = "unstable-hold")]
+#[tokio::test]
+async fn a_held_offer_uses_the_invitation() {
+    let receiver = listening().await;
+    let hold = v2::capability::X_PEERDROP_HOLD;
+    receiver.host.experiments.lock().unwrap().push(hold.into());
+    let link = receiver.link(Mode::Push, None).await;
+    let mut raw = Raw2::dial(&link).await;
+    raw.greet(&[X_SHORT_CODE, "multi_transfer", hold]).await;
+    join_by_hand(&mut raw, &open_code(&receiver, MINUTE), &link.peer).await;
+    for id in ["held", "ordinary"] {
+        let file = serde_json::json!({"id": "0", "kind": "file", "path": "0", "size": 16});
+        let items = vec![serde_json::from_value(file).unwrap()];
+        let mut offer = v2::Offer::new(id.into(), None, items);
+        if id == "held" {
+            offer.hold_id = Some("hold".into());
+            offer.delivery_id = Some("upload".into());
+        }
+        let heard = raw.first_answer(&Message::Offer(offer), true).await;
+        let decline = v2::Decline {
+            transfer_id: Some(id.into()),
+            reason: DeclineReason::Unauthorized,
+        };
+        assert_eq!(heard, Some(Message::Decline(decline)));
     }
 }
 

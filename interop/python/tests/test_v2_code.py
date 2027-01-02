@@ -3,6 +3,7 @@
 import asyncio
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from blake3 import blake3
@@ -394,6 +395,27 @@ def test_a_code_invites_no_fetch(tmp_path, several, who):
             offered = await first_answer({"type": "offer", "transfer_id": "two", "items": items})
             assert offered["type"] == "accept"
             conn.close(0, b"")
+
+    run(go())
+
+
+def test_a_held_offer_uses_the_invitation(tmp_path):
+    """Even a declined private upload counts as the first offer (§11.2)."""
+
+    async def go():
+        peer = Mock(inbox=tmp_path, open_to=AsyncMock(return_value=False))
+        peer.trust.paired.return_value = None
+        # A file too large to accept even if invited, so nobody has to answer.
+        limits = hello.OURS | {"max_file_bytes": 15}
+        session = persistent.Session(peer, Mock(), None, SimpleNamespace(limits=limits), False, "met")
+        items = [{"id": "0", "kind": "file", "path": "0", "size": 16}]
+        for transfer in ("held", "ordinary"):
+            offer = {"type": "offer", "transfer_id": transfer, "items": items}
+            if transfer == "held":
+                offer.update({"x-peerdrop-hold": "hold", "delivery_id": "upload"})
+            control = Mock(hear=AsyncMock(return_value=offer), say=AsyncMock())
+            await session._handle(control)
+            control.say.assert_awaited_once_with({"type": "decline", "transfer_id": transfer, "reason": "unauthorized"})
 
     run(go())
 

@@ -360,6 +360,10 @@ impl Hub {
         if !self.claim(&id) {
             return Err(Error::Unexpected);
         }
+        // Even a declined private upload counts as the first offer (§11.2).
+        let number = self.number.as_ref().filter(|_| {
+            matches!(message, Message::Offer(_)) && self.invited.swap(false, Ordering::Relaxed)
+        });
         let handled = match side.host.filter(|_| !self.is_ending()) {
             #[cfg(all(feature = "unstable-hold", not(target_family = "wasm")))]
             Some(host) if matches!(&message,Message::Offer(o) if o.hold_id.is_some()) => {
@@ -378,11 +382,7 @@ impl Hub {
                 }
             }
             Some(host) => {
-                let number = self.number.clone().filter(|_| {
-                    matches!(message, Message::Offer(_))
-                        && self.invited.swap(false, Ordering::Relaxed)
-                });
-                let mut serving = self.serving(control, host, side, &id, number);
+                let mut serving = self.serving(control, host, side, &id, number.cloned());
                 serving.handle(message, &self.negotiated).await?
             }
             None => Handled::Declined(DeclineReason::Busy),
