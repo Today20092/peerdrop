@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use n0_future::boxed::BoxFuture;
 use peerdrop::link::Mode;
+use peerdrop::nearby::vpn_takes_over;
 use peerdrop::state::State;
 use peerdrop::token::new_id;
 use peerdrop::v2::capability::X_PAKE_PAIR;
-use peerdrop::v2::{self, CodeError, PairAs, PairBy, PairRequest, PairedPeer, Trust};
+use peerdrop::v2::{self, CodeError, PairAs, PairBy, PairRequest, PairedPeer, RoutePolicy, Trust};
 use peerdrop::wire::{DeclineReason, Profile};
 use peerdrop::{Accepted, Error, Host, Incoming, ReceiveReport};
 use serde_json::{Value, json};
@@ -159,10 +160,11 @@ async fn open(home: &Home, how: How) -> Result<Reply> {
         tell,
     });
     let ready = json!({ "peer": link.peer, "link": write_link(&link, Protocol::V2) });
-    say(
-        "ready",
-        &Reply::ok(ready).with_relay_warning(relay_left_out),
-    );
+    let mut ready = Reply::ok(ready).with_relay_warning(relay_left_out);
+    if how.network.route != RoutePolicy::LocalOnly && vpn_takes_over() {
+        ready = ready.warn("vpn_takes_over", json!({}));
+    }
+    say("ready", &ready);
     let shown = json!({ "code": code.expose(), "expires_in_s": CODE.as_secs() });
     say("code", &Reply::ok(shown));
     let waiting = async {

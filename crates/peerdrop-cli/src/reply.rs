@@ -269,6 +269,10 @@ pub const WARNINGS: &[(&str, &str)] = &[
         "unmarked",
         "this disk cannot mark a file as downloaded, so the system will not warn before it runs",
     ),
+    (
+        "vpn_takes_over",
+        "a VPN takes over the local network, so a device here that looks for this one may get no answer. Open the pairing again with `--route-policy local_only`, or open it on the other device",
+    ),
 ];
 
 /// The fields that any reply can have, beside those of its command.
