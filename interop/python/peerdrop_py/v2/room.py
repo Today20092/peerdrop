@@ -25,13 +25,27 @@ LONGEST = 30 * DAY  # from a reservation to its deadline
 ANSWER = 10  # seconds that the app has
 LOOK = 60_000  # the most idle time that one look adds: what is more, this process slept
 STANDBY = 60  # seconds after the last renewal in which a copy is not presented
-# Placements of senders that the person does not know: of one sender, from one address, in all. In all
-# also at most half of the total.
-OF_SENDER, OF_ADDRESS, OF_STRANGERS = 1, 2, 8
 QUESTIONS = 8  # to the app about strangers at one time
 REQUESTS = 60  # of strangers from one address in an hour
-ADDRESSES = 1024  # whose requests are counted
+ADDRESSES = 1024  # whose requests are counted, and the same for the bytes of a day
 RELAYED = "relayed"  # the one address of everyone who comes over a relay or from an unknown one
+
+
+class Limits(NamedTuple):
+    """How the senders that the person does not know share their part. None: no limit of its own. `unknown`:
+    all who come over a relay or from an unknown address, together. The `placements` in all are also at most
+    half of the total."""
+
+    placements: int = 8
+    sender_placements: int = 1
+    sender_bytes: int | None = None
+    address_placements: int = 2
+    address_bytes: int | None = None
+    address_bytes_per_day: int | None = None
+    unknown_placements: int = 2
+    unknown_bytes: int | None = None
+    unknown_bytes_per_day: int | None = None
+    spread_when_half_full: bool = False
 
 
 class Totals(NamedTuple):
@@ -41,6 +55,12 @@ class Totals(NamedTuple):
     bytes: int
     placements: int
     strangers_bytes: int | None = None
+    strangers: Limits = Limits()
+
+    @classmethod
+    def of(cls, record: dict) -> "Totals":
+        rest = {k: v for k, v in record.items() if k != "strangers"}
+        return cls(**rest, strangers=Limits(**record.get("strangers", {})))
 
 
 class Answer(NamedTuple):
@@ -79,6 +99,14 @@ def address_in(addr: str) -> str:
         ip = getattr(ip, "ipv4_mapped", None) or ip
         return str(ip) if ip.version == 4 else str(ipaddress.ip_network((ip, 64), strict=False))
     return RELAYED
+
+
+def _network(address: str) -> str:
+    """The network of an address that `address_in` gave: 24 bits of an IPv4 one, 48 of an IPv6 one."""
+    if address == RELAYED:
+        return address
+    ip = ipaddress.ip_network(address).network_address
+    return str(ipaddress.ip_network((ip, 24 if ip.version == 4 else 48), strict=False))
 
 
 def _taken(placed) -> tuple[int, int]:
@@ -158,6 +186,31 @@ class PerAddress:
         return hour[1] <= REQUESTS
 
 
+class PerDay:
+    """The bytes that each address reserved in its day. A table of fixed size too. It forgets a day that is
+    over first, and then the address with the fewest bytes."""
+
+    def __init__(self):
+        self.days = {}  # address -> [when its day started, bytes since]
+
+    @staticmethod
+    def _runs(day, now) -> bool:
+        return day[0] <= now < day[0] + DAY
+
+    def used(self, belongs, now) -> int:
+        """The bytes of every address that `belongs`."""
+        return sum(day[1] for address, day in self.days.items() if self._runs(day, now) and belongs(address))
+
+    def charge(self, address, size, now):
+        day = self.days.get(address)
+        if not day or not self._runs(day, now):
+            self.days.pop(address, None)
+            if len(self.days) >= ADDRESSES:
+                del self.days[min(self.days, key=lambda a: (self._runs(self.days[a], now), self.days[a][1]))]
+            day = self.days[address] = [now, 0]
+        day[1] += size
+
+
 class Room(Records):
     """What this peer holds for others. `room`: the totals and every placement, in one file, so that
     counting and reserving are one stored step."""
@@ -169,6 +222,7 @@ class Room(Records):
         self.trust = None  # a `Trust`: whom the person knows. It sets it.
         self._from = {}  # (sender, hold_id) -> the address, while this process runs
         self._requests = PerAddress()
+        self._day = PerDay()
         self._asking = set()  # the unknown senders about which the app is asked now
 
         self._ended = []
@@ -209,7 +263,7 @@ class Room(Records):
     @whole
     def _load(self, now=None) -> tuple[Totals | None, list[dict]]:
         record = self._read("room") or {"totals": None, "placed": []}
-        totals = Totals(**record["totals"]) if record["totals"] else None
+        totals = Totals.of(record["totals"]) if record["totals"] else None
         placed = record["placed"]
         self._ended = record.get("ended", [])
         if now is None:
@@ -271,7 +325,8 @@ class Room(Records):
                     counts[group] += 1
                     if counts[group] > limit:
                         self._ended.remove(e)
-            self._write("room", {"totals": totals and totals._asdict(), "placed": placed, "ended": self._ended})
+            kept = totals and totals._asdict() | {"strangers": totals.strangers._asdict()}
+            self._write("room", {"totals": kept, "placed": placed, "ended": self._ended})
 
         placed[:] = [p for p in placed if "deleting" not in p or "file" in p]
         save()
@@ -467,18 +522,34 @@ class Room(Records):
                 return (_reply(request, "reserved", p) if same else denied), known
         return None, known
 
-    def _stranger_fits(self, request, address, totals, placed) -> bool:
+    def _stranger_fits(self, request, address, totals, placed, now) -> bool:
+        if not totals or totals.strangers_bytes is None:
+            return False
+        limits, size = totals.strangers, request["sealed_bytes"]
         theirs = [p for p in placed if not self._knows(p["sender"])]
-        # One from before this process started has no address, and counts for none.
-        from_there = [p for p in theirs if self._from.get((p["sender"], p["hold_id"])) == address]
+        most = min(limits.placements, totals.placements // 2)
         count, used = _taken(theirs)
-        return bool(
-            totals
-            and totals.strangers_bytes is not None
-            and sum(p["sender"] == request["sender"] for p in theirs) < OF_SENDER
-            and len(from_there) < OF_ADDRESS
-            and count < min(OF_STRANGERS, totals.placements // 2)
-            and used + request["sealed_bytes"] <= totals.strangers_bytes
+        fair = limits.spread_when_half_full and (2 * used > totals.strangers_bytes or 2 * count > most)
+
+        def near(other):
+            return other == address or fair and other and _network(other) == _network(address)
+
+        def fits(taken, places, bytes):
+            return taken[0] < places and (bytes is None or taken[1] + size <= bytes)
+
+        of_sender = _taken([p for p in theirs if p["sender"] == request["sender"]])
+        # One from before this process started has no address, and counts for none.
+        from_there = _taken([p for p in theirs if near(self._from.get(_key(p)))])
+        if address == RELAYED:
+            places, bytes, daily = limits.unknown_placements, limits.unknown_bytes, limits.unknown_bytes_per_day
+        else:
+            places, bytes, daily = limits.address_placements, limits.address_bytes, limits.address_bytes_per_day
+        return (
+            fits((count, used), most, totals.strangers_bytes)
+            and fits(of_sender, limits.sender_placements, limits.sender_bytes)
+            and not (fair and of_sender[0])
+            and fits(from_there, places, bytes)
+            and (daily is None or self._day.used(near, now) + size <= daily)
         )
 
     @staticmethod
@@ -568,7 +639,7 @@ class Room(Records):
         room = totals and count < totals.placements and needs <= totals.bytes
         if not room or free is None or needs - sum(p.get("offset", 0) for p in placed) > free:
             return _reply(request, "full"), False
-        if not known and not self._stranger_fits(request, address, totals, placed):
+        if not known and not self._stranger_fits(request, address, totals, placed, now):
             return _reply(request, "full"), False
         fields = ("recipient", "upload_id", "sealed_bytes", "expires_at_ms", "permission")
         new = {
@@ -583,6 +654,7 @@ class Room(Records):
         self._store(totals, [*placed, new])
         if not known:
             self._from[sender, request["hold_id"]] = address
+            self._day.charge(address, request["sealed_bytes"], now)
         return _reply(request, "reserved", new), True
 
     async def answer(self, request, me, sender, address, decide, free, clock=now_ms) -> tuple[dict | None, bool]:
@@ -597,7 +669,7 @@ class Room(Records):
         if reply:
             return reply, False
         if not known:  # before the signature, so that a refused one costs next to nothing
-            may = self._requests.may_ask(address, now) and self._stranger_fits(request, address, totals, here)
+            may = self._requests.may_ask(address, now) and self._stranger_fits(request, address, totals, here, now)
             if not may or sender in self._asking or len(self._asking) >= QUESTIONS:
                 return _reply(request, "full"), False
         permission = self._permission(request, me, now)

@@ -259,7 +259,9 @@ async fn hold_pickup(v: &Value) -> Option<Vec<Value>> {
                     // With nothing of its own, it answers as a holder.
                     Some(None) if asked.op == "status" => {
                         let app = (HoldAnswer::Denied, None);
-                        state.answer_hold_at(asked, &me, from, app, now).ok()
+                        state
+                            .answer_hold_at(asked, &me, (from, None), app, now)
+                            .ok()
                     }
                     reply => reply,
                 }
@@ -293,6 +295,7 @@ fn open_room(state: &peerdrop::state::State, v: &Value) -> Option<()> {
             max_bytes,
             max_placements: totals["placements"].as_u64().unwrap_or(0) as usize,
             strangers_max_bytes: totals["strangers_bytes"].as_u64(),
+            strangers: serde_json::from_value(totals["strangers"].clone()).unwrap_or_default(),
         });
     state.open_hold_room(room).ok()
 }
@@ -310,9 +313,12 @@ fn hold_reply(state: &peerdrop::state::State, v: &Value, step: &Value) -> Option
     let (me, from) = (v["holder"].as_str()?, step["from"].as_str()?);
     let decided = (answer, step["free"].as_u64());
     let now = step["now_ms"].as_u64()?;
+    let address = step["address"].as_str().and_then(|ip| ip.parse().ok());
     let asked = v2::Message::parse(step["message"].to_string().as_bytes());
     let reply = match &asked {
-        Ok(v2::Message::Hold(asked)) => state.answer_hold_at(asked, me, from, decided, now).ok(),
+        Ok(v2::Message::Hold(asked)) => state
+            .answer_hold_at(asked, me, (from, address), decided, now)
+            .ok(),
         _ => None,
     };
     Some(match reply {

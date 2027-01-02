@@ -253,6 +253,29 @@ strangers with one byte each. One person can still fill the strangers' places, a
 limits protect H's disk and the senders that it knows, not strangers from each other.
 [§11.11](../peerdrop-v2.md#1111-holding-on-a-chosen-device-x-peerdrop-hold) has the numbers.
 
+An app that holds many small files sets [limits of its own](../peerdrop-v2.md#1111-holding-on-a-chosen-device-x-peerdrop-hold)
+for strangers: `HoldRoom::strangers` in Rust, `Totals.strangers` in Python. These are the numbers of the trial in
+[#637](https://github.com/Today20092/peerdrop/issues/637), for a computer that holds only for others.
+They are an example. Without them the library keeps to the numbers of §11.11.
+
+| For strangers | Files | Sealed bytes | In a day |
+| --- | --- | --- | --- |
+| All together | 200, so 400 placements in the room | 1 GB | – |
+| One sender | 20 | 51 MB | – |
+| One address | 20 | 51 MB | 100 MB |
+| Everybody over a relay or from an unknown address | 40 | 200 MB | 400 MB |
+
+- **25 MB for one file, and 48 hours:** the app checks these when H asks it. It compares with the sealed
+  size of a 25 MB file, 25,000,384 bytes, so that a file of exactly 25 MB fits.
+- **51 MB and not 50:** two such files need 50,000,768 bytes.
+- **The fair share is on.** Past half of the room, a sender with a file here gets no second one, and a
+  whole network counts as one address.
+- **To keep room for the senders that H knows,** the app sets the bytes for strangers below the bytes of the room.
+- **A restart of H starts the count for each address and the bytes of the day again.** Addresses are in
+  memory only, because a list of strangers' addresses on a volunteer's disk would be worse. The limits
+  in all and for one sender hold over a restart.
+- **The bytes of a day are what was reserved.** Interrupted uploads can send up to three times as much.
+
 **Speed.** The app can set bytes per second for one placement and for all, also while one runs.
 H slows down by reading or writing less, so nothing changes on the wire. The lowest limit
 is 16 KiB/s, so that a slow transfer doesn't look like a dead one (§3.4). `reserved`

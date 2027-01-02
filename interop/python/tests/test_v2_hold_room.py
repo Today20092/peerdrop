@@ -7,7 +7,7 @@ import pytest
 from test_v2_holding import DAY, H2, SEED, H, R, S, device, meet, pair, run
 
 from peerdrop_py.v2 import hold, holding, room
-from peerdrop_py.v2.room import Answer, Placements, Room, Totals
+from peerdrop_py.v2.room import Answer, Limits, PerDay, Placements, Room, Totals
 from peerdrop_py.v2.trust import Trust
 
 NOW = 1_800_000_000_000
@@ -73,6 +73,120 @@ def test_strangers_have_at_most_half_of_the_placements(tmp_path, placements, the
     states = [ask(kept, reserve(peer_id(n)), f"192.0.2.{n}") for n in range(10, 20)]
     assert states.count("reserved") == theirs
     assert [ask(kept, reserve(S, f"known-{n}")) for n in range(10)].count("reserved") == placements - theirs
+
+
+def limited(home, *, size=10_000, **limits):
+    """A room for strangers with limits that no test reaches, but for those given."""
+    kept = opened(home)
+    most = Limits(placements=50, sender_placements=50, address_placements=50, unknown_placements=50)
+    kept.open(Totals(size, 100, size, most._replace(**limits)))
+    return kept
+
+
+@pytest.mark.parametrize(
+    ("limit", "address", "same"),
+    [
+        ("sender_bytes", "192.0.2.1", True),
+        ("address_bytes", "192.0.2.1", False),
+        ("address_bytes_per_day", "192.0.2.1", False),
+        ("unknown_bytes", room.RELAYED, False),
+        ("unknown_bytes_per_day", room.RELAYED, False),
+    ],
+)
+def test_one_byte_over_any_limit_of_the_app_is_refused_and_leaves_nothing(tmp_path, limit, address, same):
+    kept, second = limited(tmp_path, **{limit: 300}), peer_id(10 if same else 11)
+    assert ask(kept, reserve(peer_id(10), size=200), address) == "reserved"
+    assert ask(kept, reserve(second, "b", size=101), address) == "full"
+    assert kept.taken(NOW) == (1, 200) and kept._day.days == {address: [NOW, 200]}
+    assert ask(kept, reserve(second, "b", size=100), address) == "reserved"
+
+
+@pytest.mark.parametrize(
+    ("limit", "address", "same"),
+    [
+        ("placements", "192.0.2.1", False),
+        ("sender_placements", "192.0.2.1", True),
+        ("address_placements", "192.0.2.1", False),
+        ("unknown_placements", room.RELAYED, False),
+    ],
+)
+def test_one_placement_over_any_limit_of_the_app_is_refused(tmp_path, limit, address, same):
+    kept = limited(tmp_path, **{limit: 3})
+    states = [ask(kept, reserve(peer_id(10 if same else 10 + n), f"{n}"), address) for n in range(4)]
+    assert states == ["reserved"] * 3 + ["full"]
+    assert ask(kept, reserve(S)) == "reserved"  # whom the person knows
+
+
+def test_a_stop_gives_no_bytes_of_the_day_back_and_a_repeat_takes_none(tmp_path):
+    kept, one = limited(tmp_path, address_bytes_per_day=300), peer_id(10)
+    for n in range(3):
+        # As after a lost reply or a broken connection.
+        assert {ask(kept, reserve(one, f"{n}"), now=NOW + n) for _ in range(5)} == {"reserved"}
+        assert kept._day.days == {"192.0.2.1": [NOW, 100 * (n + 1)]}
+        assert ask(kept, {"op": "stop", "hold_id": f"{n}", "sender": one}, now=NOW + n) == "stopped"
+    assert kept.taken(NOW + 3) == (0, 0)
+    assert ask(kept, reserve(one, "x"), now=NOW + 3) == "full"
+    assert ask(kept, reserve(peer_id(11), "x"), now=NOW + DAY - 1) == "full"
+    assert ask(kept, reserve(peer_id(11), "x"), "192.0.2.2") == "reserved"
+    assert ask(kept, reserve(one, "x", now=NOW + DAY), now=NOW + DAY) == "reserved"
+
+
+@pytest.mark.parametrize("limit", ["placements", "address_bytes_per_day"])
+def test_of_two_strangers_at_once_one_gets_the_last_place_and_the_last_bytes_of_a_day(tmp_path, limit):
+    async def go():
+        kept, both, seen = limited(tmp_path, **{limit: 1 if limit == "placements" else 150}), asyncio.Event(), []
+
+        async def later(request):
+            seen.append(request)
+            if len(seen) == 2:
+                both.set()
+            await both.wait()
+            return YES
+
+        states = await asyncio.gather(*(answer(kept, reserve(peer_id(n)), decide=later) for n in (10, 11)))
+        assert sorted(states) == ["full", "reserved"]
+        assert kept.taken(NOW) == (1, 100) and kept._day.days == {"192.0.2.1": [NOW, 100]}
+
+    run(go())
+
+
+def test_over_a_restart_the_limits_in_all_and_for_a_sender_hold(tmp_path):
+    kept = limited(tmp_path, size=400, sender_bytes=200, address_bytes_per_day=200)
+    assert ask(kept, reserve(peer_id(10), size=200)) == "reserved"
+    assert ask(kept, reserve(peer_id(11), size=1)) == "full"
+    again = Room(tmp_path)
+    again.trust = kept.trust
+    assert ask(again, reserve(peer_id(10), "b", size=1)) == "full"
+    # The bytes of the day start again, as no address is on the disk.
+    assert "192.0.2" not in (again.folder / "room.json").read_text("utf-8")
+    assert ask(again, reserve(peer_id(11), size=200)) == "reserved"
+    assert ask(again, reserve(peer_id(12), size=1), room.RELAYED) == "full"
+
+
+def test_past_half_of_the_places_the_bytes_of_a_day_count_for_the_network(tmp_path):
+    kept = limited(tmp_path, placements=4, address_bytes_per_day=300, spread_when_half_full=True)
+    for n in range(1, 4):
+        assert ask(kept, reserve(peer_id(10 + n)), f"192.0.2.{n}") == "reserved"
+    assert ask(kept, reserve(peer_id(20)), "192.0.2.4") == "full"
+    assert ask(kept, reserve(peer_id(20)), "192.0.3.4") == "reserved"
+
+
+def test_a_full_table_of_days_keeps_the_address_with_the_most_bytes():
+    day = PerDay()
+    day.charge("busy", 1000, NOW)
+    for n in range(room.ADDRESSES + 5):
+        day.charge(f"other {n}", 1, NOW + 1)
+    assert len(day.days) == room.ADDRESSES and day.days["busy"] == [NOW, 1000]
+    day.charge("new", 1, NOW + DAY)  # one whose day is over goes first
+    assert len(day.days) == room.ADDRESSES and "busy" not in day.days
+
+
+def test_a_room_of_before_these_limits_opens_with_the_usual_ones(tmp_path):
+    kept = opened(tmp_path, strangers=5)
+    record = kept._read("room")
+    del record["totals"]["strangers"]
+    kept._write("room", record)
+    assert kept._load()[0] == Totals(10_000, 100, 5, Limits())
 
 
 def test_one_large_file_of_a_stranger_leaves_room_for_known_senders(tmp_path):

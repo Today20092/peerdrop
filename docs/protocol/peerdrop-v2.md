@@ -1894,11 +1894,29 @@ It stores nothing for `full`, `denied` or no reply.
 | For senders that the holder's person doesn't know | Limit |
 | --- | --- |
 | Bytes of all of them together | Set by the person or the app, as a part of the total. There is no default, and without one none is taken |
-| Placements | 1 for one sender, 2 for one address. In all 8, or half of the total number of placements if that is less, rounded down |
+| Placements | 1 for one sender, 2 for one address, 2 for all unknown addresses together. In all 8, or half of the total number of placements if that is less, rounded down |
 | Questions to the app at one time | 1 for one sender, 8 in all |
 | `reserve` that reaches check 3 | 60 for one address in the hour that starts with the first |
 
-The first two rows count every placement that the holder still has, not only reservations. The address is that of the path in use when the `reserve` comes, an IPv6 one by its first 64 bits. All senders that come over a relay, or whose address isn't known, share one address. The holder keeps addresses in memory only: that of each placement as long as it has the placement, and those of the last row in a table of fixed size, which forgets the oldest. After a restart, the address of an earlier placement isn't known, and that placement counts for no address. A reservation gives a stranger's session no longer life (§9.1).
+The first two rows count every placement that the holder still has, not only reservations. The address is that of the path in use when the `reserve` comes, an IPv6 one by its first 64 bits. All senders that come over a relay, or whose address isn't known, share one address, the **unknown address**. The holder keeps addresses in memory only: that of each placement as long as it has the placement, and those of the last row in a table of fixed size, which forgets the oldest. After a restart, the address of an earlier placement isn't known, and that placement counts for no address. A reservation gives a stranger's session no longer life (§9.1).
+
+**An app may set other limits for unknown senders.** The numbers of placements in the table are what holds without that. Half of the total number of placements stays the most in all, whatever the app sets. Each of these has no limit of its own unless the app sets one:
+
+| For senders that the holder's person doesn't know | Counts |
+| --- | --- |
+| Bytes of one sender | Every placement that the holder still has, as above |
+| Bytes of one address, and bytes of the unknown address | The same |
+| Bytes of one address in a day, and bytes of the unknown address in a day | The `sealed_bytes` of every reservation made, in the 24 hours that start with the first |
+| A fair share, on or off | Below |
+
+- All bytes are those of the sealed files. A file fits if the sum with it is at most the limit.
+- A limit for one address doesn't hold for the unknown address, which has its own.
+- **A day's bytes are never given back**, neither when a placement is stopped nor when its reservation ends unused. They are counted in the same step as the reservation (check 6), so a request that gets `full` or `denied` adds nothing, and neither does a repeat that gets the state of its placement. They don't count the bytes that an interrupted upload sends again, for which the retry budget of the placement holds.
+- The day's bytes are in memory only too, in a table of fixed size. It forgets a day that is over first, and then the address with the fewest bytes. **They start again at zero with the holder's process**, and each process on one store has its own. The limits in all and for one sender come from the stored placements, so a restart changes nothing about them.
+- **The fair share** holds while unknown senders have, without the new placement, more than half of their bytes, or more than half of their placements in all. Then a sender that has a placement gets no other one, and the limits for one address, also those for a day, count a whole network as one address: an IPv4 one by its first 24 bits, an IPv6 one by its first 48. It changes nothing for the unknown address.
+- Limits that become lower end no placement. They hold for the next request.
+
+Over any of these limits the reply is `full`, like for a holder without room. It never says which limit it was, or how much is taken or left.
 
 **One person can fill the places for unknown senders**, with keys and addresses made for it. The limits protect the holder's disk and the room of the senders that it knows. They don't protect unknown senders from each other.
 

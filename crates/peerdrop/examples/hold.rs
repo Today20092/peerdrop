@@ -54,7 +54,7 @@ use peerdrop::state::{Files, State};
 use peerdrop::v2::capability::X_PEERDROP_HOLD;
 use peerdrop::v2::hold::{
     HeldOffer, HoldAnswer, HoldPlacement, HoldRequest, HoldRoom, HoldState, HolderChoice, Outcome,
-    Snapshot, seal,
+    Snapshot, StrangerLimits, seal,
 };
 use peerdrop::v2::{self, PauseReason, Persistent};
 use peerdrop::wire::{DeclineReason, Profile};
@@ -693,6 +693,7 @@ async fn run() -> Res<()> {
                 max_bytes: most.parse()?,
                 max_placements: 100,
                 strangers_max_bytes: None,
+                strangers: StrangerLimits::default(),
             }))?;
             link.await;
             node.serve(app).await;

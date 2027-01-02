@@ -287,7 +287,7 @@
   ]
  },
  "proof_label_hex": "7065657264726f7020782d7065657264726f702d686f6c642070726f6f6620763100",
- "about": "The three signed statements (permission, result and sender proof) of x-peerdrop-hold (\u00a711.11), an experiment that is off unless a person turns it on. `keys` are test peers with the secret seeds of their Ed25519 keys. `permissions` are statements with whether each is a valid permission of `recipient`, and, if so, the object that its body `reads` as. `placements` are valid permissions with whether each `allows` one placement. `results` are statements with the `outcome` that each gives for the file `held`, or null for no result. In `signs` are bodies that a peer signs itself: with the fields in this order and no spaces it gets exactly this statement. `conversations` are requests that the paired `recipient` sends to the `sender`, who begins each conversation with nothing stored: `reply` is its answer at `now_ms` by its clock, null if it finishes the stream without one, or the text `malformed`. `usable` are the ids of the permissions that it may use after the last step. `rooms` are requests to the `holder`, who begins with nothing reserved and `totals` for what it takes (null: it holds nothing for others; `strangers_bytes` null: no senders that its person does not know). It knows only the `sender`. In each step `from` is the peer at the other end, `app` what its app says if it is asked (`yes`, `full` or `denied`, and for a yes maybe an earlier deadline), `free` the bytes that are free on its disk, or null if it can not tell, and `reply` as above. All come over a relay. `pickups` are requests to the `recipient`, who begins with nothing saved or bound: `live` are the permissions that it gave and that have not ended, `known` and `blocked` the peers that its person knows or unpaired, `auto` whether its route policy is `auto`, and `steps` as in `rooms`. No offer follows a `ready`. `uploads` are for the `holder`, with `totals` and `steps` as in `rooms`. Its process starts again before each step, with what it has on disk. A step with `upload` in place of a `message` is an offer on the session of the last `reserve` before it. Of the file `upload_sealed_hex` (test keys only, sealed like the one in `sealing`) the bytes from the offset that the holder accepts to `until` arrive, then the stream ends cleanly (at the full size behind the \u00a77.2 digest of all that arrived). With `inverted` each of these bytes arrives with all its bits flipped. The `reply` has that offset and how many bytes are `kept` on disk, or `declined`. A case with `needs` is only for a holder that has what it names.",
+ "about": "The three signed statements (permission, result and sender proof) of x-peerdrop-hold (\u00a711.11), an experiment that is off unless a person turns it on. `keys` are test peers with the secret seeds of their Ed25519 keys. `permissions` are statements with whether each is a valid permission of `recipient`, and, if so, the object that its body `reads` as. `placements` are valid permissions with whether each `allows` one placement. `results` are statements with the `outcome` that each gives for the file `held`, or null for no result. In `signs` are bodies that a peer signs itself: with the fields in this order and no spaces it gets exactly this statement. `conversations` are requests that the paired `recipient` sends to the `sender`, who begins each conversation with nothing stored: `reply` is its answer at `now_ms` by its clock, null if it finishes the stream without one, or the text `malformed`. `usable` are the ids of the permissions that it may use after the last step. `rooms` are requests to the `holder`, who begins with nothing reserved and `totals` for what it takes (null: it holds nothing for others; `strangers_bytes` null: no senders that its person does not know; `strangers`, where it is there, has the limits that its app sets for those, and one that is missing is as without an app: `placements` in all, `sender_placements`, `address_placements` and `unknown_placements`, the same with `_bytes`, `address_bytes_per_day`, `unknown_bytes_per_day`, and `spread_when_half_full` for the fair share). It knows only the `sender`. In each step `from` is the peer at the other end, `app` what its app says if it is asked (`yes`, `full` or `denied`, and for a yes maybe an earlier deadline), `free` the bytes that are free on its disk, or null if it can not tell, and `reply` as above. A step with an `address` comes from there, and every other over a relay. One process answers all steps of a case with `strangers`. `pickups` are requests to the `recipient`, who begins with nothing saved or bound: `live` are the permissions that it gave and that have not ended, `known` and `blocked` the peers that its person knows or unpaired, `auto` whether its route policy is `auto`, and `steps` as in `rooms`. No offer follows a `ready`. `uploads` are for the `holder`, with `totals` and `steps` as in `rooms`. Its process starts again before each step, with what it has on disk. A step with `upload` in place of a `message` is an offer on the session of the last `reserve` before it. Of the file `upload_sealed_hex` (test keys only, sealed like the one in `sealing`) the bytes from the offset that the holder accepts to `until` arrive, then the stream ends cleanly (at the full size behind the \u00a77.2 digest of all that arrived). With `inverted` each of these bytes arrives with all its bits flipped. The `reply` has that offset and how many bytes are `kept` on disk, or `declined`. A case with `needs` is only for a holder that has what it names.",
  "permission_label_hex": "7065657264726f7020782d7065657264726f702d686f6c64207065726d697373696f6e20763100",
  "result_label_hex": "7065657264726f7020782d7065657264726f702d686f6c6420726573756c7420763100",
  "keys": {
@@ -5047,6 +5047,1808 @@
       "reserve_until_ms": 1798737300000,
       "expires_at_ms": 1798822800000
      }
+    }
+   ]
+  },
+  {
+   "name": "limits of the app: two placements and 3000 bytes for one sender",
+   "totals": {
+    "bytes": 10000,
+    "placements": 100,
+    "strangers_bytes": 10000,
+    "strangers": {
+     "sender_placements": 2,
+     "sender_bytes": 3000,
+     "unknown_placements": 9
+    }
+   },
+   "steps": [
+    {
+     "from": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1000,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI1NjJkNGY0N2I5MGYyZGJiOTZkNzA0ZWI4ZjJlOTE4ZjJiZGM1NDljMWU1MTcyMDdmYzllNTYxNTZkYzQzZjg3IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "c7a110cdd9fd75bcd8941b311cf8a7d2856aa1218f123a35016a2504fa431d84c8614ad9442244c45d18229680e9cb51a95d8dbb3393f3828525b96ceaa6d60a"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     }
+    },
+    {
+     "from": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "b",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-b",
+      "sealed_bytes": 2001,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI1NjJkNGY0N2I5MGYyZGJiOTZkNzA0ZWI4ZjJlOTE4ZjJiZGM1NDljMWU1MTcyMDdmYzllNTYxNTZkYzQzZjg3IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "c7a110cdd9fd75bcd8941b311cf8a7d2856aa1218f123a35016a2504fa431d84c8614ad9442244c45d18229680e9cb51a95d8dbb3393f3828525b96ceaa6d60a"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "b",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "state": "full"
+     }
+    },
+    {
+     "from": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "b",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-b",
+      "sealed_bytes": 2000,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI1NjJkNGY0N2I5MGYyZGJiOTZkNzA0ZWI4ZjJlOTE4ZjJiZGM1NDljMWU1MTcyMDdmYzllNTYxNTZkYzQzZjg3IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "c7a110cdd9fd75bcd8941b311cf8a7d2856aa1218f123a35016a2504fa431d84c8614ad9442244c45d18229680e9cb51a95d8dbb3393f3828525b96ceaa6d60a"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "b",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     }
+    },
+    {
+     "from": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "c",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-c",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI1NjJkNGY0N2I5MGYyZGJiOTZkNzA0ZWI4ZjJlOTE4ZjJiZGM1NDljMWU1MTcyMDdmYzllNTYxNTZkYzQzZjg3IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "c7a110cdd9fd75bcd8941b311cf8a7d2856aa1218f123a35016a2504fa431d84c8614ad9442244c45d18229680e9cb51a95d8dbb3393f3828525b96ceaa6d60a"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "c",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "state": "full"
+     }
+    },
+    {
+     "from": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI4NDA1Y2U3NTMyOTE5NTU1YzczYmU3Y2U4OTZjOGMyNDExNjlhNTRmMmNhZDlhNmY2NDMxZjY2MDFiNTFiYTM2IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "235b97917926b962bd3aa0f6243887ca801e8c6cd2d2c7bc5fb8bfd6b686a37b785bd7e0f5216d1ddb29a2a89866c0c137b83185c4809ea6670ea44bc5127307"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     }
+    }
+   ]
+  },
+  {
+   "name": "limits of the app: an address, and the first 64 bits of an IPv6 one",
+   "totals": {
+    "bytes": 10000,
+    "placements": 100,
+    "strangers_bytes": 10000,
+    "strangers": {
+     "address_placements": 9,
+     "address_bytes": 2000
+    }
+   },
+   "steps": [
+    {
+     "from": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1000,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI1NjJkNGY0N2I5MGYyZGJiOTZkNzA0ZWI4ZjJlOTE4ZjJiZGM1NDljMWU1MTcyMDdmYzllNTYxNTZkYzQzZjg3IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "c7a110cdd9fd75bcd8941b311cf8a7d2856aa1218f123a35016a2504fa431d84c8614ad9442244c45d18229680e9cb51a95d8dbb3393f3828525b96ceaa6d60a"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     },
+     "address": "2001:db8::1"
+    },
+    {
+     "from": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1001,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI4NDA1Y2U3NTMyOTE5NTU1YzczYmU3Y2U4OTZjOGMyNDExNjlhNTRmMmNhZDlhNmY2NDMxZjY2MDFiNTFiYTM2IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "235b97917926b962bd3aa0f6243887ca801e8c6cd2d2c7bc5fb8bfd6b686a37b785bd7e0f5216d1ddb29a2a89866c0c137b83185c4809ea6670ea44bc5127307"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "state": "full"
+     },
+     "address": "2001:db8::ffff:2"
+    },
+    {
+     "from": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1000,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI4NDA1Y2U3NTMyOTE5NTU1YzczYmU3Y2U4OTZjOGMyNDExNjlhNTRmMmNhZDlhNmY2NDMxZjY2MDFiNTFiYTM2IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "235b97917926b962bd3aa0f6243887ca801e8c6cd2d2c7bc5fb8bfd6b686a37b785bd7e0f5216d1ddb29a2a89866c0c137b83185c4809ea6670ea44bc5127307"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     },
+     "address": "2001:db8::ffff:2"
+    },
+    {
+     "from": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiIwZDdjMWI4NTY1ZDZlM2U0M2Y1YTQ0ZWFjYmRiZDhkMjZiN2I0ZmJhMzZiMDEwMjUwMGIzYTBlYjVhODEwMTBiIiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "370ebff3c89b7d49624e79a4b647f2e0e3ee32854cb1fa3b25605535aa2fc798c449f14726a4b612a926f6d34b6008bbe6d64313a577290527f526166121f90d"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+      "state": "full"
+     },
+     "address": "2001:db8::1"
+    },
+    {
+     "from": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiIwZDdjMWI4NTY1ZDZlM2U0M2Y1YTQ0ZWFjYmRiZDhkMjZiN2I0ZmJhMzZiMDEwMjUwMGIzYTBlYjVhODEwMTBiIiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "370ebff3c89b7d49624e79a4b647f2e0e3ee32854cb1fa3b25605535aa2fc798c449f14726a4b612a926f6d34b6008bbe6d64313a577290527f526166121f90d"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     },
+     "address": "2001:db8:0:1::1"
+    },
+    {
+     "from": "9ddc7a2d78d0638ab792e71befe3b8520a6688943b410a662f117ad5addbb02a",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "9ddc7a2d78d0638ab792e71befe3b8520a6688943b410a662f117ad5addbb02a",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 2001,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI5ZGRjN2EyZDc4ZDA2MzhhYjc5MmU3MWJlZmUzYjg1MjBhNjY4ODk0M2I0MTBhNjYyZjExN2FkNWFkZGJiMDJhIiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "a9b3ab551c8d5d89232195594268d9050d024cfc56f9952b6e0426766ac8337937886cd2b433ee7e1d35a4a020bd55573e07c03d0d7ed77851b3a92aeb974909"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "9ddc7a2d78d0638ab792e71befe3b8520a6688943b410a662f117ad5addbb02a",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     }
+    }
+   ]
+  },
+  {
+   "name": "limits of the app: all unknown addresses together",
+   "totals": {
+    "bytes": 10000,
+    "placements": 100,
+    "strangers_bytes": 10000,
+    "strangers": {
+     "unknown_placements": 3,
+     "unknown_bytes": 2000
+    }
+   },
+   "steps": [
+    {
+     "from": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1000,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI1NjJkNGY0N2I5MGYyZGJiOTZkNzA0ZWI4ZjJlOTE4ZjJiZGM1NDljMWU1MTcyMDdmYzllNTYxNTZkYzQzZjg3IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "c7a110cdd9fd75bcd8941b311cf8a7d2856aa1218f123a35016a2504fa431d84c8614ad9442244c45d18229680e9cb51a95d8dbb3393f3828525b96ceaa6d60a"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     }
+    },
+    {
+     "from": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1001,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI4NDA1Y2U3NTMyOTE5NTU1YzczYmU3Y2U4OTZjOGMyNDExNjlhNTRmMmNhZDlhNmY2NDMxZjY2MDFiNTFiYTM2IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "235b97917926b962bd3aa0f6243887ca801e8c6cd2d2c7bc5fb8bfd6b686a37b785bd7e0f5216d1ddb29a2a89866c0c137b83185c4809ea6670ea44bc5127307"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "state": "full"
+     }
+    },
+    {
+     "from": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 999,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI4NDA1Y2U3NTMyOTE5NTU1YzczYmU3Y2U4OTZjOGMyNDExNjlhNTRmMmNhZDlhNmY2NDMxZjY2MDFiNTFiYTM2IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "235b97917926b962bd3aa0f6243887ca801e8c6cd2d2c7bc5fb8bfd6b686a37b785bd7e0f5216d1ddb29a2a89866c0c137b83185c4809ea6670ea44bc5127307"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     }
+    },
+    {
+     "from": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiIwZDdjMWI4NTY1ZDZlM2U0M2Y1YTQ0ZWFjYmRiZDhkMjZiN2I0ZmJhMzZiMDEwMjUwMGIzYTBlYjVhODEwMTBiIiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "370ebff3c89b7d49624e79a4b647f2e0e3ee32854cb1fa3b25605535aa2fc798c449f14726a4b612a926f6d34b6008bbe6d64313a577290527f526166121f90d"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     }
+    },
+    {
+     "from": "9ddc7a2d78d0638ab792e71befe3b8520a6688943b410a662f117ad5addbb02a",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "9ddc7a2d78d0638ab792e71befe3b8520a6688943b410a662f117ad5addbb02a",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI5ZGRjN2EyZDc4ZDA2MzhhYjc5MmU3MWJlZmUzYjg1MjBhNjY4ODk0M2I0MTBhNjYyZjExN2FkNWFkZGJiMDJhIiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "a9b3ab551c8d5d89232195594268d9050d024cfc56f9952b6e0426766ac8337937886cd2b433ee7e1d35a4a020bd55573e07c03d0d7ed77851b3a92aeb974909"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "9ddc7a2d78d0638ab792e71befe3b8520a6688943b410a662f117ad5addbb02a",
+      "state": "full"
+     }
+    },
+    {
+     "from": "9ddc7a2d78d0638ab792e71befe3b8520a6688943b410a662f117ad5addbb02a",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "9ddc7a2d78d0638ab792e71befe3b8520a6688943b410a662f117ad5addbb02a",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 2001,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI5ZGRjN2EyZDc4ZDA2MzhhYjc5MmU3MWJlZmUzYjg1MjBhNjY4ODk0M2I0MTBhNjYyZjExN2FkNWFkZGJiMDJhIiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "a9b3ab551c8d5d89232195594268d9050d024cfc56f9952b6e0426766ac8337937886cd2b433ee7e1d35a4a020bd55573e07c03d0d7ed77851b3a92aeb974909"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "9ddc7a2d78d0638ab792e71befe3b8520a6688943b410a662f117ad5addbb02a",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     },
+     "address": "192.0.2.1"
+    }
+   ]
+  },
+  {
+   "name": "limits of the app: no more than half of all placements",
+   "totals": {
+    "bytes": 10000,
+    "placements": 4,
+    "strangers_bytes": 10000,
+    "strangers": {
+     "placements": 50,
+     "sender_placements": 50,
+     "unknown_placements": 50
+    }
+   },
+   "steps": [
+    {
+     "from": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI1NjJkNGY0N2I5MGYyZGJiOTZkNzA0ZWI4ZjJlOTE4ZjJiZGM1NDljMWU1MTcyMDdmYzllNTYxNTZkYzQzZjg3IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "c7a110cdd9fd75bcd8941b311cf8a7d2856aa1218f123a35016a2504fa431d84c8614ad9442244c45d18229680e9cb51a95d8dbb3393f3828525b96ceaa6d60a"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     }
+    },
+    {
+     "from": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "b",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-b",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI1NjJkNGY0N2I5MGYyZGJiOTZkNzA0ZWI4ZjJlOTE4ZjJiZGM1NDljMWU1MTcyMDdmYzllNTYxNTZkYzQzZjg3IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "c7a110cdd9fd75bcd8941b311cf8a7d2856aa1218f123a35016a2504fa431d84c8614ad9442244c45d18229680e9cb51a95d8dbb3393f3828525b96ceaa6d60a"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "b",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     }
+    },
+    {
+     "from": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "c",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-c",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI1NjJkNGY0N2I5MGYyZGJiOTZkNzA0ZWI4ZjJlOTE4ZjJiZGM1NDljMWU1MTcyMDdmYzllNTYxNTZkYzQzZjg3IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "c7a110cdd9fd75bcd8941b311cf8a7d2856aa1218f123a35016a2504fa431d84c8614ad9442244c45d18229680e9cb51a95d8dbb3393f3828525b96ceaa6d60a"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "c",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "state": "full"
+     }
+    }
+   ]
+  },
+  {
+   "name": "the bytes of a day: a stop gives none back, and a repeat takes none",
+   "totals": {
+    "bytes": 10000,
+    "placements": 100,
+    "strangers_bytes": 10000,
+    "strangers": {
+     "address_placements": 9,
+     "address_bytes_per_day": 2000
+    }
+   },
+   "steps": [
+    {
+     "from": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1000,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI1NjJkNGY0N2I5MGYyZGJiOTZkNzA0ZWI4ZjJlOTE4ZjJiZGM1NDljMWU1MTcyMDdmYzllNTYxNTZkYzQzZjg3IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "c7a110cdd9fd75bcd8941b311cf8a7d2856aa1218f123a35016a2504fa431d84c8614ad9442244c45d18229680e9cb51a95d8dbb3393f3828525b96ceaa6d60a"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     },
+     "address": "192.0.2.1"
+    },
+    {
+     "from": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1000,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI1NjJkNGY0N2I5MGYyZGJiOTZkNzA0ZWI4ZjJlOTE4ZjJiZGM1NDljMWU1MTcyMDdmYzllNTYxNTZkYzQzZjg3IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "c7a110cdd9fd75bcd8941b311cf8a7d2856aa1218f123a35016a2504fa431d84c8614ad9442244c45d18229680e9cb51a95d8dbb3393f3828525b96ceaa6d60a"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     },
+     "address": "192.0.2.1"
+    },
+    {
+     "from": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "stop",
+      "hold_id": "a",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87"
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "stop",
+      "hold_id": "a",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "state": "stopped"
+     }
+    },
+    {
+     "from": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1001,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI4NDA1Y2U3NTMyOTE5NTU1YzczYmU3Y2U4OTZjOGMyNDExNjlhNTRmMmNhZDlhNmY2NDMxZjY2MDFiNTFiYTM2IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "235b97917926b962bd3aa0f6243887ca801e8c6cd2d2c7bc5fb8bfd6b686a37b785bd7e0f5216d1ddb29a2a89866c0c137b83185c4809ea6670ea44bc5127307"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "state": "full"
+     },
+     "address": "192.0.2.1"
+    },
+    {
+     "from": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1000,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI4NDA1Y2U3NTMyOTE5NTU1YzczYmU3Y2U4OTZjOGMyNDExNjlhNTRmMmNhZDlhNmY2NDMxZjY2MDFiNTFiYTM2IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "235b97917926b962bd3aa0f6243887ca801e8c6cd2d2c7bc5fb8bfd6b686a37b785bd7e0f5216d1ddb29a2a89866c0c137b83185c4809ea6670ea44bc5127307"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     },
+     "address": "192.0.2.1"
+    },
+    {
+     "from": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiIwZDdjMWI4NTY1ZDZlM2U0M2Y1YTQ0ZWFjYmRiZDhkMjZiN2I0ZmJhMzZiMDEwMjUwMGIzYTBlYjVhODEwMTBiIiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "370ebff3c89b7d49624e79a4b647f2e0e3ee32854cb1fa3b25605535aa2fc798c449f14726a4b612a926f6d34b6008bbe6d64313a577290527f526166121f90d"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+      "state": "full"
+     },
+     "address": "192.0.2.1"
+    },
+    {
+     "from": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiIwZDdjMWI4NTY1ZDZlM2U0M2Y1YTQ0ZWFjYmRiZDhkMjZiN2I0ZmJhMzZiMDEwMjUwMGIzYTBlYjVhODEwMTBiIiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "370ebff3c89b7d49624e79a4b647f2e0e3ee32854cb1fa3b25605535aa2fc798c449f14726a4b612a926f6d34b6008bbe6d64313a577290527f526166121f90d"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     },
+     "address": "192.0.2.2"
+    },
+    {
+     "from": "9ddc7a2d78d0638ab792e71befe3b8520a6688943b410a662f117ad5addbb02a",
+     "now_ms": 1798822799999,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "9ddc7a2d78d0638ab792e71befe3b8520a6688943b410a662f117ad5addbb02a",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI5ZGRjN2EyZDc4ZDA2MzhhYjc5MmU3MWJlZmUzYjg1MjBhNjY4ODk0M2I0MTBhNjYyZjExN2FkNWFkZGJiMDJhIiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "a9b3ab551c8d5d89232195594268d9050d024cfc56f9952b6e0426766ac8337937886cd2b433ee7e1d35a4a020bd55573e07c03d0d7ed77851b3a92aeb974909"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "9ddc7a2d78d0638ab792e71befe3b8520a6688943b410a662f117ad5addbb02a",
+      "state": "full"
+     },
+     "address": "192.0.2.1"
+    },
+    {
+     "from": "9ddc7a2d78d0638ab792e71befe3b8520a6688943b410a662f117ad5addbb02a",
+     "now_ms": 1798822800000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "9ddc7a2d78d0638ab792e71befe3b8520a6688943b410a662f117ad5addbb02a",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI5ZGRjN2EyZDc4ZDA2MzhhYjc5MmU3MWJlZmUzYjg1MjBhNjY4ODk0M2I0MTBhNjYyZjExN2FkNWFkZGJiMDJhIiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "a9b3ab551c8d5d89232195594268d9050d024cfc56f9952b6e0426766ac8337937886cd2b433ee7e1d35a4a020bd55573e07c03d0d7ed77851b3a92aeb974909"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "9ddc7a2d78d0638ab792e71befe3b8520a6688943b410a662f117ad5addbb02a",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798823700000,
+      "expires_at_ms": 1798909200000
+     },
+     "address": "192.0.2.1"
+    }
+   ]
+  },
+  {
+   "name": "the bytes of a day for all unknown addresses together",
+   "totals": {
+    "bytes": 10000,
+    "placements": 100,
+    "strangers_bytes": 10000,
+    "strangers": {
+     "unknown_bytes_per_day": 2000
+    }
+   },
+   "steps": [
+    {
+     "from": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 2000,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI1NjJkNGY0N2I5MGYyZGJiOTZkNzA0ZWI4ZjJlOTE4ZjJiZGM1NDljMWU1MTcyMDdmYzllNTYxNTZkYzQzZjg3IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "c7a110cdd9fd75bcd8941b311cf8a7d2856aa1218f123a35016a2504fa431d84c8614ad9442244c45d18229680e9cb51a95d8dbb3393f3828525b96ceaa6d60a"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     }
+    },
+    {
+     "from": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "stop",
+      "hold_id": "a",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87"
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "stop",
+      "hold_id": "a",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "state": "stopped"
+     }
+    },
+    {
+     "from": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI4NDA1Y2U3NTMyOTE5NTU1YzczYmU3Y2U4OTZjOGMyNDExNjlhNTRmMmNhZDlhNmY2NDMxZjY2MDFiNTFiYTM2IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "235b97917926b962bd3aa0f6243887ca801e8c6cd2d2c7bc5fb8bfd6b686a37b785bd7e0f5216d1ddb29a2a89866c0c137b83185c4809ea6670ea44bc5127307"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "state": "full"
+     }
+    },
+    {
+     "from": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI4NDA1Y2U3NTMyOTE5NTU1YzczYmU3Y2U4OTZjOGMyNDExNjlhNTRmMmNhZDlhNmY2NDMxZjY2MDFiNTFiYTM2IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "235b97917926b962bd3aa0f6243887ca801e8c6cd2d2c7bc5fb8bfd6b686a37b785bd7e0f5216d1ddb29a2a89866c0c137b83185c4809ea6670ea44bc5127307"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     },
+     "address": "192.0.2.1"
+    },
+    {
+     "from": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+     "now_ms": 1798822800000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiIwZDdjMWI4NTY1ZDZlM2U0M2Y1YTQ0ZWFjYmRiZDhkMjZiN2I0ZmJhMzZiMDEwMjUwMGIzYTBlYjVhODEwMTBiIiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "370ebff3c89b7d49624e79a4b647f2e0e3ee32854cb1fa3b25605535aa2fc798c449f14726a4b612a926f6d34b6008bbe6d64313a577290527f526166121f90d"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798823700000,
+      "expires_at_ms": 1798909200000
+     }
+    }
+   ]
+  },
+  {
+   "name": "the fair share past half of the bytes, for IPv4",
+   "totals": {
+    "bytes": 10000,
+    "placements": 100,
+    "strangers_bytes": 4000,
+    "strangers": {
+     "sender_placements": 9,
+     "spread_when_half_full": true
+    }
+   },
+   "steps": [
+    {
+     "from": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1000,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI1NjJkNGY0N2I5MGYyZGJiOTZkNzA0ZWI4ZjJlOTE4ZjJiZGM1NDljMWU1MTcyMDdmYzllNTYxNTZkYzQzZjg3IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "c7a110cdd9fd75bcd8941b311cf8a7d2856aa1218f123a35016a2504fa431d84c8614ad9442244c45d18229680e9cb51a95d8dbb3393f3828525b96ceaa6d60a"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     },
+     "address": "192.0.2.1"
+    },
+    {
+     "from": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "b",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-b",
+      "sealed_bytes": 1000,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI1NjJkNGY0N2I5MGYyZGJiOTZkNzA0ZWI4ZjJlOTE4ZjJiZGM1NDljMWU1MTcyMDdmYzllNTYxNTZkYzQzZjg3IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "c7a110cdd9fd75bcd8941b311cf8a7d2856aa1218f123a35016a2504fa431d84c8614ad9442244c45d18229680e9cb51a95d8dbb3393f3828525b96ceaa6d60a"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "b",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     },
+     "address": "192.0.2.1"
+    },
+    {
+     "from": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI4NDA1Y2U3NTMyOTE5NTU1YzczYmU3Y2U4OTZjOGMyNDExNjlhNTRmMmNhZDlhNmY2NDMxZjY2MDFiNTFiYTM2IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "235b97917926b962bd3aa0f6243887ca801e8c6cd2d2c7bc5fb8bfd6b686a37b785bd7e0f5216d1ddb29a2a89866c0c137b83185c4809ea6670ea44bc5127307"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     },
+     "address": "192.0.2.200"
+    },
+    {
+     "from": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "b",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-b",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI4NDA1Y2U3NTMyOTE5NTU1YzczYmU3Y2U4OTZjOGMyNDExNjlhNTRmMmNhZDlhNmY2NDMxZjY2MDFiNTFiYTM2IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "235b97917926b962bd3aa0f6243887ca801e8c6cd2d2c7bc5fb8bfd6b686a37b785bd7e0f5216d1ddb29a2a89866c0c137b83185c4809ea6670ea44bc5127307"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "b",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "state": "full"
+     },
+     "address": "192.0.3.1"
+    },
+    {
+     "from": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiIwZDdjMWI4NTY1ZDZlM2U0M2Y1YTQ0ZWFjYmRiZDhkMjZiN2I0ZmJhMzZiMDEwMjUwMGIzYTBlYjVhODEwMTBiIiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "370ebff3c89b7d49624e79a4b647f2e0e3ee32854cb1fa3b25605535aa2fc798c449f14726a4b612a926f6d34b6008bbe6d64313a577290527f526166121f90d"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+      "state": "full"
+     },
+     "address": "192.0.2.200"
+    },
+    {
+     "from": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiIwZDdjMWI4NTY1ZDZlM2U0M2Y1YTQ0ZWFjYmRiZDhkMjZiN2I0ZmJhMzZiMDEwMjUwMGIzYTBlYjVhODEwMTBiIiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "370ebff3c89b7d49624e79a4b647f2e0e3ee32854cb1fa3b25605535aa2fc798c449f14726a4b612a926f6d34b6008bbe6d64313a577290527f526166121f90d"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     },
+     "address": "192.0.3.1"
+    },
+    {
+     "from": "9ddc7a2d78d0638ab792e71befe3b8520a6688943b410a662f117ad5addbb02a",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "9ddc7a2d78d0638ab792e71befe3b8520a6688943b410a662f117ad5addbb02a",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI5ZGRjN2EyZDc4ZDA2MzhhYjc5MmU3MWJlZmUzYjg1MjBhNjY4ODk0M2I0MTBhNjYyZjExN2FkNWFkZGJiMDJhIiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "a9b3ab551c8d5d89232195594268d9050d024cfc56f9952b6e0426766ac8337937886cd2b433ee7e1d35a4a020bd55573e07c03d0d7ed77851b3a92aeb974909"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "9ddc7a2d78d0638ab792e71befe3b8520a6688943b410a662f117ad5addbb02a",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     }
+    }
+   ]
+  },
+  {
+   "name": "the fair share past half of the bytes, for IPv6",
+   "totals": {
+    "bytes": 10000,
+    "placements": 100,
+    "strangers_bytes": 4000,
+    "strangers": {
+     "sender_placements": 9,
+     "spread_when_half_full": true
+    }
+   },
+   "steps": [
+    {
+     "from": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1000,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI1NjJkNGY0N2I5MGYyZGJiOTZkNzA0ZWI4ZjJlOTE4ZjJiZGM1NDljMWU1MTcyMDdmYzllNTYxNTZkYzQzZjg3IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "c7a110cdd9fd75bcd8941b311cf8a7d2856aa1218f123a35016a2504fa431d84c8614ad9442244c45d18229680e9cb51a95d8dbb3393f3828525b96ceaa6d60a"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     },
+     "address": "2001:db8::1"
+    },
+    {
+     "from": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "b",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-b",
+      "sealed_bytes": 1000,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI1NjJkNGY0N2I5MGYyZGJiOTZkNzA0ZWI4ZjJlOTE4ZjJiZGM1NDljMWU1MTcyMDdmYzllNTYxNTZkYzQzZjg3IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "c7a110cdd9fd75bcd8941b311cf8a7d2856aa1218f123a35016a2504fa431d84c8614ad9442244c45d18229680e9cb51a95d8dbb3393f3828525b96ceaa6d60a"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "b",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     },
+     "address": "2001:db8::1"
+    },
+    {
+     "from": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI4NDA1Y2U3NTMyOTE5NTU1YzczYmU3Y2U4OTZjOGMyNDExNjlhNTRmMmNhZDlhNmY2NDMxZjY2MDFiNTFiYTM2IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "235b97917926b962bd3aa0f6243887ca801e8c6cd2d2c7bc5fb8bfd6b686a37b785bd7e0f5216d1ddb29a2a89866c0c137b83185c4809ea6670ea44bc5127307"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     },
+     "address": "2001:db8:0:ff::1"
+    },
+    {
+     "from": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "b",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-b",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI4NDA1Y2U3NTMyOTE5NTU1YzczYmU3Y2U4OTZjOGMyNDExNjlhNTRmMmNhZDlhNmY2NDMxZjY2MDFiNTFiYTM2IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "235b97917926b962bd3aa0f6243887ca801e8c6cd2d2c7bc5fb8bfd6b686a37b785bd7e0f5216d1ddb29a2a89866c0c137b83185c4809ea6670ea44bc5127307"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "b",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "state": "full"
+     },
+     "address": "2001:db8:1::1"
+    },
+    {
+     "from": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiIwZDdjMWI4NTY1ZDZlM2U0M2Y1YTQ0ZWFjYmRiZDhkMjZiN2I0ZmJhMzZiMDEwMjUwMGIzYTBlYjVhODEwMTBiIiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "370ebff3c89b7d49624e79a4b647f2e0e3ee32854cb1fa3b25605535aa2fc798c449f14726a4b612a926f6d34b6008bbe6d64313a577290527f526166121f90d"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+      "state": "full"
+     },
+     "address": "2001:db8:0:ff::1"
+    },
+    {
+     "from": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiIwZDdjMWI4NTY1ZDZlM2U0M2Y1YTQ0ZWFjYmRiZDhkMjZiN2I0ZmJhMzZiMDEwMjUwMGIzYTBlYjVhODEwMTBiIiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "370ebff3c89b7d49624e79a4b647f2e0e3ee32854cb1fa3b25605535aa2fc798c449f14726a4b612a926f6d34b6008bbe6d64313a577290527f526166121f90d"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "0d7c1b8565d6e3e43f5a44eacbdbd8d26b7b4fba36b0102500b3a0eb5a81010b",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     },
+     "address": "2001:db8:1::1"
+    },
+    {
+     "from": "9ddc7a2d78d0638ab792e71befe3b8520a6688943b410a662f117ad5addbb02a",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "9ddc7a2d78d0638ab792e71befe3b8520a6688943b410a662f117ad5addbb02a",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI5ZGRjN2EyZDc4ZDA2MzhhYjc5MmU3MWJlZmUzYjg1MjBhNjY4ODk0M2I0MTBhNjYyZjExN2FkNWFkZGJiMDJhIiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "a9b3ab551c8d5d89232195594268d9050d024cfc56f9952b6e0426766ac8337937886cd2b433ee7e1d35a4a020bd55573e07c03d0d7ed77851b3a92aeb974909"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "9ddc7a2d78d0638ab792e71befe3b8520a6688943b410a662f117ad5addbb02a",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     }
+    }
+   ]
+  },
+  {
+   "name": "the fair share past half of the placements",
+   "totals": {
+    "bytes": 10000,
+    "placements": 8,
+    "strangers_bytes": 10000,
+    "strangers": {
+     "sender_placements": 9,
+     "spread_when_half_full": true
+    }
+   },
+   "steps": [
+    {
+     "from": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI1NjJkNGY0N2I5MGYyZGJiOTZkNzA0ZWI4ZjJlOTE4ZjJiZGM1NDljMWU1MTcyMDdmYzllNTYxNTZkYzQzZjg3IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "c7a110cdd9fd75bcd8941b311cf8a7d2856aa1218f123a35016a2504fa431d84c8614ad9442244c45d18229680e9cb51a95d8dbb3393f3828525b96ceaa6d60a"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     }
+    },
+    {
+     "from": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "b",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-b",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI1NjJkNGY0N2I5MGYyZGJiOTZkNzA0ZWI4ZjJlOTE4ZjJiZGM1NDljMWU1MTcyMDdmYzllNTYxNTZkYzQzZjg3IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "c7a110cdd9fd75bcd8941b311cf8a7d2856aa1218f123a35016a2504fa431d84c8614ad9442244c45d18229680e9cb51a95d8dbb3393f3828525b96ceaa6d60a"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "b",
+      "sender": "562d4f47b90f2dbb96d704eb8f2e918f2bdc549c1e517207fc9e56156dc43f87",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     }
+    },
+    {
+     "from": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-a",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI4NDA1Y2U3NTMyOTE5NTU1YzczYmU3Y2U4OTZjOGMyNDExNjlhNTRmMmNhZDlhNmY2NDMxZjY2MDFiNTFiYTM2IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "235b97917926b962bd3aa0f6243887ca801e8c6cd2d2c7bc5fb8bfd6b686a37b785bd7e0f5216d1ddb29a2a89866c0c137b83185c4809ea6670ea44bc5127307"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "a",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "state": "reserved",
+      "standby": true,
+      "reserve_until_ms": 1798737300000,
+      "expires_at_ms": 1798909200000
+     },
+     "address": "192.0.2.1"
+    },
+    {
+     "from": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+     "now_ms": 1798736400000,
+     "message": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "b",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "recipient": "012f8ddb34b38ff1baaf9cb1c2b384e0e9eb2f5e15d8cacec25aad8c2a76474a",
+      "upload_id": "up-b",
+      "sealed_bytes": 1,
+      "expires_at_ms": 1798909200000,
+      "permission": {
+       "body": "eyJwZXJtaXNzaW9uX2lkIjoiN1FtMnhWOXNLZkxyNFR6QjFuV2M4QSIsInJlY2lwaWVudCI6IjAxMmY4ZGRiMzRiMzhmZjFiYWFmOWNiMWMyYjM4NGUwZTllYjJmNWUxNWQ4Y2FjZWMyNWFhZDhjMmE3NjQ3NGEiLCJzZW5kZXIiOiI4NDA1Y2U3NTMyOTE5NTU1YzczYmU3Y2U4OTZjOGMyNDExNjlhNTRmMmNhZDlhNmY2NDMxZjY2MDFiNTFiYTM2IiwiaG9sZGVyIjoiYW55IiwibWF4X3NlYWxlZF9ieXRlcyI6MTAwMDAsInNpZ25lZF9tcyI6MTc5ODY1MDAwMDAwMCwiZXhwaXJlc19hdF9tcyI6MTgwMTI0MjAwMDAwMH0",
+       "sig": "235b97917926b962bd3aa0f6243887ca801e8c6cd2d2c7bc5fb8bfd6b686a37b785bd7e0f5216d1ddb29a2a89866c0c137b83185c4809ea6670ea44bc5127307"
+      }
+     },
+     "app": {
+      "word": "yes",
+      "expires_at_ms": null
+     },
+     "free": 1000000,
+     "reply": {
+      "type": "x-peerdrop-hold",
+      "op": "reserve",
+      "hold_id": "b",
+      "sender": "8405ce7532919555c73be7ce896c8c241169a54f2cad9a6f6431f6601b51ba36",
+      "state": "full"
+     },
+     "address": "192.0.2.1"
     }
    ]
   },

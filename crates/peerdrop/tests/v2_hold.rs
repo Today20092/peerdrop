@@ -150,6 +150,7 @@ fn a_holder_replies_to_each_request() {
             max_bytes,
             max_placements: totals["placements"].as_u64().unwrap() as usize,
             strangers_max_bytes: totals["strangers_bytes"].as_u64(),
+            strangers: serde_json::from_value(totals["strangers"].clone()).unwrap_or_default(),
         });
         state.open_hold_room(room).unwrap();
         for step in case["steps"].as_array().unwrap() {
@@ -162,8 +163,11 @@ fn a_holder_replies_to_each_request() {
             };
             let (from, now) = (text(step, "from"), number(step, "now_ms"));
             let app = (app, step["free"].as_u64());
+            let address = step["address"].as_str().map(|ip| ip.parse().unwrap());
             let reply = match Message::parse(step["message"].to_string().as_bytes()) {
-                Ok(Message::Hold(asked)) => state.answer_hold_at(&asked, me, from, app, now).ok(),
+                Ok(Message::Hold(asked)) => state
+                    .answer_hold_at(&asked, me, (from, address), app, now)
+                    .ok(),
                 _ => None,
             };
             let reply = match reply {
@@ -237,7 +241,9 @@ async fn a_recipient_replies_to_each_holder() {
                         Some(None) if asked.op == "status" => {
                             let app = (HoldAnswer::Denied, None);
                             let me = me.public().to_string();
-                            state.answer_hold_at(&asked, &me, from, app, now).ok()
+                            state
+                                .answer_hold_at(&asked, &me, (from, None), app, now)
+                                .ok()
                         }
                         reply => reply,
                     }

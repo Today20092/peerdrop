@@ -64,6 +64,7 @@ fn room() -> HoldRoom {
         max_bytes: 4 << 20,
         max_placements: 2,
         strangers_max_bytes: Some(1 << 20),
+        strangers: StrangerLimits::default(),
     }
 }
 
@@ -185,7 +186,13 @@ impl HolderModel {
         reply: HoldAnswer,
     ) -> std::result::Result<Option<HoldMessage>, String> {
         self.state
-            .answer_hold_at(message, &self.holder, sender, (reply, FREE), self.clock_ms)
+            .answer_hold_at(
+                message,
+                &self.holder,
+                (sender, None),
+                (reply, FREE),
+                self.clock_ms,
+            )
             .map_err(|e| format!("stuck-isolated: holder answer failed: {e:?}"))
     }
 
