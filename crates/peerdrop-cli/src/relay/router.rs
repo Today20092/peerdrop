@@ -343,6 +343,9 @@ pub(super) mod tests {
         /// Which requests get no answer, and whether one arrived.
         hangs: fn(&str) -> bool,
         left_open: bool,
+        /// It restarted, and this device has another address since. The rules
+        /// of before cannot be renewed until somebody searches for it again.
+        restarted: bool,
     }
 
     /// A router on this computer.
@@ -384,13 +387,16 @@ pub(super) mod tests {
                     slow: Duration::ZERO,
                     hangs: |_| false,
                     left_open: false,
+                    restarted: false,
                 })),
                 ssdp: ssdp.local_addr().unwrap(),
             };
+            let searched = fake.told.clone();
             tokio::spawn(async move {
                 let mut buffer = [0; 2048];
                 loop {
                     let (_, from) = ssdp.recv_from(&mut buffer).await.unwrap();
+                    searched.lock().unwrap().restarted = false;
                     let answer = format!("HTTP/1.1 200 OK\r\nLOCATION: http://{at}/device\r\n\r\n");
                     answers.send_to(answer.as_bytes(), from).await.unwrap();
                 }
@@ -510,7 +516,7 @@ pub(super) mod tests {
                 let lost = told.loses_read && told.changes.last() == Some(&"add");
                 told.loses_read &= !lost;
                 match told.entries.get(index) {
-                    _ if lost || !told.tells_entries => Err(501),
+                    _ if lost || told.restarted || !told.tells_entries => Err(501),
                     None => Err(713),
                     Some(one) => Ok((
                         "GetGenericPortMappingEntry",
@@ -566,6 +572,14 @@ pub(super) mod tests {
         /// It has another address outside from now on.
         pub(in crate::relay) fn moves_to(&self, ip: &'static str) {
             self.told.lock().unwrap().ip = ip;
+        }
+
+        /// It restarts with another address outside, and gives this device
+        /// another one inside.
+        pub(in crate::relay) fn restarts(&self, ip: &'static str) {
+            let mut told = self.told.lock().unwrap();
+            told.entries.clear();
+            (told.ip, told.restarted) = (ip, true);
         }
 
         pub(in crate::relay) fn hangs(&self, when: fn(&str) -> bool) {

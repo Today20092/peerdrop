@@ -282,6 +282,20 @@ async fn a_new_address_at_the_same_router_gets_a_certificate() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_new_address_inside_and_outside_at_once_moves_the_relay() {
+    let place = Place::new().await;
+    let relay = place.run(&YES);
+    place.valid().await;
+    place.fake.restarts(NEW);
+    let moved = |s: &Value| s["certificate"]["address_changes"] == 1;
+    let status = place.until(moved).await;
+    assert_eq!(status["port_mapping"], "router", "{status}");
+    assert!(place.fake.inside("TCP").is_some());
+    assert_eq!(place.orders(), [ADDRESS, NEW]);
+    place.stop(relay).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn another_or_an_unknown_router_needs_a_new_yes() {
     let cases = [
         (Some("b"), true),

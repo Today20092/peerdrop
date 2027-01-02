@@ -1151,7 +1151,6 @@ impl Round<'_> {
                     next_renewal = now + 60;
                 }
                 if let Some(own) = own.as_mut()
-                    && mapped == "router"
                     && let Some(mapping) = &tcp
                 {
                     let outside = tokio::select! {
