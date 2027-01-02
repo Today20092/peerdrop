@@ -521,7 +521,7 @@ offers at the same moment as the first one. Together they have the limits of one
 
 The short run uses a fixed seed. Both models try both routes, including offers from another
 network. The long Rust run also waits for a local path that never comes. Run it by hand with the seed from a failure to replay that round. The
-job `model-nightly` runs both long ones for nine minutes. The nightly workflow separately checks
+weekly job `model` runs both long ones for nine minutes. The nightly workflow separately checks
 that a build without the feature still asks.
 
 ```sh

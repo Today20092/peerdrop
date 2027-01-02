@@ -546,7 +546,7 @@ def test_delivery_steps(tmp_path, steps):
         machine.teardown()
 
 
-@pytest.mark.skipif("DELIVERY_MODEL_SEED" not in os.environ, reason="nightly long random search")
+@pytest.mark.skipif("DELIVERY_MODEL_SEED" not in os.environ, reason="weekly long random search")
 def test_delivery_model_long(tmp_path):
     class Long(ResumeMachine):
         pass

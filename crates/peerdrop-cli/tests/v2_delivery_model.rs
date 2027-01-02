@@ -1373,7 +1373,7 @@ fn two_commands_and_one_delivery() {
 /// Rounds with the seeds from `DELIVERY_MODEL_SEED` up, for `DELIVERY_MODEL_SECONDS`
 /// (one round without it). It ends by itself, so that a timeout is a failure.
 #[test]
-#[ignore = "nightly long random search"]
+#[ignore = "weekly long random search"]
 fn delivery_model_long() {
     let number = |name| std::env::var(name).map_or(0, |v| v.parse::<u64>().expect(name));
     let end = std::time::Instant::now() + Duration::from_secs(number("DELIVERY_MODEL_SECONDS"));
