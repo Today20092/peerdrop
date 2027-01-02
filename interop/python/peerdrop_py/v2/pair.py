@@ -11,7 +11,7 @@ from .. import rules
 from ..rules import Declined, Lost, Malformed
 from . import capability, frames, hello, identity, meet, pake, route, token
 from . import link as links
-from .negotiated import greet
+from .negotiated import Unsupported, greet
 from .session import Control, race, refuse_others
 from .trust import KeyChanged
 
@@ -97,12 +97,16 @@ async def pair(peer, link, confirm, code=None) -> dict:
         ours = meet.greeting(hello.ours(route_policy=peer.route_policy), FOR)
         negotiated = await greet(conn, control, ours)
         negotiated.require(FOR)
+        control.greeted(negotiated)
         them, number, ours = negotiated.peer_id, None, _yes(peer)
         if code:
             number = await meet.join(control, peer.codes, peer.id, them, code, w)
-        elif link.token and (challenge := negotiated.theirs.get("challenge")):
+        elif link.token:
+            # Never without the proof: that would be another request (§4.4).
+            if not (challenge := negotiated.theirs.get("challenge")):
+                raise Unsupported("the other peer gives nothing to prove the secret of this link with")
             ours["auth"] = token.auth(link.token, challenge, them, peer.id, True, 0, PROVEN)
-        control.limits, control.lists = hello.frame_limits(negotiated.limits), False
+        control.lists = False
         how = await confirm(number, identity.fingerprint(them))
         if how is None:
             await control.say(NO)
@@ -125,7 +129,8 @@ async def pair(peer, link, confirm, code=None) -> dict:
 async def answer(peer, conn, control, number, theirs=None, challenge=None):
     """The acceptor's side, once the other peer proved what it has to. `theirs` is its `x-pair`, if
     that came already, and `challenge` the one in this side's hello. With a proof in `theirs`, the
-    request has `proves(token)`: whether the other peer knows that link's secret."""
+    request has `proves(token)`: whether the other peer knows that link's secret. A secret for one
+    pairing is the app's to use up in one step with that check, before its yes."""
     control.lists = False
     from_id = conn.remote_id().to_bytes().hex()
     if number:

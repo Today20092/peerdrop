@@ -212,8 +212,10 @@ class Serving:
         may_pair = negotiated.has(capability.X_PAKE_PAIR)
         if not may_pair and not negotiated.has(capability.X_SHORT_CODE):
             return False, None
-        works = {"message": self._heard()}
-        if persistent := negotiated.has("multi_transfer"):
+        persistent = negotiated.has("multi_transfer")
+        # Only a session of one transfer may start with an `offer` here (§3.1).
+        works = {"message": self._heard(lists=not persistent)}
+        if persistent:
             works["stream"] = self.conn.accept_bi()
         who, message = await race(**works)
         if who == "stream":
@@ -245,10 +247,10 @@ class Serving:
             raise Malformed("stream 0 holds the hellos and nothing more")
         return False, message
 
-    async def _heard(self) -> dict | None:
+    async def _heard(self, lists=True) -> dict | None:
         """The next message outside a transfer. None once the other peer said all it had to, or
         fell silent."""
-        self.control.lists = True
+        self.control.lists = lists
         try:
             return await self.control.hear(frames.FIRST_MESSAGE)
         except Lost:

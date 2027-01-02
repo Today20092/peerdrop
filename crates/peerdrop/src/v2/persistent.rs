@@ -378,9 +378,9 @@ impl Hub {
                 }
             }
             Some(host) => {
-                let number = self.number.clone().filter(|_| match &message {
-                    Message::Offer(_) => self.invited.swap(false, Ordering::Relaxed),
-                    _ => self.invited.load(Ordering::Relaxed),
+                let number = self.number.clone().filter(|_| {
+                    matches!(message, Message::Offer(_))
+                        && self.invited.swap(false, Ordering::Relaxed)
                 });
                 let mut serving = self.serving(control, host, side, &id, number);
                 serving.handle(message, &self.negotiated).await?

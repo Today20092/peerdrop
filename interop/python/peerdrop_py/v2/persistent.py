@@ -80,7 +80,7 @@ class Session:
         self.peer, self.conn, self.negotiated, self.number = peer, conn, negotiated, number
         self.takes, self.initiator, self._control = takes, initiator, control
         self.previews = preview.Budget()  # over all its operations (§11.5)
-        self._invited = number  # a code lets the other peer offer once (§11.2)
+        self._invited = None if initiator else number  # a code lets the peer that typed it offer once (§11.2)
         self.most = negotiated.limits["max_concurrent_transfers"]
         self._slots = asyncio.Semaphore(self.most)  # what this side may still open
         self._used = set()  # the transfer_id of every operation so far, from either side
@@ -253,7 +253,7 @@ class Session:
             async with self._inbox(transfer) as inbox:
                 serving = Serving(self.peer, self.conn, control, inbox)
                 serving.agreed(self.negotiated)
-                serving.number, serving.initiator = self._invited, self.initiator
+                serving.initiator = self.initiator
                 serving.previews = self.previews
                 if message["type"] == "offer" and "x-peerdrop-hold" in message:
                     id = message["x-peerdrop-hold"]
@@ -263,7 +263,7 @@ class Session:
                         over, reason = await serving.upload(message, self._reserved.pop(id, None))
                 else:
                     if message["type"] == "offer":
-                        self._invited = None
+                        serving.number, self._invited = self._invited, None
                     over, reason = await serving.operate(message)
             if not reason:
                 return over

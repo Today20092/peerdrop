@@ -766,3 +766,41 @@ def test_a_pairing_that_nobody_answers_was_not_declined(tmp_path, monkeypatch):
             await asyncio.gather(a.stop(), b.stop())
 
     run(go())
+
+
+def test_a_link_with_a_secret_needs_a_challenge(tmp_path, monkeypatch):
+    """Review for #169: without one there is no proof, and no `x-pair` goes out without it (§11.3)."""
+
+    async def go():
+        host, guest = [await Device(n, tmp_path / n).start() for n in ("host", "guest")]
+        try:
+            host.peer.pairing = "qr"
+            host.answers[guest.peer.id] = {"label": None, "replace": False}
+            ours = hello.ours
+
+            def without(*args, **kwargs):
+                made = ours(*args, **kwargs)
+                del made["challenge"]
+                made["capabilities"] = [c for c in made["capabilities"] if c != "token"]
+                return made
+
+            monkeypatch.setattr(hello, "ours", without)
+            asked = []
+
+            async def yes(number, print_):
+                asked.append(print_)
+                return {"label": None, "replace": False}
+
+            with pytest.raises(Unsupported):
+                await pair(guest.peer, dataclasses.replace(host.link, token=rules.new_token()), yes)
+            assert not asked and not host.requests and not guest.trusts()
+            await pair(guest.peer, host.link, yes)  # a link without a secret needs none
+            # An initiator that proves something all the same proved nothing.
+            auth = {"token_id": "00" * 8, "mac": "00" * 32}
+            monkeypatch.setattr("peerdrop_py.v2.pair._yes", lambda peer: {"type": "x-pair", "auth": auth})
+            await pair(guest.peer, host.link, yes)
+            assert all("proves" not in request for request in host.requests)
+        finally:
+            await asyncio.gather(host.stop(), guest.stop())
+
+    run(go())

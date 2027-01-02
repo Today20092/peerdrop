@@ -399,9 +399,16 @@ impl Serving<'_> {
         }
         let several = negotiated.has(capability::MULTI_TRANSFER);
         let questions = self.slot.questions();
+        // Only a session of one transfer may start with an `offer` here (§3.1).
+        let hearing = async {
+            match several {
+                true => self.control.reply_short().await,
+                false => self.control.reply().await,
+            }
+        };
         let heard = tokio::select! {
             biased;
-            heard = self.control.reply() => heard,
+            heard = hearing => heard,
             opened = self.conn.accept_bi(), if several => {
                 let (send, recv) = opened.map_err(Error::connection)?;
                 return Ok(First::Stream(Control::new(send, recv).into()));
@@ -534,7 +541,13 @@ impl Serving<'_> {
         negotiated: &Negotiated,
     ) -> Result<Handled, Error> {
         match message {
-            Message::Fetch(fetch) => Box::pin(self.fetch(&fetch, negotiated)).await,
+            Message::Fetch(fetch) => {
+                // A spoken code invites an offer, and no `fetch` (§11.2).
+                let number = self.number.take();
+                let handled = Box::pin(self.fetch(&fetch, negotiated)).await;
+                self.number = number;
+                handled
+            }
             Message::Offer(offer) => {
                 // Of one in pages the proof comes with the first (§6.5).
                 let (auth, id) = (offer.auth.as_ref(), &offer.transfer_id);

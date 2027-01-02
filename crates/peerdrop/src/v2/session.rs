@@ -161,6 +161,13 @@ impl Control {
             .map_err(|_| Error::Timeout)?
     }
 
+    /// [`hear_short`](Self::hear_short), where no person is asked (§3.4).
+    pub(super) async fn reply_short(&mut self) -> Result<Message, Error> {
+        n0_future::time::timeout(REPLY_TIMEOUT, self.hear_short())
+            .await
+            .map_err(|_| Error::Timeout)?
+    }
+
     /// [`reply`](Self::reply), or `None` once the other peer finished its side
     /// without a word.
     pub(super) async fn reply_or_end(&mut self) -> Result<Option<Message>, Error> {
